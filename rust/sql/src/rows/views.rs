@@ -15,12 +15,12 @@
 //! A stored view still exposes the columns it was defined with. Resolve each
 //! view's output independently so a rule can consume columns hidden by callers.
 use super::{Access, Privileges, Relation};
-use crate::{write::{ViewCommand, WriteView}, WriteKind};
+use crate::{write::{ModifyTarget, TriggerView, ViewCommand, WriteView}, WriteKind};
 use catalog::ResolvedRelation;
 use engine::ObjectLockMode::RowExclusive;
 
 pub(super) struct ViewWrite {
-    pub base: Relation,
+    pub base: ModifyTarget<Relation>,
     pub children: Vec<Relation>,
     pub base_reads: Option<catalog::ColumnAccess>,
     pub views: Vec<WriteView>,
@@ -81,14 +81,28 @@ impl Access<'_> {
             WriteKind::Update => catalog::TriggerEvent::Update,
             WriteKind::Delete => catalog::TriggerEvent::Delete,
         };
-        let (has_triggers, trigger) = view.view_trigger(event)?;
-        let mut rule = view.view_rule(event)?;
-        let mut changes = None;
-        if let Some(body) = trigger {
-            if rule.is_some() { return Err(sql_error::unsupported()); }
-            let (action, fields) = self.trigger_action(&view, event, &body)?;
-            rule = Some(action);
-            changes = Some(fields);
+        let rule = view.view_rule(event)?;
+        let mut partial_trigger_set = false;
+        if !rule.as_ref().is_some_and(|rule| rule.instead) {
+            let metadata = super::view_metadata(&view)?;
+            let triggers = view.trigger_descriptors(self.path, &metadata.columns)?;
+            let instead = |t: &catalog::TriggerDescriptor| t.timing() == catalog::TriggerTiming::InsteadOf;
+            if triggers.iter().any(|t| instead(t) && t.fires_on(event)) {
+                if rule.is_some() { return Err(sql_error::unsupported()); }
+                let layout = sql_types::RowLayout::new(metadata.columns.iter().map(|c| c.column_type.clone()).collect());
+                let target = TriggerView {
+                    metadata, layout, triggers, name: view.name().table.into(),
+                    defaults: view.view_defaults()?,
+                };
+                return Ok(ViewWrite {
+                    base: ModifyTarget::View(Box::new(target)),
+                    children: Vec::new(),
+                    base_reads: view.column_access(self.actor()?, None, Privileges::default(), true)?,
+                    views: Vec::new(),
+                    actions: Vec::new(),
+                });
+            }
+            partial_trigger_set = command == ViewCommand::Merge && triggers.iter().any(instead);
         }
         let mut query = view.view_query()?;
         if let Some(action) = rule.as_ref().filter(|a| a.instead) {
@@ -98,9 +112,6 @@ impl Access<'_> {
             // An explicit rule may target an otherwise read-only projection.
             // OFFSET 0 does not change which OLD rows can match its key.
             remove_empty_offset(&mut query);
-            if changes.is_some() {
-                self.expand_trigger_source(&mut query, action.target)?;
-            }
         }
         if !query.subqueries.is_empty() && query.limit.is_none() {
             catalog::ViewMapping::bind_filter(view.oid(), &mut query);
@@ -117,7 +128,9 @@ impl Access<'_> {
         if !matches!(kind, WriteKind::Delete) && mapping.columns.iter().all(|c| c.target.is_err()) {
             return Err(denied(catalog::ViewMapping::NO_COLUMNS));
         }
-        if has_triggers && changes.is_none() && command == ViewCommand::Merge {
+        // Ineligible views report the missing action first. Only an
+        // otherwise automatic target can mix the two routes.
+        if partial_trigger_set {
             let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
                 format!(r#"cannot merge into view "{}""#, view.name().table));
             report.detail = Some("MERGE is not supported for views with INSTEAD OF triggers for some actions but not all.".into());
@@ -141,11 +154,7 @@ impl Access<'_> {
                 if relation.is_sequence() || relation.is_system() {
                     return Err(denied(catalog::ViewMapping::NO_SOURCE));
                 }
-                // An invoker trigger performs its own DML as the caller.
-                let via = changes.is_none().then_some(view.oid());
-                let access = if changes.is_some() {
-                    relation.column_access(self.actor()?, None, rights, true)?
-                } else if rights == Privileges::UPDATE {
+                let access = if rights == Privileges::UPDATE {
                     relation.mapped_update_grants(self.actor()?, view.oid())?
                 } else {
                     relation.column_access(self.actor()?, Some(view.oid()), rights, true)?
@@ -180,7 +189,7 @@ impl Access<'_> {
                         // The caller's own SELECT grants govern error details,
                         // even when the view owner authorizes the write.
                         base_reads: relation.column_access(self.actor()?, None, Privileges::default(), true)?,
-                        base: self.resolver()?.secure_rows(relation.open_for_write(self.path)?, relation.policy_actor(self.actor()?, via)?)?,
+                        base: ModifyTarget::Table(self.resolver()?.secure_rows(relation.open_for_write(self.path)?, relation.policy_actor(self.actor()?, Some(view.oid()))?)?),
                         actions: Vec::new(),
                         views: Vec::new(),
                     }
@@ -197,7 +206,6 @@ impl Access<'_> {
         }).transpose()?;
         let mut layer = WriteView::new(&view, kind, command, mapping, access, rule)?;
         layer.also = also;
-        layer.trigger_return = changes;
         route.views.push(layer);
         if !matches!(kind, WriteKind::Update) {
             return Ok(route);
@@ -223,7 +231,7 @@ impl Access<'_> {
                 .filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible);
             if target.has_triggers()
                 || target.is_system()
-                || target.oid() == route.base.oid()
+                || target.oid() == route.base.stored()?.oid()
                 || rule.columns.len() != visible.count()
                 || (rule.images.is_empty() && rule.columns.len() > view.view_columns()?.len())
             {
@@ -237,7 +245,7 @@ impl Access<'_> {
                 for layer in route.views.iter().rev() {
                     id = layer.target(id, false)?;
                 }
-                let slot = route.base.codec().columns().iter().position(|c| c.id == id)
+                let slot = route.base.stored()?.codec().columns().iter().position(|c| c.id == id)
                     .ok_or(catalog::Error::InvalidCatalog)?;
                 source.push((slot, ty));
             }
@@ -289,8 +297,7 @@ impl UpdateAction {
     }
 }
 
-/// Bind one key-preserving DML action against the triggering view's NEW
-/// tuple. Both stored rules and PL/pgSQL triggers use the same coercions.
+/// Bind a key-preserving rule action against the view's NEW tuple.
 pub(crate) fn bind_view_action(
     action: &parser::Node,
     event: catalog::TriggerEvent,
@@ -347,80 +354,4 @@ pub(crate) fn bind_view_action(
         Some((column(left)?.id, id))
     } else { None };
     Ok((key, assignments))
-}
-
-impl Access<'_> {
-    // An outer trigger can write the base table directly. Intermediate
-    // views participate in the OLD scan, but their DML triggers must not run.
-    fn expand_trigger_source(
-        &self, query: &mut query::Query<'static>, target: catalog::Oid,
-    ) -> error::Result<()> {
-        for _ in 0..64 {
-            let [query::RangeTableEntry::Table(source)] = query.relations.as_slice()
-                else { return Err(sql_error::unsupported()); };
-            if source.id == target { return Ok(()); }
-            let name = catalog::TableName { schema: std::str::from_utf8(&source.schema)?,
-                table: std::str::from_utf8(&source.name)? };
-            let inner = self.locked_relation(name, engine::ObjectLockMode::AccessShare, false, |relation| {
-                if relation.oid() != source.id || relation.revision()? != source.version {
-                    return Err(engine::TransactionError::Outcome(error::transaction::Failure::StaleSchema).into());
-                }
-                let mut inner = relation.view_query()?;
-                remove_empty_offset(&mut inner);
-                catalog::ViewMapping::analyze(inner).map_err(|_| sql_error::unsupported())
-            })?.ok_or(catalog::Error::TableNotFound)?;
-            let mut invalid = false;
-            let mut replace = |var: query::Var, level| {
-                let column = var.catalog_id().and_then(|id| id.0.checked_sub(1))
-                    .and_then(|slot| inner.columns.get(slot as usize));
-                invalid |= level != 0 || var.relation.0 != 0 || column.is_none();
-                Some(column?.expression.clone())
-            };
-            for field in &mut query.projection { field.expression.substitute_columns(&mut replace); }
-            for filter in &mut query.filter { filter.substitute_columns(&mut replace); }
-            if invalid { return Err(sql_error::unsupported()); }
-            query.filter.splice(..0, inner.filter);
-            query.relations[0] = query::RangeTableEntry::Table(inner.source);
-        }
-        Err(sql_error::unsupported())
-    }
-
-    fn trigger_action(
-        &self,
-        view: &ResolvedRelation<'_, '_>,
-        event: catalog::TriggerEvent,
-        body: &str,
-    ) -> error::Result<(catalog::ViewRule, Vec<(usize, query::Expr)>)> {
-        use catalog::TriggerEvent as Event;
-        let operation: &[u8] = match event {
-            Event::Insert => b"INSERT", Event::Update => b"UPDATE", Event::Delete => b"DELETE",
-            _ => return Err(sql_error::unsupported()),
-        };
-        let trigger = parser::view_trigger(body, operation).ok_or_else(sql_error::unsupported)?;
-        let target = binding::write_target(&trigger.action).ok_or_else(sql_error::unsupported)?;
-        let dest = super::table_name((&target.source).into())?;
-        let resolver = self.resolver()?;
-        let table = resolver.relation(dest)?.ok_or(catalog::Error::TableNotFound)?;
-        let columns = table.open()?.metadata();
-        let schema = super::view_metadata(view)?;
-        let lookup = binding::state::Binder::simple(resolver);
-        let context = crate::CompileSettings::default().binding(view.name().schema.as_bytes(), false);
-        let bind = |expr: &parser::Node, usage| {
-            binding::bind_row_expression(expr, schema.clone(), b"new", context, &lookup, usage)
-        };
-        let (key, assignments) = bind_view_action(&trigger.action, event, b"old", &schema, &columns, bind)?;
-        let mut changes = Vec::new();
-        for (name, expression) in trigger.fields {
-            let slot = schema.columns.iter().position(|col| col.name == name)
-                .ok_or_else(|| sql_error::undefined_column(&name))?;
-            let ty = schema.columns[slot].column_type.sql_type.clone();
-            let value = bind(&expression, ::ddl::ExpressionUse::Assignment(ty))?;
-            if crate::select::constant_value(&value).is_none() { return Err(sql_error::unsupported()); }
-            changes.push((slot, value));
-        }
-        Ok((catalog::ViewRule {
-            exists_alias: None,
-            event, target: table.oid(), instead: true, key, assignments, condition: None, output: catalog::RuleOutput::Row,
-        }, changes))
-    }
 }

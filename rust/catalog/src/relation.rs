@@ -403,8 +403,12 @@ impl Relation {
         Ok(false)
     }
 
+    pub fn triggers(&self) -> &[TriggerDescriptor] {
+        self.triggers.as_deref().unwrap_or_default()
+    }
+
     pub fn row_triggers(&self, event: TriggerEvent) -> impl Iterator<Item = &TriggerDescriptor> {
-        self.triggers.as_deref().unwrap_or_default().iter()
+        self.triggers().iter()
             .filter(move |t| t.row_level() && t.fires_on(event))
     }
 
@@ -413,7 +417,7 @@ impl Relation {
     }
 
     pub fn statement_triggers(&self, event: TriggerEvent, before: bool) -> impl Iterator<Item = &TriggerDescriptor> {
-        self.triggers.as_deref().unwrap_or_default().iter()
+        self.triggers().iter()
             .filter(move |t| !t.row_level() && (t.timing() == TriggerTiming::Before) == before && t.fires_on(event))
     }
 

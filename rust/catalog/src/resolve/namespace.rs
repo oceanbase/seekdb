@@ -731,21 +731,6 @@ impl<'n> ResolvedRelation<'_, 'n> {
 
     /// Resolve the function from the write snapshot so a replacement
     /// takes effect even for an existing trigger.
-    pub fn view_trigger(&self, event: crate::TriggerEvent) -> Result<(bool, Option<String>)> {
-        if self.class.relhastriggers == 0 { return Ok((false, None)); }
-        let mut any = false;
-        let mut body = None;
-        for trigger in self.reader.children::<Trigger>(Oid(2701), self.oid())? {
-            if trigger.tgtype & 64 == 0 || !matches!(trigger.tgenabled.as_str(), "O" | "A") { continue; }
-            any = true;
-            if trigger.tgtype & event as i64 == 0 { continue; }
-            let function = self.reader.require::<Proc>(trigger.tgfoid)?;
-            if body.is_some() || function.prosecdef != 0 { return Err(Error::UnsupportedConstraint); }
-            body = Some(function.prosrc);
-        }
-        Ok((any, body))
-    }
-
     pub fn view_rule(&self, event: crate::TriggerEvent) -> Result<Option<crate::ViewRule>> {
         let code = match event {
             crate::TriggerEvent::Insert => "3", crate::TriggerEvent::Update => "2",
@@ -880,46 +865,53 @@ impl<'n> ResolvedRelation<'_, 'n> {
         let mut table = self.open()?;
         table.has_rules = self.class.relhasrules != 0;
         if self.class.relhastriggers != 0 {
-            let resolver = self.reader.resolver().with_search_path(path);
-            let mut triggers = Vec::new();
-            for trigger in self.reader.children::<Trigger>(Oid(2701), self.oid())? {
-                if trigger.tgisinternal != 0 || !matches!(trigger.tgenabled.as_str(), "O" | "A") {
-                    continue;
-                }
-                let function = self.reader.require::<Proc>(trigger.tgfoid)?;
-                let mut columns = Vec::new();
-                for attr in trigger.update_attributes(self.reader)? {
-                    columns.push(u64::try_from(attr._id)?);
-                    if !attr.attgenerated.is_empty() {
-                        let value = self.reader.attribute_default(self.oid(), attr.attnum)?;
-                        let expr = resolver.generation_expression(self.oid(), value.adbin.as_bytes())?;
-                        for input in table.codec().columns() {
-                            if expr.references_column(query::CatalogColumnId(input.id)) {
-                                columns.push(input.id);
-                            }
+            table.triggers = Some(self.trigger_descriptors(path, table.codec().columns())?.into());
+        }
+        Ok(table)
+    }
+
+    pub fn trigger_descriptors(
+        &self, path: SearchPath<'_>, attributes: &[catalog_types::Column],
+    ) -> Result<Vec<crate::TriggerDescriptor>> {
+        if self.class.relhastriggers == 0 { return Ok(Vec::new()); }
+        let resolver = self.reader.resolver().with_search_path(path);
+        let mut triggers = Vec::new();
+        for trigger in self.reader.children::<Trigger>(Oid(2701), self.oid())? {
+            if trigger.tgisinternal != 0 || !matches!(trigger.tgenabled.as_str(), "O" | "A") {
+                continue;
+            }
+            let function = self.reader.require::<Proc>(trigger.tgfoid)?;
+            let mut columns = Vec::new();
+            for attr in trigger.update_attributes(self.reader)? {
+                columns.push(u64::try_from(attr._id)?);
+                if !attr.attgenerated.is_empty() {
+                    let value = self.reader.attribute_default(self.oid(), attr.attnum)?;
+                    let expr = resolver.generation_expression(self.oid(), value.adbin.as_bytes())?;
+                    for input in attributes {
+                        if expr.references_column(query::CatalogColumnId(input.id)) {
+                            columns.push(input.id);
                         }
                     }
                 }
-                triggers.push(crate::TriggerDescriptor {
-                    constraint: trigger.tgconstraint,
-                    constraint_timing: if trigger.tginitdeferred != 0 { crate::ConstraintTiming::Deferred }
-                        else if trigger.tgdeferrable != 0 { crate::ConstraintTiming::Deferrable }
-                        else { crate::ConstraintTiming::Immediate },
-                    name: trigger.tgname.clone(),
-                    kind: trigger.tgtype,
-                    condition: trigger.tgqual.clone(),
-                    columns,
-                    arguments: std::str::from_utf8(&trigger.tgargs)
-                        .map_err(|_| Error::InvalidCatalog)?
-                        .split_terminator('\0').map(str::to_owned).collect(),
-                    function: trigger.tgfoid,
-                    program: function.trigger_program()?,
-                });
             }
-            triggers.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-            table.triggers = Some(triggers.into());
+            triggers.push(crate::TriggerDescriptor {
+                constraint: trigger.tgconstraint,
+                constraint_timing: if trigger.tginitdeferred != 0 { crate::ConstraintTiming::Deferred }
+                    else if trigger.tgdeferrable != 0 { crate::ConstraintTiming::Deferrable }
+                    else { crate::ConstraintTiming::Immediate },
+                name: trigger.tgname.clone(),
+                kind: trigger.tgtype,
+                condition: trigger.tgqual.clone(),
+                columns,
+                arguments: std::str::from_utf8(&trigger.tgargs)
+                    .map_err(|_| Error::InvalidCatalog)?
+                    .split_terminator('\0').map(str::to_owned).collect(),
+                function: trigger.tgfoid,
+                program: function.trigger_program()?,
+            });
         }
-        Ok(table)
+        triggers.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        Ok(triggers)
     }
 
     pub fn has_ordinary_children(&self) -> Result<bool> {

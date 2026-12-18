@@ -373,7 +373,7 @@ fn describe_delete(access: &Access<'_>, query: crate::QuerySource<'_>, types: Pa
     let plan = super::compile_write(access, crate::WriteSource {
         node: query.node, source: query.source, settings: query.settings,
     }, types)?;
-    let table = access.resolve(&plan.table)?;
+    let table = access.resolve(plan.table.stored()?)?;
     let name = quote(table.name.clone());
     let key = plan.delete_key.ok_or_else(sql_error::unsupported)?;
     let column = |table: &catalog::Relation, id: u64| -> error::Result<String> {

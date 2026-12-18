@@ -571,12 +571,18 @@ impl Node {
         if crate::query::query_has_filter(self) {
             read.filter = Some(crate::query::query_filter(self).copy_subtree());
         }
-        let condition = condition?;
+        // A triggered view carries OLD directly from the join. There is
+        // no key lookup, and a DELETE may have no user projections.
+        if read.projection.is_empty() {
+            read.projection.push(Self::projection(Self::number("1", 0, 0).ok()?, None));
+        }
         let mut write = vec![target.copy_subtree()];
         if self.kind == Kind::Update {
             write.push(Self::new(Kind::AssignList, assignments));
         }
-        write.push(Self::new(Kind::Where, vec![condition]));
+        if let Some(condition) = condition {
+            write.push(Self::new(Kind::Where, vec![condition]));
+        }
         Some((Self::select(read).ok()?, Self::new(self.kind, write)))
     }
 

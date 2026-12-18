@@ -95,7 +95,7 @@ pub use embedded_sql::{
     ParameterDefaultExpression, PlSqlExpression,
 };
 pub use grammar::{
-    anonymous_block, view_trigger, ViewTrigger, block_row_query, postgres_object_name, record_body, scalar_body, transition_loop,
+    anonymous_block, block_row_query, postgres_object_name, record_body, scalar_body, transition_loop,
     BlockStatement, RecordBody, ScalarBody, TransitionLoop,
 };
 pub use inspect::{

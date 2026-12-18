@@ -18,7 +18,7 @@ use executor::{ScanBounds, StatementWriter};
 use sql_types::RowLayout;
 use values::{Row, ScalarValue};
 
-use crate::session::trigger::AfterRow;
+use crate::session::trigger::{AfterRow, Target};
 
 pub(crate) struct Writer<'a> {
     pub details: crate::diagnostic::RowDetails,
@@ -84,7 +84,7 @@ impl Writer<'_> {
     pub(crate) fn before_insert<'a>(
         &mut self, table: &Relation, row: &'a [ScalarValue],
     ) -> error::Result<Option<std::borrow::Cow<'a, [ScalarValue]>>> {
-        self.session.trigger_row(self.tx, table, catalog::TriggerTiming::Before, None, Some(row), &[], &mut self.trigger_checks)
+        self.session.trigger_row(self.tx, Target::Table(table), None, Some(row), &[], &mut self.trigger_checks)
     }
 
     pub(crate) fn reserve_old_key(&self, table: &Relation, row: &[ScalarValue]) -> error::Result<()> {
@@ -363,8 +363,8 @@ impl StatementRows<'_, '_> {
                     sql_error::SqlState::WITH_CHECK_OPTION_VIOLATION,
                     format!(r#"new row violates check option for view "{}""#, check.name),
                 );
-                error.detail = crate::diagnostic::failing_fields(
-                    &self.writer.details, self.writer.date_style, leaf, row, check.trigger_columns.as_deref(),
+                error.detail = crate::diagnostic::failing_row(
+                    &self.writer.details, self.writer.date_style, leaf, row,
                 );
                 return Err(error.into());
             }
@@ -440,7 +440,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.update_by_rule(storage, row, row)?;
             return Ok(false);
         }
-        if self.writer.session.trigger_row(self.writer.tx, storage, catalog::TriggerTiming::Before, Some(row), None, &[], &mut self.writer.trigger_checks)?.is_none() {
+        if self.writer.session.trigger_row(self.writer.tx, Target::Table(storage), Some(row), None, &[], &mut self.writer.trigger_checks)?.is_none() {
             return Ok(false);
         }
         if !self.writer.row_actions.is_empty() {
@@ -496,7 +496,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         after: &[ScalarValue],
         assigned: &[u64],
     ) -> error::Result<bool> {
-        let Some(candidate) = self.writer.session.trigger_row(self.writer.tx, storage, catalog::TriggerTiming::Before, Some(before), Some(after), assigned, &mut self.writer.trigger_checks)? else {
+        let Some(candidate) = self.writer.session.trigger_row(self.writer.tx, Target::Table(storage), Some(before), Some(after), assigned, &mut self.writer.trigger_checks)? else {
             return Ok(false);
         };
         // UPDATE OF is selected by the original SET list. Persistence and

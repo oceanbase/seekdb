@@ -14,6 +14,7 @@
 
 use crate::select::ReadSource;
 use crate::RowStore;
+use crate::write::ModifyTarget;
 use crate::select::ScanParameters;
 use crate::{ColumnDefault, ReadCatalog, ReadTable, TableReference, WriteColumn, WriteTable};
 use catalog::{Oid, Relation};
@@ -481,7 +482,7 @@ impl Access<'_> {
                             .filter(|r| r.oid() == rule.target).ok_or(
                                 engine::TransactionError::Outcome(error::transaction::Failure::StaleSchema)
                             )?;
-                        return Ok((dest, Some((schema, rule.columns))));
+                        return Ok((ModifyTarget::Table(dest), Some((schema, rule.columns))));
                     }
                 }
                 let route = self.writable_view(relation, kind, rights.unwrap_or_else(|| views::privilege(kind)), command, 0)?;
@@ -502,9 +503,30 @@ impl Access<'_> {
                 }
             }
             let actor = relation.policy_actor(self.actor()?, None)?;
-            Ok((self.resolver()?.secure_rows(relation.open_for_write(self.path)?, actor)?, None))
+            Ok((ModifyTarget::Table(self.resolver()?.secure_rows(relation.open_for_write(self.path)?, actor)?), None))
         })?
             .ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
+        let table = match table {
+            ModifyTarget::Table(table) => table,
+            ModifyTarget::View(mut target) => {
+                let columns = target.metadata.columns.iter().zip(target.defaults.drain(..)).map(|(column, expr)| {
+                    WriteColumn {
+                        primary: false,
+                        id: column.id,
+                        sql_type: column.column_type.sql_type.clone(),
+                        default: match expr {
+                            Some(value) => ColumnDefault::Expression { value: value.into(), program: Default::default() },
+                            None => ColumnDefault::Constant(values::ScalarValue::NULL),
+                        },
+                    }
+                }).collect();
+                return Ok(WriteTable {
+                    via_view: !views.is_empty(), base_reads, views, access,
+                    virtuals: Default::default(), catalog: target.metadata.clone(),
+                    handle: ModifyTarget::View(target), columns,
+                });
+            }
+        };
         if table.is_system() && !(table.oid() == Oid(2608)
             && matches!(kind, Some(crate::WriteKind::Delete))
             && self.settings.is_some_and(|(_, settings)| settings.superuser()))
@@ -544,7 +566,7 @@ impl Access<'_> {
             access,
             virtuals: table.virtual_columns().clone(),
             catalog,
-            handle: self.bind_actions(table, actions),
+            handle: ModifyTarget::Table(self.bind_actions(table, actions)),
             columns,
         })
     }

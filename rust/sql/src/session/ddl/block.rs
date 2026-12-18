@@ -18,6 +18,7 @@ use super::{Ddl, Notices, Session};
 use crate::session::{compile_read, functions, nested::NestedSql, parse, Access, Parameters};
 use catalog::{Oid, Resolver};
 use parser::BlockStatement;
+use crate::session::trigger::Target;
 use sql_types::SqlType;
 use std::{collections::BTreeMap, num::NonZeroUsize};
 use values::{record, ScalarValue};
@@ -518,14 +519,14 @@ impl Session {
     }
 
     fn row_records(
-        resolver: Resolver<'_, '_>, table: &catalog::Relation,
+        resolver: Resolver<'_, '_>, table: Target<'_>,
         old: Option<&[ScalarValue]>, new: Option<&[ScalarValue]>,
     ) -> error::Result<BTreeMap<String, Variable>> {
         let mut variables = BTreeMap::new();
         let ty = resolver.relation_type_oid(table.oid())?;
         for (name, values) in [("old", old), ("new", new)] {
             let mut fields = Vec::new();
-            for (slot, column) in table.codec().columns().iter().enumerate() {
+            for (slot, column) in table.columns().iter().enumerate() {
                 if column.visibility != catalog_types::ColumnVisibility::Visible { continue; }
                 let ty = column.column_type.sql_type.clone();
                 let raw = values.map_or(ScalarValue::NULL, |values| values[slot].clone());
@@ -543,7 +544,7 @@ impl Session {
     ) -> error::Result<()> {
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
         let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-        let mut records = Self::row_records(resolver, table, None, None)?;
+        let mut records = Self::row_records(resolver, Target::Table(table), None, None)?;
         if event & 8 != 0 { records.remove("new"); }
         if event & 4 != 0 { records.remove("old"); }
         self.row_condition(tx, condition, &records, true).map(|_| ())
@@ -601,7 +602,7 @@ impl Session {
         table: &catalog::Relation, condition: &str,
         old: Option<&[ScalarValue]>, new: Option<&[ScalarValue]>,
     ) -> error::Result<bool> {
-        let mut records = Self::row_records(resolver, table, old, new)?;
+        let mut records = Self::row_records(resolver, Target::Table(table), old, new)?;
         if !table.virtual_columns().is_empty() {
             let source = format!("SELECT ({condition}\n)");
             let parsed = parse(source.as_bytes(), self.compile_settings())?;
@@ -650,9 +651,9 @@ impl Session {
             TriggerEvent::Insert => "INSERT", TriggerEvent::Update => "UPDATE",
             TriggerEvent::Delete => "DELETE", TriggerEvent::Truncate => "TRUNCATE",
         });
-        define("tg_relname", &table.name);
-        define("tg_table_name", &table.name);
-        define("tg_table_schema", &table.schema_name);
+        define("tg_relname", table.name());
+        define("tg_table_name", table.name());
+        define("tg_table_schema", table.schema()?);
         define("tg_level", if trigger.row_level() { "ROW" } else { "STATEMENT" });
         define("tg_when", match trigger.timing() {
             TriggerTiming::Before => "BEFORE", TriggerTiming::After => "AFTER",
@@ -692,10 +693,10 @@ impl Session {
                 let Some(input) = (if restore { old } else { new }) else { return Ok(Returned::Null) };
                 let mut candidate = input.to_vec();
                 for (name, value) in changes {
-                    let slot = table.codec().columns().iter()
+                    let slot = table.columns().iter()
                         .position(|c| c.name == name.as_bytes() && c.visibility == catalog_types::ColumnVisibility::Visible)
                         .ok_or_else(|| sql_error::undefined_column(name.as_bytes()))?;
-                    if !table.codec().is_virtual(slot) && !(old.is_some() && table.codec().columns()[slot].generated) {
+                    if !matches!(table, Target::Table(t) if t.codec().is_virtual(slot)) && !(old.is_some() && table.columns()[slot].generated) {
                         candidate[slot] = value;
                     }
                 }
@@ -705,7 +706,7 @@ impl Session {
                 let mut candidate = new.or(old).ok_or_else(sql_error::invalid_row)?.to_vec();
                 let slots = resolver.composite_slots(oid)?;
                 let mut fields = values.into_iter().zip(slots).filter_map(|(v, slot)| slot.map(|_| v));
-                for (i, column) in table.codec().columns().iter().enumerate() {
+                for (i, column) in table.columns().iter().enumerate() {
                     if column.visibility != catalog_types::ColumnVisibility::Visible { continue; }
                     let value = fields.next().ok_or_else(sql_error::invalid_row)?;
                     let ty = &column.column_type.sql_type;

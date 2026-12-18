@@ -161,7 +161,7 @@ impl Session {
                     report.hint = Some("To enable copying to a view, provide an INSTEAD OF INSERT trigger.".into());
                     return Err(report.into());
                 }
-                let table = access.resolve(&write.handle)?;
+                let table = access.resolve(write.handle.stored()?)?;
                 if table.has_row_security() {
                     let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
                         "COPY FROM not supported with row-level security");

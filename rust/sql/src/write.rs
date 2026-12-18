@@ -21,10 +21,34 @@ use binding::state::Binder;
 use crate::{TableReference, WriteSource};
 
 mod view;
-pub(crate) use view::{ViewCommand, WriteView, ViewCheck, project_locator};
+pub(crate) use view::{ViewCommand, WriteView, ViewCheck, WriteInput};
 
 pub use binding::WriteKind;
 pub use codegen::{ColumnDefault, WriteColumn};
+
+/// Only a stored destination owns a scan binding. A view with an
+/// INSTEAD OF trigger owns its output layout and its trigger descriptors.
+pub(crate) enum ModifyTarget<T> {
+    Table(T),
+    View(Box<TriggerView>),
+}
+
+pub(crate) struct TriggerView {
+    pub metadata: Table,
+    pub name: String,
+    pub layout: sql_types::RowLayout,
+    pub triggers: Vec<catalog::TriggerDescriptor>,
+    pub defaults: Vec<Option<query::Expr>>,
+}
+
+impl<T> ModifyTarget<T> {
+    pub fn stored(&self) -> error::Result<&T> {
+        match self {
+            Self::Table(table) => Ok(table),
+            Self::View(_) => Err(sql_error::unsupported()),
+        }
+    }
+}
 
 pub(crate) struct WriteTable<T> {
     pub via_view: bool,
@@ -32,7 +56,7 @@ pub(crate) struct WriteTable<T> {
     pub views: Vec<WriteView>,
     pub access: Option<catalog::ColumnAccess>,
     pub virtuals: query::VirtualColumns,
-    pub handle: T,
+    pub handle: ModifyTarget<T>,
     pub catalog: Table,
     pub columns: Vec<WriteColumn>,
 }
@@ -63,7 +87,7 @@ pub(crate) struct WriteTerms {
 pub(crate) struct CompiledWrite<T> {
     pub terms: Option<Box<WriteTerms>>,
     pub details: crate::diagnostic::RowDetails,
-    pub table: T,
+    pub table: ModifyTarget<T>,
     pub kind: WriteKind,
     pub(crate) operation: WriteOperation,
     pub(crate) also: Vec<(catalog::Relation, WriteOperation)>,

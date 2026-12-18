@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 
 /// The SQL command can differ from the operation on a particular row.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ViewCommand { Ordinary, Merge, Conflict }
+pub(crate) enum ViewCommand { Ordinary, Joined, Merge, Conflict }
 
 /// One layer of an automatic view write. The caller's permissions refer to
 /// this view's attribute numbers. Only after binding and checking those
@@ -29,7 +29,6 @@ pub(crate) enum ViewCommand { Ordinary, Merge, Conflict }
 pub(crate) struct WriteView {
     command: ViewCommand,
     pub rule: Option<catalog::ViewRule>,
-    pub trigger_return: Option<Vec<(usize, Expr)>>,
     pub(crate) also: Option<catalog::Relation>,
     pub(crate) oid: catalog::Oid,
     pub(crate) name: String,
@@ -50,21 +49,59 @@ fn locator_field(column: &catalog_types::Column) -> Expr {
     }))
 }
 
-/// The first projection of a joined mutation is reserved for row identity.
-/// Extend only its target branch, never other references in a self join.
-pub(crate) fn project_locator(query: &mut query::Query<'_>, column: &catalog_types::Column, inherited: bool) -> error::Result<()> {
-    fn field(source: &mut query::RangeTableEntry<'_>, column: &catalog_types::Column) -> error::Result<Expr> {
+/// Private fields of the target branch of a joined modification. A
+/// physical target needs its locator. A view needs every attribute of
+/// OLD, including those omitted by an outer automatically updatable view.
+pub(crate) enum WriteInput {
+    Heap { column: catalog_types::Column, inherited: bool },
+    View(Table),
+}
+
+impl WriteInput {
+    pub fn project(self, query: &mut query::Query<'_>) -> error::Result<()> {
+        let target = query.relations.first_mut().ok_or_else(sql_error::invalid_row)?;
+        match self {
+            Self::Heap { mut column, inherited } => {
+                let key = query.projection.first_mut().ok_or_else(sql_error::invalid_row)?;
+                key.expression = Self::field(target, &column, None)?;
+                key.sql_type = Some(column.column_type.sql_type.clone());
+                if inherited {
+                    column.id = catalog::TABLE_OID_COLUMN;
+                    column.column_type = binding::column_type(sql_types::Oid::OID.sql_type(), false)?;
+                    let field = Self::field(target, &column, None)?;
+                    query.projection.push(Self::entry(field));
+                }
+            }
+            Self::View(table) => {
+                for column in &table.columns {
+                    let field = Self::field(target, column, Some(table.id))?;
+                    query.projection.push(Self::entry(field));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn entry(expression: Expr) -> query::TargetEntry<'static> {
+        query::TargetEntry {
+            sql_type: Some(expression.return_type().clone()), expression,
+            source_name: Default::default(), original_name: None, display_name: Default::default(),
+            from_star: false, explicit_alias: false, parameter_template: None,
+        }
+    }
+
+    fn field(
+        source: &mut query::RangeTableEntry<'_>,
+        column: &catalog_types::Column,
+        view: Option<catalog::Oid>,
+    ) -> error::Result<Expr> {
         match source {
-            query::RangeTableEntry::Table(_) => Ok(locator_field(column)),
+            query::RangeTableEntry::Table(_) if view.is_none() => Ok(locator_field(column)),
+            query::RangeTableEntry::View { table, .. } if Some(table.id) == view => Ok(locator_field(column)),
             query::RangeTableEntry::View { query, .. } => {
                 let [base] = &mut query.relations[..] else { return Err(sql_error::unsupported()) };
-                let expression = field(base, column)?;
-                query.projection.push(query::TargetEntry {
-                    expression, sql_type: Some(column.column_type.sql_type.clone()),
-                    source_name: Default::default(), original_name: None,
-                    display_name: Default::default(), from_star: false,
-                    explicit_alias: false, parameter_template: None,
-                });
+                let field = Self::field(base, column, view)?;
+                query.projection.push(Self::entry(field));
                 let mut output = column.clone();
                 output.id = query.projection.len() as u64;
                 Ok(locator_field(&output))
@@ -72,24 +109,6 @@ pub(crate) fn project_locator(query: &mut query::Query<'_>, column: &catalog_typ
             _ => Err(sql_error::unsupported()),
         }
     }
-    let target = query.relations.first_mut().ok_or_else(sql_error::invalid_row)?;
-    let key = query.projection.first_mut().ok_or_else(sql_error::invalid_row)?;
-    key.expression = field(target, column)?;
-    key.sql_type = Some(column.column_type.sql_type.clone());
-    if inherited {
-        // Heap keys are only unique within a table. Carry the source
-        // table OID through the same hidden path as the physical key.
-        let mut oid = column.clone();
-        oid.id = catalog::TABLE_OID_COLUMN;
-        oid.column_type = binding::column_type(sql_types::Oid::OID.sql_type(), false)?;
-        query.projection.push(query::TargetEntry {
-            expression: field(target, &oid)?, sql_type: Some(oid.column_type.sql_type),
-            source_name: Default::default(), original_name: None,
-            display_name: Default::default(), from_star: false,
-            explicit_alias: false, parameter_template: None,
-        });
-    }
-    Ok(())
 }
 
 impl WriteView {
@@ -137,7 +156,6 @@ impl WriteView {
             command,
             rule,
             also: None,
-            trigger_return: None,
             oid: view.oid(),
             name: view.name().table.into(),
             check: view.view_check_option(),
@@ -222,7 +240,7 @@ impl WriteView {
                     ViewCommand::Merge => "merge into",
                     ViewCommand::Conflict => "insert into",
                     ViewCommand::Ordinary if insert => "insert into",
-                    ViewCommand::Ordinary => "update",
+                    ViewCommand::Ordinary | ViewCommand::Joined => "update",
                 };
                 let mut report = Diagnostic::error(
                     SqlState::FEATURE_NOT_SUPPORTED,
@@ -359,22 +377,6 @@ impl WriteView {
             calls.extend(field.expression.called_functions());
             Some(field.expression.clone())
         };
-        // An outer check is still expressed in this view's column space.
-        // Its replacement must precede adding this layer's own predicate.
-        if let Some(fields) = &self.trigger_return {
-            for (_, conditions) in &mut checks.pending {
-                for expr in conditions {
-                    expr.substitute_columns(&mut |var, level| {
-                        let slot = var.catalog_id()?.0.checked_sub(1)? as usize;
-                        fields.iter().rev().find(|(i, _)| *i == slot && level == 0)
-                            .map(|(_, value)| value.clone())
-                    });
-                }
-            }
-            // The failing tuple belongs to the trigger's view. Never expose
-            // extra attributes of the table written by its function.
-            checks.trigger_columns = Some(self.columns.iter().filter_map(|c| c.target.ok()).collect());
-        }
         for (_, conditions) in checks.pending.iter_mut()
             .chain(visibility.iter_mut().flat_map(|checks| &mut checks.pending)) {
             for expr in conditions {
@@ -405,9 +407,7 @@ impl WriteView {
             return Err(sql_error::unsupported());
         }
         if self.rule.as_ref().is_some_and(|a| a.instead) {
-            // A rule rewrites the statement. A row trigger instead leaves
-            // the outer view's check on the tuple it returns.
-            if self.trigger_return.is_none() { checks.pending.clear(); }
+            checks.pending.clear();
             checks.cascade = false;
         } else if !matches!(write, BoundWrite::Delete { .. }) {
             checks.cascade |= self.check == Some(catalog::ViewCheckOption::Cascaded);
@@ -439,8 +439,8 @@ impl WriteView {
                     let conditions = self.filter.iter().cloned()
                         .map(|p| Expr::Predicate(Box::new(p))).collect();
                     visibility.pending.push((self.name.clone(), conditions));
-                } else if self.command != ViewCommand::Merge {
-                    // MERGE already selected these rows through the target
+                } else if !matches!(self.command, ViewCommand::Merge | ViewCommand::Joined) {
+                    // A join already selected these rows through the target
                     // view. Rechecking would execute volatile predicates twice.
                     let barrier = resolver.security_barrier(self.oid)?;
                     let mut later = Vec::new();
@@ -477,12 +477,10 @@ impl WriteView {
 #[derive(Default)]
 pub(super) struct ViewChecks {
     cascade: bool,
-    trigger_columns: Option<Vec<u64>>,
     pending: Vec<(String, Vec<Expr>)>,
 }
 
 pub(crate) struct ViewCheck {
-    pub trigger_columns: Option<Vec<u64>>,
     pub name: String,
     conditions: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
 }
@@ -515,7 +513,6 @@ impl ViewChecks {
             return Ok(Vec::new());
         }
         let slots: Vec<_> = columns.iter().map(|c| c.id).collect();
-        let trigger_columns = self.trigger_columns;
         // PostgreSQL reports the innermost failing view first.
         self.pending
             .into_iter()
@@ -531,7 +528,7 @@ impl ViewChecks {
                         Ok(codegen::row_expression(&expr, &slots)?)
                     })
                     .collect::<error::Result<_>>()?;
-                Ok(ViewCheck { name, conditions, trigger_columns: trigger_columns.clone() })
+                Ok(ViewCheck { name, conditions })
             })
             .collect()
     }

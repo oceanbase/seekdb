@@ -665,22 +665,19 @@ impl RowDetails {
 /// A partition can have a different physical column order. Describe the
 /// tuple in the statement target's order, keeping the leaf in the error.
 pub(crate) fn failing_row(details: &RowDetails, style: sql_types::postgres::DateStyle, table: &catalog::Relation, row: &[values::ScalarValue]) -> Option<String> {
-    failing_fields(details, style, table, row, None)
+    let columns = table.codec().columns();
+    let slots: Vec<_> = (0..columns.len()).collect();
+    let order = table.leaf_slots(&slots).ok()?;
+    failing_fields(details, style, columns, row, order.iter().copied(), Some(table))
 }
 
 pub(crate) fn failing_fields(
-    details: &RowDetails, style: sql_types::postgres::DateStyle, table: &catalog::Relation,
-    row: &[values::ScalarValue], fields: Option<&[u64]>,
+    details: &RowDetails, style: sql_types::postgres::DateStyle, columns: &[catalog_types::Column],
+    row: &[values::ScalarValue], order: impl Iterator<Item = usize>, table: Option<&catalog::Relation>,
 ) -> Option<String> {
-    let columns = table.codec().columns();
-    let slots: Vec<_> = match fields {
-        Some(ids) => ids.iter().map(|id| columns.iter().position(|c| c.id == *id)).collect::<Option<_>>()?,
-        None => (0..columns.len()).collect(),
-    };
-    let order = table.leaf_slots(&slots).ok()?;
     let mut values = Vec::new();
     let mut names = Vec::new();
-    for &slot in order.iter() {
+    for slot in order {
         let column = columns.get(slot)?;
         if column.visibility != catalog_types::ColumnVisibility::Visible {
             continue;
@@ -694,12 +691,12 @@ pub(crate) fn failing_fields(
             RowDetails::All => {}
         }
         let value = row.get(slot)?;
-        let text = if table.virtual_columns().contains(column.id) {
+        let text = if table.is_some_and(|t| t.virtual_columns().contains(column.id)) {
             "virtual".to_owned()
         } else {
             let ty = column.column_type.sql_type.builtin().or_else(|| {
                 // Named records already carry their PostgreSQL text representation.
-                table.record_fields().iter().any(|(i, _)| *i == slot)
+                table?.record_fields().iter().any(|(i, _)| *i == slot)
                     .then_some(sql_types::postgres::Oid::TEXT)
             })?;
             let text = scalar::diagnostic_value(value, ty).ok()?;

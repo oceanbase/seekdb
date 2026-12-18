@@ -20,6 +20,7 @@ mod membership;
 use super::{Access, Parameters, QueryRows, system_view};
 use crate::{WriteKind, session::write::WritePlan, write::WriteView};
 use catalog::{Relation, Resolver, TriggerEvent};
+use crate::write::{ModifyTarget, TriggerView};
 use error::Result;
 use query::{ColumnRef, Comparison, Expr, Predicate};
 use sql_types::postgres::identifier::quote;
@@ -321,6 +322,59 @@ fn conflict(
     Ok(())
 }
 
+/// A trigger may issue any number of SQL commands. EXPLAIN describes
+/// only the view scan that supplies OLD, never a guessed function body.
+fn triggered(
+    resolver: Resolver<'_, '_>,
+    plan: &WritePlan,
+    view: &TriggerView,
+    command: &str,
+    merge: bool,
+    verbose: bool,
+) -> Result<QueryRows> {
+    let alias = quote(view.name.clone());
+    let label = if verbose {
+        format!("{}.{alias}", ident(&view.metadata.schema)?)
+    } else { alias.clone() };
+    if !merge && matches!(plan.target.kind, WriteKind::Insert) {
+        let mut root = Tree::node(format!("{command} on {label}"));
+        root.child(Tree::node("Result"));
+        return Ok(root.rows());
+    }
+    let mut root = Tree::node(format!("{command} on {label} {alias}_1"));
+    let mut scan = Tree::node(format!("Subquery Scan on {alias}"));
+    let mut filters = view_filters(&plan.target.views, 0);
+    if !merge && plan.join.is_none() {
+        let terms = plan.target.terms.as_ref().ok_or_else(sql_error::invalid_row)?;
+        filters.extend_from_slice(&terms.filter);
+    }
+    let fields = view.metadata.columns.iter()
+        .map(|c| Ok((c.id, qualified(&alias, ident(&c.name)?))))
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    if !filters.is_empty() {
+        let terms = filters.iter().map(|p| render(resolver, &fields, &[], p)).collect::<Result<Vec<_>>>()?;
+        scan.detail(format!("Filter: {}", and(&terms)));
+    }
+    let source = resolver.view_source(view.metadata.id)?;
+    match source.relations.as_slice() {
+        [] => scan.child(Tree::node("Result")),
+        [query::RangeTableEntry::Table(r)] => {
+            let base = resolver.stored_relation(r)?;
+            if !base.is_view() {
+                let table = base.open_for_scan()?;
+                let range = if verbose { &table.name } else { "" };
+                scan.child(Scan::bind(resolver, &table, relation(&table, verbose), range, &source.filter)?.tree());
+            }
+        }
+        [query::RangeTableEntry::Generator { name, alias, .. }] => {
+            scan.child(Tree::node(format!("Function Scan on {} {}", ident(name)?, ident(alias)?)));
+        }
+        _ => {}
+    }
+    root.child(joined(plan, &alias, scan, &filters)?);
+    Ok(root.rows())
+}
+
 pub(super) fn describe(
     access: &Access<'_>,
     query: crate::QuerySource<'_>,
@@ -336,7 +390,6 @@ pub(super) fn describe(
     };
     let plan = WritePlan::compile(access, source, types)?;
     let target = &plan.target;
-    let table = access.resolve(&target.table)?;
     let terms = target.terms.as_deref().ok_or_else(sql_error::invalid_row)?;
     let resolver = access.resolver()?;
     let merge = query.node.merge_actions().is_some();
@@ -345,6 +398,11 @@ pub(super) fn describe(
         WriteKind::Delete => ("Delete", TriggerEvent::Delete),
         WriteKind::Insert => ("Insert", TriggerEvent::Insert),
     };
+    let command = if merge { "Merge" } else { command };
+    let table = match &target.table {
+        ModifyTarget::Table(id) => access.resolve(id)?,
+        ModifyTarget::View(view) => return triggered(resolver, &plan, view, command, merge, verbose),
+    };
     if !merge
         && matches!(event, TriggerEvent::Delete)
         && target.views.is_empty()
@@ -352,7 +410,6 @@ pub(super) fn describe(
     {
         return super::describe_delete(access, query, types);
     }
-    let command = if merge { "Merge" } else { command };
     let label = relation(&table, verbose);
     let name = quote(table.name.clone());
     let range = if verbose { name.as_str() } else { "" };
@@ -438,17 +495,12 @@ pub(super) fn describe(
         .first()
         .filter(|v| v.rule.as_ref().is_some_and(|r| r.instead))
     {
-        let trigger = view.trigger_return.is_some();
         let alias = quote(view.name.clone());
         let mut outer = view_filters(&target.views, 1);
         if !merge {
             outer.extend_from_slice(&terms.filter);
         }
-        let child = if trigger {
-            label.clone()
-        } else {
-            format!("{label} {name}_1")
-        };
+        let child = format!("{label} {name}_1");
         let mut sub = Tree::node(format!("Subquery Scan on {alias}"));
         let names = fields(&table, &alias)?;
         let where_terms = outer
@@ -459,23 +511,18 @@ pub(super) fn describe(
             sub.detail(format!("Filter: {}", and(&where_terms)));
         }
         sub.child(Scan::bind(resolver, &table, child, range, &view.filter)?.tree());
-        if trigger {
-            root = Tree::node(format!("{command} on {alias} {alias}_1"));
-            root.child(joined(&plan, &alias, sub, &filters)?);
-        } else {
-            let id = view
-                .rule
-                .as_ref()
-                .and_then(|r| r.key)
-                .ok_or_else(sql_error::unsupported)?
-                .0;
-            let mut join = Tree::node("Nested Loop");
-            join.child(
-                Scan::bind(resolver, &table, label, range, &[equality(&outer, id)?])?.tree(),
-            );
-            join.child(sub);
-            root.child(join);
-        }
+        let id = view
+            .rule
+            .as_ref()
+            .and_then(|r| r.key)
+            .ok_or_else(sql_error::unsupported)?
+            .0;
+        let mut join = Tree::node("Nested Loop");
+        join.child(
+            Scan::bind(resolver, &table, label, range, &[equality(&outer, id)?])?.tree(),
+        );
+        join.child(sub);
+        root.child(join);
         return Ok(root.rows());
     }
     if let Some(join) = &plan.join {
@@ -498,7 +545,7 @@ pub(super) fn describe(
         }
         if let Some(other) = &join.other {
             let family = std::iter::once(Ok(table.clone()))
-                .chain(plan.children.iter().map(|c| access.resolve(&c.table)))
+                .chain(plan.children.iter().map(|c| access.resolve(c.table.stored()?)))
                 .collect::<Result<Vec<_>>>()?;
             for (i, member) in family.iter().enumerate().filter(|_| family.len() > 1) {
                 root.detail(format!(
@@ -581,8 +628,15 @@ impl Join {
             (pair.0.relation.0 == target_slot && pair.1.relation.0 == source_slot).then_some(pair)
         })?;
         let key = WriteView::base_id(&target.views, dest.catalog_id()?.0)?;
-        let base = access.resolve(&target.table).ok()?;
-        let field = base.codec().columns().iter().find(|c| c.id == key)?;
+        let table;
+        let columns = match &target.table {
+            ModifyTarget::Table(id) => {
+                table = access.resolve(id).ok()?;
+                table.codec().columns()
+            }
+            ModifyTarget::View(view) => &view.metadata.columns,
+        };
+        let field = columns.iter().find(|c| c.id == key)?;
         let mut join = Self {
             key,
             left: ident(&field.name).ok()?,

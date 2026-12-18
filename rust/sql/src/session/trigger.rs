@@ -21,8 +21,53 @@ use engine::Transaction;
 use std::borrow::Cow;
 use values::ScalarValue;
 
+/// The function receives the logical row type of its target. A view
+/// never acquires a heap descriptor just to construct OLD and NEW.
+#[derive(Clone, Copy)]
+pub(crate) enum Target<'a> {
+    Table(&'a Relation),
+    View(&'a crate::write::TriggerView),
+}
+
+impl<'a> Target<'a> {
+    pub(super) fn oid(self) -> catalog::Oid {
+        match self {
+            Self::Table(t) => t.oid(),
+            Self::View(v) => v.metadata.id,
+        }
+    }
+
+    pub(super) fn name(self) -> &'a str {
+        match self {
+            Self::Table(t) => &t.name,
+            Self::View(v) => &v.name,
+        }
+    }
+
+    pub(super) fn schema(self) -> error::Result<&'a str> {
+        match self {
+            Self::Table(t) => Ok(&t.schema_name),
+            Self::View(v) => Ok(std::str::from_utf8(&v.metadata.schema)?),
+        }
+    }
+
+    pub(super) fn columns(self) -> &'a [catalog_types::Column] {
+        match self {
+            Self::Table(t) => t.codec().columns(),
+            Self::View(v) => &v.metadata.columns,
+        }
+    }
+
+    fn triggers(self) -> &'a [TriggerDescriptor] {
+        match self {
+            Self::Table(t) => t.triggers(),
+            Self::View(v) => &v.triggers,
+        }
+    }
+}
+
 pub(super) struct Call<'a> {
-    pub table: &'a Relation,
+    pub table: Target<'a>,
     pub trigger: &'a TriggerDescriptor,
     pub event: TriggerEvent,
     pub old: Option<&'a [ScalarValue]>,
@@ -42,8 +87,7 @@ impl Session {
     pub(crate) fn trigger_row<'a>(
         &self,
         tx: &Transaction,
-        table: &Relation,
-        timing: TriggerTiming,
+        table: Target<'_>,
         old: Option<&'a [ScalarValue]>,
         new: Option<&'a [ScalarValue]>,
         assigned: &[u64],
@@ -56,15 +100,25 @@ impl Session {
             (None, None) => return Err(sql_error::invalid_row()),
         };
         let mut candidate = Cow::Borrowed(input);
+        let timing = match table {
+            Target::Table(_) => TriggerTiming::Before,
+            Target::View(_) => TriggerTiming::InsteadOf,
+        };
         let mut triggers = table
-            .row_triggers(event)
-            .filter(|t| t.timing() == timing && t.matches_columns(event, assigned))
+            .triggers()
+            .iter()
+            .filter(|t| {
+                t.row_level()
+                    && t.fires_on(event)
+                    && t.timing() == timing
+                    && t.matches_columns(event, assigned)
+            })
             .peekable();
         if triggers.peek().is_none() {
             return Ok(Some(candidate));
         }
         if new.is_some() && timing == TriggerTiming::Before {
-            for (slot, column) in table.codec().columns().iter().enumerate() {
+            for (slot, column) in table.columns().iter().enumerate() {
                 if column.generated {
                     candidate.to_mut()[slot] = ScalarValue::NULL;
                 }
@@ -73,7 +127,10 @@ impl Session {
         for trigger in triggers {
             let current = new.map(|_| candidate.as_ref());
             if let Some(condition) = &trigger.condition {
-                if !self.trigger_condition(tx, table, old, current, condition)? {
+                let Target::Table(relation) = table else {
+                    return Err(catalog::Error::InvalidCatalog.into());
+                };
+                if !self.trigger_condition(tx, relation, old, current, condition)? {
                     continue;
                 }
             }
@@ -98,7 +155,9 @@ impl Session {
                     let Some(original) = old else { return Ok(None) };
                     candidate = Cow::Borrowed(original);
                 }
-                Returned::Tuple(row) => candidate = Cow::Owned(row),
+                // DELETE uses the returned tuple only as a proceed/skip flag.
+                Returned::Tuple(row) if new.is_some() => candidate = Cow::Owned(row),
+                Returned::Tuple(_) => {}
             }
         }
         Ok(Some(candidate))
@@ -129,7 +188,7 @@ impl Session {
             self.invoke_trigger(
                 writer.tx,
                 Call {
-                    table,
+                    table: Target::Table(table),
                     trigger,
                     event,
                     old: None,
@@ -160,7 +219,7 @@ impl Session {
             self.invoke_trigger(
                 tx,
                 Call {
-                    table: &table,
+                    table: Target::Table(&table),
                     trigger,
                     event,
                     old: None,
@@ -196,7 +255,7 @@ impl AfterRow {
             .nth(self.trigger)
             .ok_or(catalog::Error::InvalidCatalog)?;
         let call = Call {
-            table: &self.table,
+            table: Target::Table(&self.table),
             trigger,
             event: self.event,
             old: self.old.as_deref(),

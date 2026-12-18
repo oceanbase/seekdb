@@ -25,6 +25,10 @@ use variables::{Key, Value as Setting};
 use super::{compile_write, Reply, Session};
 use crate::rows::{Access, Writer};
 
+use super::trigger::Target;
+use crate::write::{ModifyTarget, WriteInput};
+
+mod view;
 mod conflict;
 pub(super) mod cte;
 use conflict::Conflict;
@@ -146,25 +150,22 @@ fn guard_image(expr: query::Expr, slot: usize) -> query::Expr {
 /// Translate output fields of nested views to the final base-row image.
 /// The write already applied the view filters. Reapplying them here would
 /// hide rows that were just updated out of the view.
-fn returned_field(source: &query::RangeTableEntry<'_>, var: query::Var, views: &[crate::write::WriteView]) -> Option<query::Expr> {
+fn returned_field(source: &query::RangeTableEntry<'_>, var: query::Var, stop: Option<catalog::Oid>) -> Option<query::Expr> {
     use query::{ColumnRef, Expr, RangeTableEntry};
-    let RangeTableEntry::View { query, .. } = source else {
+    let RangeTableEntry::View { query, table } = source else {
         return Some(Expr::Column(ColumnRef::Column(var)));
     };
+    if stop == Some(table.id) {
+        return Some(Expr::Column(ColumnRef::Column(var)));
+    }
     let [base] = query.relations.as_slice() else { return None };
     let index = usize::try_from(var.catalog_id()?.0).ok()?.checked_sub(1)?;
-    let (layer, inner) = views.split_last().map_or((None, views), |(layer, inner)| (Some(layer), inner));
-    if let Some(fields) = layer.and_then(|v| v.trigger_return.as_ref()) {
-        if let Some((_, value)) = fields.iter().rev().find(|(slot, _)| *slot == index) {
-            return Some(value.clone());
-        }
-    }
     let mut field = query.scalar_projection(index)?;
     let mut invalid = false;
     field.substitute_columns(&mut |mut child, level| {
         let result = if level == 0 && child.relation.0 == 0 {
             child.relation = var.relation;
-            returned_field(base, child, inner)
+            returned_field(base, child, stop)
         } else { None };
         invalid |= result.is_none();
         result
@@ -175,10 +176,15 @@ fn returned_field(source: &query::RangeTableEntry<'_>, var: query::Var, views: &
 impl Returning {
     fn bind(
         access: &Access<'_>, query: crate::QuerySource<'_>, types: binding::state::Parameters<'_>,
-        table: &catalog::Relation, kind: &crate::WriteKind, inputs: &mut Vec<query::TargetEntry<'_>>,
-        missing_source: bool, views: &[crate::write::WriteView],
+        target: &crate::CompiledWrite<crate::rows::BindingId>, inputs: &mut Vec<query::TargetEntry<'_>>,
+        missing_source: bool,
     ) -> error::Result<Self> {
-        let mut slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
+        let kind = &target.kind;
+        let (mut slots, stop): (Vec<_>, _) = match &target.table {
+            ModifyTarget::Table(id) => (access.resolve(id)?.codec().columns().iter().map(|c| c.id).collect(), None),
+            ModifyTarget::View(view) => (view.metadata.columns.iter().map(|c| c.id).collect(), Some(view.metadata.id)),
+        };
+        let image_width = slots.len();
         let purpose = if matches!(kind, crate::WriteKind::Insert) {
             slots.push(catalog::XMAX_COLUMN);
             crate::select::SelectPurpose::InsertReturning(types)
@@ -202,7 +208,6 @@ impl Returning {
             }
         }
         slots.extend([catalog::XMIN_COLUMN, catalog::TABLE_OID_COLUMN]);
-        let image_width = table.codec().columns().len();
         let image_start = slots.len();
         if !images.is_empty() {
             // The final two slots distinguish an absent image from a row
@@ -244,9 +249,7 @@ impl Returning {
                         return None;
                     }
                     let flag = presence(var.relation);
-                    let original = matches!(kind, crate::WriteKind::Delete)
-                        || (flag.is_some() && source.visible_name() == b"old");
-                    let result = returned_field(source, var, if original { &[] } else { views });
+                    let result = returned_field(source, var, stop);
                     invalid |= result.is_none();
                     match flag {
                         Some(slot) if whole.is_none() => Some(guard_image(result?, slot)),
@@ -355,13 +358,12 @@ impl WritePlan {
             }
             let mut plan = Self::compile(access, mutation, types)?;
             if !plan.children.is_empty() { return Err(sql_error::unsupported()); }
-            let table = access.resolve(&plan.target.table)?;
-            plan.returning = Some(Returning::bind(access, query, types, &table, &plan.target.kind, &mut Vec::new(), false, &plan.target.views)?);
+            plan.returning = Some(Returning::bind(access, query, types, &plan.target, &mut Vec::new(), false)?);
             return Ok(plan);
         }
         if let Some((keys, insert)) = write.node.conflict_target() {
             let mut plan = Self::compile(access, crate::WriteSource { node: &insert, ..write }, types)?;
-            let table = access.resolve(&plan.target.table)?;
+            let table = access.resolve(plan.target.table.stored()?)?;
             plan.conflict = Some(Conflict::compile(access, write, &table, keys, &plan, types)?);
             return Ok(plan);
         }
@@ -388,13 +390,13 @@ impl WritePlan {
         types: binding::state::Parameters<'_>, locator: bool,
     ) -> error::Result<Vec<crate::CompiledWrite<crate::rows::BindingId>>> {
         if family.is_empty() { return Ok(Vec::new()); }
-        let parent = access.resolve(&root.table)?;
+        let parent = access.resolve(root.table.stored()?)?;
         family.into_iter().map(|member| {
             let name = crate::TableReference {
                 schema: Some(member.schema_name.as_bytes()), name: member.name.as_bytes(),
             };
             let mut table = access.inherited_write(name)?;
-            if table.handle.version != member.version() {
+            if table.handle.stored()?.version != member.version() {
                 return Err(engine::TransactionError::Outcome(TxFailure::StaleSchema).into());
             }
             table.catalog.schema = parent.schema_name.as_bytes().to_vec();
@@ -442,18 +444,25 @@ impl WritePlan {
             _ => return Err(sql_error::unsupported()),
         };
         let command = if write.node.is_merge_action() { crate::write::ViewCommand::Merge }
-            else { crate::write::ViewCommand::Ordinary };
+            else { crate::write::ViewCommand::Joined };
         let mut family = Vec::new();
         let mut table = access.joined_target((&target).into(), &kind, command, &mut family)?;
         if target.only && table.views.is_empty() { family.clear(); }
-        let relation = access.resolve(&table.handle)?;
-        let locator = crate::rows::heap_locator(&relation);
-        let (key, nulls_not_distinct) = if let Some(mut field) = locator.clone() {
-            table.catalog.columns.push(field.clone());
-            for layer in &mut table.views { field = layer.add_locator(field); }
-            (vec![crate::rows::HEAP_LOCATOR], false)
-        } else {
-            write_key(&relation)?
+        let relation;
+        let (key, nulls_not_distinct, locator) = match &table.handle {
+            ModifyTarget::View(_) => (vec![], false, None),
+            ModifyTarget::Table(id) => {
+                relation = access.resolve(id)?;
+                if let Some(column) = crate::rows::heap_locator(&relation) {
+                    table.catalog.columns.push(column.clone());
+                    let mut field = column.clone();
+                    for layer in &mut table.views { field = layer.add_locator(field); }
+                    (vec![crate::rows::HEAP_LOCATOR], false, Some(column))
+                } else {
+                    let (key, nulls) = write_key(&relation)?;
+                    (key, nulls, None)
+                }
+            }
         };
         let (select, mutation) = write.node.joined_write_plans(&key, nulls_not_distinct, locator.is_some()).ok_or_else(sql_error::unsupported)?;
         let input = crate::QuerySource { node: &select, source: write.source, settings: write.settings };
@@ -489,7 +498,7 @@ impl WritePlan {
         if let Some((column, _)) = &locator {
             analyzed.query.projection[0].sql_type = Some(column.column_type.sql_type.clone());
         }
-        analyzed.write_locator = locator;
+        analyzed.write_input = locator.map(|(column, inherited)| WriteInput::Heap { column, inherited });
         let output = &mut analyzed.query.projection;
         let projected = output.iter().map(|column| match &column.expression {
             query::Expr::Null => None,
@@ -498,6 +507,11 @@ impl WritePlan {
             _ => column.sql_type.clone(),
         }).collect::<Vec<_>>();
         let target = target(&projected)?;
+        if let ModifyTarget::View(view) = &target.table {
+            if !matches!(target.kind, crate::WriteKind::Insert) {
+                analyzed.write_input = Some(WriteInput::View(view.metadata.clone()));
+            }
+        }
         let lookup = binding::state::Binder::new(resolver, types);
         for ((column, known), assigned) in output.iter_mut().zip(&projected).zip(target.parameter_types(projected.len())) {
             if known.is_none() {
@@ -507,8 +521,7 @@ impl WritePlan {
             }
         }
         let returning = if let Some(query) = returning {
-            let table = access.resolve(&target.table)?;
-            Some(Returning::bind(access, query, types, &table, &target.kind, output, missing_source, &target.views)?)
+            Some(Returning::bind(access, query, types, &target, output, missing_source)?)
         } else {
             None
         };
@@ -575,7 +588,7 @@ impl WritePlan {
         &self,
         access: &Access<'_>,
         writer: &mut Writer<'_>,
-        table: &catalog::Relation,
+        target: Target<'_>,
         parameters: &[ScalarValue],
         eval: scalar::EvalContext<'_>,
         control: ExecContext<'_>,
@@ -584,6 +597,26 @@ impl WritePlan {
         let mut affected = std::collections::HashSet::new();
         let external = parameters;
         let mut apply = |parameters: &[ScalarValue]| {
+            let table = match target {
+                Target::View(view) => {
+                    let (input, old) = if self.source.is_some() && !matches!(self.target.kind, crate::WriteKind::Insert) {
+                        let width = view.metadata.columns.len();
+                        let split = parameters.len().checked_sub(width).ok_or_else(sql_error::invalid_row)?;
+                        let (params, image) = parameters.split_at(split);
+                        (params, Some(image))
+                    } else {
+                        (parameters, None)
+                    };
+                    let width = self.returning.as_ref().map_or(0, |output| output.source_width);
+                    let split = input.len().checked_sub(width).ok_or_else(sql_error::invalid_row)?;
+                    let (mutation, captured) = input.split_at(split);
+                    let mut rows = view::ViewRows {
+                        writer, access, checks: &self.target.checks, eval, control, old, captured,
+                    };
+                    return executor::execute_write(&self.target.operation, mutation, &mut rows, view, eval, control);
+                }
+                Target::Table(table) => table,
+            };
             if let Some(conflict) = &self.conflict {
                 let executor::plan::write::WriteOperation::Insert { rows, .. } = &self.target.operation else {
                     return Err(sql_error::unsupported());
@@ -616,7 +649,7 @@ impl WritePlan {
             Ok(result)
         };
         let Some(source) = &self.source else {
-            return apply(parameters).map(|(_,n)|n);
+            return apply(parameters).map(|counts| self.target.affected(counts));
         };
         // A join can emit the same target more than once. Finish the scan
         // before changing its inputs, including for self joins.
@@ -637,8 +670,13 @@ impl WritePlan {
                         }
                         continue;
                     }
-                    let (_, n) = apply(&row)?;
-                    changed += n;
+                    if matches!(target, Target::View(_)) && !matches!(self.target.kind, crate::WriteKind::Insert) {
+                        // Two matches with equal view attributes represent two
+                        // calls. There is no physical row identity to deduplicate.
+                        pending.push(row);
+                        continue;
+                    }
+                    changed += self.target.affected(apply(&row)?);
                 }
             }
             Ok(())
@@ -646,7 +684,7 @@ impl WritePlan {
         let first = merge.as_ref().map_or(0, |state| state.locators.len());
         for row in pending {
             let (matched, written) = apply(&row)?;
-            if written != 0 && self.returning.is_some() && crate::rows::heap_locator(table).is_some() {
+            if written != 0 && self.returning.is_some() && matches!(target, Target::Table(table) if crate::rows::heap_locator(table).is_some()) {
                 if let Some(state) = &mut merge {
                     let locator = row[0].as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                     state.locators.push(row_store::key(locator));
@@ -654,7 +692,7 @@ impl WritePlan {
             }
             changed += if matches!(self.target.kind, crate::WriteKind::Delete) { written } else { matched };
         }
-        if let Some(state) = merge {
+        if let (Some(state), Target::Table(table)) = (merge, target) {
             if state.locators.len() > first && !table.indexes().is_empty() {
                 writer.engine.heap_scan_positions(table.leaf()?.base.tablet, &mut state.locators[first..]);
             }
@@ -896,55 +934,68 @@ impl Session {
         if writer.tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
         }
-        let table = access.resolve(&plan.target.table)?;
+        let relation;
+        let destination = match &plan.target.table {
+            ModifyTarget::Table(id) => {
+                relation = access.resolve(id)?;
+                Target::Table(&relation)
+            }
+            ModifyTarget::View(view) => Target::View(view),
+        };
+        let width = destination.columns().len();
         writer.details = plan.target.details.clone();
         let (event, tag) = match plan.target.kind {
             crate::WriteKind::Insert => (catalog::TriggerEvent::Insert, "INSERT"),
             crate::WriteKind::Delete => (catalog::TriggerEvent::Delete, "DELETE"),
             crate::WriteKind::Update => (catalog::TriggerEvent::Update, "UPDATE"),
         };
-        let catalog = self.instance.catalog()?;
         let mut changed = 0;
-        let mut routed = std::collections::BTreeMap::<catalog::Oid, Vec<Vec<ScalarValue>>>::new();
-        let inherited_join = !plan.children.is_empty() && plan.source.is_some();
-        for (index, target) in std::iter::once(&plan.target).chain(&plan.children).enumerate() {
-            let child;
-            let relation = if index == 0 {
-                &table
-            } else {
-                child = access.resolve(&target.table)?;
-                &child
-            };
-            writer.row_actions.clear();
-            writer.bind_transitions(&table, relation, event)?;
-            writer.prepare_references(catalog, relation)?;
-            self.prepare_row_actions(access, writer, relation, event, Some(&target.table))?;
-            if index == 0 {
-                self.fire_triggers(writer, &table, event, true, pending)?;
-            }
-            changed += functions.evaluate(|eval| {
-                let result = if inherited_join {
-                    if index == 0 {
-                        routed = plan.route_inherited_rows(access, parameters, eval, control, merge.as_deref_mut())?;
-                    }
-                    let mut count = 0;
-                    for row in routed.remove(&relation.oid()).unwrap_or_default() {
-                        count += target.affected(target.execute(writer, relation, &row, eval, control)?);
-                    }
-                    Ok(count)
-                } else if index == 0 {
-                    plan.execute(access, writer, relation, parameters, eval, control, merge.as_deref_mut())
+        if let Target::Table(table) = destination {
+            let catalog = self.instance.catalog()?;
+            let mut routed = std::collections::BTreeMap::<catalog::Oid, Vec<Vec<ScalarValue>>>::new();
+            let inherited_join = !plan.children.is_empty() && plan.source.is_some();
+            for (index, target) in std::iter::once(&plan.target).chain(&plan.children).enumerate() {
+                let child;
+                let relation = if index == 0 {
+                    table
                 } else {
-                    target.execute(writer, relation, parameters, eval, control)
-                        .map(|counts| target.affected(counts))
+                    child = access.resolve(target.table.stored()?)?;
+                    &child
                 };
-                result.map_err(|error| crate::diagnostic::with_assignment_target(error, relation))
-            })?;
-            writer.fire_after_rows()?;
-            self.finish_writes(access, writer, pending)?;
+                writer.row_actions.clear();
+                writer.bind_transitions(table, relation, event)?;
+                writer.prepare_references(catalog, relation)?;
+                self.prepare_row_actions(access, writer, relation, event, Some(target.table.stored()?))?;
+                if index == 0 {
+                    self.fire_triggers(writer, table, event, true, pending)?;
+                }
+                changed += functions.evaluate(|eval| {
+                    let result = if inherited_join {
+                        if index == 0 {
+                            routed = plan.route_inherited_rows(access, parameters, eval, control, merge.as_deref_mut())?;
+                        }
+                        let mut count = 0;
+                        for row in routed.remove(&relation.oid()).unwrap_or_default() {
+                            count += target.affected(target.execute(writer, relation, &row, eval, control)?);
+                        }
+                        Ok(count)
+                    } else if index == 0 {
+                        plan.execute(access, writer, destination, parameters, eval, control, merge.as_deref_mut())
+                    } else {
+                        target.execute(writer, relation, parameters, eval, control)
+                            .map(|counts| target.affected(counts))
+                    };
+                    result.map_err(|error| crate::diagnostic::with_assignment_target(error, relation))
+                })?;
+                writer.fire_after_rows()?;
+                self.finish_writes(access, writer, pending)?;
+            }
+            if !routed.is_empty() { return Err(TxFailure::StaleSchema.into()); }
+            self.fire_triggers(writer, table, event, false, pending)?;
+        } else {
+            changed = functions.evaluate(|eval| plan.execute(access, writer, destination, parameters, eval, control, merge))?;
+            pending.append(std::mem::take(&mut writer.trigger_checks));
         }
-        if !routed.is_empty() { return Err(TxFailure::StaleSchema.into()); }
-        self.fire_triggers(writer, &table, event, false, pending)?;
         let returned = if let Some(output) = plan.returning {
             let images = writer.returned.take().ok_or_else(sql_error::invalid_row)?;
             let project = |image: values::Row, action, old_xmin: Option<u32>, leaf: catalog::Oid, system: bool| -> error::Result<values::Row> {
@@ -962,7 +1013,8 @@ impl Session {
                 };
                 if system {
                     let slot = values.len();
-                    crate::rows::append_system_columns(&table, &mut values)?;
+                    let Target::Table(table) = destination else { return Err(sql_error::unsupported()) };
+                    crate::rows::append_system_columns(table, &mut values)?;
                     values[slot] = ScalarValue::bigint(leaf.into());
                     values.push(xmin.clone());
                 }
@@ -972,16 +1024,15 @@ impl Session {
                         catalog::TriggerEvent::Update => writer.tx.id() as u32,
                         _ => return Err(sql_error::invalid_row()),
                     };
-                    let slot = if system { values.len() } else { table.codec().columns().len() };
+                    let slot = if system { values.len() } else { width };
                     values.insert(slot, ScalarValue::bigint(i64::from(xmax)));
                 }
                 if !system {
                     // Joined writes append captured source columns after the target.
-                    let slot = table.codec().columns().len() + usize::from(insert);
+                    let slot = width + usize::from(insert);
                     values.insert(slot, xmin);
                     values.insert(slot + 1, ScalarValue::bigint(leaf.into()));
                     if output.images {
-                        let width = table.codec().columns().len();
                         let flags = slot + 2 + width * 2;
                         if matches!(action, catalog::TriggerEvent::Update) {
                             if let Some(rule) = plan.target.views.iter().find_map(|view| view.rule.as_ref()) {
