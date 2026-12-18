@@ -71,9 +71,17 @@ impl Session {
             if node.contains_query_lock() {
                 let select = node.as_query().ok_or_else(sql_error::unsupported)?;
                 let table = self.cursor_table(select.sources())?;
-                if table.primary_name.is_some() && !table.has_descendants() {
-                    let codec = table.codec();
-                    let key = &codec.columns()[codec.primary_slot()];
+                let codec = table.codec();
+                let key = if table.primary_name.is_some() {
+                    Some(codec.primary_slot())
+                } else {
+                    table.indexes().iter().find(|index| index.primary)
+                        .and_then(|index| table.index_target(index.oid).ok())
+                        .and_then(|target| table.unique_key(target.tablet)?.1)
+                        .and_then(|slots| match slots.as_slice() { [slot] => Some(*slot), _ => None })
+                };
+                if let Some(slot) = key.filter(|_| !table.has_descendants()) {
+                    let key = &codec.columns()[slot];
                     if let Some(slot) = columns.iter().position(|c|
                         !c.computed && (c.original_name == key.name || (c.original_name.is_empty() && c.name == key.name))) {
                         position = Some(Position {

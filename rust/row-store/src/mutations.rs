@@ -186,6 +186,10 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
         self.insert_row(table, row, false, None).map(drop)
     }
 
+    pub fn insert_returning_key(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<[u8; 8], Error> {
+        self.insert_row(table, row, false, None)
+    }
+
     pub fn insert_rewritten(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
         self.insert_rewritten_with_notice(table, row, None)
     }

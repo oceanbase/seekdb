@@ -170,6 +170,7 @@ enum Storage {
 }
 
 pub struct IndexDescriptor {
+    pub primary: bool,
     pub exclusion_fields: Vec<String>,
     pub timing: crate::ConstraintTiming,
     pub exclusion: bool,
@@ -268,6 +269,7 @@ impl Table {
                 }
             }
             indexes.push(IndexDescriptor {
+                primary: index.primary,
                 exclusion_fields,
                 timing: index.timing,
                 exclusion: index.exclusion,

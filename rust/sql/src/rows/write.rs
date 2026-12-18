@@ -326,9 +326,9 @@ impl StatementRows<'_, '_> {
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
         let leaf = storage.leaf()?;
         check_policy(target, storage, row)?;
-        let insert = || self.writer.rows.insert(leaf, row);
+        let insert = || self.writer.rows.insert_returning_key(leaf, row);
         let diagnostic = |error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, storage, row);
-        if let Some(targets) = arbiters {
+        let physical_key = if let Some(targets) = arbiters {
             if targets.is_empty() {
                 if let Some(key) = storage.indexes().iter().find(|i| i.timing != catalog::ConstraintTiming::Immediate) {
                     return Err(crate::diagnostic::deferred_arbiter(storage, key));
@@ -337,17 +337,18 @@ impl StatementRows<'_, '_> {
             // The base row and earlier index entries may already be staged
             // when a later unique index reports a conflict.
             let result = self.writer.engine.with_savepoint(self.writer.tx, || insert().map_err(error::Error::from));
-            if let Err(error) = result {
-                return match error.downcast::<row_store::Error>() {
+            match result {
+                Ok(key) => key,
+                Err(error) => return match error.downcast::<row_store::Error>() {
                     Ok(row_store::Error::DuplicateKey { tablet } | row_store::Error::ExclusionConflict { tablet, .. })
                         if targets.is_empty() || targets.contains(&tablet) => Ok(false),
                     Ok(other) => Err(diagnostic(other)),
                     Err(other) => Err(other),
-                };
+                },
             }
         } else {
-            insert().map_err(diagnostic)?;
-        }
+            insert().map_err(diagnostic)?
+        };
         self.writer.trigger_checks.record_indexes(self.writer.resolver, storage, &self.writer.details, self.writer.date_style)?;
         self.check_view(storage, row)?;
         let image = storage.parent_values(row)?;
@@ -358,6 +359,9 @@ impl StatementRows<'_, '_> {
         self.writer.queue_after_row(target, storage, catalog::TriggerEvent::Insert, None, Some(row), &[])?;
         if let Some(rows) = &mut self.writer.returned {
             let mut values = image.into_owned();
+            if super::has_heap_locator(target) {
+                values[0] = ScalarValue::bigint(row_store::LocatorBitmap::locator(&physical_key)?);
+            }
             if self.writer.return_images {
                 let width = values.len();
                 values.resize(2 * width, ScalarValue::NULL);

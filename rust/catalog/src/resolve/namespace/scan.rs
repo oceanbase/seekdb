@@ -161,10 +161,16 @@ impl ScanSource {
                     .in_schema(&namespace)
             }
         };
-        if self.descendants && !only {
-            reader.with_descendants(root)
-        } else {
+        if !self.descendants {
             Ok(root)
+        } else if only {
+            // ONLY still has the inherited layout chosen at bind time,
+            // without a CTID slot. Restrict the family to its root.
+            let mut root = root;
+            root.family = Some(vec![root.clone()].into());
+            Ok(root)
+        } else {
+            reader.with_descendants(root)
         }
     }
 }

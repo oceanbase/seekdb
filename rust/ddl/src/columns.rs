@@ -324,7 +324,7 @@ impl<'a> Alteration<'a> {
                 if column.lifetime.contains(self.schema.generation) && column.definition.nullable
                     && keys.contains(&column.definition.storage.id)
                 {
-                    return Err(catalog::Error::RequiredByPrimaryKey.into());
+                    return Err(catalog::Error::PrimaryColumnRequired(String::from_utf8_lossy(&column.definition.name).into()).into());
                 }
             }
         }

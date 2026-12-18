@@ -6,7 +6,7 @@ related AS (UPDATE alerts s SET seen=true FROM chosen c WHERE s.grp=c.grp AND s.
 UPDATE alerts a SET seen=true WHERE a.id=1 RETURNING a.id,a.seen,(SELECT count(*) FROM related)::bigint AS changed;
 SELECT * FROM alerts ORDER BY id;
 UPDATE alerts SET seen=false WHERE id=99 RETURNING id,(SELECT grp FROM alerts);
-UPDATE alerts a SET grp=grp+10 WHERE id IN (1,3) RETURNING a.id,a.grp,(SELECT count(*) FROM alerts old WHERE old.grp=a.grp) AS old_total;
+WITH changed AS (UPDATE alerts a SET grp=grp+10 WHERE id IN (1,3) RETURNING a.id,a.grp,(SELECT count(*) FROM alerts old WHERE old.grp=a.grp) AS old_total) SELECT * FROM changed ORDER BY id;
 --error 21000
 DELETE FROM alerts WHERE id=1 RETURNING id,(SELECT grp FROM alerts);
 SELECT count(*) AS remaining FROM alerts;
