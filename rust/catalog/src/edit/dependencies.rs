@@ -772,7 +772,7 @@ impl DependencyClosure<'_> {
         } else if dropping_schema || dropping_extension {
             order.sort_by_key(|o| o.object_id);
         }
-        if dropping_schema {
+        if dropping_schema || roots.iter().all(|r| r.class_id == Class::DEF.oid && r.sub_id == 0) {
             self.order_external_views(&mut order, roots)?;
         }
         for object in order {
