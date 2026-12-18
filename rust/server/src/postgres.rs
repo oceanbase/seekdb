@@ -425,10 +425,7 @@ impl QueryHandler {
         if reply.is_ok() {
             output.report(&mut session).map_err(errors::query_error)?;
         }
-        for notice in session.drain_notices() {
-            output.notice(notice).map_err(errors::query_error)?;
-        }
-        match reply {
+        let result = match reply {
             Ok(Reply::Empty) => Ok(Response::EmptyQuery),
             Ok(Reply::Copy(copy)) => self.start_copy(&mut session, *copy),
             Ok(Reply::Rows) => Ok(Response::Execution(
@@ -446,7 +443,12 @@ impl QueryHandler {
             }
             Ok(reply) => Ok(response(reply)),
             Err(error) => Err(errors::query_error(error)),
+        };
+        // File COPY executes during start_copy and can itself raise notices.
+        for notice in session.drain_notices() {
+            output.notice(notice).map_err(errors::query_error)?;
         }
+        result
     }
 }
 

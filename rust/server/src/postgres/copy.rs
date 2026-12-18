@@ -164,7 +164,14 @@ impl CopyHandler for QueryHandler {
         C::Error: Debug,
         PgWireError: From<C::Error>,
     {
-        let tag = Tag::new("COPY").with_rows(self.finish_input()? as usize);
+        let rows = self.finish_input();
+        // Do not hold the session guard across socket writes. Send any
+        // notices before both CommandComplete and a possible ErrorResponse.
+        let notices = self.session.lock().unwrap().drain_notices().collect::<Vec<_>>();
+        for notice in notices {
+            client.feed(PgWireBackendMessage::NoticeResponse(output::notice_message(notice))).await?;
+        }
+        let tag = Tag::new("COPY").with_rows(rows? as usize);
         client
             .send(PgWireBackendMessage::CommandComplete(tag.into()))
             .await?;

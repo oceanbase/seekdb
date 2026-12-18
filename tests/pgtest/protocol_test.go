@@ -33,13 +33,23 @@ import (
 
 func connect(t *testing.T) (context.Context, *pgconn.PgConn) {
 	t.Helper()
+	return connectNotices(t, nil)
+}
+
+func connectNotices(t *testing.T, notice pgconn.NoticeHandler) (context.Context, *pgconn.PgConn) {
+	t.Helper()
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		t.Fatal("set DATABASE_URL to an isolated PostgreSQL or SeekDB database")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	conn, err := pgconn.Connect(ctx, dsn)
+	config, err := pgconn.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.OnNotice = notice
+	conn, err := pgconn.ConnectConfig(ctx, config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,4 +332,49 @@ func TestCopyHeapColumns(t *testing.T) {
 	if !slices.Equal(got, []string{"1|alpha|f", "2|beta|t"}) {
 		t.Fatalf("COPY returned %v", got)
 	}
+}
+
+// Notices belong to the COPY command, even if a later row aborts it.
+func TestCopyTriggerNotices(t *testing.T) {
+	var notices []string
+	ctx, c := connectNotices(t, func(_ *pgconn.PgConn, n *pgconn.Notice) {
+		notices = append(notices, n.Severity+" "+n.Message)
+	})
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := c.Exec(ctx, sql).ReadAll(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`BEGIN;
+CREATE TABLE notice_input (a int);
+CREATE FUNCTION announce() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE '% %', TG_WHEN,TG_LEVEL;
+  IF NEW.a=3 THEN RAISE EXCEPTION 'bad row'; END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER start_load BEFORE INSERT ON notice_input FOR EACH STATEMENT EXECUTE FUNCTION announce();
+CREATE TRIGGER load BEFORE INSERT ON notice_input FOR EACH ROW EXECUTE FUNCTION announce();
+CREATE TRIGGER end_load AFTER INSERT ON notice_input FOR EACH STATEMENT EXECUTE FUNCTION announce();`)
+	copyRows := func(data string, success bool, want ...string) {
+		t.Helper()
+		notices = nil
+		_, err := c.CopyFrom(ctx, strings.NewReader(data), "COPY notice_input FROM STDIN")
+		if (err == nil) != success || !slices.Equal(notices, want) {
+			t.Fatalf("copy returned %v notices %q, want %q", err, notices, want)
+		}
+	}
+	copyRows("1\n", true, "NOTICE BEFORE STATEMENT", "NOTICE BEFORE ROW", "NOTICE AFTER STATEMENT")
+	exec("SAVEPOINT safe")
+	copyRows("2\n3\n", false, "NOTICE BEFORE STATEMENT", "NOTICE BEFORE ROW", "NOTICE BEFORE ROW")
+	notices = nil
+	exec("ROLLBACK TO safe; SELECT 1")
+	if len(notices) != 0 {
+		t.Fatalf("delayed COPY notices %q", notices)
+	}
+	exec("SET client_min_messages = warning")
+	copyRows("4\n", true)
+	exec("ROLLBACK")
 }

@@ -30,6 +30,15 @@ use super::types;
 // An executor batch can be a single row. Bound buffering across batches of one statement.
 const ROW_BUFFER_LIMIT: usize = 32 * 1024;
 
+pub(super) fn notice_message(notice: sql::Notice) -> pgwire::messages::response::NoticeResponse {
+    let sql::Notice { severity, state, message, detail, position } = notice;
+    let mut info = pgwire::error::ErrorInfo::new(severity.into(), state.code().into(), message);
+    info.severity_nonlocalized = Some(severity.into());
+    info.detail = detail;
+    info.position = position.map(|p| p.to_string());
+    info.into()
+}
+
 pub(super) struct Rows<'a> {
     socket: &'a TcpStream,
     format: &'a Format,
@@ -60,12 +69,7 @@ impl<'a> Rows<'a> {
     }
 
     pub(super) fn notice(&mut self, notice: sql::Notice) -> error::Result<()> {
-        let sql::Notice { severity, state, message, detail, position } = notice;
-        let mut info = pgwire::error::ErrorInfo::new(severity.into(), state.code().into(), message);
-        info.severity_nonlocalized = Some(severity.into());
-        info.detail = detail;
-        info.position = position.map(|p| p.to_string());
-        self.send(&pgwire::messages::response::NoticeResponse::from(info))
+        self.send(&notice_message(notice))
     }
 
     pub(super) fn set_format(&mut self, style: &str, interval: &str, zone: chrono::FixedOffset, extra: i8) {
