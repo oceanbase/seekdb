@@ -659,6 +659,8 @@ impl Reader<'_> {
             }
         }
         for t in self.all::<Trigger>()? {
+            ensure(!t.tgname.is_empty()
+                && sql_types::postgres::TriggerMode::from_code(&t.tgenabled).is_some())?;
             let address = Address::whole(Trigger::DEF.oid, t.oid);
             let table = classes.get(&t.tgrelid).ok_or(Error::InvalidCatalog)?;
             if t.tgisinternal != 0 {
@@ -968,7 +970,14 @@ impl Reader<'_> {
                 let specs = c.foreign_triggers(owner.as_ref())?;
                 ensure(triggers.len() == specs.len())?;
                 for spec in specs {
-                    ensure(triggers.iter().any(|t| *t == spec.row(&c, t.oid)))?;
+                    // ALTER TRIGGER and ALTER TABLE may change the name and
+                    // firing mode. All other RI fields derive from the key.
+                    ensure(triggers.iter().any(|t| {
+                        let mut expected = spec.row(&c, t.oid);
+                        expected.tgname.clone_from(&t.tgname);
+                        expected.tgenabled.clone_from(&t.tgenabled);
+                        *t == expected
+                    }))?;
                 }
                 let index = self.require::<IndexEntry>(c.conindid)?;
                 let keys = index.indkey.split_whitespace().take(usize::try_from(index.indnkeyatts)?).map(|v| v.parse::<i64>().map_err(|_| Error::InvalidCatalog))

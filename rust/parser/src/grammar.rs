@@ -2860,7 +2860,19 @@ peg::parser! {
                     Node::new(Kind::PgRelationOptions, items).value(reset.into())
                 }
         rule alter_action() -> Node
-            = enabled(mode.postgres) kw("set") unlogged:(kw("logged") { false } / kw("unlogged") { true }) {
+            = enabled(mode.postgres) firing:(
+                kw("disable") { sql_types::postgres::TriggerMode::Disabled }
+                / kw("enable") kw("always") { sql_types::postgres::TriggerMode::Always }
+                / kw("enable") kw("replica") { sql_types::postgres::TriggerMode::Replica }
+                / kw("enable") { sql_types::postgres::TriggerMode::Origin }
+            ) kw("trigger") which:(
+                kw("all") { (false, vec![]) }
+                / kw("user") { (true, vec![]) }
+                / name:ident() { (false, vec![Node::name(name)]) }
+            ) {
+                Node::new(Kind::AlterTriggerMode, which.1).text(firing.code().to_owned()).value(which.0.into())
+            }
+            / enabled(mode.postgres) kw("set") unlogged:(kw("logged") { false } / kw("unlogged") { true }) {
                 Node::new(Kind::AlterPersistence, vec![]).value(unlogged.into())
             }
             / enabled(mode.postgres) kw("set") kw("schema") dest:ident() { Node::new(Kind::SetSchema, vec![]).text(dest.text) }
@@ -3409,6 +3421,10 @@ peg::parser! {
                 children.extend(args);
                 if replace.is_some() { kind |= crate::ddl::TRIGGER_REPLACE; }
                 Ok(Node::new(Kind::CreateStatementTrigger, children).value(kind))
+            }
+            / enabled(mode.postgres) kw("alter") kw("trigger") name:ident() kw("on") table:relation_name()
+                kw("rename") kw("to") dest:ident() {?
+                Ok(Node::new(Kind::RenameTrigger, vec![Node::name(name), Node::relation(table)?, Node::name(dest)]))
             }
             / enabled(mode.postgres) kw("drop") kw("trigger") exists:if_exists()? name:ident()
                 kw("on") table:relation_name() behavior:drop_behavior() {?

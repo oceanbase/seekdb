@@ -342,7 +342,16 @@ pub enum TriggerProgram {
     Block(String),
 }
 
+#[derive(Clone, Copy)]
+pub struct TriggerChange<'a> {
+    pub name: Option<&'a str>,
+    pub user_only: bool,
+    pub mode: sql_types::postgres::TriggerMode,
+    pub only: bool,
+}
+
 pub struct TriggerDescriptor {
+    pub mode: sql_types::postgres::TriggerMode,
     pub constraint: Oid,
     pub constraint_timing: crate::ConstraintTiming,
     pub name: String,

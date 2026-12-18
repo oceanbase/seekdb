@@ -62,14 +62,14 @@ mod sequence;
 pub use sequence::{SequenceCounter, SequenceSession, SEQUENCE_FIELDS};
 mod index_keys;
 mod foreign_key;
-pub use foreign_key::{ConstraintTiming, ForeignKey, ForeignKeySpec, ReferenceAction, ReferenceFailure};
+pub use foreign_key::{ConstraintTiming, ForeignKey, ForeignKeySpec, ReferenceAction, ReferenceEvents, ReferenceFailure};
 pub use index_keys::{ColumnKey, IndexExpression, IndexPart, compile_index_predicate, compile_parts};
 mod rule;
 pub use rule::{ViewRule, RuleOutput, ImageExpression, InsertField, InsertProjection, RowRule, RuleTarget};
 mod view;
 pub use view::{SystemView, ViewCheckOption, ViewColumn, ViewMapping};
 pub use catalog_types::Oid;
-pub use relation::{Index, IndexDescriptor, Relation, RelationDescriptor, TriggerDefinition, TriggerDescriptor, TriggerEvent, TriggerProgram, TriggerTiming};
+pub use relation::{Index, IndexDescriptor, Relation, RelationDescriptor, TriggerChange, TriggerDefinition, TriggerDescriptor, TriggerEvent, TriggerProgram, TriggerTiming};
 mod expression;
 pub use expression::{Check, CheckState, RowExpressionCompiler};
 
@@ -111,6 +111,10 @@ pub enum Error {
     RemoveFunctionDefaults,
     #[error(r#"trigger "{0}" for relation "{1}" already exists"#)]
     TriggerExists(String, String),
+    #[error(r#"trigger "{0}" for table "{1}" does not exist"#)]
+    MissingTrigger(String, String),
+    #[error(r#"permission denied: "{0}" is a system trigger"#)]
+    SystemTrigger(String),
     #[error("function {0} must return type trigger")]
     InvalidTriggerFunction(String),
     #[error(r#"cannot {0} "{1}" because it is being used by active queries in this session"#)]

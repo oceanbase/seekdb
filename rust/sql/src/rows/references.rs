@@ -32,6 +32,7 @@ pub(crate) struct References {
 
 struct Check {
     deferred: bool,
+    events: catalog::ReferenceEvents,
     key: ForeignKey,
     slots: Vec<usize>,
     values: Vec<(catalog::Oid, Vec<ScalarValue>)>,
@@ -39,6 +40,7 @@ struct Check {
 
 pub(crate) struct Action {
     deferred: bool,
+    events: catalog::ReferenceEvents,
     key: ForeignKey,
     slots: Vec<usize>,
     changes: BTreeMap<Vec<u8>, (catalog::Oid, Option<Vec<ScalarValue>>)>,
@@ -117,6 +119,10 @@ impl References {
     ) -> error::Result<()> {
         if let Some(row) = new {
             for check in &mut self.checks {
+                let enabled = if old.is_some() { check.events.check_update } else { check.events.check_insert };
+                if !enabled {
+                    continue;
+                }
                 if old.is_some() {
                     for &(_, function) in &check.key.casts {
                         resolver.require_execute(function)?;
@@ -138,6 +144,10 @@ impl References {
         }
         if let Some(old) = old {
             for action in &mut self.actions {
+                let enabled = if new.is_some() { action.events.on_update } else { action.events.on_delete };
+                if !enabled {
+                    continue;
+                }
                 let previous = project(old, &action.slots);
                 let Some(key) = row_store::equality_key(&previous)? else {
                     continue;
@@ -179,7 +189,8 @@ impl Writer<'_> {
         let catalog = self.session.statement_catalog()?;
         let snapshot = self.engine.catalog_snapshot(self.tx)?;
         for id in self.resolver.ancestors(source.oid())?.into_iter().take_while(|&id| id != root.oid()) {
-            for key in catalog.foreign_keys(&snapshot, id)?.into_iter().filter(|k| k.parent == id) {
+            for (key, events) in catalog.foreign_key_events(&snapshot, id, self.session.is_replica())?
+                .into_iter().filter(|(k, e)| k.parent == id && e.on_delete) {
                 if id != source.oid() {
                     let ancestor = catalog.key_relation(&snapshot, id)?;
                     let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
@@ -197,7 +208,7 @@ impl Writer<'_> {
                     self.references.deferred.record(&key, id, &values, true)?;
                 } else {
                     let action = self.references.departures.entry(key.oid).or_insert_with(|| Action {
-                        deferred, key, slots, changes: BTreeMap::new(),
+                        deferred, events, key, slots, changes: BTreeMap::new(),
                     });
                     action.changes.insert(encoded, (id, None));
                 }
@@ -228,9 +239,9 @@ impl Writer<'_> {
                         .ok_or_else(|| catalog::Error::InvalidCatalog.into())
                 }).collect()
             };
-            for key in catalog.foreign_keys(&snapshot, id)? {
+            for (key, events) in catalog.foreign_key_events(&snapshot, id, self.session.is_replica())? {
                 let deferred = self.session.defers(&key);
-                if key.child == id {
+                if key.child == id && (events.check_insert || events.check_update) {
                     // Immediate checks take the parent lock only for keys that
                     // need a lookup. Deferred checks bypass validate's probe loop.
                     if deferred {
@@ -238,15 +249,17 @@ impl Writer<'_> {
                     }
                     refs.checks.push(Check {
                         deferred,
+                        events,
                         slots: slots(&key, false)?,
                         key: key.clone(),
                         values: Vec::new(),
                     });
                 }
-                if key.parent == id {
+                if key.parent == id && (events.on_update || events.on_delete) {
                     catalog.lock_relation(&self.engine.catalog_transaction(tx), key.child, ObjectLockMode::RowExclusive, false)?;
                     refs.actions.push_back(Action {
                         deferred,
+                        events,
                         slots: slots(&key, true)?,
                         key,
                         changes: Default::default(),

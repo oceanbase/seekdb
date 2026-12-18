@@ -904,15 +904,12 @@ Ok(self.access.resolver()?.constraint_definition(
                 let mut pending = self.pending().borrow_mut();
                 let settings =
                     pending.get_or_insert_with(|| Box::new(self.session.settings.clone()));
+                self.session.check_parameter_access(key)?;
                 let change = match value.as_bytes().map_err(scalar::Error::from)? {
                     None=>None, Some(bytes)=>{
                         let text =
                             std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
-                        Some(
-                            settings
-                                .parse(key, text)
-                                .map_err(crate::diagnostic::configuration)?,
-                        )
+                        Some(Session::parse_parameter(settings, key, text)?)
                     }
                 };
                 // A snapshot-only autocommit read has no engine transaction to

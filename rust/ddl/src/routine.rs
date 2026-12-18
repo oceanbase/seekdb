@@ -34,6 +34,14 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_trigger(table, name, definition)?))
     }
 
+    pub fn rename_trigger(&self, table: TableName<'_>, name: &str, dest: &str) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.rename_trigger(table, name, dest)?))
+    }
+
+    pub fn alter_trigger_mode(&self, table: TableName<'_>, change: catalog::TriggerChange<'_>) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.alter_trigger_mode(table, change)?))
+    }
+
     pub fn drop_trigger(&self, table: TableName<'_>, name: &str) -> error::Result<bool> {
         self.execute(|catalog| {
             let Some(target) = catalog.trigger_for_drop(table, name)? else {

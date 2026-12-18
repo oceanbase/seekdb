@@ -410,7 +410,7 @@ pub(crate) fn prepare_ddl<'a>(
             DdlStatement::Maintenance { table, vacuum, analyze, full, columns }
         }
         NodeKind::PgDo => DdlStatement::Block(node.as_text()),
-        NodeKind::CreateTriggerFunction | NodeKind::CreateStatementTrigger | NodeKind::DropStatementTrigger =>
+        NodeKind::CreateTriggerFunction | NodeKind::CreateStatementTrigger | NodeKind::RenameTrigger | NodeKind::DropStatementTrigger =>
             DdlStatement::Trigger(node.statement_trigger().ok_or_else(sql_error::syntax)?),
         NodeKind::CreateSqlFunction | NodeKind::AlterSqlFunction | NodeKind::DropSqlFunction => {
             DdlStatement::Function(node.sql_functions().ok_or_else(sql_error::syntax)?, drop_behavior(node))

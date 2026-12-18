@@ -28,6 +28,41 @@ pub enum NoticeArgument<T> {
 
 pub const MAINTENANCE_SEARCH_PATH: &str = "pg_catalog, pg_temp";
 
+/// PostgreSQL pg_trigger.tgenabled. The presence of an INSTEAD OF
+/// descriptor determines routing even when this session skips the call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriggerMode {
+    Origin,
+    Replica,
+    Always,
+    Disabled,
+}
+
+impl TriggerMode {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Origin => "O",
+            Self::Replica => "R",
+            Self::Always => "A",
+            Self::Disabled => "D",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        [Self::Origin, Self::Replica, Self::Always, Self::Disabled]
+            .into_iter().find(|mode| mode.code() == code)
+    }
+
+    pub fn enabled(self, replica: bool) -> bool {
+        match self {
+            Self::Origin => !replica,
+            Self::Replica => replica,
+            Self::Always => true,
+            Self::Disabled => false,
+        }
+    }
+}
+
 pub mod builtins;
 pub mod acl;
 mod snapshot;

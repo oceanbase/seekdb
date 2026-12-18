@@ -319,10 +319,10 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 }.into());
                 return Ok(report);
             }
-            Catalog::MissingRule(..) => Some(SqlState::UNDEFINED_OBJECT),
+            Catalog::MissingTrigger(..) | Catalog::MissingRule(..) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::TriggerExists(..) | Catalog::RuleExists(..) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::CastExists(..) => Some(SqlState::DUPLICATE_OBJECT),
-            Catalog::CastOwnership(..) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
+            Catalog::SystemTrigger(_) | Catalog::CastOwnership(..) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::SystemCast(_) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
             Catalog::InvalidCast(_) | Catalog::InvalidTriggerFunction(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),
             Catalog::ActiveRelation(..) | Catalog::PendingTriggers(..) => Some(SqlState::OBJECT_IN_USE),

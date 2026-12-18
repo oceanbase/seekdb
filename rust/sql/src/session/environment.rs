@@ -145,6 +145,7 @@ impl Session {
         key: Key,
         action: &parser::Node,
     ) -> error::Result<Option<variables::Value>> {
+        self.check_parameter_access(key)?;
         let nodes = parser::setting_assignments(action);
         if nodes
             .first()
@@ -179,10 +180,25 @@ impl Session {
                 parts.push(name.to_owned());
             }
         }
-        self.settings
-            .parse(key, &parts.join(", "))
-            .map(Some)
-            .map_err(crate::diagnostic::configuration)
+        Self::parse_parameter(&self.settings, key, &parts.join(", ")).map(Some)
+    }
+
+    pub(super) fn parse_parameter(
+        settings: &variables::SessionSettings, key: Key, text: &str,
+    ) -> error::Result<variables::Value> {
+        settings.parse(key, text).map_err(|e| {
+            if key != Key::SessionReplicationRole {
+                return crate::diagnostic::configuration(e);
+            }
+            let mut report = sql_error::Diagnostic::error(
+                sql_error::SqlState::INVALID_PARAMETER_VALUE,
+                format!(r#"invalid value for parameter "{}": "{text}""#, key.name()),
+            );
+            if let Some(choices) = key.choices() {
+                report.hint = Some(format!("Available values: {}.", choices.join(", ")));
+            }
+            report.into()
+        })
     }
 
     pub(super) fn alter_defaults(

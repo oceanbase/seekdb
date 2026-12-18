@@ -238,6 +238,49 @@ impl CatalogEdit<'_> {
         Ok(())
     }
 
+    pub fn rename_trigger(
+        &self, table: TableName<'_>, name: &str, dest: &str,
+    ) -> Result<(), Error> {
+        check_name(dest)?;
+        let class = self.lock_definition(table, &["r", "p", "v"], ObjectLockMode::AccessExclusive)?;
+        let current = self.find_trigger(&class, name)?
+            .ok_or_else(|| Error::MissingTrigger(name.into(), class.relname.clone()))?;
+        if self.find_trigger(&class, dest)?.is_some() {
+            return Err(Error::TriggerExists(dest.into(), class.relname));
+        }
+        let mut renamed = current.clone();
+        renamed.tgname = dest.into();
+        self.writer().change(Some(&current), Some(&renamed))?;
+        Ok(())
+    }
+
+    pub fn alter_trigger_mode(
+        &self, table: TableName<'_>, change: crate::TriggerChange<'_>,
+    ) -> Result<(), Error> {
+        let class = self.lock_definition(table, &["r", "p"], ObjectLockMode::ShareRowExclusive)?;
+        let w = self.writer();
+        let mut found = false;
+        for current in w.read.children::<Trigger>(Oid(2701), class.oid)? {
+            if change.name.is_some_and(|name| name != current.tgname)
+                || (change.user_only && current.tgisinternal != 0) {
+                continue;
+            }
+            if current.tgisinternal != 0 && !self.superuser()? {
+                return Err(Error::SystemTrigger(current.tgname));
+            }
+            found = true;
+            if current.tgenabled != change.mode.code() {
+                let mut next = current.clone();
+                next.tgenabled = change.mode.code().into();
+                w.change(Some(&current), Some(&next))?;
+            }
+        }
+        if let Some(name) = change.name.filter(|_| !found) {
+            return Err(Error::MissingTrigger(name.into(), class.relname));
+        }
+        Ok(())
+    }
+
     pub fn trigger_for_drop(
         &self,
         table: TableName<'_>,

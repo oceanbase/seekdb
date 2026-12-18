@@ -62,6 +62,19 @@ impl Session {
         if relation.is_view() {
             for cmd in &actions.commands {
                 let action = match cmd {
+                    Cmd::TriggerMode(change) => {
+                        use sql_types::postgres::TriggerMode::*;
+                        match (change.mode, change.name, change.user_only) {
+                            (Always, ..) => "ENABLE ALWAYS TRIGGER",
+                            (Replica, ..) => "ENABLE REPLICA TRIGGER",
+                            (Origin, Some(_), _) => "ENABLE TRIGGER",
+                            (Origin, None, true) => "ENABLE TRIGGER USER",
+                            (Origin, None, false) => "ENABLE TRIGGER ALL",
+                            (Disabled, Some(_), _) => "DISABLE TRIGGER",
+                            (Disabled, None, true) => "DISABLE TRIGGER USER",
+                            (Disabled, None, false) => "DISABLE TRIGGER ALL",
+                        }
+                    }
                     Cmd::Column(ColumnChange::NotNull(_, true)) => "ALTER COLUMN ... SET NOT NULL",
                     Cmd::Column(ColumnChange::NotNull(_, false)) => "ALTER COLUMN ... DROP NOT NULL",
                     Cmd::Column(ColumnChange::Drop { .. }) => "DROP COLUMN",
@@ -85,6 +98,22 @@ impl Session {
                 | Cmd::Column(ColumnChange::Rename(..))])
         {
             ddl.check_pending_triggers(expected.oid, owner.table, "ALTER TABLE")?;
+        }
+        // Trigger switches belong to the final ALTER pass. Apply each
+        // against a fresh catalog snapshot under the same transaction.
+        let mut switches = Vec::new();
+        actions.commands.retain(|cmd| match cmd {
+            Cmd::TriggerMode(change) => { switches.push(*change); false },
+            _ => true,
+        });
+        if !switches.is_empty() {
+            if !actions.commands.is_empty() {
+                self.alter_table(ddl, table, actions, notices, settings)?;
+            }
+            for change in switches {
+                ddl.alter_trigger_mode(owner, change)?;
+            }
+            return Ok(());
         }
         if actions.origin != crate::ddl::alter::AlterOrigin::Composite && relation.of_type().is_some() {
             for cmd in &actions.commands {

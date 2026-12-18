@@ -160,6 +160,11 @@ pub(super) enum Returned {
 impl Session {
     /// Count only the trigger function itself. WHEN evaluation and ordinary
     /// PL calls observe the current depth without entering a new trigger.
+    pub(crate) fn is_replica(&self) -> bool {
+        matches!(self.settings.get(variables::Key::SessionReplicationRole),
+            Some(variables::Value::Text(role)) if role == "replica")
+    }
+
     fn invoke_trigger(
         &self, tx: &Transaction, call: Call<'_>, pending: &mut DeferredChecks,
     ) -> error::Result<Returned> {
@@ -199,6 +204,7 @@ impl Session {
                 t.row_level()
                     && t.fires_on(event)
                     && t.timing() == timing
+                    && t.mode.enabled(self.is_replica())
                     && t.matches_columns(event, assigned)
             })
             .peekable();
@@ -279,6 +285,7 @@ impl Session {
         };
         for trigger in table.triggers().iter().filter(|t| {
             !t.row_level()
+                && t.mode.enabled(self.is_replica())
                 && t.timing() == timing
                 && t.fires_on(event)
                 && t.matches_columns(event, assigned)
@@ -320,6 +327,7 @@ impl Session {
             .cascade_target(oid)?;
         let event = TriggerEvent::Truncate;
         for trigger in table.statement_triggers(event, before) {
+            if !trigger.mode.enabled(self.is_replica()) { continue; }
             if let Some(condition) = &trigger.condition {
                 if !self.statement_condition(tx, condition, false)? { continue; }
             }
@@ -420,7 +428,9 @@ impl Writer<'_> {
         assigned: &[u64],
     ) -> error::Result<()> {
         for (index, trigger) in table.row_triggers(event).enumerate() {
-            if trigger.timing() != TriggerTiming::After || !trigger.matches_columns(event, assigned)
+            if trigger.timing() != TriggerTiming::After
+                || !trigger.mode.enabled(self.session.is_replica())
+                || !trigger.matches_columns(event, assigned)
             {
                 continue;
             }

@@ -144,6 +144,7 @@ settings! {
     ServerVersion => server_version: ReadOnly, Text(Cow::Borrowed("19.0 (seekdb)")), "PostgreSQL compatibility version", report = true;
     ServerVersionNum => server_version_num: ReadOnly, Integer(190000) { min: 190000, max: 190000, bytes: false }, "numeric PostgreSQL compatibility version";
     SessionAuthorization => session_authorization: ReadOnly, Text(Cow::Borrowed("root")), "login role", report = true;
+    SessionReplicationRole => session_replication_role: SessionDefault, Text(Cow::Borrowed("origin")), "control firing of replication-related triggers and rules";
     StandardStrings => standard_conforming_strings: SessionDefault, Bool(true), "treat backslashes literally in ordinary SQL strings", report = true;
     StatementTimeout => statement_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "statement execution deadline", unit = "ms";
     SynchronousCommit => synchronous_commit: SessionDefault, Text(Cow::Borrowed("on")), "allow deferred group submission when off";
@@ -214,6 +215,7 @@ impl Key {
     }
 
     pub fn context(self) -> &'static str {
+        if self == Self::SessionReplicationRole { return "superuser"; }
         match self.definition().mode {
             Mode::ReadOnly => "internal",
             Mode::Bootstrap | Mode::Restart => "postmaster",
@@ -249,6 +251,7 @@ impl Key {
             Self::ConstraintExclusion => Some(&["on", "off", "partition"]),
             Self::DebugParallelQuery => Some(&["off", "on", "regress"]),
             Self::PlanCacheMode => Some(&["auto", "force_generic_plan", "force_custom_plan"]),
+            Self::SessionReplicationRole => Some(&["origin", "replica", "local"]),
             Self::SynchronousCommit => Some(&["local", "remote_write", "remote_apply", "on", "off"]),
             Self::IntervalStyle => Some(&["postgres", "postgres_verbose", "sql_standard", "iso_8601"]),
             _ => None,

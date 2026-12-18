@@ -303,7 +303,8 @@ impl Session {
 
     pub fn startup_parameter(&mut self, name: &str, text: &str) -> error::Result<()> {
         let key = Self::session_key(name.as_bytes())?;
-        let value = self.settings.parse(key, text).map_err(crate::diagnostic::configuration)?;
+        self.check_parameter_access(key)?;
+        let value = Self::parse_parameter(&self.settings, key, text)?;
         self.settings.apply_default(variables::Source::Client, key, value);
         Ok(())
     }
@@ -1181,7 +1182,18 @@ impl Session {
         self.apply_setting(key, value, false)
     }
 
+    fn check_parameter_access(&self, key: Key) -> error::Result<()> {
+        if key == Key::SessionReplicationRole && !self.settings.superuser() {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+                format!(r#"permission denied to set parameter "{}""#, key.name()),
+            ).into());
+        }
+        Ok(())
+    }
+
     fn apply_setting(&mut self, key: Key, change: Option<Setting>, local: bool) -> error::Result<()> {
+        self.check_parameter_access(key)?;
         if local && self.active.is_none() { return Ok(()); }
         let value = change.as_ref().unwrap_or_else(|| self.settings.reset_value(key)).clone();
         if key == Key::Autocommit && value == Setting::Bool(true) && !self.autocommit() {

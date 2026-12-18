@@ -429,6 +429,8 @@ pub enum NodeKind {
     CreateTriggerFunction,
     CreateStatementTrigger,
     DropStatementTrigger,
+    RenameTrigger,
+    AlterTriggerMode,
     CreateSqlFunction,
     DropSqlFunction,
     AlterSqlFunction,

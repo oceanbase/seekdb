@@ -120,6 +120,19 @@ pub(crate) fn numbers(values: &str) -> Result<Vec<i64>> {
         .collect()
 }
 
+const CHECK_INSERT: Oid = Oid(1644);
+const CHECK_UPDATE: Oid = Oid(1645);
+
+/// A self-reference can have two distinct UPDATE triggers. Keep each
+/// check and action independently selectable through pg_trigger.
+#[derive(Default, Clone, Copy)]
+pub struct ReferenceEvents {
+    pub check_insert: bool,
+    pub check_update: bool,
+    pub on_delete: bool,
+    pub on_update: bool,
+}
+
 impl Constraint {
     pub(crate) fn foreign_triggers(&self, owner: Option<&Constraint>) -> Result<impl ExactSizeIterator<Item = ReferenceTrigger>> {
         let action = |code: &str, update: bool| -> Result<ReferenceTrigger> {
@@ -146,8 +159,8 @@ impl Constraint {
         Ok([
             action(&self.confdeltype, false)?,
             action(&self.confupdtype, true)?,
-            ReferenceTrigger { check: true, function: Oid(1644), event: 5, may_defer: true },
-            ReferenceTrigger { check: true, function: Oid(1645), event: 17, may_defer: true },
+            ReferenceTrigger { check: true, function: CHECK_INSERT, event: 5, may_defer: true },
+            ReferenceTrigger { check: true, function: CHECK_UPDATE, event: 17, may_defer: true },
         ].into_iter().skip(skip).take(if self.conenforced != 0 { count } else { 0 }))
     }
 
@@ -302,6 +315,31 @@ impl DatabaseCatalog<'_> {
             }
         }
         Ok(result)
+    }
+
+    pub fn foreign_key_events(
+        &self, snapshot: &dyn catalog_storage::View, oid: Oid, replica: bool,
+    ) -> Result<Vec<(ForeignKey, ReferenceEvents)>> {
+        let keys = self.foreign_keys(snapshot, oid)?;
+        if keys.is_empty() { return Ok(Vec::new()); }
+        let mut events = std::collections::BTreeMap::<Oid, ReferenceEvents>::new();
+        for trigger in self.reader(snapshot).children::<Trigger>(Oid(2701), oid)? {
+            if trigger.tgisinternal == 0 { continue; }
+            let mode = sql_types::postgres::TriggerMode::from_code(&trigger.tgenabled)
+                .ok_or(Error::InvalidCatalog)?;
+            if !mode.enabled(replica) { continue; }
+            let enabled = events.entry(trigger.tgconstraint).or_default();
+            match trigger.tgfoid {
+                CHECK_INSERT => enabled.check_insert = true,
+                CHECK_UPDATE => enabled.check_update = true,
+                _ if trigger.tgtype & crate::TriggerEvent::Delete as i64 != 0 => enabled.on_delete = true,
+                _ if trigger.tgtype & crate::TriggerEvent::Update as i64 != 0 => enabled.on_update = true,
+                _ => {}
+            }
+        }
+        Ok(keys.into_iter().filter_map(|key| {
+            events.remove(&key.oid).map(|enabled| (key, enabled))
+        }).collect())
     }
 
     /// Include clustered indexes, whose storage is the table's base tablet

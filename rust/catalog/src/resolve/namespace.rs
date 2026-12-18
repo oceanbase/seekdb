@@ -877,7 +877,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
         let resolver = self.reader.resolver().with_search_path(path);
         let mut triggers = Vec::new();
         for trigger in self.reader.children::<Trigger>(Oid(2701), self.oid())? {
-            if trigger.tgisinternal != 0 || !matches!(trigger.tgenabled.as_str(), "O" | "A") {
+            if trigger.tgisinternal != 0 {
                 continue;
             }
             let function = self.reader.require::<Proc>(trigger.tgfoid)?;
@@ -895,6 +895,7 @@ impl<'n> ResolvedRelation<'_, 'n> {
                 }
             }
             triggers.push(crate::TriggerDescriptor {
+                mode: sql_types::postgres::TriggerMode::from_code(&trigger.tgenabled).ok_or(Error::InvalidCatalog)?,
                 constraint: trigger.tgconstraint,
                 constraint_timing: if trigger.tginitdeferred != 0 { crate::ConstraintTiming::Deferred }
                     else if trigger.tgdeferrable != 0 { crate::ConstraintTiming::Deferrable }

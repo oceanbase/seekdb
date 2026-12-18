@@ -193,6 +193,12 @@ pub(super) fn execute(
             })?;
             Ok("CREATE TRIGGER")
         }
+        StatementTrigger::Rename { name, table, dest } => {
+            let target = super::member_owner(resolver, object(table)?, false, notices)?
+                .ok_or_else(sql_error::invalid_row)?;
+            ddl.rename_trigger(target, text(name)?, text(dest)?)?;
+            Ok("ALTER TRIGGER")
+        }
         StatementTrigger::Drop {
             name,
             table,
