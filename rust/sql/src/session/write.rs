@@ -927,6 +927,20 @@ impl Session {
         Ok(result)
     }
 
+    fn run_merge_read(
+        &self, access: &Access<'_>, control: ExecContext<'_>,
+        plan: &super::ReadPlan, parameters: &[ScalarValue],
+    ) -> error::Result<WriteResult> {
+        let functions = super::functions::Calls::new(self, access);
+        functions.evaluate(|eval| {
+            plan.execute(parameters, access, control, eval, |mut batches| {
+                while batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())?.is_some() {}
+                Ok(())
+            })
+        })?;
+        Ok(WriteResult { reply: Reply::Command("MERGE", Some(0)), returned: None, settings: functions.changes() })
+    }
+
     fn execute_mutation(
         &self, access: &Access<'_>, writer: &mut Writer<'_>, control: ExecContext<'_>,
         pending: &mut crate::rows::DeferredChecks, after: &mut AfterQueue,
@@ -936,14 +950,7 @@ impl Session {
         if let Some(node) = write.node.merge_read() {
             let query = crate::QuerySource { node, source: write.source, settings: write.settings };
             let plan = super::compile_read(access, query, types)?;
-            let functions = super::functions::Calls::new(self, access);
-            functions.evaluate(|eval| {
-                plan.execute(parameters, access, control, eval, |mut batches| {
-                    while batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())?.is_some() {}
-                    Ok(())
-                })
-            })?;
-            return Ok(WriteResult { reply: Reply::Command("MERGE", Some(0)), returned: None, settings: functions.changes() });
+            return self.run_merge_read(access, control, &plan, parameters);
         }
         if write.node.requires_cte_materialization() {
             let params = (types, parameters);

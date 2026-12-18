@@ -92,6 +92,9 @@ impl Session {
             let (inputs, output) = if part.node.as_query().is_some() {
                 let plan = compile_read(scope, part, hints)?;
                 (plan.parameter_types(count), plan.columns().to_vec())
+            } else if let Some(node) = part.node.merge_read() {
+                let plan = compile_read(scope, QuerySource { node, ..part }, hints)?;
+                (plan.parameter_types(count), Vec::new())
             } else {
                 let write = WriteSource {
                     node: part.node,

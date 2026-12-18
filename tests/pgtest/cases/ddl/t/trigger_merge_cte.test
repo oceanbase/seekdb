@@ -1,0 +1,41 @@
+--disable_query_log
+CREATE TABLE t(a int);
+CREATE TABLE seen(n serial, rows_seen text);
+CREATE TABLE ingress(i int);
+--delimiter //
+CREATE FUNCTION log_batch() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO seen(rows_seen) SELECT string_agg(a::text,',' ORDER BY a) FROM added;
+  RETURN NULL;
+END;
+$$//
+CREATE FUNCTION apply_merge() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  MERGE INTO t USING (SELECT NEW.i AS a) v ON t.a=v.a
+    WHEN MATCHED THEN UPDATE SET a=v.a+10
+    WHEN NOT MATCHED THEN INSERT VALUES(v.a);
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER set_seen AFTER INSERT ON t REFERENCING NEW TABLE AS added EXECUTE FUNCTION log_batch();
+CREATE TRIGGER forward AFTER INSERT ON ingress FOR EACH ROW EXECUTE FUNCTION apply_merge();
+WITH w AS (INSERT INTO t VALUES(45))
+MERGE INTO t USING (VALUES(46)) AS v(a) ON t.a=v.a
+  WHEN NOT MATCHED THEN INSERT VALUES(v.a);
+SELECT * FROM t;
+WITH x AS (MERGE INTO t USING (VALUES(47)) AS v(a) ON t.a=v.a
+  WHEN NOT MATCHED THEN INSERT VALUES(v.a)
+  RETURNING t.a)
+SELECT a FROM x;
+WITH x AS (INSERT INTO t VALUES(48) RETURNING a)
+MERGE INTO t USING x ON t.a=x.a
+  WHEN NOT MATCHED THEN INSERT VALUES(x.a+10)
+  RETURNING t.a;
+WITH x AS (INSERT INTO t VALUES(49) RETURNING a)
+MERGE INTO t USING x ON t.a=x.a WHEN MATCHED THEN DO NOTHING;
+INSERT INTO ingress VALUES(47),(50);
+SELECT rows_seen FROM seen ORDER BY n;
+SELECT * FROM t ORDER BY a;
+DROP TABLE ingress,seen,t;
+DROP FUNCTION apply_merge(),log_batch();

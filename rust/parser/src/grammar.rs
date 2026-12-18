@@ -1705,7 +1705,7 @@ peg::parser! {
                 flag:(kw("not") kw("materialized") { false } / kw("materialized") { true }) { flag })? "(" _
             body:(query:query_expression(level+1) { Ok(query) }
                 / enabled(mode.postgres && level == 0)
-                  &(kw("insert") / kw("update") / kw("delete")) write:write_statement() { Err(write) }) ")" _ {?
+                  &(kw("insert") / kw("update") / kw("delete") / kw("merge")) write:write_statement() { Err(write) }) ")" _ {?
                 let columns = columns.unwrap_or_default();
                 match body {
                     Ok(query) => query.into_cte(name,columns,recursive).map(|cte| cte.value(u64::from(materialized.unwrap_or(false)))),
@@ -1893,14 +1893,16 @@ peg::parser! {
         }
         rule identity_override() -> u64 = kw("overriding")
             kind:(kw("system") { 1u64 } / kw("user") { 2u64 }) kw("value") { kind }
-        rule merge_statement() -> Node = enabled(mode.postgres) kw("merge") kw("into")
+        rule merge_statement() -> Node = enabled(mode.postgres) with:with_clause(0)? kw("merge") kw("into")
             only:kw("only")? name:relation_name() alias:(!kw("using") value:table_alias() { value })?
             kw("using") source:table(0) kw("on") predicate:expr(0)
             branches:merge_branch()+
             output:(kw("returning") items:(item(0) ++ ("," _)) { items })? {?
                 let target = Node::relation(name)?;
                 let table = Node::table(target.copy_subtree(), alias)?.value(only.is_some().into());
-                Node::merge(target, table, source, predicate, branches, output)
+                let mut merge = Node::merge(target, table, source, predicate, branches, output)?;
+                if let Some(with) = with { merge.children.insert(0, with); }
+                Ok(merge)
             }
         rule merge_branch() -> MergeBranch = kw("when")
             category:(kw("matched") { MergeMatch::Matched }
@@ -1919,7 +1921,8 @@ peg::parser! {
                 MergeBranch { category, guard, action }
             }
         rule write_statement() -> Node
-            = write:(insert() / update() / delete())
+            = merge_statement()
+            / write:(insert() / update() / delete())
               output:(enabled(mode.postgres) kw("returning") items:(item(0) ++ ("," _)) { items })? {
                 let mut write = write;
                 if let Some(items) = output { write.children.push(Node::new(Kind::Returning, items)); }
@@ -4768,7 +4771,7 @@ peg::parser! {
                     Node::new(Kind::String,vec![]).bytes(text).at(value.start,value.end)
                 } else { value }
             })?
-            value:(select(0) / merge_statement() / write_statement()) {
+            value:(select(0) / write_statement()) {
                 let mut children=vec![];
                 children.extend(format.map(|kind| Node::new(kind,vec![])));
                 children.extend(display.map(|kind| Node::new(kind,vec![])));
@@ -5029,7 +5032,7 @@ peg::parser! {
             / enabled(mode.postgres) kw("close") name:ident() {
                 Node::new(Kind::PgCloseCursor, vec![]).text(name.text)
             }
-        rule sql_statement() -> Node = pg_cursor() / select_statement() / pg_copy() / pg_extended_statistics() / pg_publication() / pg_role() / pg_default_privileges() / pg_relation_privileges() / pg_role_membership() / merge_statement() / write_statement() / transaction() / ddl() / account_statement() / role_statement() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
+        rule sql_statement() -> Node = pg_cursor() / select_statement() / pg_copy() / pg_extended_statistics() / pg_publication() / pg_role() / pg_default_privileges() / pg_relation_privileges() / pg_role_membership() / write_statement() / transaction() / ddl() / account_statement() / role_statement() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
         rule statement() -> Node = _ value:(package_statement() / routine_statement(0) / pl_call() / enabled(!mode.postgres) value:anonymous_statement() { value } / sql_statement()) { value }
         pub rule trailing_statement_trivia() = _ (";" _)*
         #[no_eof]

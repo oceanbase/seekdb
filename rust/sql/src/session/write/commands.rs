@@ -34,6 +34,7 @@ pub(super) fn has_commands(query: QuerySource<'_>) -> bool {
 
 enum Operation {
     Read(Box<ReadPlan>),
+    MergeRead(Box<ReadPlan>),
     Write { plan: Box<WritePlan>, merge: bool },
 }
 
@@ -107,6 +108,12 @@ impl Command {
             .collect();
         let operation = if part.node.as_query().is_some() {
             Operation::Read(Box::new(crate::session::compile_read(scope, part, types)?))
+        } else if let Some(node) = part.node.merge_read() {
+            Operation::MergeRead(Box::new(crate::session::compile_read(
+                scope,
+                QuerySource { node, ..part },
+                types,
+            )?))
         } else {
             let write = WriteSource {
                 node: part.node,
@@ -162,6 +169,7 @@ impl Command {
     fn columns(&self) -> &[crate::SelectColumn] {
         match &self.operation {
             Operation::Read(plan) => plan.columns(),
+            Operation::MergeRead(_) => &[],
             Operation::Write { plan, .. } => plan.columns(),
         }
     }
@@ -282,6 +290,9 @@ impl Command {
         let output = match &mut self.operation {
             Operation::Read(plan) => {
                 Output::Read(session.collect_plan(access, control, pending, plan, params.1)?)
+            }
+            Operation::MergeRead(plan) => {
+                Output::Write(session.run_merge_read(access, control, plan, params.1)?)
             }
             Operation::Write { plan, merge } => {
                 let parameters = crate::relation_names::bind(access, params.0, params.1)?;
