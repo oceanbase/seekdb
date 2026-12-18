@@ -1020,6 +1020,26 @@ impl Resolver<'_, '_> {
         Ok(None)
     }
 
+    /// A rewrite action sees the proposed NEW values before BEFORE ROW
+    /// triggers or storage normalization. Both kinds of generated columns
+    /// are expressions over that input. OLD still reads stored values.
+    pub fn rule_new_columns(self, table: &Relation) -> Result<query::VirtualColumns> {
+        if table.generated_columns().is_empty() {
+            return Ok(table.virtual_columns().clone());
+        }
+        let class = self.reader.require::<Class>(table.oid())?;
+        let schema = self.reader.column_schema(&class)?;
+        let mut expressions = std::collections::BTreeMap::new();
+        for column in &schema.columns {
+            if column.lifetime.contains(schema.generation) && column.definition.generated {
+                let storage = &column.definition.storage;
+                let expr = self.generation_expression(table.oid(), &storage.current_default)?;
+                expressions.insert(storage.id, crate::expression::specialize_tableoid(&expr, table.oid()).into_owned());
+            }
+        }
+        Ok(query::VirtualColumns::new(expressions))
+    }
+
     pub fn row_rules(self, oid: Oid, event: crate::TriggerEvent) -> Result<Vec<crate::RowRule>> {
         let mut actions = Vec::new();
         let code = match event {

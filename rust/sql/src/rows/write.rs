@@ -492,6 +492,12 @@ impl StatementWriter for StatementRows<'_, '_> {
         after: &[ScalarValue],
         assigned: &[u64],
     ) -> error::Result<bool> {
+        for (prior, condition) in &self.writer.suppress {
+            let image = if *prior { before } else { after };
+            if self.writer.session.evaluate_rule(self.writer.tx, condition, image)? == ScalarValue::boolean(true) {
+                return Ok(false);
+            }
+        }
         let source = storage.route(before)?;
         self.writer.lock_before_trigger(source, before, Some(assigned))?;
         let Some(candidate) = self.writer.before_row(storage, source, Some(before), Some(after), assigned)? else {
@@ -547,12 +553,6 @@ impl StatementWriter for StatementRows<'_, '_> {
         let assigned = ids.as_ref();
         let normalized = self.writer.normalize(values, dest, (!moved).then_some(assigned))?;
         let after = normalized.as_ref();
-        for (prior, condition) in &self.writer.suppress {
-            let new = dest.parent_values(after)?;
-            if self.writer.session.evaluate_rule(self.writer.tx, condition, if *prior { old } else { &new })? == ScalarValue::boolean(true) {
-                return Ok(false);
-            }
-        }
         check_policy(storage, dest, after)?;
         dest.check_row(after, self.writer.notice)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;

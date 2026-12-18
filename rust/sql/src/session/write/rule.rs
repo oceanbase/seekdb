@@ -71,10 +71,24 @@ impl Session {
                 writer.update_rule = Some(crate::rows::KeyUpdate { key, fields });
             }
             let delete = matches!(event, catalog::TriggerEvent::Delete);
-            for rule in access.resolver()?.row_rules(source.oid(), event)? {
+            let resolver = access.resolver()?;
+            let new_columns = if delete {
+                None
+            } else {
+                Some(resolver.rule_new_columns(source)?)
+            };
+            for rule in resolver.row_rules(source.oid(), event)? {
                 let mut fields = Vec::new();
                 for (old, mut expr) in rule.fields {
-                    source.virtual_columns().expand_row(&mut expr);
+                    let columns = if old {
+                        source.virtual_columns()
+                    } else {
+                        new_columns.as_ref().ok_or(catalog::Error::InvalidCatalog)?
+                    };
+                    columns.expand_row(&mut expr);
+                    for oid in expr.called_functions() {
+                        resolver.require_execute(oid)?;
+                    }
                     let program = codegen::row_expression(&expr, &ids)
                         .map_err(|_| sql_error::unsupported())?;
                     fields.push((old, program));
