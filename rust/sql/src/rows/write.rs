@@ -39,7 +39,6 @@ pub(crate) struct Writer<'a> {
     pub(crate) after_rows: Vec<RowEvent>,
     pub(crate) update_rule: Option<KeyUpdate>,
     pub(crate) suppress: Vec<(bool, std::sync::Arc<scalar::PhysicalExpr>)>,
-    pub(crate) row_actions: Vec<RowAction<'a>>,
     pub(crate) transitions: crate::session::trigger::TransitionTables,
     pub(crate) merge: bool,
     pub(crate) return_images: bool,
@@ -61,19 +60,12 @@ pub(crate) struct KeyUpdate {
     pub fields: Vec<(usize, std::sync::Arc<scalar::PhysicalExpr>)>,
 }
 
-pub(crate) struct RowAction<'a> {
-    pub input: RowInput,
-    pub target: Relation,
-    pub writer: Writer<'a>,
-}
-
-pub(crate) enum RowInput {
-    Delete { slot: usize, key: std::sync::Arc<scalar::PhysicalExpr>, seen: std::collections::HashSet<i64> },
-    Projection(super::views::UpdateAction),
-    Rule(Vec<(usize, bool, std::sync::Arc<scalar::PhysicalExpr>)>),
-}
-
 impl Writer<'_> {
+    pub(super) fn identity_value(&self, storage: &Relation, slot: usize) -> error::Result<ScalarValue> {
+        let (_, sequence) = storage.identity_sequence(slot).ok_or(catalog::Error::InvalidCatalog)?;
+        Ok(ScalarValue::bigint(self.sequences.borrow_mut().next(sequence, &self.engine.catalog_transaction(self.tx))?))
+    }
+
     // BEFORE INSERT runs before conflict arbitration. Its result is also
     // the EXCLUDED image for DO UPDATE.
     pub(crate) fn before_insert<'a>(
@@ -193,7 +185,6 @@ impl Writer<'_> {
             references: Default::default(),
             update_rule: None,
             suppress: Vec::new(),
-            row_actions: Vec::new(),
             after_rows: Vec::new(),
             transitions: Default::default(),
             merge: false,
@@ -202,41 +193,6 @@ impl Writer<'_> {
             resolver: self.resolver,
             authorized_functions: Default::default(),
         }
-    }
-
-    fn apply_rules(&mut self, old: &[ScalarValue], new: &[ScalarValue]) -> error::Result<()> {
-        for action in &mut self.row_actions {
-            match &mut action.input {
-                RowInput::Delete { slot, key, seen } => {
-                    let Some(value) = self.session.evaluate_rule(self.tx, key, old)?.as_i64().map_err(scalar::Error::from)? else { continue };
-                    // A join can match the same target row through several
-                    // source rows. Each matching key drives one inner scan.
-                    if !seen.insert(value) { continue; }
-                    let mut rows = Vec::new();
-                    let mut nested = action.writer.direct();
-                    nested.visit(&action.target, ScanBounds::Full, |row| {
-                        if row.values()[*slot].as_i64().map_err(scalar::Error::from)? == Some(value) {
-                            rows.push(row);
-                        }
-                        Ok(())
-                    })?;
-                    for row in rows { nested.delete(&action.target, row.values())?; }
-                }
-                RowInput::Rule(fields) => {
-                    let mut row = vec![ScalarValue::NULL; action.target.codec().columns().len()];
-                    for (dest, prior, program) in fields.iter() {
-                        row[*dest] = self.session.evaluate_rule(self.tx, program, if *prior { old } else { new })?;
-                    }
-                    action.writer.direct().insert(&action.target, &row, false)?;
-                }
-                RowInput::Projection(projection) => {
-                    let mut row = vec![ScalarValue::NULL; action.target.codec().columns().len()];
-                    projection.apply(old, new, &mut row)?;
-                    action.writer.direct().insert(&action.target, &row, false)?;
-                }
-            }
-        }
-        Ok(())
     }
 
     fn normalize<'a>(
@@ -374,9 +330,6 @@ impl StatementRows<'_, '_> {
         self.check_view(storage, row)?;
         let image = storage.parent_values(row)?;
         self.writer.references.record(self.writer.resolver, self.writer.snapshot, storage, None, None, Some((&image, physical_key)))?;
-        if !self.writer.row_actions.is_empty() {
-            self.writer.apply_rules(&[], &image)?;
-        }
         self.writer.transitions.capture(catalog::TriggerEvent::Insert, None, Some(&image))?;
         self.writer.queue_after_row(storage, catalog::TriggerEvent::Insert, None, Some(row), &[])?;
         if let Some(rows) = &mut self.writer.returned {
@@ -440,8 +393,7 @@ impl StatementWriter for StatementRows<'_, '_> {
     }
 
     fn next_value(&self, storage: &Relation, slot: usize) -> error::Result<ScalarValue> {
-        let (_, sequence) = storage.identity_sequence(slot).ok_or(catalog::Error::InvalidCatalog)?;
-        Ok(ScalarValue::bigint(self.writer.sequences.borrow_mut().next(sequence, &self.writer.engine.catalog_transaction(self.writer.tx))?))
+        self.writer.identity_value(storage, slot)
     }
 
     fn visit(
@@ -489,9 +441,6 @@ impl StatementWriter for StatementRows<'_, '_> {
         self.writer.lock_before_trigger(leaf, row, None)?;
         if self.writer.before_row(storage, leaf, Some(row), None, &[])?.is_none() {
             return Ok(false);
-        }
-        if !self.writer.row_actions.is_empty() {
-            self.writer.apply_rules(row, &[])?;
         }
         let storage = leaf;
         let values = storage.leaf_values(row)?;
@@ -653,9 +602,6 @@ impl StatementWriter for StatementRows<'_, '_> {
                 row: Row::from_values(values), event: catalog::TriggerEvent::Update,
                 old_xmin: None, table: dest.oid(),
             });
-        }
-        if !self.writer.row_actions.is_empty() {
-            self.writer.apply_rules(old, &image)?;
         }
         Ok(true)
     }

@@ -14,7 +14,9 @@
 
 //! Bind and evaluate stored RULE actions in the current transaction.
 
-use super::Session;
+use super::{AfterQueue, MutationInput, Session, StatementEvents, Target};
+use crate::rows::{Access, DeferredChecks, RowAction, RowInput, RuleRows, Writer};
+use catalog::{Relation, TriggerEvent};
 
 impl Session {
     pub(crate) fn evaluate_rule(
@@ -37,8 +39,8 @@ impl Session {
         source: &catalog::Relation,
         event: catalog::TriggerEvent,
         binding: Option<&crate::rows::BindingId>,
-    ) -> error::Result<()> {
-        use crate::rows::{RowAction, RowInput};
+        returning: bool,
+    ) -> error::Result<Vec<RowAction>> {
         let mut actions = Vec::new();
         writer.update_rule = None;
         writer.suppress.clear();
@@ -50,7 +52,7 @@ impl Session {
                 .map(|c| c.id)
                 .collect::<Vec<_>>();
             if let Some(rule) = access.resolver()?.table_update_rule(source.oid(), event)? {
-                if writer.returned.is_some() || source.has_descendants() {
+                if returning || source.has_descendants() {
                     return Err(sql_error::unsupported());
                 }
                 let slot = |id| {
@@ -105,7 +107,7 @@ impl Session {
                     } else {
                         RowInput::Rule(projection)
                     };
-                    actions.push((target, input));
+                    actions.push(RowAction { target, input });
                 } else {
                     writer.suppress.extend(fields);
                 }
@@ -113,19 +115,13 @@ impl Session {
         }
         if let Some(binding) = binding {
             for action in &access.binding(binding)?.update_actions {
-                actions.push((action.target.clone(), RowInput::Projection(action.clone())));
+                actions.push(RowAction {
+                    target: action.target.clone(),
+                    input: RowInput::Projection(action.clone()),
+                });
             }
         }
-        for (target, input) in actions {
-            let mut nested = writer.nested();
-            nested.prepare_references(self.instance.catalog()?, &target)?;
-            writer.row_actions.push(RowAction {
-                input,
-                target,
-                writer: nested,
-            });
-        }
-        Ok(())
+        Ok(actions)
     }
 }
 
@@ -196,5 +192,128 @@ impl super::WritePlan {
             "WITH cannot be used in a query that is rewritten by rules into multiple queries"
         };
         Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, reason.to_owned()).into())
+    }
+}
+
+impl Session {
+    /// A rewritten action is an independent command in the same transaction,
+    /// including the empty-input case. Its AFTER queue is private, while
+    /// constraint events deferred to transaction end stay with the caller.
+    fn run_rule(
+        &self,
+        access: &Access<'_>,
+        writer: &Writer<'_>,
+        pending: &mut DeferredChecks,
+        target: &Relation,
+        event: TriggerEvent,
+        run: impl FnOnce(&mut Writer<'_>) -> error::Result<()>,
+    ) -> error::Result<()> {
+        let _active = self.use_relation(target.oid());
+        let mut nested = writer.nested();
+        nested.prepare_references(access.instance.catalog()?, target)?;
+        let events = StatementEvents::single(event);
+        events.bind(&mut nested, target)?;
+        let mut after = AfterQueue::default();
+        after.begin(&nested, Target::Table(target), &events, pending)?;
+        run(&mut nested)?;
+        after.submit(&mut nested, Target::Table(target), &events, pending)?;
+        after.finish(access, &nested, pending)
+    }
+
+    pub(in crate::session) fn run_row_rule(
+        &self,
+        access: &Access<'_>,
+        writer: &Writer<'_>,
+        pending: &mut DeferredChecks,
+        rule: &mut RowAction,
+        run: impl FnOnce(&mut RuleRows<'_, '_>) -> error::Result<()>,
+    ) -> error::Result<()> {
+        let RowAction { target, input } = rule;
+        self.run_rule(access, writer, pending, target, input.event(), |writer| {
+            run(&mut RuleRows {
+                writer,
+                input,
+                target,
+                delete_key: None,
+            })
+        })
+    }
+}
+
+impl super::WritePlan {
+    pub(super) fn event(&self) -> TriggerEvent {
+        match self.target.kind {
+            crate::WriteKind::Insert => TriggerEvent::Insert,
+            crate::WriteKind::Delete => TriggerEvent::Delete,
+            crate::WriteKind::Update => TriggerEvent::Update,
+        }
+    }
+
+    pub(super) fn run_rules(
+        &self,
+        access: &Access<'_>,
+        writer: &Writer<'_>,
+        source: Target<'_>,
+        control: executor::ExecContext<'_>,
+        pending: &mut DeferredChecks,
+        input: MutationInput<'_>,
+        rules: &mut [RowAction],
+    ) -> error::Result<()> {
+        let session = writer.session;
+        let calls = super::super::functions::Calls::new(session, access);
+        let captured = self.returning.as_ref().map_or(0, |r| r.source_width);
+        let params = |p: &[values::ScalarValue]| {
+            p.len()
+                .checked_sub(captured)
+                .ok_or_else(sql_error::invalid_row)
+        };
+        calls.evaluate(|eval| {
+            for rule in rules {
+                let Target::Table(table) = source else {
+                    return Err(sql_error::invalid_row());
+                };
+                session.run_row_rule(access, writer, pending, rule, |rows| {
+                    rows.delete_key = self.target.delete_key;
+                    self.for_inputs(access, source, input, eval, control, None, |p| {
+                        executor::execute_write_batch(
+                            &self.target.operation,
+                            &p[..params(p)?],
+                            rows,
+                            table,
+                            eval,
+                            control,
+                            input.batch,
+                            |_, _| Ok(true),
+                        )
+                    })?;
+                    Ok(())
+                })?;
+            }
+            for (target, operation) in &self.target.also {
+                session.run_rule(
+                    access,
+                    writer,
+                    pending,
+                    target,
+                    TriggerEvent::Insert,
+                    |nested| {
+                        self.for_inputs(access, source, input, eval, control, None, |p| {
+                            executor::execute_write_batch(
+                                operation,
+                                &p[..params(p)?],
+                                &mut nested.direct(),
+                                target,
+                                eval,
+                                control,
+                                input.batch,
+                                |_, _| Ok(true),
+                            )
+                        })?;
+                        Ok(())
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
 }

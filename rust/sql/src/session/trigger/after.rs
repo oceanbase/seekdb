@@ -318,7 +318,7 @@ impl AfterQueue {
         let mut nested = writer.nested();
         let Some(event) = action.event() else {
             let child = catalog.key_relation(&snapshot, action.child())?;
-            return action.apply(&mut nested, catalog, &snapshot, &child);
+            return action.apply(writer, &mut nested.direct(), catalog, &snapshot, &child);
         };
         let (table, actor) = catalog
             .resolver(&snapshot)
@@ -346,7 +346,11 @@ impl AfterQueue {
             };
             nested.prepare_references(catalog, &table)?;
             nested.transitions.bind(&table, &table, event)?;
-            session.prepare_row_actions(access, &mut nested, &table, event, None)?;
+            for mut rule in session.prepare_row_actions(access, &mut nested, &table, event, None, false)? {
+                session.run_row_rule(access, writer, pending, &mut rule, |rows| {
+                    action.apply(writer, rows, catalog, &snapshot, &table)
+                })?;
+            }
             if existing.is_none() {
                 session.fire_statement(
                     &nested,
@@ -357,7 +361,7 @@ impl AfterQueue {
                     pending,
                 )?;
             }
-            action.apply(&mut nested, catalog, &snapshot, &table)?;
+            action.apply(writer, &mut nested.direct(), catalog, &snapshot, &table)?;
             self.collect(&mut nested, pending);
             self.batches[index].transitions = nested.transitions;
             self.events.extend(

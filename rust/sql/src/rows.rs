@@ -36,7 +36,9 @@ mod recheck;
 pub(crate) use recheck::IndexRecheck;
 mod deferred;
 pub(crate) use deferred::DeferredChecks;
-pub(crate) use write::{Writer, RowAction, RowInput, KeyUpdate};
+mod rule;
+pub(crate) use rule::{RuleRows, RowAction, RowInput};
+pub(crate) use write::{Writer, KeyUpdate};
 
 /// A relation version identifies a catalog object. Its separate scan
 /// bindings may have different ONLY clauses and partition restrictions.
@@ -375,7 +377,7 @@ impl Access<'_> {
             relation.authorize(target.owner, None, if delete { Privileges::DELETE } else { Privileges::INSERT })?;
             let actor = relation.policy_actor(target.owner, None)?;
             let table = self.resolver()?.secure_rows(relation.open_for_write(self.path)?, actor)?;
-            if table.has_triggers() || table.has_rules {
+            if table.has_rules {
                 return Err(sql_error::unsupported());
             }
             Ok(table)

@@ -675,21 +675,7 @@ impl WritePlan {
             }
             let width = self.returning.as_ref().map_or(0, |output| output.source_width);
             if width == 0 {
-                let result = self.target.execute_batch(writer, table, parameters, eval, control, input.batch)?;
-                for (target, operation) in &self.target.also {
-                    let mut nested = writer.nested();
-                    let _active = writer.session.use_relation(target.oid());
-                    nested.prepare_references(access.instance.catalog()?, target)?;
-                    let mut events = StatementEvents::default();
-                    events.include(Target::Table(target), operation);
-                    events.bind(&mut nested, target)?;
-                    let mut after = AfterQueue::default();
-                    after.begin(&nested, Target::Table(target), &events, &mut writer.trigger_checks)?;
-                    executor::execute_write(operation, parameters, &mut nested.direct(), target, eval, control)?;
-                    after.submit(&mut nested, Target::Table(target), &events, &mut writer.trigger_checks)?;
-                    after.finish(access, &nested, &mut writer.trigger_checks)?;
-                }
-                return Ok(result);
+                return self.target.execute_batch(writer, table, parameters, eval, control, input.batch);
             }
             self.target.execute_joined(writer, table, parameters, width, eval, control)
         })
@@ -911,7 +897,6 @@ impl Session {
             references: Default::default(),
             update_rule: None,
             suppress: Vec::new(),
-            row_actions: Vec::new(),
             after_rows: Vec::new(),
             merge: false,
             returned: None,
@@ -1017,6 +1002,15 @@ impl Session {
         let target = plan.target.table.destination(relation.as_ref())?;
         let _active = self.use_relation(target.oid());
         writer.transitions = Default::default();
+        let insert = matches!(plan.target.kind, crate::WriteKind::Insert);
+        let mut rules = if let Target::Table(table) = target {
+            self.prepare_row_actions(access, writer, table, plan.event(), Some(plan.target.table.stored()?), plan.returning.is_some())?
+        } else {
+            Vec::new()
+        };
+        if !insert && !rules.is_empty() {
+            plan.run_rules(access, writer, target, control, pending, input, &mut rules)?;
+        }
         let events = plan.events(target);
         after.begin(writer, target, &events, pending)?;
         let actions = std::mem::take(&mut plan.actions);
@@ -1035,6 +1029,12 @@ impl Session {
             result.settings = extra.settings.or(result.settings);
         }
         after.submit(writer, plan.target.table.destination(relation.as_ref())?, &events, pending)?;
+        if insert && (!rules.is_empty() || !plan.target.also.is_empty()) {
+            // Each product query owns its statement triggers. INSERT's
+            // original query runs first; UPDATE and DELETE run last.
+            std::mem::take(after).finish(access, writer, pending)?;
+            plan.run_rules(access, writer, plan.target.table.destination(relation.as_ref())?, control, pending, input, &mut rules)?;
+        }
         if let Some(merge) = merge {
             let Reply::Command(_, Some(count)) = result.reply else { return Err(sql_error::unsupported()) };
             result.reply = Reply::Command("MERGE", Some(count + changed));
@@ -1057,10 +1057,11 @@ impl Session {
         let destination = plan.target.table.destination(relation)?;
         let width = destination.columns().len();
         writer.details = plan.target.details.clone();
-        let (event, tag) = match plan.target.kind {
-            crate::WriteKind::Insert => (catalog::TriggerEvent::Insert, "INSERT"),
-            crate::WriteKind::Delete => (catalog::TriggerEvent::Delete, "DELETE"),
-            crate::WriteKind::Update => (catalog::TriggerEvent::Update, "UPDATE"),
+        let event = plan.event();
+        let tag = match plan.target.kind {
+            crate::WriteKind::Insert => "INSERT",
+            crate::WriteKind::Delete => "DELETE",
+            crate::WriteKind::Update => "UPDATE",
         };
         let mut changed = 0;
         if let Target::Table(table) = destination {
@@ -1077,13 +1078,11 @@ impl Session {
                 };
                 let _active_child = (index != 0).then(|| self.use_relation(relation.oid()));
                 let first = writer.returned.as_ref().map_or(0, Vec::len);
-                writer.row_actions.clear();
                 writer.transitions.bind(table, relation, event)?;
                 if plan.conflict.as_ref().is_some_and(|c| c.update.is_some() && c.select_lock.is_none()) {
                     writer.transitions.bind(table, relation, catalog::TriggerEvent::Update)?;
                 }
                 writer.prepare_references(catalog, relation)?;
-                self.prepare_row_actions(access, writer, relation, event, Some(target.table.stored()?))?;
                 changed += functions.evaluate(|eval| {
                     let result = if inherited_join {
                         if index == 0 {

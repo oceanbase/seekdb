@@ -368,9 +368,6 @@ impl Writer<'_> {
         for action in std::mem::take(&mut all.departures).into_values() {
             all.plans.entry(action.key.parent).or_default().actions.push(action);
         }
-        for action in &mut self.row_actions {
-            all.append(action.writer.take_references());
-        }
         all
     }
 }
@@ -396,7 +393,7 @@ impl References {
         for action in self.plans.values_mut().flat_map(|p| &mut p.actions).filter_map(|plan| plan.validation.take()) {
             let snapshot = writer.engine.catalog_snapshot(writer.tx)?;
             let child = catalog.key_relation(&snapshot, action.child())?;
-            action.apply(&mut writer.nested(), catalog, &snapshot, &child)?;
+            action.apply(writer, &mut writer.nested().direct(), catalog, &snapshot, &child)?;
         }
         for check in self.plans.into_values().flat_map(|p| p.checks) {
             if check.values.is_empty() {
@@ -481,18 +478,19 @@ impl Action {
     }
 
     pub(crate) fn apply(
-        self,
-        writer: &mut Writer<'_>,
+        &self,
+        writer: &Writer<'_>,
+        output: &mut impl StatementWriter<Storage = Relation, Error = error::Error>,
         catalog: DatabaseCatalog<'_>,
         snapshot: &engine::Snapshot,
         child: &Relation,
     ) -> error::Result<()> {
-        let fk = self.key;
+        let fk = &self.key;
         let mut replacement = None;
         let mut still_present = |values: &[ScalarValue]| -> error::Result<bool> {
             if replacement.is_none() {
                 let parent = catalog.key_relation(snapshot, fk.parent)?;
-                let probes = catalog.reference_probes(snapshot, &fk, &parent)?;
+                let probes = catalog.reference_probes(snapshot, fk, &parent)?;
                 replacement = Some(row_store::ReferenceLookup::open(probes,
                     |tablet| Ok(writer.engine.read(tablet, snapshot, None)?))?);
             }
@@ -529,13 +527,13 @@ impl Action {
                 if matches!(rule, ReferenceAction::Restrict | ReferenceAction::NoAction) {
                     let values = project(old, &slots);
                     if rule == ReferenceAction::NoAction && still_present(&values)? { continue; }
-                    let action = catalog.foreign_branch(snapshot, &fk, *source, true)?;
+                    let action = catalog.foreign_branch(snapshot, fk, *source, true)?;
                     let parent = catalog.key_relation(snapshot, action.parent)?;
                     return Err(still_referenced(writer.resolver, &action, &parent, child, &compared,
                         rule == ReferenceAction::Restrict)?);
                 }
                 if rule == ReferenceAction::Cascade && next.is_none() {
-                    writer.direct().delete(child, old)?;
+                    output.delete(child, old)?;
                     continue;
                 }
                 let mut after = old.to_vec();
@@ -577,10 +575,10 @@ impl Action {
                     let values = project(old, &slots);
                     if !still_present(&values)? {
                         let parent = catalog.key_relation(snapshot, fk.parent)?;
-                        return Err(still_referenced(writer.resolver, &fk, &parent, child, &values, false)?);
+                        return Err(still_referenced(writer.resolver, fk, &parent, child, &values, false)?);
                     }
                 }
-                writer.direct().update(child, old, &after, updated)?;
+                output.update(child, old, &after, updated)?;
             }
         }
         Ok(())

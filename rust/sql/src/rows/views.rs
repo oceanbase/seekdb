@@ -239,7 +239,7 @@ impl Access<'_> {
                 .columns()
                 .iter()
                 .filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible);
-            if target.has_triggers()
+            if target.has_rules
                 || target.is_system()
                 || target.oid() == route.base.stored()?.oid()
                 || rule.columns.len() != visible.count()
