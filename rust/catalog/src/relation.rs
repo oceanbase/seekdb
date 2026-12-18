@@ -664,7 +664,6 @@ pub(crate) fn binding_metadata(namespace: &str, version: RelationVersion, codec:
         schema: namespace.as_bytes().to_vec(),
         id: version.oid,
         version: version.revision,
-        has_triggers: false,
         columns: codec.columns().iter()
             .filter(|c| c.visibility != catalog_types::ColumnVisibility::Hidden)
             .cloned().collect(),

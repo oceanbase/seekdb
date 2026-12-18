@@ -859,9 +859,9 @@ struct RangeTable<'sql>(Vec<ScopedTable<'sql>>);
 impl<'sql> RangeTable<'sql> {
     fn with_capacity(size: usize) -> Self { Self(Vec::with_capacity(size)) }
 
-    fn register(&mut self, relation: RangeTableEntry<'sql>, columns: Vec<Column>, has_triggers: bool) -> RelationIndex {
+    fn register(&mut self, relation: RangeTableEntry<'sql>, columns: Vec<Column>) -> RelationIndex {
         let id = RelationIndex(self.0.len());
-        self.0.push(ScopedTable { id, relation, columns, has_triggers, qualified_only: false, null_extended: false });
+        self.0.push(ScopedTable { id, relation, columns, qualified_only: false, null_extended: false });
         id
     }
 
@@ -888,7 +888,6 @@ struct ScopedTable<'sql> {
     id: RelationIndex,
     relation: RangeTableEntry<'sql>,
     columns: Vec<Column>,
-    has_triggers: bool,
     qualified_only: bool,
     null_extended: bool,
 }
@@ -1013,7 +1012,6 @@ fn bind_write_from<'sql, C: BindingCatalog>(
     };
     if let Some(target) = named.filter(|_| resolved.is_some() || frame.ctes.is_none()) {
         return Ok(bind_write_target(target, frame.original_sql, context, mode, resolved, catalog)?
-            .filter(|table| !table.has_triggers)
             .map(|table| BoundFrom {
                 scope: RangeTable(vec![table]),
                 sources: Sources { nodes: Vec::new(), roots: Vec::new() },
@@ -1030,7 +1028,7 @@ fn bind_write_from<'sql, C: BindingCatalog>(
         return Ok(None);
     }
     Ok(result?.filter(|from| {
-        !from.scope.is_empty() && !from.scope.iter().any(|table| table.has_triggers)
+        !from.scope.is_empty()
     }))
 }
 
@@ -1207,7 +1205,7 @@ fn append_relation<'sql>(
             snapshot: None,
             partitions: None,
         }),
-        table.columns, table.has_triggers);
+        table.columns);
     Ok(Some(id))
 }
 

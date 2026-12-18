@@ -1041,7 +1041,6 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
             schema: Vec::new(),
             id: Oid(911),
             version: TEST_VERSION,
-            has_triggers: false,
             columns: types
                 .into_iter()
                 .enumerate()
@@ -1079,7 +1078,6 @@ fn test_table(name: TableName<'_>) -> RelationLookup {
             schema: Vec::new(),
             id: Oid(910),
             version: TEST_VERSION,
-            has_triggers: false,
             columns: vec![
                 Column {
                     id: 19,

@@ -224,6 +224,6 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     let id = scope.register(RangeTableEntry::View { table, query: Box::new(query) },
-        columns, false);
+        columns);
     Ok(Some(id))
 }

@@ -533,7 +533,7 @@ impl<'sql> SourceInput<'sql> {
                             },
                         };
                         check_table_alias(&scope, relation.schema(), relation.visible_name(), context)?;
-                        scope.register(relation, columns.to_vec(), false)
+                        scope.register(relation, columns.to_vec())
                     } else {
                         let lookup = lookups.next().expect("catalog lookup for FROM table");
                         let relation = match lookup {
@@ -583,7 +583,7 @@ impl<'sql> SourceInput<'sql> {
                         let RangeTableEntry::Values { generated, .. } = &mut value_table else { unreachable!() };
                         *generated = Some((id, name));
                     }
-                    let relation = scope.register(value_table, columns, false);
+                    let relation = scope.register(value_table, columns);
                     if let Some(rows) = &mut rows {
                         rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
                     }
@@ -656,14 +656,14 @@ impl<'sql> SourceInput<'sql> {
                             name: table.name,
                             generated_id,function_source:table.function_source,ordinality:table.ordinality,
                         },
-                        columns, false);
+                        columns);
                     Source::Table(relation)
                 }
                 SourceInputNode::JsonTable(table) => {
                     let Some((relation, columns)) = bind_json_table_source(table, &scope, frame, context, catalog)? else {
                         return Ok(None);
                     };
-                    let relation_index = scope.register(relation, columns, false);
+                    let relation_index = scope.register(relation, columns);
                     if let Some(rows) = &mut rows {
                         rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation_index.0]));
                     }
@@ -865,7 +865,7 @@ fn append_derived_table<'sql>(
             hybrid_search,
             lateral,
         },
-        columns, false);
+        columns);
     Ok(Some(id))
 }
 

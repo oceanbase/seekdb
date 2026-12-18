@@ -596,7 +596,6 @@ pub(crate) fn view_metadata(r: &catalog::ResolvedRelation<'_, '_>) -> error::Res
         id: r.oid(),
         schema: r.name().schema.as_bytes().to_vec(),
         version: r.revision()?,
-        has_triggers: false,
         columns,
     })
 }
@@ -883,7 +882,7 @@ fn common_table(slot: usize, entry: &CommonRows) -> error::Result<ReadTable<Sour
         name: entry.name.clone(),
         slots: columns.iter().map(|c| c.id).collect(),
         columns: catalog_types::Table {
-            schema: Vec::new(), id: Oid::INVALID, version, has_triggers: false, columns,
+            schema: Vec::new(), id: Oid::INVALID, version, columns,
         },
         primary_key: None, ordinary_columns: true, fulltext_columns: false, virtuals: Default::default(),
     })
@@ -905,7 +904,6 @@ fn virtual_table(
             schema: relation.name().schema.as_bytes().to_vec(),
             id: oid,
             version,
-            has_triggers: false,
             columns,
         },
         primary_key: None,

@@ -305,9 +305,6 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     )? else {
         return Ok(None);
     };
-    if table.has_triggers {
-        return Ok(None);
-    }
 
     if let Some(input) = syntax.insert_set_assignments() {
         let scope = Namespace::from_tables(std::slice::from_ref(&table));

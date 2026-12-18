@@ -124,7 +124,6 @@ impl ReadCatalog for LocalCatalog {
                 schema: b"test".to_vec(),
                 id: catalog_types::Oid(1),
                 version: std::num::NonZeroU64::MIN,
-                has_triggers: false,
                 columns: vec![Column {
                     id: 16,
                     name: b"id".to_vec(),

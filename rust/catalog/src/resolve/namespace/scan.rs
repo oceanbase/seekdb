@@ -88,7 +88,6 @@ impl ResolvedRelation<'_, '_> {
                 id: self.oid(),
                 schema: self.name.schema.as_bytes().to_vec(),
                 version,
-                has_triggers: false,
                 columns: Vec::new(),
             };
             let mut slots = Vec::new();

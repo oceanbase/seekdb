@@ -300,7 +300,6 @@ impl Session {
                     id: Oid::INVALID,
                     schema: name.schema.as_bytes().to_vec(),
                     version: std::num::NonZeroU64::MIN,
-                    has_triggers: false,
                     columns: Vec::new(),
                 };
                 defaults.push(self.bind_row_expression(
@@ -346,7 +345,6 @@ impl Session {
             id: catalog::Oid::INVALID,
             schema: name.schema.as_bytes().to_vec(),
             version: std::num::NonZeroU64::MIN,
-            has_triggers: false,
             columns,
         };
         let mut notices = Vec::new();

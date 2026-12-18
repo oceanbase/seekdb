@@ -60,7 +60,6 @@ impl Session {
                     id: catalog::Oid::INVALID,
                     schema: name.schema.as_bytes().to_vec(),
                     version: std::num::NonZeroU64::MIN,
-                    has_triggers: false,
                     columns: Vec::new(),
                 };
                 let value = self.bind_row_expression(
@@ -147,7 +146,6 @@ impl Session {
             id: catalog::Oid::INVALID,
             schema: name.schema.as_bytes().to_vec(),
             version: std::num::NonZeroU64::MIN,
-            has_triggers: false,
             columns: vec![catalog_types::Column {
                 id: 1,
                 name: b"value".to_vec(),

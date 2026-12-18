@@ -47,7 +47,6 @@ pub struct Table {
     pub schema: Vec<u8>,
     pub id: Oid,
     pub version: NonZeroU64,
-    pub has_triggers: bool,
     pub columns: Vec<Column>,
 }
 
