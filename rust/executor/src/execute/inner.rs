@@ -95,6 +95,46 @@ pub(super) fn prepare<'a, R: StatementReader>(
     }
 }
 
+/// Hash a small, restricted outer input and probe it in inner scan order.
+/// Removing a bucket on its first match emits each outer tuple exactly
+/// once, even for duplicate inner keys. If the estimate was optimistic,
+/// replay the buffered prefix through the regular membership probe.
+pub(super) fn right_semi_join<R: StatementReader>(
+    child: &mut Pull<'_, R::Error>, reader: &R, table: &R::Table,
+    outer: scalar::InputSlot, inner: scalar::InputSlot, control: ExecContext<'_>,
+    reservation: &mut Reservation<'_>,
+) -> Result<(std::collections::VecDeque<Vec<ScalarValue>>, bool), R::Error> {
+    const MAX_BUILD: usize = 1024;
+    let mut rows = std::collections::VecDeque::new();
+    while let Some(batch) = child(NonZeroUsize::new(64).unwrap())? {
+        control.check()?;
+        let bytes = batch.iter().fold(0usize, |n, row| n.saturating_add(row_bytes(row)).saturating_add(160));
+        rows.extend(batch);
+        if rows.len() > MAX_BUILD || reservation.grow(bytes).is_err() {
+            return Ok((rows, false));
+        }
+    }
+    let mut buckets = std::collections::HashMap::<i64, Vec<_>>::new();
+    while let Some(row) = rows.pop_front() {
+        let value = row.get(outer.0).ok_or_else(R::invalid_row)?.as_i64().map_err(scalar::Error::from)?;
+        if let Some(key) = value { buckets.entry(key).or_default().push(row); }
+    }
+    if !buckets.is_empty() {
+        let storage = reader.prepare(table)?;
+        let mut scan = reader.scan(&storage, ScanBounds::Full)?;
+        while let Some(row) = scan.advance()? {
+            control.check()?;
+            let key = row.value(inner.0, &sql_types::Oid::INT8.sql_type())
+                .and_then(|v| v.as_i64()).map_err(scalar::Error::from)?;
+            if let Some(matches) = key.and_then(|k| buckets.remove(&k)) {
+                rows.extend(matches.into_iter().rev());
+                if buckets.is_empty() { break; }
+            }
+        }
+    }
+    Ok((rows, true))
+}
+
 pub(super) fn exists<'a, R: StatementReader>(
     cache: &std::cell::OnceCell<Option<IntegerKeys<'a>>>,
     reader: &R,

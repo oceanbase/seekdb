@@ -204,6 +204,29 @@ fn equality_key(filter: &[SearchKey<'_>], column_id: u64) -> Option<ScalarValue>
     })
 }
 
+pub(super) fn selective_outer(filters: &[Predicate], columns: &[u64], key: usize) -> bool {
+    let mut selective = false;
+    for predicate in filters {
+        if matches!(predicate, Predicate::Exists { negated: false, .. }) { continue; }
+        let Predicate::Compare { operator, left: Expr::Column(ColumnRef::Column(var)), right, .. } = predicate
+            else { return false };
+        let literal = match right {
+            Expr::SignedInteger { .. } => true,
+            Expr::Call { function: query::Function::Cast | query::Function::CatalogCast { .. },
+                operands, return_type, .. } if return_type.is_floating() =>
+                matches!(operands.as_ref(), [Expr::SignedInteger { .. }]),
+            _ => false,
+        };
+        let Some(op) = key_comparison(*operator) else { return false };
+        if !literal || var.relation.0 != 0 { return false; }
+        if op == Comparison::Eq {
+            if var.catalog_id().is_none_or(|id| Some(&id.0) == columns.get(key)) { return false; }
+            selective = true;
+        }
+    }
+    selective
+}
+
 pub(super) fn prefix_filter(predicate: &Predicate, width: usize) -> bool {
     fn available(expr: &Expr, width: usize) -> bool {
         match expr {

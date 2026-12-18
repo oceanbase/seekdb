@@ -264,9 +264,27 @@ fn instantiate_node<R: StatementReader>(
         let constants: Vec<std::cell::OnceCell<(ScalarValue, _)>> =
             probes.iter().map(|_| std::cell::OnceCell::new()).collect();
         return instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
+            let mut buffered = std::collections::VecDeque::new();
+            let mut joined = None;
+            let mut reservation = memory.reserve();
+            let mut build = probes.iter().enumerate().find_map(|(i, probe)| {
+                let crate::plan::ProbeKind::IntegerExists { outer, inner, build_outer: true } = probe.kind else { return None };
+                let PhysicalNode::Scan { table, .. } = &probe.input else { return None };
+                Some((i, table, outer, inner))
+            });
             run(&mut |max| {
+                if let Some((i, table, outer, inner)) = build.take() {
+                    let (rows, complete) = inner::right_semi_join(
+                        child, reader, table, outer, inner, control, &mut reservation,
+                    )?;
+                    buffered = rows;
+                    if complete { joined = Some(i); }
+                }
                 collect_rows(max, |request| {
-                    let Some(batch) = child(request)? else { return Ok(None) };
+                    let batch = if !buffered.is_empty() {
+                        buffered.drain(..request.get().min(buffered.len())).collect()
+                    } else if joined.is_some() { return Ok(None); }
+                    else if let Some(rows) = child(request)? { rows } else { return Ok(None) };
                     let mut output = Vec::new();
                     for left in batch {
                         // Treat each subquery as a lazy slot. CASE and COALESCE
@@ -300,7 +318,8 @@ fn instantiate_node<R: StatementReader>(
                                         memory,
                                     );
                                 }
-                                if let crate::plan::ProbeKind::IntegerExists { outer, inner } =
+                                if joined == Some(index) { return Ok(ScalarValue::bigint(1)); }
+                                if let crate::plan::ProbeKind::IntegerExists { outer, inner, .. } =
                                     probes[index].kind
                                 {
                                     let PhysicalNode::Scan { table, .. } = &probes[index].input else {

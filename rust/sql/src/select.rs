@@ -652,6 +652,15 @@ pub(crate) fn inexpensive_filter(predicate: &query::Predicate, barrier: bool) ->
     } = predicate {
         return var.column_type.sql_type.is_signed_integer() && codegen::key_comparison(*operator).is_some();
     }
+    if let query::Predicate::Compare { operator,
+        left: Expr::Column(ColumnRef::Column(var)),
+        right: Expr::Call { function: query::Function::Cast | query::Function::CatalogCast { .. },
+            operands, return_type, .. }, ..
+    } = predicate {
+        return var.column_type.sql_type.is_floating() && return_type.is_floating()
+            && matches!(operands.as_ref(), [Expr::SignedInteger { .. }])
+            && codegen::key_comparison(*operator).is_some();
+    }
     let (query::Predicate::Truth(expr) | query::Predicate::Not(expr)) = predicate else { return false };
     let Expr::Call { sql: Some(def), operands, .. } = expr else { return false };
     def.cost < 1.0 && (!barrier || def.leakproof)
@@ -664,7 +673,8 @@ fn order_view_filters(
     let [query::RangeTableEntry::View { table, query: child }] = &mut query.relations[..] else { return Ok(()) };
     if query.filter.is_empty() || query.lock.is_some() || child.filter.is_empty()
         || child.limit.is_some() || child.grouping.is_some() || child.set.is_some() || child.options.distinct
-        || child.relations.len() != 1 || !child.projection.iter().all(|e| matches!(e.expression, Expr::Column(_))) {
+        || child.relations.len() != 1 || !child.projection.iter().all(|e|
+            matches!(e.expression, Expr::Column(_) | Expr::Subquery { kind: query::SubqueryKind::Scalar, .. })) {
         return Ok(());
     }
     let barrier = resolver.security_barrier(table.id)?;
@@ -675,7 +685,8 @@ fn order_view_filters(
         let mut invalid = false;
         pushed.substitute_columns(&mut |var, level| {
             let field = var.catalog_id().and_then(|id| id.0.checked_sub(1))
-                .and_then(|slot| child.projection.get(slot as usize));
+                .and_then(|slot| child.projection.get(slot as usize))
+                .filter(|entry| matches!(entry.expression, Expr::Column(_)));
             invalid |= level != 0 || var.relation.0 != 0 || field.is_none();
             Some(field?.expression.clone())
         });

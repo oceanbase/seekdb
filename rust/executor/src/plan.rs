@@ -354,7 +354,7 @@ pub enum ProbeKind {
     Array(sql_types::Oid),
     Exists,
     /// EXISTS over a single table with one direct correlated equality.
-    IntegerExists { outer: InputSlot, inner: InputSlot },
+    IntegerExists { outer: InputSlot, inner: InputSlot, build_outer: bool },
     /// The first row of an unordered integer equality scan, including NULL.
     FirstInteger { key: Arc<PhysicalExpr>, inner: InputSlot, output: InputSlot },
 }

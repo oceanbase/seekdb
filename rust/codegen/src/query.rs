@@ -417,7 +417,7 @@ fn lower_probes<C: PlanCatalog>(
         {
             if let Some((outer, inner)) = child.integer_correlation(&probe.predicates, width) {
                 plans.push(executor::plan::ScalarProbe {
-                    input, kind: ProbeKind::IntegerExists { outer, inner }, independent: false,
+                    input, kind: ProbeKind::IntegerExists { outer, inner, build_outer: false }, independent: false,
                 });
                 continue;
             }
@@ -659,6 +659,7 @@ fn generate_block<'sql, C: PlanCatalog>(
             if !parents.is_empty() && target.is_some() { return Err(Unsupported.into()); }
             let mut scopes = parents.to_vec();
             let (mut root, slots, origins) = join_inputs(outer, &scopes, &mut filters, catalog, &mut parameters)?;
+            let unlocked = target.is_none();
             bind_lock(&mut spec, target, &origins, &slots)?;
             if !parents.is_empty() {
                 root = PhysicalNode::BindOuter { input: Box::new(root) };
@@ -675,10 +676,29 @@ fn generate_block<'sql, C: PlanCatalog>(
             }
             let post = lower_probes(post, &[], false, catalog, &mut parameters)?;
             let (ids, probes): (Vec<_>, Vec<_>) = pre.into_iter().unzip();
+            let semi = filters.iter().find_map(|p| {
+                let query::Predicate::Exists { query: query::Expr::Subquery { index, .. }, negated: false } = p else { return None };
+                ids.iter().position(|id| id == index)
+            });
             let mut lower = Lowering::correlated(&scopes, &slots).with_scalar_ids(ids);
             scopes.push(&slots);
             if !probes.is_empty() {
-                let plans = lower_probes(probes, &scopes, true, catalog, &mut parameters)?;
+                let mut plans = lower_probes(probes, &scopes, true, catalog, &mut parameters)?;
+                // A restriction on the correlation key bounds both inputs.
+                // A selective equality on another attribute bounds only the
+                // outer side, so try building a small hash table there.
+                if let Some(executor::plan::ProbeKind::IntegerExists { outer, build_outer, .. }) =
+                    semi.and_then(|i| plans.get_mut(i)).map(|p| &mut p.kind)
+                {
+                    if parents.is_empty() && unlocked && matches!(root, PhysicalNode::Scan { .. })
+                        && access::selective_outer(&filters, &slots[0], outer.0)
+                    {
+                        let local = filters.extract_if(.., |p| matches!(p, query::Predicate::Compare { .. }));
+                        let predicates = local.map(|p| lower.predicate(&p)).collect::<Result<_, _>>()?;
+                        root = PhysicalNode::Filter { input: Box::new(root), predicates };
+                        *build_outer = true;
+                    }
+                }
                 root = PhysicalNode::ScalarApply { outer: Box::new(root), probes: plans };
             }
             if !filters.is_empty() {
