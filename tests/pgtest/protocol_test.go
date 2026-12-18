@@ -431,6 +431,12 @@ SAVEPOINT safe;`)
 	if !ok || report.Code != "U9999" || report.Message != "U9999" {
 		t.Fatalf("unhandled trigger error %#v", err)
 	}
+	const where = `PL/pgSQL function receive_packet() line 4 at RAISE
+SQL statement "INSERT INTO receiver VALUES (NEW.k)"
+PL/pgSQL function send_packet() line 10 at SQL statement`
+	if report.Where != where {
+		t.Fatalf("trigger call stack %q, want %q", report.Where, where)
+	}
 	want = append(want, "WARNING 01000 receive 2")
 	if !slices.Equal(notices, want) {
 		t.Fatalf("uncaught notices %q, want %q", notices, want)

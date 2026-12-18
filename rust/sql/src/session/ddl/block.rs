@@ -115,10 +115,29 @@ impl Datum {
     }
 }
 
+struct FunctionSource<'a> {
+    name: String,
+    body: &'a [u8],
+}
+
+impl FunctionSource<'_> {
+    fn location(&self, offset: usize, operation: &str) -> String {
+        let line = 1 + self.body[..offset].iter().filter(|&&b| b == b'\n').count();
+        format!("PL/pgSQL function {} line {line} at {operation}", self.name)
+    }
+}
+
+enum SqlSite<'a> {
+    Statement(usize, &'a [u8]),
+    Execute(usize, &'a [u8]),
+    Perform(usize, &'a [u8]),
+    Assignment(parser::Span),
+}
+
 #[derive(Default)]
-struct BlockFrame {
+struct BlockFrame<'a> {
     relations: Vec<crate::rows::CommonRows>,
-    function: Option<(String, Vec<usize>)>,
+    function: Option<FunctionSource<'a>>,
     // Keep only changed transition fields. Untouched columns retain their
     // exact physical values rather than round-tripping through PL text.
     changes: BTreeMap<String, BTreeMap<String, ScalarValue>>,
@@ -127,7 +146,31 @@ struct BlockFrame {
     row_count: u64,
 }
 
-impl BlockFrame {
+impl BlockFrame<'_> {
+    fn sql_error(&self, error: error::Error, site: SqlSite<'_>) -> error::Error {
+        let Some(function) = &self.function else { return error };
+        // The statement owner still needs typed lock and retry failures.
+        if engine::transaction_failure(&error).is_some() { return error; }
+        let mut report = match crate::diagnostic::into_diagnostic(error) {
+            Ok(report) => report,
+            Err(error) => return error.into(),
+        };
+        let (offset, sql, operation, kind) = match site {
+            SqlSite::Statement(pos, sql) => (pos, sql, "SQL statement", "SQL statement"),
+            SqlSite::Execute(pos, sql) => (pos, sql, "EXECUTE", "SQL statement"),
+            SqlSite::Perform(pos, sql) => (pos, sql, "PERFORM", "SQL statement"),
+            SqlSite::Assignment(span) => (span.start, &function.body[span.start..span.end], "assignment", "PL/pgSQL assignment"),
+        };
+        let sql = String::from_utf8_lossy(sql.trim_ascii_end());
+        let location = function.location(offset, operation);
+        let context = format!("{kind} \"{sql}\"\n{location}");
+        report.context = Some(match report.context {
+            Some(inner) => format!("{inner}\n{context}"),
+            None => context,
+        });
+        report.into()
+    }
+
     fn set_found(&mut self, found: bool) {
         self.variables.insert("found".into(), Variable {
             tableoid: None, ty: Oid::BOOL, value: Datum::Text(if found { "t" } else { "f" }.into()),
@@ -256,7 +299,7 @@ impl Variable {
     }
 }
 
-impl BlockFrame {
+impl BlockFrame<'_> {
     fn assign_field(
         &mut self, resolver: Resolver<'_, '_>, name: &str, field: &str, value: Datum,
     ) -> error::Result<()> {
@@ -757,8 +800,7 @@ impl Session {
             let snapshot = self.instance.engine().catalog_snapshot(ddl.storage().transaction())?;
             let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
             let name = resolver.object_name(Oid::REGPROCEDURE, oid)?;
-            let lines = source.iter().enumerate().filter_map(|(i, &b)| (b == b'\n').then_some(i)).collect();
-            Some((name, lines))
+            Some(FunctionSource { name, body: source })
         } else { None };
         let mut frame = BlockFrame {
             function, relations,
@@ -919,19 +961,24 @@ impl Session {
                     target.assign(Datum::Text(frame.row_count.to_string()))?;
                     target.bind()?;
                 }
-                BlockStatement::Perform(query) => {
-                    let rows = self.read_block_rows(&access, query, false, control, frame)?;
+                BlockStatement::Perform { offset, query } => {
+                    let rows = self.read_block_rows(&access, query, false, control, frame)
+                        .map_err(|err| frame.sql_error(err, SqlSite::Perform(*offset, query)))?;
                     frame.row_count = rows.rows.len() as u64;
                     frame.set_found(frame.row_count > 0);
                 }
-                BlockStatement::Write { query: source, into } => {
-                    let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
-                    let (parsed, types, parameters) = self.bind_block_sql(resolver, source, &frame.variables)?;
-                    let crate::Statement::Write(write) = parsed.classify()? else {
-                        return Err(sql_error::unsupported());
+                BlockStatement::Write { offset, query: source, into } => {
+                    let mut execute = || {
+                        let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
+                        let (parsed, types, parameters) = self.bind_block_sql(resolver, source, &frame.variables)?;
+                        let crate::Statement::Write(write) = parsed.classify()? else {
+                            return Err(sql_error::unsupported());
+                        };
+                        let mode = if types.is_empty() { Parameters::Simple } else { Parameters::Prepared(&types) };
+                        nested.write(pending, write, (mode, &parameters))
                     };
-                    let mode = if types.is_empty() { Parameters::Simple } else { Parameters::Prepared(&types) };
-                    let (count, returned) = nested.write(pending, write, (mode, &parameters))?;
+                    let (count, returned) = execute()
+                        .map_err(|err| frame.sql_error(err, SqlSite::Statement(*offset, source)))?;
                     frame.row_count = count;
                     frame.set_found(count > 0);
                     if let Some((columns, rows)) = returned {
@@ -948,7 +995,7 @@ impl Session {
                         return Err(sql_error::syntax());
                     }
                 }
-                BlockStatement::ExecuteInto { query, into } => {
+                BlockStatement::ExecuteInto { offset, query, into } => {
                     let Datum::Text(sql) = self.block_query(&access, query, frame, control)? else {
                         return Err(sql_error::unsupported());
                     };
@@ -956,7 +1003,8 @@ impl Session {
                     let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
                         return Err(sql_error::unsupported());
                     };
-                    let (columns, rows) = nested.query(query, (Parameters::Simple, &[]), true, frame.checks.as_ref())?;
+                    let (columns, rows) = nested.query(query, (Parameters::Simple, &[]), true, frame.checks.as_ref())
+                        .map_err(|err| frame.sql_error(err, SqlSite::Execute(*offset, sql.as_bytes())))?;
                     let mut output = BlockRows::from_query((columns, rows))?;
                     let values = output.rows.next();
                     frame.row_count = u64::from(values.is_some());
@@ -1019,20 +1067,23 @@ impl Session {
                     };
                     stack.extend(branch.iter().rev().map(Step::Run));
                 }
-                BlockStatement::SelectInto { names, query } => {
-                    let mut rows = self.read_block_rows(&access, query, true, control, frame)?;
+                BlockStatement::SelectInto { offset, names, query } => {
+                    let mut rows = self.read_block_rows(&access, query, true, control, frame)
+                        .map_err(|err| frame.sql_error(err, SqlSite::Statement(*offset, query)))?;
                     let first = rows.rows.next();
                     frame.row_count = u64::from(first.is_some());
                     frame.set_found(first.is_some());
                     let value = rows.record(resolver, first)?;
                     frame.assign_into(resolver, names, value)?;
                 }
-                BlockStatement::AssignField { name, field, query } => {
-                    let value = self.block_query(&access, query, frame, control)?;
+                BlockStatement::AssignField { span, name, field, query } => {
+                    let value = self.block_query(&access, query, frame, control)
+                        .map_err(|err| frame.sql_error(err, SqlSite::Assignment(*span)))?;
                     frame.assign_field(resolver, name, field, value)?;
                 }
-                BlockStatement::Read { name, query } => {
-                    let value = self.block_query(&access, query, frame, control)?;
+                BlockStatement::Read { span, name, query } => {
+                    let value = self.block_query(&access, query, frame, control)
+                        .map_err(|err| frame.sql_error(err, SqlSite::Assignment(*span)))?;
                     frame.assign_variable(resolver, name, value)?;
                 }
                 BlockStatement::Field {
@@ -1093,9 +1144,8 @@ impl Session {
                         let mut report = sql_error::Diagnostic::error(
                             state.unwrap_or(sql_error::SqlState::RAISE_EXCEPTION), text);
                         report.constraint = constraint;
-                        if let Some((function, lines)) = &frame.function {
-                            let line = 1 + lines.partition_point(|n| n < offset);
-                            report.context = Some(format!("PL/pgSQL function {function} line {line} at RAISE"));
+                        if let Some(function) = &frame.function {
+                            report.context = Some(function.location(*offset, "RAISE"));
                         }
                         return Err(report.into());
                     }
@@ -1123,10 +1173,10 @@ impl Session {
                 BlockStatement::Return(sql) => {
                     return self.block_query(&access, sql, frame, control).map(Some);
                 }
-                command @ (BlockStatement::Utility(_) | BlockStatement::Execute { .. }) => {
+                command @ (BlockStatement::Utility { .. } | BlockStatement::Execute { .. }) => {
                     let dynamic;
                     let sql = match command {
-                        BlockStatement::Utility(sql) => sql.as_slice(),
+                        BlockStatement::Utility { query, .. } => query.as_slice(),
                         BlockStatement::Execute { query: expr, .. } => {
                             dynamic = self.block_query(&access, expr, frame, control)?;
                             match &dynamic {
@@ -1163,21 +1213,12 @@ impl Session {
                         })
                     };
                     frame.row_count = execute().map_err(|err| {
-                        let (BlockStatement::Execute { offset, .. }, Some((function, lines))) = (command, &frame.function)
-                            else { return err };
-                        if engine::transaction_failure(&err).is_some() { return err; }
-                        let mut diagnostic = match crate::diagnostic::into_diagnostic(err) {
-                            Ok(report) => report,
-                            Err(error) => return error.into(),
+                        let site = match command {
+                            BlockStatement::Utility { offset, .. } => SqlSite::Statement(*offset, sql),
+                            BlockStatement::Execute { offset, .. } => SqlSite::Execute(*offset, sql),
+                            _ => unreachable!(),
                         };
-                        let line = 1 + lines.partition_point(|n| n < offset);
-                        let sql = String::from_utf8_lossy(sql);
-                        let context = format!("SQL statement \"{sql}\"\nPL/pgSQL function {function} line {line} at EXECUTE");
-                        diagnostic.context = Some(match diagnostic.context {
-                            Some(inner) => format!("{inner}\n{context}"),
-                            None => context,
-                        });
-                        diagnostic.into()
+                        frame.sql_error(err, site)
                     })?;
                 }
             }

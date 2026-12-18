@@ -378,7 +378,7 @@ impl Session {
                             s,
                             parser::BlockStatement::Declare { .. }
                                 | parser::BlockStatement::Exception { .. }
-                                | parser::BlockStatement::Perform(_)
+                                | parser::BlockStatement::Perform { .. }
                                 | parser::BlockStatement::RowCount(_)
                                 | parser::BlockStatement::Execute { .. }
                                 | parser::BlockStatement::Read { .. }
@@ -391,7 +391,7 @@ impl Session {
                                 | parser::BlockStatement::Raise { level: parser::RaiseLevel::Exception, .. }
                                 | parser::BlockStatement::ExecuteInto { .. }
                                 | parser::BlockStatement::Write { .. }
-                                | parser::BlockStatement::Utility(_)
+                                | parser::BlockStatement::Utility { .. }
                         )
                     })
             });

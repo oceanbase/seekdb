@@ -39,11 +39,11 @@ pub enum BlockStatement {
     Exception { body: Vec<BlockStatement>, condition: Option<String>, handler: Vec<BlockStatement> },
     StackedConstraint(String),
     Rethrow,
-    Perform(Vec<u8>),
-    Read { name: String, query: Vec<u8> },
+    Perform { offset: usize, query: Vec<u8> },
+    Read { span: crate::Span, name: String, query: Vec<u8> },
     Field { name: String, source: String, field: String },
-    AssignField { name: String, field: String, query: Vec<u8> },
-    SelectInto { names: Vec<BlockTarget>, query: Vec<u8> },
+    AssignField { span: crate::Span, name: String, field: String, query: Vec<u8> },
+    SelectInto { offset: usize, names: Vec<BlockTarget>, query: Vec<u8> },
     If { condition: Vec<u8>, yes: Vec<BlockStatement>, no: Vec<BlockStatement> },
     Continue,
     Noop,
@@ -51,10 +51,10 @@ pub enum BlockStatement {
     ForQuery { names: Vec<BlockTarget>, query: Vec<u8>, body: Vec<BlockStatement> },
     While { condition: Vec<u8>, body: Vec<BlockStatement> },
     Raise { offset: usize, level: RaiseLevel, sqlstate: Option<String>, format: Vec<u8>, arguments: Vec<Vec<u8>>, options: Vec<(String, Vec<u8>)> },
-    Utility(Vec<u8>),
+    Utility { offset: usize, query: Vec<u8> },
     Execute { offset: usize, query: Vec<u8> },
-    ExecuteInto { query: Vec<u8>, into: Vec<BlockTarget> },
-    Write { query: Vec<u8>, into: Vec<BlockTarget> },
+    ExecuteInto { offset: usize, query: Vec<u8>, into: Vec<BlockTarget> },
+    Write { offset: usize, query: Vec<u8>, into: Vec<BlockTarget> },
     ReturnRow { old: bool },
     ReturnQuery(Vec<u8>),
     ReturnNext(String),
@@ -3203,8 +3203,8 @@ peg::parser! {
             / offset:position!() kw("execute") value:$(expr(0)) &";" {
                 BlockStatement::Execute { offset, query: [b"SELECT ".as_slice(),value].concat() }
             }
-            / kw("execute") value:$(expr(0)) kw("into") into:(block_target() ++ ("," _)) {
-                BlockStatement::ExecuteInto { query:[b"SELECT ".as_slice(),value].concat(), into }
+            / offset:position!() kw("execute") value:$(expr(0)) kw("into") into:(block_target() ++ ("," _)) {
+                BlockStatement::ExecuteInto { offset, query:[b"SELECT ".as_slice(),value].concat(), into }
             }
             / kw("get") kw("stacked") kw("diagnostics") name:ident() (":=" / "=") _ kw("constraint_name") {
                 BlockStatement::StackedConstraint(name.text)
@@ -3212,11 +3212,11 @@ peg::parser! {
             / kw("get") kw("current")? kw("diagnostics") name:ident() (":=" / "=") _ kw("row_count") {
                 BlockStatement::RowCount(name.text)
             }
-            / kw("perform") value:$((item(0) ++ ("," _)) block_from()? lock()?) {
-                BlockStatement::Perform([b"SELECT ".as_slice(),value].concat())
+            / offset:position!() kw("perform") value:$((item(0) ++ ("," _)) block_from()? lock()?) {
+                BlockStatement::Perform { offset, query:[b"SELECT ".as_slice(),value].concat() }
             }
-            / value:$(write_statement()) into:(kw("into") names:(block_target() ++ ("," _)) { names })? {
-                BlockStatement::Write { query:value.to_vec(), into:into.unwrap_or_default() }
+            / offset:position!() value:$(write_statement()) into:(kw("into") names:(block_target() ++ ("," _)) { names })? {
+                BlockStatement::Write { offset, query:value.to_vec(), into:into.unwrap_or_default() }
             }
             / kw("return") &";" { BlockStatement::ReturnVoid }
             / kw("return") old:(kw("old") { true } / kw("new") { false }) &";" { BlockStatement::ReturnRow { old } }
@@ -3234,24 +3234,25 @@ peg::parser! {
                 BlockStatement::Raise { offset, level:severity.unwrap_or(RaiseLevel::Exception), sqlstate:message.1,
                     format:message.0, arguments, options:options.unwrap_or_default() }
             }
-            / values:$(with_clause(0)? kw("select") (item(0) ++ ("," _))) kw("into") names:(block_target() ++ ("," _)) tail:$(block_from()? (kw("order") kw("by") (order_item(0) ++ ("," _)))? limit()? lock()?) {
-                BlockStatement::SelectInto {
-                    names,
-                    query:[values,b" ",tail].concat(),
-                }
+            / offset:position!() values:$(with_clause(0)? kw("select") (item(0) ++ ("," _))) start:position!() kw("into") names:(block_target() ++ ("," _)) end:position!() tail:$(block_from()? (kw("order") kw("by") (order_item(0) ++ ("," _)))? limit()? lock()?) {
+                // Remove the PL destination without moving subsequent SQL tokens.
+                let mut query = values.to_vec();
+                query.resize(query.len() + end - start, b' ');
+                query.extend_from_slice(tail);
+                BlockStatement::SelectInto { offset, names, query }
             }
-            / name:ident() "." _ field:ident() (":=" / "=") _ value:$(expr(0) block_from()?) {
+            / start:position!() name:ident() "." _ field:ident() (":=" / "=") _ value:$(expr(0) block_from()?) end:position!() {
                 BlockStatement::AssignField {
-                    name: name.text, field: field.text, query: [b"SELECT ".as_slice(), value].concat(),
+                    span:crate::Span { start, end }, name: name.text, field: field.text, query: [b"SELECT ".as_slice(), value].concat(),
                 }
             }
             / name:ident() (":=" / "=") _ source:ident() "." _ field:ident() &";" {
                 BlockStatement::Field { name:name.text, source:source.text, field:field.text }
             }
-            / name:ident() (":=" / "=") _ value:$(expr(0) block_from()?) {
-                BlockStatement::Read { name:name.text, query:[b"SELECT ".as_slice(),value].concat() }
+            / start:position!() name:ident() (":=" / "=") _ value:$(expr(0) block_from()?) end:position!() {
+                BlockStatement::Read { span:crate::Span { start, end }, name:name.text, query:[b"SELECT ".as_slice(),value].concat() }
             }
-            / value:$(pg_relation_privileges() / ddl()) { BlockStatement::Utility(value.to_vec()) }
+            / offset:position!() value:$(pg_relation_privileges() / ddl()) { BlockStatement::Utility { offset, query:value.to_vec() } }
         pub rule anonymous_block() -> Vec<BlockStatement>
             = _ declarations:(kw("declare") items:block_declaration()* { items })? kw("begin")
               body:block_body(0) handler:handler(0)? kw("end") (";" _)? {
