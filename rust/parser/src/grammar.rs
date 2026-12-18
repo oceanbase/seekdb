@@ -39,7 +39,7 @@ pub enum BlockStatement {
     If { condition: Vec<u8>, yes: Vec<BlockStatement>, no: Vec<BlockStatement> },
     Continue,
     Noop,
-    IntegerLoop { name: String, first: i32, last: i32, body: Vec<BlockStatement> },
+    IntegerLoop { name: String, first: Vec<u8>, last: Vec<u8>, body: Vec<BlockStatement> },
     ForQuery { names: Vec<String>, query: Vec<u8>, body: Vec<BlockStatement> },
     While { condition: Vec<u8>, body: Vec<BlockStatement> },
     Raise { offset: usize, info: bool, exception: bool, format: Vec<u8>, arguments: Vec<Vec<u8>>, options: Vec<(String, Vec<u8>)> },
@@ -458,7 +458,7 @@ peg::parser! {
             }
             / start:position!() text:syntax_text(<$(
                 [b'0'..=b'9']+ (
-                    "." [b'0'..=b'9']* ([b'e' | b'E'] [b'+' | b'-']? [b'0'..=b'9']+)?
+                    "." !"." [b'0'..=b'9']* ([b'e' | b'E'] [b'+' | b'-']? [b'0'..=b'9']+)?
                     / [b'e' | b'E'] ([b'+' | b'-'] [b'0'..=b'9']+ / [b'0'..=b'9']+ !cont())
                     / !cont()
                 )
@@ -3162,13 +3162,13 @@ peg::parser! {
             }
             / kw("null") &";" { BlockStatement::Noop }
             / kw("continue") &";" { BlockStatement::Continue }
-            / depth(level) kw("for") name:ident() kw("in") first:sequence_number() ".." _ last:sequence_number() kw("loop")
-              body:block_body(level+1) kw("end") kw("loop") {?
-                Ok(BlockStatement::IntegerLoop {
+            / depth(level) kw("for") name:ident() kw("in") first:$(expr(level+1)) ".." _ last:$(expr(level+1)) kw("loop")
+              body:block_body(level+1) kw("end") kw("loop") {
+                BlockStatement::IntegerLoop {
                     name: name.text, body,
-                    first: i32::try_from(first as i64).map_err(|_| "integer loop bound")?,
-                    last: i32::try_from(last as i64).map_err(|_| "integer loop bound")?,
-                })
+                    first: [b"SELECT (".as_slice(), first, b")::int4"].concat(),
+                    last: [b"SELECT (".as_slice(), last, b")::int4"].concat(),
+                }
             }
             / depth(level) kw("for") names:(ident() ++ ("," _)) kw("in") query:$(select(level+1)) kw("loop")
               body:block_body(level+1) kw("end") kw("loop") {

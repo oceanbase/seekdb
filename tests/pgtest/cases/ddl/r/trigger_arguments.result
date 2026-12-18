@@ -1,0 +1,5 @@
+k
+7
+name	args	seen	previous_arg	overflow_arg	ran
+noargs	NULL		NULL	NULL	f
+someargs	[0:3]={first,"two,three","NULL",last}	first/two,three/NULL/last	NULL	NULL	t

@@ -666,9 +666,16 @@ impl Session {
             TriggerTiming::Before => "BEFORE", TriggerTiming::After => "AFTER",
             TriggerTiming::InsteadOf => "INSTEAD OF",
         });
-        for (i, arg) in trigger.arguments.iter().enumerate() {
-            define(&format!("tg_argv[{i}]"), arg);
-        }
+        // PL/pgSQL exposes NULL for no arguments, otherwise a zero-based text[].
+        let argv = if trigger.arguments.is_empty() {
+            Datum::Null
+        } else {
+            Datum::Text(sql_types::postgres::Array {
+                lower: 0,
+                elements: trigger.arguments.iter().cloned().map(Some).collect(),
+            }.to_string())
+        };
+        variables.insert("tg_argv".into(), Variable { ty: Oid::TEXT_ARRAY, value: argv });
         variables.insert("tg_nargs".into(), Variable {
             ty: Oid::INT4, value: Datum::Text(trigger.arguments.len().to_string()),
         });
@@ -795,7 +802,7 @@ impl Session {
         enum Step<'a> {
             Run(&'a BlockStatement),
             Repeat(&'a BlockStatement),
-            IntegerLoop(&'a str, std::ops::RangeInclusive<i32>, &'a [BlockStatement], Option<Variable>),
+            IntegerLoop(&'a str, std::ops::RangeInclusive<i32>, &'a [BlockStatement], Option<Variable>, bool),
             Rows(&'a [String], BlockRows, &'a [BlockStatement]),
         }
         let mut stack = program.iter().rev().map(Step::Run).collect::<Vec<_>>();
@@ -806,13 +813,13 @@ impl Session {
             let resolver = access.resolver()?;
             let statement = match step {
                 Step::Run(statement) | Step::Repeat(statement) => statement,
-                Step::IntegerLoop(name, mut range, body, shadowed) => {
+                Step::IntegerLoop(name, mut range, body, shadowed, ran) => {
                     if let Some(value) = range.next() {
                         frame.variables.insert(name.into(), Variable { ty: Oid::INT4, value: Datum::Text(value.to_string()) });
-                        stack.push(Step::IntegerLoop(name, range, body, shadowed));
+                        stack.push(Step::IntegerLoop(name, range, body, shadowed, true));
                         stack.extend(body.iter().rev().map(Step::Run));
                     } else {
-                        frame.set_found(range.start() <= range.end());
+                        frame.set_found(ran);
                         frame.variables.remove(name);
                         if let Some(var) = shadowed { frame.variables.insert(name.into(), var); }
                     }
@@ -969,8 +976,19 @@ impl Session {
                 }
                 BlockStatement::Noop => {}
                 BlockStatement::IntegerLoop { name, first, last, body } => {
+                    let bound = |sql: &[u8], side: &str| -> error::Result<i32> {
+                        match self.block_query(&access, sql, frame, control)? {
+                            Datum::Text(text) => text.parse().map_err(|_| sql_error::invalid_row()),
+                            Datum::Null => Err(sql_error::Diagnostic::error(
+                                sql_error::SqlState::NULL_VALUE_NOT_ALLOWED,
+                                format!("{side} bound of FOR loop cannot be null"),
+                            ).into()),
+                            _ => Err(sql_error::invalid_row()),
+                        }
+                    };
+                    let range = bound(first, "lower")?..=bound(last, "upper")?;
                     let shadowed = frame.variables.remove(name);
-                    stack.push(Step::IntegerLoop(name, *first..=*last, body, shadowed));
+                    stack.push(Step::IntegerLoop(name, range, body, shadowed, false));
                 }
                 BlockStatement::Continue => {
                     // A pending WHILE statement may be a sibling, not the

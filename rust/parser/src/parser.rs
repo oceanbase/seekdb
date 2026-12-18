@@ -109,21 +109,7 @@ impl Parsed {
                     local.as_bytes() == name.as_text() && attr.map(str::as_bytes) == field
                 });
             }
-            // A trigger argument is a zero-based PL/pgSQL array element.
-            // Resolve constant subscripts before descending into the array.
-            if node.kind != Kind::Function || !names.iter().any(|(s, _)| s.ends_with(']')) {
-                return None;
-            }
-            let [call, args] = node.children.as_slice() else { return None };
-            let [function] = call.children.as_slice() else { return None };
-            let [value, index] = args.children.as_slice() else { return None };
-            let [name] = value.column_path()? else { return None };
-            let index = index.literal()?;
-            if function.as_text() != b"element_at" || index.kind != crate::ast::LiteralKind::Integer {
-                return None;
-            }
-            let label = format!("{}[{}]", std::str::from_utf8(name.as_text()).ok()?, index.integer);
-            names.iter().position(|(s, attr)| attr.is_none() && *s == label)
+            None
         }
         let mut used = Vec::new();
         bind(&mut self.root, names, &mut used);
