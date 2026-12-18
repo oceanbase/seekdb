@@ -193,7 +193,7 @@ impl<'sql> OperandInput<'sql> {
             return Some(Self::ConvertCharset { value: Box::new(value), charset });
         }
         if let Some(call) = node.function_syntax() {
-            return crate::function::CallInput::read(call, context, depth);
+            return crate::function::CallInput::read(call, node.span().start, context, depth);
         }
 
         if let Some(literal) = node.literal() {

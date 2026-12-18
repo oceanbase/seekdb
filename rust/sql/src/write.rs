@@ -154,7 +154,8 @@ pub(crate) fn prepare_action<T>(
 ) -> error::Result<CompiledWrite<T>> {
     let WriteSource { node, source, settings } = statement;
     let target = binding::write_target(node).ok_or_else(sql_error::unsupported)?;
-    let table = resolve((&target.source).into(), &target.kind)?;
+    let table = resolve((&target.source).into(), &target.kind)
+        .map_err(|error| locate_target(target.source, error))?;
     let input = table.views.last().map_or(&table.catalog, |v| &v.metadata);
     let context = StatementContext {
         target: Some(input),
@@ -411,5 +412,15 @@ impl<T> CompiledWrite<T> {
         let mut rows = writer.statement(&self.checks, eval);
         rows.delete_key = self.delete_key;
         executor::execute_write_batch(&self.operation, parameters, &mut rows, storage, eval, control, batch, |_, _| Ok(true))
+    }
+}
+
+pub(crate) fn locate_target(name: parser::query::NamedTable<'_>, error: error::Error) -> error::Error {
+    match error.downcast::<sql_error::Diagnostic>() {
+        Ok(report) if report.state == sql_error::SqlState::UNDEFINED_TABLE && report.position.is_none() => {
+            report.at_offset(name.schema.unwrap_or(name.name).span().start).into()
+        }
+        Ok(report) => report.into(),
+        Err(error) => error,
     }
 }

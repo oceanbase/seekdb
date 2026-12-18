@@ -81,6 +81,10 @@ fn encode(diagnostic: &mut Diagnostic) -> PgWireError {
     info.hint = diagnostic.hint.take();
     info.where_context = diagnostic.context.take();
     info.position = diagnostic.position.map(|offset| offset.to_string());
+    if let Some(query) = diagnostic.internal_query.take() {
+        info.internal_position = Some(query.position.to_string());
+        info.internal_query = Some(query.sql);
+    }
     info.schema = diagnostic.schema.take();
     info.table = diagnostic.table.take();
     info.column = diagnostic.column.take();

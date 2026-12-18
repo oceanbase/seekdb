@@ -112,7 +112,16 @@ fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, m
                 parser::StackBounds { low: bounds.low, high: bounds.high },
             ).map_err(|failure| {
                 let position = if failure.expanded_sql.is_empty() {
-                    character_position(source, leading, failure.diagnostic.span.start)
+                    let offset = failure.diagnostic.span.start;
+                    if mode.postgres && offset == source.len() {
+                        // Parsing strips trailing whitespace. At EOF the cursor
+                        // belongs after that whitespace in the original SQL.
+                        let tail = &sql[leading + source.len()..];
+                        let spaces = tail.iter().take_while(|c| c.is_ascii_whitespace()).count();
+                        character_position(sql, 0, leading + source.len() + spaces)
+                    } else {
+                        character_position(source, leading, offset)
+                    }
                 } else {
                     None
                 };

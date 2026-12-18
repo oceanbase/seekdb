@@ -230,7 +230,7 @@ enum SqlSite<'a> {
     Statement(usize, &'a [u8]),
     Execute(usize, &'a [u8]),
     Perform(usize, &'a [u8]),
-    Assignment(parser::Span),
+    Assignment(parser::Span, &'a [u8]),
     Return(usize, &'a [u8]),
 }
 
@@ -255,16 +255,43 @@ impl BlockFrame<'_> {
             Ok(report) => report,
             Err(error) => return error.into(),
         };
+        let mut prefix = 0;
+        let mut skipped = 0;
+        let dynamic = matches!(site, SqlSite::Execute(..));
         let (offset, sql, operation, kind) = match site {
             SqlSite::Statement(pos, sql) => (pos, sql, "SQL statement", "SQL statement"),
             SqlSite::Execute(pos, sql) => (pos, sql, "EXECUTE", "SQL statement"),
             SqlSite::Perform(pos, sql) => (pos, sql, "PERFORM", "SQL statement"),
-            SqlSite::Return(pos, sql) => (pos, sql, "RETURN", "PL/pgSQL expression"),
-            SqlSite::Assignment(span) => (span.start, &function.body[span.start..span.end], "assignment", "PL/pgSQL assignment"),
+            SqlSite::Return(pos, sql) => {
+                skipped = "SELECT ".len();
+                (pos, sql, "RETURN", "PL/pgSQL expression")
+            }
+            SqlSite::Assignment(span, query) => {
+                // Only the right hand side is parsed as a SELECT. Positions in
+                // the server error refer to the entire assignment in the body.
+                let sql = &function.body[span.start..span.end];
+                if let Some(rhs) = query.strip_prefix(b"SELECT ") {
+                    if let Some(left) = sql.strip_suffix(rhs) {
+                        prefix = String::from_utf8_lossy(left).chars().count();
+                        skipped = "SELECT ".len();
+                    }
+                }
+                (span.start, sql, "assignment", "PL/pgSQL assignment")
+            }
         };
-        let sql = String::from_utf8_lossy(sql.trim_ascii_end());
+        let sql = String::from_utf8_lossy(if dynamic { sql } else { sql.trim_ascii_end() });
         let location = function.location(offset, operation);
-        let context = format!("{kind} \"{sql}\"\n{location}");
+        // A position belongs to this command. Preserve any inner location
+        // already attached by a nested routine and add only our call site.
+        let context = if let Some(position) = report.position.take() {
+            let position = prefix + position.saturating_sub(skipped).max(1);
+            report.internal_query = Some(Box::new(sql_error::InternalQuery {
+                sql: sql.into_owned(), position,
+            }));
+            location
+        } else {
+            format!("{kind} \"{sql}\"\n{location}")
+        };
         report.context = Some(match report.context {
             Some(inner) => format!("{inner}\n{context}"),
             None => context,
@@ -1098,7 +1125,7 @@ impl Session {
                             return Err(sql_error::unsupported());
                         };
                         let mode = if types.is_empty() { Parameters::Simple } else { Parameters::Prepared(&types) };
-                        nested.write(pending, write, (mode, &parameters))
+                        nested.write(pending, write, (mode, &parameters)).map_err(|err| parsed.locate(err))
                     };
                     let (count, returned) = execute()
                         .map_err(|err| frame.sql_error(err, SqlSite::Statement(*offset, source)))?;
@@ -1122,11 +1149,15 @@ impl Session {
                     let Datum::Text(sql) = self.block_query(&access, query, frame, control)? else {
                         return Err(sql_error::unsupported());
                     };
-                    let parsed = parse(sql.as_bytes(), self.compile_settings())?;
-                    let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
-                        return Err(sql_error::unsupported());
+                    let execute = || -> error::Result<_> {
+                        let parsed = parse(sql.as_bytes(), self.compile_settings())?;
+                        let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
+                            return Err(sql_error::unsupported());
+                        };
+                        nested.query(query, (Parameters::Simple, &[]), true, frame.checks.as_ref())
+                            .map_err(|err| parsed.locate(err))
                     };
-                    let (columns, rows) = nested.query(query, (Parameters::Simple, &[]), true, frame.checks.as_ref())
+                    let (columns, rows) = execute()
                         .map_err(|err| frame.sql_error(err, SqlSite::Execute(*offset, sql.as_bytes())))?;
                     let mut output = BlockRows::from_query((columns, rows))?;
                     let values = output.rows.next();
@@ -1201,13 +1232,13 @@ impl Session {
                 }
                 BlockStatement::AssignField { span, name, field, query } => {
                     let (ty, value) = self.block_scalar(&access, query, frame, control)
-                        .map_err(|err| frame.sql_error(err, SqlSite::Assignment(*span)))?;
+                        .map_err(|err| frame.sql_error(err, SqlSite::Assignment(*span, query)))?;
                     frame.assign_field(resolver, name, field, ty, value)
-                        .map_err(|err| frame.sql_error(err, SqlSite::Assignment(*span)))?;
+                        .map_err(|err| frame.sql_error(err, SqlSite::Assignment(*span, query)))?;
                 }
                 BlockStatement::Read { span, name, query } => {
                     let (ty, value) = self.block_scalar(&access, query, frame, control)
-                        .map_err(|err| frame.sql_error(err, SqlSite::Assignment(*span)))?;
+                        .map_err(|err| frame.sql_error(err, SqlSite::Assignment(*span, query)))?;
                     frame.assign_variable(resolver, name, ty, value)?;
                 }
                 BlockStatement::Field {
@@ -1335,12 +1366,14 @@ impl Session {
                                 0
                             }
                             crate::Statement::Select { query, explain: None } => {
-                                let (_, rows) = nested.query(query, (Parameters::Simple, &[]), false, frame.checks.as_ref())?;
+                                let (_, rows) = nested.query(query, (Parameters::Simple, &[]), false, frame.checks.as_ref())
+                                    .map_err(|err| parsed.locate(err))?;
                                 rows.len() as u64
                             }
                             crate::Statement::Write(write) => {
                                 let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
-                                let (count, _) = nested.write(pending, write, (Parameters::Simple, &[]))?;
+                                let (count, _) = nested.write(pending, write, (Parameters::Simple, &[]))
+                                    .map_err(|err| parsed.locate(err))?;
                                 count
                             }
                             _ => return Err(sql_error::unsupported()),

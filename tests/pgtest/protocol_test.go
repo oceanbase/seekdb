@@ -448,3 +448,67 @@ PL/pgSQL function send_packet() line 10 at SQL statement`
 	}
 	exec("ROLLBACK")
 }
+
+// The cursor belongs to the failing command. Each caller contributes a
+// context line without replacing the innermost command or its position.
+func TestNestedTriggerLocations(t *testing.T) {
+	ctx, c := connect(t)
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := c.Exec(ctx, sql).ReadAll(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`BEGIN;
+CREATE TABLE src(i int);
+CREATE TABLE aux(i int);
+CREATE TABLE dest(i int);
+CREATE FUNCTION wrap_query() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO aux VALUES(NEW.i);
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER bx AFTER INSERT ON src FOR EACH ROW EXECUTE FUNCTION wrap_query();
+CREATE FUNCTION inner_query() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
+CREATE TRIGGER by_row AFTER INSERT ON aux FOR EACH ROW EXECUTE FUNCTION inner_query();`)
+
+	const caller = `
+SQL statement "INSERT INTO aux VALUES(NEW.i)"
+PL/pgSQL function wrap_query() line 3 at SQL statement`
+	for _, tc := range []struct {
+		statement, operation, state, query string
+		position                           int32
+	}{
+		{"INSERT INTO no_such_table VALUES(NEW.i)", "SQL statement", "42P01", "INSERT INTO no_such_table VALUES(NEW.i)", 13},
+		{"INSERT INTO dest(unknown_field) VALUES(NEW.i)", "SQL statement", "42703", "INSERT INTO dest(unknown_field) VALUES(NEW.i)", 18},
+		{"INSERT INTO dest VALUES(no_such_column)", "SQL statement", "42703", "INSERT INTO dest VALUES(no_such_column)", 25},
+		{"PERFORM upper('效'), no_such_column FROM dest", "PERFORM", "42703", "SELECT upper('效'), no_such_column FROM dest", 20},
+		{"EXECUTE 'SELECT µ FROM not_there'", "EXECUTE", "42P01", "SELECT µ FROM not_there", 15},
+		{"EXECUTE 'SELECT 1 + '", "EXECUTE", "42601", "SELECT 1 + ", 12},
+		{"NEW.i := no_such_column + 1", "assignment", "42703", "NEW.i := no_such_column + 1", 10},
+		{"RETURN no_such_column", "RETURN", "42703", "no_such_column", 1},
+		{"SELECT x INTO NEW.i FROM dest", "SQL statement", "42703", "SELECT x            FROM dest", 8},
+		{"PERFORM does_not_exist(NEW.i)", "PERFORM", "42883", "SELECT does_not_exist(NEW.i)", 8},
+		{"EXECUTE 'SELECT 1/0'", "EXECUTE", "22012", "SELECT 1/0", 0},
+	} {
+		exec("SAVEPOINT p")
+		exec("CREATE OR REPLACE FUNCTION inner_query() RETURNS trigger LANGUAGE plpgsql AS $$\nBEGIN\n  " + tc.statement + ";\n  RETURN NEW;\nEND;\n$$;")
+		_, err := c.Exec(ctx, "INSERT INTO src VALUES(0)").ReadAll()
+		report, ok := err.(*pgconn.PgError)
+		if !ok || report.Code != tc.state {
+			t.Fatalf("%s: expected %s, got %#v", tc.statement, tc.state, err)
+		}
+		where := "PL/pgSQL function inner_query() line 3 at " + tc.operation + caller
+		query := tc.query
+		if tc.position == 0 {
+			where = "SQL statement \"" + query + "\"\n" + where
+			query = ""
+		}
+		if report.Position != 0 || report.InternalPosition != tc.position || report.InternalQuery != query || report.Where != where {
+			t.Fatalf("%s: unexpected internal error fields %#v", tc.statement, report)
+		}
+		exec("ROLLBACK TO p")
+	}
+	exec("ROLLBACK")
+}

@@ -188,6 +188,14 @@ pub enum Severity {
     Fatal,
 }
 
+/// One-based character location inside a command submitted by a routine.
+/// This is independent of the client statement's error position.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InternalQuery {
+    pub sql: String,
+    pub position: usize,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("{message}")]
 pub struct Diagnostic {
@@ -199,6 +207,7 @@ pub struct Diagnostic {
     pub context: Option<String>,
     /// One-based character offset in the original statement.
     pub position: Option<usize>,
+    pub internal_query: Option<Box<InternalQuery>>,
     pub schema: Option<String>,
     pub table: Option<String>,
     pub column: Option<String>,
@@ -231,6 +240,7 @@ impl Diagnostic {
             hint: None,
             context: None,
             position: None,
+            internal_query: None,
             schema: None,
             table: None,
             column: None,

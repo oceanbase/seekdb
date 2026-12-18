@@ -25,6 +25,7 @@ use parser::{expression::FunctionSyntax, AggregateQuantifier, NodeKind};
 use sql_error::{Diagnostic, SqlState};
 
 pub(crate) struct CallInput<'sql> {
+    offset: Option<usize>,
     pub(super) schema: Option<&'sql str>,
     pub(super) source: &'sql [parser::Node],
     pub(super) name: &'sql str,
@@ -40,6 +41,7 @@ pub(crate) struct CallInput<'sql> {
 impl<'sql> CallInput<'sql> {
     pub(super) fn keyword(name: &'sql str) -> Self {
         Self {
+            offset: None,
             schema: None,
             source: &[],
             name,
@@ -55,6 +57,7 @@ impl<'sql> CallInput<'sql> {
 
     pub(super) fn read(
         syntax: FunctionSyntax<'sql>,
+        offset: usize,
         context: BindingContext<'_>,
         depth: usize,
     ) -> Option<OperandInput<'sql>> {
@@ -104,6 +107,7 @@ impl<'sql> CallInput<'sql> {
         }
         Some(OperandInput::Call(Box::new(Self {
             schema,
+            offset: Some(offset),
             source: syntax.arguments,
             grouping: plain && syntax.name == "grouping",
             filter: match syntax.filter {
@@ -165,7 +169,16 @@ impl<'sql> CallInput<'sql> {
                 display_width: ColumnWidth::Default,
             }))));
         }
-        match overload::bind_function(builtins, self, arguments)? {
+        let call = overload::bind_function(builtins, self, arguments).map_err(|error| {
+            let Some(offset) = self.offset else { return error };
+            match error.downcast::<Diagnostic>() {
+                Ok(report) if matches!(report.state, SqlState::UNDEFINED_FUNCTION | SqlState::AMBIGUOUS_FUNCTION) =>
+                    report.at_offset(offset).into(),
+                Ok(report) => report.into(),
+                Err(error) => error,
+            }
+        })?;
+        match call {
             BoundCall::Scalar(value) => {
                 if self.scalar_arguments().is_none() {
                     return Err(wrong_kind(format!(

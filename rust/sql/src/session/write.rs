@@ -421,7 +421,8 @@ impl WritePlan {
         if write.node.insert_select().is_none() {
             let target = binding::write_target(write.node).ok_or_else(sql_error::unsupported)?;
             let mut family = Vec::new();
-            let table = access.write_target((&target.source).into(), &target.kind, Some(&mut family))?;
+            let table = access.write_target((&target.source).into(), &target.kind, Some(&mut family))
+                .map_err(|err| crate::write::locate_target(target.source, err))?;
             if target.source.only && table.views.is_empty() { family.clear(); }
             let root = crate::prepare_write(access.resolver()?, write, types, |_, _| Ok(table))?;
             // Bind against each physical layout before writing anything. Child
@@ -494,7 +495,8 @@ impl WritePlan {
         let command = if write.node.is_merge_action() { crate::write::ViewCommand::Merge }
             else { crate::write::ViewCommand::Joined };
         let mut family = Vec::new();
-        let mut table = access.joined_target((&target).into(), &kind, command, &mut family)?;
+        let mut table = access.joined_target((&target).into(), &kind, command, &mut family)
+            .map_err(|err| crate::write::locate_target(target, err))?;
         if target.only && table.views.is_empty() { family.clear(); }
         let relation;
         let (key, nulls_not_distinct, locator) = match &table.handle {

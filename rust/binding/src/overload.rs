@@ -142,7 +142,7 @@ fn resolution_error(
     };
     let types = inputs
         .iter()
-        .map(|input| input.map_or("unknown", Oid::name))
+        .map(|input| input.map_or("unknown", Oid::display_name))
         .collect::<Vec<_>>()
         .join(", ");
     Diagnostic::error(state, format!("{kind} {name}({types}) {reason}")).into()
