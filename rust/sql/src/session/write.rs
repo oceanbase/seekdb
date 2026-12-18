@@ -103,6 +103,42 @@ fn returning_labels(
     Ok(labels)
 }
 
+fn guard_image(expr: query::Expr, slot: usize) -> query::Expr {
+    let flag = query::Var {
+        relation: query::RelationIndex(0),
+        identity: query::ColumnIdentity::Output(query::OutputOrdinal(slot)),
+        column_type: sql_types::ColumnDesc { sql_type: sql_types::Oid::INT4.sql_type(), nullable: true },
+        generated: false, width: catalog_types::ColumnWidth::Default,
+    };
+    query::Expr::Call {
+        function: query::Function::NullExtend, sql: None, return_type: expr.return_type().clone(),
+        operands: Box::new([query::Expr::Column(query::ColumnRef::Column(flag)), expr]), nullable: true,
+    }
+}
+
+/// Translate output fields of nested views to the final base-row image.
+/// The write already applied the view filters. Reapplying them here would
+/// hide rows that were just updated out of the view.
+fn returned_field(source: &query::RangeTableEntry<'_>, var: query::Var) -> Option<query::Expr> {
+    use query::{ColumnRef, Expr, RangeTableEntry};
+    let RangeTableEntry::View { query, .. } = source else {
+        return Some(Expr::Column(ColumnRef::Column(var)));
+    };
+    let [base] = query.relations.as_slice() else { return None };
+    let index = usize::try_from(var.catalog_id()?.0).ok()?.checked_sub(1)?;
+    let mut field = query.scalar_projection(index)?;
+    let mut invalid = false;
+    field.substitute_columns(&mut |mut child, level| {
+        let result = if level == 0 && child.relation.0 == 0 {
+            child.relation = var.relation;
+            returned_field(base, child)
+        } else { None };
+        invalid |= result.is_none();
+        result
+    });
+    (!invalid).then_some(field)
+}
+
 impl Returning {
     fn bind(
         access: &Access<'_>, query: crate::QuerySource<'_>, types: binding::state::Parameters<'_>,
@@ -122,7 +158,9 @@ impl Returning {
         let image_width = table.codec().columns().len();
         let image_start = slots.len();
         if !images.is_empty() {
-            slots.resize(image_start + image_width * 2, 0);
+            // The final two slots distinguish an absent image from a row
+            // whose user columns all happen to be NULL.
+            slots.resize(image_start + image_width * 2 + 2, 0);
         }
         let target_width = slots.len();
         let mut needs_xmin = false;
@@ -133,14 +171,38 @@ impl Returning {
             if query.grouping.is_some() || query.relations.is_empty() {
                 return Err(sql_error::unsupported());
             }
-            needs_query = !query.subqueries.is_empty();
+            needs_query = !query.subqueries.is_empty() &&
+                (0..query.projection.len()).any(|i| query.scalar_projection(i).is_none());
             if !images.is_empty() && needs_query { return Err(sql_error::unsupported()); }
             if needs_query {
                 needs_xmin = true;
                 return Ok(());
             }
-            for item in &query.projection {
-                let mut expression = item.expression.clone();
+            for index in 0..query.projection.len() {
+                let mut expression = query.scalar_projection(index).ok_or_else(sql_error::unsupported)?;
+                let presence = |relation: query::RelationIndex| {
+                    let alias = query.relations.get(relation.0)?.visible_name();
+                    images.contains(&alias).then_some(target_width.saturating_sub(2) + usize::from(alias == b"new"))
+                };
+                let whole = match &expression {
+                    query::Expr::Call { function: query::Function::WholeRow(r, _), .. } => presence(*r),
+                    _ => None,
+                };
+                let mut invalid = false;
+                expression.substitute_columns(&mut |var, level| {
+                    let source = query.relations.get(var.relation.0)?;
+                    if level != 0 || (var.relation.0 != 0 && !images.contains(&source.visible_name())) {
+                        return None;
+                    }
+                    let flag = presence(var.relation);
+                    let result = returned_field(source, var);
+                    invalid |= result.is_none();
+                    match flag {
+                        Some(slot) if whole.is_none() => Some(guard_image(result?, slot)),
+                        _ => result,
+                    }
+                });
+                if invalid { return Err(sql_error::unsupported()); }
                 expression.substitute_columns(&mut |mut var, level| {
                     if level != 0 { return None; }
                     if var.relation.0 == 0 {
@@ -178,6 +240,9 @@ impl Returning {
                     var.identity = query::ColumnIdentity::Output(query::OutputOrdinal(target_width + pos));
                     Some(query::Expr::Column(query::ColumnRef::Column(var)))
                 });
+                if let Some(slot) = whole {
+                    expression = guard_image(expression, slot);
+                }
                 expressions.push(codegen::row_expression(&expression, &slots)?);
             }
             Ok(())
@@ -685,6 +750,12 @@ impl Session {
                     let slot = table.codec().columns().len() + usize::from(insert);
                     values.insert(slot, xmin);
                     values.insert(slot + 1, ScalarValue::bigint(leaf.into()));
+                    if output.images {
+                        let flags = slot + 2 + table.codec().columns().len() * 2;
+                        let present = |yes| if yes { ScalarValue::integer(1) } else { ScalarValue::NULL };
+                        values.insert(flags, present(!matches!(action, catalog::TriggerEvent::Insert)));
+                        values.insert(flags + 1, present(!matches!(action, catalog::TriggerEvent::Delete)));
+                    }
                 }
                 Ok(values::Row::from_values(values))
             };

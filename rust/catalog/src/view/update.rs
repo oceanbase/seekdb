@@ -109,7 +109,9 @@ impl ViewMapping {
             );
         }
         if !matches!(query.relations.as_slice(), [RangeTableEntry::Table(_)])
-            || !query.subqueries.is_empty()
+            || (!query.subqueries.is_empty() && (query.subqueries.len() != query.projection.iter()
+                .filter(|t| matches!(t.expression, Expr::Subquery { .. })).count()
+                || (0..query.projection.len()).any(|i| query.scalar_projection(i).is_none())))
         {
             return Err(Self::NO_SOURCE);
         }
@@ -149,6 +151,11 @@ impl ViewMapping {
 
     pub fn analyze(mut query: Query<'static>) -> std::result::Result<Self, &'static str> {
         Self::validate(&query)?;
+        if !query.subqueries.is_empty() {
+            for i in 0..query.projection.len() {
+                query.projection[i].expression = query.scalar_projection(i).ok_or(Self::NO_SOURCE)?;
+            }
+        }
         let Some(RangeTableEntry::Table(source)) = query.relations.pop() else {
             return Err(Self::NO_SOURCE);
         };

@@ -402,3 +402,33 @@ impl Sampling {
         self.seed.is_some_and(|seed| seed > i64::from(u32::MAX))
     }
 }
+
+impl Query<'_> {
+    /// Lift a source-free, one-row scalar SELECT into its consumer's
+    /// namespace. Never discard a filter or change the number of rows.
+    pub fn scalar_projection(&self, position: usize) -> Option<Expr> {
+        let mut expr = self.projection.get(position)?.expression.clone();
+        if let Expr::Subquery { index, kind: super::SubqueryKind::Scalar, width: 1, .. } = expr {
+            let q = self.subqueries.get(index)?;
+            if q.projection.len() != 1 || !q.relations.is_empty() || !q.filter.is_empty()
+                || !q.common_tables.is_empty() || !q.having.is_empty() || !q.order.is_empty()
+                || q.grouping.is_some() || q.limit.is_some() || q.set.is_some()
+            {
+                return None;
+            }
+            expr = q.scalar_projection(0)?;
+            if expr.contains_aggregate() || expr.contains_window() || expr.contains_set_returning_call() {
+                return None;
+            }
+            expr.substitute_columns(&mut |var, levels| {
+                let value = ColumnRef::Column(var);
+                Some(if levels == 1 { Expr::Column(value) }
+                    else { Expr::OuterColumn { value, levels: levels.checked_sub(1)? } })
+            });
+        }
+        fn nested(expr: &Expr) -> bool {
+            matches!(expr, Expr::Subquery { .. }) || expr.any_child(nested)
+        }
+        (!nested(&expr)).then_some(expr)
+    }
+}

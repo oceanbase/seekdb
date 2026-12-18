@@ -667,10 +667,10 @@ impl Node {
             let mut used = false;
             while let Some(node) = nodes.pop() {
                 // A subquery can declare its own aliases named old or new.
-                if node.kind == Kind::Select {
+                if node.kind == Kind::Select && !crate::query::query_sources(node).is_empty() {
                     continue;
                 }
-                if node.kind == Kind::Column && node.children.len() == 2
+                if node.kind == Kind::Column && matches!(node.children.len(), 1 | 2)
                     && node.children[0].as_text() == image.as_bytes() {
                     used = true;
                     break;

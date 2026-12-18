@@ -1,0 +1,14 @@
+--disable_query_log
+create table image_base(k int primary key, image_text text);
+create view image_text as select image_text as data,k,'c' as constant,(select concat('!',image_text)) as label from image_base where k > 0;
+insert into image_text(k,data) values (2,'two') returning old,new;
+update image_text set data='three' where k=2 returning data,k,label;
+create view image_top as select k as key,upper(label) as name, data from image_text;
+update image_top set data='four' where key=2 returning *;
+update image_top set data='five' where key=2 returning old.*,new.*;
+update image_top set data='six' where key=2 returning old,new;
+update image_top set data='seven' returning (select old) as prior,(select (select new)) as next_row;
+delete from image_top where key=2 returning old,new;
+drop view image_top;
+drop view image_text;
+drop table image_base;
