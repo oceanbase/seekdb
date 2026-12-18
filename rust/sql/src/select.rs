@@ -46,24 +46,28 @@ pub(crate) enum ReadSource<T, V = Table> {
 /// A relation can occur both directly and through a view in one statement.
 /// Its effective role, and therefore its allowed columns, can differ.
 #[derive(Default)]
-pub(crate) struct ColumnChecks(
-    BTreeMap<(Option<catalog_types::Oid>, catalog_types::Oid), ::catalog::ColumnAccess>,
-);
+pub(crate) struct ColumnChecks {
+    definition: bool,
+    permissions: BTreeMap<(Option<catalog_types::Oid>, catalog_types::Oid), ::catalog::ColumnAccess>,
+}
 
 impl ColumnChecks {
     pub fn add(&mut self, relation: &::catalog::ResolvedRelation<'_, '_>, actor: catalog_types::Oid,
         via: Option<catalog_types::Oid>) -> error::Result<()> {
+        // A stored view may be defined before its owner receives SELECT.
+        // The expanded query checks current grants each time the view runs.
+        if self.definition { return Ok(()); }
         if let Some(access) = relation.column_access(actor, via, sql_types::postgres::acl::Privileges::SELECT, false)? {
-            self.0.insert((via, relation.oid()), access);
+            self.permissions.insert((via, relation.oid()), access);
         }
         Ok(())
     }
 
     fn enforce(self, query: &query::Query<'_>) -> error::Result<()> {
-        if self.0.is_empty() { return Ok(()); }
+        if self.permissions.is_empty() { return Ok(()); }
         let mut denied = None;
         let stopped = query.visit_selected_columns(|via, oid, id| {
-            if let Some(access) = self.0.get(&(via, oid)) {
+            if let Some(access) = self.permissions.get(&(via, oid)) {
                 denied = access.require_select(id).err();
             }
             denied.is_some()
@@ -536,7 +540,10 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
             catalog: catalog()?,
             tables: Vec::new(),
             views: BTreeSet::new(),
-            checks: ColumnChecks::default(),
+            checks: ColumnChecks {
+                definition: matches!(purpose, SelectPurpose::View),
+                ..ColumnChecks::default()
+            },
         }),
     };
     let bound = if matches!(purpose, SelectPurpose::WriteSource(_)) {
@@ -598,6 +605,43 @@ pub(crate) fn plan_stored<C: ReadCatalog>(
     }.plan(resolver)
 }
 
+/// Locking clauses require UPDATE on at least one column of each
+/// named target, and the same right through each view owner.
+fn authorize_row_locks(
+    resolver: ::catalog::Resolver<'_, '_>, query: &mut query::Query<'_>, via: Option<catalog_types::Oid>,
+) -> error::Result<()> {
+    use query::RangeTableEntry;
+    if query.lock.is_some() {
+        for (slot, source) in query.relations.iter().enumerate() {
+            if !query.lock_targets.is_empty() && !query.lock_targets.contains(&query::RelationIndex(slot)) { continue; }
+            let table = match source {
+                RangeTableEntry::Table(table) | RangeTableEntry::View { table, .. } => table,
+                _ => continue,
+            };
+            if table.id == catalog_types::Oid::INVALID { continue; }
+            let relation = resolver.relation(::catalog::TableName {
+                schema: std::str::from_utf8(&table.schema)?, table: std::str::from_utf8(&table.name)?,
+            })?.ok_or(::catalog::Error::TableNotFound)?;
+            relation.column_access(resolver.current_role()?, via,
+                sql_types::postgres::acl::Privileges::UPDATE, false)?;
+        }
+        // Move a single unfiltered lock into the view's scan. Never lock
+        // the entire inner relation on behalf of a filtered outer query.
+        if query.filter.is_empty() && query.limit.is_none() {
+            if let [RangeTableEntry::View { table, query: child }] = &mut query.relations[..] {
+                child.lock = query.lock.take();
+                authorize_row_locks(resolver, child, Some(table.id))?;
+            }
+        }
+    }
+    for child in &mut query.subqueries { authorize_row_locks(resolver, child, via)?; }
+    for cte in &mut query.common_tables { authorize_row_locks(resolver, &mut cte.query, via)?; }
+    for source in &mut query.relations {
+        if let RangeTableEntry::Derived { query, .. } = source { authorize_row_locks(resolver, query, via)?; }
+    }
+    Ok(())
+}
+
 /// EXPLAIN can inspect the actual expanded tree before optimization consumes it.
 pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
@@ -650,6 +694,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
         })?;
         checks.enforce(&bound)?;
     }
+    authorize_row_locks(resolver, &mut bound, stored_owner)?;
     if let Some(locator) = write_locator {
         crate::write::project_locator(&mut bound, &locator)?;
     }
