@@ -28,7 +28,7 @@ use values::ScalarValue;
 impl Session {
     pub(super) fn create_as(
         &self,
-        ddl: Ddl<'_>,
+        ddl: &Ddl<'_>,
         target: TableReference<'_>,
         query: QuerySource<'_>,
         aliases: &[parser::Node],

@@ -15,14 +15,14 @@
 use super::Session;
 use crate::rows::table_name;
 use crate::{DdlStatement, TransactionCommand};
-type Ddl<'a> = ::ddl::Ddl<'a, engine::CatalogTransaction<'a>>;
+pub(super) type Ddl<'a> = ::ddl::Ddl<'a, engine::CatalogTransaction<'a>>;
 use error::transaction::Failure as TxFailure;
 
 #[cfg(test)]
 use catalog_types::native_table::VersionedColumns;
 
 #[derive(Default)]
-struct Notices(Vec<super::Notice>);
+pub(super) struct Notices(Vec<super::Notice>);
 
 impl Notices {
     fn push(&mut self, (state, message): (sql_error::SqlState, String)) {
@@ -355,7 +355,7 @@ impl Session {
         // schema retry must not observe the previous attempt's objects.
         let mut changes = None;
         let reply = self.instance.engine().with_savepoint(tx, || {
-            self.stage_utility(ddl, command, notices, &mut changes, &mut pending)
+            self.stage_utility(&ddl, command, notices, &mut changes, &mut pending)
         })?;
         *settings = changes;
         self.deferred.append(pending);
@@ -370,9 +370,9 @@ impl Session {
         }
     }
 
-    fn stage_utility(
+    pub(super) fn stage_utility(
         &self,
-        ddl: Ddl<'_>,
+        ddl: &Ddl<'_>,
         command: DdlStatement<'_>,
         notices: &mut Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
@@ -416,7 +416,7 @@ impl Session {
             Ok(())
         };
         let tag = match command {
-            Statistics(command) => self.statistics(&ddl, command, notices)?,
+            Statistics(command) => self.statistics(ddl, command, notices)?,
             CreatePublication { name, tables, schemas, options } => {
                 let mut members = Vec::with_capacity(tables.len());
                 for (table, columns) in tables {
@@ -645,7 +645,7 @@ impl Session {
             }
             CreateSchema { name, if_absent, elements, source, .. } => {
                 let name = if name.is_empty() { self.settings.current_user() } else { name };
-                self.create_schema(&ddl, name, if_absent, elements, source, notices, pending)?;
+                self.create_schema(ddl, name, if_absent, elements, source, notices, pending)?;
                 "CREATE SCHEMA"
             }
             RenameSchema { name, dest } => {
@@ -713,7 +713,7 @@ impl Session {
                 "ALTER SEQUENCE"
             }
             RefreshMaterializedView(target, data) => {
-                self.refresh_materialized_view(&ddl, self.existing_name(target)?, data)?;
+                self.refresh_materialized_view(ddl, self.existing_name(target)?, data)?;
                 "REFRESH MATERIALIZED VIEW"
             }
             CreateAs {
@@ -742,7 +742,7 @@ impl Session {
                 bound,
             } => {
                 self.partition_command(
-                    &ddl, self.lookup_name(tx, parent)?, table_name(target)?,
+                    ddl, self.lookup_name(tx, parent)?, table_name(target)?,
                     partition::Action::Create { bound, unlogged, options, partition, storage: &storage }, settings, notices,
                 )?;
                 "CREATE TABLE"
@@ -750,7 +750,7 @@ impl Session {
             Support(syntax) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                support::execute(&ddl, resolver, syntax, self.search_path(), notices)?
+                support::execute(ddl, resolver, syntax, self.search_path(), notices)?
             }
             ViewRule(rule) => {
                 self.create_view_rule(ddl, rule)?;
@@ -862,33 +862,33 @@ impl Session {
             Cast(syntax, behavior) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                cast::execute(&ddl, resolver, syntax, behavior, notices)?
+                cast::execute(ddl, resolver, syntax, behavior, notices)?
             }
             BinaryOperator(syntax, behavior) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                opclass::binary_operator(&ddl, resolver, syntax, behavior, notices)?
+                opclass::binary_operator(ddl, resolver, syntax, behavior, notices)?
             }
             OperatorClass(syntax, behavior) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                opclass::execute(&ddl, resolver, syntax, behavior, notices)?
+                opclass::execute(ddl, resolver, syntax, behavior, notices)?
             }
             Block(source) => {
-                self.run_block(&ddl, source, notices, settings, pending)?;
+                self.run_block(ddl, source, notices, settings, pending)?;
                 "DO"
             }
             Trigger(syntax) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                trigger::execute(self, tx, &ddl, resolver, syntax, notices)?
+                trigger::execute(self, tx, ddl, resolver, syntax, notices)?
             }
             Function(functions, behavior) => {
                 let mut tag = None;
                 for syntax in functions {
                     let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                     let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                    tag = Some(self.function_ddl(&ddl, resolver, syntax, behavior, notices)?);
+                    tag = Some(self.function_ddl(ddl, resolver, syntax, behavior, notices)?);
                 }
                 tag.ok_or_else(sql_error::syntax)?
             }
@@ -931,13 +931,13 @@ impl Session {
             CreateDomain(target, base, default, checks) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                self.create_domain(&ddl, resolver, target, base, default, checks)?;
+                self.create_domain(ddl, resolver, target, base, default, checks)?;
                 "CREATE DOMAIN"
             }
             AlterDomain(target, action, behavior) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                self.alter_domain(&ddl, resolver, table_name(target)?, action, behavior, notices)?;
+                self.alter_domain(ddl, resolver, table_name(target)?, action, behavior, notices)?;
                 "ALTER DOMAIN"
             }
             DropType { targets, behavior, if_exists, domain } => {
@@ -1095,7 +1095,7 @@ impl Session {
                     Some(AlterTableCmd::Attribute(catalog::AttributeChange { index: true, .. })
                         | AlterTableCmd::Rename { index: true, .. }));
                 let view = actions.origin == crate::ddl::alter::AlterOrigin::View;
-                self.alter_table(&ddl, table, actions, notices, settings)?;
+                self.alter_table(ddl, table, actions, notices, settings)?;
                 if index { "ALTER INDEX" } else if view { "ALTER VIEW" } else { "ALTER TABLE" }
             }
             CreateForeignObject { name, wrapper } => {
@@ -1118,7 +1118,7 @@ impl Session {
             }
             CreateExtension { name, schema, if_absent } => {
                 let access = self.read_access()?;
-                extension::create(&ddl, access.resolver()?, notices, name, schema, if_absent)?;
+                extension::create(ddl, access.resolver()?, notices, name, schema, if_absent)?;
                 "CREATE EXTENSION"
             }
             DropExtension { name, if_exists, behavior } => {
@@ -1142,7 +1142,7 @@ impl Session {
                 } else {
                     ::ddl::IndexKind::Ordinary
                 };
-                let build = self.create_index(&ddl, index, kind, notices)?;
+                let build = self.create_index(ddl, index, kind, notices)?;
                 return Ok((super::Reply::Command("CREATE INDEX", None), build));
             }
             DropIndex { table, name } => {

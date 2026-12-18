@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 impl Session {
     pub(super) fn create_view(
         &self,
-        ddl: Ddl<'_>,
+        ddl: &Ddl<'_>,
         target: TableReference<'_>,
         columns: &[parser::Node],
         query: QuerySource<'_>,
@@ -79,7 +79,7 @@ impl Session {
 }
 
 impl Session {
-    pub(super) fn create_view_rule(&self, ddl: Ddl<'_>, rule: parser::ViewRuleSyntax<'_>) -> error::Result<()> {
+    pub(super) fn create_view_rule(&self, ddl: &Ddl<'_>, rule: parser::ViewRuleSyntax<'_>) -> error::Result<()> {
         use catalog::{RuleOutput, TriggerEvent as Event};
         use crate::WriteKind;
         let tx = ddl.storage().transaction();

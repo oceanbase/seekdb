@@ -114,12 +114,12 @@ impl Session {
                         "cannot create temporary relation in non-temporary schema").into());
                 }
                 let mut keys = Vec::new();
-                self.create_table(context, tx, table, notices, Some(&mut keys))?;
+                self.create_table(&context, tx, table, notices, Some(&mut keys))?;
                 if !keys.is_empty() {
                     references.push((child, keys));
                 }
             } else {
-                self.stage_utility(context, command, notices, &mut None, pending)?;
+                self.stage_utility(&context, command, notices, &mut None, pending)?;
             }
         }
         // Both ends of a foreign key (including cycles) and all referenced

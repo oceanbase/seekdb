@@ -46,7 +46,7 @@ pub(super) fn type_source<'a>(
 impl Session {
     pub(super) fn alter_composite(
         &self,
-        ddl: Ddl<'_>,
+        ddl: &Ddl<'_>,
         target: TableReference<'_>,
         actions: Vec<AttributeAction<'_>>,
         notices: &mut Notices,
@@ -164,7 +164,7 @@ impl Session {
                     if_exists: false,
                     commands,
                 };
-                self.alter_table(&ddl, target, changes, &mut table_notices, &mut None)
+                self.alter_table(ddl, target, changes, &mut table_notices, &mut None)
             },
         )?;
         super::report_dropped(dropped, notices);

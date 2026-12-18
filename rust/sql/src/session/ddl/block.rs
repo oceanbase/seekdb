@@ -1169,29 +1169,14 @@ impl Session {
                     // its result independently, against the same transaction.
                     let parsed = parse(sql, self.compile_settings())?;
                     frame.row_count = match parsed.classify()? {
-                        crate::Statement::Ddl(command @ (super::DdlStatement::Privileges(_)
-                            | super::DdlStatement::CreateExtension { .. }
-                            | super::DdlStatement::DropExtension { .. }
-                            | super::DdlStatement::Function(..)
-                            | super::DdlStatement::CreateIndex(_))) => {
-                            if matches!(&command, super::DdlStatement::CreateIndex(index) if index.concurrently) {
-                                return Err(sql_error::Diagnostic::error(
-                                    sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
-                                    "CREATE INDEX CONCURRENTLY cannot be executed from a function",
-                                ).into());
-                            }
-                            let notice = |message| self.function_notice(message);
-                            let context = self.ddl_context(tx)?.with_notice(&notice);
-                            self.stage_utility(context, command, notices, settings, &mut Default::default())?;
+                        crate::Statement::Ddl(command) => {
+                            let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
+                            nested.utility(ddl, command, notices, settings, pending)?;
                             0
                         }
-                        crate::Statement::Ddl(super::DdlStatement::AlterTable { table, actions }) => {
-                            self.alter_table(ddl, table, actions, notices, settings)?;
-                            0
-                        }
-                        crate::Statement::Ddl(super::DdlStatement::Trigger(syntax)) => {
-                            super::trigger::execute(self, tx, ddl, resolver, syntax, notices)?;
-                            0
+                        crate::Statement::Select { query, explain: None } => {
+                            let (_, rows) = nested.query(query, (Parameters::Simple, &[]), false, frame.checks.as_ref())?;
+                            rows.len() as u64
                         }
                         crate::Statement::Write(write) => {
                             let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();

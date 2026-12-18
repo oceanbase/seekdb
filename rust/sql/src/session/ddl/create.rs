@@ -22,7 +22,7 @@ mod sources;
 impl Session {
     pub(super) fn create_table<'sql>(
         &self,
-        ddl: Ddl<'_>,
+        ddl: &Ddl<'_>,
         tx: &engine::Transaction,
         table: CreateTable<'sql>,
         notices: &mut Notices,
@@ -37,7 +37,7 @@ impl Session {
         if table.if_not_exists && resolver.relation(name)?.is_some() {
             return relation_exists(name.table, true, notices);
         }
-        let (mut parents, mut copies) = sources::expand(&ddl, resolver, &table, notices)?;
+        let (mut parents, mut copies) = sources::expand(ddl, resolver, &table, notices)?;
         let mut columns = crate::ddl::definition::TableElements::bind_expanded(
             table.target.name, table.elements, std::mem::take(&mut parents.columns), copies.iter_mut().map(|c| std::mem::take(&mut c.columns)),
         )?;
@@ -114,7 +114,7 @@ impl Session {
                 for (slot, attribute) in attributes.enumerate() {
                     if columns.serials.binary_search(&slot).is_ok() {
                         let (sequence, _) = self.serial_column(
-                            &ddl, name, table.unlogged, &mut attribute.definition, None,
+                            ddl, name, table.unlogged, &mut attribute.definition, None,
                         )?;
                         owners.push((sequence, (slot + 1) as i64));
                     }
@@ -161,13 +161,13 @@ impl Session {
                     .ok_or_else(sql_error::unsupported)?;
                 index.schema = Some(name.schema.as_bytes());
                 let timing = super::foreign_key::timing(index.timing);
-                self.create_index(&ddl, index, ::ddl::IndexKind::Exclusion(timing), notices)?;
+                self.create_index(ddl, index, ::ddl::IndexKind::Exclusion(timing), notices)?;
             }
             if let Some(references) = references {
                 references.extend(columns.foreign_keys);
                 Ok(())
             } else {
-                self.add_foreign_keys(&ddl, name, columns.foreign_keys)
+                self.add_foreign_keys(ddl, name, columns.foreign_keys)
             }
         };
         match self.instance.engine().with_savepoint(tx, create) {

@@ -352,7 +352,7 @@ impl Session {
                     return Err(sql_error::unsupported());
                 }
                 let ddl = self.ddl_context(tx)?.within_statement(table.oid());
-                self.stage_utility(ddl, command, &mut super::Notices::default(), &mut None,
+                self.stage_utility(&ddl, command, &mut super::Notices::default(), &mut None,
                     pending)?;
                 Ok(())
             })();

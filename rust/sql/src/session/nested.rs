@@ -78,6 +78,55 @@ impl<'a> NestedSql<'a> {
         }
     }
 
+    /// Utility commands retain the caller's active relation and permissions.
+    /// Some commands stage several catalog operations under one savepoint.
+    pub(super) fn utility(
+        &self,
+        ddl: &super::ddl::Ddl<'_>,
+        command: crate::DdlStatement<'_>,
+        notices: &mut super::ddl::Notices,
+        settings: &mut Option<Box<variables::SessionSettings>>,
+        pending: &mut DeferredChecks,
+    ) -> error::Result<()> {
+        use crate::DdlStatement::*;
+        self.control.check()?;
+        match &command {
+            CreateIndex(index) if index.concurrently => {
+                return Err(sql_error::Diagnostic::error(
+                    sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
+                    "CREATE INDEX CONCURRENTLY cannot be executed from a function",
+                )
+                .into());
+            }
+            CreateTable(_)
+            | CreatePartition { .. }
+            | CreateIndex(_)
+            | CreateAs { .. }
+            | CreateView { .. }
+            | AlterTable { .. }
+            | DropRelations { .. }
+            | CreateSequence { .. }
+            | AlterSequence { .. }
+            | Trigger(_)
+            | Function(..)
+            | Privileges(_)
+            | CreateExtension { .. }
+            | DropExtension { .. }
+            | Comment(..)
+            | CommentDomainConstraint(..)
+            | CreateDomain(..) => {}
+            _ => return Err(sql_error::unsupported()),
+        }
+        let mut checks = DeferredChecks::default();
+        self.session.instance.engine().with_savepoint(self.tx, || -> error::Result<()> {
+            self.session
+                .stage_utility(ddl, command, notices, settings, &mut checks)?;
+            Ok(())
+        })?;
+        pending.append(checks);
+        Ok(())
+    }
+
     pub(super) fn write(
         &self,
         pending: &mut DeferredChecks,
