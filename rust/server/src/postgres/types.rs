@@ -318,13 +318,13 @@ fn encode_value(
                 }
                 TextOutput::Array => {
                     let resolved;
-                    let text = if oid == Oid::REGCLASS_ARRAY && format == FieldFormat::Text {
+                    let text = if matches!(oid, Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY) && format == FieldFormat::Text {
                         // Stored OIDs need the current statement's object names.
                         let mut array = sql_types::postgres::Array::parse(text, oid)
                             .ok_or_else(sql_error::invalid_row)?;
                         for item in array.elements.iter_mut().flatten() {
                             let id = item.parse().map_err(|_| sql_error::invalid_row())?;
-                            *item = names.ok_or_else(sql_error::invalid_row)?.label(Oid::REGCLASS, id)?;
+                            *item = names.ok_or_else(sql_error::invalid_row)?.label(oid.array_element().ok_or_else(sql_error::invalid_row)?, id)?;
                         }
                         resolved = array.to_string();
                         &resolved
@@ -401,13 +401,13 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                 Type::UUID_ARRAY | Type::TID_ARRAY | Type::INT8_ARRAY | Type::INT4_ARRAY | Type::INT2_ARRAY
                 | Type::INET_ARRAY | Type::CIDR_ARRAY
                 | Type::FLOAT4_ARRAY | Type::FLOAT8_ARRAY | Type::OID_ARRAY | Type::TEXT_ARRAY
-                | Type::REGCLASS_ARRAY | Type::NAME_ARRAY | Type::CHAR_ARRAY => {
+                | Type::REGCLASS_ARRAY | Type::REGTYPE_ARRAY | Type::NAME_ARRAY | Type::CHAR_ARRAY => {
                     let kind = ty.oid();
                     Some(if binary {
                         super::array::binary_parameter(kind, bytes)?
-                    } else if matches!(kind, Oid::REGCLASS_ARRAY | Oid::NAME_ARRAY | Oid::CHAR_ARRAY) {
-                        // Resolve regclass names on the execution snapshot.
-                        let input = if kind == Oid::REGCLASS_ARRAY { Oid::TEXT_ARRAY } else { kind };
+                    } else if matches!(kind, Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY | Oid::NAME_ARRAY | Oid::CHAR_ARRAY) {
+                        // Resolve object names on the execution snapshot.
+                        let input = if matches!(kind, Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY) { Oid::TEXT_ARRAY } else { kind };
                         let array = std::str::from_utf8(bytes).ok().filter(|s| !s.contains('\0'))
                             .and_then(|s| sql_types::postgres::Array::parse(s, input))
                             .ok_or_else(|| error(SqlState::INVALID_TEXT_REPRESENTATION, format!("invalid input for {pg_type}")))?;

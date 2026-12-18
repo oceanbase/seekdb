@@ -5,4 +5,4 @@ SELECT a.attname,t.typname FROM pg_class r JOIN pg_attribute a ON r.oid=a.attrel
 DROP TABLE type_columns;
 --kill
 --start
-SELECT oid,typname,typlen FROM pg_type WHERE oid IN (600,700,701,790,1700,2205,2210) ORDER BY oid;
+SELECT oid,typname,typlen FROM pg_type WHERE oid IN (600,700,701,790,1700,2205,2210,2211) ORDER BY oid;

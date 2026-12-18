@@ -91,7 +91,7 @@ fn decode_element<'a>(element: Oid, raw: &'a [u8], scratch: &'a mut String) -> O
         Oid::INT2 => write!(scratch, "{}", i16::from_be_bytes(raw.try_into().ok()?)),
         Oid::INT4 => write!(scratch, "{}", i32::from_be_bytes(raw.try_into().ok()?)),
         Oid::INT8 => write!(scratch, "{}", i64::from_be_bytes(raw.try_into().ok()?)),
-        Oid::OID | Oid::REGCLASS => write!(scratch, "{}", u32::from_be_bytes(raw.try_into().ok()?)),
+        Oid::OID | Oid::REGCLASS | Oid::REGTYPE => write!(scratch, "{}", u32::from_be_bytes(raw.try_into().ok()?)),
         _ => return None,
     }
     .ok()?;
@@ -190,7 +190,7 @@ fn encode_element(element: Oid, value: &str, out: &mut BytesMut) -> Option<()> {
             out.put_i32(16);
             out.put_slice(id.as_bytes());
         }
-        Oid::OID | Oid::REGCLASS => {
+        Oid::OID | Oid::REGCLASS | Oid::REGTYPE => {
             out.put_i32(4);
             out.put_u32(value.parse().ok()?);
         }

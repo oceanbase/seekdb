@@ -521,18 +521,27 @@ pub fn convert_value(
             .services
             .call(SessionFunction::ObjectId(target), &[value]);
     }
-    if matches!(target, Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR) {
-        if source == Oid::REGCLASS_ARRAY {
+    if target == Oid::REGTYPE_ARRAY && source == Oid::TEXT_ARRAY {
+        let raw = std::str::from_utf8(value.as_bytes()?.ok_or(FunctionError::InvalidText)?)
+            .map_err(|_| FunctionError::InvalidText)?;
+        let mut array = Array::parse(raw, source).ok_or(FunctionError::InvalidText)?;
+        for item in array.elements.iter_mut().flatten() {
+            let id = context.services.call(SessionFunction::ObjectId(Oid::REGTYPE), &[text(std::mem::take(item))])?;
+            *item = id.as_i64()?.ok_or(FunctionError::InvalidText)?.to_string();
+        }
+        return Ok(text(array.to_string()));
+    }
+    if matches!(target, Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::TEXT_ARRAY) {
+        if matches!(source, Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY) {
             let raw = render(Some(context), value.view(source_type)?, source)?;
             let mut array = Array::parse(&raw, source).ok_or(FunctionError::InvalidText)?;
+            let element = source.array_element().ok_or(FunctionError::InvalidProgram)?;
             for item in array.elements.iter_mut().flatten() {
                 let oid = item
                     .parse::<u32>()
                     .map_err(|_| FunctionError::InvalidText)?;
-                let label = context
-                    .services
-                    .relation_reference(&ScalarValue::bigint(oid.into()))?;
-                *item = postgres_text(&label, Oid::TEXT)?;
+                let id = ScalarValue::bigint(oid.into());
+                *item = render(Some(context), id.view(&element.sql_type())?, element)?;
             }
             return convert_representation(
                 Some(context),
@@ -714,9 +723,11 @@ fn convert_representation(
         | Oid::INT2_ARRAY
         | Oid::OID_ARRAY
         | Oid::REGCLASS_ARRAY
+        | Oid::REGTYPE_ARRAY
         | Oid::TEXT_ARRAY => {
             let input = render(context, view, source)?;
-            let ty = if source == Oid::INT2_VECTOR && target == Oid::INT2_ARRAY {
+            let ty = if matches!((source, target), (Oid::INT2_VECTOR, Oid::INT2_ARRAY)
+                | (Oid::OID_VECTOR, Oid::REGTYPE_ARRAY)) {
                 source
             } else {
                 target

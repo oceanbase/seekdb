@@ -1399,9 +1399,14 @@ impl PhysicalExpr {
                     }
                     return Ok(postgres::text(Array { dimensions, elements }.to_string()));
                 }
+                // Object identity arrays store OIDs. Resolve display names only at output.
+                let stored = match *element {
+                    Oid::REGTYPE | Oid::REGCLASS => Oid::OID,
+                    ty => ty,
+                };
                 let elements = inputs.iter().map(|expr| {
                     let value = child(expr)?;
-                    (!value.is_null()).then(|| postgres::render(&value, *element)).transpose()
+                    (!value.is_null()).then(|| postgres::type_output(&value, stored)).transpose()
                 }).collect::<Result<_, _>>()?;
                 Ok(postgres::text(sql_types::postgres::Array::vector(1, elements).to_string()))
             }

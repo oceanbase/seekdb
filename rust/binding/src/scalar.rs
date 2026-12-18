@@ -591,8 +591,13 @@ impl<'sql> OperandInput<'sql> {
                             let Some(expr) = item.bind(scope, context, location, parameters)? else {
                                 return Ok(None);
                             };
+                            let target = if expr.try_return_type().is_some_and(|ty| ty.oid().array_element().is_some()) {
+                                oid
+                            } else {
+                                element
+                            };
                             operands.push(crate::overload::coerce(
-                                catalog, expr, element.sql_type(), Coercion::Explicit,
+                                catalog, expr, target.sql_type(), Coercion::Explicit,
                             )?);
                         }
                         return Ok(Some(Expr::Call {

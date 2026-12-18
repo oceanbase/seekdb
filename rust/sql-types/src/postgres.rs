@@ -269,6 +269,7 @@ types! {
     REGCLASS = 2205, "regclass", 4;
     REGTYPE = 2206, "regtype", 4;
     REGCLASS_ARRAY = 2210, "_regclass", -1;
+    REGTYPE_ARRAY = 2211, "_regtype", -1;
     RECORD = 2249, "record", -1, catalog_only;
     CSTRING = 2275, "cstring", -2;
     ANY = 2276, "any", 4;
@@ -453,6 +454,7 @@ impl Oid {
             Self::INT2_ARRAY => "smallint[]",
             Self::OID_ARRAY => "oid[]",
             Self::REGCLASS_ARRAY => "regclass[]",
+            Self::REGTYPE_ARRAY => "regtype[]",
             Self::CHAR_ARRAY => "\"char\"[]",
             Self::INT4_ARRAY => "integer[]",
             Self::INT8_ARRAY => "bigint[]",
@@ -495,7 +497,7 @@ impl Oid {
             | Self::OID_VECTOR
             | Self::INET_ARRAY | Self::CIDR_ARRAY | Self::INT4_ARRAY | Self::INT8_ARRAY | Self::UUID_ARRAY | Self::FLOAT4_ARRAY | Self::FLOAT8_ARRAY
             | Self::INT2_ARRAY
-            | Self::OID_ARRAY | Self::REGCLASS_ARRAY
+            | Self::OID_ARRAY | Self::REGCLASS_ARRAY | Self::REGTYPE_ARRAY
             | Self::CHAR_ARRAY
             | Self::TEXT_ARRAY | Self::TID_ARRAY | Self::NAME_ARRAY | Self::ACLITEM_ARRAY => "A",
             _ if self.is_builtin() => "N",

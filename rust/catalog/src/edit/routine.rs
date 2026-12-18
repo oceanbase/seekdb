@@ -126,7 +126,7 @@ impl CatalogEdit<'_> {
             pronargs: def.args.len().try_into()?,
             provariadic: Oid::INVALID,
             proargtypes: signature,
-            proargnames: def
+            proallargtypes: None, proargmodes: None, proargnames: def
                 .names
                 .iter()
                 .any(|s| !s.is_empty())

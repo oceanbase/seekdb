@@ -62,9 +62,18 @@ impl Proc {
     pub(super) fn argument_names(&self) -> Result<Vec<String>> {
         match &self.proargnames {
             None => Ok(Vec::new()),
-            Some(names) => sql_types::postgres::decode_text_array(names)
-                .filter(|n| n.len() as i64 == self.pronargs)
-                .ok_or(Error::InvalidCatalog),
+            Some(names) => {
+                let mut names = sql_types::postgres::decode_text_array(names).ok_or(Error::InvalidCatalog)?;
+                if let Some(modes) = &self.proargmodes {
+                    let modes = sql_types::postgres::decode_text_array(modes).ok_or(Error::InvalidCatalog)?;
+                    if names.len() != modes.len() { return Err(Error::InvalidCatalog); }
+                    names = names.into_iter().zip(modes)
+                        .filter_map(|(name, mode)| matches!(mode.as_str(), "i" | "b" | "v").then_some(name))
+                        .collect();
+                }
+                if names.len() as i64 != self.pronargs { return Err(Error::InvalidCatalog); }
+                Ok(names)
+            }
         }
     }
 }

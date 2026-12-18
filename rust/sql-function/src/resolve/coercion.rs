@@ -48,7 +48,9 @@ pub fn conversion_path<C: FunctionCatalog + ?Sized>(
     }
     // The array kernel accepts canonical element text for these destinations.
     // Vector types have a distinct external representation.
-    let array = (to == Oid::TEXT_ARRAY && !matches!(from, Oid::INT2_VECTOR | Oid::OID_VECTOR))
+    let array = (to == Oid::REGTYPE_ARRAY && matches!(from, Oid::OID_VECTOR | Oid::OID_ARRAY | Oid::INT4_ARRAY | Oid::TEXT_ARRAY))
+        || (from == Oid::REGTYPE_ARRAY && to == Oid::OID_ARRAY)
+        || (to == Oid::TEXT_ARRAY && !matches!(from, Oid::INT2_VECTOR | Oid::OID_VECTOR))
         || (matches!(to, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY)
             && matches!(
                 from,

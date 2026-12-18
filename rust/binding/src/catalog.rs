@@ -19,8 +19,8 @@ use sql_function::resolve::FunctionCatalog;
 use sql_error::{Diagnostic, SqlState};
 
 /// Parse external array syntax before resolving each non-null element
-/// through the same search path and snapshot as a scalar regclass.
-pub fn regclass_array_input(
+/// through the same search path and snapshot as its scalar object identifier.
+pub fn object_array_input(
     text: &str,
     mut resolve: impl FnMut(&str) -> error::Result<Oid>,
 ) -> error::Result<String> {

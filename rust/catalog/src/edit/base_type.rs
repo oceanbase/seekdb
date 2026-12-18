@@ -116,7 +116,7 @@ impl CatalogEdit<'_> {
             pronargs: 1,
             provariadic: Oid::INVALID,
             proargtypes: arg.to_string(),
-            proargnames: None,
+            proallargtypes: None, proargmodes: None, proargnames: None,
             pronargdefaults: 0,
             proargdefaults: None,
             prosqlbody: None,

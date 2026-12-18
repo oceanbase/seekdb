@@ -56,6 +56,7 @@ oid	typname	typlen
 2205	regclass	4
 2206	regtype	4
 2210	_regclass	-1
+2211	_regtype	-1
 2950	uuid	16
 2951	_uuid	-1
 3220	pg_lsn	8
@@ -88,3 +89,4 @@ oid	typname	typlen
 1700	numeric	-1
 2205	regclass	4
 2210	_regclass	-1
+2211	_regtype	-1

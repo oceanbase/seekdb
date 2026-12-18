@@ -15,7 +15,7 @@
 mod diagnostic;
 mod overload;
 mod function;
-pub use overload::{can_assign, column_type, procedure_input, type_input};
+pub use overload::{can_assign, column_type, procedure_input, regtype_input, type_input};
 mod case;
 pub mod catalog;
 pub mod state;

@@ -30,7 +30,7 @@ use std::ops::Bound::Unbounded;
 mod aggregate;
 mod index;
 
-const FORMAT: &[u8] = b"pg-catalog-v30";
+const FORMAT: &[u8] = b"pg-catalog-v31";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 
@@ -610,7 +610,7 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
 
 use sql_types::postgres::routines::SessionFunction;
 fn procedure(p: &ProcedureSignature) -> Proc {
-    Proc {
+    let mut row = Proc {
         oid: p.oid,
         proname: p.name.into(),
         proowner: Oid(10),
@@ -624,7 +624,7 @@ fn procedure(p: &ProcedureSignature) -> Proc {
         prolang: Oid(12),
         prosrc: p.name.into(),
         probin: None,
-        proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None,
+        proallargtypes: None, proargmodes: None, proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None,
         _body: Vec::new(),
         pronamespace: PG_CATALOG,
         prorettype: p.result,
@@ -635,7 +635,37 @@ fn procedure(p: &ProcedureSignature) -> Proc {
         proretset: matches!(procedure::implementation(p.oid), Implementation::Session(f) if f.returns_set()).into(),
         provolatile: p.volatility,
         prokind: p.kind,
+    };
+    // proargtypes is the input signature used to resolve calls. The parallel
+    // arrays describe *all* parameters when the modes carry extra information.
+    let fields = match procedure::implementation(p.oid) {
+        Implementation::Session(f) => f.output_fields(),
+        _ => &[],
+    };
+    if !fields.is_empty() || p.variadic != Oid::INVALID {
+        use sql_types::postgres::encode_text_array;
+        let types = p.args.iter().copied().chain(fields.iter().map(|(_, ty)| *ty));
+        row.proallargtypes = Some(encode_text_array(types.map(|oid| oid.0.to_string())));
+        let input_modes = (0..p.args.len()).map(|i| {
+            if p.variadic != Oid::INVALID && i + 1 == p.args.len() { "v" } else { "i" }
+        });
+        let modes = input_modes.chain(fields.iter().map(|_| "o"));
+        row.proargmodes = Some(encode_text_array(modes.map(str::to_owned)));
+        if !fields.is_empty() {
+            let input = match procedure::implementation(p.oid) {
+                Implementation::Session(SessionFunction::JsonbArrayElements | SessionFunction::JsonbEach
+                    | SessionFunction::JsonbEachText) => "from_json",
+                Implementation::Session(SessionFunction::OptionsToTable) => "options_array",
+                Implementation::Session(SessionFunction::SequenceParameters | SessionFunction::SequenceData) => "sequence_oid",
+                Implementation::Session(SessionFunction::PartitionTree) => "rootrelid",
+                Implementation::Session(SessionFunction::PartitionAncestors) => "relid",
+                _ => "",
+            };
+            let names = std::iter::repeat_n(input, p.args.len()).chain(fields.iter().map(|(name, _)| *name));
+            row.proargnames = Some(encode_text_array(names.map(str::to_owned)));
+        }
     }
+    row
 }
 
 fn builtin_procedures() -> impl Iterator<Item = Proc> {
@@ -661,7 +691,7 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         prosecdef: 0, proleakproof: 0, proacl: None,
         oid: Oid(id), proname: name.into(), prolang: Oid(language), prosrc: name.into(),
         probin: None,
-        proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, _body: Vec::new(), pronamespace: PG_CATALOG, prorettype: Oid(result),
+        proallargtypes: None, proargmodes: None, proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None, _body: Vec::new(), pronamespace: PG_CATALOG, prorettype: Oid(result),
         pronargs: args.split_ascii_whitespace().count() as i64, proargtypes: args.into(), provariadic: Oid::INVALID,
         proisstrict: (Oid(id) != Proc::PLPGSQL_HANDLER).into(), proretset: 0,
         provolatile: if matches!(result, 269 | 325 | 2280) || Oid(id) == Trigger::UNIQUE_RECHECK { Volatility::Volatile } else { Volatility::Immutable },

@@ -206,6 +206,7 @@ macro_rules! field_type {
     (OptionalText) => {
         Some(Oid::TEXT)
     };
+    (OptionalCharArray) => { Some(Oid::CHAR_ARRAY) };
     (OptionalOidArray) => {
         Some(Oid::OID_ARRAY)
     };
@@ -243,6 +244,7 @@ macro_rules! stored {
     (OptionalName) => { Option<String> };
     (OptionalText) => { Option<String> };
     (OptionalBytes) => { Option<Vec<u8>> };
+    (OptionalCharArray) => { Option<String> };
     (OptionalOidArray) => { Option<String> };
     (OptionalInt2Array) => { Option<String> };
     (OptionalInt2Vector) => { Option<String> };
@@ -852,7 +854,8 @@ relations! {
         oid: OID, proname: NAME, pronamespace: OID, prorettype: OID, pronargs: INT2,
         proargtypes: OID_VECTOR, provariadic: OID, proisstrict: BOOL, proretset: BOOL, provolatile: CHAR(Volatility), prokind: CHAR(ProcedureKind),
         proowner: OID, proparallel: CHAR, prosecdef: BOOL, proleakproof: BOOL, proacl: Acl,
-        prolang: OID, prosrc: TEXT, probin: OptionalText, proargnames: OptionalArray, pronargdefaults: INT2,
+        prolang: OID, prosrc: TEXT, probin: OptionalText, proallargtypes: OptionalOidArray, proargmodes: OptionalCharArray,
+        proargnames: OptionalArray, pronargdefaults: INT2,
         proargdefaults: OptionalNode, prosqlbody: OptionalNode, _body: HiddenBytes,
     }
     primary 2690 pg_proc_oid_index (oid);

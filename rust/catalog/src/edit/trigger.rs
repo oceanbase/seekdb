@@ -96,7 +96,7 @@ impl CatalogEdit<'_> {
             pronargs: 0,
             provariadic: Oid::INVALID,
             proargtypes: String::new(),
-            proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None,
+            proallargtypes: None, proargmodes: None, proargnames: None, pronargdefaults: 0, proargdefaults: None, prosqlbody: None,
             proisstrict: 0,
             proretset: 0,
             provolatile: sql_types::postgres::routines::Volatility::Volatile,

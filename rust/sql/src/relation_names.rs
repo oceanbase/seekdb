@@ -28,7 +28,7 @@ pub(super) fn bind<'a>(
     let mut bound = Cow::Borrowed(values);
     if let binding::state::Parameters::Prepared(types) = types {
         for (slot, (ty, value)) in types.iter().zip(values).enumerate() {
-            let Some(kind @ (Oid::REGCLASS | Oid::REGCLASS_ARRAY)) = ty.as_ref().and_then(SqlType::builtin) else {
+            let Some(kind @ (Oid::REGCLASS | Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY)) = ty.as_ref().and_then(SqlType::builtin) else {
                 continue;
             };
             let Ok(Some(bytes)) = value.as_bytes() else { continue };
@@ -37,7 +37,11 @@ pub(super) fn bind<'a>(
             bound.to_mut()[slot] = if kind == Oid::REGCLASS {
                 ScalarValue::bigint(input(resolver, text)?.into())
             } else {
-                let ids = binding::catalog::regclass_array_input(text, |s| input(resolver, s))?;
+                let ids = binding::catalog::object_array_input(text, |s| {
+                    if kind == Oid::REGTYPE_ARRAY {
+                        binding::regtype_input(&binding::state::Binder::simple(resolver), s)
+                    } else { input(resolver, s) }
+                })?;
                 ScalarValue::binary(ids.into_bytes().into())
             };
         }

@@ -16,3 +16,7 @@ SELECT array_upper('[0:1][4:6]={{1,2,3},{4,5,6}}'::int[],2) AS upper_bound;
 SELECT ARRAY[[1,2],[3,4]] AS matrix;
 --error 2202E
 SELECT ARRAY[[1],[2,3]];
+SELECT generate_subscripts(ARRAY[[1,2],[3,4]]::integer[],2) AS idx;
+CREATE VIEW stored_matrix AS SELECT ARRAY[[1,2],[3,4]] AS matrix;
+SELECT generate_subscripts(matrix,2) AS idx FROM stored_matrix;
+DROP VIEW stored_matrix;

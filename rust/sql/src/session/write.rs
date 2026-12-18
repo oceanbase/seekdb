@@ -106,13 +106,13 @@ fn returning_labels(
                     }
                 }
             }
-            Oid::REGCLASS_ARRAY => {
+            Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY => {
                 for row in rows {
                     if let Some(bytes) = row[slot].as_bytes().map_err(scalar::Error::from)? {
                         let array = sql_types::postgres::Array::parse(std::str::from_utf8(bytes)?, kind)
                             .ok_or_else(sql_error::invalid_row)?;
                         for id in array.elements.iter().flatten() {
-                            save(Oid::REGCLASS, id.parse().map_err(|_| sql_error::invalid_row())?)?;
+                            save(kind.array_element().ok_or_else(sql_error::invalid_row)?, id.parse().map_err(|_| sql_error::invalid_row())?)?;
                         }
                     }
                 }

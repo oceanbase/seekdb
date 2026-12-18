@@ -15,7 +15,7 @@
 //! Apply resolved signatures and construct typed expressions.
 
 mod identity;
-pub use identity::{procedure_input, type_input};
+pub use identity::{procedure_input, regtype_input, type_input};
 
 mod record;
 pub(crate) use record::{anonymous as anonymous_record, bind_json_rows, whole_row};
@@ -469,11 +469,14 @@ pub(crate) fn coerce(
     if !to.supports_value() {
         return Err(sql_error::unsupported());
     }
-    if to == Oid::REGCLASS_ARRAY {
+    if matches!(to, Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY) {
         if let Expr::Literal(literal) = &mut value {
             if literal.form == LiteralForm::Text {
                 let raw = std::str::from_utf8(&literal.bytes).map_err(|_| sql_error::invalid_row())?;
-                let ids = crate::catalog::regclass_array_input(raw, |s| catalog.regclass_input(s))?;
+                let ids = crate::catalog::object_array_input(raw, |s| {
+                    if to == Oid::REGTYPE_ARRAY { identity::regtype_input(catalog, s) }
+                    else { catalog.regclass_input(s) }
+                })?;
                 value = crate::scalar::text_literal(
                     ids.into_bytes().into(), literal.return_type.text_collation().ok_or_else(sql_error::invalid_row)?, LiteralForm::Text,
                 ).ok_or_else(sql_error::invalid_row)?;

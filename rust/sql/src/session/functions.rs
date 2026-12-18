@@ -303,6 +303,10 @@ impl<'a> Calls<'a> {
             (ObjectName(kind), [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
             }
+            (ObjectId(Oid::REGTYPE), [name]) => {
+                let catalog = binding::state::Binder::simple(self.access.resolver()?);
+                Ok(ScalarValue::bigint(binding::regtype_input(&catalog, text_arg(name)?)?.into()))
+            }
             (ObjectId(_) | ToRegclass | ToRegnamespace | ToRegrole, [raw]) =>{let raw=raw.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let raw = std::str::from_utf8(raw).map_err(|_| sql_error::invalid_row())?.trim();
@@ -1092,7 +1096,7 @@ impl Calls<'_> {
                         (_, None) => ScalarValue::NULL,
                         (Oid::UUID | Oid::FLOAT4 | Oid::FLOAT8, Some(v)) =>
                             scalar::postgres_input(v, element, -1)?,
-                        (Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID, Some(v)) =>
+                        (Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGTYPE | Oid::REGCLASS, Some(v)) =>
                             ScalarValue::bigint(v.parse().map_err(|_| scalar::Error::InvalidText)?),
                         (_, Some(v)) => system_view::text(v),
                     };

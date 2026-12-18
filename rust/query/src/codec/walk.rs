@@ -670,7 +670,12 @@ impl<C: Catalog> Context<'_, C> {
                 } else {
                     result.oid().array_element().ok_or(Error::InvalidDefinition)?
                 };
-                if operands.iter().any(|v| v.sql_type().map(|ty| ty.oid()) != Some(element)) {
+                // A rectangular constructor contains either scalars or subarrays
+                // of the result type. Its dimensionality isn't part of the type OID.
+                let nested = result.record_element().is_none()
+                    && operands.first().and_then(Expr::try_return_type).is_some_and(|t| t.oid() == result.oid());
+                let expected = if nested { result.oid() } else { element };
+                if operands.iter().any(|v| v.sql_type().map(|ty| ty.oid()) != Some(expected)) {
                     return Err(Error::InvalidDefinition);
                 }
             }
