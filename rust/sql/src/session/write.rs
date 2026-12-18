@@ -17,7 +17,6 @@ use error::transaction::Failure as TxFailure;
 use values::ScalarValue;
 use std::time::{Duration, Instant};
 
-use engine::Isolation;
 use executor::{ExecContext, WriteBatch};
 use variables::{Key, Value as Setting};
 
@@ -839,11 +838,13 @@ impl Session {
         &'a self,
         access: &'a Access<'_>,
         notice: &'a dyn Fn(String),
+        can_rebind: bool,
     ) -> error::Result<Writer<'a>> {
         let tx = access.owner.ok_or_else(sql_error::invalid_row)?;
         let statement = access.statement.ok_or_else(sql_error::invalid_row)?;
         let engine = self.instance.engine();
         Ok(Writer {
+            can_rebind,
             nested_command: self.nested_command.get(),
             details: Default::default(),
             session: self,
@@ -935,9 +936,7 @@ impl Session {
     ) -> error::Result<WritePlan> {
         let plan = WritePlan::compile(access, write, types);
         // Binding can wait on a DDL lock. Recheck the snapshot before running any functions.
-        if ((self.autocommit() && self.active.is_none()) || writer.tx.isolation() == Isolation::ReadCommitted)
-            && access.needs_rebind(&plan)?
-        {
+        if writer.can_rebind && access.needs_rebind(&plan)? {
             return Err(TxFailure::StaleWrite.into());
         }
         let plan = plan?;
@@ -1184,6 +1183,7 @@ impl Session {
         };
         let instance = self.instance.clone();
         let engine = instance.engine();
+        let can_rebind = super::can_rebind_statement(txn.isolation(), implicit);
         let mut deadlines = Self::write_deadlines(&txn);
         let probe = self.cancellation_probe();
         let lock_timeout = self.timeout(Key::TransactionLockTimeout);
@@ -1200,7 +1200,7 @@ impl Session {
                 read_version = Some(access.snapshot.version());
                 access.statement_settings = Some(&changes);
                 let notice = |message| self.function_notice(message);
-                let mut writer = self.statement_writer(&access, &notice)?;
+                let mut writer = self.statement_writer(&access, &notice, can_rebind)?;
                 operation(self, &access, &mut writer, control, &mut pending)
             });
             if let Err(error) = engine.end_statement(&txn, &statement, attempt.is_err()) {
@@ -1254,11 +1254,10 @@ impl Session {
                 }
                 Err(ref error)
                     if transaction_failure(error) == Some(StaleWrite)
-                        && (txn.isolation() == Isolation::ReadCommitted
-                            || implicit && txn.isolation() == Isolation::RepeatableRead)
+                        && can_rebind
                         && self.can_refresh_snapshot(read_version)? => {}
                 Err(ref error)
-                    if implicit && txn.isolation() != Isolation::Serializable
+                    if implicit && can_rebind
                         && transaction_failure(error) == Some(StaleSchema)
                         && self.can_refresh_snapshot(read_version)? => {}
                 Err(ref error)
@@ -1275,7 +1274,7 @@ impl Session {
                 }
                 result => return result,
             }
-            if implicit && txn.isolation() != Isolation::Serializable {
+            if implicit && can_rebind {
                 engine.refresh_retry_snapshot(&txn)?;
             }
         })();

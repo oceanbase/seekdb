@@ -23,6 +23,7 @@ use crate::session::trigger::{Modification, RowEvent, Target};
 
 pub(crate) struct Writer<'a> {
     pub(crate) nested_command: u64,
+    pub(crate) can_rebind: bool,
     pub details: crate::diagnostic::RowDetails,
     pub(crate) session: &'a crate::Session,
     pub(crate) trigger_checks: super::DeferredChecks,
@@ -173,6 +174,7 @@ impl Writer<'_> {
     pub(crate) fn nested(&self) -> Self {
         Self {
             nested_command: self.nested_command,
+            can_rebind: self.can_rebind,
             session: self.session,
             trigger_checks: Default::default(),
             notice: self.notice,

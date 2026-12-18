@@ -1118,11 +1118,7 @@ impl Session {
                 instance: &self.instance,
                 snapshot: self.instance.engine().snapshot(self.active.as_ref())?,
             };
-            let refresh = access.owner.is_some_and(|tx| match tx.isolation() {
-                Isolation::ReadCommitted => true,
-                Isolation::RepeatableRead => temporary,
-                Isolation::Serializable => false,
-            });
+            let refresh = access.owner.is_some_and(|tx| can_rebind_statement(tx.isolation(), temporary));
             let owner = if temporary { None } else { access.owner };
             let mut execution = compile(&access, &mut self.point_reads);
             if refresh {
@@ -1558,6 +1554,16 @@ impl Drop for Session {
                 eprintln!("cannot discard temporary schema {}: {error:?}", namespace.name());
             }
         }
+    }
+}
+
+// A catalog change can require rebinding only when the statement can
+// acquire another snapshot. Nested commands share the caller's transaction.
+fn can_rebind_statement(isolation: Isolation, implicit: bool) -> bool {
+    match isolation {
+        Isolation::ReadCommitted => true,
+        Isolation::RepeatableRead => implicit,
+        Isolation::Serializable => false,
     }
 }
 

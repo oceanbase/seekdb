@@ -81,6 +81,10 @@ impl<'a> NestedSql<'a> {
         self
     }
 
+    fn can_rebind(&self) -> bool {
+        super::can_rebind_statement(self.tx.isolation(), false)
+    }
+
     fn statement<T>(
         &self,
         mut execute: impl FnMut(&Access<'_>, &mut DeferredChecks) -> error::Result<T>,
@@ -131,7 +135,7 @@ impl<'a> NestedSql<'a> {
                     }
                 }
                 Err(ref err)
-                    if self.tx.isolation() == engine::Isolation::ReadCommitted
+                    if self.can_rebind()
                         && engine::transaction_failure(err)
                             == Some(error::transaction::Failure::StaleWrite)
                         && self.session.can_refresh_snapshot(read_version)? => {}
@@ -219,7 +223,7 @@ impl<'a> NestedSql<'a> {
     ) -> error::Result<(u64, Option<QueryRows>)> {
         let (result, checks) = self.statement(|access, checks| {
             let notice = |message| self.session.function_notice(message);
-            let mut writer = self.session.statement_writer(access, &notice)?;
+            let mut writer = self.session.statement_writer(access, &notice, self.can_rebind())?;
             self.session
                 .nested_write(access, &mut writer, self.control, checks, write, params)
         })?;
@@ -240,7 +244,7 @@ impl<'a> NestedSql<'a> {
                     return Err(sql_error::unsupported());
                 }
                 let notice = |message| self.session.function_notice(message);
-                let mut writer = self.session.statement_writer(access, &notice)?;
+                let mut writer = self.session.statement_writer(access, &notice, self.can_rebind())?;
                 let (output, mut rows) = self.session.execute_writable_query(
                     access,
                     &mut writer,
@@ -257,9 +261,7 @@ impl<'a> NestedSql<'a> {
             let plan = compile_read(access, query, params.0);
             // Acquiring a relation lock can outlive a catalog change. Retry
             // only this inner statement, before evaluating any expression.
-            if self.tx.isolation() == engine::Isolation::ReadCommitted
-                && access.needs_rebind(&plan)?
-            {
+            if self.can_rebind() && access.needs_rebind(&plan)? {
                 return Err(error::transaction::Failure::StaleWrite.into());
             }
             let plan = plan?;

@@ -1,0 +1,49 @@
+--disable_query_log
+CREATE TABLE source_value (n int);
+INSERT INTO source_value VALUES (10);
+CREATE TABLE capture_log (n int);
+CREATE TABLE captured_value (id int PRIMARY KEY, n int);
+INSERT INTO captured_value VALUES (1, 0);
+--delimiter //
+CREATE FUNCTION capture_value() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  SELECT n INTO NEW.n FROM source_value;
+  INSERT INTO capture_log VALUES (NEW.n);
+  RETURN NEW;
+END;
+$$//
+--delimiter ;
+CREATE TRIGGER capture BEFORE UPDATE ON captured_value
+  FOR EACH ROW EXECUTE FUNCTION capture_value();
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+SELECT n AS initial FROM source_value;
+--connect publisher
+UPDATE source_value SET n=20;
+CREATE TABLE unrelated (id int);
+--switch default
+UPDATE captured_value SET n=-1 WHERE id=1 RETURNING n AS captured;
+COMMIT;
+SELECT n AS committed FROM captured_value;
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+SELECT n AS initial FROM source_value;
+--switch publisher
+UPDATE source_value SET n=30;
+DROP TABLE unrelated;
+--switch default
+UPDATE captured_value SET n=-1 WHERE id=1 RETURNING n AS captured;
+COMMIT;
+SELECT n AS committed FROM captured_value;
+SELECT n AS logged FROM capture_log ORDER BY n;
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SELECT n AS before_conflict FROM source_value;
+--switch publisher
+UPDATE source_value SET n=40;
+--switch default
+--error 40001
+UPDATE source_value SET n=-5;
+ROLLBACK;
+SELECT n AS latest FROM source_value;
+--disconnect publisher
+DROP TABLE capture_log, captured_value, source_value;
+DROP FUNCTION capture_value();
