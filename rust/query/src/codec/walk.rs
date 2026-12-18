@@ -424,6 +424,9 @@ impl<C: Catalog> Context<'_, C> {
             }
             Function::Procedure(proc) => {
                 let routine = self.catalog.resolve_procedure(proc).map_err(Error::Catalog)?;
+                if let Some(oid) = proc.operator.filter(|id| *id >= TypeOid::FIRST_USER) {
+                    self.references.operators.insert(oid);
+                }
                 if routine.kind != ProcedureKind::Function {
                     return Err(Error::InvalidDefinition);
                 }

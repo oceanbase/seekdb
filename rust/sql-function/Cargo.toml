@@ -15,6 +15,7 @@ pg_interval = { version = "0.6", default-features = false }
 fastrand = "2.5"
 regex = "1"
 unicode-normalization = "0.1.26"
+xml-parser = { path = "../xml-parser" }
 json = { workspace = true }
 charset = { workspace = true }
 sql-session = { workspace = true }

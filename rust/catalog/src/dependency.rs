@@ -211,6 +211,13 @@ impl DependencyEdge {
                 kind: DependencyKind::Normal,
             });
         }
+        for &oid in &references.operators {
+            edges.push(DependencyEdge {
+                dependent,
+                referenced: ObjectAddress::whole(Operator::DEF.oid, oid),
+                kind: DependencyKind::Normal,
+            });
+        }
         for &oid in &references.procedures {
             edges.push(DependencyEdge {
                 dependent,

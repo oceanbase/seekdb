@@ -811,10 +811,7 @@ impl DependencyClosure<'_> {
                 }
             }
             if dropping_schema && object.class_id == Operator::DEF.oid {
-                let op = read.require::<Operator>(object.object_id)?;
-                let schema = read.require::<Namespace>(op.oprnamespace)?;
-                tables.push(format!("operator {}.{}({},{})", quote(schema.nspname), op.oprname,
-                    resolver.format_type(op.oprleft, None)?, resolver.format_type(op.oprright, None)?));
+                tables.push(resolver.operator_label(object.object_id)?);
             }
             if dropping_schema && object.class_id == OperatorFamily::DEF.oid {
                 if read.outgoing(*object)?.iter().any(|dep| dep.deptype == "e") {

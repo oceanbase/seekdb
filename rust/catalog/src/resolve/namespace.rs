@@ -260,7 +260,12 @@ impl<'s, 'p> Resolver<'s, 'p> {
             return Ok(None);
         };
         let op = self.reader.require::<Operator>(oid)?;
-        self.candidate(self.reader.require::<Proc>(op.oprcode)?).map(Some)
+        let proc = self.reader.require::<Proc>(op.oprcode)?;
+        if proc.user_defined() {
+            self.candidate(proc).map(Some)
+        } else {
+            self.operator_by_oid(oid).map(query::Candidate::Builtin).map(Some)
+        }
     }
 
     pub(super) fn class_oid(self, method: Oid, name: TableName<'_>) -> Result<Option<Oid>> {

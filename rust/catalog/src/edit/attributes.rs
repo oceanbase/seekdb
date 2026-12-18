@@ -177,6 +177,9 @@ impl CatalogEdit<'_> {
             let owner = reader.require::<Class>(oid)?;
             self.lock_relation_path(owner, catalog_storage::ObjectLockMode::AccessShare)?;
         }
+        for &oid in &refs.operators {
+            self.lock_operator(oid, catalog_storage::ObjectLockMode::AccessShare)?;
+        }
         for &oid in &refs.procedures {
             self.lock_procedure(oid, catalog_storage::ObjectLockMode::AccessShare)?;
         }

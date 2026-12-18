@@ -399,6 +399,10 @@ impl Resolver<'_, '_> {
             let member = dep.edge()?.dependent;
             if member.class_id == AccessOperator::DEF.oid {
                 objects.push(self.member_class(member)?.1);
+            } else if member.class_id == Rewrite::DEF.oid {
+                let rule = self.reader.require::<Rewrite>(member.object_id)?;
+                let name = self.relation_label(rule.ev_class)?.ok_or(Error::InvalidCatalog)?;
+                objects.push(format!("view {name}"));
             }
         }
         Ok(objects)

@@ -880,6 +880,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn comparison_arg(&mut self, value: &'a Expr, other: &'a Expr) -> Result<String> {
         use sql_types::postgres::Oid;
         let text = self.expr(value)?;
+        if self.pretty && matches!(value, Expr::Call { function: Function::Procedure(p), .. }
+            if matches!(p.oid, procedure::XML_IS_DOCUMENT)) {
+            return Ok(format!("({text})"));
+        }
         let peer = other.sql_type().and_then(|t| t.builtin());
         if matches!(value, Expr::Literal(l) if l.form == LiteralForm::Text) {
             match peer {
@@ -1043,6 +1047,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             Ok(utf8(&l.bytes)?.to_owned())
         };
         Ok(Some(match (name, args) {
+            ("xml_is_document", [value]) => format!("{} IS DOCUMENT", self.expr(value)?),
             ("timezone", [zone, value]) => format!("({} AT TIME ZONE {})", self.expr(value)?, self.sql_argument(zone)?),
             ("extract", [field @ Expr::Literal(_), value]) => {
                 let unit = keyword(field)?;

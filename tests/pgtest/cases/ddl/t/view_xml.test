@@ -1,0 +1,10 @@
+--disable_query_log
+create operator || (function = xmlconcat2, leftarg=xml, rightarg=xml);
+create view xml_pair as select x is document as one_doc, (x || x) is document as pair_doc from (values('<root/>'::xml)) v(x);
+--kill
+--start
+select * from xml_pair;
+--error 2BP01
+drop operator ||(xml,xml);
+drop view xml_pair;
+drop operator ||(xml,xml);

@@ -423,6 +423,8 @@ macro_rules! builtin_procedures {
             CURRENT_TIME_PRECISION = 16374: current_time(INT4) -> TIME_WITH_TIME_ZONE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentTime(true));
             LOCAL_TIME_PRECISION = 16373: localtime(INT4) -> TIME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentTime(false));
             SYSTEM_USER = 6311: system_user() -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SystemUser);
+            XMLCONCAT2 = 2900: xmlconcat2(XML, XML) -> XML, null CalledOnNullInput, Immutable, Always, scalar(xmlconcat2);
+            XML_IS_DOCUMENT = 16370: xml_is_document(XML) -> BOOL, null Strict, Immutable, Propagate, scalar(xml_is_document);
             PG_COLLATION_FOR = 3162: pg_collation_for(ANY) -> TEXT, null CalledOnNullInput, Stable, Always, scalar(pg_collation_for);
             CURRENT_USER = 745: current_user() -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::User);
             SESSION_USER = 746: session_user() -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SessionUser);

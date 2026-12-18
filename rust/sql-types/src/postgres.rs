@@ -187,6 +187,7 @@ types! {
     CID = 29, "cid", 4;
     OID_VECTOR = 30, "oidvector", -1;
     JSONB = 3802, "jsonb", -1;
+    XML = 142, "xml", -1;
     JSON = 114, "json", -1;
     PG_NODE_TREE = 194, "pg_node_tree", -1;
     TABLE_AM_HANDLER = 269, "table_am_handler", 4, catalog_only;

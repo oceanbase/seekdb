@@ -15,6 +15,7 @@ oid	typname	typlen
 29	cid	4
 30	oidvector	-1
 114	json	-1
+142	xml	-1
 194	pg_node_tree	-1
 600	point	16
 601	lseg	32

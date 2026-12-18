@@ -1611,6 +1611,7 @@ dependencies = [
  "unicode-normalization",
  "uuid-generator",
  "values",
+ "xml-parser",
 ]
 
 [[package]]

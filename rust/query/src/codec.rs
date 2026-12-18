@@ -86,6 +86,7 @@ const FORMAT: &[u8] = b"Q8\n";
 pub struct References {
     pub relations: BTreeMap<Oid, BTreeSet<i16>>,
     pub procedures: BTreeSet<Oid>,
+    pub operators: BTreeSet<Oid>,
     pub constraints: BTreeSet<Oid>,
     pub row_types: BTreeSet<Oid>,
 }
@@ -95,6 +96,7 @@ impl References {
         self.constraints.extend(extra.constraints);
         self.row_types.extend(extra.row_types);
         self.procedures.extend(extra.procedures);
+        self.operators.extend(extra.operators);
         for (rel, columns) in extra.relations {
             self.relations.entry(rel).or_default().extend(columns);
         }

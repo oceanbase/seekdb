@@ -749,6 +749,11 @@ fn convert_representation(
             })?;
             Ok(text(normalized))
         }
+        Oid::XML => {
+            let input = render(context, view, source)?;
+            super::xml::check_content(&input)?;
+            Ok(text(input))
+        }
         Oid::JSON => {
             let raw = render(context, view, source)?;
             json::postgres::validate(&raw).map_err(|_| FunctionError::InvalidText)?;

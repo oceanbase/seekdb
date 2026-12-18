@@ -15,6 +15,8 @@
 pub(crate) mod aggregate;
 pub(crate) mod cast;
 mod comparison;
+mod xml;
+pub(crate) use xml::{xmlconcat2, xml_is_document};
 mod geometry;
 pub(crate) use geometry::*;
 pub(crate) mod numeric;
