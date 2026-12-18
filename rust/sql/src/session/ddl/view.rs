@@ -94,8 +94,11 @@ impl Session {
         let target = binding::write_target(action).ok_or_else(sql_error::unsupported)?;
         let dest = self.lookup_name(tx, (&target.source).into())?;
         let table = resolver.relation(dest)?.ok_or(catalog::Error::TableNotFound)?;
-        let relation = table.open()?;
-        let columns = relation.metadata();
+        let relation = (!table.is_view()).then(|| table.open()).transpose()?;
+        let columns = match &relation {
+            Some(table) => table.metadata(),
+            None => crate::rows::view_metadata(&table)?,
+        };
         let schema = if rule.table_update { columns.clone() } else { crate::rows::view_metadata(&owner)? };
         let event = match target.kind {
             WriteKind::Insert => Event::Insert,
@@ -119,6 +122,7 @@ impl Session {
             action, event, if insert { b"new" } else { b"old" }, &schema, &columns,
             |expr, usage| bind(rule.table_update && !insert, expr, usage))?;
         if rule.table_update {
+            let relation = relation.ok_or_else(sql_error::unsupported)?;
             // The EXISTS test and the UPDATE must identify the very same
             // row. Otherwise a single primary-key lookup is not equivalent.
             let (id, source) = key.ok_or_else(sql_error::unsupported)?;

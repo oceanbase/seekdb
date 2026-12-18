@@ -151,7 +151,10 @@ fn guard_image(expr: query::Expr, slot: usize) -> query::Expr {
 /// Translate output fields of nested views to the final base-row image.
 /// The write already applied the view filters. Reapplying them here would
 /// hide rows that were just updated out of the view.
-fn returned_field(source: &query::RangeTableEntry<'_>, var: query::Var, stop: Option<catalog::Oid>) -> Option<query::Expr> {
+fn returned_field(
+    source: &query::RangeTableEntry<'_>, var: query::Var, stop: Option<catalog::Oid>,
+    rule: Option<&crate::write::RuleImage>,
+) -> Option<query::Expr> {
     use query::{ColumnRef, Expr, RangeTableEntry};
     let RangeTableEntry::View { query, table } = source else {
         return Some(Expr::Column(ColumnRef::Column(var)));
@@ -160,13 +163,21 @@ fn returned_field(source: &query::RangeTableEntry<'_>, var: query::Var, stop: Op
         return Some(Expr::Column(ColumnRef::Column(var)));
     }
     let [base] = query.relations.as_slice() else { return None };
-    let index = usize::try_from(var.catalog_id()?.0).ok()?.checked_sub(1)?;
-    let mut field = query.scalar_projection(index)?;
+    let id = var.catalog_id()?.0;
+    // The right side of each SET reads OLD, never another SET expression.
+    let assignment = rule.filter(|r| r.view == table.id)
+        .and_then(|r| r.assignments.iter().find(|(column, _)| *column == id));
+    let (mut field, input, remaining) = if let Some((_, expr)) = assignment {
+        (expr.clone(), source, None)
+    } else {
+        let index = usize::try_from(id).ok()?.checked_sub(1)?;
+        (query.scalar_projection(index)?, base, rule)
+    };
     let mut invalid = false;
     field.substitute_columns(&mut |mut child, level| {
         let result = if level == 0 && child.relation.0 == 0 {
             child.relation = var.relation;
-            returned_field(base, child, stop)
+            returned_field(input, child, stop, remaining)
         } else { None };
         invalid |= result.is_none();
         result
@@ -250,7 +261,7 @@ impl Returning {
                         return None;
                     }
                     let flag = presence(var.relation);
-                    let result = returned_field(source, var, stop);
+                    let result = returned_field(source, var, stop, target.rule_image.as_deref());
                     invalid |= result.is_none();
                     match flag {
                         Some(slot) if whole.is_none() => Some(guard_image(result?, slot)),
@@ -968,7 +979,7 @@ impl Session {
         let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
         let functions = super::functions::Calls::new(self, access).with_checks(&checks);
         writer.returned = plan.returning.as_ref().map(|_| Vec::new());
-        writer.return_images = plan.returning.as_ref().is_some_and(|output| output.images);
+        writer.return_images = plan.returning.as_ref().is_some_and(|output| output.images || plan.target.rule_image.is_some());
         writer.return_old_xmin = plan.returning.as_ref().is_some_and(|output| output.needs_xmin);
         let destination = plan.target.table.destination(relation)?;
         let width = destination.columns().len();
@@ -1029,6 +1040,17 @@ impl Session {
                 control.check()?;
                 let insert = matches!(plan.target.kind, crate::WriteKind::Insert);
                 let mut values = image.into_values();
+                if plan.target.rule_image.is_some() {
+                    // RETURNING OLD/NEW on a rule projects the original update
+                    // over OLD. Keep captured join columns after the images.
+                    for i in 0..width {
+                        values[i] = values[width + i].clone();
+                        values[2 * width + i] = values[i].clone();
+                    }
+                    if !output.images {
+                        values.drain(width..3 * width);
+                    }
+                }
                 let xmin = if output.needs_xmin {
                     let xid = match action {
                         catalog::TriggerEvent::Delete => old_xmin.ok_or_else(sql_error::invalid_row)?,
@@ -1061,20 +1083,6 @@ impl Session {
                     values.insert(slot + 1, ScalarValue::bigint(leaf.into()));
                     if output.images {
                         let flags = slot + 2 + width * 2;
-                        if matches!(action, catalog::TriggerEvent::Update) {
-                            if let Some(rule) = plan.target.views.iter().find_map(|view| view.rule.as_ref()) {
-                                let old = slot + 2;
-                                let new = old + width;
-                                let (src, dest) = match rule.output {
-                                    catalog::RuleOutput::New => (new, old),
-                                    catalog::RuleOutput::Old => (old, new),
-                                    _ => (old, old),
-                                };
-                                if src != dest {
-                                    for i in 0..width { values[dest+i] = values[src+i].clone(); }
-                                }
-                            }
-                        }
                         let present = |yes| if yes { ScalarValue::integer(1) } else { ScalarValue::NULL };
                         values.insert(flags, present(!matches!(action, catalog::TriggerEvent::Insert)));
                         values.insert(flags + 1, present(!matches!(action, catalog::TriggerEvent::Delete)));

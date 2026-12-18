@@ -21,7 +21,7 @@ impl CatalogEdit<'_> {
     ) -> Result<(), Error> {
         check_name(name)?;
         let owner = self.lock_definition(view, &["v", "r"], catalog_storage::ObjectLockMode::AccessExclusive)?;
-        let dest = self.lock_definition(target, &["r"], catalog_storage::ObjectLockMode::RowExclusive)?;
+        let dest = self.lock_definition(target, &["r", "v"], catalog_storage::ObjectLockMode::RowExclusive)?;
         let w = self.writer();
         if (owner.relkind == "r") != (owner.oid == dest.oid) || dest.oid != action.target || dest.oid < Oid(crate::FIRST)
             || owner.relpersistence != "t" && dest.relpersistence == "t" {
@@ -36,7 +36,7 @@ impl CatalogEdit<'_> {
             if old.ev_type == event { return Err(Error::UnsupportedView); }
         }
         let dest_fields = w.read.attributes(dest.oid)?;
-        let field = |id: u64| dest_fields.iter().find(|a| a.attisdropped == 0 && a._id as u64 == id)
+        let field = |id: u64| dest_fields.iter().find(|a| a.attisdropped == 0 && crate::rule::rule_column(&dest, a) == id)
             .map(|a| a.attnum).ok_or(Error::InvalidCatalog);
         let key = if let Some((id, old)) = action.key { Some((field(id)?, if owner.oid == dest.oid { field(old)? } else { old.try_into()? })) } else { None };
         let mut refs = query::codec::References::default();

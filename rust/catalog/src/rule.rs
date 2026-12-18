@@ -87,6 +87,12 @@ pub(crate) struct StoredViewRule {
     pub exists_alias: Option<String>,
 }
 
+// Rules persist attribute numbers. The write binder addresses view columns
+// by position and stored columns by their physical catalog identifier.
+pub(crate) fn rule_column(target: &Class, attr: &Attribute) -> u64 {
+    if target.relkind == "v" { attr.attnum as u64 } else { attr._id as u64 }
+}
+
 impl StoredViewRule {
     pub(crate) fn load(reader: Reader<'_>, rule: &Rewrite) -> Result<(ViewRule, Vec<DependencyEdge>)> {
         let data = rule.ev_action.strip_prefix("VIEW ").ok_or(Error::InvalidCatalog)?;
@@ -120,10 +126,11 @@ impl StoredViewRule {
         } else if matches!(event, TriggerEvent::Delete) != fields.is_empty()
             || matches!(event, TriggerEvent::Insert) != stored.key.is_none() || stored.exists_alias.is_some()
         { return Err(Error::InvalidCatalog); }
+        let target = reader.require::<Class>(stored.target)?;
         let field = |number: i64| -> Result<u64> {
             let attr = reader.require::<Attribute>((i64::from(stored.target) << 16) | number)?;
             if attr.attisdropped != 0 { return Err(Error::InvalidCatalog); }
-            Ok(attr._id.try_into()?)
+            Ok(rule_column(&target, &attr))
         };
         let mut assignments = Vec::new();
         for (&num, expr) in stored.attributes.iter().zip(fields) {

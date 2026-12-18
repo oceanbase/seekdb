@@ -252,6 +252,29 @@ impl WriteView {
         }
     }
 
+    pub(super) fn rule_image(&self, write: &BoundWrite) -> error::Result<Option<Box<super::RuleImage>>> {
+        let Some(rule) = self.rule.as_ref().filter(|rule| rule.instead) else { return Ok(None) };
+        let BoundWrite::Update { assignments, .. } = write else { return Ok(None) };
+        if !matches!(rule.output, catalog::RuleOutput::New | catalog::RuleOutput::Old) {
+            return Ok(None);
+        }
+        let mut image = super::RuleImage { view: self.oid, assignments: Vec::new() };
+        if matches!(rule.output, catalog::RuleOutput::New) {
+            for item in assignments {
+                let id = item.column.0;
+                let value = match &item.value {
+                    AssignmentValue::Scalar(expr) => expr.clone(),
+                    AssignmentValue::Default => self.defaults.iter()
+                        .find(|(slot, _)| self.metadata.columns[*slot].id == id)
+                        .map_or(Expr::Null, |(_, default)| default.clone()),
+                    _ => return Err(sql_error::unsupported()),
+                };
+                image.assignments.push((id, value));
+            }
+        }
+        Ok(Some(Box::new(image)))
+    }
+
     fn rule_assignments(
         &self, action: &catalog::ViewRule, destination: &Table, row: &[Assignment],
         insert: bool, calls: &mut BTreeSet<catalog::Oid>,

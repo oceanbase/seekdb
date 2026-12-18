@@ -84,7 +84,15 @@ pub(crate) struct WriteTerms {
     pub values: Vec<(u64, query::Expr)>,
 }
 
+/// RETURNING NEW.* on a rule refers to the submitted update at the rule's
+/// view level. Its values can differ from the action and its trigger output.
+pub(crate) struct RuleImage {
+    pub view: catalog::Oid,
+    pub assignments: Vec<(u64, query::Expr)>,
+}
+
 pub(crate) struct CompiledWrite<T> {
+    pub(crate) rule_image: Option<Box<RuleImage>>,
     pub terms: Option<Box<WriteTerms>>,
     pub details: crate::diagnostic::RowDetails,
     pub table: ModifyTarget<T>,
@@ -172,10 +180,14 @@ pub(crate) fn prepare_action<T>(
     let mut checks = view::ViewChecks::default();
     let mut visibility = conflict.then(view::ViewChecks::default);
     let mut also = Vec::new();
+    let mut rule_image = None;
     let mut layers = table.views.iter().rev().peekable();
     while let Some(view) = layers.next() {
         let destination = layers.peek().map_or(&table.catalog, |v| &v.metadata);
         if let Some(extra) = view.compile_also(resolver, &bound)? { also.push(extra); }
+        if rule_image.is_none() {
+            rule_image = view.rule_image(&bound)?;
+        }
         view.project(resolver, destination, &mut bound, &mut checks, visibility.as_mut())?;
     }
     let checks = checks.compile(&table.columns, &table.virtuals, resolver)?;
@@ -216,6 +228,7 @@ pub(crate) fn prepare_action<T>(
     let codegen::LoweredWrite { operation, parameter_types } = codegen::plan_write(bound, &table.columns)?;
     check_default_privileges(resolver, &table.columns)?;
     Ok(CompiledWrite {
+        rule_image,
         terms,
         also,
         delete_key,
