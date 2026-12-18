@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use executor::plan::{
-    write::{Assignment, WriteOperation, WriteRows, WriteValue},
     PrimaryKeySelection,
+    write::{Assignment, WriteOperation, WriteRows, WriteValue},
 };
 use query::{AssignmentValue, BoundWrite};
 use scalar::{PhysicalExpr, ScalarValue};
@@ -47,9 +47,8 @@ pub struct LoweredWrite {
 }
 
 pub fn generate_write(
-    write: BoundWrite,
+    optimizer::access::OptimizedWrite { statement: write, selection }: optimizer::access::OptimizedWrite,
     columns: &[WriteColumn],
-    selection: PrimaryKeySelection,
 ) -> Result<LoweredWrite, LoweringError> {
     let ids = columns.iter().map(|column| column.id).collect::<Vec<_>>();
     let mut lowering = Lowering::new(&ids);

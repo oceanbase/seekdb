@@ -9,3 +9,9 @@ sql-error = { workspace = true }
 error = { workspace = true }
 query = { workspace = true }
 sql-types = { workspace = true }
+executor = { workspace = true }
+values = { workspace = true }
+catalog-types = { workspace = true }
+
+[dev-dependencies]
+charset = { workspace = true }

@@ -14,6 +14,7 @@
 
 //! Construct the initial logical operator tree from a rewritten bound query.
 
+pub mod access;
 mod logical_plan;
 
 pub use logical_plan::{LogicalPlan, RowLimit, ScalarProbe, SubqueryTest, Unsupported};
