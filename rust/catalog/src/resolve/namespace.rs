@@ -90,6 +90,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Resolver {
             reader: self.reader,
             date_style: self.date_style,
+            literal_output: self.literal_output,
             projected: self.projected,
             path,
         }

@@ -1608,6 +1608,7 @@ dependencies = [
  "sql-error",
  "sql-session",
  "sql-types",
+ "unicode-normalization",
  "uuid-generator",
  "values",
 ]

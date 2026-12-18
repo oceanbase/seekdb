@@ -1,0 +1,4 @@
+--disable_query_log
+select normalize('é',nfd) is nfd normalized as nfd, 'Ⅲ' is nfkc normalized as roman, normalize('Ⅲ',nfkc) as nfkc;
+select overlay('测试text' placing '化' from 2) as changed, position('x' in '测试text') as pos, substring('foo' from 'oo') as captured,substring('foo' similar '%o' escape '#') as matched;
+select (now(), '1 day'::interval) overlaps (now(),'1 day'::interval) as same, (now(), '1 day'::interval) overlaps (now()+'1 day'::interval,'1 day'::interval) as touching;

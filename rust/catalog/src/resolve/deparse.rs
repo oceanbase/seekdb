@@ -32,6 +32,11 @@ impl<'s> Resolver<'s, '_> {
         Ok(collation.collname)
     }
 
+    pub fn with_literal_output(mut self, format: fn(Oid, &str) -> Option<String>) -> Self {
+        self.literal_output = Some(format);
+        self
+    }
+
     pub fn with_date_style(mut self, style: &str) -> Self {
         self.date_style = super::DateStyle::parse(style);
         self
@@ -1024,6 +1029,66 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         Ok(text)
     }
 
+    fn sql_argument(&mut self, value: &'a Expr) -> Result<String> {
+        let mut s = self.expr(value)?;
+        if matches!(value, Expr::Literal(l) if l.form == LiteralForm::Text) {
+            s.push_str("::text");
+        }
+        Ok(s)
+    }
+
+    fn special_syntax(&mut self, name: &str, args: &'a [Expr]) -> Result<Option<String>> {
+        let keyword = |value: &Expr| -> Result<String> {
+            let Expr::Literal(l) = value else { return Err(Error::UnsupportedView) };
+            Ok(utf8(&l.bytes)?.to_owned())
+        };
+        Ok(Some(match (name, args) {
+            ("timezone", [zone, value]) => format!("({} AT TIME ZONE {})", self.expr(value)?, self.sql_argument(zone)?),
+            ("extract", [field @ Expr::Literal(_), value]) => {
+                let unit = keyword(field)?;
+                if !unit.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') { return Ok(None); }
+                format!("EXTRACT({unit} FROM {})", self.expr(value)?)
+            }
+            ("overlaps", [a,b,c,d]) => format!("(({}, {}) OVERLAPS ({}, {}))",
+                self.expr(a)?, self.expr(b)?, self.expr(c)?, self.expr(d)?),
+            ("normalize" | "is_normalized", [value, form @ ..]) => {
+                let form = match form {
+                    [] => String::new(),
+                    [arg @ Expr::Literal(_)] => {
+                        let form = keyword(arg)?.to_ascii_uppercase();
+                        if !matches!(form.as_str(), "NFC" | "NFD" | "NFKC" | "NFKD") { return Ok(None); }
+                        format!("{} {form}", if name == "normalize" { "," } else { "" })
+                    }
+                    _ => return Ok(None),
+                };
+                let input = self.sql_argument(value)?;
+                if name == "normalize" { format!("NORMALIZE({input}{form})") }
+                else { format!("({input} IS{form} NORMALIZED)") }
+            }
+            ("overlay", [s, sub, start, rest @ ..]) => {
+                let size = if let [n] = rest { format!(" FOR {}", self.expr(n)?) } else { String::new() };
+                format!("OVERLAY({} PLACING {} FROM {}{size})", self.sql_argument(s)?, self.sql_argument(sub)?, self.expr(start)?)
+            }
+            ("position", [s, sub]) => format!("POSITION(({}) IN ({}))", self.sql_argument(sub)?, self.sql_argument(s)?),
+            ("substring", [s, n, rest @ ..]) => {
+                let input = self.sql_argument(s)?;
+                let pos = self.sql_argument(n)?;
+                match (n.sql_type().map(|ty| ty.oid()), rest) {
+                    (Some(Oid::INT4), []) => format!("SUBSTRING({input} FROM {pos})"),
+                    (Some(Oid::INT4), [len]) => format!("SUBSTRING({input} FROM {pos} FOR {})", self.expr(len)?),
+                    (_, [escape]) => format!("SUBSTRING({input} SIMILAR {pos} ESCAPE {})", self.sql_argument(escape)?),
+                    _ => format!("\"substring\"({input}, {pos})"),
+                }
+            }
+            ("btrim" | "ltrim" | "rtrim", [input, set @ ..]) => {
+                let side = match name { "ltrim" => "LEADING", "rtrim" => "TRAILING", _ => "BOTH" };
+                let trim = if let [s] = set { format!(" {}", self.sql_argument(s)?) } else { String::new() };
+                format!("TRIM({side}{trim} FROM {})", self.sql_argument(input)?)
+            }
+            _ => return Ok(None),
+        }))
+    }
+
     fn expr(&mut self, e: &'a Expr) -> Result<String> {
         Ok(match e {
             Expr::Null => "NULL".into(),
@@ -1164,6 +1229,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     self.expr(operands.first().ok_or(Error::InvalidCatalog)?)?
                 }
                 Function::DomainCast(_) | Function::EnumCast(_) | Function::RecordInput(_) | Function::Cast | Function::CatalogCast { .. } => {
+                    if let (true, Some(output), [Expr::Literal(l)]) = (self.pretty, self.resolver.literal_output, operands.as_ref()) {
+                        if let Some(s) = output(result.oid(), utf8(&l.bytes)?) {
+                            let ty = self.resolver.format_type(result.oid(), Some(result.typmod()))?;
+                            return Ok(format!("'{s}'::{ty}"));
+                        }
+                    }
                     if result.builtin() == Some(sql_types::postgres::Oid::DATE) {
                         if let [Expr::Literal(literal)] = operands.as_ref() {
                             if let Some(text) = date_literal(self.resolver.date_style, &literal.bytes) {
@@ -1209,6 +1280,11 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         }
                     } else {
                         let proc = self.resolver.reader.require::<Proc>(p.oid)?;
+                        if self.pretty {
+                            if let Some(syntax) = self.special_syntax(&proc.proname, operands)? {
+                                return Ok(syntax);
+                            }
+                        }
                         match proc.proname.as_str() {
                             "current_user" | "session_user" | "user" | "system_user" | "current_role"
                             | "current_catalog" | "current_schema" | "current_date" | "current_time" | "localtime"

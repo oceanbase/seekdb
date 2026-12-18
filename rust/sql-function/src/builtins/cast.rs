@@ -319,6 +319,30 @@ fn expand_interval_clock(input: &str) -> Result<String, FunctionError> {
     Ok(input.replacen(field, &clock, 1))
 }
 
+/// Use the same input routines for deparsed constants and executed casts.
+pub fn literal_output(ty: Oid, input: &str, interval_style: &str) -> Option<String> {
+    match ty {
+        Oid::INTERVAL => {
+            let value = parse_interval(input).ok()?;
+            if let Some(s) = super::extended::interval::infinity(&value) { return Some(s.into()); }
+            Some(match interval_style {
+                "postgres_verbose" => value.to_postgres_verbose(),
+                "sql_standard" => value.to_sql(),
+                "iso_8601" => value.to_iso_8601(),
+                _ => value.to_postgres(),
+            })
+        }
+        Oid::BYTEA => {
+            use std::fmt::Write;
+            let mut out = String::from(r"\x");
+            let value = super::extended::bytea::input(input).ok()?;
+            for byte in value.as_bytes().ok()?? { write!(out, "{byte:02x}").ok()?; }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
 fn parse_interval(input: &str) -> Result<pg_interval::Interval, FunctionError> {
     use pg_interval::Interval;
     if input.starts_with('P') {

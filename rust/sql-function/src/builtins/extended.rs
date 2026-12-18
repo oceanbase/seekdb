@@ -164,6 +164,11 @@ fn apply_extract(
                 b"hour" if source != Oid::DATE => {
                     integer(local.rem_euclid(MICROS_PER_DAY) / 3_600_000_000)
                 }
+                b"day" => {
+                    let time = days.checked_mul(MICROS_PER_DAY).ok_or(Error::TemporalFieldOverflow)?;
+                    let date = values::CalendarDateTime::from_epoch(Some(time)).ok_or(Error::TemporalFieldOverflow)?;
+                    integer(i64::from(date.date.day))
+                }
                 b"isodow" => integer((days + 3).rem_euclid(7) + 1),
                 b"dow" => integer((days + 4).rem_euclid(7)),
                 _ => Err(unsupported()),
@@ -981,4 +986,31 @@ pub(crate) fn interval_pl_timestamptz(call: &FunctionCall<'_>) -> Result<ScalarV
         false,
         call.context().services.time_zone(),
     )
+}
+
+pub(crate) fn overlaps_tstz(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let period = |i| -> Result<_, Error> {
+        let start = call.value(i)?;
+        let duration = call.value(i + 1)?;
+        let Some(a) = start.as_i64()? else { return Ok(None) };
+        if duration.is_null() { return Ok(Some((a, None))); }
+        let b = shift_timestamp(start, duration, false, call.context().services.time_zone())?
+            .as_i64()?.ok_or(Error::TypeMismatch)?;
+        Ok(Some((a.min(b), Some(a.max(b)))))
+    };
+    let (Some((a, end_a)), Some((b, end_b))) = (period(0)?, period(2)?) else {
+        return Ok(ScalarValue::NULL);
+    };
+    // A known start strictly inside the other interval determines the
+    // result even when the later endpoint is unknown.
+    let hit = match a.cmp(&b) {
+        std::cmp::Ordering::Less => end_a.map(|end| b < end),
+        std::cmp::Ordering::Greater => end_b.map(|end| a < end),
+        std::cmp::Ordering::Equal => Some(true),
+    };
+    Ok(match hit {
+        Some(true) if a != b || end_a.is_some() && end_b.is_some() => ScalarValue::boolean(true),
+        Some(false) if end_a.is_some() && end_b.is_some() => ScalarValue::boolean(false),
+        _ => ScalarValue::NULL,
+    })
 }

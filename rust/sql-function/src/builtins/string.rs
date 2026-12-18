@@ -120,3 +120,110 @@ pub(crate) fn concat_values(call: &FunctionCall<'_>) -> Result<ScalarValue, Func
     }
     call.text_result(&result)
 }
+
+fn normalized(call: &FunctionCall<'_>) -> Result<String, FunctionError> {
+    use unicode_normalization::UnicodeNormalization;
+    let form = if call.arguments().len() == 1 { "NFC".into() } else { call.text(1)? };
+    let s = call.text(0)?;
+    Ok(match form.to_ascii_uppercase().as_str() {
+        "NFC" => s.nfc().collect(),
+        "NFD" => s.nfd().collect(),
+        "NFKC" => s.nfkc().collect(),
+        "NFKD" => s.nfkd().collect(),
+        _ => return Err(FunctionError::InvalidText),
+    })
+}
+
+pub(crate) fn normalize(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    call.text_result(&normalized(call)?)
+}
+
+pub(crate) fn is_normalized(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    Ok(ScalarValue::boolean(call.text(0)? == normalized(call)?))
+}
+
+pub(crate) fn overlay(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let (input, sub) = (call.text(0)?, call.text(1)?);
+    let pos = call.int4(2)?;
+    if pos <= 0 { return Err(FunctionError::NegativeSubstringLength); }
+    let length = if call.arguments().len() == 4 { call.int4(3)? } else { sub.chars().count() as i32 };
+    let end = pos.checked_add(length).ok_or(FunctionError::StringTooLong)?;
+    let mut out: String = input.chars().take((pos - 1) as usize).collect();
+    out.push_str(&sub);
+    out.extend(input.chars().skip(end.saturating_sub(1).max(0) as usize));
+    call.text_result(&out)
+}
+
+pub(crate) fn text_position(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let (s, needle) = (call.text(0)?, call.text(1)?);
+    size_result(s.find(needle.as_ref()).map_or(0, |i| s[..i].chars().count() + 1))
+}
+
+pub(crate) fn regex_substring(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let re = regex::Regex::new(&call.text(1)?).map_err(|_| FunctionError::InvalidText)?;
+    let input = call.text(0)?;
+    let hit = re.captures(&input).and_then(|c| c.get(usize::from(c.len() > 1)));
+    hit.map_or(Ok(ScalarValue::NULL), |m| call.text_result(m.as_str()))
+}
+
+pub(crate) fn similar_substring(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let escape = call.text(2)?;
+    if escape.chars().count() > 1 { return Err(FunctionError::InvalidText); }
+    let escape = escape.chars().next();
+    let mut sections = vec![String::new()];
+    let mut escaped = false;
+    let mut class = false;
+    for ch in call.text(1)?.chars() {
+        if escaped && ch == '"' && !class {
+            if sections.len() >= 3 { return Err(FunctionError::InvalidText); }
+            sections.push(String::new());
+        } else if escaped {
+            sections.last_mut().unwrap().push_str(&regex::escape(&ch.to_string()));
+        } else if Some(ch) == escape {
+            escaped = true;
+            continue;
+        } else {
+            let out = sections.last_mut().unwrap();
+            match ch {
+                '[' => { class = true; out.push(ch); }
+                ']' => { class = false; out.push(ch); }
+                '%' if !class => out.push_str(".*"),
+                '_' if !class => out.push('.'),
+                '(' if !class => out.push_str("(?:"),
+                '.' | '^' | '$' | '\\' if !class => { out.push('\\'); out.push(ch); }
+                _ => out.push(ch),
+            }
+        }
+        escaped = false;
+    }
+    let pattern = match sections.as_slice() {
+        [body] => format!("({body})"),
+        [a,b] => format!("(?U:{a})({b})"),
+        [a,b,c] => format!("(?U:{a})({b})(?U:{c})"),
+        _ => unreachable!(),
+    };
+    let re = regex::Regex::new(&format!(r"(?s)\A{pattern}\z")).map_err(|_| FunctionError::InvalidText)?;
+    let input = call.text(0)?;
+    match re.captures(&input).and_then(|c| c.get(1)) {
+        Some(m) => call.text_result(m.as_str()),
+        None => Ok(ScalarValue::NULL),
+    }
+}
+
+fn trim_bytes(call: &FunctionCall<'_>, left: bool, right: bool) -> Result<ScalarValue, FunctionError> {
+    let mut bytes = call.value(0)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+    let set = call.value(1)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+    while left && bytes.first().is_some_and(|b| set.contains(b)) { bytes = &bytes[1..]; }
+    while right && bytes.last().is_some_and(|b| set.contains(b)) { bytes = &bytes[..bytes.len()-1]; }
+    Ok(ScalarValue::binary(bytes.into()))
+}
+
+pub(crate) fn btrim_bytes(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    trim_bytes(call, true, true)
+}
+pub(crate) fn ltrim_bytes(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    trim_bytes(call, true, false)
+}
+pub(crate) fn rtrim_bytes(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    trim_bytes(call, false, true)
+}

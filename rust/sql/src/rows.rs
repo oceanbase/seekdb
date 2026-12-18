@@ -191,6 +191,14 @@ impl Access<'_> {
         if let Some(variables::Value::Text(style)) = self.settings.and_then(|(_, s)| s.get(variables::Key::DateStyle)) {
             resolver = resolver.with_date_style(style);
         }
+        if let Some(variables::Value::Text(style)) = self.settings.and_then(|(_, s)| s.get(variables::Key::IntervalStyle)) {
+            resolver = resolver.with_literal_output(match &style[..] {
+                "postgres_verbose" => |ty, s| sql_function::literal_output(ty, s, "postgres_verbose"),
+                "sql_standard" => |ty, s| sql_function::literal_output(ty, s, "sql_standard"),
+                "iso_8601" => |ty, s| sql_function::literal_output(ty, s, "iso_8601"),
+                _ => |ty, s| sql_function::literal_output(ty, s, "postgres"),
+            });
+        }
         Ok(resolver)
     }
 

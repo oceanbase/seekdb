@@ -234,6 +234,8 @@ enum Tail {
     ArrayMember(Node, usize),
     ArrayComparison(String, bool, Node, usize),
     Is(bool, Node),
+    Normalized(bool, Option<Node>, usize),
+    Overlaps(Node),
     Distinct(bool, Node),
 }
 
@@ -242,6 +244,25 @@ impl Tail {
         let start=value.start;
         match self {
             Tail::Compare(op, right) => Node::binary(op, value, right),
+            Tail::Normalized(negated, form, end) => {
+                let mut args = vec![value];
+                args.extend(form);
+                let test = Node::named_call(Kind::Function, Node::new(Kind::Ident, vec![]).text("is_normalized".into()), args)
+                    .expression(start, end)?;
+                if negated { Node::unary("not", test, start) } else { Ok(test) }
+            }
+            Tail::Overlaps(mut other) => {
+                let mut value = value;
+                let end = other.end;
+                if value.row_expression().is_none_or(|r| r.len() != 2)
+                    || other.row_expression().is_none_or(|r| r.len() != 2) {
+                    return Err("two expressions per time period");
+                }
+                let mut args = std::mem::take(&mut value.children);
+                args.append(&mut other.children);
+                Node::named_call(Kind::Function, Node::new(Kind::Ident, vec![]).text("overlaps".into()), args)
+                    .expression(start, end)
+            }
             Tail::Distinct(negated, right) => {
                 let equal = Node::binary("<=>".into(), value, right)?;
                 if negated { Ok(equal) } else { Node::unary("not", equal, start) }
@@ -751,12 +772,18 @@ peg::parser! {
                 let end=value.end;
                 Node::new(Kind::CharsetLiteral,vec![Node::new(Kind::Charset,vec![]).text(charset.into()),value]).at(start,end)
             }
+        rule normalization_form() -> Node = start:position!() form:syntax_text(<$(
+            keyword("nfc") / keyword("nfkc") / keyword("nfd") / keyword("nfkd"))>) end:position!() _ {
+            Node::new(Kind::String,vec![]).text(form.to_ascii_uppercase()).at(start,end)
+        }
         rule trim_arguments(level: usize) -> Vec<Node>
             = direction:(kw("both") { 0 } / kw("leading") { 1 } / kw("trailing") { 2 })
                 remove:expr(level)? kw("from") value:expr(level) {
                     let mut args=vec![Node::new(Kind::DefaultInt,vec![]).value(direction)];
                     args.extend(remove);args.push(value);args
                 }
+            / enabled(mode.postgres) direction:(kw("both") { 0 } / kw("leading") { 1 } / kw("trailing") { 2 })
+                value:expr(level) { vec![Node::new(Kind::DefaultInt,vec![]).value(direction),value] }
             / first:expr(level) rest:(kw("from") value:expr(level) { value })? {
                 match rest { Some(value) => vec![Node::new(Kind::DefaultInt,vec![]),first,value],None => vec![first] }
             }
@@ -860,7 +887,8 @@ peg::parser! {
                 Node::named_function(name, None, arguments, None, start, end)
             }
         rule substring_bounds(level: usize) -> (Node, Option<Node>)
-            = kw("from") position:expr(level) length:(kw("for") value:expr(level) { value })? {
+            = kw("similar") pattern:expr(level) kw("escape") escape:expr(level) { (pattern, Some(escape)) }
+            / kw("from") position:expr(level) length:(kw("for") value:expr(level) { value })? {
                 (position, length)
             }
             / kw("for") length:expr(level) position:(kw("from") value:expr(level) { value })? {?
@@ -875,7 +903,16 @@ peg::parser! {
                 Ok((Node::number("1", start, start)?, Some(length)))
             }
         rule string_function(level: usize) -> Node = weight_string(level) / postgres_substring(level) / start:position!() function:(
-                kw("position") "(" _ needle:bit_or(level) kw("in") haystack:expr(level) { ("position",vec![needle,haystack]) }
+                kw("position") "(" _ needle:bit_or(level) kw("in") haystack:expr(level) {
+                    if mode.postgres { ("position",vec![haystack,needle]) } else { ("position",vec![needle,haystack]) }
+                }
+                / enabled(mode.postgres) kw("normalize") "(" _ value:expr(level) form:("," _ form:normalization_form() { form })? {
+                    let mut args = vec![value]; args.extend(form); ("normalize",args)
+                }
+                / enabled(mode.postgres) kw("overlay") "(" _ value:expr(level) kw("placing") sub:expr(level)
+                    kw("from") at:expr(level) len:(kw("for") n:expr(level) { n })? {
+                    let mut args = vec![value,sub,at]; args.extend(len); ("overlay",args)
+                }
                 / enabled(!mode.postgres) (kw("substr") / kw("substring")) "(" _ value:expr(level)
                     rest:("," _ position:expr(level) length:("," _ value:expr(level) { value })? { (position,length) }
                         / kw("from") position:expr(level) length:(kw("for") value:expr(level) { value })? { (position,length) }) {
@@ -920,7 +957,7 @@ peg::parser! {
                 Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text(function.into()),vec![unit,left,right]).expression(start,end)
             }
             / enabled(mode.postgres) start:position!() kw("extract") "(" _
-                field:(kw("epoch") { "epoch" } / kw("hour") { "hour" } / kw("isodow") { "isodow" } / kw("dow") { "dow" })
+                field:(kw("day") { "day" } / kw("epoch") { "epoch" } / kw("hour") { "hour" } / kw("isodow") { "isodow" } / kw("dow") { "dow" })
                 kw("from") value:expr(level) ")" end:position!() _ {?
                 let unit = Node::new(Kind::String,vec![]).text(field.into());
                 Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("extract".into()),vec![unit,value]).expression(start,end)
@@ -1050,6 +1087,10 @@ peg::parser! {
             / enabled(mode.postgres) kw("is") negated:kw("not")? kw("distinct") kw("from") right:predicate(level) {
                 Tail::Distinct(negated.is_some(), right)
             }
+            / enabled(mode.postgres) kw("is") negated:kw("not")? form:normalization_form()? keyword("normalized") end:position!() _ {
+                Tail::Normalized(negated.is_some(),form,end)
+            }
+            / enabled(mode.postgres) kw("overlaps") right:predicate(level) { Tail::Overlaps(right) }
             / kw("is") negated:kw("not")? test:null_literal() { Tail::Is(negated.is_some(), test) }
         rule predicate_tail(level: usize) -> Tail
             = kw("sounds") kw("like") right:simple_expr(level) { Tail::SoundsLike(right) }
