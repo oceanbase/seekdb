@@ -68,7 +68,7 @@ fn operator_and_stored_call_use_the_visible_procedure_signature() -> error::Resu
     let plus = CallName::Operator("+");
     let direct = CallName::Function("int4pl");
     let original = db.resolver(&view);
-    let stored = |oid| ProcedureRef::try_from((oid, Some(Oid(551)), false)).unwrap();
+    let stored = |oid| ProcedureRef::try_from((oid, Some(Oid(551)), false, false)).unwrap();
     assert_eq!(original.candidates(plus, &inputs)?[0].oid, procedure::INT4PL);
     original.resolve_procedure(stored(procedure::INT4PL))?;
 
@@ -276,7 +276,7 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
             use query::{codec::Catalog, ProcedureRef};
             let reference = ProcedureRef::from(selected);
             assert!(matches!(resolver.resolve_procedure(reference), Err(Error::InvalidCatalog)));
-            assert!(ProcedureRef::try_from((function.oid, selected.operator, false)).is_err());
+            assert!(ProcedureRef::try_from((function.oid, selected.operator, false, false)).is_err());
         }
     }
 
