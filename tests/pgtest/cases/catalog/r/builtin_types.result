@@ -55,6 +55,8 @@ oid	typname	typlen
 1186	interval	16
 1231	_numeric	-1
 1266	timetz	12
+1560	bit	-1
+1562	varbit	-1
 1700	numeric	-1
 2202	regprocedure	4
 2204	regoperator	4
