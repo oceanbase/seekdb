@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use executor::plan::{PhysicalNode, PhysicalPlan, SortKey};
+use executor::plan::{Operator, PhysicalPlan, SortKey};
 use query::Expr;
 use scalar::InputSlot;
 use sql_types::{ColumnDesc, RowLayout, SqlType};
@@ -51,14 +51,14 @@ pub(crate) fn generate_set_values<T, I>(
             } else {
                 lowering.assignment(cell, target.sql_type.clone())
             }
-        }).collect::<Result<_, _>>()
+        }).collect::<Result<_, _>>().map(scalar::ExpressionGroup::values)
     }).collect::<Result<_, _>>()?;
-    finish_set(query, PhysicalNode::Values { rows }, output, limit, lowering.parameter_types())
+    finish_set(query, Operator::Values { rows }, output, limit, lowering.parameter_types())
 }
 
 pub(crate) fn finish_set<T, I>(
     query: ProjectionSpec<'_>,
-    mut root: PhysicalNode<T, I>,
+    mut root: Operator<T, I>,
     output: Vec<ColumnDesc>,
     limit: optimizer::RowLimit,
     parameter_types: std::collections::BTreeMap<usize, sql_types::SqlType>,
@@ -80,13 +80,13 @@ pub(crate) fn finish_set<T, I>(
     if !keys.is_empty() {
         let distinct_keys = distinct.then(|| keys.clone());
         let input_layout = Arc::new(output.clone());
-        root = PhysicalNode::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
+        root = Operator::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
         if let Some(keys) = distinct_keys {
-            root = PhysicalNode::Distinct { input: Box::new(root), input_layout, keys };
+            root = Operator::Distinct { input: Box::new(root), input_layout, keys };
         }
     }
     root = super::apply_limit(root, limit);
     Ok(LoweredQuery {
-        plan: PhysicalPlan { root, output }, parameter_types, output_columns: query.projection,
+        plan: PhysicalPlan::new(root, output), parameter_types, output_columns: query.projection,
     })
 }

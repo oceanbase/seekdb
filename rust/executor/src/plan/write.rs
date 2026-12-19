@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use scalar::{InputSlot, PhysicalExpr};
+use scalar::{ExpressionGroup, InputSlot, PhysicalExpr, WorkspaceLayout};
 use std::sync::Arc;
 
 use super::PrimaryKeySelection;
@@ -33,14 +33,18 @@ pub struct Assignment {
 
 pub struct WriteRows {
     pub selection: PrimaryKeySelection,
-    pub condition: Vec<Arc<PhysicalExpr>>,
+    pub condition: ExpressionGroup,
 }
 
-pub enum WriteOperation {
-    Insert(Vec<Vec<Assignment>>),
+pub enum WriteOperator {
+    Insert {
+        rows: Vec<Vec<Assignment>>,
+        layout: WorkspaceLayout,
+    },
     Update {
         rows: WriteRows,
         assignments: Vec<Assignment>,
+        layout: WorkspaceLayout,
     },
     Delete(WriteRows),
 }

@@ -13,11 +13,11 @@
 // limitations under the License.
 
 use executor::plan::{
-    write::{Assignment, WriteOperation, WriteRows, WriteValue},
+    write::{Assignment, WriteOperator, WriteRows, WriteValue},
     PrimaryKeySelection,
 };
 use query::{AssignmentValue, BoundWrite};
-use scalar::{PhysicalExpr, ScalarValue};
+use scalar::{ExpressionGroup, PhysicalExpr, ScalarValue, WorkspaceLayout};
 use std::sync::Arc;
 use sql_types::SqlType;
 
@@ -36,14 +36,14 @@ pub enum ColumnDefault {
     Constant(ScalarValue),
     Expression {
         value: Arc<query::Expr>,
-        program: std::sync::OnceLock<Arc<PhysicalExpr>>,
+        program: std::sync::OnceLock<(Arc<PhysicalExpr>, WorkspaceLayout)>,
     },
     Unsupported,
 }
 
 pub struct LoweredWrite {
     pub parameter_types: std::collections::BTreeMap<usize, SqlType>,
-    pub operation: WriteOperation,
+    pub operation: WriteOperator,
 }
 
 pub fn generate_write(
@@ -55,39 +55,47 @@ pub fn generate_write(
     let mut lowering = Lowering::new(&ids);
     let operation = match write {
         BoundWrite::Insert(rows) => {
+            let mut layout = WorkspaceLayout::default();
             let mut compiled = Vec::with_capacity(rows.len());
             for row in rows {
+                let mut row_layout = WorkspaceLayout::default();
                 let mut row = row
                     .into_iter()
-                    .map(|assignment| lower(&mut lowering, columns, assignment))
+                    .map(|assignment| lower(&mut lowering, columns, assignment, &mut row_layout))
                     .collect::<Result<Vec<_>, _>>()?;
                 for (slot, column) in columns.iter().enumerate() {
                     if !matches!(column.default, ColumnDefault::Absent)
                         && !row.iter().any(|assignment| assignment.slot.0 == slot)
                     {
-                        row.push(Assignment { slot: scalar::InputSlot(slot), value: lower_default(&mut lowering, column)? });
+                        row.push(Assignment {
+                            slot: scalar::InputSlot(slot),
+                            value: lower_default(&mut lowering, column, slot, &mut row_layout)?,
+                        });
                     }
                 }
+                layout.include(&row_layout);
                 compiled.push(row);
             }
-            WriteOperation::Insert(compiled)
+            WriteOperator::Insert { rows: compiled, layout }
         }
         BoundWrite::Update {
             filter,
             assignments,
         } => {
             let rows = select_rows(&mut lowering, &filter, selection)?;
+            let mut layout = WorkspaceLayout::default();
             let updates = assignments
                 .into_iter()
-                .map(|assignment| lower(&mut lowering, columns, assignment))
+                .map(|assignment| lower(&mut lowering, columns, assignment, &mut layout))
                 .collect::<Result<Vec<_>, _>>()?;
-            WriteOperation::Update {
+            WriteOperator::Update {
                 rows,
                 assignments: updates,
+                layout,
             }
         }
         BoundWrite::Delete { filter } => {
-            WriteOperation::Delete(select_rows(&mut lowering, &filter, selection)?)
+            WriteOperator::Delete(select_rows(&mut lowering, &filter, selection)?)
         }
     };
     Ok(LoweredWrite {
@@ -107,7 +115,7 @@ fn select_rows(
         .collect::<Result<_, _>>()?;
     Ok(WriteRows {
         selection,
-        condition,
+        condition: ExpressionGroup::predicates(condition),
     })
 }
 
@@ -135,6 +143,7 @@ fn lower(
     lowering: &mut Lowering<'_>,
     columns: &[WriteColumn],
     assignment: query::Assignment,
+    layout: &mut WorkspaceLayout,
 ) -> Result<Assignment, LoweringError> {
     let slot = columns
         .iter()
@@ -142,37 +151,52 @@ fn lower(
         .ok_or(LoweringError::Unsupported)?;
     let column = &columns[slot];
     let value = match assignment.value {
-        AssignmentValue::Default => lower_default(lowering, column)?,
+        AssignmentValue::Default => lower_default(lowering, column, slot, layout)?,
         AssignmentValue::ArrayElements(elements) => {
             let ty = assignment.target_type.oid();
             let element = ty.array_element().ok_or(LoweringError::Unsupported)?;
             let changes = elements.into_iter().map(|[key, value]| {
                 Ok([
-                    lowering.assignment(&key, sql_types::Oid::INT4.sql_type())?,
-                    lowering.assignment(&value, element.sql_type())?,
+                    layout.bind_output(lowering.assignment(&key, sql_types::Oid::INT4.sql_type())?, 0),
+                    layout.bind_output(lowering.assignment(&value, element.sql_type())?, 1),
                 ])
             }).collect::<Result<Vec<_>, LoweringError>>()?;
             WriteValue::ArrayElements { ty, changes }
         }
-        AssignmentValue::Scalar(expr) => WriteValue::Expression(column.assignment(lowering, &expr, assignment.target_type)?),
+        AssignmentValue::Scalar(expr) => WriteValue::Expression(layout.bind_output(
+            column.assignment(lowering, &expr, assignment.target_type)?, slot,
+        )),
     };
     Ok(Assignment { slot: scalar::InputSlot(slot), value })
 }
 
-fn lower_default(lowering: &mut Lowering<'_>, column: &WriteColumn) -> Result<WriteValue, LoweringError> {
+fn lower_default(
+    lowering: &mut Lowering<'_>,
+    column: &WriteColumn,
+    slot: usize,
+    layout: &mut WorkspaceLayout,
+) -> Result<WriteValue, LoweringError> {
     let value = match &column.default {
         ColumnDefault::Identity { .. } => return Ok(WriteValue::NextValue),
         ColumnDefault::Absent => ScalarValue::NULL,
         ColumnDefault::Constant(value) => value.clone(),
         ColumnDefault::Expression { value, program } => {
             // An INSERT with many VALUES rows needs one assignment program.
-            if let Some(compiled) = program.get() {
-                return Ok(WriteValue::Expression(compiled.clone()));
-            }
-            let compiled = column.assignment(lowering, value, column.sql_type.clone())?;
-            return Ok(WriteValue::Expression(program.get_or_init(|| compiled).clone()));
+            let (compiled, default_layout) = if let Some(cached) = program.get() {
+                cached
+            } else {
+                let expression = column.assignment(lowering, value, column.sql_type.clone())?;
+                program.get_or_init(|| {
+                    let mut default_layout = WorkspaceLayout::default();
+                    let compiled = default_layout.bind_output(expression, slot);
+                    (compiled, default_layout)
+                })
+            };
+            layout.include(default_layout);
+            return Ok(WriteValue::Expression(compiled.clone()));
         }
         ColumnDefault::Unsupported => return Err(LoweringError::Unsupported),
     };
-    lowering.constant_assignment(value, column.sql_type.clone()).map(WriteValue::Expression)
+    let expression = lowering.constant_assignment(value, column.sql_type.clone())?;
+    Ok(WriteValue::Expression(layout.bind_output(expression, slot)))
 }

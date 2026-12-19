@@ -12,13 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::plan::{
-    write::{Assignment, WriteOperation, WriteRows, WriteValue},
-};
+use crate::plan::write::{Assignment, WriteOperator, WriteRows, WriteValue};
 use crate::{ExecContext, ReadInterruption, ScanBounds};
-use values::{Row, RowAccess, ScalarValue};
+use scalar::{AssignmentSite, Error, EvalContext, ExpressionRow};
 use sql_types::RowLayout;
-use scalar::{AssignmentSite, Error, EvalContext};
+use values::{Row, RowAccess, ScalarValue};
 
 /// Writes through a statement-owned snapshot and savepoint.
 pub trait StatementWriter {
@@ -60,88 +58,191 @@ fn evaluate_assignment<W: StatementWriter>(
     before: Option<&Row>,
     parameters: &[ScalarValue],
     context: EvalContext<'_>,
+    expressions: &ExpressionRow<'_>,
 ) -> Result<ScalarValue, W::Error> {
-    let evaluate = |expr: &scalar::PhysicalExpr| match before {
-        Some(row) => expr.evaluate_row_with_parameters(row, parameters, context),
-        None => expr.evaluate_without_row(parameters, context),
+    let evaluate = |expr: &scalar::PhysicalExpr, expected| {
+        let (column, value) = expressions.evaluate_output(
+            expr,
+            |slot, declaration| Ok(before.ok_or(Error::MissingInput)?.value(slot.0, declaration)?),
+            parameters,
+            context,
+        )?;
+        if column != expected {
+            return Err(Error::InvalidProgram);
+        }
+        Ok(value)
     };
     match &assignment.value {
         WriteValue::NextValue => writer.next_value(storage, assignment.slot.0),
-        WriteValue::Expression(value) => Ok(evaluate(value)?),
+        WriteValue::Expression(value) => Ok(evaluate(value, assignment.slot.0)?),
         WriteValue::ArrayElements { ty, changes } => {
             let base = match before {
                 Some(row) => row.values().get(assignment.slot.0).ok_or(Error::InvalidProgram)?,
                 None => &ScalarValue::NULL,
             };
-            let edits = changes.iter().map(|[key, value]| Ok((evaluate(key)?, evaluate(value)?)));
+            let edits = changes
+                .iter()
+                .map(|[key, value]| Ok((evaluate(key, 0)?, evaluate(value, 1)?)));
             Ok(scalar::assign_array(base, *ty, W::MAX_ROW_BYTES, edits)?)
         }
     }
 }
 
-pub fn execute_write<W: StatementWriter>(
-    operation: &WriteOperation,
-    parameters: &[ScalarValue],
-    writer: &mut W,
-    storage: &W::Storage,
-    eval: EvalContext<'_>,
-    control: ExecContext<'_>,
-) -> Result<(u64, u64), W::Error> {
-    control.check()?;
-    let execution = control.execution();
-    let eval = eval.with_control(&execution);
-    match operation {
-        WriteOperation::Insert(rows) => {
-            let count = rows.len() as u64;
-            let layout = W::layout(storage);
-            for (index, assignments) in rows.iter().enumerate() {
-                control.check()?;
-                let mut row = Row::nulls(layout);
-                for assignment in assignments {
-                    let assignment_site = Some(AssignmentSite { column: W::column_id(storage, assignment.slot.0), row: index as u64 + 1 });
-                    let value = evaluate_assignment(
-                        writer, storage, assignment, None, parameters, EvalContext { assignment_site, ..eval },
-                    )?;
-                    row.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
-                }
-                writer.insert(storage, row.values())?;
-            }
-            Ok((count, count))
+/// A statement attempt owns its writer and counts. Consuming this state
+/// prevents replaying a write through the read-side rescan protocol.
+pub struct WriteState<'a, W: StatementWriter> {
+    pub operation: &'a WriteOperator,
+    pub writer: &'a mut W,
+    pub storage: &'a W::Storage,
+    pub eval: EvalContext<'a>,
+    pub control: ExecContext<'a>,
+}
+
+pub struct WriteCounts {
+    pub matched: u64,
+    pub changed: u64,
+}
+
+impl<W: StatementWriter> WriteState<'_, W> {
+    pub fn execute(self, parameters: &[ScalarValue]) -> Result<WriteCounts, W::Error> {
+        self.run(parameters, None)
+    }
+
+    pub fn insert_select(self, input: crate::QueryBatches<'_, W::Error>) -> Result<WriteCounts, W::Error> {
+        self.run(&[], Some(input))
+    }
+
+    fn run(
+        self,
+        parameters: &[ScalarValue],
+        input: Option<crate::QueryBatches<'_, W::Error>>,
+    ) -> Result<WriteCounts, W::Error> {
+        let Self {
+            operation,
+            writer,
+            storage,
+            eval,
+            control,
+        } = self;
+        if input.is_some() && !matches!(operation, WriteOperator::Insert { .. }) {
+            return Err(Error::InvalidProgram.into());
         }
-        WriteOperation::Delete(input) => {
-            let rows = read_images(input, writer, storage, parameters, eval, control)?;
-            let matched = rows.len() as u64;
-            let mut deleted = 0;
-            for row in rows {
-                control.check()?;
-                deleted += u64::from(writer.delete(storage, row.values())?);
-            }
-            Ok((matched, deleted))
-        }
-        WriteOperation::Update { rows, assignments } => {
-            let rows = read_images(rows, writer, storage, parameters, eval, control)?;
-            let matched = rows.len() as u64;
-            let columns = assignments
-                .iter()
-                .map(|assignment| W::column_id(storage, assignment.slot.0))
-                .collect::<Vec<_>>();
-            let layout = W::layout(storage);
-            let mut changed = 0;
-            for (index, before) in rows.into_iter().enumerate() {
-                control.check()?;
-                let mut after = before.clone();
-                for (assignment, &column) in assignments.iter().zip(&columns) {
-                    let assignment_site = Some(AssignmentSite { column, row: index as u64 + 1 });
-                    let value = evaluate_assignment(
-                        writer, storage, assignment, Some(&before), parameters, EvalContext { assignment_site, ..eval },
-                    )?;
-                    after.set_with_layout(layout, assignment.slot.0, value).map_err(Error::from)?;
+        control.check()?;
+        let execution = control.execution();
+        let eval = eval.with_control(&execution);
+        match operation {
+            WriteOperator::Insert { rows, layout } => {
+                let workspace = layout.workspace(0);
+                let layout = W::layout(storage);
+                let mut count = 0;
+                let mut insert =
+                    |assignments: &[Assignment], parameters: &[ScalarValue]| -> Result<(), W::Error> {
+                        control.check()?;
+                        let expressions = workspace.row();
+                        let mut row = Row::nulls(layout);
+                        for assignment in assignments {
+                            let assignment_site = Some(AssignmentSite {
+                                column: W::column_id(storage, assignment.slot.0),
+                                row: count + 1,
+                            });
+                            let value = evaluate_assignment(
+                                writer,
+                                storage,
+                                assignment,
+                                None,
+                                parameters,
+                                EvalContext {
+                                    assignment_site,
+                                    ..eval
+                                },
+                                &expressions,
+                            )?;
+                            row.set_with_layout(layout, assignment.slot.0, value)
+                                .map_err(Error::from)?;
+                        }
+                        writer.insert(storage, row.values())?;
+                        count += 1;
+                        Ok(())
+                    };
+                if let Some(mut input) = input {
+                    // The target is bound to the SELECT output as a single typed row.
+                    let [assignments] = rows.as_slice() else {
+                        return Err(Error::InvalidProgram.into());
+                    };
+                    let mut batch = crate::RowBatch::new(std::num::NonZeroUsize::new(64).unwrap());
+                    while input.read_into(&mut batch)? {
+                        for row in batch.rows() {
+                            insert(assignments, row)?;
+                        }
+                    }
+                } else {
+                    for assignments in rows {
+                        insert(assignments, parameters)?;
+                    }
                 }
-                let (before, after) = (before.values(), after.values());
-                changed += u64::from(before != after);
-                writer.update(storage, before, after, &columns)?;
+                Ok(WriteCounts {
+                    matched: count,
+                    changed: count,
+                })
             }
-            Ok((matched, changed))
+            WriteOperator::Delete(input) => {
+                let rows = read_images(input, writer, storage, parameters, eval, control)?;
+                let matched = rows.len() as u64;
+                let mut deleted = 0;
+                for row in rows {
+                    control.check()?;
+                    deleted += u64::from(writer.delete(storage, row.values())?);
+                }
+                Ok(WriteCounts {
+                    matched,
+                    changed: deleted,
+                })
+            }
+            WriteOperator::Update {
+                rows,
+                assignments,
+                layout,
+            } => {
+                let workspace = layout.workspace(0);
+                let rows = read_images(rows, writer, storage, parameters, eval, control)?;
+                let matched = rows.len() as u64;
+                let columns = assignments
+                    .iter()
+                    .map(|assignment| W::column_id(storage, assignment.slot.0))
+                    .collect::<Vec<_>>();
+                let layout = W::layout(storage);
+                let mut changed = 0;
+                for (index, before) in rows.into_iter().enumerate() {
+                    control.check()?;
+                    let expressions = workspace.row();
+                    let mut after = before.clone();
+                    for (assignment, &column) in assignments.iter().zip(&columns) {
+                        let assignment_site = Some(AssignmentSite {
+                            column,
+                            row: index as u64 + 1,
+                        });
+                        let value = evaluate_assignment(
+                            writer,
+                            storage,
+                            assignment,
+                            Some(&before),
+                            parameters,
+                            EvalContext {
+                                assignment_site,
+                                ..eval
+                            },
+                            &expressions,
+                        )?;
+                        after
+                            .set_with_layout(layout, assignment.slot.0, value)
+                            .map_err(Error::from)?;
+                    }
+                    let (before, after) = (before.values(), after.values());
+                    changed += u64::from(before != after);
+                    writer.update(storage, before, after, &columns)?;
+                }
+                Ok(WriteCounts { matched, changed })
+            }
         }
     }
 }
@@ -159,9 +260,15 @@ fn read_images<W: StatementWriter>(
     let Some(selection) = crate::access::resolve(input.selection, parameters)? else {
         return Ok(rows);
     };
+    let workspace = input.condition.workspace();
     writer.visit(storage, selection, |row| {
         control.check()?;
-        if scalar::matches_filter(&input.condition, &row, parameters, eval)? {
+        if input.condition.matches_with_input(
+            |slot, declaration| Ok(row.value(slot.0, declaration)?),
+            parameters,
+            eval,
+            &workspace,
+        )? {
             rows.push(Row::materialize(W::layout(storage), &row).map_err(Error::from)?);
         }
         Ok(())

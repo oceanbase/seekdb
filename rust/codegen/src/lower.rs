@@ -20,8 +20,9 @@ pub use expression::LoweringError;
 mod set;
 pub(super) use set::{generate_set_values,finish_set};
 
+use executor::plan::{FilterOperator, LimitOperator, ProjectionOperator};
 use executor::plan::{
-    AggregateCall, AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,
+    AggregateCall, AggregateExpr, FulltextSearch, Operator, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,
     ScanAccess,
 };
 use sql_types::postgres::routines::AggregateDefinition;
@@ -67,49 +68,50 @@ pub(super) fn scan_access<I>(access: AccessStrategy<I>) -> ScanAccess<I> {
     }
 }
 
-fn apply_limit<T, I>(node: PhysicalNode<T, I>, limit: optimizer::RowLimit) -> PhysicalNode<T, I> {
+fn apply_limit<T, I>(node: Operator<T, I>, limit: optimizer::RowLimit) -> Operator<T, I> {
     if limit.count.is_none() && limit.offset == 0 {
         return node;
     }
-    PhysicalNode::Limit {
+    Operator::Limit(LimitOperator {
         input: Box::new(node),
         count: limit.count.unwrap_or(u64::MAX),
         offset: limit.offset,
-    }
+    })
 }
 
 pub(super) fn generate_scalar_subquery<'sql, T, I, E: From<LoweringError>>(
     resolve_aggregate: impl Fn(&query::Aggregate) -> Result<AggregateDefinition, E>,
     spec: ProjectionSpec<'sql>, limit: optimizer::RowLimit, child: LoweredQuery<'sql, T, I>,
 ) -> Result<LoweredQuery<'sql, T, I>, E> {
-    let Some(value) = child.plan.output.column(0).filter(|_| child.plan.output.len() == 1) else {
+    let (root, output) = child.plan.into_parts();
+    let Some(value) = output.column(0).filter(|_| output.len() == 1) else {
         return Err(LoweringError::Unsupported.into());
     };
     if !matches!(spec.projection.as_slice(), [TargetEntry { expression: Expr::Subquery { .. }, .. }]) {
-        let input = PhysicalNode::ScalarSubquery { input: Box::new(child.plan.root),result_type:value.sql_type.clone() };
+        let input = Operator::ScalarSubquery { input: Box::new(root),result_type:value.sql_type.clone() };
         let mut plan = project_query(resolve_aggregate, spec, Lowering::new(&[]).with_scalars(1), input, limit)?;
         plan.parameter_types.extend(child.parameter_types);
         return Ok(plan);
     }
     let projection = spec.projection;
-    let mut source = &child.plan.root;
-    while let PhysicalNode::Projection { input, .. } = source {
+    let mut source = &root;
+    while let Operator::Projection(ProjectionOperator { input, .. }) = source {
         source = input;
     }
-    let nullable = value.nullable || !matches!(source, PhysicalNode::OneRow);
-    let mut plan = PhysicalNode::ScalarSubquery { input: Box::new(child.plan.root), result_type:value.sql_type.clone() };
+    let nullable = value.nullable || !matches!(source, Operator::OneRow);
+    let mut plan = Operator::ScalarSubquery { input: Box::new(root), result_type:value.sql_type.clone() };
     if limit.count == Some(0) || limit.offset != 0 {
         plan = apply_limit(plan, limit);
     }
     let layout = RowLayout::new(vec![ColumnDesc { nullable, ..value.clone() }]);
-    Ok(LoweredQuery { plan: PhysicalPlan { root: plan, output: layout }, parameter_types: child.parameter_types, output_columns: projection })
+    Ok(LoweredQuery { plan: PhysicalPlan::new(plan, layout), parameter_types: child.parameter_types, output_columns: projection })
 }
 
 pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
     resolve_aggregate: impl Fn(&query::Aggregate) -> Result<AggregateDefinition, E>,
     query: ProjectionSpec<'sql>,
     mut lowering: Lowering<'_>,
-    input: PhysicalNode<T, I>,
+    input: Operator<T, I>,
     limit: optimizer::RowLimit,
 ) -> Result<LoweredQuery<'sql, T, I>, E> {
     let filter: Vec<_> = query.filter.iter()
@@ -348,7 +350,7 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
     };
     let mut root = input;
     if !filter.is_empty() {
-        root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
+        root = Operator::Filter(FilterOperator { input: Box::new(root), predicates: scalar::ExpressionGroup::predicates(filter) });
     }
     let final_projection = if !query.final_outputs.is_empty() {
         Some(projection::defer_outputs(&mut slots, &mut columns, &output, query.final_outputs)
@@ -357,37 +359,37 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
         has_hidden_columns.then_some(Projection::Prefix(visible_width))
     };
     let projection = share_projection(slots, &columns).map_err(LoweringError::from)?;
-    root = PhysicalNode::Projection {
+    root = Operator::Projection(ProjectionOperator {
         input: Box::new(root),
         expressions: projection,
-    };
+    });
     let mut output = RowLayout::new(output);
     let post_group=grouped;let grouped = !aggregates.is_empty();
     if grouped || window_plan.is_some() || ordering.is_some() {
         let input_layout = Arc::new(RowLayout::new(columns));
         if grouped {
             if !group_keys.is_empty() {
-                root = PhysicalNode::Sort {
+                root = Operator::Sort {
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
                     keys: group_keys.clone(),
                 };
             }
-            root = PhysicalNode::Aggregate {
+            root = Operator::Aggregate {
                 input: Box::new(root),
                 input_layout: input_layout.clone(),
                 keys: group_keys,
                 expressions: aggregates,
             };
             if let Some((_,expressions))=post_group {
-                root=PhysicalNode::Projection{input:Box::new(root),expressions:share_projection(expressions,output.columns()).map_err(LoweringError::from)?};
+                root=Operator::Projection(ProjectionOperator {input:Box::new(root),expressions:share_projection(expressions,output.columns()).map_err(LoweringError::from)?});
             }
         }
         if let Some((output, partition, keys, function)) = window_plan {
             if !keys.is_empty() {
-                root = PhysicalNode::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
+                root = Operator::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
-            root = PhysicalNode::RowNumber {
+            root = Operator::RowNumber {
                 function,
                 input: Box::new(root),
                 input_layout: input_layout.clone(),
@@ -398,9 +400,9 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
         if let Some(keys) = ordering {
             let input_layout = if grouped { Arc::new(output.clone()) } else { input_layout };
             let distinct_keys = query.distinct.then(|| keys.clone());
-            root = PhysicalNode::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
+            root = Operator::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
             if let Some(keys) = distinct_keys {
-                root = PhysicalNode::Distinct { input: Box::new(root), input_layout, keys };
+                root = Operator::Distinct { input: Box::new(root), input_layout, keys };
             }
         }
     }
@@ -409,10 +411,10 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
         output = RowLayout::new(output.columns()[..visible_width].to_vec());
     }
     if let Some(expressions) = final_projection {
-        root = PhysicalNode::Projection { input: Box::new(root), expressions };
+        root = Operator::Projection(ProjectionOperator { input: Box::new(root), expressions });
     }
     Ok(LoweredQuery {
-        plan: PhysicalPlan { root, output },
+        plan: PhysicalPlan::new(root, output),
         parameter_types: lowering.parameter_types(),
         output_columns: query.projection,
     })
@@ -581,7 +583,7 @@ mod tests {
     #[test]
     fn output_keeps_bound_declarations_when_rewritten_to_null_or_empty() {
         use super::{project_query, ProjectionSpec};
-        use executor::plan::PhysicalNode;
+        use executor::plan::Operator;
         use sql_types::{Oid, SqlType};
 
         let targets = [
@@ -600,9 +602,9 @@ mod tests {
             ..Default::default()
         };
         let lowered =
-            project_query::<(), (), super::LoweringError>(|_| unreachable!(), spec, Lowering::new(&[]), PhysicalNode::OneRow, optimizer::RowLimit { count: Some(0), offset: 0 }).unwrap();
+            project_query::<(), (), super::LoweringError>(|_| unreachable!(), spec, Lowering::new(&[]), Operator::OneRow, optimizer::RowLimit { count: Some(0), offset: 0 }).unwrap();
         for (index, expected) in targets.iter().enumerate() {
-            let column = lowered.plan.output.column(index).unwrap();
+            let column = lowered.plan.output().column(index).unwrap();
             assert_eq!(&column.sql_type, expected);
             assert!(column.nullable);
         }
@@ -714,7 +716,7 @@ mod tests {
     #[test]
     fn grouped_literals_use_the_bound_result_type() {
         use super::{project_query, ProjectionSpec};
-        use executor::plan::{PhysicalNode, Projection, ProjectionItem};
+        use executor::plan::{Operator, Projection, ProjectionItem, ProjectionOperator};
 
         let number = Expr::UnsignedInteger {
             value: u64::MAX,
@@ -731,27 +733,28 @@ mod tests {
             ..Default::default()
         };
         let plan =
-            project_query::<(), (), super::LoweringError>(|_| unreachable!(), spec, Lowering::new(&[]), PhysicalNode::OneRow, optimizer::RowLimit::default())
+            project_query::<(), (), super::LoweringError>(|_| unreachable!(), spec, Lowering::new(&[]), Operator::OneRow, optimizer::RowLimit::default())
                 .unwrap()
                 .plan;
-        let PhysicalNode::Aggregate { input, input_layout, .. } = plan.root else {
+        let (root, output) = plan.into_parts();
+        let Operator::Aggregate { input, input_layout, .. } = root else {
             panic!()
         };
-        let PhysicalNode::Sort { input, .. } = *input else {
+        let Operator::Sort { input, .. } = *input else {
             panic!()
         };
-        let PhysicalNode::Projection {
+        let Operator::Projection(ProjectionOperator {
             expressions: Projection::Expressions { items, .. },
             ..
-        } = *input
+        }) = *input
         else {
             panic!()
         };
         let [ProjectionItem::Constant(result)] = items.as_slice() else {
             panic!()
         };
-        assert_eq!(input_layout.column(0), plan.output.column(0));
-        assert_eq!(plan.output.column(0).unwrap().sql_type, Oid::NUMERIC.sql_type());
+        assert_eq!(input_layout.column(0), output.column(0));
+        assert_eq!(output.column(0).unwrap().sql_type, Oid::NUMERIC.sql_type());
         assert_eq!(
             result.as_decimal().unwrap().unwrap().to_sql_text(),
             u64::MAX.to_string()

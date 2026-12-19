@@ -13,20 +13,17 @@
 // limitations under the License.
 
 use std::cmp::Ordering;
-use std::num::NonZeroUsize;
 use std::vec::IntoIter;
 
 use crate::plan::{BoundSortKey, SortKey};
 use scalar::Error;
 use sql_types::RowLayout;
-use values::{NullOrder, ScalarValue};
+use values::NullOrder;
 
+use crate::memory::{MemoryBudget, Reservation};
 use crate::spill::{SortRow, Spill, SpillBudget};
-use crate::{
-    execute::Pull,
-    memory::{MemoryBudget, Reservation},
-    MemoryLimit,
-};
+use crate::state::{OperatorState, OuterBindings, RowBatch, State};
+use crate::{ExecContext, MemoryLimit, ReadInterruption};
 
 type Check<'a, E> = &'a dyn Fn() -> Result<(), E>;
 
@@ -121,31 +118,34 @@ pub(super) fn sort<E: From<Error>>(
     Ok(())
 }
 
-pub(super) struct Sort<'a, E> {
+pub(super) struct SortState<'a, E> {
+    input: State<'a, E>,
     loaded: bool,
     keys: Vec<BoundSortKey<'a>>,
     layout: &'a RowLayout,
     signed: bool,
-    check: Check<'a, E>,
+    control: ExecContext<'a>,
     sorted: IntoIter<SortRow>,
     memory: Reservation<'a>,
     spill_budget: Option<&'a SpillBudget>,
     spill: Option<Spill<'a>>,
 }
 
-impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
+impl<'a, E: From<Error> + From<MemoryLimit> + From<ReadInterruption>> SortState<'a, E> {
     pub(super) fn new(
+        input: State<'a, E>,
         keys: &[SortKey],
         layout: &'a RowLayout,
-        check: Check<'a, E>,
+        control: ExecContext<'a>,
         memory: &'a MemoryBudget,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, E> {
         Ok(Self {
+            input,
             loaded: false,
             keys: SortKey::bind_all(keys, layout)?,
             layout,
             signed: layout.columns().iter().all(|column| column.sql_type.is_signed_integer()),
-            check,
+            control,
             sorted: Vec::new().into_iter(),
             memory: memory.reserve(),
             spill_budget: memory.spill.as_ref(),
@@ -178,7 +178,7 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             }
             let mut file = Spill::create(budget)?;
             for buffered in rows.iter_mut() {
-                (self.check)()?;
+                self.control.check()?;
                 let before = buffered.retained_bytes();
                 buffered.spill(&mut file, &self.keys)?;
                 let after = buffered.retained_bytes();
@@ -203,44 +203,57 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         Ok(())
     }
 
-    pub(super) fn next_batch(
-        &mut self,
-        input: &mut Pull<'_, E>,
-        max_rows: NonZeroUsize,
-    ) -> Result<Option<Vec<Vec<ScalarValue>>>, E> {
-        if !self.loaded {
-            self.loaded = true;
-            let mut rows = Vec::new();
-            while let Some(batch) = input(max_rows)? {
-                for row in batch {
-                    (self.check)()?;
-                    if row.len() != self.layout.len() {
-                        return Err(Error::InvalidRow.into());
-                    }
-                    let next = SortRow::new(row, rows.len(), self.signed)?;
-                    self.retain(&mut rows, next)?;
-                }
+    fn load(&mut self, batch: &mut RowBatch, outer: OuterBindings<'_>) -> Result<(), E> {
+        let mut rows = Vec::new();
+        loop {
+            self.input.next_batch(batch, outer)?;
+            if batch.is_empty() {
+                break;
             }
-            sort(&mut rows, &self.keys, self.check)?;
-            self.sorted = rows.into_iter();
+            for row in batch.rows_mut() {
+                self.control.check()?;
+                if row.len() != self.layout.len() {
+                    return Err(Error::InvalidRow.into());
+                }
+                let next = SortRow::new(std::mem::take(row), rows.len(), self.signed)?;
+                self.retain(&mut rows, next)?;
+            }
         }
-        (self.check)()?;
-        let count = self.sorted.len().min(max_rows.get());
-        if count == 0 {
-            return Ok(None);
+        sort(&mut rows, &self.keys, &|| self.control.check().map_err(E::from))?;
+        self.sorted = rows.into_iter();
+        self.loaded = true;
+        Ok(())
+    }
+
+    fn release_rows(&mut self) -> Result<(), MemoryLimit> {
+        self.sorted = Vec::new().into_iter();
+        self.spill = None;
+        self.memory.resize(0)
+    }
+}
+
+impl<E: From<Error> + From<MemoryLimit> + From<ReadInterruption>> OperatorState<E> for SortState<'_, E> {
+    fn next_batch(&mut self, output: &mut RowBatch, outer: OuterBindings<'_>) -> Result<(), E> {
+        if !self.loaded {
+            // No output is visible before EOF, so the caller's batch can stage the input.
+            self.load(output, outer)?;
         }
-        let mut out = Vec::with_capacity(count);
-        for row in self.sorted.by_ref().take(count) {
-            (self.check)()?;
+        self.control.check()?;
+        for row in self.sorted.by_ref().take(output.required_rows().get()) {
+            self.control.check()?;
             self.memory.release(row.retained_bytes());
-            out.push(row.into_values(self.spill.as_mut(), self.layout)?);
+            output.push(row.into_values(self.spill.as_mut(), self.layout)?);
         }
         if self.sorted.len() == 0 {
-            self.sorted = Vec::new().into_iter();
-            self.memory.resize(0)?;
-            self.spill = None;
+            self.release_rows()?;
         }
-        Ok(Some(out))
+        Ok(())
+    }
+
+    fn rescan(&mut self) -> Result<(), E> {
+        self.release_rows()?;
+        self.loaded = false;
+        self.input.rescan()
     }
 }
 
@@ -292,18 +305,21 @@ fn text_sort_keeps_stable_char_keys_while_spilling_other_columns() {
     }
 }
 
-#[cfg(all(test, target_pointer_width = "64"))]
-mod budget_tests {
-    use sql_types::{ColumnDesc, Oid};
+#[cfg(test)]
+mod state_tests {
     use super::*;
-    use scalar::{InputSlot, SqlType, TextCollation};
+    use crate::groups::{AggregateState, DistinctState, RowNumberState};
+    use crate::plan::{AggregateCall, AggregateExpr};
+    use scalar::InputSlot;
+    use sql_types::{postgres::builtins::procedure, ColumnDesc, Oid};
+    use std::num::NonZeroUsize;
     use values::ScalarValue;
 
     #[derive(Debug)]
     enum Failure {
         Limit,
         Query(Error),
-        Cancelled,
+        Interrupted(ReadInterruption),
     }
 
     impl From<Error> for Failure {
@@ -318,30 +334,175 @@ mod budget_tests {
         }
     }
 
+    impl From<ReadInterruption> for Failure {
+        fn from(reason: ReadInterruption) -> Self {
+            Self::Interrupted(reason)
+        }
+    }
+
+    struct Rows<'a> {
+        rows: &'a [Vec<ScalarValue>],
+        position: usize,
+    }
+
+    fn source(rows: &[Vec<ScalarValue>]) -> State<'_, Failure> {
+        State::new(Rows { rows, position: 0 })
+    }
+
+    impl OperatorState<Failure> for Rows<'_> {
+        fn next_batch(&mut self, output: &mut RowBatch, outer: OuterBindings<'_>) -> Result<(), Failure> {
+            for row in self.rows[self.position..].iter().take(output.required_rows().get()) {
+                let mut row = row.clone();
+                row.extend_from_slice(outer.unwrap_or_default());
+                output.push(row);
+                self.position += 1;
+            }
+            Ok(())
+        }
+
+        fn rescan(&mut self) -> Result<(), Failure> {
+            self.position = 0;
+            Ok(())
+        }
+    }
+
     const KEY: SortKey = SortKey {
         slot: InputSlot(0),
         descending: false,
         nulls_first: false,
     };
 
+    fn layout(width: usize) -> RowLayout {
+        RowLayout::new(vec![ColumnDesc::new(Oid::INT8.sql_type(), true); width])
+    }
+
+    #[test]
+    fn distinct_skips_duplicate_batches_and_forgets_the_previous_key_on_rescan() {
+        let value = ScalarValue::bigint;
+        let rows = [None, None, None, None, Some(5), Some(5), Some(8)]
+            .map(|key| vec![key.map_or(ScalarValue::NULL, value)]);
+        let layout = layout(1);
+        let budget = MemoryBudget::new(size_of::<ScalarValue>(), None);
+        let mut distinct = State::new(DistinctState::new(source(&rows), &[KEY], &layout, &budget).unwrap());
+        let mut batch = RowBatch::new(NonZeroUsize::new(2).unwrap());
+        distinct.next_batch(&mut batch, None).unwrap();
+        assert_eq!(batch.rows(), [vec![ScalarValue::NULL]]);
+        distinct.rescan().unwrap();
+        for key in [ScalarValue::NULL, value(5), value(8)] {
+            distinct.next_batch(&mut batch, None).unwrap();
+            assert_eq!(batch.rows(), [vec![key]]);
+        }
+        distinct.next_batch(&mut batch, None).unwrap();
+        assert!(batch.is_empty());
+    }
+
+    #[test]
+    fn row_number_restarts_at_partition_boundaries_and_on_rescan() {
+        let value = ScalarValue::bigint;
+        let rows = [1, 1, 1, 2].map(|key| vec![value(key), ScalarValue::NULL]);
+        let layout = layout(2);
+        let budget = MemoryBudget::new(usize::MAX, None);
+        let function = sql_function::FunctionManager::prepare_window(procedure::ROW_NUMBER).unwrap();
+        let mut batch = RowBatch::new(NonZeroUsize::new(2).unwrap());
+        for (partition, last) in [(&[KEY][..], 1), (&[][..], 4)] {
+            let mut window = State::new(RowNumberState::new(
+                source(&rows), partition, &layout, InputSlot(1), function, &budget,
+            ).unwrap());
+            window.next_batch(&mut batch, None).unwrap();
+            window.rescan().unwrap();
+            window.next_batch(&mut batch, None).unwrap();
+            assert_eq!(batch.rows(), [vec![value(1), value(1)], vec![value(1), value(2)]]);
+            window.next_batch(&mut batch, None).unwrap();
+            assert_eq!(batch.rows(), [vec![value(1), value(3)], vec![value(2), value(last)]]);
+        }
+    }
+
+    #[test]
+    fn aggregate_discards_pending_rows_and_finalizes_empty_input_once_per_scan() {
+        let value = ScalarValue::bigint;
+        let rows = [1, 2, 3, 4, 4].map(|key| vec![value(key)]);
+        let layout = layout(1);
+        let budget = MemoryBudget::new(usize::MAX, None);
+        let expressions = [
+            AggregateExpr::GroupKey(InputSlot(0)),
+            AggregateExpr::Call(AggregateCall::fixture(procedure::INT8INC, None, Some(0)).unwrap()),
+        ];
+        let control = ExecContext::default();
+        let mut grouped = State::new(AggregateState::new(
+            source(&rows), &[KEY], &layout, &expressions, control, &budget,
+        ).unwrap());
+        let mut batch = RowBatch::new(NonZeroUsize::new(2).unwrap());
+        grouped.next_batch(&mut batch, None).unwrap();
+        grouped.rescan().unwrap();
+        grouped.next_batch(&mut batch, None).unwrap();
+        assert_eq!(batch.rows(), [vec![value(1), value(1)], vec![value(2), value(1)]]);
+        grouped.next_batch(&mut batch, None).unwrap();
+        assert_eq!(batch.rows(), [vec![value(3), value(1)], vec![value(4), value(2)]]);
+        grouped.next_batch(&mut batch, None).unwrap();
+        assert!(batch.is_empty());
+
+        for (keys, expected) in [(&[KEY][..], vec![]), (&[][..], vec![vec![value(0)]])] {
+            let mut empty = State::new(AggregateState::new(
+                source(&[]), keys, &layout, &expressions[1..], control, &budget,
+            ).unwrap());
+            for _ in 0..2 {
+                empty.next_batch(&mut batch, None).unwrap();
+                assert_eq!(batch.rows(), expected);
+                empty.next_batch(&mut batch, None).unwrap();
+                assert!(batch.is_empty());
+                empty.rescan().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn sort_rebuilds_from_the_current_outer_row_after_eof() {
+        let value = ScalarValue::bigint;
+        let rows = [vec![value(2)], vec![value(1)]];
+        let layout = layout(2);
+        let budget = MemoryBudget::new(usize::MAX, None);
+        let mut sort = State::new(SortState::new(
+            source(&rows), &[KEY], &layout, ExecContext::default(), &budget,
+        ).unwrap());
+        let mut batch = RowBatch::new(NonZeroUsize::MIN);
+        for binding in [7, 9] {
+            let outer = [value(binding)];
+            for key in [1, 2] {
+                sort.next_batch(&mut batch, Some(&outer)).unwrap();
+                assert_eq!(batch.rows(), [vec![value(key), value(binding)]]);
+            }
+            sort.next_batch(&mut batch, Some(&outer)).unwrap();
+            assert!(batch.is_empty());
+            sort.rescan().unwrap();
+        }
+    }
+
+    #[cfg(target_pointer_width = "64")]
     fn sorted(
         input: &[Vec<ScalarValue>],
         layout: &RowLayout,
         budget: &MemoryBudget,
-        check: Check<'_, Failure>,
+        control: ExecContext<'_>,
     ) -> Result<Vec<Vec<ScalarValue>>, Failure> {
-        let mut sort = Sort::new(&[KEY], layout, check, budget)?;
-        let mut source = Some(input.to_vec());
+        let mut sort = State::new(SortState::new(source(input), &[KEY], layout, control, budget)?);
         let mut rows = Vec::new();
-        let max = NonZeroUsize::new(input.len()).unwrap();
-        while let Some(batch) = sort.next_batch(&mut |_| Ok(source.take()), max)? {
-            rows.extend(batch);
+        let mut batch = RowBatch::new(NonZeroUsize::new(17).unwrap());
+        loop {
+            sort.next_batch(&mut batch, None)?;
+            if batch.is_empty() {
+                return Ok(rows);
+            }
+            rows.extend(batch.take_rows());
         }
-        Ok(rows)
     }
 
+    #[cfg(target_pointer_width = "64")]
     #[test]
     fn sort_respects_the_existing_integer_and_spill_budgets() {
+        use scalar::{SqlType, TextCollation};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let control = ExecContext::default();
         let mut rows = Vec::new();
         for n in (0..64).rev() {
             let mut row = vec![ScalarValue::bigint(n); 8];
@@ -353,7 +514,7 @@ mod budget_tests {
         rows.reverse();
         let budget = MemoryBudget::new(11776, None);
         let layout = RowLayout::new(vec![ColumnDesc::new(Oid::INT8.sql_type(), true); 8]);
-        assert_eq!(sorted(&input, &layout, &budget, &|| Ok(())).unwrap(), rows);
+        assert_eq!(sorted(&input, &layout, &budget, control).unwrap(), rows);
 
         let text = SqlType::varchar(256, TextCollation::C);
         let binary = SqlType::varbinary(256);
@@ -386,7 +547,7 @@ mod budget_tests {
         let disk = 106 * 33;
         let budget = MemoryBudget::new(limit, Some(disk));
         assert!(matches!(
-            sorted(&input, &layout, &MemoryBudget::new(limit, None), &|| Ok(())),
+            sorted(&input, &layout, &MemoryBudget::new(limit, None), control),
             Err(Failure::Limit)
         ));
         assert!(matches!(
@@ -394,26 +555,28 @@ mod budget_tests {
                 &input,
                 &layout,
                 &MemoryBudget::new(limit, Some(disk - 1)),
-                &|| Ok(())
+                control
             ),
             Err(Failure::Query(Error::SpillLimit))
         ));
-        let calls = std::cell::Cell::new(0);
-        let cancel = || {
-            calls.set(calls.get() + 1);
-            if calls.get() == 65 {
-                Err(Failure::Cancelled)
-            } else {
-                Ok(())
-            }
-        };
+        let calls = AtomicUsize::new(0);
+        let cancel = |_| calls.fetch_add(1, Ordering::Relaxed) == 64;
         assert!(matches!(
-            sorted(&input, &layout, &budget, &cancel),
-            Err(Failure::Cancelled)
+            sorted(&input, &layout, &budget, control.with_cancellation_probe(&cancel)),
+            Err(Failure::Interrupted(ReadInterruption::Cancelled))
         ));
+        // An early rescan must free both reservations before the next load.
+        let mut sort = State::new(SortState::new(source(&input), &[KEY], &layout, control, &budget).unwrap());
+        let mut first = RowBatch::new(NonZeroUsize::MIN);
+        sort.next_batch(&mut first, None).unwrap();
+        sort.rescan().unwrap();
+        let mut batch = RowBatch::new(NonZeroUsize::new(rows.len()).unwrap());
+        sort.next_batch(&mut batch, None).unwrap();
+        assert_eq!(batch.rows(), rows);
+        assert_eq!(first.rows(), &rows[..1]);
         // Cancellation and successful completion must both release the two reservations.
         for _ in 0..2 {
-            let result = sorted(&input, &layout, &budget, &|| Ok(())).unwrap();
+            let result = sorted(&input, &layout, &budget, control).unwrap();
             assert_eq!(result, rows);
             for (actual, expected) in result.iter().zip(&rows) {
                 for ((actual, expected), column) in actual.iter().zip(expected).zip(layout.columns()) {

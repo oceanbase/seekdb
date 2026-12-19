@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use scalar::{ColumnDesc, InputSlot, PhysicalExpr, RowLayout, SqlType, ScalarValue};
+use scalar::{ColumnDesc, InputSlot, PhysicalExpr, RowLayout, ScalarValue, SqlType};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -26,7 +26,10 @@ pub enum PrimaryKeyOperand {
 pub enum PrimaryKeySelection {
     Full,
     Point(PrimaryKeyOperand),
-    Range { lower: PrimaryKeyOperand, upper: PrimaryKeyOperand },
+    Range {
+        lower: PrimaryKeyOperand,
+        upper: PrimaryKeyOperand,
+    },
 }
 
 /// Search a ready HNSW L2 index on the statement snapshot.
@@ -94,7 +97,10 @@ impl SortKey {
         keys.iter()
             .map(|&key| {
                 let column = layout.column(key.slot.0).ok_or(scalar::Error::MissingInput)?;
-                Ok(BoundSortKey { key, declaration: &column.sql_type })
+                Ok(BoundSortKey {
+                    key,
+                    declaration: &column.sql_type,
+                })
             })
             .collect()
     }
@@ -107,9 +113,19 @@ pub use aggregate::AggregateCall;
 pub enum AggregateExpr {
     GroupKey(InputSlot),
     Call(AggregateCall),
-    Extremum { slot: InputSlot, maximum: bool },
-    ArrayAgg { slot: InputSlot, element: sql_types::Oid, order: Vec<SortKey> },
-    StringAgg { slot: InputSlot, delimiter: InputSlot },
+    Extremum {
+        slot: InputSlot,
+        maximum: bool,
+    },
+    ArrayAgg {
+        slot: InputSlot,
+        element: sql_types::Oid,
+        order: Vec<SortKey>,
+    },
+    StringAgg {
+        slot: InputSlot,
+        delimiter: InputSlot,
+    },
 }
 
 /// The inner child of an index nested loop is a correlated scan. Its key
@@ -134,7 +150,7 @@ pub struct JoinCondition {
     pub parent_width: usize,
     /// Direct signed equality slots for a bounded lookup on an unindexed table.
     pub lookup: Option<(Vec<InputSlot>, InputSlot)>,
-    pub predicates: Vec<Arc<PhysicalExpr>>,
+    pub predicates: scalar::ExpressionGroup,
     pub output: JoinOutput,
     /// Number of NULLs to prepend to each unmatched right row.
     pub left_nulls: Option<usize>,
@@ -142,13 +158,17 @@ pub struct JoinCondition {
 
 pub struct IndexNestedLoopJoin<T, I> {
     pub condition: JoinCondition,
-    pub outer: Box<PhysicalNode<T, I>>,
+    pub outer: Box<Operator<T, I>>,
     pub inner: IndexProbe<T, I>,
     pub outer_slot: InputSlot,
 }
 
 pub enum Projection {
-    Expressions { items: Vec<ProjectionItem>, memo_slots: usize },
+    Expressions {
+        items: Vec<ProjectionItem>,
+        memo_slots: usize,
+        layout: scalar::WorkspaceLayout,
+    },
     /// Keep the leading output columns, discarding hidden sort keys.
     Prefix(usize),
 }
@@ -172,14 +192,20 @@ impl Projection {
         if expressions.len() != columns.len() {
             return Err(scalar::Error::InvalidRow);
         }
+        let mut layout = scalar::WorkspaceLayout::default();
         let items = expressions
             .into_iter()
             .zip(columns)
-            .map(|(expr, column)| {
+            .enumerate()
+            .map(|(slot, (expr, column))| {
                 let result_type = &column.sql_type;
                 if !result_type.supports_value() {
                     return Err(scalar::Error::TypeMismatch);
                 }
+                let mut compute = |expr| ProjectionItem::Compute {
+                    expr: layout.bind_output(expr, slot),
+                    result_type: result_type.clone(),
+                };
                 Ok(match expr.kind() {
                     scalar::PhysicalExprKind::Input(slot) => {
                         let source = expr.result_type();
@@ -190,15 +216,13 @@ impl Projection {
                     }
                     scalar::PhysicalExprKind::Collate { input, target } if target == result_type => {
                         let Some(slot) = input.input_slot() else {
-                            return Ok(ProjectionItem::Compute { expr, result_type: result_type.clone() });
+                            return Ok(compute(expr));
                         };
                         let source = input.result_type();
                         if !result_type.is_text()
                             || (!source.is_null()
                                 && (source.text_collation() != result_type.text_collation()
-                                    || source
-                                        .with_collation_oid(result_type.collation_oid())
-                                        .as_ref()
+                                    || source.with_collation_oid(result_type.collation_oid()).as_ref()
                                         != Some(result_type)))
                         {
                             return Err(scalar::Error::TypeMismatch);
@@ -209,11 +233,15 @@ impl Projection {
                         validate_projection_result(value, expr.result_type(), result_type)?;
                         ProjectionItem::Constant(value.clone())
                     }
-                    _ => ProjectionItem::Compute { expr, result_type: result_type.clone() },
+                    _ => compute(expr),
                 })
             })
             .collect::<Result<_, scalar::Error>>()?;
-        Ok(Self::Expressions { items, memo_slots })
+        Ok(Self::Expressions {
+            items,
+            memo_slots,
+            layout,
+        })
     }
 }
 
@@ -228,7 +256,9 @@ pub(super) fn validate_projection_result(
         let same_family = (source.is_integer() && target.is_integer())
             || (source.is_decimal() && target.is_decimal())
             || (source.is_binary_string() && target.is_binary_string())
-            || source.text_collation().is_some_and(|c| target.text_collation() == Some(c));
+            || source
+                .text_collation()
+                .is_some_and(|c| target.text_collation() == Some(c));
         if !same_family {
             return Err(scalar::Error::TypeMismatch);
         }
@@ -237,26 +267,76 @@ pub(super) fn validate_projection_result(
     Ok(())
 }
 
+/// Immutable after lowering. A child plan can be consumed during composition,
+/// but no execution can change its bindings or layout.
 pub struct PhysicalPlan<T, I> {
-    pub root: PhysicalNode<T, I>,
-    pub output: RowLayout,
+    pub(crate) root: Operator<T, I>,
+    pub(crate) output: RowLayout,
+    pub(crate) ordered: bool,
+    pub(crate) scan_slots: Option<Vec<usize>>,
+    pub(crate) resources: usize,
+    pub(crate) operator_count: usize,
 }
 
 impl<T, I> PhysicalPlan<T, I> {
+    pub fn new(root: Operator<T, I>, output: RowLayout) -> Self {
+        let ordered = crate::projection::needs_row_order(&root);
+        let scan_slots = crate::projection::scan_slots(&root);
+        let mut resources = 0;
+        let mut operator_count = 0;
+        root.visit(&mut |node| {
+            operator_count += 1;
+            if matches!(
+                node,
+                Operator::IndexNestedLoopJoin(_)
+                    | Operator::NestedLoop {
+                        condition: JoinCondition { lateral: false, .. },
+                        ..
+                    }
+            ) {
+                operator_count += 1; // implicit right probe
+            }
+            if matches!(
+                node,
+                Operator::TableScan(_) | Operator::IndexNestedLoopJoin(_) | Operator::NestedLoop { .. }
+            ) {
+                resources += 1;
+            }
+        });
+        Self {
+            root,
+            output,
+            ordered,
+            scan_slots,
+            resources,
+            operator_count,
+        }
+    }
+
+    pub fn root(&self) -> &Operator<T, I> {
+        &self.root
+    }
+    pub fn output(&self) -> &RowLayout {
+        &self.output
+    }
+    pub fn into_parts(self) -> (Operator<T, I>, RowLayout) {
+        (self.root, self.output)
+    }
+
     /// Only read ahead on a streaming range scan. A limit, point lookup,
     /// ordered diagnostic stage or blocking operator keeps control of pulls.
     pub fn streaming_scan(&self) -> Option<&T> {
         let mut node = &self.root;
         loop {
             match node {
-                PhysicalNode::Scan {
+                Operator::TableScan(TableScanOperator {
                     table,
                     access:
                         ScanAccess::Table(PrimaryScan::Serial(
                             PrimaryKeySelection::Full | PrimaryKeySelection::Range { .. },
                         )),
-                } => return Some(table),
-                PhysicalNode::Projection { input, expressions } => {
+                }) => return Some(table),
+                Operator::Projection(ProjectionOperator { input, expressions }) => {
                     if let Projection::Expressions { items, .. } = expressions {
                         if items
                             .iter()
@@ -267,10 +347,8 @@ impl<T, I> PhysicalPlan<T, I> {
                     }
                     node = input;
                 }
-                PhysicalNode::Filter { input, predicates }
-                    if predicates
-                        .iter()
-                        .all(|p| crate::projection::simple_predicate(p)) =>
+                Operator::Filter(FilterOperator { input, predicates })
+                    if predicates.iter().all(|p| crate::projection::simple_predicate(p)) =>
                 {
                     node = input
                 }
@@ -288,7 +366,7 @@ pub enum SubqueryTest {
         membership: Option<(InputSlot, InputSlot)>,
     },
     Quantified {
-        comparison: Arc<PhysicalExpr>,
+        comparison: scalar::ExpressionGroup,
         any: bool,
         /// Direct integer inputs for an independent equality membership test.
         membership: Option<(InputSlot, InputSlot)>,
@@ -307,13 +385,20 @@ pub enum ProbeKind {
     Array,
     Exists,
     /// EXISTS over a single table with one direct correlated equality.
-    IntegerExists { outer: InputSlot, inner: InputSlot },
+    IntegerExists {
+        outer: InputSlot,
+        inner: InputSlot,
+    },
     /// The first row of an unordered integer equality scan, including NULL.
-    FirstInteger { key: Arc<PhysicalExpr>, inner: InputSlot, output: InputSlot },
+    FirstInteger {
+        key: Arc<PhysicalExpr>,
+        inner: InputSlot,
+        output: InputSlot,
+    },
 }
 
 pub struct ScalarProbe<T, I> {
-    pub input: PhysicalNode<T, I>,
+    pub input: Operator<T, I>,
     pub kind: ProbeKind,
     pub independent: bool,
     /// A nested probe sees its immediate parent's columns, excluding that
@@ -321,19 +406,64 @@ pub struct ScalarProbe<T, I> {
     pub outer_skip: usize,
 }
 
-pub enum PhysicalNode<T, I> {
+pub struct TableScanOperator<T, I> {
+    pub table: T,
+    pub access: ScanAccess<I>,
+}
+
+pub struct ProjectionOperator<T, I> {
+    pub input: Box<Operator<T, I>>,
+    pub expressions: Projection,
+}
+
+pub struct FilterOperator<T, I> {
+    pub input: Box<Operator<T, I>>,
+    pub predicates: scalar::ExpressionGroup,
+}
+
+pub struct LimitOperator<T, I> {
+    pub input: Box<Operator<T, I>>,
+    pub count: u64,
+    pub offset: u64,
+}
+
+/// One read-only operator in the physical plan. All mutable data lives in its execution state.
+pub enum Operator<T, I> {
     OneRow,
-    BindOuter { input: Box<Self> },
-    FunctionScan { function: Arc<PhysicalExpr>, ordinality: bool },
-    Append { children: Vec<Self> },
-    Values { rows: Vec<Vec<Arc<PhysicalExpr>>> },
-    ScalarSubquery { input: Box<Self>, result_type: SqlType },
-    ScalarApply { outer: Box<Self>, probes: Vec<ScalarProbe<T, I>> },
-    Scan { table: T, access: ScanAccess<I> },
-    Filter { input: Box<Self>, predicates: Vec<Arc<PhysicalExpr>> },
-    Projection { input: Box<Self>, expressions: Projection },
-    Sort { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey> },
-    Distinct { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey> },
+    BindOuter {
+        input: Box<Self>,
+    },
+    FunctionScan {
+        function: Arc<PhysicalExpr>,
+        ordinality: bool,
+    },
+    Append {
+        children: Vec<Self>,
+    },
+    Values {
+        rows: Vec<scalar::ExpressionGroup>,
+    },
+    ScalarSubquery {
+        input: Box<Self>,
+        result_type: SqlType,
+    },
+    ScalarApply {
+        outer: Box<Self>,
+        probes: Vec<ScalarProbe<T, I>>,
+    },
+    TableScan(TableScanOperator<T, I>),
+    Filter(FilterOperator<T, I>),
+    Projection(ProjectionOperator<T, I>),
+    Sort {
+        input: Box<Self>,
+        input_layout: Arc<RowLayout>,
+        keys: Vec<SortKey>,
+    },
+    Distinct {
+        input: Box<Self>,
+        input_layout: Arc<RowLayout>,
+        keys: Vec<SortKey>,
+    },
     Aggregate {
         input: Box<Self>,
         input_layout: Arc<RowLayout>,
@@ -347,27 +477,84 @@ pub enum PhysicalNode<T, I> {
         partition: Vec<SortKey>,
         output: InputSlot,
     },
-    Limit { input: Box<Self>, count: u64, offset: u64 },
+    Limit(LimitOperator<T, I>),
     SubqueryFilter {
         outer: Box<Self>,
         inner: Inner<T, I>,
-        predicates: Vec<Arc<PhysicalExpr>>,
+        predicates: scalar::ExpressionGroup,
         test: SubqueryTest,
     },
-    NestedLoop { outer: Box<Self>, inner: Inner<T, I>, probe: Option<InputSlot>, condition: JoinCondition },
+    NestedLoop {
+        outer: Box<Self>,
+        inner: Inner<T, I>,
+        probe: Option<InputSlot>,
+        condition: JoinCondition,
+    },
     IndexNestedLoopJoin(IndexNestedLoopJoin<T, I>),
 }
 
-impl<T, I> PhysicalNode<T, I> {
+impl<T, I> Operator<T, I> {
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::OneRow => "OneRow",
+            Self::BindOuter { .. } => "BindOuter",
+            Self::FunctionScan { .. } => "FunctionScan",
+            Self::Append { .. } => "Append",
+            Self::Values { .. } => "Values",
+            Self::ScalarSubquery { .. } => "ScalarSubquery",
+            Self::ScalarApply { .. } => "ScalarApply",
+            Self::TableScan(_) => "TableScan",
+            Self::Filter(_) => "Filter",
+            Self::Projection(_) => "Projection",
+            Self::Sort { .. } => "Sort",
+            Self::Distinct { .. } => "Distinct",
+            Self::Aggregate { .. } => "Aggregate",
+            Self::RowNumber { .. } => "RowNumber",
+            Self::Limit(_) => "Limit",
+            Self::SubqueryFilter { .. } => "SubqueryFilter",
+            Self::NestedLoop { .. } => "NestedLoop",
+            Self::IndexNestedLoopJoin(_) => "IndexNestedLoopJoin",
+        }
+    }
+
+    fn visit(&self, visit: &mut impl FnMut(&Self)) {
+        visit(self);
+        match self {
+            Self::Append { children } => {
+                for child in children {
+                    child.visit(visit);
+                }
+            }
+            Self::ScalarApply { outer, probes } => {
+                outer.visit(visit);
+                for probe in probes {
+                    probe.input.visit(visit);
+                }
+            }
+            Self::IndexNestedLoopJoin(join) => join.outer.visit(visit),
+            Self::NestedLoop { outer, inner, .. } | Self::SubqueryFilter { outer, inner, .. } => {
+                outer.visit(visit);
+                if let Inner::Query(plan) = inner {
+                    plan.root.visit(visit);
+                }
+            }
+            _ => {
+                if let Some(input) = self.unary_input() {
+                    input.visit(visit);
+                }
+            }
+        }
+    }
+
     pub fn unary_input(&self) -> Option<&Self> {
         match self {
             Self::BindOuter { input }
-            | Self::Filter { input, .. }
-            | Self::Projection { input, .. }
+            | Self::Filter(FilterOperator { input, .. })
+            | Self::Projection(ProjectionOperator { input, .. })
             | Self::Sort { input, .. }
             | Self::Distinct { input, .. }
             | Self::Aggregate { input, .. }
-            | Self::Limit { input, .. }
+            | Self::Limit(LimitOperator { input, .. })
             | Self::ScalarSubquery { input, .. }
             | Self::RowNumber { input, .. } => Some(input),
             Self::Append { .. }
@@ -375,7 +562,7 @@ impl<T, I> PhysicalNode<T, I> {
             | Self::ScalarApply { .. }
             | Self::OneRow
             | Self::Values { .. }
-            | Self::Scan { .. }
+            | Self::TableScan(_)
             | Self::IndexNestedLoopJoin(_)
             | Self::NestedLoop { .. }
             | Self::SubqueryFilter { .. } => None,

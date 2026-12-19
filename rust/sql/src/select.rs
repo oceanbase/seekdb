@@ -12,13 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use executor::plan::{FilterOperator, LimitOperator, ProjectionOperator, TableScanOperator};
 use catalog_types::Table;
 use executor::{ExecContext, StatementReader};
 pub use executor::QueryBatches;
 use query::{ColumnRef, Expr, RelationRef, CatalogColumnId};
 use catalog_types::FulltextIndex;
 use codegen::{self, ColumnOrigin, ColumnOrigins, PlanCatalog, ScanTable};
-use executor::plan::{PrimaryKeySelection, PhysicalNode, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
+use executor::plan::{PrimaryKeySelection, Operator, PhysicalPlan, PrimaryScan, Projection, ScanAccess};
 use sql_types::{ColumnDesc, SqlType};
 use values::ScalarValue;
 use std::collections::BTreeMap;
@@ -202,38 +203,38 @@ impl<T, I> CompiledQuery<T, I> {
     }
 
     pub(crate) fn sequential_scan(&self) -> Option<&T> {
-        let mut node = &self.plan.root;
-        while matches!(node, PhysicalNode::Projection { .. } | PhysicalNode::Filter { .. }) {
+        let mut node = self.plan.root();
+        while matches!(node, Operator::Projection(_) | Operator::Filter(_)) {
             node = node.unary_input()?;
         }
         match node {
-            PhysicalNode::Scan { table, access: ScanAccess::Table(
-                PrimaryScan::Serial(PrimaryKeySelection::Full)) } => Some(table),
+            Operator::TableScan(TableScanOperator { table, access: ScanAccess::Table(
+                PrimaryScan::Serial(PrimaryKeySelection::Full)) }) => Some(table),
             _ => None,
         }
     }
 
     pub(crate) fn tuple_scan(&self) -> Option<(&T, &I, &executor::plan::TupleSearch, bool)> {
-        let mut node = &self.plan.root;
-        let limit = matches!(node, PhysicalNode::Limit { .. });
+        let mut node = self.plan.root();
+        let limit = matches!(node, Operator::Limit(_));
         if limit { node = node.unary_input()?; }
-        while matches!(node, PhysicalNode::Projection { .. } | PhysicalNode::Filter { .. }) {
+        while matches!(node, Operator::Projection(_) | Operator::Filter(_)) {
             node = node.unary_input()?;
         }
         match node {
-            PhysicalNode::Scan { table, access: ScanAccess::Secondary {
+            Operator::TableScan(TableScanOperator { table, access: ScanAccess::Secondary {
                 index, key: executor::plan::IndexSearch::Tuple(key),
-            }} => Some((table, index, key, limit)),
+            }}) => Some((table, index, key, limit)),
             _ => None,
         }
     }
 
     fn scan(&self) -> Option<(&T, &ScanAccess<I>)> {
-        let mut node = &self.plan.root;
+        let mut node = self.plan.root();
         while let Some(input) = node.unary_input() {
             node = input;
         }
-        let PhysicalNode::Scan { table, access } = node else { return None };
+        let Operator::TableScan(TableScanOperator { table, access }) = node else { return None };
         Some((table, access))
     }
 
@@ -241,7 +242,7 @@ impl<T, I> CompiledQuery<T, I> {
         &'a self, table_name: impl Fn(&'a T) -> &'a [u8], index_name: impl Fn(&'a I) -> &'a [u8],
     ) -> String {
         let mut description = String::new();
-        describe_node(&mut description, &self.plan.root, 0, &table_name, &index_name).unwrap();
+        describe_node(&mut description, self.plan.root(), 0, &table_name, &index_name).unwrap();
         description
     }
 
@@ -274,7 +275,7 @@ fn scan_explanation<'a, I>(
 }
 
 fn describe_node<'a, T, I>(
-    description: &mut String, node: &'a PhysicalNode<T, I>, indent: usize,
+    description: &mut String, node: &'a Operator<T, I>, indent: usize,
     table_name: &impl Fn(&'a T) -> &'a [u8], index_name: &impl Fn(&'a I) -> &'a [u8],
 ) -> std::fmt::Result {
     let inner_plan = |description: &mut String, inner: &'a executor::plan::Inner<T, I>, probe: bool| {
@@ -284,24 +285,24 @@ fn describe_node<'a, T, I>(
                 if probe { "PRIMARY KEY PROBE" } else { "TABLE SCAN" },
                 String::from_utf8_lossy(table_name(table)), width = indent + 2),
             executor::plan::Inner::Query(plan) =>
-                describe_node(description, &plan.root, indent + 2, table_name, index_name),
+                describe_node(description, plan.root(), indent + 2, table_name, index_name),
         }
     };
     let name = |bytes| String::from_utf8_lossy(bytes);
     write!(description, "{:indent$}", "")?;
     match node {
-        PhysicalNode::OneRow => write!(description, "One row"),
-        PhysicalNode::Values { rows } => write!(description, "Values ({} rows)", rows.len()),
-        PhysicalNode::BindOuter { .. } => write!(description, "Correlated input"),
-        PhysicalNode::FunctionScan { .. } => write!(description, "Function scan"),
-        PhysicalNode::Append { children } => {
+        Operator::OneRow => write!(description, "One row"),
+        Operator::Values { rows } => write!(description, "Values ({} rows)", rows.len()),
+        Operator::BindOuter { .. } => write!(description, "Correlated input"),
+        Operator::FunctionScan { .. } => write!(description, "Function scan"),
+        Operator::Append { children } => {
             writeln!(description, "Append")?;
             for child in children {
                 describe_node(description, child, indent + 2, table_name, index_name)?;
             }
             Ok(())
         }
-        PhysicalNode::ScalarApply { outer, probes } => {
+        Operator::ScalarApply { outer, probes } => {
             writeln!(description, "Scalar subqueries")?;
             describe_node(description, outer, indent + 2, table_name, index_name)?;
             for probe in probes {
@@ -309,8 +310,8 @@ fn describe_node<'a, T, I>(
             }
             Ok(())
         }
-        PhysicalNode::ScalarSubquery { .. } => write!(description, "Scalar subquery"),
-        PhysicalNode::Scan { table, access } => {
+        Operator::ScalarSubquery { .. } => write!(description, "Scalar subquery"),
+        Operator::TableScan(TableScanOperator { table, access }) => {
             let (access, key) = scan_explanation(access, index_name);
             write!(description, "{} on {}", name(access), name(table_name(table)))?;
             if let Some(key) = key {
@@ -318,31 +319,31 @@ fn describe_node<'a, T, I>(
             }
             Ok(())
         }
-        PhysicalNode::Filter { predicates, .. } => write!(description, "Filter {predicates:?}"),
-        PhysicalNode::Projection { expressions: Projection::Expressions { items, .. }, .. } =>
+        Operator::Filter(FilterOperator { predicates, .. }) => write!(description, "Filter {:?}", &predicates[..]),
+        Operator::Projection(ProjectionOperator { expressions: Projection::Expressions { items, .. }, .. }) =>
             write!(description, "Projection {items:?}"),
-        PhysicalNode::Projection { expressions: Projection::Prefix(width), .. } =>
+        Operator::Projection(ProjectionOperator { expressions: Projection::Prefix(width), .. }) =>
             write!(description, "Projection (first {width} columns)"),
-        PhysicalNode::Sort { keys, .. } => write!(description, "Sort {keys:?}"),
-        PhysicalNode::Distinct { keys, .. } => write!(description, "Distinct {keys:?}"),
-        PhysicalNode::Aggregate { keys, expressions, .. } => write!(description, "Aggregate {expressions:?} by {keys:?}"),
-        PhysicalNode::RowNumber { partition, output, .. } => write!(description, "Row number into slot {} by {partition:?}", output.0),
-        PhysicalNode::Limit { count, offset, .. } => match (*count, *offset) {
+        Operator::Sort { keys, .. } => write!(description, "Sort {keys:?}"),
+        Operator::Distinct { keys, .. } => write!(description, "Distinct {keys:?}"),
+        Operator::Aggregate { keys, expressions, .. } => write!(description, "Aggregate {expressions:?} by {keys:?}"),
+        Operator::RowNumber { partition, output, .. } => write!(description, "Row number into slot {} by {partition:?}", output.0),
+        Operator::Limit(LimitOperator { count, offset, .. }) => match (*count, *offset) {
             (_, 0) => write!(description, "Limit {count}"),
             (u64::MAX, _) => write!(description, "Offset {offset}"),
             _ => write!(description, "Limit {count} Offset {offset}"),
         },
-        PhysicalNode::SubqueryFilter { outer, inner, .. } => {
+        Operator::SubqueryFilter { outer, inner, .. } => {
             writeln!(description, "Subquery filter")?;
             describe_node(description, outer, indent + 2, table_name, index_name)?;
             inner_plan(description, inner, false)
         }
-        PhysicalNode::NestedLoop { outer, inner, probe, .. } => {
+        Operator::NestedLoop { outer, inner, probe, .. } => {
             writeln!(description, "Nested loop join")?;
             describe_node(description, outer, indent + 2, table_name, index_name)?;
             inner_plan(description, inner, probe.is_some())
         }
-        PhysicalNode::IndexNestedLoopJoin(join) => {
+        Operator::IndexNestedLoopJoin(join) => {
             writeln!(description, "Index nested loop join (outer slot {})", join.outer_slot.0)?;
             describe_node(description, &join.outer, indent + 2, table_name, index_name)?;
             write!(description, "\n{:width$}INDEX PROBE on {} using {}", "", name(table_name(&join.inner.table)),
@@ -590,7 +591,7 @@ fn make_plan<T, I>(
     origins: ColumnOrigins,
 ) -> error::Result<CompiledQuery<T, I>> {
     let columns = output_columns.into_iter().enumerate().map(|(slot, item)| {
-        let descriptor = plan.output.column(slot).ok_or_else(sql_error::unsupported)?;
+        let descriptor = plan.output().column(slot).ok_or_else(sql_error::unsupported)?;
         let ColumnOrigin { schema, alias, table, primary_key } =
             origins.get(item.source_relation()).cloned().unwrap_or_default();
         let catalog_id = match &item.expression {

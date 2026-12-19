@@ -18,7 +18,7 @@ mod text;
 use super::{Reply, Session, TransactionCommand};
 use catalog::{Relation, TriggerEvent};
 use catalog_types::ColumnVisibility;
-use executor::plan::write::WriteOperation;
+use executor::plan::write::WriteOperator;
 use parser::{CopyDirection, CopySyntax};
 use query::{Assignment, AssignmentValue, BoundParameter, BoundWrite, CatalogColumnId, Expr};
 use sql_error::{Diagnostic, SqlState};
@@ -40,7 +40,7 @@ pub struct CopyRequest {
     csv: bool,
     header: bool,
     details: crate::diagnostic::RowDetails,
-    insert: Option<WriteOperation>,
+    insert: Option<WriteOperator>,
     path: Option<String>,
     implicit: bool,
 }
@@ -237,7 +237,8 @@ impl Session {
                 session.fire_triggers(writer, table, TriggerEvent::Insert, true)?;
                 let count = functions.evaluate(|eval| {
                     text::read_rows(&copy, source, |values| {
-                        executor::execute_write(plan, values, &mut writer.direct(), table, eval, control)
+                        executor::WriteState { operation: plan, writer: &mut writer.direct(), storage: table, eval, control }
+                            .execute(values)
                             .map(drop)
                             .map_err(|e| crate::diagnostic::with_assignment_target(e, table))
                     })
