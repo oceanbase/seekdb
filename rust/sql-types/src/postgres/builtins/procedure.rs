@@ -219,6 +219,10 @@ macro_rules! builtin_procedures {
             TIME_TIMETZ = 2046: time(TIME_WITH_TIME_ZONE) -> TIME, null Strict, Immutable, Propagate, scalar(convert);
             TIME_SCALE = 1968: time(TIME, INT4) -> TIME, null Strict, Immutable, Propagate, scalar(convert);
             TIMETZ_SCALE = 1969: timetz(TIME_WITH_TIME_ZONE, INT4) -> TIME_WITH_TIME_ZONE, null Strict, Immutable, Propagate, scalar(convert);
+            DATE_TRUNC_ZONE = 1284: date_trunc(TEXT, TIMESTAMPTZ, TEXT) -> TIMESTAMPTZ, null Strict, Immutable, Propagate, scalar(date_trunc_zoned);
+            MAKE_TIMESTAMP = 3461: make_timestamp(INT4, INT4, INT4, INT4, INT4, FLOAT8) -> TIMESTAMP, null Strict, Immutable, Propagate, scalar(make_timestamp);
+            MAKE_TIMESTAMPTZ = 3462: make_timestamptz(INT4, INT4, INT4, INT4, INT4, FLOAT8) -> TIMESTAMPTZ, null Strict, Stable, Propagate, scalar(make_timestamp);
+            MAKE_TIMESTAMPTZ_ZONE = 3463: make_timestamptz(INT4, INT4, INT4, INT4, INT4, FLOAT8, TEXT) -> TIMESTAMPTZ, null Strict, Stable, Propagate, scalar(make_timestamp);
             MAKE_DATE = 3846: make_date(INT4, INT4, INT4) -> DATE, null Strict, Immutable, Propagate, scalar(make_date);
             MAKE_TIME = 3847: make_time(INT4, INT4, FLOAT8) -> TIME, null Strict, Immutable, Propagate, scalar(make_time);
             ISFINITE_DATE = 1373: isfinite(DATE) -> BOOL, null Strict, Immutable, Propagate, scalar(date_isfinite);

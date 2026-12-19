@@ -1,0 +1,15 @@
+--disable_query_log
+BEGIN;
+SET TIME ZONE 'America/New_York';
+SELECT make_timestamp(1,2,10,24,0,0) AS rollover, make_timestamp(-2,3,1,7,15,35.1234567) AS bc;
+SELECT make_timestamptz(2024,11,3,1,30,0) AS fold,make_timestamptz(2024,3,10,2,30,0,'America/New_York') AS gap;
+SELECT make_timestamptz(2000,1,1,0,0,0,'+100') AS short, make_timestamptz(2000,1,1,2,30,0,'+5:30:15') AS seconds;
+SELECT make_timestamptz(2012,4,1,12,0,0,'MSK') AS prior, make_timestamptz(2024,4,1,12,0,0,'MSK') AS recent;
+SELECT date_trunc('day',timestamptz '2001-02-16 20:38:40+00','Australia/Sydney') AS sydney;
+ROLLBACK;
+--error 22023
+SELECT make_timestamptz(2012,4,1,12,0,0,'2');
+--error 22023
+SELECT make_timestamptz(2012,4,1,12,0,0,'+16');
+--error 22023
+SELECT make_timestamptz(2012,4,1,12,0,0,'NoPlace/Mars');

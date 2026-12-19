@@ -609,6 +609,10 @@ pub(crate) fn date_trunc(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> 
 }
 
 pub(crate) fn date_trunc_zoned(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    if call.arguments().len() == 3 {
+        let zone = time_zone::named_zone(&call.text(2)?)?;
+        return time_zone::truncate(call.value(0)?, call.value(1)?, Some(&zone));
+    }
     time_zone::truncate(
         call.value(0)?,
         call.value(1)?,

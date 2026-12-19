@@ -16,6 +16,65 @@ use super::Error;
 use sql_types::postgres::timestamp;
 use values::{ScalarValue, TimestampTimeZone};
 
+fn invalid_zone(message: String) -> Error {
+    Error::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::INVALID_PARAMETER_VALUE,
+        message,
+    )))
+}
+
+pub fn named_zone(name: &str) -> Result<jiff::tz::TimeZone, Error> {
+    use jiff::tz::{Offset, TimeZone};
+    let invalid = || invalid_zone(format!(r#"time zone "{name}" not recognized"#));
+    let region = match name.to_ascii_uppercase().as_str() {
+        "MSK" | "MSD" => "Europe/Moscow",
+        "VET" => "America/Caracas",
+        _ => name,
+    };
+    if !name.starts_with(['+', '-']) {
+        if let Ok(east) = sql_types::postgres::time::fixed_offset(name) {
+            return Offset::from_seconds(east)
+                .map(TimeZone::fixed)
+                .map_err(|_| invalid());
+        }
+    }
+    if let Ok(zone) = TimeZone::get(region).or_else(|_| TimeZone::posix(region)) {
+        return Ok(zone);
+    }
+    // A POSIX standard and daylight name without transition dates uses
+    // the default US recurrence.
+    let rest = name.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    let dst = rest.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | ':'));
+    if rest.len() < name.len()
+        && dst.len() >= 3
+        && dst.len() < rest.len()
+        && dst.bytes().all(|b| b.is_ascii_alphabetic())
+    {
+        return TimeZone::posix(&format!("{name},M3.2.0,M11.1.0")).map_err(|_| invalid());
+    }
+    Err(invalid())
+}
+
+pub(crate) fn constructor_offset(name: &str, seconds: i64) -> Result<i32, Error> {
+    if name.starts_with(['+', '-']) {
+        let mut input = name.strip_suffix(':').unwrap_or(name).to_owned();
+        if input.len() == 4 && input[1..].bytes().all(|b| b.is_ascii_digit()) {
+            input.insert(1, '0');
+        }
+        return sql_types::postgres::time::fixed_offset(&input)
+            .map_err(|_| invalid_zone(format!(r#"numeric time zone "{name}" out of range"#)));
+    }
+    if name.starts_with(|c: char| c.is_ascii_digit()) {
+        let mut d = sql_error::Diagnostic::error(
+            sql_error::SqlState::INVALID_PARAMETER_VALUE,
+            format!(r#"invalid input syntax for type numeric time zone: "{name}""#),
+        );
+        d.hint = Some(r#"Numeric time zones must have "-" or "+" as first character."#.into());
+        return Err(Error::Function(Box::new(d)));
+    }
+    Ok(named_zone(name)?.offset_at_local(seconds)?)
+}
+
 pub(super) fn convert(
     zone: &ScalarValue,
     time: &ScalarValue,
@@ -25,12 +84,7 @@ pub(super) fn convert(
 
     let name = std::str::from_utf8(zone.as_bytes()?.ok_or(Error::TypeMismatch)?)
         .map_err(|_| Error::InvalidText)?;
-    let zone = jiff::tz::TimeZone::get(name).map_err(|_| {
-        Error::Function(Box::new(sql_error::Diagnostic::error(
-            sql_error::SqlState::INVALID_PARAMETER_VALUE,
-            format!("time zone \"{name}\" not recognized"),
-        )))
-    })?;
+    let zone = named_zone(name)?;
     let micros = time.as_i64()?.ok_or(Error::TypeMismatch)?;
     if values::Temporal::timestamp_infinity(micros).is_some() {
         return Ok(ScalarValue::bigint(micros));
@@ -40,12 +94,16 @@ pub(super) fn convert(
         zone.offset_at_utc(seconds)
     } else {
         zone.offset_at_local(seconds)
-    }.map_err(|_| Error::TemporalFieldOverflow)?;
+    }
+    .map_err(|_| Error::TemporalFieldOverflow)?;
     let delta = i64::from(offset) * 1_000_000;
-    let shifted = if to_local { micros.checked_add(delta) } else { micros.checked_sub(delta) }
-        .ok_or(Error::TemporalFieldOverflow)?;
-    timestamp::finite(shifted)
-        .ok_or(Error::TemporalFieldOverflow)?;
+    let shifted = if to_local {
+        micros.checked_add(delta)
+    } else {
+        micros.checked_sub(delta)
+    }
+    .ok_or(Error::TemporalFieldOverflow)?;
+    timestamp::finite(shifted).ok_or(Error::TemporalFieldOverflow)?;
     Ok(ScalarValue::bigint(shifted))
 }
 
@@ -59,10 +117,16 @@ pub(crate) fn truncate(
     let unit = std::str::from_utf8(unit.as_bytes()?.ok_or(Error::TypeMismatch)?)
         .map_err(|_| Error::InvalidText)?;
     // Validate the unit before infinity propagation, as with finite inputs.
-    let ty = if zone.is_some() { sql_types::Oid::TIMESTAMPTZ } else { sql_types::Oid::TIMESTAMP };
+    let ty = if zone.is_some() {
+        sql_types::Oid::TIMESTAMPTZ
+    } else {
+        sql_types::Oid::TIMESTAMP
+    };
     let name = match crate::builtins::calendar::unit(&unit.to_ascii_lowercase()) {
-        Some("timezone" | "timezone_hour" | "timezone_minute" | "dow" | "doy" | "isodow" | "isoyear" | "julian") =>
-            return Err(crate::builtins::calendar::unit_error(unit, ty, true)),
+        Some(
+            "timezone" | "timezone_hour" | "timezone_minute" | "dow" | "doy" | "isodow" | "isoyear"
+            | "julian",
+        ) => return Err(crate::builtins::calendar::unit_error(unit, ty, true)),
         None | Some("epoch") => return Err(crate::builtins::calendar::unit_error(unit, ty, false)),
         Some(name) => name,
     };
@@ -95,8 +159,7 @@ pub(crate) fn truncate(
                 .ok_or(Error::TemporalFieldOverflow)?,
             true,
         ),
-        unit @ ("month" | "quarter" | "year"
-              | "decade" | "century" | "millennium") => {
+        unit @ ("month" | "quarter" | "year" | "decade" | "century" | "millennium") => {
             use sql_types::postgres::Date;
             let day = timestamp::date(wall).ok_or(Error::TemporalFieldOverflow)?;
             let (y, m, _) = day.calendar();
@@ -109,7 +172,10 @@ pub(crate) fn truncate(
                 _ => (y, 1),
             };
             let first = Date::from_calendar(year, month, 1).ok_or(Error::TemporalFieldOverflow)?;
-            (timestamp::midnight(first).ok_or(Error::TemporalFieldOverflow)?, true)
+            (
+                timestamp::midnight(first).ok_or(Error::TemporalFieldOverflow)?,
+                true,
+            )
         }
         _ => unreachable!(),
     };
@@ -125,7 +191,6 @@ pub(crate) fn truncate(
     let shifted = truncated
         .checked_sub(i64::from(offset) * SECOND)
         .ok_or(Error::TemporalFieldOverflow)?;
-    timestamp::finite(shifted)
-        .ok_or(Error::TemporalFieldOverflow)?;
+    timestamp::finite(shifted).ok_or(Error::TemporalFieldOverflow)?;
     Ok(ScalarValue::bigint(shifted))
 }

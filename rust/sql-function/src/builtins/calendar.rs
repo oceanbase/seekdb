@@ -27,7 +27,7 @@ fn overflow(message: impl Into<String>) -> Error {
     )))
 }
 
-pub(crate) fn make_date(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+fn date_fields(call: &FunctionCall<'_>) -> Result<Date, Error> {
     let (year, month, day) = (call.int4(0)?, call.int4(1)?, call.int4(2)?);
     let invalid = || {
         overflow(format!(
@@ -41,12 +41,19 @@ pub(crate) fn make_date(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     if Date::from_calendar(2000 + y.rem_euclid(400), month, day).is_none() {
         return Err(invalid());
     }
-    let date = Date::from_calendar(y, month, day).ok_or_else(|| overflow("date out of range"))?;
-    Ok(ScalarValue::bigint(i64::from(date.days())))
+    Date::from_calendar(y, month, day).ok_or_else(|| overflow("date out of range"))
 }
 
-pub(crate) fn make_time(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let (hour, minute, second) = (call.int4(0)?, call.int4(1)?, call.view(2)?.to_double()?);
+pub(crate) fn make_date(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    Ok(ScalarValue::bigint(i64::from(date_fields(call)?.days())))
+}
+
+fn clock_fields(call: &FunctionCall<'_>, i: usize) -> Result<i64, Error> {
+    let (hour, minute, second) = (
+        call.int4(i)?,
+        call.int4(i + 1)?,
+        call.view(i + 2)?.to_double()?,
+    );
     let invalid = || {
         overflow(format!(
             "time field value out of range: {hour:02}:{minute:02}:{second:02}"
@@ -60,7 +67,44 @@ pub(crate) fn make_time(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     if micros > 86_400_000_000 {
         return Err(invalid());
     }
-    Ok(super::cast::text(Time { micros, east: None }.to_string()))
+    Ok(micros)
+}
+
+pub(crate) fn make_time(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    Ok(super::cast::text(
+        Time {
+            micros: clock_fields(call, 0)?,
+            east: None,
+        }
+        .to_string(),
+    ))
+}
+
+pub(crate) fn make_timestamp(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let day = date_fields(call)?;
+    let time = clock_fields(call, 3)?;
+    let range = || overflow("timestamp out of range");
+    let wall = i64::from(day.wire_days())
+        .checked_mul(timestamp::DAY)
+        .and_then(|midnight| midnight.checked_add(time))
+        .ok_or_else(range)?;
+    let seconds = timestamp::unix_seconds(wall);
+    let east = if call.return_type().oid() == Oid::TIMESTAMP {
+        0
+    } else if call.arguments().len() == 7 {
+        super::extended::time_zone::constructor_offset(&call.text(6)?, seconds)?
+    } else {
+        call.context()
+            .services
+            .time_zone()
+            .map(|tz| tz.offset_at_local(seconds))
+            .transpose()?
+            .unwrap_or(0)
+    };
+    wall.checked_sub(i64::from(east) * 1_000_000)
+        .and_then(timestamp::finite)
+        .map(ScalarValue::bigint)
+        .ok_or_else(range)
 }
 
 fn date(call: &FunctionCall<'_>, index: usize) -> Result<DateValue, Error> {
