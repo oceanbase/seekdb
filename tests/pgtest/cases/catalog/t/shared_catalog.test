@@ -49,3 +49,7 @@ if ($db == `SELECT oid FROM pg_database WHERE datname='shared_probe'`) {
 }
 --eval $ownership
 DROP DATABASE shared_probe;
+--connect (maintenance,,,,postgres)
+SELECT current_database(), datistemplate, datallowconn FROM pg_database WHERE datname=current_database();
+--disconnect maintenance
+--switch default

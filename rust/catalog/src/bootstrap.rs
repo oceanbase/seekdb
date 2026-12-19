@@ -33,6 +33,7 @@ mod index;
 const FORMAT: &[u8] = b"pg-catalog-v31";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
+const MAINTENANCE_DB: DatabaseId = DatabaseId(6);
 
 pub(crate) fn roots(db: DatabaseId) -> Vec<TabletId> {
     TABLES
@@ -134,6 +135,7 @@ impl ClusterCatalog {
             }
             storage_row::catalog_step("shared");
             shared.create_database(TEST_DB, DEFAULT_DATABASE)?;
+            shared.create_database(MAINTENANCE_DB, "postgres")?;
             storage_row::catalog_step("local");
             marker.change(tx, MARKER, None, Some(FORMAT))?;
             storage_row::catalog_step("marker");

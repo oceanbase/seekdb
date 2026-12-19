@@ -44,7 +44,7 @@ impl Database {
     pub(crate) fn new(oid: Oid, name: String) -> Self {
         Self {
             dattablespace: Oid(1663),
-            oid, datname: name, datdba: Oid(10), datallowconn: 1,
+            oid, datname: name, datdba: Oid(10), datistemplate: 0, datallowconn: 1,
             encoding: 6, datlocprovider: "b".into(), datcollate: "C".into(), datctype: "C".into(),
             datlocale: Some("C".into()), daticurules: None, datacl: None,
         }

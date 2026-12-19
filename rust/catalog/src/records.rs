@@ -519,7 +519,7 @@ pub(crate) fn pair(left: Oid, right: i64) -> Vec<u8> {
 
 relations! {
     table Database pg_database 1262 true {
-        oid: OID, datname: NAME, datdba: OID, datallowconn: BOOL, dattablespace: OID,
+        oid: OID, datname: NAME, datdba: OID, datistemplate: BOOL, datallowconn: BOOL, dattablespace: OID,
         encoding: INT4, datlocprovider: CHAR, datcollate: TEXT, datctype: TEXT,
         datlocale: OptionalText, daticurules: OptionalText, datacl: Acl,
     }
