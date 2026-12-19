@@ -636,6 +636,30 @@ impl Session {
         self.call_block(&access, oid, args, Some(pending))
     }
 
+    fn sql_utility(
+        &self, owner: &engine::Transaction, source: &[u8],
+        volatility: sql_types::postgres::routines::Volatility, control: executor::ExecContext<'_>,
+        pending: Option<&mut crate::rows::DeferredChecks>,
+    ) -> error::Result<ScalarValue> {
+        let parsed = parse(source, self.compile_settings())?;
+        let crate::Statement::Ddl(command @ crate::DdlStatement::CreateAs { .. }) = parsed.classify()? else {
+            return Err(sql_error::unsupported());
+        };
+        if volatility != sql_types::postgres::routines::Volatility::Volatile {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                "CREATE TABLE AS is not allowed in a non-volatile function").into());
+        }
+        let mut notices = Notices::default();
+        let notice = |message| self.function_notice(message);
+        let ddl = self.ddl_context(owner)?.with_notice(&notice);
+        let result = NestedSql::new(self, owner, control).utility(&ddl, command, &mut notices,
+            &mut None, pending.ok_or_else(sql_error::unsupported)?);
+        self.notices.borrow_mut().extend(notices.0);
+        result?;
+        // A SQL utility statement has no result tuple, including for VOID.
+        Ok(ScalarValue::NULL)
+    }
+
     pub(in crate::session) fn call_block(
         &self,
         access: &Access<'_>,
@@ -658,7 +682,11 @@ impl Session {
             let probe = self.cancellation_probe();
             let control = self.nested_control(owner, &probe)?;
             self.block_depth.set(depth + 1);
-            let result = self.function_query(access, source.as_bytes(), &names, &def.args, &def.result, Some((args, control)));
+            let result = if def.result.oid() == Oid::VOID {
+                self.sql_utility(owner, source.as_bytes(), def.volatility, control, pending).map(Some)
+            } else {
+                self.function_query(access, source.as_bytes(), &names, &def.args, &def.result, Some((args, control)))
+            };
             self.block_depth.set(depth);
             return result?.ok_or_else(sql_error::invalid_row);
         }

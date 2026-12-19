@@ -343,7 +343,7 @@ impl Session {
                 }
                 Oid::ANYELEMENT.sql_type()
             }
-            Some(Oid::VOID) if body.plpgsql && !body.returns_set && outputs.is_empty() => Oid::VOID.sql_type(),
+            Some(Oid::VOID) if !body.language_c && !body.internal && !body.returns_set && outputs.is_empty() => Oid::VOID.sql_type(),
             Some(Oid::RECORD) if body.plpgsql && body.returns_set && outputs.len() >= 2 => Oid::RECORD.sql_type(),
             _ if !outputs.is_empty() => return Err(sql_error::unsupported()),
             _ => {
@@ -556,7 +556,8 @@ impl Session {
         let query_body = !body.language_c && !body.plpgsql && !body.returns_set && result.builtin().is_some()
             && parser::parse(body.source, crate::statement::postgres_mode(self.compile_settings()),
                 parser::ParseMode::Sql, parser::StackBounds { low: 0, high: usize::MAX }).ok().is_some_and(|p| {
-                    p.root().as_query().is_some_and(|query| !query.sources().is_empty()
+                    (result.oid() == Oid::VOID && p.root().kind() == parser::NodeKind::CreateTable)
+                        || p.root().as_query().is_some_and(|query| !query.sources().is_empty()
                         || query.projections().any(|item| item.node().contains_subquery()))
                 });
         let value = if let Some(native) = native { native } else if query_body {
@@ -574,7 +575,17 @@ impl Session {
                 instance: &self.instance,
                 snapshot: self.instance.engine().catalog_snapshot(tx)?,
             };
-            self.function_query(&access, body.source, &names, &args, &result, None)?;
+            if result.oid() == Oid::VOID {
+                let parsed = crate::session::parse(body.source, self.compile_settings())?;
+                let crate::Statement::Ddl(crate::DdlStatement::CreateAs { query, .. }) = parsed.classify()? else {
+                    return Err(sql_error::unsupported());
+                };
+                // Validate the source without creating the target or running it.
+                crate::session::plan_read(&access, query, binding::state::Parameters::Simple,
+                    crate::select::ScanParameters::Describe)?;
+            } else {
+                self.function_query(&access, body.source, &names, &args, &result, None)?;
+            }
             query::FunctionBody::SqlQuery { result: result.oid() }
         } else if block {
             query::FunctionBody::Block { result: result.oid(), outputs }
