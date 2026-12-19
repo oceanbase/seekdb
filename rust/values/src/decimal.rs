@@ -213,6 +213,14 @@ impl Decimal {
         self.coefficient.sign() == Sign::Minus
     }
 
+    /// Add or subtract a fractional offset before rounding the entire sum.
+    pub fn round_shifted(&self, base: i128, subtract: bool) -> Option<i128> {
+        let denominator = power(self.scale);
+        let scaled = BigInt::from(base) * &denominator;
+        let sum = if subtract { scaled - &self.coefficient } else { scaled + &self.coefficient };
+        i128::try_from(round_quotient(sum, &denominator)).ok()
+    }
+
     /// Round ties away from zero, saturating at the bounds of the carrier.
     pub fn round_to_i128_saturating(&self) -> i128 {
         let rounded = if self.scale == 0 {

@@ -22,6 +22,8 @@ pub(crate) use encoding::{convert_from, convert_to};
 mod xml;
 pub(crate) use xml::{xmlconcat2, xml_is_document};
 mod geometry;
+mod lsn;
+pub(crate) use lsn::lsn_arithmetic;
 mod mac;
 mod money;
 pub(crate) use money::{cash, cash_words};
