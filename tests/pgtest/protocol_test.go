@@ -547,6 +547,25 @@ func TestNativeTypeIO(t *testing.T) {
 	if tag, err := c.CopyFrom(ctx, strings.NewReader(data), "COPY disks FROM STDIN"); err != nil || tag.String() != "COPY 3" {
 		t.Fatalf("valid input %s %v", tag, err)
 	}
+	validation := c.ExecParams(ctx, `SELECT pg_input_is_valid('(1,2,3)', 'disk'),
+		pg_input_is_valid('{"(1,2,3)",NULL}', 'disk[]'), pg_input_is_valid('{', 'disk[]')`, nil, nil, nil, nil).Read()
+	if validation.Err != nil || len(validation.Rows) != 1 || len(validation.Rows[0]) != 3 ||
+		string(validation.Rows[0][0]) != "t" || string(validation.Rows[0][1]) != "t" || string(validation.Rows[0][2]) != "f" {
+		t.Fatalf("native validation %+v", validation)
+	}
+	for _, query := range []string{
+		`SELECT pg_input_is_valid('(1,2)', 'disk')`,
+		`SELECT pg_input_is_valid('{NULL,"(1,2)"}', 'disk[]')`,
+		`SELECT * FROM pg_input_error_info('bad', 'disk')`,
+	} {
+		run("SAVEPOINT validation")
+		_, err := c.Exec(ctx, query).ReadAll()
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "22P02" {
+			t.Fatalf("%s: expected hard input error, got %v", query, err)
+		}
+		run("ROLLBACK TO validation")
+	}
 	run("SAVEPOINT before_bad_input")
 	_, err := c.CopyFrom(ctx, strings.NewReader("4\t(8,7,6)\n5\tbad\n"), "COPY disks FROM STDIN (ON_ERROR ignore)")
 	var pg *pgconn.PgError

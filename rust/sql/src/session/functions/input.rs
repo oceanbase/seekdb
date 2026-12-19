@@ -53,6 +53,31 @@ impl Calls<'_> {
         } else {
             resolver.resolve_type(oid, modifier, Oid::INVALID)?
         };
+        // Native callbacks use the throwing input ABI. Only array syntax
+        // errors are soft here, even when the callback reports class 22.
+        if let Some(io) = resolver.type_io(&target, true)? {
+            self.session.type_io(self.access.owner, &io, Some(text_arg(value)?.as_bytes()))?;
+            return Ok(None);
+        }
+        let element = if oid.is_builtin() {
+            None
+        } else {
+            resolver.type_definition(oid)?.map(|row| row.typelem).filter(|id| *id != Oid::INVALID)
+        };
+        if let Some(io) = element
+            .map(|id| resolver.type_io(&resolver.resolve_type(id, modifier, Oid::INVALID)?, true))
+            .transpose()?.flatten()
+        {
+            let raw = text_arg(value)?;
+            let Some(array) = sql_types::postgres::Array::parse(raw, Oid::TEXT_ARRAY) else {
+                return Ok(Some(Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
+                    format!(r#"malformed array literal: "{raw}""#))));
+            };
+            for item in array.elements.into_iter().flatten() {
+                self.session.type_io(self.access.owner, &io, Some(item.as_bytes()))?;
+            }
+            return Ok(None);
+        }
         if oid == Oid::RECORD {
             return Ok(Some(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
                 "input of anonymous composite types is not implemented")));
