@@ -576,6 +576,9 @@ fn catalog_comparison(
     mut right: Expr,
 ) -> error::Result<Predicate> {
     crate::type_rules::explicit_collation([&left, &right])?;
+    if let Some(def) = crate::overload::exact_comparison(catalog, comparison, &left, &right)? {
+        return Ok(Predicate::Truth(crate::overload::sql_call(catalog, def, vec![left, right])?));
+    }
     let operator = crate::overload::comparison(catalog, comparison, &mut left, &mut right)?;
     Ok(Predicate::Compare {
         operator,

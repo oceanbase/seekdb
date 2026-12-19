@@ -96,6 +96,15 @@ impl Resolver<'_, '_> {
         self.fixed_io(if input { row.typinput } else { row.typoutput }, size).map(Some)
     }
 
+    pub fn comparison_function(self, oid: Oid) -> Result<Arc<SqlFunction>> {
+        self.require_execute(oid)?;
+        let def = self.load_function(self.reader.require::<Proc>(oid)?)?;
+        if def.args.len() != 2 || def.result.oid() != Oid::BOOL || def.returns_set {
+            return Err(Error::InvalidCatalog);
+        }
+        Ok(def)
+    }
+
     pub fn block_function(self, oid: Oid) -> Result<(String, Vec<String>, Arc<SqlFunction>)> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;

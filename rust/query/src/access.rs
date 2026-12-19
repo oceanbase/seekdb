@@ -33,6 +33,7 @@ impl Expr {
             Function::Sql { oid, .. } => Some(oid),
             Function::CatalogCast { cast, .. } => (cast.function != Oid::INVALID).then_some(cast.function),
             Function::NullIf(crate::ComparisonOperator::Catalog(p)) => Some(p.oid),
+            Function::NullIf(crate::ComparisonOperator::UserEquality(oid)) => Some(oid),
             Function::Cast | Function::AssignmentCast => {
                 let from = operands.first()?.try_return_type()?.base_type().builtin()?;
                 let to = return_type.base_type().builtin()?;
@@ -57,6 +58,7 @@ impl Expr {
                 body.collect_functions(calls);
             }
         }
+        calls.extend(self.case_functions());
         self.any_child(|expr| {
             expr.collect_functions(calls);
             false
@@ -86,6 +88,17 @@ impl Expr {
         });
     }
 
+    fn case_functions(&self) -> impl Iterator<Item = Oid> + '_ {
+        let comparisons = match self {
+            Self::Case(case) => case.comparisons.as_slice(),
+            _ => &[],
+        };
+        comparisons.iter().filter_map(|c| match c.operator {
+            crate::ComparisonOperator::UserEquality(oid) => Some(oid),
+            _ => None,
+        })
+    }
+
     fn requires_transaction(&self) -> bool {
         use sql_types::postgres::routines::SessionFunction::*;
         matches!(self, Self::Call { sql: Some(def), .. } if !matches!(def.body, crate::FunctionBody::Expression(_)))
@@ -94,6 +107,8 @@ impl Expr {
                 Implementation::Session(CurrentXactId(_) | CurrentValue | SetValue | SequenceData | SequenceLastValue |
                     LastValue | AdvisoryLock(_) | TryAdvisoryLock(_) | AdvisoryXactLock(_) |
                     TryAdvisoryXactLock(_)))))
+            || self.case_functions().next().is_some()
+            || matches!(self, Self::Call { function: Function::NullIf(crate::ComparisonOperator::UserEquality(_)), .. })
             || self.any_child(Self::requires_transaction)
     }
 }

@@ -145,6 +145,7 @@ pub(super) struct Calls<'a> {
     // Scoped to this execution attempt and its catalog snapshot.
     domain_checks: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, Vec<catalog::Check>>>,
     view_filters: RefCell<std::collections::BTreeMap<Oid, Arc<super::ReadPlan>>>,
+    comparisons: RefCell<std::collections::BTreeMap<Oid, Arc<scalar::PhysicalExpr>>>,
     record_fields: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, Vec<sql_types::SqlType>>>,
     config: OnceCell<std::sync::Arc<variables::instance::Snapshot>>,
 }
@@ -172,6 +173,7 @@ impl<'a> Calls<'a> {
             schema: RefCell::default(),
             domain_checks: RefCell::default(),
             view_filters: RefCell::default(),
+            comparisons: RefCell::default(),
             record_fields: RefCell::default(),
             config: OnceCell::new(),
         }
@@ -405,6 +407,31 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                     Ok(())
                 }))?;
                 Ok(ScalarValue::boolean(found))
+            }
+            (UserEquality(oid), args @ [_, _]) => {
+                // The control expression already evaluated both operands. Compile
+                // the call on those two slots once per statement and snapshot.
+                let cached = self.comparisons.borrow().get(&oid).cloned();
+                let program = if let Some(program) = cached { program } else {
+                    let def = self.access.resolver()?.comparison_function(oid)?;
+                    let operands = def.args.iter().enumerate().map(|(i, ty)| {
+                        query::Expr::Column(query::ColumnRef::Column(query::Var {
+                            relation: query::RelationIndex(0),
+                            identity: query::ColumnIdentity::Catalog(query::CatalogColumnId(i as u64 + 1)),
+                            column_type: sql_types::ColumnDesc { sql_type: ty.clone(), nullable: true },
+                            width: catalog_types::ColumnWidth::Default,
+                            generated: false,
+                        }))
+                    }).collect();
+                    let call = query::Expr::Call {
+                        function: query::Function::Sql { oid, supplied: 2 }, operands,
+                        return_type: def.result.clone(), nullable: true, sql: Some(def),
+                    };
+                    let program = codegen::row_expression(&call, &[1, 2]).map_err(|_| sql_error::unsupported())?;
+                    self.comparisons.borrow_mut().insert(oid, program.clone());
+                    program
+                };
+                self.evaluate(|ctx| Ok(program.evaluate_with_context(args, ctx)?))
             }
             (Native { oid, element, .. }, args) => {
                 let owner = self.access.owner.ok_or_else(sql_error::unsupported)?;

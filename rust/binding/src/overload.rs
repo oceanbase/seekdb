@@ -197,11 +197,28 @@ pub fn column_type(result: SqlType, nullable: bool) -> error::Result<ColumnDesc>
     Ok(ColumnDesc { sql_type: result, nullable })
 }
 
+// Look up exact user signatures before overload resolution strips domains.
+pub(super) fn exact_comparison(
+    catalog: &dyn Builtins, op: query::Comparison, left: &Expr, right: &Expr,
+) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>> {
+    let (Some(a), Some(b)) = (left.sql_type(), right.sql_type()) else { return Ok(None) };
+    if a.oid().is_builtin() && b.oid().is_builtin() { return Ok(None); }
+    let Some(Candidate::Sql(def)) = catalog.operator_function(None, op.symbol(), a.oid(), b.oid())? else {
+        return Ok(None);
+    };
+    if def.result.oid() != Oid::BOOL || def.returns_set { return Err(sql_error::unsupported()); }
+    catalog.require_execute(def.oid)?;
+    Ok(Some(def))
+}
+
 pub(crate) fn null_if(catalog: &dyn Builtins, mut values: Vec<Expr>) -> error::Result<Expr> {
     let [left, right] = values.as_mut_slice() else {
         return Err(sql_error::unsupported());
     };
-    let op = bind_comparison(catalog, sql_types::postgres::Comparison::Eq, left, right, false)?;
+    let op = match exact_comparison(catalog, query::Comparison::Eq, left, right)? {
+        Some(def) => query::ComparisonOperator::UserEquality(def.oid),
+        None => bind_comparison(catalog, query::Comparison::Eq, left, right, false)?,
+    };
     let result = left.sql_type().ok_or_else(sql_error::unsupported)?;
     call(Function::NullIf(op), values, result)
 }
@@ -350,7 +367,7 @@ pub(crate) fn object_literal(oid: sql_types::postgres::Oid, target: SqlType) -> 
     call(function, vec![number], target)
 }
 
-fn sql_call(
+pub(super) fn sql_call(
     catalog: &dyn Builtins,
     def: std::sync::Arc<query::SqlFunction>,
     values: Vec<Expr>,
@@ -1013,6 +1030,11 @@ pub(super) fn subject_comparison(
     other: &mut Expr,
 ) -> error::Result<query::SubjectComparison> {
     crate::type_rules::explicit_collation([subject, other])?;
+    if operator == query::Comparison::Eq {
+        if let Some(def) = exact_comparison(catalog, operator, subject, other)? {
+            return Ok(query::ComparisonOperator::UserEquality(def.oid).into());
+        }
+    }
     let selected = comparison_operands(catalog, operator, subject, other, true)?;
     let cast = match selected.conversions[0] {
         ArgumentConversion::Exact => None,

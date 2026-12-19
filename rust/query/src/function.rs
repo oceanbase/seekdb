@@ -217,7 +217,7 @@ impl Function {
                     .map_or(Volatility::Volatile, |signature| signature.volatility)
             }
             Self::RecordInput(_) | Self::DomainCast(_) | Self::EnumCast(_) => Volatility::Stable,
-            Self::Sql { .. } | Self::ViewPredicate(_) => Volatility::Volatile,
+            Self::Sql { .. } | Self::ViewPredicate(_) | Self::NullIf(ComparisonOperator::UserEquality(_)) => Volatility::Volatile,
             _ => Volatility::Immutable,
         }
     }
@@ -317,6 +317,9 @@ impl TryFrom<(Oid, Option<Oid>, bool, bool)> for ProcedureRef {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ComparisonOperator {
+    /// Exact user equality for simple CASE and NULLIF. Its semantics need
+    /// not coincide with the base type's equality or index strategy.
+    UserEquality(Oid),
     Catalog(ProcedureRef),
     /// Row programs can contain null-safe tests and composite equality
     /// without a pg_operator entry. The codec restricts this representation.
@@ -351,6 +354,7 @@ impl ComparisonOperator {
                 procedure.operator?;
                 procedure::signature(procedure.oid)?.comparison
             }
+            Self::UserEquality(_) => None,
             Self::Native(operation) => Some(operation),
         }
     }
@@ -358,6 +362,7 @@ impl ComparisonOperator {
     pub fn is_immutable(self) -> bool {
         match self {
             Self::Catalog(function) => function.volatility == Volatility::Immutable,
+            Self::UserEquality(_) => false,
             Self::Native(_) => true,
         }
     }

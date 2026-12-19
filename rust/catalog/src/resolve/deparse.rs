@@ -1092,6 +1092,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
 
     fn comparison_symbol(&self, operator: query::ComparisonOperator) -> Result<String> {
         match operator {
+            query::ComparisonOperator::UserEquality(_) => Ok("=".into()),
             query::ComparisonOperator::Native(operation) => Ok(operation.symbol().into()),
             query::ComparisonOperator::Catalog(procedure) => {
                 let oid = procedure.operator.ok_or(Error::InvalidCatalog)?;
