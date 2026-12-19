@@ -104,9 +104,27 @@ fn only_executable_scalar_signatures_can_be_prepared_as_ordinary_calls() {
         if signature.variadic != Oid::INVALID {
             *call.argument_types.last_mut().unwrap() = signature.variadic.sql_type();
         }
+        if signature.args.contains(&Oid::ANYENUM) {
+            // A polymorphic call is executable only after type resolution.
+            let concrete = SqlType::named_enum(Oid(20001), [(Oid(20002), "ready".into())]).unwrap();
+            for (arg, ty) in call.argument_types.iter_mut().zip(signature.args) {
+                if *ty == Oid::ANYENUM {
+                    *arg = concrete.clone();
+                }
+            }
+            if signature.result == Oid::ANYENUM {
+                call.return_type = concrete;
+            }
+        }
         let actual = FunctionManager::prepare(call);
         assert_eq!(actual.is_ok(), expected, "{signature:?} -> {actual:?}");
     }
+    let mut mixed = description(procedure::ENUM_EQ);
+    mixed.argument_types = Box::new([
+        SqlType::named_enum(Oid(20001), [(Oid(20002), "ready".into())]).unwrap(),
+        SqlType::named_enum(Oid(20003), [(Oid(20004), "ready".into())]).unwrap(),
+    ]);
+    assert_eq!(FunctionManager::prepare(mixed), Err(PrepareError::ArgumentType(1)));
     let mut call = description(procedure::LOWER);
     call.function_oid = Oid::INVALID;
     assert_eq!(
