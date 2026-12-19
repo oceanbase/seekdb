@@ -1016,11 +1016,23 @@ def run_char_defaults(binary, work):
             connection.execute("INSERT INTO fixed_defaults (id) VALUES (1)")
             cursor.execute("INSERT INTO fixed_defaults VALUES (2, DEFAULT, DEFAULT)", prepare=True)
             cursor.execute("INSERT INTO fixed_defaults VALUES (3, 7, 'abc  ')", prepare=True)
-            cursor.execute("SELECT id, k, c, LENGTH(c) FROM fixed_defaults ORDER BY id", prepare=True)
-            assert cursor.fetchall() == [(1, 0, "default", 7), (2, 0, "default", 7), (3, 7, "abc", 3)]
+            # PostgreSQL transmits the padded CHAR value even in binary mode.
+            # Its text cast and length omit the trailing spaces.
+            cursor.execute(
+                "SELECT id, k, c, LENGTH(c), octet_length(c), c::text FROM fixed_defaults ORDER BY id",
+                prepare=True,
+            )
+            assert cursor.fetchall() == [
+                (1, 0, "default ", 7, 8, "default"),
+                (2, 0, "default ", 7, 8, "default"),
+                (3, 7, "abc     ", 3, 8, "abc"),
+            ]
             cursor.execute("UPDATE fixed_defaults SET c = 'z  ' WHERE id = 2", prepare=True)
-            cursor.execute("SELECT id, c, LENGTH(c) FROM fixed_defaults WHERE id = 2", prepare=True)
-            assert cursor.fetchall() == [(2, "z", 1)]
+            cursor.execute(
+                "SELECT id, c, LENGTH(c), octet_length(c), c::text FROM fixed_defaults WHERE id = 2",
+                prepare=True,
+            )
+            assert cursor.fetchall() == [(2, "z       ", 1, 8, "z")]
             connection.execute("DROP TABLE fixed_defaults")
 
 
@@ -1028,8 +1040,8 @@ def run_text_restart(binary, work, reader=None):
     password = secrets.token_hex(16)
     directory = work / "text-restart"
     log = work / "text-restart.log"
-    query = "SELECT id, s, c, b FROM texts ORDER BY id"
-    first = (1, "中😀", "好", b"\xff\x00")
+    query = "SELECT id, s, c::text, b, c, length(c), octet_length(c) FROM texts ORDER BY id"
+    first = (1, "中😀", "好", b"\xff\x00", "好  ", 1, 5)
     with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, password)) as client:
             client.execute("CREATE TABLE texts(id BIGINT PRIMARY KEY, s VARCHAR(2), b BLOB)")
@@ -1043,7 +1055,9 @@ def run_text_restart(binary, work, reader=None):
             client.execute("INSERT INTO texts(id,s) VALUES (2,'é ')")
     with server(binary, directory, password, log, stop=signal.SIGTERM) as port:
         with closing(connect(port, password)) as client:
-            assert client.execute(query, binary=True).fetchall() == [first, (2, "é ", "好", None)]
+            assert client.execute(query, binary=True).fetchall() == [
+                first, (2, "é ", "好", None, "好  ", 1, 5),
+            ]
 
 
 def run_utf8_collations(binary, work):
