@@ -371,7 +371,7 @@ impl Access<'_> {
             if delete { relation.authorize(target.owner, None, Privileges::SELECT)?; }
             relation.authorize(target.owner, None, if delete { Privileges::DELETE } else { Privileges::INSERT })?;
             let actor = relation.policy_actor(target.owner, None)?;
-            let table = self.resolver()?.secure_rows(relation.open_for_write(self.path)?, actor)?;
+            let table = self.resolver()?.secure_write(relation.open_for_write(self.path)?, actor)?;
             if table.has_rules {
                 return Err(sql_error::unsupported());
             }
@@ -501,7 +501,7 @@ impl Access<'_> {
                         let dest = self.locked_relation(target, mode, false, |r| {
                             r.authorize(self.actor()?, Some(relation.oid()), Privileges::INSERT)?;
                             let actor = r.policy_actor(self.actor()?, Some(relation.oid()))?;
-                            Ok(self.resolver()?.secure_rows(r.open_for_write(self.path)?, actor)?)
+                            Ok(self.resolver()?.secure_write(r.open_for_write(self.path)?, actor)?)
                         })?
                             .filter(|r| r.oid() == rule.target).ok_or(
                                 engine::TransactionError::Outcome(error::transaction::Failure::StaleSchema)
@@ -527,7 +527,7 @@ impl Access<'_> {
                 }
             }
             let actor = relation.policy_actor(self.actor()?, None)?;
-            Ok((ModifyTarget::Table(self.resolver()?.secure_rows(relation.open_for_write(self.path)?, actor)?), None))
+            Ok((ModifyTarget::Table(self.resolver()?.secure_write(relation.open_for_write(self.path)?, actor)?), None))
         })?
             .ok_or_else(|| crate::diagnostic::missing_relation(name.table))?;
         let table = match table {

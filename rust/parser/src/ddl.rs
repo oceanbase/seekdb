@@ -2893,16 +2893,19 @@ pub enum PartitionAction<'a> {
 
 pub enum PolicyAction<'a> {
     Enable(bool),
+    Force(bool),
     Drop(&'a [u8]),
-    Create { name: &'a [u8], roles: &'a [Node], using: Option<&'a Node>, check: Option<&'a Node> },
+    Create { select_only: bool, name: &'a [u8], roles: &'a [Node], using: Option<&'a Node>, check: Option<&'a Node> },
 }
 
 impl Node {
     pub fn row_security(&self) -> Option<(TableNameSyntax<'_>, PolicyAction<'_>)> {
         let action = match self.kind {
+            Kind::RowSecurity if self.value >= 2 => PolicyAction::Force(self.value == 3),
             Kind::RowSecurity => PolicyAction::Enable(self.value != 0),
             Kind::DropPolicy => PolicyAction::Drop(self.children[1].as_text()),
             Kind::CreatePolicy => PolicyAction::Create {
+                select_only: self.value != 0,
                 name: self.children[1].as_text(), roles: &self.children[2].children,
                 using: self.children.get(3).filter(|n| n.kind != Kind::Missing),
                 check: self.children.get(4).filter(|n| n.kind != Kind::Missing),

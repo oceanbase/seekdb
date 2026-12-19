@@ -25,11 +25,19 @@ impl CatalogEdit<'_> {
         self.writer().change(Some(&class), Some(&next))
     }
 
+    pub fn force_row_security(&self, table: TableName<'_>, forced: bool) -> Result<(), Error> {
+        let class = self.lock_definition(table, &["r", "p"], AccessExclusive)?;
+        let mut next = class.clone();
+        next.relforcerowsecurity = forced.into();
+        self.writer().change(Some(&class), Some(&next))
+    }
+
     pub fn create_policy(
         &self,
         table: TableName<'_>,
         name: &str,
         roles: &[Oid],
+        select_only: bool,
         using: Option<query::Expr>,
         check: Option<query::Expr>,
     ) -> Result<(), Error> {
@@ -63,7 +71,7 @@ impl CatalogEdit<'_> {
             oid,
             polname: name.into(),
             polrelid: class.oid,
-            polcmd: "*".into(),
+            polcmd: if select_only { "r" } else { "*" }.into(),
             polpermissive: 1,
             polroles: format!(
                 "{{{}}}",

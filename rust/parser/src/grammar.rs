@@ -3744,15 +3744,17 @@ peg::parser! {
                 Node::new(Kind::DropCast, args).value(behavior)
             }
             / enabled(mode.postgres) kw("alter") kw("table") name:relation_name()
-                enable:(kw("enable") { true } / kw("disable") { false }) kw("row") kw("level") kw("security") {?
-                Ok(Node::new(Kind::RowSecurity, vec![Node::relation(name)?]).value(enable.into()))
+                action:(kw("enable") { 1 } / kw("disable") { 0 } / kw("force") { 3 } / kw("no") kw("force") { 2 })
+                kw("row") kw("level") kw("security") {?
+                Ok(Node::new(Kind::RowSecurity, vec![Node::relation(name)?]).value(action))
             }
             / enabled(mode.postgres) kw("create") kw("policy") name:ident() kw("on") table:relation_name()
-                (kw("for") kw("all"))? roles:(kw("to") roles:pg_role_names() { roles })?
+                select:(kw("for") cmd:(kw("all") { false } / kw("select") { true }) { cmd })?
+                roles:(kw("to") roles:pg_role_names() { roles })?
                 using:(kw("using") "(" _ e:expr(0) ")" _ { e })?
                 check:(kw("with") kw("check") "(" _ e:expr(0) ")" _ { e })? {?
                 Ok(Node::new(Kind::CreatePolicy, vec![Node::relation(table)?, Node::name(name),
-                    Node::new(Kind::Users, roles.unwrap_or_default()), Node::optional(using), Node::optional(check)]))
+                    Node::new(Kind::Users, roles.unwrap_or_default()), Node::optional(using), Node::optional(check)]).value(select.unwrap_or(false).into()))
             }
             / enabled(mode.postgres) kw("drop") kw("policy") name:ident() kw("on") table:relation_name() {?
                 Ok(Node::new(Kind::DropPolicy, vec![Node::relation(table)?, Node::name(name)]))

@@ -321,7 +321,15 @@ impl<'s, 'p> Resolver<'s, 'p> {
 
     /// Attach policies only to this statement's relation, never to a
     /// shared descriptor. RI actions use the owner's unfiltered relation.
-    pub fn secure_rows(self, mut table: Relation, actor: Option<Oid>) -> Result<Relation> {
+    pub fn secure_rows(self, table: Relation, actor: Option<Oid>) -> Result<Relation> {
+        self.attach_policies(table, actor, true)
+    }
+
+    pub fn secure_write(self, table: Relation, actor: Option<Oid>) -> Result<Relation> {
+        self.attach_policies(table, actor, false)
+    }
+
+    fn attach_policies(self, mut table: Relation, actor: Option<Oid>, read: bool) -> Result<Relation> {
         let Some(actor) = actor else { return Ok(table) };
         let mut policies = Vec::new();
         let slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
@@ -350,6 +358,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
             Ok(Some(self.reader.compiler.ok_or(Error::UnsupportedConstraint)?(&expr, &slots)?))
         };
         for policy in self.reader.children::<Policy>(Oid(3258), table.oid())? {
+            if policy.polcmd != "*" && !(read && policy.polcmd == "r") { continue; }
             let mut applies = false;
             for id in policy.polroles.trim_matches(['{', '}']).split(',') {
                 let role = Oid(id.parse().map_err(|_| Error::InvalidCatalog)?);
@@ -629,7 +638,8 @@ impl<'n> ResolvedRelation<'_, 'n> {
     pub fn policy_actor(&self, actor: Oid, via: Option<Oid>) -> Result<Option<Oid>> {
         if self.class.relrowsecurity == 0 { return Ok(None); }
         let user = self.effective_actor(actor, via)?;
-        if self.reader.role_privilege(user, self.class.relowner, "USAGE")? {
+        if self.reader.superuser(user)? || (self.class.relforcerowsecurity == 0
+            && self.reader.role_privilege(user, self.class.relowner, "USAGE")?) {
             return Ok(None);
         }
         Ok(Some(user))

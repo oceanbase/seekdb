@@ -460,11 +460,19 @@ impl Session {
                         ddl.set_row_security(name, enabled)?;
                         "ALTER TABLE"
                     }
+                    parser::PolicyAction::Force(forced) => {
+                        ddl.force_row_security(name, forced)?;
+                        "ALTER TABLE"
+                    }
                     parser::PolicyAction::Drop(policy) => {
                         ddl.drop_policy(name, std::str::from_utf8(policy)?)?;
                         "DROP POLICY"
                     }
-                    parser::PolicyAction::Create { name: policy, roles, using, check } => {
+                    parser::PolicyAction::Create { name: policy, roles, using, check, select_only } => {
+                        if select_only && check.is_some() {
+                            return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                                "WITH CHECK cannot be applied to SELECT or DELETE").into());
+                        }
                         let table = relation.open()?;
                         let mut ids = Vec::new();
                         for role in roles {
@@ -473,7 +481,7 @@ impl Session {
                         }
                         if ids.is_empty() { ids.push(catalog::Oid::INVALID); }
                         let bind = |node| self.bind_row_expression(name, resolver, table.metadata(), node, ::ddl::ExpressionUse::Policy);
-                        ddl.create_policy(name, std::str::from_utf8(policy)?, &ids,
+                        ddl.create_policy(name, std::str::from_utf8(policy)?, &ids, select_only,
                             using.map(bind).transpose()?, check.map(bind).transpose()?)?;
                         "CREATE POLICY"
                     }
