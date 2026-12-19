@@ -175,6 +175,13 @@ fn map_transaction(command: parser::TransactionCommand) -> Option<TransactionCom
 }
 
 impl ParsedStatement<'_> {
+    pub(crate) fn precision_warnings(&self) -> &[String] {
+        match &self.syntax {
+            ParsedSyntax::Transaction(_) => &[],
+            ParsedSyntax::Sql(parsed) => parsed.precision_warnings(),
+        }
+    }
+
     pub(crate) fn truncated_identifiers(&self) -> impl Iterator<Item = (&str, &str)> {
         let parsed = match &self.syntax {
             ParsedSyntax::Transaction(_) => None,

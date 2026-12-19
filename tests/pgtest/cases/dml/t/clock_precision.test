@@ -1,0 +1,4 @@
+--disable_query_log
+select current_time(8) = current_time(6) as zoned, localtimestamp(9) = localtimestamp as wall;
+select localtime(12) = localtime as same from generate_series(1,2);
+select current_timestamp(10) = current_timestamp as missing where false;

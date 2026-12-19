@@ -50,6 +50,7 @@ pub struct Parsed {
     source_prefix: usize,
     parameters: Parameters,
     truncated: Vec<(usize, String)>,
+    precision_warnings: Vec<String>,
     pl: bool,
 }
 
@@ -195,6 +196,7 @@ impl Parsed {
     pub fn truncated_identifiers(&self) -> impl Iterator<Item = (&str, &str)> {
         self.truncated.iter().map(|(_, name)| (name.as_str(), sql_types::postgres::identifier::clip(name, 0)))
     }
+    pub fn precision_warnings(&self) -> &[String] { &self.precision_warnings }
     pub fn parameters(&self) -> usize { self.parameters.count }
     pub fn has_ordinal_parameters(&self) -> bool { self.parameters.ordinal }
     pub fn named_parameters(&self) -> bool { self.parameters.named }
@@ -542,13 +544,35 @@ fn parse_source(source: std::borrow::Cow<'_, [u8]>, source_prefix: usize,
         error
     })?;
     let mut truncated = Vec::new();
-    let parameters = prepare_tokens(&mut root, mode.postgres, &mut truncated)?;
+    let mut precision_warnings = Vec::new();
+    let parameters = prepare_tokens(&mut root, mode.postgres, &mut truncated, &mut precision_warnings)?;
     truncated.sort_unstable_by_key(|t| t.0);
     truncated.dedup();
-    Ok(Parsed { root, expanded_sql, source_prefix, parameters, truncated, pl })
+    Ok(Parsed { root, expanded_sql, source_prefix, parameters, truncated, precision_warnings, pl })
 }
 
-fn prepare_tokens(node: &mut Node, postgres: bool, truncated: &mut Vec<(usize, String)>) -> Result<Parameters, ParseFailure> {
+// Normalize SQL clock keywords once, before binding. Even an empty scan
+// reports an excessive precision, and a scan of many rows reports it once.
+fn clock_precision(node: &mut Node, warnings: &mut Vec<String>) {
+    let [name, args] = node.children.as_mut_slice() else { return };
+    if name.kind != Kind::CallName || args.kind != Kind::CallArguments { return; }
+    let ([name], [p]) = (name.children.as_slice(), args.children.as_mut_slice()) else { return };
+    if name.value != 0 || p.kind != Kind::Int || p.value <= 6 { return; }
+    let (ty, zone) = match (node.kind, name.text.as_str()) {
+        (Kind::CurrentTimestamp, "localtimestamp") => ("TIMESTAMP", ""),
+        (Kind::CurrentTimestamp, "current_timestamp") => ("TIMESTAMP", " WITH TIME ZONE"),
+        (Kind::Function, "localtime") => ("TIME", ""),
+        (Kind::Function, "current_time") => ("TIME", " WITH TIME ZONE"),
+        _ => return,
+    };
+    warnings.push(format!("{ty}({}){zone} precision reduced to maximum allowed, 6", p.value));
+    p.value = 6;
+    p.text = "6".into();
+}
+
+fn prepare_tokens(
+    node: &mut Node, postgres: bool, truncated: &mut Vec<(usize, String)>, precision_warnings: &mut Vec<String>,
+) -> Result<Parameters, ParseFailure> {
     let view = node.kind == Kind::CreateView;
     let mut bindings = Parameters { count: 0, ordinal: false, named: false };
     let mut names: Vec<(String, usize)> = Vec::new();
@@ -559,6 +583,9 @@ fn prepare_tokens(node: &mut Node, postgres: bool, truncated: &mut Vec<(usize, S
         if node.kind == Kind::PgIntoTable {
             let reason = if view { "views must not contain SELECT INTO" } else { "SELECT ... INTO is not allowed here" };
             return Err(ParseFailure::at(ParseErrorKind::Syntax, reason, node.span()));
+        }
+        if postgres && matches!(node.kind, Kind::CurrentTimestamp | Kind::Function) {
+            clock_precision(node, precision_warnings);
         }
         if postgres && node.kind == Kind::Ident && node.as_text().len() > 63 {
             if let Ok(name) = std::str::from_utf8(node.as_text()) {

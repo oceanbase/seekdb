@@ -691,6 +691,10 @@ impl Session {
             });
         }
         let parsed = parse(query, settings)?;
+        for message in parsed.precision_warnings() {
+            self.notices.get_mut().push(Notice::new("WARNING", sql_error::SqlState::INVALID_PARAMETER_VALUE,
+                message.clone()));
+        }
         for (original, clipped) in parsed.truncated_identifiers() {
             self.notices.get_mut().push(Notice::new("NOTICE", sql_error::SqlState::NAME_TOO_LONG,
                 format!(r#"identifier "{original}" will be truncated to "{clipped}""#)));
