@@ -59,22 +59,13 @@ pub(crate) fn truncate(
     let unit = std::str::from_utf8(unit.as_bytes()?.ok_or(Error::TypeMismatch)?)
         .map_err(|_| Error::InvalidText)?;
     // Validate the unit before infinity propagation, as with finite inputs.
-    let lower = unit.to_ascii_lowercase();
-    let name = lower.as_str();
-    if !matches!(name, "microsecond" | "microseconds" | "us" | "millisecond" | "milliseconds" | "ms"
-        | "second" | "seconds" | "sec" | "minute" | "minutes" | "min" | "hour" | "hours" | "hr"
-        | "day" | "days" | "week" | "weeks" | "month" | "months" | "quarter" | "quarters" | "year" | "years"
-        | "decade" | "decades" | "century" | "centuries" | "millennium" | "millennia") {
-        let ty = if zone.is_some() { "timestamp with time zone" } else { "timestamp without time zone" };
-        let (state, reason) = if matches!(name,"timezone"|"timezone_hour"|"timezone_minute"|"dow"|"doy"|"isodow"|"isoyear"|"julian") {
-            (sql_error::SqlState::FEATURE_NOT_SUPPORTED, "supported")
-        } else {
-            (sql_error::SqlState::INVALID_PARAMETER_VALUE, "recognized")
-        };
-        return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
-            state, format!(r#"unit "{unit}" not {reason} for type {ty}"#),
-        ))));
-    }
+    let ty = if zone.is_some() { sql_types::Oid::TIMESTAMPTZ } else { sql_types::Oid::TIMESTAMP };
+    let name = match crate::builtins::calendar::unit(&unit.to_ascii_lowercase()) {
+        Some("timezone" | "timezone_hour" | "timezone_minute" | "dow" | "doy" | "isodow" | "isoyear" | "julian") =>
+            return Err(crate::builtins::calendar::unit_error(unit, ty, true)),
+        None | Some("epoch") => return Err(crate::builtins::calendar::unit_error(unit, ty, false)),
+        Some(name) => name,
+    };
     let micros = time.as_i64()?.ok_or(Error::TypeMismatch)?;
     if values::Temporal::timestamp_infinity(micros).is_some() {
         return Ok(ScalarValue::bigint(micros));
@@ -91,30 +82,30 @@ pub(crate) fn truncate(
             .ok_or(Error::TemporalFieldOverflow)
     };
     let (truncated, calendar) = match name {
-        "microsecond" | "microseconds" | "us" => (wall, false),
-        "millisecond" | "milliseconds" | "ms" => (floor(1_000)?, false),
-        "second" | "seconds" | "sec" => (floor(SECOND)?, false),
-        "minute" | "minutes" | "min" => (floor(60 * SECOND)?, false),
-        "hour" | "hours" | "hr" => (floor(3600 * SECOND)?, false),
-        "day" | "days" => (floor(DAY)?, true),
+        "microsecond" => (wall, false),
+        "millisecond" => (floor(1_000)?, false),
+        "second" => (floor(SECOND)?, false),
+        "minute" => (floor(60 * SECOND)?, false),
+        "hour" => (floor(3600 * SECOND)?, false),
+        "day" => (floor(DAY)?, true),
         // 2000-01-01 was a Saturday, five days after the ISO week boundary.
-        "week" | "weeks" => (
+        "week" => (
             floor(DAY)?
                 .checked_sub((wall.div_euclid(DAY) + 5).rem_euclid(7) * DAY)
                 .ok_or(Error::TemporalFieldOverflow)?,
             true,
         ),
-        unit @ ("month" | "months" | "quarter" | "quarters" | "year" | "years"
-              | "decade" | "decades" | "century" | "centuries" | "millennium" | "millennia") => {
+        unit @ ("month" | "quarter" | "year"
+              | "decade" | "century" | "millennium") => {
             use sql_types::postgres::Date;
             let day = timestamp::date(wall).ok_or(Error::TemporalFieldOverflow)?;
             let (y, m, _) = day.calendar();
             let (year, month) = match unit {
-                "month" | "months" => (y, m),
-                "quarter" | "quarters" => (y, 1 + (m - 1) / 3 * 3),
-                "decade" | "decades" => (y.div_euclid(10) * 10, 1),
-                "century" | "centuries" => ((y - 1).div_euclid(100) * 100 + 1, 1),
-                "millennium" | "millennia" => ((y - 1).div_euclid(1000) * 1000 + 1, 1),
+                "month" => (y, m),
+                "quarter" => (y, 1 + (m - 1) / 3 * 3),
+                "decade" => (y.div_euclid(10) * 10, 1),
+                "century" => ((y - 1).div_euclid(100) * 100 + 1, 1),
+                "millennium" => ((y - 1).div_euclid(1000) * 1000 + 1, 1),
                 _ => (y, 1),
             };
             let first = Date::from_calendar(year, month, 1).ok_or(Error::TemporalFieldOverflow)?;

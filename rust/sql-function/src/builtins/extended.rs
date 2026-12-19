@@ -59,8 +59,6 @@ fn apply_power(base: f64, exponent: f64) -> Result<ScalarValue, Error> {
     Ok(ScalarValue::double(result))
 }
 
-const MICROS_PER_DAY: i64 = 86_400_000_000;
-
 fn shift_date(
     date: &ScalarValue,
     days: &ScalarValue,
@@ -80,12 +78,9 @@ fn shift_date(
     Ok(ScalarValue::bigint(shifted))
 }
 
-fn apply_extract(
-    source: Oid,
-    field: &ScalarValue,
-    value: &ScalarValue,
-    zone: Option<&dyn values::TimestampTimeZone>,
-) -> Result<ScalarValue, Error> {
+pub(crate) fn extract_interval(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let field = call.value(0)?;
+    let value = call.value(1)?;
     let field = field
         .as_bytes()?
         .ok_or(Error::TypeMismatch)?
@@ -98,7 +93,7 @@ fn apply_extract(
     };
     let integer =
         |n: i64| ScalarValue::decimal(Decimal::from_integer(n.into())).map_err(Error::from);
-    let micros = if source == Oid::INTERVAL {
+    let micros = {
         let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
         let raw = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
         let interval =
@@ -113,41 +108,6 @@ fn apply_extract(
         let months = i128::from(interval.months);
         let days = i128::from(interval.days) + months % 12 * 30;
         ((months / 12 * 31_557_600 + days * 86_400) * 1_000_000) + i128::from(interval.microseconds)
-    } else {
-        let raw = value.as_i64()?.ok_or(Error::TypeMismatch)?;
-        if field != b"epoch" {
-            let local = if source == Oid::TIMESTAMPTZ {
-                let offset = zone
-                    .map(|z| z.offset_at_utc(timestamp::unix_seconds(raw)))
-                    .transpose()?
-                    .unwrap_or(0);
-                raw.checked_add(i64::from(offset) * 1_000_000)
-                    .ok_or(Error::TemporalFieldOverflow)?
-            } else {
-                raw
-            };
-            let days = i64::from(timestamp::date(local).ok_or(Error::TemporalFieldOverflow)?.days());
-            // Unix day zero was Thursday. ISO weeks start on Monday.
-            return match field.as_slice() {
-                b"hour" => {
-                    integer(local.rem_euclid(MICROS_PER_DAY) / 3_600_000_000)
-                }
-                b"year" | b"month" | b"day" => {
-                    let (year, month, day) = i32::try_from(days).ok()
-                        .and_then(sql_types::postgres::Date::from_days)
-                        .ok_or(Error::TemporalFieldOverflow)?.calendar();
-                    integer(i64::from(match field.as_slice() {
-                        b"year" => year - i32::from(year <= 0),
-                        b"month" => month,
-                        _ => day,
-                    }))
-                }
-                b"isodow" => integer((days + 3).rem_euclid(7) + 1),
-                b"dow" => integer((days + 4).rem_euclid(7)),
-                _ => Err(unsupported()),
-            };
-        }
-        i128::from(raw) + i128::from(timestamp::UNIX_OFFSET)
     };
     let sign = if micros < 0 { "-" } else { "" };
     let magnitude = micros.unsigned_abs();
@@ -662,24 +622,6 @@ pub(crate) fn timezone_local(call: &FunctionCall<'_>) -> Result<ScalarValue, Err
 
 pub(crate) fn timezone_utc(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     time_zone::convert(call.value(0)?, call.value(1)?, false)
-}
-
-pub(crate) fn extract(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    apply_extract(
-        call.argument_type(1)?.oid(),
-        call.value(0)?,
-        call.value(1)?,
-        call.context().services.time_zone(),
-    )
-}
-
-pub(crate) fn extract_zoned(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    apply_extract(
-        call.argument_type(1)?.oid(),
-        call.value(0)?,
-        call.value(1)?,
-        call.context().services.time_zone(),
-    )
 }
 
 pub(crate) fn array_append(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
