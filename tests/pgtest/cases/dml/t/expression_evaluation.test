@@ -16,3 +16,14 @@ SELECT id FROM items ORDER BY v;
 SELECT id FROM items ORDER BY v DESC;
 SELECT id FROM items ORDER BY v DESC NULLS LAST;
 DROP TABLE items;
+
+CREATE TABLE orders(id int PRIMARY KEY, price int, quantity int, discount int, label text);
+INSERT INTO orders VALUES (7,5,3,2,'First'),(8,4,NULL,1,NULL),(9,6,2,0,'Last');
+SELECT id, price * quantity + discount AS total,
+       CASE WHEN discount=0 THEN price ELSE price / discount END AS guarded,
+       label, lower(label) || label AS repeated
+FROM orders ORDER BY id;
+SELECT 2/(id-7) AS x FROM orders ORDER BY id DESC LIMIT 1;
+--error 22012
+SELECT 2/(id-7) AS x FROM orders ORDER BY x LIMIT 1;
+DROP TABLE orders;
