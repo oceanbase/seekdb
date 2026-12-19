@@ -291,7 +291,7 @@ pub(super) fn convert_calendar(
     timestamp::round(micros, result.typmod()).ok_or(FunctionError::TemporalFieldOverflow)
 }
 
-fn finite_clock_shift(raw: &str, error: &'static str) -> Result<i64, FunctionError> {
+pub(super) fn finite_clock_shift(raw: &str, error: &'static str) -> Result<i64, FunctionError> {
     use super::extended::interval;
     let span = interval::parse(raw)?;
     if interval::infinity(&span).is_some() {
@@ -307,7 +307,7 @@ pub(super) fn from_interval(raw: &str) -> Result<Time, FunctionError> {
     Ok(Time { micros: delta.rem_euclid(timestamp::DAY), east: None })
 }
 
-fn clock_at(call: &FunctionCall<'_>, i: usize) -> Result<Time, FunctionError> {
+pub(super) fn clock_at(call: &FunctionCall<'_>, i: usize) -> Result<Time, FunctionError> {
     let zoned = call.argument_type(i)?.oid() == Oid::TIME_WITH_TIME_ZONE;
     Time::from_storage(&call.text(i)?, zoned).map_err(|_| FunctionError::InvalidTemporal)
 }

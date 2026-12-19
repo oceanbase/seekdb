@@ -264,7 +264,12 @@ fn postgres(text: &str, style: &str, range: SpanRange) -> Result<Interval> {
         && !tokens.clone().skip(1).any(|s| s.starts_with(['+', '-']));
     while let Some(token) = tokens.next() {
         let signed;
-        let token = if negative && token.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+        let token = if matches!(token, "-" | "+") {
+            let magnitude = tokens.next().filter(|s| s.starts_with(|c: char| c.is_ascii_digit() || c == '.'))
+                .ok_or(Syntax)?;
+            signed = format!("{token}{magnitude}");
+            signed.as_str()
+        } else if negative && token.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
             signed = format!("-{token}");
             signed.as_str()
         } else {

@@ -111,7 +111,10 @@ pub(super) fn shift_timestamp(
         return Ok(ScalarValue::bigint(utc));
     }
     let sign = if subtract { -1i64 } else { 1 };
-    let checked = |v: Option<i64>| v.ok_or(Error::TemporalFieldOverflow);
+    let range = || Error::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::DATETIME_FIELD_OVERFLOW, "timestamp out of range",
+    )));
+    let checked = |v: Option<i64>| v.ok_or_else(range);
     // Months and days advance the local calendar separately. Resolve the
     // offset anew after each step so a day can span a DST transition.
     for (months, days) in [(interval.months, 0), (0, interval.days)] {
@@ -126,12 +129,13 @@ pub(super) fn shift_timestamp(
         let next = if months != 0 {
             let date = timestamp::date(local)
                 .and_then(|d| d.add_months(sign * i64::from(months)))
-                .ok_or(Error::TemporalFieldOverflow)?;
+                .ok_or_else(range)?;
             let midnight = checked(timestamp::midnight(date))?;
             checked(midnight.checked_add(local.rem_euclid(DAY)))?
         } else {
-            let delta = checked((sign * i64::from(days)).checked_mul(86_400_000_000))?;
-            checked(local.checked_add(delta))?
+            // The day displacement alone can exceed i64 even when both endpoints fit.
+            let delta = i128::from(sign) * i128::from(days) * i128::from(DAY);
+            i64::try_from(i128::from(local) + delta).map_err(|_| range())?
         };
         let offset = zone
             .map(|z| z.offset_at_local(timestamp::unix_seconds(next)))
@@ -141,7 +145,7 @@ pub(super) fn shift_timestamp(
     }
     let result = checked(utc.checked_add(checked(interval.microseconds.checked_mul(sign))?))?;
     if timestamp::finite(result).is_none() {
-        return Err(Error::TemporalFieldOverflow);
+        return Err(range());
     }
     Ok(ScalarValue::bigint(result))
 }
@@ -850,15 +854,56 @@ pub(crate) fn interval_pl_timestamptz(call: &FunctionCall<'_>) -> Result<ScalarV
     )
 }
 
-pub(crate) fn overlaps_tstz(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+pub(crate) fn combine_datetime(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let d = usize::from(call.argument_type(0)?.oid() != Oid::DATE);
+    let midnight = date_midnight(call.value(d)?)?.as_i64()?.ok_or(Error::TypeMismatch)?;
+    if Temporal::timestamp_infinity(midnight).is_some() {
+        return Ok(ScalarValue::bigint(midnight));
+    }
+    let time = super::clock::clock_at(call, 1 - d)?;
+    let local = midnight.checked_add(time.utc_micros()).ok_or(Error::TemporalFieldOverflow)?;
+    // TIMETZ already supplied an offset. A plain clock needs the session
+    // offset at this local date only when the result is zoned.
+    let zone = call.context().services.time_zone().filter(|_| time.east.is_none());
+    super::clock::convert_calendar(local, Oid::TIMESTAMP, call.return_type(), zone)
+        .map(ScalarValue::bigint)
+}
+
+pub(crate) fn overlaps(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let ty = call.argument_type(0)?.oid();
+    let clock = matches!(ty, Oid::TIME | Oid::TIME_WITH_TIME_ZONE);
+    let zone = call.context().services.time_zone().filter(|_| ty == Oid::TIMESTAMPTZ);
+    let endpoint = |i| -> Result<_, Error> {
+        if call.value(i)?.is_null() {
+            Ok(None)
+        } else if clock {
+            Ok(Some(super::clock::clock_at(call, i)?.order_key()))
+        } else {
+            Ok(call.value(i)?.as_i64()?.map(|value| (value, 0)))
+        }
+    };
     let period = |i| -> Result<_, Error> {
-        let start = call.value(i)?;
-        let duration = call.value(i + 1)?;
-        let Some(a) = start.as_i64()? else { return Ok(None) };
-        if duration.is_null() { return Ok(Some((a, None))); }
-        let b = shift_timestamp(start, duration, false, call.context().services.time_zone())?
-            .as_i64()?.ok_or(Error::TypeMismatch)?;
-        Ok(Some((a.min(b), Some(a.max(b)))))
+        let first = endpoint(i)?;
+        let last = if call.argument_type(i + 1)?.oid() != Oid::INTERVAL {
+            endpoint(i + 1)?
+        } else if first.is_none() || call.value(i + 1)?.is_null() {
+            None
+        } else if clock {
+            let mut time = super::clock::clock_at(call, i)?;
+            let delta = super::clock::finite_clock_shift(
+                &call.text(i + 1)?, "cannot add infinite interval to time",
+            )?;
+            time.micros = (time.micros + delta).rem_euclid(timestamp::DAY);
+            Some(time.order_key())
+        } else {
+            shift_timestamp(call.value(i)?, call.value(i + 1)?, false, zone)?
+                .as_i64()?.map(|value| (value, 0))
+        };
+        Ok(match (first, last) {
+            (Some(a), Some(b)) => Some((a.min(b), Some(a.max(b)))),
+            (Some(a), None) | (None, Some(a)) => Some((a, None)),
+            (None, None) => None,
+        })
     };
     let (Some((a, end_a)), Some((b, end_b))) = (period(0)?, period(2)?) else {
         return Ok(ScalarValue::NULL);
