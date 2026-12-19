@@ -202,10 +202,12 @@ fn fields(schema: &[catalog_types::Column], table: &str, columns: &[parser::Node
         .collect()
 }
 
-fn bind_flags(options: &Options, fields: &mut [Field], names: &[&[u8]]) -> error::Result<()> {
-    let quote = options.force_quote.resolve(names)?;
-    let null = options.force_null.resolve(names)?;
-    let not_null = options.force_not_null.resolve(names)?;
+fn bind_flags(
+    options: &Options, fields: &mut [Field], names: &[&[u8]], schema: &[catalog_types::Column],
+) -> error::Result<()> {
+    let quote = options.force_quote.resolve("FORCE_QUOTE", names, schema)?;
+    let null = options.force_null.resolve("FORCE_NULL", names, schema)?;
+    let not_null = options.force_not_null.resolve("FORCE_NOT_NULL", names, schema)?;
     for (i, field) in fields.iter_mut().enumerate() {
         field.force_quote = quote[i];
         field.force_null = null[i];
@@ -283,6 +285,11 @@ impl Session {
 
     fn bind_copy(&self, syntax: CopySyntax<'_>) -> error::Result<TableCopy> {
         let input = matches!(syntax.direction, CopyDirection::FromStdin | CopyDirection::FromFile(_));
+        if !input && syntax.filter.is_some() {
+            let mut report = Diagnostic::error(SqlState::SYNTAX_ERROR, "WHERE clause not allowed with COPY TO");
+            report.hint = Some("Try the COPY (SELECT ... WHERE ...) TO variant.".into());
+            return Err(report.at_offset(syntax.where_offset).into());
+        }
         let options = Options::parse(self, syntax.options, input)?;
         let access = self.read_access()?;
         let source = crate::TableReference {
@@ -343,7 +350,7 @@ impl Session {
                 Target::View(v) => v.metadata.clone(),
             };
             let bound = self.bind_row_expression(
-                name, access.resolver()?, metadata, filter, ::ddl::ExpressionUse::Filter,
+                name, access.resolver()?, metadata, filter, ::ddl::ExpressionUse::CopyWhere,
             )?;
             let mut slots = Vec::new();
             for column in target.columns() {
@@ -425,7 +432,7 @@ impl Session {
             _ => None,
         };
         let names: Vec<_> = fields.iter().map(|f| table.target().columns()[f.slot].name.as_slice()).collect();
-        bind_flags(&options, &mut fields, &names)?;
+        bind_flags(&options, &mut fields, &names, table.target().columns())?;
         Ok(TableCopy {
             details,
             options,
@@ -564,7 +571,7 @@ impl Session {
                     schema.push(Field { slot, ty, logical, checks: Vec::new(), force_quote: false, force_null: false, force_not_null: false });
                 }
                 let names: Vec<_> = columns.iter().map(|c| c.name.as_slice()).collect();
-                bind_flags(&copy.options, &mut schema, &names)?;
+                bind_flags(&copy.options, &mut schema, &names, &[])?;
                 if copy.options.header != 0 {
                     text::write_header(&copy.options, columns.iter().map(|c| c.name.as_slice()), output)?;
                     emit_record(sink, copy.options.encoding, output, &progress, false)?;

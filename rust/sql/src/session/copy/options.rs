@@ -36,13 +36,21 @@ impl Columns {
         }
     }
 
-    pub(super) fn resolve(&self, names: &[&[u8]]) -> error::Result<Vec<bool>> {
+    pub(super) fn resolve(
+        &self, option: &str, names: &[&[u8]], schema: &[catalog_types::Column],
+    ) -> error::Result<Vec<bool>> {
         let mut chosen = vec![matches!(self, Self::All); names.len()];
         if let Self::Names(list) = self {
             for name in list {
                 let text = String::from_utf8_lossy(name);
-                let slot = names.iter().position(|v| *v == name).ok_or_else(|| Diagnostic::error(
-                    SqlState::UNDEFINED_COLUMN, format!(r#"column "{text}" does not exist"#)))?;
+                let slot = names.iter().position(|v| *v == name).ok_or_else(|| {
+                    if schema.iter().any(|c| c.visibility == catalog_types::ColumnVisibility::Visible && c.name == *name) {
+                        Diagnostic::error(SqlState::INVALID_COLUMN_REFERENCE,
+                            format!(r#"{option} column "{text}" not referenced by COPY"#))
+                    } else {
+                        Diagnostic::error(SqlState::UNDEFINED_COLUMN, format!(r#"column "{text}" does not exist"#))
+                    }
+                })?;
                 if std::mem::replace(&mut chosen[slot], true) {
                     return Err(Diagnostic::error(SqlState::DUPLICATE_COLUMN,
                         format!(r#"column "{text}" specified more than once"#)).into());

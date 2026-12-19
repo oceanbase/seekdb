@@ -116,7 +116,7 @@ impl Session {
         // Self-referencing regclass literals must see the class just staged
         // by CREATE TABLE, including its namespace and search path.
         let snapshot;
-        let resolver = if let (Some(tx), ddl::ExpressionUse::Generated { .. } | ddl::ExpressionUse::Check | ddl::ExpressionUse::Policy | ddl::ExpressionUse::Filter)
+        let resolver = if let (Some(tx), ddl::ExpressionUse::Generated { .. } | ddl::ExpressionUse::Check | ddl::ExpressionUse::Policy | ddl::ExpressionUse::Filter | ddl::ExpressionUse::CopyWhere)
             = (&self.active, &usage)
         {
             snapshot = self.instance.engine().catalog_snapshot(tx)?;

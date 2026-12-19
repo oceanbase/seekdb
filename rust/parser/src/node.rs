@@ -77,6 +77,7 @@ impl Drop for Node {
 pub(crate) enum Operator {
     Unary(ast::UnaryOperator),
     Binary(ast::BinaryOperator),
+    Membership(usize),
 }
 
 pub(crate) const MAX_DEPTH: usize = 1024;
@@ -372,6 +373,19 @@ impl Node {
             pending.extend(&node.children);
         }
         false
+    }
+
+    pub fn subquery_offset(&self) -> Option<usize> {
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            if let Some(Operator::Membership(pos)) = node.operator {
+                if node.membership_subquery().is_some() { return Some(pos); }
+            }
+            if let Some((_, _, offset)) = node.quantified_subquery() { return Some(offset); }
+            if matches!(node.kind, Kind::Exists | Kind::Select) { return Some(node.start); }
+            pending.extend(node.children.iter().rev());
+        }
+        None
     }
 
     pub fn contains_subquery(&self) -> bool {

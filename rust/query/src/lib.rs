@@ -229,6 +229,7 @@ pub enum RowExpressionKind {
     Check,
     Policy,
     Filter,
+    CopyWhere,
     IndexPredicate,
     Index,
     Statistics,

@@ -456,6 +456,33 @@ func TestCopyPartitions(t *testing.T) {
 	}
 }
 
+func TestCopyConditions(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "CREATE TEMP TABLE input_filter(i int, j int)").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range []struct{ condition, token, code string }{
+		{"i > missing", "missing", "42703"},
+		{"abs(i) = max(j)", "max", "42803"},
+		{"i = row_number() OVER ()", "row_number", "42P20"},
+		{"abs(j) IN (SELECT 1)", "IN (", "0A000"},
+		{"abs(i) IN (generate_series(1,3))", "generate_series", "0A000"},
+		{"tableoid IS NULL", "", "42P10"},
+	} {
+		query := "COPY input_filter FROM STDIN WHERE " + sample.condition
+		_, err := c.CopyFrom(ctx, strings.NewReader("1\t2\n"), query)
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != sample.code || (sample.token != "" && int(pg.Position) != strings.Index(query, sample.token)+1) {
+			t.Fatalf("%s: %#v", sample.condition, err)
+		}
+	}
+	_, err := c.CopyFrom(ctx, strings.NewReader("value\n"), "COPY input_filter (j) FROM STDIN (FORMAT CSV, FORCE_NULL(i))")
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.Code != "42P10" {
+		t.Fatalf("unselected column %#v", err)
+	}
+}
+
 func TestCopyDomain(t *testing.T) {
 	ctx, c := connect(t)
 	if _, err := c.Exec(ctx, "BEGIN; CREATE DOMAIN required_pos AS int NOT NULL CHECK (value > 0); CREATE DOMAIN optional_pos AS int CHECK (value > 0); CREATE TEMP TABLE checked_input(i required_pos, v optional_pos)").ReadAll(); err != nil {

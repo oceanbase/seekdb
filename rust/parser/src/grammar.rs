@@ -234,7 +234,7 @@ enum Tail {
     Like(bool, bool, Node, Option<Node>),
     SoundsLike(Node),
     Between(bool, Node, Node),
-    In(bool, Node, usize),
+    In(bool, Node, usize, usize),
     Member(Node, usize),
     ArrayMember(Node, usize),
     ArrayComparison(String, bool, Node, usize),
@@ -300,7 +300,11 @@ impl Tail {
                 Node::binary_operands(op.into(),children).expression(start,end)
             },
             Tail::Between(negated, low, high) => { let end=high.end; Node::new(Kind::Between, vec![value, low, high]).value(u64::from(negated)).expression(start, end) },
-            Tail::In(negated, right, end) => Node::new(Kind::In, vec![value, right]).value(u64::from(negated)).expression(start, end),
+            Tail::In(negated, right, pos, end) => {
+                let mut node = Node::new(Kind::In, vec![value, right]).value(u64::from(negated));
+                node.operator = Some(Operator::Membership(pos));
+                node.expression(start, end)
+            }
             Tail::Member(right,end) => Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("JSON_MEMBER_OF".into()),vec![value,right]).expression(start,end),
             Tail::ArrayComparison(symbol, all, right, end) =>
                 Node::callable(Kind::ArrayComparison, vec![value, right])
@@ -1216,10 +1220,10 @@ peg::parser! {
                     Tail::Like(false,insensitive,right,escape)
                 }
                 / pos:position!() (kw("regexp") / kw("rlike")) right:bit_or(level) { Tail::Compare("regexp".into(),right,pos) }
-                / kw("in") "(" _ values:(query:select(level+1) &")" { query } / values:expr_list(level+1) { Node::new(Kind::ExprList, values) }) ")" end:position!() _ { Tail::In(false, values, end) })
+                / pos:position!() kw("in") "(" _ values:(query:select(level+1) &")" { query } / values:expr_list(level+1) { Node::new(Kind::ExprList, values) }) ")" end:position!() _ { Tail::In(false, values, pos, end) })
                 { match tail {
                     Tail::Between(_, low, high) => Tail::Between(negated.is_some(), low, high),
-                    Tail::In(_, values, end) => Tail::In(negated.is_some(), values, end),
+                    Tail::In(_, values, pos, end) => Tail::In(negated.is_some(), values, pos, end),
                     Tail::Like(_, insensitive, right, escape) => Tail::Like(negated.is_some(), insensitive, right, escape),
                     Tail::Compare(op, right, pos) => Tail::Compare(if negated.is_some() { "not regexp".into() } else { op },right,pos),
                     _ => unreachable!(),
@@ -5061,7 +5065,9 @@ peg::parser! {
             source:(kw("from") file:(kw("stdin") { None } / path:string() { Some(path) }) { (Kind::PgCopyFrom, file) }
                 / file:pg_copy_output() { (Kind::PgCopyTo, file) })
             options:pg_copy_options()
-            filter:(enabled(source.0 == Kind::PgCopyFrom) kw("where") condition:expr(0) { condition })? {?
+            filter:(start:position!() kw("where") condition:expr(0) end:position!() {
+                Node::new(Kind::Where, vec![condition]).at(start, end)
+            })? {?
                 let mut children = vec![Node::relation(table)?, Node::optional(source.1), Node::optional(filter), options];
                 children.extend(columns.unwrap_or_default());
                 Ok(Node::new(source.0, children))

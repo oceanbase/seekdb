@@ -381,7 +381,8 @@ impl Node {
             table: TableNameSyntax::from_relation(&self.children[0]),
             columns: &self.children[4..],
             options: &self.children[3].children,
-            filter: (self.children[2].kind != Kind::Missing).then_some(&self.children[2]),
+            filter: self.children[2].children.first(),
+            where_offset: self.children[2].start,
             direction,
         })
     }
@@ -3123,6 +3124,7 @@ pub struct CopySyntax<'a> {
     pub table: TableNameSyntax<'a>,
     pub columns: &'a [Node],
     pub direction: CopyDirection<'a>,
+    pub where_offset: usize,
     pub filter: Option<&'a Node>,
     pub options: &'a [Node],
 }

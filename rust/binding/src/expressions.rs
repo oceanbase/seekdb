@@ -149,6 +149,26 @@ pub fn bind_row_expression(
     use query::RowExpressionKind::*;
     use sql_error::{Diagnostic, SqlState};
     let generated = matches!(usage, Generated { .. });
+    let mut context = context;
+    let copy = matches!(usage, CopyWhere);
+    context.copy_where = copy;
+    if copy {
+        if let Some(offset) = node.subquery_offset() {
+            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                "cannot use subquery in COPY FROM WHERE condition").at_offset(offset).into());
+        }
+        if let Some(reference) = node.find_column_reference(|parts| {
+            let Some((field, qualifiers)) = parts.split_last() else { return false };
+            (qualifiers.is_empty() || matches!(qualifiers, [q] if q.as_text() == name))
+                && ::catalog::is_system_column(field.as_text())
+        }) {
+            let field = reference.column_path().and_then(|p| p.last()).ok_or_else(sql_error::syntax)?;
+            let mut report = Diagnostic::error(SqlState::INVALID_COLUMN_REFERENCE,
+                "system columns are not supported in COPY FROM WHERE conditions");
+            report.detail = Some(format!(r#"Column "{}" is a system column."#, String::from_utf8_lossy(field.as_text())));
+            return Err(report.into());
+        }
+    }
     if generated && node.contains_subquery() {
         return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
             "cannot use subquery in column generation expression").at_offset(node.span().start).into());
@@ -176,7 +196,7 @@ pub fn bind_row_expression(
         )
         .into());
     }
-    let value = bind_table_expression_at(node, table, name, context, catalog, generated).map_err(|error| {
+    let value = bind_table_expression_at(node, table, name, context, catalog, generated || copy).map_err(|error| {
         if generated {
             let (state, offset) = if let Some(located) = error.downcast_ref::<sql_error::LocatedDiagnostic>() {
                 (located.diagnostic.state, located.offset)
@@ -217,6 +237,7 @@ pub fn bind_row_expression(
             Check => "check constraints",
             Policy => "policy expressions",
             Filter => "WHERE",
+            CopyWhere => "COPY FROM WHERE conditions",
             IndexPredicate => "index predicates",
             Index => "index expressions",
             Statistics => "statistics expressions",
@@ -235,7 +256,7 @@ pub fn bind_row_expression(
     let boolean = match usage {
         Check => Some("CHECK"),
         Policy => Some("POLICY"),
-        Filter | IndexPredicate => Some("WHERE"),
+        Filter | CopyWhere | IndexPredicate => Some("WHERE"),
         _ => None,
     };
     let value = if let Some(label) = boolean {

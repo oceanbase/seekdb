@@ -189,6 +189,21 @@ impl<'sql> CallInput<'sql> {
                 Err(error) => error,
             }
         })?;
+        if context.copy_where {
+            let forbidden = match &call {
+                BoundCall::Scalar(value) if value.returns_set() =>
+                    Some((SqlState::FEATURE_NOT_SUPPORTED, "set-returning")),
+                BoundCall::Window(..) | BoundCall::Aggregate(..) if self.window.is_some() =>
+                    Some((SqlState::WINDOWING_ERROR, "window")),
+                BoundCall::Aggregate(..) => Some((SqlState::GROUPING_ERROR, "aggregate")),
+                _ => None,
+            };
+            if let Some((state, kind)) = forbidden {
+                let report = Diagnostic::error(state,
+                    format!("{kind} functions are not allowed in COPY FROM WHERE conditions"));
+                return Err(crate::diagnostic::locate(report.into(), self.offset));
+            }
+        }
         match call {
             BoundCall::Scalar(value) => {
                 if self.scalar_arguments().is_none() {
