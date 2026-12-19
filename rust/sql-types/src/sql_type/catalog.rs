@@ -60,7 +60,7 @@ impl NumericSpec {
 
 impl Oid {
     pub fn declared(self, size: u32) -> Option<SqlType> {
-        if matches!(self, Self::TIMESTAMP | Self::TIMESTAMPTZ) && size <= 6 {
+        if matches!(self, Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::TIMESTAMP | Self::TIMESTAMPTZ) && size <= 6 {
             SqlType::from_catalog(self, size as i32, Oid::INVALID)
         } else if matches!(self, Self::BIT | Self::VARBIT) {
             SqlType::from_catalog(self, size.try_into().ok()?, Oid::INVALID)
@@ -85,7 +85,7 @@ impl SqlType {
     /// catalog resolution.
     pub fn from_catalog(oid: Oid, typmod: i32, collation: Oid) -> Option<Self> {
         let valid = match oid {
-            Oid::TIMESTAMP | Oid::TIMESTAMPTZ => (-1..=6).contains(&typmod),
+            Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ => (-1..=6).contains(&typmod),
             Oid::BIT | Oid::VARBIT => typmod == -1 || (1..=Self::MAX_BITS).contains(&typmod),
             Oid::NUMERIC => typmod == -1 || NumericSpec::from_typmod(typmod).is_some(),
             Oid::VARCHAR | Oid::BPCHAR => {

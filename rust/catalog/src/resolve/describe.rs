@@ -421,6 +421,8 @@ impl Resolver<'_, '_> {
                     let scale = (((m - 4) & 2047) ^ 1024) - 1024;
                     format!("numeric({precision},{scale})")
                 }
+                Oid::TIME if m >= 0 => format!("time({m}) without time zone"),
+                Oid::TIME_WITH_TIME_ZONE if m >= 0 => format!("time({m}) with time zone"),
                 Oid::TIMESTAMP if m >= 0 => format!("timestamp({m}) without time zone"),
                 Oid::TIMESTAMPTZ if m >= 0 => format!("timestamp({m}) with time zone"),
                 _ => ty.display_name().into(),

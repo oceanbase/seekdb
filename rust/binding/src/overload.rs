@@ -126,13 +126,17 @@ fn resolution_error(
         ResolutionError::Undefined => (SqlState::UNDEFINED_FUNCTION, "does not exist"),
         ResolutionError::Ambiguous => (SqlState::AMBIGUOUS_FUNCTION, "is not unique"),
     };
-    if let (CallName::Operator(symbol), [left, right], true) = (name, inputs, state == SqlState::UNDEFINED_FUNCTION) {
+    if let (CallName::Operator(symbol), [left, right]) = (name, inputs) {
         let label = |ty: &Option<Oid>| ty.map_or("unknown", Oid::display_name);
         let mut report = Diagnostic::error(
-            SqlState::UNDEFINED_FUNCTION,
-            format!("operator does not exist: {} {symbol} {}", label(left), label(right)),
+            state,
+            format!("operator {reason}: {} {symbol} {}", label(left), label(right)),
         );
-        report.detail = Some("No operator of that name accepts the given argument types.".into());
+        report.detail = Some(if state == SqlState::AMBIGUOUS_FUNCTION {
+            "Could not choose a best candidate operator.".into()
+        } else {
+            "No operator of that name accepts the given argument types.".into()
+        });
         report.hint = Some("You might need to add explicit type casts.".into());
         return report.into();
     }
@@ -593,7 +597,7 @@ pub(crate) fn validate_literal(expr: &Expr, target: Oid, position: Option<usize>
         | Oid::XID | Oid::XID8 | Oid::OID8 | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT
         | Oid::OID | Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
         | Oid::MONEY | Oid::PG_LSN | Oid::UUID | Oid::TID | Oid::JSON | Oid::JSONB
-        | Oid::BIT | Oid::VARBIT | Oid::MACADDR | Oid::MACADDR8 | Oid::POINT | Oid::LINE | Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON | Oid::CIRCLE)
+        | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::BIT | Oid::VARBIT | Oid::MACADDR | Oid::MACADDR8 | Oid::POINT | Oid::LINE | Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON | Oid::CIRCLE)
     {
         return Ok(());
     }
@@ -612,7 +616,7 @@ pub(crate) fn validate_literal(expr: &Expr, target: Oid, position: Option<usize>
 fn builtin_declaration(builtin: Oid, name: &str, sizes: &[i32]) -> error::Result<SqlType> {
     let invalid = || Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "invalid type modifier");
     match (builtin, sizes) {
-        (Oid::TIMESTAMP | Oid::TIMESTAMPTZ, [n]) if (0..=6).contains(n) => SqlType::from_catalog(builtin, *n, builtin.default_collation()),
+        (Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ, [n]) if (0..=6).contains(n) => SqlType::from_catalog(builtin, *n, builtin.default_collation()),
         (Oid::BIT, []) if name == "bit" => builtin.declared(1),
         (Oid::BIT | Oid::VARBIT, [n]) => {
             if !(1..=SqlType::MAX_BITS).contains(n) {

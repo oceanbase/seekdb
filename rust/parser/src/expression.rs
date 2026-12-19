@@ -789,7 +789,7 @@ impl Node {
         }
         let target = cast_target(node);
         if target.kind != Kind::CastType || matches!(target.text.as_str(),
-            "signed" | "unsigned" | "binary" | "datetime" | "time" | "year")
+            "signed" | "unsigned" | "binary" | "datetime" | "year")
         {
             return None;
         }
@@ -868,7 +868,7 @@ pub fn declared_type_name(target: &Node) -> Option<(Option<&str>, &str)> {
     // SQL type aliases denote system types even if a namesake row type
     // exists in a schema ahead of pg_catalog.
     let canonical = match target.text.as_str() {
-        "date" => "date", "timestamp" => "timestamp", "float" => "float4", "double" => "float8",
+        "date" => "date", "time" => "time", "timestamp" => "timestamp", "float" => "float4", "double" => "float8",
         "smallint" => "int2", "int" => "int4", "bigint" => "int8",
         "bool" | "boolean" => "bool", "char" => "bpchar",
         "varchar" => "varchar", "text" => "text",

@@ -697,21 +697,23 @@ fn convert_representation(
     let zone = context.and_then(|ctx| ctx.services.time_zone());
     match target {
         Oid::TIME | Oid::TIME_WITH_TIME_ZONE => {
-            use sql_types::postgres::time::{Time, TimeError};
+            use sql_types::postgres::time::TimeError;
             let input = render(context, view, source)?;
             let east = if target == Oid::TIME_WITH_TIME_ZONE {
                 Some(context.map(|ctx| ctx.services.current_time_offset()).transpose()?.unwrap_or(0))
             } else { None };
-            let clock = Time::parse(&input, east).map_err(|why| {
+            let mut clock = super::clock::parse(&input, east).map_err(|why| {
                 use sql_error::SqlState;
                 let (state, message) = match why {
                     TimeError::Syntax => (SqlState::INVALID_DATETIME_FORMAT,
-                        format!(r#"invalid input syntax for type {}: "{input}""#, target.display_name())),
+                        format!(r#"invalid input syntax for type {}: "{input}""#,
+                            if target == Oid::TIME { "time" } else { target.display_name() })),
                     TimeError::Range => (SqlState::DATETIME_FIELD_OVERFLOW,
                         format!(r#"date/time field value out of range: "{input}""#)),
                 };
                 FunctionError::Function(Box::new(sql_error::Diagnostic::error(state, message)))
             })?;
+            clock.round_to(result.typmod());
             Ok(text(clock.to_string()))
         }
         Oid::BIT if matches!(source, Oid::INT4 | Oid::INT8) => {

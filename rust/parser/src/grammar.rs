@@ -604,7 +604,7 @@ peg::parser! {
             = start:position!() op:syntax_text(<$([b'+' | b'-'])>) _ value:number() {? Node::unary(op,value,start) }
             / temporal_literal() / binary_literal() / number() / string_expression() / bool_null()
         rule temporal_kind() -> Kind = keyword("date") { Kind::DateLiteral }
-            / keyword("time") { Kind::TimeLiteral } / keyword("timestamp") { Kind::TimestampLiteral }
+            / enabled(!mode.postgres) keyword("time") { Kind::TimeLiteral } / keyword("timestamp") { Kind::TimestampLiteral }
         rule temporal_literal() -> Node = start:position!() kind:temporal_kind() _
             text:("'" text:$([^b'\'']*) "'" { text } / "\"" text:$([^b'"']*) "\"" { text }) end:position!() _ {?
                 Node::new(kind,vec![]).bytes(text.to_vec()).expression(start,end)
@@ -660,7 +660,7 @@ peg::parser! {
         }} / expected!("user variable")
         rule atom(level: usize) -> Node
             = temporal_literal() / binary_literal() / number() / string_expression() / bool_null() / parameter()
-            / enabled(mode.postgres) start:position!() &(ident() [b'\'']) target:pg_cast_type() value:string() {?
+            / enabled(mode.postgres) start:position!() &(kw("time") / kw("timetz") / ident() [b'\'']) target:pg_cast_type() value:string() {?
                 let end=value.end;
                 let name=Node::new(Kind::Ident,vec![]).text("cast".into()).at(start,start);
                 Node::named_call(Kind::Cast,name,vec![value,target]).expression(start,end)
@@ -1039,9 +1039,9 @@ peg::parser! {
                 Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text(function.into()),vec![unit,left,right]).expression(start,end)
             }
             / enabled(mode.postgres) start:position!() kw("extract") "(" _
-                field:(kw("day") { "day" } / kw("epoch") { "epoch" } / kw("hour") { "hour" } / kw("isodow") { "isodow" } / kw("dow") { "dow" })
-                kw("from") value:expr(level) ")" end:position!() _ {?
-                let unit = Node::new(Kind::String,vec![]).text(field.into());
+                unit:(string() / field:syntax_text(<$(word())>) _ {
+                    Node::new(Kind::String,vec![]).text(field.to_ascii_lowercase())
+                }) kw("from") value:expr(level) ")" end:position!() _ {?
                 Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("extract".into()),vec![unit,value]).expression(start,end)
             }
             / start:position!() kw("extract") "(" _ unit:date_unit() kw("from") value:expr(level) ")" end:position!() _ {?
@@ -1137,7 +1137,9 @@ peg::parser! {
                 let date:Node=right?;let end=date.end;
                 Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("date_add".into()),vec![date,quantity,unit]).expression(start,end)
             }
-            left:(@) op:syntax_text(<$("+" / "-")>) _ right:@ { Node::binary(op.into(),left?,right?) }
+            left:(@) pos:position!() op:syntax_text(<$("+" / "-")>) _ right:@ {
+                Node::binary(op.into(),left?,right?).map(|node| node.value(pos as u64))
+            }
             --
             left:(@) op:(s:syntax_text(<$("*" / "/" / "%")>) _ { s }
                 / enabled(!mode.postgres) kw("div") { "div" }
@@ -2260,10 +2262,10 @@ peg::parser! {
         rule pg_cast_type() -> Node
             = start:position!() target:pg_type_target()
               parameters:("(" _ values:(type_size() ++ ("," _)) ")" _ { values })?
-              zone:(enabled(target.0.is_none() && target.1=="timestamp") z:pg_time_zone() { z })?
+              zone:(enabled(target.0.is_none() && matches!(target.1.as_str(),"time"|"timestamp")) z:pg_time_zone() { z })?
               array:(enabled(mode.postgres) "[" _ "]" _)? end:position!() {
                 let (schema, name) = target;
-                let name = if zone==Some(true) { "timestamptz".into() } else { name };
+                let name = if zone==Some(true) { format!("{name}tz") } else { name };
                 let name = if array.is_some() { format!("_{name}") } else {name};
                 let mut children = parameters.unwrap_or_default();
                 if let Some(schema) = schema { children.insert(0, Node::name(schema)); }
@@ -2366,7 +2368,7 @@ peg::parser! {
                     "float4" => "float", "float8" => "double", "date" => "date", "timestamp" | "timestamptz" => "timestamp",
                     "int2" => "smallint", "int4" => "int", "int8" => "bigint",
                     "bool" => "bool", "varchar" => "varchar", "bpchar" => "char", "text" => "text",
-                    "bit" => "bit", "varbit" => "varbit",
+                    "bit" => "bit", "varbit" => "varbit", "time" | "timetz" => "time",
                     _ => "named",
                 };
                 let reference = Node::new(Kind::TypeReference, schema.into_iter().collect()).text(name.text);
@@ -2385,7 +2387,7 @@ peg::parser! {
             parameters:("(" _ values:(enabled(matches!(name,"char"|"varchar"|"binary"|"varbinary"|"text"|"blob"))
                 value:string_length() { vec![value] } / enabled(name=="float") value:fractional_type_size() { vec![value] }
                 / values:(type_size() ++ ("," _)) { values }) ")" _ { values })?
-            zone:(enabled(name=="timestamp" && declaration.1.is_none()) z:pg_time_zone() { z })?
+            zone:(enabled(matches!(name,"time"|"timestamp") && declaration.1.is_none()) z:pg_time_zone() { z })?
             unsigned:(kw("unsigned") { true } / kw("signed") { false })? zerofill:kw("zerofill")? binary:kw("binary")?
             charset:(charset_keyword() !kw("default") value:charset_name() { value.with_kind(Kind::Charset) })? end:position!() {?
                 let span=crate::Span { start,end };
@@ -2398,7 +2400,7 @@ peg::parser! {
                 if binary.is_some() { value.children.push(Node::new(Kind::BinaryAttribute,vec![]).value(1)); }
                 value.children.extend(charset);
                 if zone==Some(true) {
-                    value.children.push(Node::new(Kind::TypeReference,vec![]).text("timestamptz".into()));
+                    value.children.push(Node::new(Kind::TypeReference,vec![]).text(format!("{name}tz")));
                 } else {
                     value.children.extend(declaration.1);
                 }

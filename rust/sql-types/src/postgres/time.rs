@@ -69,6 +69,22 @@ fn offset(zone: &str) -> Result<i32, TimeError> {
 }
 
 impl Time {
+    pub fn utc_micros(&self) -> i64 {
+        self.micros - i64::from(self.east.unwrap_or(0)) * 1_000_000
+    }
+
+    // Compare on the unwrapped UTC timeline, then by seconds west of UTC.
+    pub fn order_key(&self) -> (i64, i32) {
+        (self.utc_micros(), -self.east.unwrap_or(0))
+    }
+
+    pub fn round_to(&mut self, precision: i32) {
+        if (0..6).contains(&precision) {
+            let unit = 10i64.pow((6 - precision) as u32);
+            self.micros = (self.micros + unit / 2) / unit * unit;
+        }
+    }
+
     pub fn parse(input: &str, default_east: Option<i32>) -> Result<Self, TimeError> {
         let input = input.trim();
         let end = input
@@ -95,6 +111,7 @@ impl Time {
         let mut zone = input[end..].trim();
         if let Some(period) = zone
             .get(..2)
+            .filter(|_| !zone.as_bytes().get(2).is_some_and(u8::is_ascii_alphabetic))
             .filter(|s| s.eq_ignore_ascii_case("am") || s.eq_ignore_ascii_case("pm"))
         {
             if !(1..=12).contains(&hour) {

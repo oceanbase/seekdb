@@ -32,6 +32,11 @@ macro_rules! casts {
 }
 
 casts! {
+    10174: TIME => INTERVAL, Implicit, procedure::INTERVAL_TIME;
+    10175: TIME => TIME_WITH_TIME_ZONE, Implicit, procedure::TIMETZ_TIME;
+    10184: TIME_WITH_TIME_ZONE => TIME, Assignment, procedure::TIME_TIMETZ;
+    10226: TIME => TIME, Implicit, procedure::TIME_SCALE;
+    10230: TIME_WITH_TIME_ZONE => TIME_WITH_TIME_ZONE, Implicit, procedure::TIMETZ_SCALE;
     10132: INT8 => OID8, Implicit, Oid::INVALID;
     10133: INT2 => OID8, Implicit, procedure::INT8_FROM_INT2;
     10134: INT4 => OID8, Implicit, procedure::INT8_FROM_INT4;
