@@ -69,16 +69,24 @@ fn floating(
     right: ScalarValueView<'_>,
 ) -> Result<ScalarValue, FunctionError> {
     macro_rules! calculate {
-        ($left:ident, $right:ident) => {
-            match operation {
+        ($left:ident, $right:ident) => {{
+            let result = match operation {
                 Arithmetic::Add => $left + $right,
                 Arithmetic::Subtract => $left - $right,
                 Arithmetic::Multiply => $left * $right,
-                Arithmetic::Divide if $right == 0.0 => return Err(FunctionError::DivisionByZero),
+                Arithmetic::Divide if $right == 0.0 && !$left.is_nan() => return Err(FunctionError::DivisionByZero),
                 Arithmetic::Divide => $left / $right,
                 Arithmetic::Modulo => return Err(FunctionError::TypeMismatch),
+            };
+            if result == 0.0 && $left != 0.0 && match operation {
+                Arithmetic::Multiply => $right != 0.0,
+                Arithmetic::Divide => $right.is_finite(),
+                _ => false,
+            } {
+                return Err(super::float::range("underflow"));
             }
-        };
+            result
+        }};
     }
     let (single_precision, left_bits, right_bits) = match (left, right) {
         (
@@ -86,7 +94,7 @@ fn floating(
             ScalarValueView::Float32 { value: right, .. },
         ) => {
             let value = calculate!(left, right);
-            if !value.is_infinite() {
+            if !value.is_infinite() || left.is_infinite() || right.is_infinite() {
                 return Ok(ScalarValue::float(value));
             }
             (true, f64::from(left).to_bits(), f64::from(right).to_bits())
@@ -96,7 +104,7 @@ fn floating(
             ScalarValueView::Float64 { value: right, .. },
         ) => {
             let value = calculate!(left, right);
-            if !value.is_infinite() {
+            if !value.is_infinite() || left.is_infinite() || right.is_infinite() {
                 return Ok(ScalarValue::double(value));
             }
             (false, left.to_bits(), right.to_bits())

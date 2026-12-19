@@ -287,6 +287,8 @@ macro_rules! builtin_procedures {
             MACADDR8_SET7BIT = 4125: macaddr8_set7bit(MACADDR8) -> MACADDR8, null Strict, Immutable, Propagate, scalar(mac_operation);
             BYTEA_TO_UUID = 6511: uuid(BYTEA) -> UUID, null Strict, Immutable, Propagate, scalar(convert);
             UUID_TO_BYTEA = 6510: bytea(UUID) -> BYTEA, null Strict, Immutable, Propagate, scalar(convert);
+            FLOAT4SEND = 2425: float4send(FLOAT4) -> BYTEA, null Strict, Immutable, Propagate, scalar(convert);
+            FLOAT8SEND = 2427: float8send(FLOAT8) -> BYTEA, null Strict, Immutable, Propagate, scalar(convert);
             UUID_SEND = 2962: uuid_send(UUID) -> BYTEA, null Strict, Immutable, Propagate, scalar(convert);
             UUID_EQ = 2956: uuid_eq(UUID, UUID) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 2972 Eq;
             UUID_NE = 2959: uuid_ne(UUID, UUID) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 2973 Ne;

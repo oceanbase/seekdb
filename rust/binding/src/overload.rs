@@ -596,7 +596,7 @@ pub(crate) fn validate_literal(expr: &Expr, target: Oid, position: Option<usize>
     if !matches!(target, Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8
         | Oid::XID | Oid::XID8 | Oid::OID8 | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT
         | Oid::OID | Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
-        | Oid::MONEY | Oid::PG_LSN | Oid::UUID | Oid::TID | Oid::JSON | Oid::JSONB
+        | Oid::FLOAT4 | Oid::FLOAT8 | Oid::MONEY | Oid::PG_LSN | Oid::UUID | Oid::TID | Oid::JSON | Oid::JSONB
         | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::BIT | Oid::VARBIT | Oid::MACADDR | Oid::MACADDR8 | Oid::POINT | Oid::LINE | Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON | Oid::CIRCLE)
     {
         return Ok(());

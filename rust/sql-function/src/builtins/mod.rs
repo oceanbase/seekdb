@@ -15,6 +15,7 @@
 pub(crate) mod aggregate;
 pub(crate) mod cast;
 mod clock;
+mod float;
 pub(crate) use clock::{clock_zone, extract_clock};
 mod comparison;
 mod date_mask;

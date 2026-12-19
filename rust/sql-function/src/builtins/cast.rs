@@ -1235,6 +1235,8 @@ fn convert_representation(
             encode_text(result, &s)
         }
         Oid::BYTEA => match view {
+            ScalarValueView::Float32 { value, .. } => Ok(ScalarValue::binary(value.to_be_bytes().into())),
+            ScalarValueView::Float64 { value, .. } => Ok(ScalarValue::binary(value.to_be_bytes().into())),
             ScalarValueView::Signed { value: n, .. }
                 if matches!(source, Oid::INT2 | Oid::INT4 | Oid::INT8) =>
             {
@@ -1286,24 +1288,14 @@ fn convert_representation(
             })?;
             Ok(ScalarValue::decimal_with_type(result, number)?)
         }
-        Oid::FLOAT4 | Oid::FLOAT8 => {
-            if let (ScalarValueView::Float32 { value: n, .. }, Oid::FLOAT8) = (view, target) {
-                return Ok(ScalarValue::double(f64::from(n)));
-            }
-            let s = render(context, view, source)?;
-            let n = s
-                .trim()
-                .parse::<f64>()
-                .map_err(|_| FunctionError::InvalidText)?;
-            if target == Oid::FLOAT4 {
-                if n.is_finite() && !(n as f32).is_finite() {
-                    return Err(FunctionError::FloatOutOfRange);
-                }
-                Ok(ScalarValue::float(n as f32))
-            } else {
-                Ok(ScalarValue::double(n))
-            }
-        }
+        Oid::FLOAT4 | Oid::FLOAT8 => match view {
+            ScalarValueView::Float32 { value: n, .. } if target == Oid::FLOAT8 =>
+                Ok(ScalarValue::double(f64::from(n))),
+            ScalarValueView::Float64 { value: n, .. } if target == Oid::FLOAT4 =>
+                super::float::narrow(n),
+            ScalarValueView::Float32 { .. } | ScalarValueView::Float64 { .. } => Ok(value),
+            _ => super::float::input(&render(context, view, source)?, target),
+        },
         _ => Err(FunctionError::TypeMismatch),
     }
 }

@@ -93,8 +93,8 @@ fn diagnostic(error: Eval) -> Diagnostic {
             SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
             "bigint out of range",
         ),
-        Eval::FloatingOverflow { .. }
-        | Eval::NumericFunctionOverflow
+        Eval::FloatingOverflow { .. } => (SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "value out of range: overflow"),
+        Eval::NumericFunctionOverflow
         | Eval::FloatOutOfRange
         | Eval::IntegerDomainOutOfRange
         | Eval::Decimal(DecimalError::OutOfRange | DecimalError::FloatingSourceOutOfRange) => (
