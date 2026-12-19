@@ -1,18 +1,21 @@
 --disable_query_log
-CREATE TABLE inventory(qty int, label text, held bool);
+CREATE TABLE notice_stock(qty int, label text, held bool);
 --delimiter //
-CREATE FUNCTION valid_stock(inventory) RETURNS boolean AS $$
+CREATE FUNCTION valid_stock(notice_stock) RETURNS boolean AS $$
 BEGIN
     RAISE NOTICE 'row %', row_to_json($1);
     RETURN $1.qty >= 0;
 END
 $$ LANGUAGE plpgsql IMMUTABLE//
 --delimiter ;
-ALTER TABLE inventory ADD CHECK (valid_stock(inventory.*));
-INSERT INTO inventory VALUES (3, 'a,"b"', true), (NULL, NULL, false);
+ALTER TABLE notice_stock ADD CHECK (valid_stock(notice_stock.*));
+INSERT INTO notice_stock VALUES (3, 'a,"b"', true), (NULL, NULL, false);
 --kill
 --start
 --error 23514
-INSERT INTO inventory VALUES (-1, 'negative', NULL);
-SELECT row_to_json(inventory) AS item FROM inventory ORDER BY qty;
-SELECT conname, conkey FROM pg_constraint WHERE conrelid='inventory'::regclass AND contype='c';
+INSERT INTO notice_stock VALUES (-1, 'negative', NULL);
+SELECT row_to_json(notice_stock) AS item FROM notice_stock ORDER BY qty;
+SELECT conname, conkey FROM pg_constraint WHERE conrelid='notice_stock'::regclass AND contype='c';
+ALTER TABLE notice_stock DROP CONSTRAINT notice_stock_check;
+DROP FUNCTION valid_stock(notice_stock);
+DROP TABLE notice_stock;
