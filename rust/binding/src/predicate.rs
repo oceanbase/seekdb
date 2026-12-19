@@ -472,7 +472,18 @@ impl<'sql> PredicateInput<'sql> {
                             catalog_comparison(catalog, op, subject.clone(), item)
                                 .map_err(|err| crate::diagnostic::locate(err, *pos))
                         });
-                        if comparisons.len() == 1 { return comparisons.next().transpose(); }
+                        if comparisons.len() == 1 {
+                            let comparison = comparisons.next().unwrap()?;
+                            // The stored-query codec validates the original IN
+                            // before the rewrite pass simplifies a singleton.
+                            return Ok(Some(match comparison {
+                                Predicate::Compare { operator, comparison_type, left, right }
+                                    if context.defer_predicate_rewrite => Predicate::Membership {
+                                        operator, comparison_type, subject: left, values: vec![right], negated: *negated,
+                                    },
+                                other => other,
+                            }));
+                        }
                         let operands = comparisons.map(|p| p.map(|p| Expr::Predicate(Box::new(p))))
                             .collect::<error::Result<Vec<_>>>()?;
                         let operator = if *negated { LogicalOperator::And } else { LogicalOperator::Or };
