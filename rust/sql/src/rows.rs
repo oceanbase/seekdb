@@ -799,7 +799,7 @@ impl ReadCatalog for &Access<'_> {
         Ok(Vec::new())
     }
     fn distinct_index(&self, table: &BindingId, keys: &[u64], required: &[u64])
-        -> error::Result<Option<(Oid, Vec<usize>)>> {
+        -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
         tuple::distinct_index(self, table, keys, required)
     }
 

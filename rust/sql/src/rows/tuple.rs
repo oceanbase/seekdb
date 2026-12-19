@@ -49,18 +49,26 @@ fn fixed_char_bound(column: &Expr, value: &Expr) -> Option<(u64, ScalarValue)> {
 /// applied after removing duplicates.
 pub(super) fn distinct_index(
     access: &Access<'_>, table: &BindingId, keys: &[u64], required: &[u64],
-) -> error::Result<Option<(Oid, Vec<usize>)>> {
-    if table.is_virtual() || access.settings.is_some_and(|(_, settings)|
-        !settings.boolean(variables::Key::EnableIndexonlyscan)) {
-        return Ok(None);
-    }
+) -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
+    if table.is_virtual() { return Ok(None); }
+    let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
+    let prefer_index = !enabled(variables::Key::EnableSeqscan);
     let relation = access.resolve(table)?;
     if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned() {
         return Ok(None);
     }
     let codec = relation.codec();
+    let mut partial = None;
     for index in relation.indexes().iter().filter(|index| !index.partial) {
         let target = relation.index_target(index.oid)?;
+        if prefer_index && !target.unique && target.encoding == row_store::IndexEncoding::Signed
+            && keys.first() == Some(&target.column) && partial.is_none()
+        {
+            partial = Some(codegen::OrderedIndex {
+                storage: index.oid, positions: vec![0], fetch_heap: true,
+            });
+        }
+        if !enabled(variables::Key::EnableIndexonlyscan) { continue; }
         let Some(key) = target.projected_key(codec, required) else { continue };
         let mut permutation = Vec::new();
         for &slot in key.slots().iter().take(keys.len()) {
@@ -68,9 +76,15 @@ pub(super) fn distinct_index(
             if permutation.contains(&pos) { break; }
             permutation.push(pos);
         }
-        if permutation.len() == keys.len() { return Ok(Some((index.oid, permutation))); }
+        let path = codegen::OrderedIndex { storage: index.oid, positions: permutation, fetch_heap: false };
+        if path.positions.len() == keys.len() { return Ok(Some(path)); }
+        if prefer_index && !path.positions.is_empty() && partial.as_ref()
+            .is_none_or(|prev| prev.positions.len() < path.positions.len())
+        {
+            partial = Some(path);
+        }
     }
-    Ok(None)
+    Ok(partial)
 }
 
 pub(super) fn choose(

@@ -35,6 +35,12 @@ pub struct ColumnOrigin {
     pub primary_key: Option<u64>,
 }
 
+pub struct OrderedIndex<I> {
+    pub storage: I,
+    pub positions: Vec<usize>,
+    pub fetch_heap: bool,
+}
+
 pub enum ColumnOrigins {
     SingleTable(ColumnOrigin),
     Relations(Vec<ColumnOrigin>),
@@ -74,7 +80,7 @@ pub trait PlanCatalog {
     fn join_methods(&self) -> JoinMethods { JoinMethods::default() }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
-        -> Result<Option<(Self::Index, Vec<usize>)>, Self::Error> { Ok(None) }
+        -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> { Ok(None) }
     fn hash_aggregation_enabled(&self) -> bool { true }
     fn index_scans_enabled(&self) -> bool { true }
     type Table;
@@ -637,6 +643,24 @@ fn generate_block<'sql, C: PlanCatalog>(
         _ => return Err(Unsupported.into()),
     }
     spec.resolve_aggregates(catalog)?;
+    if spec.distinct && spec.distinct_on == 0 && !catalog.hash_aggregation_enabled()
+        && matches!(node, LogicalPlan::Scan { .. } | LogicalPlan::Inline { .. })
+        && spec.projection.iter().all(|t| matches!(t.expression, query::Expr::Column(_)))
+    {
+        // For sorted plain DISTINCT, every projected column is a group
+        // key. Complete any explicit order before matching the input path.
+        spec.requested_order = spec.order.len();
+        for (i, item) in spec.projection.iter().enumerate() {
+            if !spec.order.iter().any(|key| optimizer::key_output(&spec.projection, &key.expression)
+                .is_some_and(|slot| slot == i || spec.projection[slot].expression == item.expression))
+            {
+                spec.order.push(query::SortKey {
+                    expression: item.expression.clone(), descending: false, nulls_first: false,
+                });
+            }
+        }
+        spec.distinct_on = spec.order.len();
+    }
     if let LogicalPlan::Filter { input, predicates } = node {
         spec.filter = predicates;
         node = *input;
@@ -938,12 +962,14 @@ fn scan<C: PlanCatalog>(
             }
         }).collect::<Option<Vec<_>>>();
         if let (Some(keys), Some(projected)) = (keys, projected) {
-            if let Some((storage, permutation)) = catalog.distinct_index(&input.handle, &keys, &projected)?
-                .filter(|(_, order)| spec.distinct || order.iter().copied().eq(0..keys.len()))
+            if let Some(path) = catalog.distinct_index(&input.handle, &keys, &projected)?
+                .filter(|path| spec.distinct || path.positions.iter().copied().eq(0..keys.len()))
             {
-                spec.input_order = permutation;
+                let storage = path.storage;
+                spec.input_order = path.positions;
                 let key = executor::plan::TupleSearch {
-                    heap: None, bound: Vec::new(), comparison: query::Comparison::Eq, bitmap: false,
+                    heap: path.fetch_heap.then_some(executor::plan::HeapFetch::Ordered),
+                    bound: Vec::new(), comparison: query::Comparison::Eq, bitmap: false,
                 };
                 return Ok(AccessStrategy::Index { storage, value: executor::plan::IndexSearch::Tuple(key) });
             }
