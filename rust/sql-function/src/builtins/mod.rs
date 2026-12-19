@@ -23,6 +23,8 @@ mod xml;
 pub(crate) use xml::{xmlconcat2, xml_is_document};
 mod geometry;
 mod mac;
+mod money;
+pub(crate) use money::{cash, cash_words};
 pub(crate) use mac::mac_operation;
 mod integer_format;
 pub(crate) use integer_format::format_integer;

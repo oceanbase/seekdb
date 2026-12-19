@@ -1,0 +1,16 @@
+item	price	total	doubled	units
+1	$123.46	$246.92	$246.92	123.46
+2	-$7.23	-$21.69	-$14.46	-7.23
+3	-$1.10	$0.00	-$2.20	-1.1
+cashsmaller	cashlarger
+-$7.23	$123.46
+truncated	rounded	exact_division
+$0.02	$0.04	$9,000,000,000,000,009.90
+positive	negative	minimum
+$12.35	-$12.35	-92233720368547758.08
+thousands
+One thousand  dollars and zero cents
+singular	plural
+Minus one dollar and one cent	One thousand one hundred and eleven dollars and eleven cents
+too_large	fits
+f	t

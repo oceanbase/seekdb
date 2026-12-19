@@ -753,13 +753,19 @@ fn convert_representation(
                 } else {
                     n.checked_mul(100)
                         .map(ScalarValue::bigint)
-                        .ok_or(FunctionError::IntegerDomainOutOfRange)
+                        .ok_or_else(|| range_error("bigint"))
                 };
+            }
+            if let ScalarValueView::Decimal { value, .. } = view {
+                let target = SqlType::decimal(19, 2).map_err(|_| FunctionError::InvalidProgram)?;
+                let cents = value.cast(&target).ok().and_then(|n| n.truncated_coefficient_i64(2))
+                    .ok_or_else(|| range_error("bigint"))?;
+                return Ok(ScalarValue::bigint(cents));
             }
             let input = render(context, view, source)?;
             sql_types::postgres::Money::parse(&input)
                 .map(|n| ScalarValue::bigint(n.0))
-                .ok_or(FunctionError::InvalidText)
+                .map_err(|reason| input_failure(Oid::MONEY, &input, reason))
         }
         Oid::PG_LSN => {
             let lsn = sql_types::postgres::Lsn::parse(&render(context, view, source)?)
@@ -1172,6 +1178,9 @@ fn convert_representation(
             // Same-OID casts may still round and check precision. A dynamic
             // result retains the input's scale, including trailing zeroes.
             let number = match view {
+                ScalarValueView::Signed { value, .. } if source == Oid::MONEY => {
+                    Decimal::from_signed_bytes(&value.to_be_bytes(), 2).and_then(|n| n.cast(result))
+                }
                 ScalarValueView::Signed { .. } | ScalarValueView::Decimal { .. } => {
                     decimal_operand(view)?.cast(result)
                 }

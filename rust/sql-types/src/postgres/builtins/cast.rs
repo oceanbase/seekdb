@@ -69,6 +69,8 @@ casts! {
     10027: NUMERIC => INT4, Assignment, procedure::INT4_FROM_NUMERIC;
     10028: NUMERIC => FLOAT4, Implicit, procedure::FLOAT4_FROM_NUMERIC;
     10029: NUMERIC => FLOAT8, Implicit, procedure::FLOAT8_FROM_NUMERIC;
+    10030: MONEY => NUMERIC, Assignment, procedure::NUMERIC_MONEY;
+    10031: NUMERIC => MONEY, Assignment, procedure::MONEY_NUMERIC;
     10032: INT4 => MONEY, Assignment, procedure::MONEY_INT4;
     10033: INT8 => MONEY, Assignment, procedure::MONEY_INT8;
     10034: INT4 => BOOL, Explicit, procedure::BOOL_FROM_INT4;
