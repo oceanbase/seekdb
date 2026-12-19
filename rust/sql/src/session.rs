@@ -245,6 +245,7 @@ pub struct Session {
     native_host: Option<Arc<dyn trigger::native::INativeTriggerHost>>,
     execution_roles: authorization::ExecutionRoles,
     pub(crate) activity: nested::RelationActivity,
+    rewriting: RefCell<Vec<(Oid, catalog::TriggerEvent)>>,
     nested_command: std::cell::Cell<u64>,
 }
 
@@ -306,6 +307,7 @@ impl Session {
             native_host: None,
             execution_roles: Default::default(),
             activity: Default::default(),
+            rewriting: Default::default(),
             nested_command: Default::default(),
         }
     }

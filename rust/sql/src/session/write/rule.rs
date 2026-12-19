@@ -336,3 +336,39 @@ impl super::WritePlan {
         })
     }
 }
+
+impl Session {
+    pub(super) fn run_statement_actions(
+        &self, access: &Access<'_>, writer: &Writer<'_>, control: executor::ExecContext<'_>,
+        pending: &mut DeferredChecks, source: catalog::Oid,
+        rule: &catalog::StatementRule<catalog::Oid>, matches: usize,
+    ) -> error::Result<u64> {
+        use catalog::StatementAction::*;
+        if matches == 0 { return Ok(0); }
+        let resolver = access.resolver()?;
+        let relation = |oid| resolver.relation_label(oid)?.ok_or(catalog::Error::TableNotFound);
+        let nested = super::super::nested::NestedSql::new(self, writer.tx, control);
+        self.rewriting.borrow_mut().push((source, rule.event));
+        let result = (|| {
+            let mut affected = 0;
+            for action in &rule.actions {
+                let (sql, repeats) = match action {
+                    DeleteAll(id) => (format!("DELETE FROM {}", relation(*id)?), 1),
+                    InsertDefault(id) => (format!("INSERT INTO {} DEFAULT VALUES", relation(*id)?), matches),
+                    Notify(_) => return Err(sql_error::unsupported()),
+                };
+                let parsed = super::super::parse(sql.as_bytes(), self.compile_settings())?;
+                let crate::Statement::Write(write) = parsed.classify()? else { return Err(sql_error::invalid_row()) };
+                let mut changed = 0;
+                for _ in 0..repeats {
+                    control.check()?;
+                    changed += nested.write(pending, write, (binding::state::Parameters::Simple, &[]))?.0;
+                }
+                if matches!(action, InsertDefault(_)) { affected = changed; }
+            }
+            Ok(affected)
+        })();
+        self.rewriting.borrow_mut().pop();
+        result
+    }
+}

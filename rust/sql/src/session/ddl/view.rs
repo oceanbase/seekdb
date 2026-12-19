@@ -79,6 +79,43 @@ impl Session {
 }
 
 impl Session {
+    pub(super) fn create_statement_rule(&self, ddl: &Ddl<'_>, rule: parser::StatementRuleSyntax<'_>) -> error::Result<()> {
+        use catalog::{StatementAction, TriggerEvent};
+        use parser::NodeKind;
+        let tx = ddl.storage().transaction();
+        let access = self.access_for(Some(tx), None)?;
+        let resolver = access.resolver()?;
+        fn reference(t: parser::TableNameSyntax<'_>) -> TableReference<'_> {
+            TableReference { schema: t.schema.map(parser::Node::as_text), name: t.table.as_text() }
+        }
+        let owner = self.lookup_name(tx, reference(rule.relation))?;
+        let source = resolver.relation(owner)?.ok_or(catalog::Error::TableNotFound)?.open()?;
+        let event = match rule.event {
+            NodeKind::Insert => TriggerEvent::Insert,
+            NodeKind::Delete => TriggerEvent::Delete,
+            NodeKind::Update => TriggerEvent::Update,
+            _ => return Err(sql_error::syntax()),
+        };
+        let condition = if let Some(filter) = rule.condition {
+            let old = event == TriggerEvent::Delete ||
+                event == TriggerEvent::Update && filter.find_row_reference(b"old", |_| true).is_some();
+            let image = catalog::TableName { schema: owner.schema, table: if old { "old" } else { "new" } };
+            Some((old, self.bind_row_expression(image, resolver, source.metadata(), filter, ::ddl::ExpressionUse::Filter)?))
+        } else { None };
+        let mut actions = Vec::new();
+        for action in rule.actions {
+            let dest = || self.lookup_name(tx, reference(action.rule_action_target().ok_or_else(sql_error::syntax)?));
+            actions.push(match action.kind() {
+                NodeKind::Delete => StatementAction::DeleteAll(dest()?),
+                NodeKind::Insert => StatementAction::InsertDefault(dest()?),
+                _ => StatementAction::Notify(std::str::from_utf8(action.as_text())?.to_owned()),
+            });
+        }
+        ddl.create_statement_rule(owner, std::str::from_utf8(rule.name)?, catalog::StatementRule {
+            event, condition, instead: rule.instead, actions,
+        })
+    }
+
     pub(super) fn create_view_rule(&self, ddl: &Ddl<'_>, rule: parser::ViewRuleSyntax<'_>) -> error::Result<()> {
         use catalog::{RuleOutput, TriggerEvent as Event};
         use crate::WriteKind;

@@ -603,6 +603,12 @@ impl Reader<'_> {
         for rule in rules.iter().filter(|r| r.ev_type != "1") {
             ensure(rule.oid >= first && inserts.insert((rule.ev_class, &rule.rulename)))?;
             let owner = self.require::<Class>(rule.ev_class)?;
+            if rule.ev_action.starts_with("STMT ") {
+                ensure(owner.relkind == "r" && owner.relhasrules != 0)?;
+                let (_, deps) = crate::rule::StoredStatementRule::load(self, rule)?;
+                for dep in deps { ensure(edges.remove(&dep))?; }
+                continue;
+            }
             if rule.ev_action.starts_with("VIEW ") {
                 let (action, deps) = crate::rule::StoredViewRule::load(self, rule)?;
                 ensure(owner.relkind == (if action.target == owner.oid { "r" } else { "v" }) && owner.relhasrules != 0)?;

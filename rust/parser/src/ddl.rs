@@ -2360,6 +2360,23 @@ impl Node {
         })
     }
 
+    pub fn statement_rule(&self) -> Option<StatementRuleSyntax<'_>> {
+        if self.kind != Kind::PgRule || self.value & 32 == 0 { return None; }
+        let [target, filter, actions @ ..] = self.children.as_slice() else { return None };
+        Some(StatementRuleSyntax {
+            name: self.as_text(),
+            relation: TableNameSyntax::from_relation(&target.children[0]),
+            event: target.kind,
+            instead: self.value & 1 != 0,
+            condition: (filter.kind != Kind::Missing).then_some(filter),
+            actions,
+        })
+    }
+
+    pub fn rule_action_target(&self) -> Option<TableNameSyntax<'_>> {
+        self.children.first().map(TableNameSyntax::from_relation)
+    }
+
     pub fn delete_rule_column(&self) -> Option<&[u8]> {
         (self.kind == Kind::PgRule && self.value & 16 != 0).then(|| self.children[2].as_text())
     }
@@ -3151,6 +3168,15 @@ pub enum RangeOption<'a> {
     OperatorClass(TableNameSyntax<'a>),
     Collation(TableNameSyntax<'a>),
     Multirange(TableNameSyntax<'a>),
+}
+
+pub struct StatementRuleSyntax<'a> {
+    pub name: &'a [u8],
+    pub relation: TableNameSyntax<'a>,
+    pub event: Kind,
+    pub instead: bool,
+    pub condition: Option<&'a Node>,
+    pub actions: &'a [Node],
 }
 
 pub struct ViewRuleSyntax<'a> {

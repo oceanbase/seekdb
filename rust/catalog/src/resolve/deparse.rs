@@ -53,6 +53,45 @@ impl<'s> Resolver<'s, '_> {
             let ns = self.reader.require::<Namespace>(owner.relnamespace)?;
             format!("{}.{}", quote(ns.nspname), quote(owner.relname))
         };
+        if rule.ev_action.starts_with("STMT ") {
+            use crate::StatementAction::*;
+            let (action, _) = crate::rule::StoredStatementRule::load(self.reader, &rule)?;
+            let event = match rule.ev_type.as_str() { "4" => "DELETE", "2" => "UPDATE", _ => "INSERT" };
+            let mut sql = format!("CREATE RULE {} AS\n    ON {event} TO {target}", quote(rule.rulename));
+            if let Some((old, expr)) = action.condition {
+                let image = if old { "old" } else { "new" };
+                let mut names = BTreeMap::new();
+                for field in self.reader.attributes(owner.oid)?.iter().filter(|a| a.attisdropped == 0) {
+                    names.insert(field._id.try_into()?, format!("{image}.{}", quote(field.attname.clone())));
+                }
+                let mut definition = Definition::new(self, Some(&names));
+                definition.show_operators = true;
+                definition.pretty = pretty;
+                sql.push_str("\n   WHERE ");
+                let text = definition.expr(&expr)?;
+                let condition = if pretty && matches!(expr, Expr::Predicate(_)) {
+                    text.strip_prefix('(').and_then(|inner| inner.strip_suffix(')')).unwrap_or(&text)
+                } else { &text };
+                sql.push_str(condition);
+            }
+            sql.push_str(if action.instead { " DO INSTEAD" } else { " DO" });
+            match action.actions.len() {
+                0 => sql.push_str(" NOTHING;"),
+                1 => sql.push('\n'),
+                _ => sql.push_str(" ("),
+            }
+            let relation = |oid| self.relation_label(oid)?.ok_or(Error::InvalidCatalog);
+            for item in &action.actions {
+                match item {
+                    DeleteAll(oid) => sql.push_str(&format!(" DELETE FROM {};", relation(*oid)?)),
+                    InsertDefault(oid) => sql.push_str(&format!(" INSERT INTO {} DEFAULT VALUES;", relation(*oid)?)),
+                    Notify(channel) => sql.push_str(&format!(" NOTIFY {};", quote(channel.clone()))),
+                }
+                if action.actions.len() > 1 { sql.push('\n'); }
+            }
+            if action.actions.len() > 1 { sql.push_str(");"); }
+            return Ok(Some(sql));
+        }
         if rule.ev_action.starts_with("VIEW ") {
             use crate::{RuleOutput, TriggerEvent};
             let (action, _) = crate::rule::StoredViewRule::load(self.reader, &rule)?;

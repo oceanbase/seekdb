@@ -40,6 +40,7 @@ pub(crate) struct Writer<'a> {
     pub(crate) authorized_functions: std::collections::BTreeSet<catalog::Oid>,
     pub(crate) after_rows: Vec<RowEvent>,
     pub(crate) update_rule: Option<KeyUpdate>,
+    pub(crate) statement_filter: Option<StatementFilter>,
     pub(crate) suppress: Vec<(bool, std::sync::Arc<scalar::PhysicalExpr>)>,
     pub(crate) transitions: crate::session::trigger::TransitionTables,
     pub(crate) merge: bool,
@@ -62,7 +63,26 @@ pub(crate) struct KeyUpdate {
     pub fields: Vec<(usize, std::sync::Arc<scalar::PhysicalExpr>)>,
 }
 
+pub(crate) struct StatementFilter {
+    pub old: bool,
+    pub expr: Option<std::sync::Arc<scalar::PhysicalExpr>>,
+    pub instead: bool,
+    pub matched: usize,
+}
+
 impl Writer<'_> {
+    fn filter_statement(&mut self, old: &[ScalarValue], new: &[ScalarValue]) -> error::Result<bool> {
+        let Some(filter) = self.statement_filter.as_mut() else { return Ok(false) };
+        let image = if filter.old { old } else { new };
+        if let Some(expr) = &filter.expr {
+            if self.session.evaluate_rule(self.tx, expr, image)? != ScalarValue::boolean(true) {
+                return Ok(false);
+            }
+        }
+        filter.matched += 1;
+        Ok(filter.instead)
+    }
+
     pub(super) fn identity_value(&self, storage: &Relation, slot: usize) -> error::Result<ScalarValue> {
         let (_, sequence) = storage.identity_sequence(slot).ok_or(catalog::Error::InvalidCatalog)?;
         Ok(ScalarValue::bigint(self.sequences.borrow_mut().next(sequence, &self.engine.catalog_transaction(self.tx))?))
@@ -187,6 +207,7 @@ impl Writer<'_> {
             statement: self.statement,
             references: Default::default(),
             update_rule: None,
+            statement_filter: None,
             suppress: Vec::new(),
             after_rows: Vec::new(),
             transitions: Default::default(),
@@ -439,11 +460,13 @@ impl StatementWriter for StatementRows<'_, '_> {
 
     fn insert(&mut self, storage: &Relation, row: &[ScalarValue], on_conflict_do_nothing: bool)
         -> error::Result<bool> {
+        if self.writer.filter_statement(&[], row)? { return Ok(false); }
         let Some(row) = self.writer.before_insert(storage, row)? else { return Ok(false) };
         self.insert_with_arbiters(storage, &row, on_conflict_do_nothing.then_some(&[])).map(|(inserted, _)| inserted)
     }
 
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
+        if self.writer.filter_statement(row, &[])? { return Ok(false); }
         if self.writer.update_rule.is_some() {
             self.update_by_rule(storage, row, row)?;
             return Ok(false);
@@ -503,6 +526,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         after: &[ScalarValue],
         assigned: &[u64],
     ) -> error::Result<bool> {
+        if self.writer.filter_statement(before, after)? { return Ok(false); }
         for (prior, condition) in &self.writer.suppress {
             let image = if *prior { before } else { after };
             if self.writer.session.evaluate_rule(self.writer.tx, condition, image)? == ScalarValue::boolean(true) {

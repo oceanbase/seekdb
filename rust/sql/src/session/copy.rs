@@ -250,14 +250,45 @@ impl Session {
         Ok(std::str::from_utf8(path)?.to_owned())
     }
 
+    fn check_copy_rules(&self, query: &parser::Node) -> error::Result<()> {
+        use catalog::TriggerEvent::*;
+        let Some((target, event)) = query.simple_insert_target().map(|(t, _)| (t, Insert))
+            .or_else(|| query.as_update()?.sources().first()?.as_named_table().map(|t| (t, Update)))
+            .or_else(|| query.as_delete()?.sources().first()?.as_named_table().map(|t| (t, Delete)))
+        else { return Ok(()) };
+        let access = self.read_access()?;
+        let resolver = access.resolver()?;
+        let name = crate::rows::table_name((&target).into())?;
+        let Some(table) = resolver.relation(name)? else { return Ok(()) };
+        if !table.has_write_rules()? { return Ok(()); }
+        let message = if let Some(rule) = resolver.statement_rule(table.oid(), event)? {
+            match rule.actions.as_slice() {
+                [] if rule.instead => "DO INSTEAD NOTHING rules are not supported for COPY",
+                [] => return Ok(()),
+                _ if !rule.instead => "DO ALSO rules are not supported for COPY",
+                _ if rule.condition.is_some() => "conditional DO INSTEAD rules are not supported for COPY",
+                [_, _, ..] => "multi-statement DO INSTEAD rules are not supported for COPY",
+                [catalog::StatementAction::Notify(_)] => "COPY query must not be a utility command",
+                [_] => "COPY query must have a RETURNING clause",
+            }
+        } else if resolver.row_rules(table.oid(), event)?.iter().any(|rule| rule.target.is_some()) {
+            "DO ALSO rules are not supported for COPY"
+        } else { return Ok(()) };
+        Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, message).into())
+    }
+
     pub(super) fn prepare_copy_query(
         &mut self, copy: parser::CopyQuerySyntax<'_>, source: &[u8], settings: crate::CompileSettings,
     ) -> error::Result<Reply> {
         if copy.query.kind() == parser::NodeKind::CreateTable {
             return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "COPY (SELECT INTO) is not supported").into());
         }
-        if copy.query.kind() != parser::NodeKind::Select && copy.query.returning_projection().is_none() {
-            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "COPY query must have a RETURNING clause").into());
+        if copy.query.kind() != parser::NodeKind::Select {
+            let returning = copy.query.returning_projection();
+            self.check_copy_rules(returning.as_ref().map_or(copy.query, |(write, _)| write))?;
+            if returning.is_none() {
+                return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "COPY query must have a RETURNING clause").into());
+            }
         }
         let operation = Operation::Query(QueryCopy {
             node: copy.query.copy_subtree(), source: source.to_vec(), settings,

@@ -362,3 +362,68 @@ impl StoredRowRule {
         Ok((RowRule { target, fields: stored.old.into_iter().zip(values).collect() }, deps))
     }
 }
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub enum StatementAction<T> {
+    DeleteAll(T),
+    InsertDefault(T),
+    Notify(String),
+}
+
+pub struct StatementRule<T> {
+    pub event: TriggerEvent,
+    pub instead: bool,
+    pub condition: Option<(bool, query::Expr)>,
+    pub actions: Vec<StatementAction<T>>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct StoredStatementRule {
+    pub old: bool,
+    pub actions: Vec<StatementAction<Oid>>,
+}
+
+pub(crate) fn event_code(event: TriggerEvent) -> Result<&'static str> {
+    match event {
+        TriggerEvent::Insert => Ok("3"),
+        TriggerEvent::Update => Ok("2"),
+        TriggerEvent::Delete => Ok("4"),
+        _ => Err(Error::UnsupportedView),
+    }
+}
+
+impl StoredStatementRule {
+    pub(crate) fn load(reader: Reader<'_>, rule: &Rewrite) -> Result<(StatementRule<Oid>, Vec<DependencyEdge>)> {
+        let data = rule.ev_action.strip_prefix("STMT ").ok_or(Error::InvalidCatalog)?;
+        let stored: Self = serde_json::from_str(data).map_err(|_| Error::InvalidCatalog)?;
+        let event = match rule.ev_type.as_str() {
+            "3" => TriggerEvent::Insert, "2" => TriggerEvent::Update, "4" => TriggerEvent::Delete,
+            _ => return Err(Error::InvalidCatalog),
+        };
+        let mut refs = query::codec::References::default();
+        let condition = if rule.ev_qual == "<>" { None } else {
+            let (mut values, deps) = crate::expression::load_expressions(&reader.resolver(), rule.ev_class, &rule.ev_qual)?;
+            if values.len() != 1 || values[0].sql_type() != Some(Oid::BOOL.sql_type())
+                || (event == TriggerEvent::Insert && stored.old) || (event == TriggerEvent::Delete && !stored.old)
+            { return Err(Error::InvalidCatalog); }
+            refs = deps;
+            Some((stored.old, values.remove(0)))
+        };
+        let dependent = ObjectAddress::rule(rule.oid);
+        let mut deps = DependencyEdge::references(dependent, &refs, None)?;
+        deps.push(DependencyEdge { dependent, referenced: ObjectAddress::relation(rule.ev_class), kind: DependencyKind::Auto });
+        for action in &stored.actions {
+            let target = match action {
+                StatementAction::DeleteAll(oid) | StatementAction::InsertDefault(oid) => *oid,
+                StatementAction::Notify(channel) => {
+                    if channel.is_empty() || channel.len() > 63 { return Err(Error::InvalidCatalog); }
+                    continue;
+                }
+            };
+            if reader.require::<Class>(target)?.relkind != "r" { return Err(Error::InvalidCatalog); }
+            let edge = DependencyEdge { dependent, referenced: ObjectAddress::relation(target), kind: DependencyKind::Normal };
+            if target != rule.ev_class && !deps.contains(&edge) { deps.push(edge); }
+        }
+        Ok((StatementRule { event, condition, instead: rule.is_instead != 0, actions: stored.actions }, deps))
+    }
+}

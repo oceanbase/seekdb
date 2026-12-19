@@ -16,6 +16,49 @@ use super::*;
 use crate::rule::InsertAction;
 
 impl CatalogEdit<'_> {
+    pub fn stage_statement_rule(
+        &self, source: TableName<'_>, name: &str, action: crate::StatementRule<TableName<'_>>,
+    ) -> Result<(), Error> {
+        use crate::StatementAction::*;
+        check_name(name)?;
+        let owner = self.lock_definition(source, &["r"], catalog_storage::ObjectLockMode::AccessExclusive)?;
+        let w = self.writer();
+        let event = crate::rule::event_code(action.event)?;
+        for old in w.read.children::<Rewrite>(Oid(2693), owner.oid)? {
+            if old.rulename == name { return Err(Error::RuleExists(name.into(), source.table.into())); }
+            if old.ev_type == event { return Err(Error::UnsupportedView); }
+        }
+        let target = |name| {
+            let dest = self.lock_definition(name, &["r"], catalog_storage::ObjectLockMode::RowExclusive)?;
+            if dest.oid < Oid(crate::FIRST) || owner.relpersistence != "t" && dest.relpersistence == "t" {
+                return Err(Error::UnsupportedView);
+            }
+            Ok(dest.oid)
+        };
+        let mut actions = Vec::new();
+        for item in action.actions {
+            actions.push(match item {
+                DeleteAll(table) => DeleteAll(target(table)?),
+                InsertDefault(table) => InsertDefault(target(table)?),
+                Notify(channel) => { check_name(&channel)?; Notify(channel) }
+            });
+        }
+        let old = action.condition.as_ref().is_some_and(|(old, _)| *old);
+        let mut refs = query::codec::References::default();
+        let condition = crate::expression::store_expressions(&w.read.resolver(), owner.oid,
+            action.condition.into_iter().map(|(_, expr)| expr).collect(), &mut refs)?;
+        self.lock_references(&refs)?;
+        let stored = crate::rule::StoredStatementRule { old, actions };
+        let json = serde_json::to_string(&stored).map_err(|_| Error::InvalidCatalog)?;
+        let rule = Rewrite {
+            oid: w.oid()?, rulename: name.into(), ev_class: owner.oid, ev_type: event.into(),
+            ev_enabled: "O".into(), is_instead: action.instead.into(),
+            ev_qual: condition.unwrap_or_else(|| "<>".into()), ev_action: format!("STMT {json}"),
+        };
+        let (_, deps) = crate::rule::StoredStatementRule::load(w.read, &rule)?;
+        self.publish_rule(owner, rule, deps)
+    }
+
     pub fn stage_view_rule(
         &self, view: TableName<'_>, name: &str, target: TableName<'_>, action: crate::ViewRule,
     ) -> Result<(), Error> {

@@ -70,7 +70,7 @@ pub use command::{
     GlobalAssignmentScope, GlobalVariableSyntax, RelationLock, RelationLockMode, RoleTransition,
     RoleTransitionSyntax, SessionKillSyntax, TableLockInput, TableLockSyntax, TableLocks, TracepointOption,
 };
-pub use ddl::{AlterTableOptionSyntax, RangeOption, ViewRuleSyntax};
+pub use ddl::{AlterTableOptionSyntax, RangeOption, StatementRuleSyntax, ViewRuleSyntax};
 pub use ddl::{
     AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterConstraintSyntax, AlterIndexSyntax,
     AlterPartitionSyntax, AlterTableSyntax, CheckConstraintSyntax, ConstraintTiming, CreateTableQuery,

@@ -3507,6 +3507,14 @@ peg::parser! {
                     _ => Err("schema element"),
                 }
             }
+        rule statement_rule_action() -> Node
+            = kw("delete") kw("from") name:relation_name() {?
+                Ok(Node::new(Kind::Delete, vec![Node::relation(name)?]))
+            }
+            / kw("insert") kw("into") name:relation_name() kw("default") kw("values") {?
+                Ok(Node::new(Kind::Insert, vec![Node::relation(name)?]))
+            }
+            / kw("notify") channel:ident() { Node::name(channel) }
         rule rule_new_row()
             = kw("select") kw("new") "." _ "*" _
             / kw("values") "(" _ kw("new") "." _ "*" _ ")" _
@@ -3532,6 +3540,22 @@ peg::parser! {
               optional:if_exists()? name:relation_name() behavior:drop_behavior() {?
                 Ok(Node::new(Kind::PgSupportDrop, vec![Node::relation(name)?]).text(kind)
                     .value(behavior | (u64::from(optional.is_some()) << 2)))
+            }
+            / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
+              kw("on") kw("update") kw("to") view:relation_name() kw("where") condition:expr(0)
+              kw("do") kw("instead") kw("nothing") {?
+                Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?, condition]).text(name.text).value(13))
+            }
+            / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
+              kw("on") event:(kw("insert") {Kind::Insert} / kw("update") {Kind::Update} / kw("delete") {Kind::Delete})
+              kw("to") table:relation_name() condition:(kw("where") filter:expr(0) {filter})?
+              kw("do") instead:(kw("instead") {true} / kw("also")? {false})
+              actions:(kw("nothing") {vec![]} / "(" _ actions:(statement_rule_action() ++ (";" _)) (";" _)? ")" _ {actions}
+                / action:statement_rule_action() !kw("where") !kw("returning") {vec![action]}) {?
+                let target = Node::new(event, vec![Node::relation(table)?]);
+                let mut fields = vec![target, Node::optional(condition)];
+                fields.extend(actions);
+                Ok(Node::new(Kind::PgRule, fields).text(name.text).value(32 | u64::from(instead)))
             }
             / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
               kw("on") event:(kw("insert") { Kind::Insert } / kw("update") { Kind::Update } / kw("delete") { Kind::Delete })
@@ -3567,11 +3591,6 @@ peg::parser! {
                 if image.as_text() != b"old" { return Err("OLD column"); }
                 let field = Node::name(column.into_iter().last().unwrap());
                 Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?, Node::relation(target)?, field, rhs]).text(name.text).value(20))
-            }
-            / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
-              kw("on") kw("update") kw("to") view:relation_name() kw("where") condition:expr(0)
-              kw("do") kw("instead") kw("nothing") {?
-                Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?, condition]).text(name.text).value(13))
             }
             / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
               kw("on") kw("insert") kw("to") view:relation_name() kw("do") kw("instead")

@@ -1027,6 +1027,16 @@ impl Relation {
 }
 
 impl Resolver<'_, '_> {
+    pub fn statement_rule(self, oid: Oid, event: crate::TriggerEvent) -> Result<Option<crate::StatementRule<Oid>>> {
+        let code = crate::rule::event_code(event)?;
+        for rule in self.reader.children::<Rewrite>(Oid(2693), oid)? {
+            if rule.ev_type == code && rule.ev_enabled == "O" && rule.ev_action.starts_with("STMT ") {
+                return Ok(Some(crate::rule::StoredStatementRule::load(self.reader, &rule)?.0));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn table_update_rule(self, oid: Oid, event: crate::TriggerEvent) -> Result<Option<crate::ViewRule>> {
         let code = match event {
             crate::TriggerEvent::Delete => "4", crate::TriggerEvent::Insert => "3",

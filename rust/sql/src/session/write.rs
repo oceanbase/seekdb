@@ -854,6 +854,7 @@ impl Session {
             notice,
             references: Default::default(),
             update_rule: None,
+            statement_filter: None,
             suppress: Vec::new(),
             after_rows: Vec::new(),
             merge: false,
@@ -958,7 +959,51 @@ impl Session {
             ModifyTarget::View(_) => None,
         };
         let target = plan.target.table.destination(relation.as_ref())?;
-        let _active = self.use_relation(target.oid());
+        let source_oid = target.oid();
+        let _active = self.use_relation(source_oid);
+        let mut statement = None;
+        if let Target::Table(table) = target {
+            if table.has_rules {
+                let event = plan.event();
+                statement = access.resolver()?.statement_rule(table.oid(), event)?;
+                if let Some(rule) = &statement {
+                    if self.rewriting.borrow().contains(&(table.oid(), event)) {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_OBJECT_DEFINITION,
+                            format!(r#"infinite recursion detected in rules for relation "{}""#, table.name)).into());
+                    }
+                    if rule.instead && plan.returning.is_some() { return Err(sql_error::unsupported()); }
+                    if rule.condition.is_some() || event == catalog::TriggerEvent::Insert && !rule.actions.is_empty() {
+                        let mut filter = crate::rows::write::StatementFilter {
+                            old: false, expr: None, instead: rule.instead, matched: 0,
+                        };
+                        if let Some((old, expr)) = &rule.condition {
+                            let mut expr = expr.clone();
+                            if *old {
+                                table.virtual_columns().expand_row(&mut expr);
+                            } else {
+                                access.resolver()?.rule_new_columns(table)?.expand_row(&mut expr);
+                            }
+                            for oid in expr.called_functions() { access.resolver()?.require_execute(oid)?; }
+                            let ids = table.codec().columns().iter().map(|col| col.id).collect::<Vec<_>>();
+                            filter.old = *old;
+                            filter.expr = Some(codegen::row_expression(&expr, &ids)?);
+                        }
+                        writer.statement_filter = Some(filter);
+                    } else {
+                        self.run_statement_actions(access, writer, control, pending, table.oid(), rule, 1)?;
+                        if rule.instead {
+                            let tag = match plan.target.kind {
+                                crate::WriteKind::Insert => "INSERT",
+                                crate::WriteKind::Update => "UPDATE",
+                                crate::WriteKind::Delete => "DELETE",
+                            };
+                            return Ok(WriteResult { reply: Reply::Command(tag, Some(0)), returned: None, settings: None });
+                        }
+                        statement = None;
+                    }
+                }
+            }
+        }
         writer.transitions = Default::default();
         let insert = matches!(plan.target.kind, crate::WriteKind::Insert);
         let mut rules = if let Target::Table(table) = target {
@@ -972,20 +1017,27 @@ impl Session {
         if !insert && !rules.is_empty() {
             plan.run_rules(access, writer, target, control, pending, input, &mut rules)?;
         }
+        let replaced = statement.as_ref().is_some_and(|rule| rule.instead && rule.condition.is_none());
         let events = plan.events(target);
-        after.begin(writer, target, &events, pending)?;
+        if !replaced { after.begin(writer, target, &events, pending)?; }
         writer.merge = merging;
-        let result = if merging {
+        let mut result = if merging {
             self.execute_merge(access, writer, control, pending, after, plan, relation.as_ref(), input, &events)?
         } else {
             self.execute_action(access, writer, control, pending, after, plan, relation.as_ref(), input, ActionRows::Write)?
         };
-        after.submit(writer, plan.target.table.destination(relation.as_ref())?, &events, pending)?;
+        if !replaced { after.submit(writer, plan.target.table.destination(relation.as_ref())?, &events, pending)?; }
         if insert && (!rules.is_empty() || !plan.target.also.is_empty()) {
             // Each product query owns its statement triggers. INSERT's
             // original query runs first; UPDATE and DELETE run last.
             std::mem::take(after).finish(access, writer, pending)?;
             plan.run_rules(access, writer, plan.target.table.destination(relation.as_ref())?, control, pending, input, &mut rules)?;
+        }
+        if let Some(rule) = statement {
+            let matches = writer.statement_filter.take().map_or(1, |filter| filter.matched);
+            std::mem::take(after).finish(access, writer, pending)?;
+            let count = self.run_statement_actions(access, writer, control, pending, source_oid, &rule, matches)?;
+            if replaced && insert { result.reply = Reply::Command("INSERT", Some(count)); }
         }
         Ok(result)
     }

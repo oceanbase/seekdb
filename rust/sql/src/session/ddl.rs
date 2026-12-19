@@ -815,6 +815,10 @@ impl Session {
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
                 support::execute(ddl, resolver, syntax, self.search_path(), notices)?
             }
+            StatementRule(rule) => {
+                self.create_statement_rule(ddl, rule)?;
+                "CREATE RULE"
+            }
             ViewRule(rule) => {
                 self.create_view_rule(ddl, rule)?;
                 "CREATE RULE"

@@ -65,7 +65,7 @@ mod foreign_key;
 pub use foreign_key::{ConstraintTiming, ForeignKey, ForeignKeySpec, ReferenceAction, ReferenceEvents, ReferenceFailure};
 pub use index_keys::{ColumnKey, IndexExpression, IndexPart, compile_index_predicate, compile_parts};
 mod rule;
-pub use rule::{ViewRule, RuleOutput, ImageExpression, InsertField, InsertProjection, RowRule, RuleTarget};
+pub use rule::{StatementAction, StatementRule, ViewRule, RuleOutput, ImageExpression, InsertField, InsertProjection, RowRule, RuleTarget};
 mod view;
 pub use view::{SystemView, ViewCheckOption, ViewColumn, ViewMapping};
 pub use catalog_types::Oid;
