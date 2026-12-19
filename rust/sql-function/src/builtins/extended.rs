@@ -248,39 +248,6 @@ fn shift_timestamp(
     Ok(ScalarValue::bigint(result))
 }
 
-fn apply_convert_to(
-    value: ScalarValue,
-    encoding: ScalarValueView<'_>,
-) -> Result<ScalarValue, Error> {
-    use sql_error::{Diagnostic, SqlState};
-    use sql_types::postgres::Encoding;
-    let name = std::str::from_utf8(encoding.as_bytes()?.ok_or(Error::TypeMismatch)?)
-        .map_err(|_| Error::InvalidText)?;
-    match Encoding::parse(name) {
-        // Text already holds validated UTF-8. Neither target interprets bytea escape syntax.
-        Some(Encoding::Utf8 | Encoding::SqlAscii) => Ok(value),
-        Some(Encoding::Latin1) => {
-            let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
-            let input = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
-            let mut output = Vec::with_capacity(bytes.len());
-            for ch in input.chars() {
-                let byte = u8::try_from(ch as u32).map_err(|_| {
-                    let sequence = ch.encode_utf8(&mut [0; 4]).as_bytes().iter()
-                        .map(|byte| format!("0x{byte:02x}")).collect::<Vec<_>>().join(" ");
-                    Error::Function(Box::new(Diagnostic::error(SqlState::UNTRANSLATABLE_CHARACTER,
-                        format!(r#"character with byte sequence {sequence} in encoding "UTF8" has no equivalent in encoding "LATIN1""#))))
-                })?;
-                output.push(byte);
-            }
-            Ok(ScalarValue::binary(output.into()))
-        }
-        None => Err(Error::Function(Box::new(Diagnostic::error(
-            SqlState::INVALID_PARAMETER_VALUE,
-            format!(r#"invalid destination encoding name "{name}""#),
-        )))),
-    }
-}
-
 fn apply_encode(data: &ScalarValue, format: &ScalarValue) -> Result<ScalarValue, Error> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use std::fmt::Write;
@@ -643,10 +610,6 @@ pub(crate) fn jsonb_strip_nulls(call: &FunctionCall<'_>) -> Result<ScalarValue, 
 
 pub(crate) fn power(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     apply_power(call.view(0)?.to_double()?, call.view(1)?.to_double()?)
-}
-
-pub(crate) fn convert_to(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    apply_convert_to(call.value(0)?.clone(), call.view(1)?)
 }
 
 pub(crate) fn sha224(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {

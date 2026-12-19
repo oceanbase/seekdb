@@ -15,6 +15,8 @@
 pub(crate) mod aggregate;
 pub(crate) mod cast;
 mod comparison;
+mod encoding;
+pub(crate) use encoding::{convert_from, convert_to};
 mod xml;
 pub(crate) use xml::{xmlconcat2, xml_is_document};
 mod geometry;

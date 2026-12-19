@@ -171,6 +171,7 @@ macro_rules! builtin_procedures {
             STRING_TO_ARRAY_TEXT_TEXT = 394: string_to_array(TEXT, TEXT) -> TEXT_ARRAY, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StringToArray);
             STRING_TO_ARRAY_TEXT_TEXT_TEXT = 376: string_to_array(TEXT, TEXT, TEXT) -> TEXT_ARRAY, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StringToArray);
             SPLIT_PART = 2088: split_part(TEXT, TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SplitPart);
+            CONVERT_FROM = 1714: convert_from(BYTEA, NAME) -> TEXT, null Strict, Stable, Propagate, scalar(convert_from);
             CONVERT_TO = 1717: convert_to(TEXT, NAME) -> BYTEA, null Strict, Stable, Propagate, scalar(convert_to);
             SHA224 = 3419: sha224(BYTEA) -> BYTEA, null Strict, Immutable, Propagate, scalar(sha224);
             SHA256 = 3420: sha256(BYTEA) -> BYTEA, null Strict, Immutable, Propagate, scalar(sha256);
