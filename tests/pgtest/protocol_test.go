@@ -374,6 +374,31 @@ func TestCopyBatch(t *testing.T) {
 	exchange("ROLLBACK", "ROLLBACK I")
 }
 
+func TestCopyEncoding(t *testing.T) {
+	ctx, c := connect(t)
+	var data bytes.Buffer
+	tag, err := c.CopyTo(ctx, &data, "COPY (SELECT 'é' AS c) TO STDOUT (FORMAT JSON, ENCODING 'LATIN1')")
+	if err != nil || tag.String() != "COPY 1" || data.String() != "{\"c\":\"\xe9\"}\n" {
+		t.Fatalf("encoded JSON %q %v %v", data.Bytes(), tag, err)
+	}
+	if _, err := c.Exec(ctx, "CREATE TEMP TABLE converted (v text)").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	tag, err = c.CopyFrom(ctx, strings.NewReader("\xba\xba\xd7\xd6\n"), "COPY converted FROM STDIN (FORMAT text, ENCODING 'GB18030')")
+	if err != nil || tag.String() != "COPY 1" {
+		t.Fatalf("encoded input %v %v", tag, err)
+	}
+	_, err = c.CopyFrom(ctx, strings.NewReader("ok\n\xe3\x81\x82\n"), "COPY converted FROM STDIN (ENCODING 'EUC_JP')")
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.Code != "22021" || pg.Where != "COPY converted, line 2" {
+		t.Fatalf("invalid input %v %#v", err, pg)
+	}
+	r, err := c.Exec(ctx, "SELECT v FROM converted").ReadAll()
+	if err != nil || len(r) != 1 || len(r[0].Rows) != 1 || string(r[0].Rows[0][0]) != "汉字" {
+		t.Fatalf("stored values %v %v", r, err)
+	}
+}
+
 func TestCopyQuery(t *testing.T) {
 	ctx, c := connect(t)
 	if _, err := c.Exec(ctx, "BEGIN; CREATE TABLE returning_copy (id int, label text)").ReadAll(); err != nil {

@@ -363,7 +363,9 @@ impl Node {
             csv: matches!(self.value, 1 | 2),
             header: self.value == 2,
             json: self.value == 3,
-            quote: &self.children[1..],
+            path: (self.children[1].kind != Kind::Missing).then(|| self.children[1].as_text()),
+            encoding: (self.children[2].kind != Kind::Missing).then(|| self.children[2].as_text()),
+            quote: &self.children[3..],
         })
     }
 
@@ -371,12 +373,14 @@ impl Node {
         let direction = match self.kind {
             Kind::PgCopyFrom if self.children[1].kind == Kind::Missing => CopyDirection::FromStdin,
             Kind::PgCopyFrom => CopyDirection::FromFile(self.children[1].as_text()),
-            Kind::PgCopyTo => CopyDirection::ToStdout,
+            Kind::PgCopyTo if self.children[1].kind == Kind::Missing => CopyDirection::ToStdout,
+            Kind::PgCopyTo => CopyDirection::ToFile(self.children[1].as_text()),
             _ => return None,
         };
         Some(CopySyntax {
             table: TableNameSyntax::from_relation(&self.children[0]),
-            columns: &self.children[3..],
+            columns: &self.children[4..],
+            encoding: (self.children[3].kind != Kind::Missing).then(|| self.children[3].as_text()),
             filter: (self.children[2].kind != Kind::Missing).then_some(&self.children[2]),
             json: self.value == 3,
             csv: matches!(self.value, 1 | 2),
@@ -3109,10 +3113,13 @@ pub enum CopyDirection<'a> {
     FromStdin,
     FromFile(&'a [u8]),
     ToStdout,
+    ToFile(&'a [u8]),
 }
 
 pub struct CopyQuerySyntax<'a> {
     pub query: &'a Node,
+    pub path: Option<&'a [u8]>,
+    pub encoding: Option<&'a [u8]>,
     pub csv: bool,
     pub header: bool,
     pub json: bool,
@@ -3123,6 +3130,7 @@ pub struct CopySyntax<'a> {
     pub table: TableNameSyntax<'a>,
     pub columns: &'a [Node],
     pub direction: CopyDirection<'a>,
+    pub encoding: Option<&'a [u8]>,
     pub filter: Option<&'a Node>,
     pub json: bool,
     pub csv: bool,

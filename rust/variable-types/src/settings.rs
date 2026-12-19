@@ -361,6 +361,10 @@ impl Key {
         if self == Self::ClientEncoding {
             return match text.to_ascii_uppercase().replace('-', "").as_str() {
                 "UTF8" | "UNICODE" => Ok(Value::Text(Cow::Borrowed("UTF8"))),
+                "LATIN1" | "ISO88591" => Ok(Value::Text(Cow::Borrowed("LATIN1"))),
+                "EUCJP" | "EUC_JP" => Ok(Value::Text(Cow::Borrowed("EUC_JP"))),
+                "EUCKR" | "EUC_KR" => Ok(Value::Text(Cow::Borrowed("EUC_KR"))),
+                "GB18030" => Ok(Value::Text(Cow::Borrowed("GB18030"))),
                 _ => Err(invalid()),
             };
         }

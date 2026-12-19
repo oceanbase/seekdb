@@ -23,7 +23,7 @@ use executor::plan::write::WriteOperation;
 use parser::{CopyDirection, CopySyntax};
 use query::{Assignment, AssignmentValue, BoundParameter, BoundWrite, CatalogColumnId, Expr};
 use sql_error::{Diagnostic, SqlState};
-use sql_types::{Oid, SqlType};
+use sql_types::{Oid, SqlType, postgres::Encoding};
 use std::io::{BufRead, Seek, Write};
 
 /// A CSV record can span several lines. Preserve its boundary for CopyData.
@@ -65,6 +65,9 @@ struct QueryCopy {
     csv: bool,
     header: bool,
     quote: Vec<Vec<u8>>,
+    json: bool,
+    encoding: Encoding,
+    path: Option<String>,
 }
 
 struct TableCopy {
@@ -74,6 +77,7 @@ struct TableCopy {
     predicate: Option<std::sync::Arc<scalar::PhysicalExpr>>,
     csv: bool,
     header: bool,
+    encoding: Encoding,
     details: crate::diagnostic::RowDetails,
     insert: Option<WriteOperation>,
     path: Option<String>,
@@ -89,7 +93,7 @@ impl CopyRequest {
     pub fn path(&self) -> Option<&str> {
         match &self.operation {
             Operation::Table(copy) => copy.path.as_deref(),
-            Operation::Query(_) => None,
+            Operation::Query(copy) => copy.path.as_deref(),
         }
     }
 }
@@ -182,7 +186,37 @@ fn fields(schema: &[catalog_types::Column], table: &str, columns: &[parser::Node
         .collect()
 }
 
+fn emit_record(sink: &mut impl CopyOutput, encoding: Encoding, bytes: &[u8]) -> error::Result<()> {
+    if matches!(encoding, Encoding::Utf8 | Encoding::SqlAscii) {
+        sink.record(bytes)?;
+    } else {
+        let encoded = sql_function::conversion::encode_text(encoding, std::str::from_utf8(bytes)?)
+            .map_err(scalar::Error::from)?;
+        sink.record(&encoded)?;
+    }
+    Ok(())
+}
+
 impl Session {
+    fn copy_encoding(&self, encoding: Option<&[u8]>) -> error::Result<Encoding> {
+        let name = match encoding {
+            Some(name) => std::str::from_utf8(name)?,
+            None => match self.settings.get(super::Key::ClientEncoding) {
+                Some(super::Setting::Text(name)) => name.as_ref(),
+                _ => return Err(sql_error::invalid_row()),
+            },
+        };
+        Encoding::parse(name).ok_or_else(|| Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+            r#"argument to option "encoding" must be a valid encoding name"#).into())
+    }
+
+    fn copy_path(&self, path: &[u8]) -> error::Result<String> {
+        if !self.execution_settings().superuser() {
+            return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE, "permission denied to COPY file").into());
+        }
+        Ok(std::str::from_utf8(path)?.to_owned())
+    }
+
     pub(super) fn prepare_copy_query(
         &mut self, copy: parser::CopyQuerySyntax<'_>, source: &[u8], settings: crate::CompileSettings,
     ) -> error::Result<Reply> {
@@ -195,12 +229,11 @@ impl Session {
         if !copy.csv && !copy.quote.is_empty() {
             return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "COPY FORCE_QUOTE requires CSV mode").into());
         }
-        if copy.json {
-            return Err(sql_error::unsupported());
-        }
         let operation = Operation::Query(QueryCopy {
             node: copy.query.copy_subtree(), source: source.to_vec(), settings,
-            csv: copy.csv, header: copy.header,
+            csv: copy.csv, header: copy.header, json: copy.json,
+            encoding: self.copy_encoding(copy.encoding)?,
+            path: copy.path.map(|path| self.copy_path(path)).transpose()?,
             quote: copy.quote.iter().map(|n| n.as_text().to_vec()).collect(),
         });
         self.begin_copy(|_| Ok(operation))
@@ -230,7 +263,7 @@ impl Session {
             schema: syntax.table.schema.map(parser::Node::as_text),
         };
         let (table, fields, columns, rights, details) = match syntax.direction {
-            CopyDirection::ToStdout => {
+            CopyDirection::ToStdout | CopyDirection::ToFile(_) => {
                 let (table, reads) = access.copy_source(source)?;
                 if table.is_partitioned() {
                     let mut report = Diagnostic::error(
@@ -337,12 +370,13 @@ impl Session {
             None
         };
         let path = match syntax.direction {
-            CopyDirection::FromFile(path) => Some(std::str::from_utf8(path)?.to_owned()),
+            CopyDirection::FromFile(path) | CopyDirection::ToFile(path) => Some(self.copy_path(path)?),
             _ => None,
         };
         Ok(TableCopy {
             details,
             json: syntax.json,
+            encoding: self.copy_encoding(syntax.encoding)?,
             predicate,
             csv: syntax.csv,
             header: syntax.header,
@@ -418,7 +452,7 @@ impl Session {
             let mut count = 0;
             if copy.header {
                 csv::write_header(copy.fields.iter().map(|f| table.codec().columns()[f.slot].name.as_slice()), output)?;
-                sink.record(output)?;
+                emit_record(sink, copy.encoding, output)?;
                 output.clear();
             }
             let functions = super::functions::Calls::new(self, &access);
@@ -439,7 +473,7 @@ impl Session {
                 } else {
                     text::write_row(&copy.fields, copy.csv, row.values(), output)?;
                 }
-                sink.record(output)?;
+                emit_record(sink, copy.encoding, output)?;
                 output.clear();
                 count += 1;
             }
@@ -460,7 +494,7 @@ impl Session {
         let mut fields = None;
         let mut count = 0;
         let mut bytes = Vec::new();
-        let mut emit = |columns: &[crate::SelectColumn], rows: Vec<Vec<values::ScalarValue>>, _: super::ObjectNames<'_>| {
+        let mut emit = |columns: &[crate::SelectColumn], rows: Vec<Vec<values::ScalarValue>>, names: super::ObjectNames<'_>| {
             let output = &mut bytes;
             if fields.is_none() {
                 let mut schema = Vec::with_capacity(columns.len());
@@ -486,15 +520,30 @@ impl Session {
                 }
                 if copy.header {
                     csv::write_header(columns.iter().map(|c| c.name.as_slice()), output)?;
-                    sink.record(output)?;
+                    emit_record(sink, copy.encoding, output)?;
                     output.clear();
                 }
                 fields = Some(schema);
             }
             let schema = fields.as_deref().ok_or_else(sql_error::invalid_row)?;
             for row in rows {
-                text::write_row(schema, copy.csv, &row, output)?;
-                sink.record(output)?;
+                if copy.json {
+                    let access = match names.0 {
+                        Some(super::Labels::Live(access)) => Some(access),
+                        _ => None,
+                    };
+                    output.push(b'{');
+                    for (i, field) in schema.iter().enumerate() {
+                        if i > 0 { output.push(b','); }
+                        serde_json::to_writer(&mut *output, std::str::from_utf8(&columns[i].name)?)?;
+                        let value = super::functions::json_value(access, &row[field.slot], field.ty)?;
+                        write!(output, ":{value}")?;
+                    }
+                    output.extend_from_slice(b"}\n");
+                } else {
+                    text::write_row(schema, copy.csv, &row, output)?;
+                }
+                emit_record(sink, copy.encoding, output)?;
                 output.clear();
                 count += 1;
             }

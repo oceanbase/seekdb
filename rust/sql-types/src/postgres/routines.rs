@@ -217,6 +217,7 @@ pub enum SessionFunction {
     RuleDefinition,
     ObjectDescription,
     ColumnDescription,
+    ReadBinaryFile,
     TableSize,
     CurrentTid,
     RelationFilenode,

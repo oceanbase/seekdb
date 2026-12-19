@@ -58,78 +58,83 @@ impl Calls<'_> {
     }
 
     pub(in crate::session) fn to_json(&self, value: &ScalarValue, ty: Oid) -> error::Result<String> {
-        if value.is_null() {
-            return Ok("null".to_owned());
-        }
-        let text = scalar::postgres_text(value, ty.as_builtin().unwrap_or(Oid::TEXT))
-            .map_err(|_| sql_error::invalid_row())?;
-        self.json_field(
-            ty.as_builtin()
-                .map(Oid::sql_type)
-                .or_else(|| SqlType::opaque(ty, -1, Oid::INVALID))
-                .ok_or_else(sql_error::invalid_row)?,
-            &text,
-        )
+        json_value(Some(self.access), value, ty)
     }
+}
 
-    fn json_field(&self, ty: SqlType, text: &str) -> error::Result<String> {
-        match ty.builtin() {
-            Some(Oid::BOOL) => Ok(match text {
-                "t" | "true" => "true",
-                "f" | "false" => "false",
-                _ => return Err(sql_error::invalid_row()),
+pub(in crate::session) fn json_value(
+    access: Option<&super::Access<'_>>, value: &ScalarValue, ty: Oid,
+) -> error::Result<String> {
+    if value.is_null() {
+        return Ok("null".to_owned());
+    }
+    let text = scalar::postgres_text(value, ty.as_builtin().unwrap_or(Oid::TEXT))
+        .map_err(|_| sql_error::invalid_row())?;
+    json_field(access,
+        ty.as_builtin()
+            .map(Oid::sql_type)
+            .or_else(|| SqlType::opaque(ty, -1, Oid::INVALID))
+            .ok_or_else(sql_error::invalid_row)?,
+        &text,
+    )
+}
+
+fn json_field(access: Option<&super::Access<'_>>, ty: SqlType, text: &str) -> error::Result<String> {
+    match ty.builtin() {
+        Some(Oid::BOOL) => Ok(match text {
+            "t" | "true" => "true",
+            "f" | "false" => "false",
+            _ => return Err(sql_error::invalid_row()),
+        }
+        .to_owned()),
+        Some(Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8)
+            if !matches!(text, "NaN" | "Infinity" | "-Infinity") =>
+        {
+            Ok(text.to_owned())
+        }
+        Some(Oid::JSON | Oid::JSONB) => Ok(text.to_owned()),
+        Some(array) if array.array_element().is_some() => {
+            let element = array.array_element().ok_or_else(sql_error::invalid_row)?;
+            let items = Array::parse(text, array).ok_or_else(sql_error::invalid_row)?;
+            let fields = items
+                .elements
+                .iter()
+                .map(|v| match v {
+                    None => Ok("null".to_owned()),
+                    Some(value) => json_field(access, element.sql_type(), value),
+                })
+                .collect::<error::Result<Vec<_>>>()?;
+            Ok(format!("[{}]", fields.join(",")))
+        }
+        Some(_) => quote(text),
+        None => {
+            let columns = access.ok_or_else(sql_error::unsupported)?
+                .resolver()?
+                .composite_fields(ty.base_type().oid())?;
+            let mut values = values::record::parse(text.as_bytes())
+                .map_err(|_| sql_error::invalid_row())?;
+            if columns.is_empty() && text == "()" {
+                values.clear();
             }
-            .to_owned()),
-            Some(Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8)
-                if !matches!(text, "NaN" | "Infinity" | "-Infinity") =>
-            {
-                Ok(text.to_owned())
+            if columns.len() != values.len() {
+                return Err(sql_error::invalid_row());
             }
-            Some(Oid::JSON | Oid::JSONB) => Ok(text.to_owned()),
-            Some(array) if array.array_element().is_some() => {
-                let element = array.array_element().ok_or_else(sql_error::invalid_row)?;
-                let items = Array::parse(text, array).ok_or_else(sql_error::invalid_row)?;
-                let fields = items
-                    .elements
-                    .iter()
-                    .map(|v| match v {
-                        None => Ok("null".to_owned()),
-                        Some(value) => self.json_field(element.sql_type(), value),
-                    })
-                    .collect::<error::Result<Vec<_>>>()?;
-                Ok(format!("[{}]", fields.join(",")))
-            }
-            Some(_) => quote(text),
-            None => {
-                let columns = self
-                    .access
-                    .resolver()?
-                    .composite_fields(ty.base_type().oid())?;
-                let mut values = values::record::parse(text.as_bytes())
-                    .map_err(|_| sql_error::invalid_row())?;
-                if columns.is_empty() && text == "()" {
-                    values.clear();
-                }
-                if columns.len() != values.len() {
-                    return Err(sql_error::invalid_row());
-                }
-                let fields = columns
-                    .into_iter()
-                    .zip(values)
-                    .map(|((name, ty), value)| {
-                        let output = match value {
-                            None => "null".to_owned(),
-                            Some(bytes) => self.json_field(
-                                ty,
-                                std::str::from_utf8(&bytes)
-                                    .map_err(|_| sql_error::invalid_row())?,
-                            )?,
-                        };
-                        Ok(format!("{}:{output}", quote(&name)?))
-                    })
-                    .collect::<error::Result<Vec<_>>>()?;
-                Ok(format!("{{{}}}", fields.join(",")))
-            }
+            let fields = columns
+                .into_iter()
+                .zip(values)
+                .map(|((name, ty), value)| {
+                    let output = match value {
+                        None => "null".to_owned(),
+                        Some(bytes) => json_field(access,
+                            ty,
+                            std::str::from_utf8(&bytes)
+                                .map_err(|_| sql_error::invalid_row())?,
+                        )?,
+                    };
+                    Ok(format!("{}:{output}", quote(&name)?))
+                })
+                .collect::<error::Result<Vec<_>>>()?;
+            Ok(format!("{{{}}}", fields.join(",")))
         }
     }
 }

@@ -29,6 +29,7 @@ use values::ScalarValue;
 mod format;
 mod input;
 mod json;
+pub(super) use json::json_value;
 mod privilege;
 mod sequence;
 mod tid;
@@ -600,6 +601,14 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 };
                 let granted = resolver.has_role_id(actor, resolve(role)?, text_arg(privilege)?)?;
                 Ok(ScalarValue::bigint(granted.into()))
+            }
+            (ReadBinaryFile, [path]) => {
+                if !self.session.execution_settings().superuser() {
+                    return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
+                        "permission denied for function pg_read_binary_file").into());
+                }
+                let bytes = crate::copy_files::read_binary(text_arg(path)?)?;
+                Ok(ScalarValue::binary(bytes.into()))
             }
             (DatabaseEncoding, []) => Ok(text("UTF8")),
             (EncodingId, [name]) => Ok(ScalarValue::bigint(

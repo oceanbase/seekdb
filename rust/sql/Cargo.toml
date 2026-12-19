@@ -35,6 +35,7 @@ sql-session = { workspace = true }
 sql-types = { workspace = true }
 storage-row = { workspace = true }
 variables = { workspace = true }
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 scalar = { workspace = true, features = ["test-support"] }

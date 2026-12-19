@@ -505,6 +505,7 @@ macro_rules! builtin_procedures {
             OBJ_DESCRIPTION_OID_NAME = 1215: obj_description(OID, NAME) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ObjectDescription);
             OBJ_DESCRIPTION_OID = 1348: obj_description(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ObjectDescription);
             COL_DESCRIPTION = 1216: col_description(OID, INT4) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ColumnDescription);
+            PG_READ_BINARY_FILE = 3828: pg_read_binary_file(TEXT) -> BYTEA, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::ReadBinaryFile);
             PG_RELATION_SIZE = 2325: pg_relation_size(REGCLASS) -> INT8, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::TableSize);
             PG_TABLE_SIZE = 2997: pg_table_size(REGCLASS) -> INT8, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::TableSize);
             PG_RELATION_FILENODE = 2999: pg_relation_filenode(REGCLASS) -> OID, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RelationFilenode);

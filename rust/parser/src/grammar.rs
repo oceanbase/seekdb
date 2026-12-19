@@ -5004,31 +5004,38 @@ peg::parser! {
                     partitions:partitions.unwrap_or_default(),hints:hints.unwrap_or_default(),
                 }.into_node())
             }
-        rule pg_copy_format(to: bool) -> u64 = kw("with")? header:(
-                kw("csv") flag:kw("header")? { if flag.is_some() { 2 } else { 1 } }
-                / enabled(to) "(" _ kw("format") kw("json") ")" _ { 3 }
-                / "(" _ kw("format") kw("csv")
-                    flag:("," _ kw("header") yes:(kw("false") { false } / kw("true") { true })? { yes.unwrap_or(true) })?
-                    ")" _ { if flag.unwrap_or(false) { 2 } else { 1 } }
-            ) { header }
+        rule pg_copy_format(to: bool) -> (u64, Option<Node>) = kw("with")? options:(
+                kw("csv") flag:kw("header")? { (if flag.is_some() { 2 } else { 1 }, None) }
+                / enabled(to) kw("json") { (3, None) }
+                / "(" _ kw("format") format:(kw("csv") { 1 } / kw("text") { 0 } / enabled(to) kw("json") { 3 })
+                    flag:(enabled(format == 1) "," _ kw("header") yes:(kw("false") { false } / kw("true") { true })? { yes.unwrap_or(true) })?
+                    encoding:("," _ kw("encoding") name:string() { name })?
+                    ")" _ { (if flag.unwrap_or(false) { 2 } else { format }, encoding) }
+                / "(" _ kw("encoding") name:string() ")" _ { (0, Some(name)) }
+            ) { options }
+
+        rule pg_copy_output() -> Option<Node>
+            = kw("to") target:(kw("stdout") { None } / path:string() { Some(path) }) { target }
 
         rule pg_copy() -> Node
             = enabled(mode.postgres) kw("copy") "(" _ query:(select_statement() / write_statement()) ")" _
-              kw("to") kw("stdout") format:pg_copy_format(true)?
+              file:pg_copy_output() format:pg_copy_format(true)?
               quote:(kw("force") kw("quote") names:((name:ident() { Node::name(name) }) ++ ("," _)) { names })? {
-                let mut children = vec![query];
+                let (format, encoding) = format.unwrap_or_default();
+                let mut children = vec![query, Node::optional(file), Node::optional(encoding)];
                 children.extend(quote.unwrap_or_default());
-                Node::new(Kind::PgCopyQuery, children).value(format.unwrap_or_default())
+                Node::new(Kind::PgCopyQuery, children).value(format)
             }
             / enabled(mode.postgres) kw("copy") table:relation_name()
             columns:("(" _ names:((name:ident() { Node::name(name) }) ++ ("," _)) ")" _ { names })?
             source:(kw("from") file:(kw("stdin") { None } / path:string() { Some(path) }) { (Kind::PgCopyFrom, file) }
-                / kw("to") kw("stdout") { (Kind::PgCopyTo, None) })
+                / file:pg_copy_output() { (Kind::PgCopyTo, file) })
             format:pg_copy_format(source.0 == Kind::PgCopyTo)?
             filter:(enabled(source.0 == Kind::PgCopyFrom) kw("where") condition:expr(0) { condition })? {?
-                let mut children = vec![Node::relation(table)?, Node::optional(source.1), Node::optional(filter)];
+                let (format, encoding) = format.unwrap_or_default();
+                let mut children = vec![Node::relation(table)?, Node::optional(source.1), Node::optional(filter), Node::optional(encoding)];
                 children.extend(columns.unwrap_or_default());
-                Ok(Node::new(source.0, children).value(format.unwrap_or_default()))
+                Ok(Node::new(source.0, children).value(format))
             }
 
         rule publication_member() -> Node

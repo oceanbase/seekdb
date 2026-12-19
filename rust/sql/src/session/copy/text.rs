@@ -45,6 +45,19 @@ pub(super) fn read_rows(
         if line == br"\." {
             break;
         }
+        if copy.encoding != sql_types::postgres::Encoding::Utf8 {
+            let decoded = sql_function::conversion::decode_bytes(copy.encoding, &line).map_err(|error| {
+                match error {
+                    sql_function::FunctionError::Function(mut report) => {
+                        let number = count + 1 + u64::from(copy.header && !header);
+                        report.context = Some(format!("COPY {}, line {number}", copy.table.target().name()));
+                        error::Error::from(*report)
+                    }
+                    other => error::Error::from(scalar::Error::from(other)),
+                }
+            })?;
+            line = decoded.into_bytes();
+        }
         if std::mem::take(&mut header) { continue; }
         count += 1;
         values.clear();

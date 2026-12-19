@@ -40,8 +40,8 @@ fn import_file(path: &str) -> PgWireResult<File> {
             "permission denied to COPY from file",
         )
     };
-    let root = std::env::var_os("SEEKDB_COPY_ROOT")
-        .map(PathBuf::from)
+    let root = sql::copy_files::export_path(path).and_then(|file| file.parent().map(Path::to_path_buf))
+        .or_else(|| std::env::var_os("SEEKDB_COPY_ROOT").map(PathBuf::from))
         .filter(|root| root.is_absolute())
         .ok_or_else(denied)?;
     let relative = Path::new(path).strip_prefix(&root).map_err(|_| denied())?;
@@ -75,12 +75,57 @@ impl sql::CopyOutput for Export {
     }
 }
 
+struct FileExport {
+    destination: PathBuf,
+    pending: Option<BufWriter<tempfile::NamedTempFile>>,
+}
+
+impl FileExport {
+    fn open(path: &str) -> PgWireResult<Self> {
+        let denied = || errors::error(SqlState::INSUFFICIENT_PRIVILEGE, "permission denied to COPY to file");
+        let destination = sql::copy_files::export_path(path).ok_or_else(denied)?;
+        let file = tempfile::NamedTempFile::new_in(destination.parent().ok_or_else(denied)?)?;
+        Ok(Self { destination, pending: Some(BufWriter::new(file)) })
+    }
+}
+
+impl sql::CopyOutput for FileExport {
+    fn record(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.pending.as_mut().ok_or(io::ErrorKind::BrokenPipe)?.write_all(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        // Publish by rename. Do not truncate an existing file or follow a
+        // link at the destination, even if the name changes during COPY.
+        if let Some(file) = self.pending.take() {
+            file.into_inner().map_err(|e| e.into_error())?
+                .persist(&self.destination).map_err(|e| e.error)?;
+        }
+        Ok(())
+    }
+}
+
 impl QueryHandler {
     pub(super) fn start_copy(
         &self,
         session: &mut Session,
         request: CopyRequest,
     ) -> PgWireResult<Response> {
+        if let Some(path) = request.path().filter(|_| request.input_columns().is_none()) {
+            let mut file = match FileExport::open(path) {
+                Ok(file) => file,
+                Err(error) => {
+                    session.cancel_copy(request).map_err(errors::query_error)?;
+                    return Err(error);
+                }
+            };
+            let export = session.copy_to(request, &mut file).map_err(errors::query_error)?;
+            let mut output = output::Rows::new(&self.output, &Format::UnifiedText, None);
+            for notice in export.leading_notices {
+                output.notice(notice).map_err(errors::query_error)?;
+            }
+            return Ok(Response::Execution(Tag::new("COPY").with_rows(export.rows)));
+        }
         let file = match request.path().map_or_else(
             || tempfile::tempfile().map_err(PgWireError::from),
             import_file,
