@@ -975,6 +975,27 @@ impl Session {
                 }
                 "CREATE TYPE"
             }
+            AddEnumValue { target, label, neighbor, if_absent } => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let name = table_name(target)?;
+                let oid = resolver.type_oid((!name.schema.is_empty()).then_some(name.schema), name.table)?
+                    .ok_or_else(|| catalog::Error::TypeNotFound(name.table.into()))?;
+                if ddl.add_enum_value(oid, label, neighbor, if_absent)?.is_none() {
+                    notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
+                        format!(r#"enum label "{label}" already exists, skipping"#)));
+                }
+                "ALTER TYPE"
+            }
+            RenameEnumValue(target, old, new) => {
+                let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let name = table_name(target)?;
+                let oid = resolver.type_oid((!name.schema.is_empty()).then_some(name.schema), name.table)?
+                    .ok_or_else(|| catalog::Error::TypeNotFound(name.table.into()))?;
+                ddl.rename_enum_value(oid, old, new)?;
+                "ALTER TYPE"
+            }
             CreateEnum(target, labels) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());

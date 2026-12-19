@@ -440,6 +440,8 @@ pub enum NodeKind {
     FunctionArgument,
     CreateBaseType,
     CreateEnum,
+    AddEnumValue,
+    RenameEnumValue,
     CreateRange,
     RangeSubtype,
     RangeSubtypeDiff,

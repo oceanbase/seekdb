@@ -117,6 +117,13 @@ pub(crate) enum DdlStatement<'sql> {
     CreateRange(TableReference<'sql>, &'sql [Node]),
     CreateBaseType(TableReference<'sql>, &'sql [Node]),
     CreateEnum(TableReference<'sql>, &'sql [Node]),
+    AddEnumValue {
+        target: TableReference<'sql>,
+        label: &'sql str,
+        neighbor: Option<(&'sql str, bool)>,
+        if_absent: bool,
+    },
+    RenameEnumValue(TableReference<'sql>, &'sql str, &'sql str),
     AlterDomain(TableReference<'sql>, &'sql Node, DropBehavior),
     CreateDomain(TableReference<'sql>, &'sql Node, Option<&'sql Node>, &'sql [Node]),
     DropType { targets: Vec<TableReference<'sql>>, behavior: DropBehavior, domain: bool, if_exists: bool },
@@ -435,6 +442,7 @@ pub(crate) fn prepare_ddl<'a>(
             )
         }
         NodeKind::CreateBaseType | NodeKind::CreateEnum
+        | NodeKind::AddEnumValue | NodeKind::RenameEnumValue
         | NodeKind::CreateRange
         | NodeKind::AlterDomain
         | NodeKind::CreateDomain
@@ -462,6 +470,14 @@ pub(crate) fn prepare_ddl<'a>(
                 DdlStatement::CreateRange(target, elements)
             } else if node.kind() == NodeKind::CreateBaseType {
                 DdlStatement::CreateBaseType(target, elements)
+            } else if let Some((if_absent, after)) = node.enum_add_options() {
+                let label = std::str::from_utf8(elements[0].as_text())?;
+                let neighbor = elements.get(1).map(|n| std::str::from_utf8(n.as_text()))
+                    .transpose()?.map(|name| (name, after));
+                DdlStatement::AddEnumValue { target, label, neighbor, if_absent }
+            } else if node.kind() == NodeKind::RenameEnumValue {
+                DdlStatement::RenameEnumValue(target, std::str::from_utf8(elements[0].as_text())?,
+                    std::str::from_utf8(elements[1].as_text())?)
             } else if node.kind() == NodeKind::CreateEnum {
                 DdlStatement::CreateEnum(target, elements)
             } else if node.kind() == NodeKind::AlterDomain {

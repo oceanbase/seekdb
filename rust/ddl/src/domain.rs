@@ -88,6 +88,16 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_range(name, spec)?))
     }
 
+    pub fn add_enum_value(
+        &self, oid: Oid, label: &str, neighbor: Option<(&str, bool)>, if_absent: bool,
+    ) -> error::Result<Option<Oid>> {
+        self.execute(|catalog| Ok(catalog.add_enum_value(oid, label, neighbor, if_absent)?))
+    }
+
+    pub fn rename_enum_value(&self, oid: Oid, old: &str, new: &str) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.rename_enum_value(oid, old, new)?))
+    }
+
     pub fn create_enum(&self, name: TableName<'_>, labels: &[&str]) -> error::Result<()> {
         self.execute(|catalog| Ok(catalog.stage_enum(name, labels)?))
     }

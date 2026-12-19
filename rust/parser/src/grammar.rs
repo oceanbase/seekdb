@@ -3847,6 +3847,21 @@ peg::parser! {
                 nodes.extend(action.1);
                 Ok(Node::new(Kind::AlterSqlFunction, nodes).value(action.0))
             }
+            / enabled(mode.postgres) kw("alter") kw("type") name:relation_name()
+                kw("add") kw("value") absent:if_not_exists()? label:string()
+                place:(after:(kw("before") { false } / kw("after") { true }) neighbor:string() { (after, neighbor) })? {?
+                let mut children = vec![Node::relation(name)?, label];
+                let mut flags = u64::from(absent.is_some());
+                if let Some((after, neighbor)) = place {
+                    flags |= u64::from(after) << 1;
+                    children.push(neighbor);
+                }
+                Ok(Node::new(Kind::AddEnumValue, children).value(flags))
+            }
+            / enabled(mode.postgres) kw("alter") kw("type") name:relation_name()
+                kw("rename") kw("value") old:string() kw("to") new:string() {?
+                Ok(Node::new(Kind::RenameEnumValue, vec![Node::relation(name)?, old, new]))
+            }
             / enabled(mode.postgres) kw("alter") kind:(kw("type") { Kind::RenameType } / kw("domain") { Kind::RenameDomain })
                 name:relation_name() kw("rename") kw("to") dest:ident() {?
                 Ok(Node::new(kind, vec![Node::relation(name)?, Node::name(dest)]))

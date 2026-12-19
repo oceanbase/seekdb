@@ -1533,10 +1533,14 @@ impl Node {
         })
     }
 
+    pub fn enum_add_options(&self) -> Option<(bool, bool)> {
+        (self.kind == Kind::AddEnumValue).then_some((self.value & 1 != 0, self.value & 2 != 0))
+    }
+
     pub fn type_statement(&self) -> Option<(TableNameSyntax<'_>, &[Node])> {
         matches!(
             self.kind,
-            Kind::CreateEnum | Kind::CreateBaseType
+            Kind::CreateEnum | Kind::CreateBaseType | Kind::AddEnumValue | Kind::RenameEnumValue
                 | Kind::CreateRange
                 | Kind::CreateDomain
                 | Kind::AlterDomain

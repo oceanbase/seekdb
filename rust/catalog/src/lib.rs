@@ -142,6 +142,10 @@ pub enum Error {
     DuplicateEnumLabel(String),
     #[error(r#"invalid enum label "{0}""#)]
     InvalidEnumLabel(String),
+    #[error(r#"enum label "{0}" already exists"#)]
+    EnumLabelExists(String),
+    #[error(r#""{0}" is not an existing enum label"#)]
+    MissingEnumLabel(String),
     #[error("cannot drop {0} because other objects depend on it")]
     ObjectInUse(String, Vec<Dependent>),
     #[error("invalid catalog")]

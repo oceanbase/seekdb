@@ -365,7 +365,8 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.detail = Some("Labels must be 63 bytes or less.".into());
                 return Ok(report);
             }
-            Catalog::DuplicateEnumLabel(_) => Some(SqlState::DUPLICATE_OBJECT),
+            Catalog::MissingEnumLabel(_) => Some(SqlState::INVALID_PARAMETER_VALUE),
+            Catalog::EnumLabelExists(_) | Catalog::DuplicateEnumLabel(_) => Some(SqlState::DUPLICATE_OBJECT),
             Catalog::TypeNotFound(_) => Some(SqlState::UNDEFINED_OBJECT),
             Catalog::ObjectInUse(_, objects) | Catalog::ObjectsInUse(objects) => {
                 let name = match catalog {
