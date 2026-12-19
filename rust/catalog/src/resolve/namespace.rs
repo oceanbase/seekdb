@@ -287,6 +287,12 @@ impl<'s, 'p> Resolver<'s, 'p> {
         })
     }
 
+    pub fn operator_negator(self, oid: Oid) -> Result<Option<(Oid, String)>> {
+        let link = self.reader.require::<Operator>(oid)?.oprnegate;
+        if link == Oid::INVALID { return Ok(None); }
+        Ok(Some((link, self.reader.require::<Operator>(link)?.oprname)))
+    }
+
     /// Only specialize the known int4 kernel. Other support functions can
     /// define a different partition of the same physical representation.
     pub fn int4_membership(self, ty: Oid, comparison: Oid, negated: bool) -> Result<Option<(Oid, Oid)>> {

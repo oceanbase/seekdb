@@ -18,7 +18,7 @@ use catalog_storage::{ObjectLockKind, ObjectLockMode};
 pub struct OperatorOptions<'a> {
     pub commutes: bool,
     pub merges: bool,
-    pub negator: Option<&'a str>,
+    pub negator: Option<(&'a str, Option<Oid>)>,
 }
 
 impl Operator {
@@ -105,9 +105,14 @@ impl CatalogEdit<'_> {
             return Err(Error::UnsupportedConstraint);
         }
         self.lock_column_types(None, [left, right, p.prorettype].into_iter().collect())?;
-        if let Some(symbol) = options.negator {
-            if symbol == name.table { return Err(Error::UnsupportedConstraint); }
-            let peer = w.read.operator_by_signature(symbol, left, right, ns.oid)?;
+        if let Some((symbol, resolved)) = options.negator {
+            if symbol == name.table && resolved.is_none_or(|peer| peer == oid) {
+                return Err(Error::UnsupportedConstraint);
+            }
+            let peer = match resolved {
+                Some(id) => Some(w.read.require::<Operator>(id)?),
+                None => w.read.operator_by_signature(symbol, left, right, ns.oid)?,
+            };
             if let Some(peer) = peer {
                 self.lock_operator(peer.oid, ObjectLockMode::AccessExclusive)?;
                 if (peer.oprnegate != Oid::INVALID && peer.oprnegate != oid)

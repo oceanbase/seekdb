@@ -162,7 +162,23 @@ pub(super) fn binary_operator(
             if negator.is_some_and(|n| !n.schema.is_empty() && n.schema != target.schema) {
                 return Err(sql_error::unsupported());
             }
-            let options = catalog::OperatorOptions { commutes, merges, negator: negator.map(|n| n.table) };
+            // Resolve references on the search path before reserving a local
+            // shell. A reciprocal link may already belong to another pair.
+            let negator = if let Some(peer) = negator {
+                let existing = resolver.operator_oid((!peer.schema.is_empty()).then_some(peer.schema),
+                    peer.table, left.oid(), right.oid())?;
+                if let Some(id) = existing {
+                    if let Some((linked, other)) = resolver.operator_negator(id)? {
+                        let current = resolver.operator_oid(Some(target.schema), target.table, left.oid(), right.oid())?;
+                        if current != Some(linked) {
+                            return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
+                                format!("negator operator {} is already the negator of operator {other}", peer.table)).into());
+                        }
+                    }
+                }
+                Some((peer.table, existing))
+            } else { None };
+            let options = catalog::OperatorOptions { commutes, merges, negator };
             ddl.create_operator(target, left.oid(), right.oid(), proc, options)?;
             Ok("CREATE OPERATOR")
         }
