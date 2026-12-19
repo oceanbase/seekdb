@@ -26,6 +26,7 @@ use sql_types::postgres::{Encoding, routines::SessionFunction};
 use std::cell::{OnceCell, RefCell};
 use values::ScalarValue;
 
+mod format;
 mod input;
 mod json;
 mod privilege;
@@ -73,36 +74,6 @@ fn quote_value(value: &str) -> String {
     }
 }
 
-fn format_sql(pattern: &str, args: &[Option<String>]) -> error::Result<String> {
-    let mut chars = pattern.chars();
-    let mut args = args.iter();
-    let mut out = String::new();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
-            continue;
-        }
-        let kind = chars.next();
-        if kind == Some('%') {
-            out.push('%');
-            continue;
-        }
-        let arg = args.next().ok_or_else(|| Diagnostic::error(
-            SqlState::INVALID_PARAMETER_VALUE, "too few arguments for format()",
-        ))?;
-        match (kind, arg) {
-            (Some('s'), value) => out.push_str(value.as_deref().unwrap_or("")),
-            (Some('I'), None) => return Err(Diagnostic::error(
-                SqlState::NULL_VALUE_NOT_ALLOWED, "null values cannot be formatted as an SQL identifier",
-            ).into()),
-            (Some('I'), Some(name)) => out.push_str(&sql_types::postgres::identifier::quote(name.clone())),
-            (Some('L'), Some(value)) => out.push_str(&quote_value(value)),
-            (Some('L'), None) => out.push_str("NULL"),
-            _ => return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "invalid format argument").into()),
-        }
-    }
-    Ok(out)
-}
 
 fn backend_ids(array: &str) -> error::Result<Vec<u32>> {
     let items = array
@@ -592,9 +563,9 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
             }
             (Format, [pattern, values @ ..]) => {
                 let args = values.iter().map(|value| {
-                    (!value.is_null()).then(|| text_arg(value).map(str::to_owned)).transpose()
+                    (!value.is_null()).then(|| text_arg(value)).transpose()
                 }).collect::<error::Result<Vec<_>>>()?;
-                Ok(text(format_sql(text_arg(pattern)?, &args)?))
+                Ok(text(format::format_sql(text_arg(pattern)?, &args)?))
             }
             (CatalogVisible(class), [id]) => {
                 let visible = self.access.resolver()?.catalog_visible(class, oid_arg(id)?)?;

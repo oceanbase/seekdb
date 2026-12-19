@@ -1,0 +1,6 @@
+quoted	mixed
+>>      '你好'<< ok	abc      3
+wide	no_width
+       λ	foo bar
+identifiers	blank
+"select"/'it''s'	[   ]

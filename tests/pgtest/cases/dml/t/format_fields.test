@@ -1,0 +1,18 @@
+--disable_query_log
+select format('>>%2$*1$L<< %s',10,'你好','ok') as quoted, format('%2$*s %s',-8,'abc',3) as mixed;
+select format('%*s', '0x8', 'λ') as wide, format('%2$*1$s %s',null::int, 'foo','bar') as no_width;
+select format('%--5I/%L', 'select', 'it''s') as identifiers, format('[%-3s]',null) as blank;
+--error 22023
+select format('%*2s',4);
+--error 22023
+select format('%*0$s',4);
+--error 22003
+select format('%2147483648s',1);
+--error 22003
+select format('%*s',-2147483648,1);
+--error 22P02
+select format('%*s','bad',1);
+--error 22023
+select format('%雪');
+--error 22004
+select format('%I',null);
