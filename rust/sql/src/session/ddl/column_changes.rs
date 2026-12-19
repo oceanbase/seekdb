@@ -304,16 +304,23 @@ impl Session {
                 let local = root || locked.target.ordinary();
                 let mut expressions = self.table_expressions(owner, resolver, edits.generated,
                     if local { edits.checks } else { Vec::new() })?;
-                // Errors in a stored expression refer to the definition, not the ALTER statement.
+                // The ALTER rewrite binds row definitions separately from the client
+                // statement. Only the USING expression retains client offsets.
+                let definition_error = |error: error::Error| match error.downcast::<sql_error::LocatedDiagnostic>() {
+                    Ok(located) => located.diagnostic.into(),
+                    Err(error) => error,
+                };
+                expressions.checks = expressions.checks.into_iter().map(|change| match change {
+                    ddl::CheckChange::Add { name, state, no_inherit, bind } => ddl::CheckChange::Add {
+                        name, state, no_inherit,
+                        bind: Box::new(move |table| bind(table).map_err(definition_error)),
+                    },
+                    other => other,
+                }).collect();
                 expressions.generated = expressions.generated.into_iter().map(|item| {
                     ddl::GeneratedColumn {
                         name: item.name,
-                        bind: Box::new(move |table, slot| (item.bind)(table, slot).map_err(|error| {
-                            match error.downcast::<sql_error::LocatedDiagnostic>() {
-                                Ok(located) => located.diagnostic.into(),
-                                Err(error) => error,
-                            }
-                        })),
+                        bind: Box::new(move |table, slot| (item.bind)(table, slot).map_err(definition_error)),
                     }
                 }).collect();
                 // Index expressions are rebound against the new layout before
@@ -327,7 +334,7 @@ impl Session {
                     for column in &mut metadata.columns {
                         column.generated |= generated.contains(&column.name.as_slice());
                     }
-                    self.bind_row_expression(name, resolver, metadata, syntax.root(), usage)
+                    self.bind_row_expression(name, resolver, metadata, syntax.root(), usage).map_err(definition_error)
                 });
                 if local {
                     for command in &actions.commands {
