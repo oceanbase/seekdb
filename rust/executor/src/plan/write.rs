@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use super::PrimaryKeySelection;
 
+#[derive(Clone)]
 pub enum WriteValue {
     Expression(Arc<PhysicalExpr>),
     ArrayElements {
@@ -26,6 +27,7 @@ pub enum WriteValue {
     NextValue,
 }
 
+#[derive(Clone)]
 pub struct Assignment {
     pub slot: InputSlot,
     pub value: WriteValue,

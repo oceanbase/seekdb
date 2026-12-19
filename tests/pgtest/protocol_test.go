@@ -456,6 +456,37 @@ func TestCopyPartitions(t *testing.T) {
 	}
 }
 
+func TestCopyDefaults(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "CREATE TEMP TABLE markers (i int, v text default 'fallback', w int default 7); CREATE TEMP TABLE sized (v varchar(2) default 'long', i int)").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range []struct{ sql, data string }{
+		{"COPY markers (v,i,w) FROM STDIN (DEFAULT 'D')", "D\t1\t8\nvalue\t2\tD\n\\D\t3\t1\n"},
+		{"COPY markers (i,v) FROM STDIN (FORMAT CSV, DEFAULT 'D')", "4,D\n5,\"D\"\n"},
+		{"COPY sized FROM STDIN", "ok\t1\n"},
+	} {
+		if _, err := c.CopyFrom(ctx, strings.NewReader(sample.data), sample.sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, sample := range []struct{ sql, data, code string }{
+		{"COPY markers FROM STDIN (DEFAULT 'D')", "6\tx\t1\nD\ty\t2\n", "22P04"},
+		{"COPY sized (i) FROM STDIN", "2\n", "22001"},
+		{"COPY sized FROM STDIN (DEFAULT 'D')", "ok\t3\n", "22001"},
+	} {
+		_, err := c.CopyFrom(ctx, strings.NewReader(sample.data), sample.sql)
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != sample.code {
+			t.Fatalf("%s: %#v", sample.sql, err)
+		}
+	}
+	var out bytes.Buffer
+	if _, err := c.CopyTo(ctx, &out, "COPY (SELECT i,v,w FROM markers ORDER BY i) TO STDOUT CSV"); err != nil || out.String() != "1,fallback,8\n2,value,7\n3,D,1\n4,fallback,7\n5,D,7\n" {
+		t.Fatalf("markers %q %v", out.String(), err)
+	}
+}
+
 func TestCopyErrors(t *testing.T) {
 	var notices []string
 	ctx, c := connectNotices(t, func(_ *pgconn.PgConn, n *pgconn.Notice) {

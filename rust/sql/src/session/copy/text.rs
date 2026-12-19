@@ -25,10 +25,11 @@ pub(super) fn read_rows(
     source: &mut impl BufRead,
     session: &Session,
     progress: &super::CopyActivity,
-    mut insert: impl FnMut(&[ScalarValue]) -> error::Result<()>,
+    mut insert: impl FnMut(&[ScalarValue], &[usize]) -> error::Result<()>,
 ) -> error::Result<u64> {
     let mut line = Vec::new();
     let mut values = Vec::with_capacity(copy.fields.len());
+    let mut markers = Vec::new();
     let mut count = 0;
     let mut errors = 0u64;
     let options = &copy.options;
@@ -82,6 +83,7 @@ pub(super) fn read_rows(
             continue;
         }
         values.clear();
+        markers.clear();
         let mut failed = false;
         let mut soft_error = |name: &str, raw: &[u8]| {
             failed = true;
@@ -94,7 +96,7 @@ pub(super) fn read_rows(
                 session.notices.borrow_mut().push(notice);
             }
         };
-        if let Err(error) = parse(copy, resolver, &line, &mut values, &mut soft_error) {
+        if let Err(error) = parse(copy, resolver, &line, &mut values, &mut markers, &mut soft_error) {
             let mut diagnostic = error.downcast::<Diagnostic>()?;
             let location = format!("COPY {}, line {}", copy.table.target().name(), number);
             let context = diagnostic
@@ -118,7 +120,7 @@ pub(super) fn read_rows(
             }
         }
         count += 1;
-        if let Err(error) = insert(&values) {
+        if let Err(error) = insert(&values, &markers) {
             // Preserve non-SQL failures for transaction retry and recovery.
             let mut diagnostic = error.downcast::<Diagnostic>()?;
             let text = String::from_utf8_lossy(&line);
@@ -193,6 +195,7 @@ fn parse(
     resolver: catalog::Resolver<'_, '_>,
     line: &[u8],
     values: &mut Vec<ScalarValue>,
+    markers: &mut Vec<usize>,
     soft_error: &mut impl FnMut(&str, &[u8]),
 ) -> error::Result<()> {
     let mut rest = Some(line);
@@ -217,6 +220,18 @@ fn parse(
         let name = || String::from_utf8_lossy(&copy.table.target().columns()[field.slot].name);
         let (raw, mut data) = decoded.next().ok_or_else(|| Diagnostic::error(
             SqlState::BAD_COPY_FILE_FORMAT, format!(r#"missing data for column "{}""#, name())))?;
+        if copy.options.default.as_deref() == Some(raw) {
+            let index = values.len();
+            if copy.insert.as_ref().is_none_or(|plan| plan.defaults[index].is_none()) {
+                let mut report = Diagnostic::error(SqlState::BAD_COPY_FILE_FORMAT,
+                    "unexpected default marker in COPY data");
+                report.detail = Some(format!(r#"Column "{}" has no default value."#, name()));
+                return Err(report.into());
+            }
+            markers.push(index);
+            values.push(ScalarValue::NULL);
+            continue;
+        }
         if copy.options.csv {
             if data.is_none() && field.force_not_null {
                 data = Some(copy.options.null.clone());

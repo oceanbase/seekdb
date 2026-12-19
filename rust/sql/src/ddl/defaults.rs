@@ -65,8 +65,11 @@ pub(crate) fn current(
         return Ok(None);
     };
     let program = super::compile_assignment(&assigned, &[], column)?;
-    // Check string input at definition time, without evaluating volatile defaults.
-    if value.map(parser::default_source).and_then(Node::literal)
+    // Type input runs at definition time. Character length restrictions
+    // apply at assignment, when the default is actually needed.
+    let bounded = column.sql_type.as_ref().is_some_and(|ty|
+        !ty.is_domain() && (ty.is_char() || ty.is_varchar()) && ty.max_chars().is_some());
+    if !bounded && value.map(parser::default_source).and_then(Node::literal)
         .is_some_and(|v| v.kind == parser::LiteralKind::String) {
         program.evaluate(&[])?;
     }

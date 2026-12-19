@@ -71,6 +71,7 @@ pub(super) struct Options {
     pub quote: u8,
     pub escape: u8,
     pub null: Vec<u8>,
+    pub default: Option<Vec<u8>>,
     pub force_quote: Columns,
     pub force_null: Columns,
     pub force_not_null: Columns,
@@ -214,7 +215,7 @@ impl Options {
         }
         let freeze = args.contains_key("freeze") && flag(&word("freeze", "true"))
             .ok_or_else(|| invalid("freeze requires a Boolean value"))?;
-        if binary || ["default", "convert_selectively"].iter().any(|name| args.contains_key(name)) {
+        if binary || args.contains_key("convert_selectively") {
             return Err(sql_error::unsupported());
         }
         Ok(Self {
@@ -225,6 +226,7 @@ impl Options {
             verbose: word("log_verbosity", "default") == "verbose",
             silent: word("log_verbosity", "default") == "silent",
             csv, json, header, match_header, force_array, freeze, delimiter, quote, escape, null: null.to_vec(),
+            default: raw("default").map(<[u8]>::to_vec),
             force_quote: Columns::parse(args.get("force_quote"))?,
             force_null: Columns::parse(args.get("force_null"))?,
             force_not_null: Columns::parse(args.get("force_not_null"))?,

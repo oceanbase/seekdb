@@ -22,7 +22,7 @@ use super::{Reply, Session, TransactionCommand, trigger::Target, write::ViewRows
 use crate::write::{ModifyTarget, ViewCommand};
 use catalog::{Relation, TriggerEvent};
 use catalog_types::ColumnVisibility;
-use executor::plan::write::WriteOperation;
+use executor::plan::write::{Assignment as WriteAssignment, WriteOperation, WriteValue};
 use parser::{CopyDirection, CopySyntax};
 use query::{Assignment, AssignmentValue, BoundParameter, BoundWrite, CatalogColumnId, Expr};
 use sql_error::{Diagnostic, SqlState};
@@ -71,13 +71,19 @@ struct QueryCopy {
     path: Option<String>,
 }
 
+struct CopyInsert {
+    row: Vec<WriteAssignment>,
+    // Indexed by input position, independent of the target column order.
+    defaults: Vec<Option<WriteValue>>,
+}
+
 struct TableCopy {
     table: ModifyTarget<Relation>,
     fields: Vec<Field>,
     options: Options,
     predicate: Option<std::sync::Arc<scalar::PhysicalExpr>>,
     details: crate::diagnostic::RowDetails,
-    insert: Option<WriteOperation>,
+    insert: Option<CopyInsert>,
     path: Option<String>,
 }
 impl CopyRequest {
@@ -102,12 +108,16 @@ impl TableCopy {
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
         session: &Session, progress: &CopyActivity,
     ) -> error::Result<u64> {
-        let Some(WriteOperation::Insert { rows, .. }) = &self.insert else {
+        let Some(plan) = &self.insert else {
             return Err(sql_error::invalid_row());
         };
         let mut count = 0;
-        text::read_rows(self, resolver, source, session, progress, |values| {
-            let (_, written) = executor::execute_insert(rows, values, writer, target, eval, control,
+        let mut row = plan.row.clone();
+        text::read_rows(self, resolver, source, session, progress, |values, markers| {
+            for &i in markers {
+                row[i].value.clone_from(plan.defaults[i].as_ref().ok_or_else(sql_error::invalid_row)?);
+            }
+            let (_, written) = executor::execute_insert(std::slice::from_ref(&row), values, writer, target, eval, control,
                 |writer, row| {
                     if let Some(predicate) = &self.predicate {
                         let test = predicate.evaluate_with_values(row, &[], eval)?;
@@ -124,6 +134,9 @@ impl TableCopy {
                     let table = self.table.target();
                     crate::diagnostic::with_assignment_columns(e, table.name(), table.columns())
                 })?;
+            for &i in markers {
+                row[i].value.clone_from(&plan.row[i].value);
+            }
             progress.advance(0, written, 0, 0);
             count += written;
             Ok(())
@@ -366,11 +379,37 @@ impl Session {
                     }
                 })
                 .collect();
+            // An empty VALUES row lowers all defaults, including supplied
+            // columns which can switch to DEFAULT on a per-record basis.
+            let mut rows = vec![assignments];
+            if options.default.is_some() { rows.push(Vec::new()); }
             let plan = codegen::plan_write(
-                BoundWrite::Insert { rows: vec![assignments], on_conflict_do_nothing: false }, &columns,
+                BoundWrite::Insert { rows, on_conflict_do_nothing: false }, &columns,
             )?;
             crate::write::check_default_privileges(access.resolver()?, &columns)?;
-            Some(plan.operation)
+            let WriteOperation::Insert { mut rows, .. } = plan.operation else {
+                return Err(sql_error::invalid_row());
+            };
+            let all = if options.default.is_some() { rows.pop() } else { None };
+            let row = rows.pop().ok_or_else(sql_error::invalid_row)?;
+            let needed = all.as_deref().unwrap_or(&row[fields.len()..]);
+            for assignment in needed {
+                let col = &columns[assignment.slot.0];
+                let (codegen::ColumnDefault::Expression { value, .. }, WriteValue::Expression(program))
+                    = (&col.default, &assignment.value) else { continue };
+                    if (col.sql_type.is_varchar() || col.sql_type.is_char())
+                    && !value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
+                {
+                    let site = scalar::AssignmentSite { column: col.id, row: 1 };
+                    scalar::with_standalone_context(|eval| program.evaluate_without_row(&[],
+                        scalar::EvalContext { assignment_site: Some(site), ..eval }))
+                        .map_err(|err| crate::diagnostic::with_assignment_columns(
+                            err.into(), target.name(), target.columns()))?;
+                }
+            }
+            let defaults = fields.iter().map(|field| needed.iter()
+                .find(|a| a.slot.0 == field.slot).map(|a| a.value.clone())).collect();
+            Some(CopyInsert { row, defaults })
         } else {
             None
         };
