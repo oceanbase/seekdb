@@ -48,9 +48,15 @@ pub struct FulltextSearch {
     pub search: Box<[u8]>,
 }
 
+#[derive(Clone, Copy)]
+pub enum HeapFetch {
+    Condition(usize),
+    Ordered,
+}
+
 pub struct TupleSearch {
-    /// An exact non-covering probe fetches the heap row for each locator.
-    pub heap_key: Option<usize>,
+    /// Fetch the heap row for each locator, preserving index order.
+    pub heap: Option<HeapFetch>,
     pub comparison: scalar::Comparison,
     /// An empty prefix scans the complete index in key order.
     pub bound: Vec<scalar::ScalarValue>,

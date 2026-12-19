@@ -660,7 +660,7 @@ fn generate_block<'sql, C: PlanCatalog>(
                 spec.lock = Some(scan_lock(policy, &input.origin, &input.slots, 0)?);
             }
             let access = scan(
-                &mut spec, relation, &table, &mut input, catalog, parallel,
+                &mut spec, relation, &table, &mut input, catalog, parallel, limit.count == Some(1),
             )?;
             if spec.lock.is_some() && matches!(access, AccessStrategy::Fulltext { .. }) {
                 return Err(Unsupported.into());
@@ -843,6 +843,7 @@ fn scan<C: PlanCatalog>(
     input: &mut ScanTable<C::Table>,
     catalog: &mut C,
     parallel: bool,
+    first: bool,
 ) -> Result<AccessStrategy<C::Index>, C::Error> {
     let hint = source.index_hints.as_ref();
     if hint.is_some_and(|h| h.multiple) {
@@ -873,7 +874,7 @@ fn scan<C: PlanCatalog>(
         return Err(Unsupported.into());
     }
     catalog.require_base(&input.handle)?;
-    if hint.is_none() && !parallel && spec.filter.is_empty() && spec.lock.is_none()
+    if hint.is_none() && !parallel && (spec.filter.is_empty() || first) && spec.lock.is_none()
         && !spec.distinct && spec.group_keys.is_empty() && spec.group_sets.is_empty()
         && spec.having.is_empty() && !spec.order.is_empty() && catalog.index_scans_enabled()
         && spec.projection.iter().all(|item| matches!(
@@ -892,7 +893,7 @@ fn scan<C: PlanCatalog>(
             Some(var.catalog_id()?.0)
         }).collect::<Option<Vec<_>>>();
         if let Some(order) = order {
-            if let Some((storage, key)) = catalog.tuple_index(&input.handle, &[], &order)? {
+            if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter, &order)? {
                 spec.order.clear();
                 return Ok(AccessStrategy::Index { storage, value: executor::plan::IndexSearch::Tuple(key) });
             }

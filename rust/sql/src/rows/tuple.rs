@@ -58,18 +58,40 @@ pub(super) fn choose(
     let covering = enabled(variables::Key::EnableIndexscan) && enabled(variables::Key::EnableIndexonlyscan);
     if !order.is_empty() {
         let relation = access.resolve(table)?;
-        if !covering || enabled(variables::Key::EnableSeqscan)
-            || relation.has_descendants() || relation.is_partitioned()
+        if !enabled(variables::Key::EnableIndexscan) || relation.has_descendants() || relation.is_partitioned()
         {
             return Ok(None);
         }
         let codec = relation.codec();
         for index in relation.indexes().iter().filter(|index| !index.partial) {
             let target = relation.index_target(index.oid)?;
+            // A filtered top-one order can stop the index immediately after
+            // finding the first qualifying heap row. Compact unique keys omit
+            // NULLs and cannot provide the full ordering.
+            if !filter.is_empty() {
+                let matches = match target.encoding {
+                    row_store::IndexEncoding::Signed => !target.unique && order == [target.column],
+                    row_store::IndexEncoding::Tuple => target.parts.iter().take(order.len()).map(|part| {
+                        if let row_store::KeyPart::Column(slot, direction) = part {
+                            if *direction == Default::default() { return Some(codec.columns()[*slot].id); }
+                        }
+                        None
+                    }).eq(order.iter().copied().map(Some)),
+                    _ => false,
+                };
+                if matches {
+                    return Ok(Some((index.oid, TupleSearch {
+                        heap: Some(executor::plan::HeapFetch::Ordered),
+                        bound: Vec::new(), comparison: Comparison::Eq, bitmap: false,
+                    })));
+                }
+                continue;
+            }
+            if !covering || enabled(variables::Key::EnableSeqscan) { continue; }
             let Some(key) = target.covering_key(codec) else { continue };
             if key.slots().iter().map(|&slot| codec.columns()[slot].id).take(order.len()).eq(order.iter().copied()) {
                 return Ok(Some((index.oid, TupleSearch {
-                    heap_key: None, bound: Vec::new(), comparison: Comparison::Eq, bitmap: false,
+                    heap: None, bound: Vec::new(), comparison: Comparison::Eq, bitmap: false,
                 })));
             }
         }
@@ -87,7 +109,7 @@ pub(super) fn choose(
                     let target = relation.index_target(index.oid)?;
                     if target.encoding == row_store::IndexEncoding::Tuple && target.unique {
                         return Ok(Some((index.oid, TupleSearch {
-                            heap_key: Some(slot), bound: vec![value],
+                            heap: Some(executor::plan::HeapFetch::Condition(slot)), bound: vec![value],
                             comparison: Comparison::Eq, bitmap: false,
                         })));
                     }
@@ -117,7 +139,7 @@ pub(super) fn choose(
                     let Expr::SignedInteger { value, .. } = right else { continue };
                     if !resolver.single_index_key_matches(index.oid, left)? { continue; }
                     return Ok(Some((index.oid, TupleSearch {
-                        heap_key: Some(slot), bound: vec![ScalarValue::bigint(*value)],
+                        heap: Some(executor::plan::HeapFetch::Condition(slot)), bound: vec![ScalarValue::bigint(*value)],
                         comparison: Comparison::Eq, bitmap: false,
                     })));
                 }
@@ -140,7 +162,7 @@ pub(super) fn choose(
                     | (row_store::IndexEncoding::TextPrefix | row_store::IndexEncoding::TextRange, false))
                 {
                     return Ok(Some((index.oid, TupleSearch {
-                        heap_key: None,
+                        heap: None,
                         bound: vec![probe.bound], comparison: Comparison::Eq, bitmap: true,
                     })));
                 }
@@ -156,7 +178,7 @@ pub(super) fn choose(
                 }
                 if let Some((_, hash)) = trigram_probe(access.resolver()?, index, filter)? {
                     return Ok(Some((index.oid, TupleSearch {
-                        heap_key: None,
+                        heap: None,
                         bound: vec![ScalarValue::integer(hash)],
                         comparison: Comparison::Eq,
                         bitmap: true,
@@ -179,7 +201,7 @@ pub(super) fn choose(
                     .and_then(|keys| keys.first().copied());
                 if let Some(hash) = hash {
                     return Ok(Some((index.oid, TupleSearch {
-                        heap_key: None,
+                        heap: None,
                         bound: vec![ScalarValue::integer(hash)],
                         comparison: Comparison::Eq,
                         bitmap: true,
@@ -272,7 +294,7 @@ pub(super) fn choose(
             return Ok(Some((
                 index.oid,
                 TupleSearch {
-                    heap_key: None,
+                    heap: None,
                     bound,
                     comparison,
                     bitmap: bitmap && (!prefer_index || !covering),
@@ -312,7 +334,7 @@ pub(super) fn choose(
             return Ok(Some((
                 index.oid,
                 TupleSearch {
-                    heap_key: None,
+                    heap: None,
                     bound,
                     comparison: Comparison::Eq,
                     bitmap: !covering,

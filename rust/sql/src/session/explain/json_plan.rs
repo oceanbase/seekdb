@@ -412,6 +412,8 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
                 } => {
                     if key.bitmap {
                         "Bitmap Heap Scan"
+                    } else if key.heap.is_some() {
+                        "Index Scan"
                     } else {
                         "Index Only Scan"
                     }

@@ -275,6 +275,13 @@ impl RowCodec {
             .as_i64()
             .map_err(|_| Error::InvalidRow)?;
         match value {
+            // Full non-unique index walks must see nulls last. All signed
+            // bounds end at a 16-byte key, even for MAX with the last ID.
+            None if !unique => {
+                let mut encoded = vec![u8::MAX; 16];
+                encoded.extend_from_slice(primary);
+                Ok(Some(encoded))
+            }
             None => Ok(None),
             Some(value) => {
                 let mut encoded = Vec::with_capacity(16);

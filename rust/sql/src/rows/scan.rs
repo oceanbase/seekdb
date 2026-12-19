@@ -389,7 +389,7 @@ impl<'tx> IndexReader for Access<'tx> {
             }
             Ok(values)
         };
-        if *encoding == IndexEncoding::Signed {
+        if *encoding == IndexEncoding::Signed && !key.bound.is_empty() {
             let [value] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
             let codec = table.codec();
             let target = table.index_target(*id)?;
@@ -408,6 +408,8 @@ impl<'tx> IndexReader for Access<'tx> {
             })));
         }
         let rows = match encoding {
+            IndexEncoding::Signed if matches!(key.heap, Some(executor::plan::HeapFetch::Ordered)) =>
+                row_store::tuple_range(index, None, None)?,
             IndexEncoding::TextRange => row_store::tuple_range(index, None, None)?,
             IndexEncoding::Tuple | IndexEncoding::JsonbPath | IndexEncoding::Trigram
             | IndexEncoding::IntArray | IndexEncoding::TextPrefix => row_store::tuple_range(index, lower, upper)?,
@@ -415,7 +417,7 @@ impl<'tx> IndexReader for Access<'tx> {
         };
         // A subplan can request all system columns. Fetch its writers in
         // index order because a locator bitmap destroys the requested order.
-        if key.heap_key.is_some() || (need_xid && key.bound.is_empty()) {
+        if key.heap.is_some() || (need_xid && key.bound.is_empty()) {
             let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
             return Ok(Box::new(rows.map(move |row| {
                 let id = row_store::LocatorBitmap::locator(&row?.1)?;

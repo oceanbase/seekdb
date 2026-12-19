@@ -163,7 +163,7 @@ impl Equality {
             let probe = 4.0 + hits as f64 * 0.025;
             if hits < LIMIT && probe < sequential {
                 *path = ScanAccess::Secondary { index: index.oid, key: IndexSearch::Tuple(TupleSearch {
-                    heap_key: None, comparison: Comparison::Eq, bound: vec![value.clone()], bitmap: false,
+                    heap: None, comparison: Comparison::Eq, bound: vec![value.clone()], bitmap: false,
                 }) };
                 return Ok(probe);
             }

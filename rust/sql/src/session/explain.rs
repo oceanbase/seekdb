@@ -75,9 +75,29 @@ pub(super) fn describe(
     let alias = output.as_ref().and_then(|o| o.alias.clone()).or(alias);
     let mut lines = Vec::new();
     let heap_scan = plan.tuple_scan().and_then(|(scan, index, key, _)| {
-        key.heap_key.map(|slot| (scan, index, slot))
+        match key.heap {
+            Some(executor::plan::HeapFetch::Condition(slot)) => Some((scan, index, slot)),
+            _ => None,
+        }
     }).or_else(|| plan.point_index().filter(|(scan, _)| !scan.is_virtual() && filters.len() == 1).map(|(scan, index)| (scan, index, 0)));
-    if let Some((scan, oid, slot)) = heap_scan.filter(|(_, _, slot)| *slot < filters.len()) {
+    let ordered_heap = plan.tuple_scan().filter(|(_, _, key, _)|
+        matches!(key.heap, Some(executor::plan::HeapFetch::Ordered)));
+    if let Some((scan, oid, _, limit)) = ordered_heap {
+        let root = access.resolve(scan)?;
+        let index = root.indexes().iter().find(|i| i.oid == *oid).ok_or_else(sql_error::invalid_row)?;
+        let name = sql_types::postgres::identifier::quote(String::from_utf8(index.name.clone())?);
+        let relation = sql_types::postgres::identifier::quote(root.name.clone());
+        let (prefix, indent) = if limit {
+            lines.push("Limit".into());
+            ("  ->  ", "        ")
+        } else { ("", "  ") };
+        lines.push(format!("{prefix}Index Scan using {name} on {relation}"));
+        let terms = terms?;
+        if !terms.is_empty() {
+            let condition = if terms.len() == 1 { terms.join("") } else { format!("({})", terms.join(" AND ")) };
+            lines.push(format!("{indent}Filter: {condition}"));
+        }
+    } else if let Some((scan, oid, slot)) = heap_scan.filter(|(_, _, slot)| *slot < filters.len()) {
         let table = access.resolve(scan)?;
         let index = table.indexes().iter().find(|i| i.oid == *oid).ok_or_else(sql_error::invalid_row)?;
         let name = sql_types::postgres::identifier::quote(String::from_utf8(index.name.clone())?);
