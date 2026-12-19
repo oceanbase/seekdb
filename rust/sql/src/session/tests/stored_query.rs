@@ -22,6 +22,12 @@ use parser::{parse, ParseMode, SqlMode, StackBounds};
 use std::sync::Arc;
 use values::ScalarValue;
 
+fn encoded_procedure(oid: Oid, operator: Option<Oid>) -> String {
+    let routine = ::sql_types::postgres::routines::routine(oid).unwrap();
+    let reference = ::query::ProcedureRef { operator, ..routine.into() };
+    serde_json::to_string(&reference).unwrap()
+}
+
 fn store(instance: &Instance, sql: &[u8]) -> Result<Vec<u8>, codec::Error<catalog::Error>> {
     let db = database(instance.main.engine());
     let snapshot = instance.main.engine().snapshot(None).unwrap();
@@ -147,12 +153,12 @@ fn stored_comparisons_keep_both_identities_and_revalidate_the_snapshot() {
     assert_eq!((procedure.oid, procedure.operator), (procedure::INT84EQ, Some(Oid(416))));
 
     let encoded = std::str::from_utf8(&bytes).unwrap();
-    let original = format!("[{},416]", procedure::INT84EQ);
+    let original = encoded_procedure(procedure::INT84EQ, Some(Oid(416)));
     for invalid in [
         // Wrong input types, a direct call, and a non-comparison operator.
-        format!("[{},98]", procedure::TEXTEQ),
-        format!("[{},null]", procedure::INT84EQ),
-        format!("[{},688]", procedure::INT84PL),
+        encoded_procedure(procedure::TEXTEQ, Some(Oid(98))),
+        encoded_procedure(procedure::INT84EQ, None),
+        encoded_procedure(procedure::INT84PL, Some(Oid(688))),
     ] {
         let definition = encoded.replace(&original, &invalid);
         assert_ne!(encoded, definition);
@@ -495,8 +501,8 @@ fn stored_aggregate_and_window_calls_require_the_declared_procedure_kind() {
     // count(*) also returns int8 without arguments, but is not a window procedure.
     let encoded = String::from_utf8(window).unwrap();
     let invalid = encoded.replace(
-        &format!("[{},null]", procedure::ROW_NUMBER),
-        &format!("[{},null]", procedure::COUNT_STAR),
+        &encoded_procedure(procedure::ROW_NUMBER, None),
+        &encoded_procedure(procedure::COUNT_STAR, None),
     );
     assert_ne!(invalid, encoded);
     assert!(matches!(load(&instance, invalid.as_bytes()), Err(codec::Error::InvalidDefinition)));
@@ -899,8 +905,8 @@ fn stored_calls_are_checked_and_rewritten_inside_conditional_branches() {
 
     let encoded = String::from_utf8(bytes).unwrap();
     let invalid = encoded.replace(
-        &format!("[{},null]", procedure::ABS_INT4),
-        &format!("[{},null]", procedure::LOWER),
+        &encoded_procedure(procedure::ABS_INT4, None),
+        &encoded_procedure(procedure::LOWER, None),
     );
     assert_ne!(encoded, invalid);
     assert!(matches!(
