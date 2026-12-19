@@ -29,7 +29,7 @@ use values::{Temporal, TimestampTimeZone};
 
 use super::extended::time_zone;
 
-enum Zone {
+pub(super) enum Zone {
     Dynamic(jiff::tz::TimeZone),
     Fixed(i32),
     Region(jiff::tz::TimeZone),
@@ -40,7 +40,7 @@ fn failure(state: SqlState, message: String) -> Error {
     Error::Function(Box::new(Diagnostic::error(state, message)))
 }
 
-fn zone(token: &str, raw: &str) -> Result<Option<Zone>, Error> {
+pub(super) fn zone(token: &str, raw: &str) -> Result<Option<Zone>, Error> {
     let displacement = || {
         failure(
             SqlState::INVALID_TIME_ZONE_DISPLACEMENT_VALUE,
@@ -288,6 +288,18 @@ fn parse(
             .and_then(|d| d.checked_add(time.map_or(0, |t| t.micros)))
             .ok_or_else(range)?
     };
+    resolve_zone(raw, wall, target, explicit, default)
+}
+
+pub(super) fn resolve_zone(
+    raw: &str,
+    wall: i64,
+    target: Oid,
+    explicit: Option<Zone>,
+    default: Option<&dyn TimestampTimeZone>,
+) -> Result<i64, Error> {
+    let invalid = || super::clock::datetime_error(target, raw, Error::InvalidTemporal);
+    let range = || failure(SqlState::DATETIME_FIELD_OVERFLOW, format!(r#"timestamp out of range: "{raw}""#));
     let seconds = timestamp::unix_seconds(wall);
     let east = match explicit {
         Some(Zone::Historic(name)) => {

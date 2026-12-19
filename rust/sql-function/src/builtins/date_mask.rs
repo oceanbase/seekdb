@@ -12,15 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Decode PostgreSQL date templates without normalizing invalid calendar days.
+//! Decode PostgreSQL date and timestamp templates without normalizing invalid calendar days.
+mod clock;
+use clock::Clock;
 use crate::{FunctionCall, FunctionError};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::postgres::Date;
 use values::ScalarValue;
 
 pub(crate) fn to_date(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let date = parse(&call.text(0)?, &call.text(1)?).map_err(|e| FunctionError::Function(Box::new(e)))?;
+    let (date, _) = parse(&call.text(0)?, &call.text(1)?).map_err(|e| FunctionError::Function(Box::new(e)))?;
     Ok(ScalarValue::bigint(i64::from(date.days())))
+}
+
+pub(crate) fn to_timestamp(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let raw = call.text(0)?;
+    let (date, clock) = parse(&raw, &call.text(1)?).map_err(|e| FunctionError::Function(Box::new(e)))?;
+    clock.timestamp(date, &raw, call.context().services.time_zone()).map(ScalarValue::bigint)
 }
 
 fn invalid(message: impl Into<String>, detail: impl Into<String>) -> Diagnostic {
@@ -166,6 +174,8 @@ pub(super) const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", 
 
 pub(super) fn token(mask: &str) -> Option<&'static str> {
     [
+        "Y,YYY", "SSSSS", "SSSS", "A.M.", "P.M.", "A.D.", "B.C.", "TZH", "TZM", "TZ", "OF", "RM",
+        "AM", "PM", "MS", "US", "FF1", "FF2", "FF3", "FF4", "FF5", "FF6",
         "IYYY", "IDDD", "YYYY", "MONTH", "HH24", "HH12", "IYY", "YYY", "DDD", "MON", "DAY", "CC", "YY", "MM",
         "DD", "BC", "AD", "WW", "IW", "ID", "IY", "DY", "HH", "MI", "SS", "FM", "FX", "I", "Y", "J", "W",
         "Q", "D",
@@ -201,6 +211,14 @@ fn take_number(input: &mut &str, name: &str, width: usize, fixed: bool) -> Resul
             "Value must be an integer.",
         ));
     }
+    if fixed && sign + digits < width {
+        let mut error = invalid(
+            format!("invalid value \"{part}\" for \"{name}\""),
+            format!("Field requires {width} characters, but only {} could be parsed.", sign + digits),
+        );
+        error.hint = Some("If your source string is not fixed-width, try using the \"FM\" modifier.".into());
+        return Err(error);
+    }
     let n = &text[..sign + digits];
     let value = n.parse::<i32>().map_err(|_| {
         let mut error = Diagnostic::error(
@@ -232,7 +250,9 @@ fn take_name(input: &mut &str, name: &str, names: &[&str], short: bool) -> Resul
     ))
 }
 
-fn parse(raw: &str, format: &str) -> Result<Date, Diagnostic> {
+fn parse(raw: &str, format: &str) -> Result<(Date, Clock), Diagnostic> {
+    let mut clock = Clock::default();
+    let mut extra = 0isize;
     let upper = format.to_ascii_uppercase();
     let mut mask = upper.as_str();
     let mut input = raw;
@@ -240,7 +260,19 @@ fn parse(raw: &str, format: &str) -> Result<Date, Diagnostic> {
     let mut exact = false;
     let mut fill = false;
     let mut quoted = false;
+    let mut after_field = false;
     while !mask.is_empty() && !input.is_empty() {
+        if std::mem::take(&mut after_field) && !exact {
+            let trimmed = input.trim_start();
+            extra = (input.len() - trimmed.len()) as isize;
+            input = trimmed;
+            if input.is_empty() { break; }
+        }
+        if mask.starts_with("\\\"") {
+            mask = &mask[2..];
+            input = &input[prefix(input, 1).len()..];
+            continue;
+        }
         if mask.starts_with('"') {
             quoted = !quoted;
             mask = &mask[1..];
@@ -250,10 +282,13 @@ fn parse(raw: &str, format: &str) -> Result<Date, Diagnostic> {
             let ch = mask.chars().next().unwrap();
             mask = &mask[ch.len_utf8()..];
             if !exact && !quoted && !ch.is_alphanumeric() {
-                input = input.trim_start();
+                extra -= 1;
                 if let Some(c) = input.chars().next().filter(|c| !c.is_alphanumeric()) {
                     input = &input[c.len_utf8()..];
+                    extra += 1;
                 }
+            } else if !exact && extra > 0 {
+                extra -= 1;
             } else {
                 input = &input[prefix(input, 1).len()..];
             }
@@ -270,13 +305,21 @@ fn parse(raw: &str, format: &str) -> Result<Date, Diagnostic> {
             continue;
         }
         if !exact {
-            input = input.trim_start();
+            let trimmed = input.trim_start();
+            extra += (input.len() - trimmed.len()) as isize;
+            input = trimmed;
         }
         if input.is_empty() {
             break;
         }
-        let fixed = !fill && token(mask).is_some();
+        let fixed = !fill && token(mask).is_some_and(|next| !matches!(next,
+            "MON" | "MONTH" | "DY" | "DAY" | "AM" | "PM" | "AD" | "BC" | "TZ" | "OF" | "FM"));
         fill = false;
+        let minus = extra > 0 && raw[..raw.len() - input.len()].ends_with('-');
+        after_field = true;
+        if clock.consume(field, name, &mut input, fixed, minus)? {
+            continue;
+        }
         match field {
             "IYYY" | "IYY" | "IY" | "I" | "IDDD" | "IW" | "ID" => fields.calendar(true)?,
             "YYYY" | "YYY" | "YY" | "Y" | "MM" | "MON" | "MONTH" | "DD" | "DDD" | "W" | "WW" => {
@@ -304,8 +347,31 @@ fn parse(raw: &str, format: &str) -> Result<Date, Diagnostic> {
                 )?;
                 continue;
             }
-            "BC" | "AD" => {
-                fields.bc = take_name(&mut input, name, &["AD", "BC"], false)? == 2;
+            "BC" | "AD" | "B.C." | "A.D." => {
+                let eras = if field.len() == 2 { ["AD", "BC"] } else { ["A.D.", "B.C."] };
+                fields.bc = take_name(&mut input, name, &eras, false)? == 2;
+                continue;
+            }
+            "RM" => {
+                let month = super::temporal_format::ROMAN.iter().enumerate()
+                    .filter(|(_, roman)| input.get(..roman.len()).is_some_and(|part| part.eq_ignore_ascii_case(roman)))
+                    .max_by_key(|(_, roman)| roman.len())
+                    .ok_or_else(|| invalid(format!(r#"invalid value "{input}" for "{name}""#),
+                        "The given value did not match any of the allowed values for this field."))?;
+                input = &input[month.1.len()..];
+                set(&mut fields.month, month.0 as i32 + 1, name)?;
+                continue;
+            }
+            "Y,YYY" => {
+                let high = take_number(&mut input, name, 1, false)?;
+                input = input.strip_prefix(',').ok_or_else(|| invalid(
+                    format!(r#"invalid value "{input}" for "{name}""#), "Value must be an integer."))?;
+                let low = take_number(&mut input, name, 3, false)?;
+                let year = high.checked_mul(1000).and_then(|v| v.checked_add(low)).ok_or_else(|| {
+                    Diagnostic::error(SqlState::DATETIME_FIELD_OVERFLOW,
+                        format!(r#"value for "{name}" in source string is out of range"#))
+                })?;
+                set(&mut fields.year, year, name)?;
                 continue;
             }
             _ => (),
@@ -341,11 +407,10 @@ fn parse(raw: &str, format: &str) -> Result<Date, Diagnostic> {
             "WW" | "IW" => set(&mut fields.week, n, name)?,
             "W" => set(&mut fields.month_week, n, name)?,
             "ID" => set(&mut fields.weekday, n, name)?,
-            // Quarter and weekday names are informational. Time fields
-            // consume input but do not contribute to a date result.
-            "Q" | "D" | "HH24" | "HH12" | "HH" | "MI" | "SS" => (),
+            // Quarter and weekday names are informational.
+            "Q" | "D" => (),
             _ => unreachable!(),
         }
     }
-    fields.resolve(raw)
+    Ok((fields.resolve(raw)?, clock))
 }

@@ -169,6 +169,7 @@ macro_rules! builtin_procedures {
             DPOW = 232: dpow(FLOAT8, FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(power), operator 965 "^";
             POW = 1346: pow(FLOAT8, FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(power);
             POWER = 1368: power(FLOAT8, FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(power);
+            TO_TIMESTAMP_TEXT = 1778: to_timestamp(TEXT, TEXT) -> TIMESTAMPTZ, null Strict, Stable, Propagate, scalar(to_timestamp);
             TO_DATE = 1780: to_date(TEXT, TEXT) -> DATE, null Strict, Stable, Propagate, scalar(to_date);
             MAKE_INTERVAL = 3464: make_interval(INT4, INT4, INT4, INT4, INT4, INT4, FLOAT8) -> INTERVAL, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::MakeInterval);
             STRPOS = 868: strpos(TEXT, TEXT) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Strpos);

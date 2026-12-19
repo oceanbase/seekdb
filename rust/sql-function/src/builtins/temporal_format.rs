@@ -15,7 +15,7 @@
 //! PostgreSQL temporal output templates. Literal text uses the original
 //! mask; only the field lookup is ASCII case-insensitive.
 use super::{
-    date_mask::{DAYS, MONTHS},
+    date_mask::{DAYS, MONTHS, token},
     extended::interval,
 };
 use crate::{FunctionCall, FunctionError as Error};
@@ -26,7 +26,7 @@ use sql_types::{
 };
 use values::{ScalarValue, Temporal};
 
-const ROMAN: [&str; 12] = [
+pub(super) const ROMAN: [&str; 12] = [
     "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII",
 ];
 
@@ -254,16 +254,6 @@ impl Fields {
             _ => unreachable!(),
         })
     }
-}
-
-fn token(mask: &str) -> Option<&'static str> {
-    [
-        "Y,YYY", "SSSSS", "SSSS", "A.M.", "P.M.", "A.D.", "B.C.", "TZH", "TZM", "TZ", "OF", "RM",
-        "AM", "PM", "MS", "US", "FF1", "FF2", "FF3", "FF4", "FF5", "FF6",
-    ]
-    .into_iter()
-    .find(|code| mask.starts_with(code))
-    .or_else(|| super::date_mask::token(mask))
 }
 
 fn ordinal(text: &str) -> &'static str {

@@ -28,7 +28,7 @@ mod comparison;
 mod temporal_format;
 pub(crate) use temporal_format::format_temporal;
 mod date_mask;
-pub(crate) use date_mask::to_date;
+pub(crate) use date_mask::{to_date, to_timestamp};
 pub(crate) mod encoding;
 pub(crate) use encoding::{convert_from, convert_to};
 mod uuid;
