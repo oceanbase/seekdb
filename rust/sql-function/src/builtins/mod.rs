@@ -14,6 +14,7 @@
 
 pub(crate) mod aggregate;
 pub(crate) mod cast;
+mod interval_input;
 pub(crate) mod timestamp_ops;
 pub(crate) use timestamp_ops::{age, date_bin, isfinite_timestamp, timestamp_difference};
 mod calendar;
