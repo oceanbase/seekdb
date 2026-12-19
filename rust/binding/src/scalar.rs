@@ -38,6 +38,7 @@ pub(crate) enum OperandInput<'sql> {
     Column(&'sql [Node]),
     InsertedColumn(&'sql [Node]),
     Constant(Expr),
+    NumericOverflow(usize),
     Parameter(usize),
     ViewVariable,
     BinaryOperator {
@@ -226,6 +227,13 @@ impl<'sql> OperandInput<'sql> {
                     },
                 ))));
             }
+            if context.catalog_types && literal.kind == LiteralKind::Float {
+                let text = match expand_exponent(literal.text) {
+                    Ok(text) => text,
+                    Err(()) => return Some(Self::NumericOverflow(node.span().start)),
+                };
+                return decimal_literal(&text).map(Self::Constant);
+            }
             return numeric_literal(literal.kind, literal.integer, literal.text).map(Self::Constant);
         }
         if context.catalog_types && node.kind() == NodeKind::CurrentUser {
@@ -370,7 +378,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Call(call) => call.references_column(),
             Self::Predicate(predicate) => predicate.references_column(),
             Self::Row(items) => items.iter().any(Self::references_column),
-            Self::Constant(_) | Self::Parameter(_) | Self::ViewVariable | Self::Subquery(_) => false,
+            Self::Constant(_) | Self::NumericOverflow(_) | Self::Parameter(_) | Self::ViewVariable | Self::Subquery(_) => false,
         }
     }
 
@@ -438,6 +446,9 @@ impl<'sql> OperandInput<'sql> {
                     Err(error) => return Err(error.into()),
                 }
             }
+            Self::NumericOverflow(pos) => return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "value overflows numeric format",
+            ).at_offset(*pos).into()),
             Self::Constant(value) => value.clone(),
             Self::MatchAgainst(mode, columns, search) => {
                 if matches!(location, ColumnScope::From | ColumnScope::NamedWindow)
@@ -888,6 +899,44 @@ fn negative_literal(value: &Expr) -> Option<Expr> {
         }
         _ => return None,
     })
+}
+
+// SQL exponent literals denote numeric in PostgreSQL. Move the point in
+// decimal digits, retaining the scale instead of rounding through float8.
+fn expand_exponent(text: &[u8]) -> Result<Vec<u8>, ()> {
+    let (mantissa, exponent) = std::str::from_utf8(text).map_err(|_| ())?
+        .split_once(['e', 'E']).ok_or(())?;
+    let exponent = exponent.parse::<i32>().map_err(|_| ())?;
+    let unsigned = mantissa.trim_start_matches(['-', '+']);
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let scale = i32::try_from(fraction.len()).map_err(|_| ())?.checked_sub(exponent).ok_or(())?;
+    let digits = [whole, fraction].concat();
+    let significant = digits.trim_start_matches('0');
+    // Numeric stores the base-10000 weight in a signed 16-bit word and
+    // the display scale in 14 bits. Check bounds before adding zeros.
+    if scale > 16383 || (!significant.is_empty() && significant.len() as i64 - i64::from(scale) > 131072) {
+        return Err(());
+    }
+    let mut result = Vec::new();
+    if mantissa.starts_with('-') {
+        result.push(b'-');
+    }
+    if scale <= 0 {
+        if significant.is_empty() {
+            result.push(b'0');
+        } else {
+            result.extend_from_slice(significant.as_bytes());
+            result.resize(result.len() + scale.unsigned_abs() as usize, b'0');
+        }
+    } else {
+        let scale = scale as usize;
+        let split = significant.len().saturating_sub(scale);
+        result.extend_from_slice(if split == 0 { b"0" } else { &significant.as_bytes()[..split] });
+        result.push(b'.');
+        result.resize(result.len() + scale.saturating_sub(significant.len()), b'0');
+        result.extend_from_slice(&significant.as_bytes()[split..]);
+    }
+    Ok(result)
 }
 
 fn decimal_literal(text: &[u8]) -> Option<Expr> {

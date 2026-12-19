@@ -395,12 +395,30 @@ peg::parser! {
         pub rule object_name() -> (Option<String>, String)
             = _ schema:(schema:qualified_ident() "." _ { schema.text })? name:qualified_ident()
                 { (schema, name.text) }
+        // Keep PostgreSQL numeric error tokens intact, including the sign of
+        // an incomplete exponent. Dollar parameters have decimal digits only.
+        rule pg_numeric_error() -> &'static str
+            = "$" [b'0'..=b'9']+ word() { "trailing junk after parameter" }
+            / "$" digits:syntax_text(<$([b'0'..=b'9']+)>) {?
+                if digits.parse::<i32>().is_err() { Ok("parameter number too large") }
+                else { Err("oversized parameter") }
+            }
+            / "0" [b'b'|b'B'] "_"? !cont() { "invalid binary integer" }
+            / "0" [b'o'|b'O'] "_"? !cont() { "invalid octal integer" }
+            / "0" [b'x'|b'X'] "_"? !cont() { "invalid hexadecimal integer" }
+            / pg_coefficient() ([b'e'|b'E'] [b'+'|b'-'] ![b'0'..=b'9'] / pg_exponent()? word()) {
+                "trailing junk after numeric literal"
+            }
         pub rule diagnostic_token(offset: usize) -> (crate::Span, &'static str) = tokens:(space()* span:(
             value:(temporal_literal() / number()) { (crate::Span { start:value.start,end:value.end },"") }
+            / enabled(mode.postgres) start:position!() detail:pg_numeric_error() end:position!() {
+                (crate::Span { start,end },detail)
+            }
             / start:position!() detail:(quoted_hex_token() { "" } / quoted_bit_diagnostic() / unterminated_token()) end:position!() {
                 (crate::Span { start,end },detail)
             }
-            / start:position!() (opaque_comment_token() / cont()+ ("." (cont()+ / opaque_comment_token()))*
+            / start:position!() (opaque_comment_token() / cont()+ ("." !(enabled(mode.postgres) [b'0'..=b'9']) (cont()+ / opaque_comment_token()))*
+                / enabled(mode.postgres) ".."
                 / "<=>" / "<=" / ">=" / "<>" / "!=" / ":=" / "<<" / ">>" / "||" / "&&" / [_]) end:position!() {
                     (crate::Span { start,end },"")
                 }) { span })* space()* end:position!() {
@@ -426,9 +444,9 @@ peg::parser! {
                 { Name { text: text[1..text.len()-1].replace("``", "`"), quoted: true, start, end } }
             / enabled(mode.ansi_quotes) start:position!() text:syntax_text(<$("\"" ("\"\"" / !"\"" [_])* "\"")>) end:position!() _
                 { Name { text: text[1..text.len()-1].replace("\"\"", "\""), quoted: true, start, end } }
-            / !reserved_word() start:position!() text:syntax_text(<$(word())>) end:position!() _
+            / !(enabled(mode.postgres) "$" [b'0'..=b'9']) !reserved_word() start:position!() text:syntax_text(<$(word())>) end:position!() _
                 { Name { text: identifier(text,mode), quoted: false, start, end } }
-            / !(number() / binary_literal() / ("0X" hex_digit()+ / "0B" [b'0'|b'1']+) !cont())
+            / enabled(!mode.postgres) !(number() / binary_literal() / ("0X" hex_digit()+ / "0B" [b'0'|b'1']+) !cont())
                 start:position!() text:syntax_text(<$([b'0'..=b'9']+ word())>) end:position!() _
                 { Name { text: identifier(text,mode), quoted: false, start, end } }
             } / expected!("identifier")
@@ -440,7 +458,7 @@ peg::parser! {
                 { Name { text: identifier(text,mode), quoted: false, start, end } }
         rule dotted_ident() -> Name = ident() / name_keyword()
         rule qualified_ident() -> Name = ident()
-            / start:position!() text:syntax_text(<$(cont()+)>) end:position!() _
+            / !(enabled(mode.postgres) [b'0'..=b'9']) start:position!() text:syntax_text(<$(cont()+)>) end:position!() _
             { Name { text: identifier(text,mode), quoted: false, start, end } }
         rule qualified_name() -> Vec<Name>
             = &quiet!{(cont()+ / ident()) _ "."} !([b'0'..=b'9']+ _ ".")
@@ -472,6 +490,9 @@ peg::parser! {
         rule implicit_alias_keyword() = enabled(mode.postgres) kw("returning") / enabled(mode.plpgsql) kw("loop") / kw("except") / kw("intersect") / kw("minus") / kw("window") / enabled(mode.postgres) kw("offset")
         rule alias() -> Name = (kw("as") / !implicit_alias_keyword()) value:ident() { value }
         rule table_alias() -> Name = !(kw("set") / kw("full") kw("outer")? kw("join") / (kw("use") / kw("force") / kw("ignore"))) value:alias() { value }
+        rule pg_digits() = [b'0'..=b'9'] ("_"? [b'0'..=b'9'])*
+        rule pg_coefficient() = pg_digits() ("." !"." pg_digits()?)? / "." pg_digits()
+        rule pg_exponent() = [b'e'|b'E'] [b'+'|b'-']? pg_digits()
         rule number() -> Node
             = enabled(mode.postgres) start:position!() "0" value:(
                 [b'x'|b'X'] digits:$(("_"? hex_digit())+) { (16, digits) }
@@ -480,7 +501,15 @@ peg::parser! {
             ) !cont() end:position!() _ {?
                 Node::radix_integer(value.0, value.1, start, end)
             }
-            / start:position!() text:syntax_text(<$(
+            / enabled(mode.postgres) start:position!() text:syntax_text(<$(pg_coefficient() pg_exponent()?)>)
+                !cont() end:position!() _ {?
+                    if text.contains('_') {
+                        Node::number(&text.replace('_', ""), start, end)
+                    } else {
+                        Node::number(text, start, end)
+                    }
+                }
+            / enabled(!mode.postgres) start:position!() text:syntax_text(<$(
                 [b'0'..=b'9']+ (
                     "." !"." [b'0'..=b'9']* ([b'e' | b'E'] [b'+' | b'-']? [b'0'..=b'9']+)?
                     / [b'e' | b'E'] ([b'+' | b'-'] [b'0'..=b'9']+ / [b'0'..=b'9']+ !cont())

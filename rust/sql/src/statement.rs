@@ -132,6 +132,12 @@ fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, m
                     None
                 };
                 let description = match failure.diagnostic.detail.as_str() {
+                    "invalid binary integer" => "invalid binary integer",
+                    "invalid octal integer" => "invalid octal integer",
+                    "invalid hexadecimal integer" => "invalid hexadecimal integer",
+                    "trailing junk after numeric literal" => "trailing junk after numeric literal",
+                    "trailing junk after parameter" => "trailing junk after parameter",
+                    "parameter number too large" => "parameter number too large",
                     "duplicate trigger events specified" => "duplicate trigger events specified",
                     _ => "syntax error",
                 };
