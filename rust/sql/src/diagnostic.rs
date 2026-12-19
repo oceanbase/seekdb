@@ -27,6 +27,11 @@ pub struct OutputError(#[source] pub io::Error);
 impl From<crate::statement::SyntaxError> for error::Error {
     fn from(error: crate::statement::SyntaxError) -> Self {
         let mut diagnostic = match error.kind {
+            parser::ParseErrorKind::Syntax if error.description == "invalid Unicode escape in E string" => {
+                let mut report = Diagnostic::error(SqlState::INVALID_ESCAPE_SEQUENCE, "invalid Unicode escape");
+                report.hint = Some(r"Unicode escapes must be \uXXXX or \UXXXXXXXX.".into());
+                report
+            }
             parser::ParseErrorKind::Syntax => {
                 let description = error.description;
                 let message = match error.token.as_deref() {

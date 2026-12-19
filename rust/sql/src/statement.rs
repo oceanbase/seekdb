@@ -133,6 +133,7 @@ fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, m
                     None
                 };
                 let description = match failure.diagnostic.detail.as_str() {
+                    "invalid Unicode escape in E string" => "invalid Unicode escape in E string",
                     "invalid Unicode escape" => "invalid Unicode escape",
                     "invalid Unicode escape value" => "invalid Unicode escape value",
                     "invalid Unicode surrogate pair" => "invalid Unicode surrogate pair",

@@ -410,7 +410,14 @@ peg::parser! {
                 "trailing junk after numeric literal"
             }
         pub rule diagnostic_token(offset: usize) -> (crate::Span, &'static str) = tokens:(space()* span:(
-            unicode:(unicode_token(<"'">) / unicode_token(<"\"">)) {
+            enabled(mode.postgres) start:position!() [b'e'|b'E']
+            text:$("'" ("''" / "\\" [_] / !"'" [_])* "'") end:position!() {
+                match crate::lex::decode_pg_escape(text, start + 1) {
+                    Ok(_) => (crate::Span { start, end }, ""),
+                    Err(error) => error,
+                }
+            }
+            / unicode:(unicode_token(<"'">) / unicode_token(<"\"">)) {
                 match unicode {
                     Ok(name) => (crate::Span { start:name.start,end:name.end },""),
                     Err(error) => error,
@@ -466,7 +473,7 @@ peg::parser! {
                 { Name { text: text[1..text.len()-1].replace("``", "`"), quoted: true, start, end } }
             / enabled(mode.ansi_quotes) start:position!() text:syntax_text(<$("\"" ("\"\"" / !"\"" [_])* "\"")>) end:position!() _
                 { Name { text: text[1..text.len()-1].replace("\"\"", "\""), quoted: true, start, end } }
-            / !(unicode_prefix() ("'" / "\"")) !(enabled(mode.postgres) "$" [b'0'..=b'9']) !reserved_word() start:position!() text:syntax_text(<$(word())>) end:position!() _
+            / !(unicode_prefix() ("'" / "\"")) !(enabled(mode.postgres) ([b'e'|b'E'] "'" / "$" [b'0'..=b'9'])) !reserved_word() start:position!() text:syntax_text(<$(word())>) end:position!() _
                 { Name { text: identifier(text,mode), quoted: false, start, end } }
             / enabled(!mode.postgres) !(number() / binary_literal() / ("0X" hex_digit()+ / "0B" [b'0'|b'1']+) !cont())
                 start:position!() text:syntax_text(<$([b'0'..=b'9']+ word())>) end:position!() _
@@ -575,7 +582,7 @@ peg::parser! {
             }
             / enabled(mode.postgres) start:position!() [b'e'|b'E']
             text:$("'" ("''" / "\\" [_] / !"'" [_])* "'") end:position!() _ {?
-                Node::new(Kind::String,vec![]).bytes(crate::lex::decode_pg_escape(text)).expression(start,end)
+                Node::new(Kind::String,vec![]).bytes(crate::lex::decode_pg_escape(text, start + 1).map_err(|(_, error)| error)?).expression(start,end)
             }
             / string_token(<"'">)
             / enabled(!mode.ansi_quotes) value:string_token(<"\"">) { value }} / expected!("string literal")
