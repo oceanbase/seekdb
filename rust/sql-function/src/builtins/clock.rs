@@ -295,3 +295,58 @@ pub(super) fn convert_calendar(
     }
     timestamp::round(micros, result.typmod()).ok_or(FunctionError::TemporalFieldOverflow)
 }
+
+fn finite_clock_shift(raw: &str, error: &'static str) -> Result<i64, FunctionError> {
+    use super::extended::interval;
+    let span = interval::parse(raw)?;
+    if interval::infinity(&span).is_some() {
+        return Err(FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::DATETIME_FIELD_OVERFLOW, error,
+        ))));
+    }
+    Ok(span.microseconds % timestamp::DAY)
+}
+
+pub(super) fn from_interval(raw: &str) -> Result<Time, FunctionError> {
+    let delta = finite_clock_shift(raw, "cannot convert infinite interval to time")?;
+    Ok(Time { micros: delta.rem_euclid(timestamp::DAY), east: None })
+}
+
+fn clock_at(call: &FunctionCall<'_>, i: usize) -> Result<Time, FunctionError> {
+    let zoned = call.argument_type(i)?.oid() == Oid::TIME_WITH_TIME_ZONE;
+    Time::from_storage(&call.text(i)?, zoned).map_err(|_| FunctionError::InvalidTemporal)
+}
+
+pub(crate) fn clock_difference(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let delta = clock_at(call, 0)?.micros - clock_at(call, 1)?.micros;
+    Ok(super::extended::interval::value_of(pg_interval::Interval::new(0, 0, delta)))
+}
+
+fn shift_clock(call: &FunctionCall<'_>, subtract: bool) -> Result<ScalarValue, FunctionError> {
+    let i = usize::from(call.argument_type(0)?.oid() == Oid::INTERVAL);
+    let mut clock = clock_at(call, i)?;
+    let error = if subtract { "cannot subtract infinite interval from time" }
+        else { "cannot add infinite interval to time" };
+    let micros = finite_clock_shift(&call.text(1 - i)?, error)?;
+    clock.micros = (clock.micros + if subtract { -micros } else { micros }).rem_euclid(timestamp::DAY);
+    call.text_result(&clock.to_string())
+}
+
+pub(crate) fn clock_add(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    shift_clock(call, false)
+}
+
+pub(crate) fn clock_subtract(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    shift_clock(call, true)
+}
+
+pub(crate) fn interval_zone(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let n = call.value(1)?.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+    if values::Temporal::timestamp_infinity(n).is_some() {
+        return Ok(ScalarValue::bigint(n));
+    }
+    let east = i64::from(zone_offset(call)?) * SECOND;
+    let delta = if call.return_type().oid() == Oid::TIMESTAMP { east } else { -east };
+    n.checked_add(delta).and_then(timestamp::finite).map(ScalarValue::bigint)
+        .ok_or(FunctionError::TemporalFieldOverflow)
+}

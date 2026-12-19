@@ -36,6 +36,7 @@ casts! {
     10162: UUID => BYTEA, Explicit, procedure::UUID_TO_BYTEA;
     10174: TIME => INTERVAL, Implicit, procedure::INTERVAL_TIME;
     10175: TIME => TIME_WITH_TIME_ZONE, Implicit, procedure::TIMETZ_TIME;
+    10183: INTERVAL => TIME, Assignment, procedure::TIME_INTERVAL;
     10184: TIME_WITH_TIME_ZONE => TIME, Assignment, procedure::TIME_TIMETZ;
     10226: TIME => TIME, Implicit, procedure::TIME_SCALE;
     10230: TIME_WITH_TIME_ZONE => TIME_WITH_TIME_ZONE, Implicit, procedure::TIMETZ_SCALE;

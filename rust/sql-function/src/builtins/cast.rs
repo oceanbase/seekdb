@@ -613,6 +613,13 @@ fn convert_representation(
     let view = value.view(source_type)?;
     let zone = context.and_then(|ctx| ctx.services.time_zone());
     match target {
+        Oid::TIME if source == Oid::INTERVAL => {
+            let raw = std::str::from_utf8(view.as_bytes()?.ok_or(FunctionError::TypeMismatch)?)
+                .map_err(|_| FunctionError::InvalidText)?;
+            let mut clock = super::clock::from_interval(raw)?;
+            clock.round_to(result.typmod());
+            Ok(text(clock.to_string()))
+        }
         Oid::TIME | Oid::TIME_WITH_TIME_ZONE => {
             use sql_types::postgres::time::TimeError;
             let input = render(context, view, source)?;
@@ -715,6 +722,11 @@ fn convert_representation(
                 sql_types::postgres::Geometry::parse(&render(context, view, source)?, target)
                     .map_err(geometry_input_error)?;
             Ok(text(geometry.to_string()))
+        }
+        Oid::INTERVAL if source == Oid::TIME => {
+            let clock = sql_types::postgres::time::Time::from_storage(&render(context, view, source)?, false)
+                .map_err(|_| FunctionError::InvalidTemporal)?;
+            Ok(super::extended::interval::value_of(pg_interval::Interval::new(0, 0, clock.micros)))
         }
         Oid::INTERVAL => {
             let input = render(context, view, source)?;
