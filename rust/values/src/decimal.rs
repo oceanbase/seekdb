@@ -18,7 +18,9 @@ use std::cmp::Ordering;
 use sql_types::SqlType;
 
 pub const MAX_PRECISION: u8 = SqlType::MAX_DECIMAL_PRECISION;
-pub const MAX_SCALE: u8 = SqlType::MAX_DECIMAL_SCALE;
+// An unconstrained PostgreSQL numeric can use all coefficient digits
+// after the decimal point. Explicit DECIMAL declarations have their own limit.
+pub const MAX_SCALE: u8 = MAX_PRECISION;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DecimalError {
@@ -55,7 +57,11 @@ pub struct Assignment {
 }
 
 fn limits(target: &SqlType) -> Result<(u8, u8), DecimalError> {
-    target.decimal_parts().ok_or(DecimalError::InvalidType)
+    let spec = target.numeric_spec().ok_or(DecimalError::InvalidType)?;
+    if spec.precision > u16::from(MAX_PRECISION) || spec.scale < 0 || spec.scale > spec.precision as i16 {
+        return Err(DecimalError::InvalidType);
+    }
+    Ok((spec.precision as u8, spec.scale as u8))
 }
 
 /// An exact coefficient and its base-ten scale. Result types are supplied by

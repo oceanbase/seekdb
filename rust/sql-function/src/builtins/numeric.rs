@@ -339,7 +339,7 @@ fn integer_bound(value: &Decimal, direction: i128) -> Result<ScalarValue, Functi
 }
 
 fn decimal_type(precision: u8, scale: u8) -> Result<SqlType, FunctionError> {
-    SqlType::decimal(precision, scale).map_err(|_| FunctionError::Decimal(DecimalError::OutOfRange))
+    SqlType::numeric(precision.into(), scale.into()).ok_or(FunctionError::Decimal(DecimalError::OutOfRange))
 }
 
 /// Weight and value of the first nonzero base-10000 digit.

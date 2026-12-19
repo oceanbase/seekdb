@@ -228,12 +228,15 @@ impl<'sql> OperandInput<'sql> {
                     },
                 ))));
             }
+            if context.catalog_types && literal.kind == LiteralKind::Decimal {
+                return decimal_literal(literal.text, true).map(Self::Constant);
+            }
             if context.catalog_types && literal.kind == LiteralKind::Float {
                 let text = match expand_exponent(literal.text) {
                     Ok(text) => text,
                     Err(()) => return Some(Self::NumericOverflow(node.span().start)),
                 };
-                return decimal_literal(&text).map(Self::Constant);
+                return decimal_literal(&text, true).map(Self::Constant);
             }
             return numeric_literal(literal.kind, literal.integer, literal.text).map(Self::Constant);
         }
@@ -889,7 +892,7 @@ fn negative_literal(value: &Expr) -> Option<Expr> {
         Expr::UnsignedInteger { value, length, precision } if value == i64::MIN.unsigned_abs() => {
             Expr::SignedInteger { value: i64::MIN, length, precision }
         }
-        Expr::UnsignedInteger { value, .. } => return decimal_literal(format!("-{value}").as_bytes()),
+        Expr::UnsignedInteger { value, .. } => return decimal_literal(format!("-{value}").as_bytes(), true),
         Expr::Literal(ref literal) if matches!(literal.form, LiteralForm::Decimal | LiteralForm::Double) => {
             let bytes = match literal.bytes.strip_prefix(b"-") {
                 Some(digits) => digits.into(),
@@ -941,7 +944,7 @@ fn expand_exponent(text: &[u8]) -> Result<Vec<u8>, ()> {
     Ok(result)
 }
 
-fn decimal_literal(text: &[u8]) -> Option<Expr> {
+fn decimal_literal(text: &[u8], postgres: bool) -> Option<Expr> {
     let digits = text
         .strip_prefix(b"-")
         .or_else(|| text.strip_prefix(b"+"))
@@ -956,19 +959,24 @@ fn decimal_literal(text: &[u8]) -> Option<Expr> {
     }
     let whole_digits = whole.iter().skip_while(|&&byte| byte == b'0').count();
     let precision = whole_digits + fraction.len();
-    if precision > 65 || fraction.len() > 30 {
+    if precision > usize::from(SqlType::MAX_DECIMAL_PRECISION) {
         return None;
     }
+    let return_type = if postgres && fraction.len() > usize::from(SqlType::MAX_DECIMAL_SCALE) {
+        Oid::NUMERIC.sql_type()
+    } else {
+        SqlType::decimal(precision.max(1) as u8, fraction.len() as u8).ok()?
+    };
     Some(Expr::Literal(Box::new(crate::Literal {
         bytes: text.into(),
         form: LiteralForm::Decimal,
-        return_type: SqlType::decimal(precision.max(1) as u8, fraction.len() as u8).ok()?,
+        return_type,
     })))
 }
 
 fn numeric_literal(kind: LiteralKind, integer: u64, text: &[u8]) -> Option<Expr> {
     if kind == LiteralKind::Decimal {
-        return decimal_literal(text);
+        return decimal_literal(text, false);
     }
     let length = i16::try_from(text.len()).ok()?;
     if kind == LiteralKind::Float {
