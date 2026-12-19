@@ -87,7 +87,7 @@ pub(super) fn describe(
             let alias = scan.alias.as_ref().map(|alias|
                 format!(" {}", sql_types::postgres::identifier::quote(alias.clone()))).unwrap_or_default();
             lines.push(format!("Index Scan using {name} on {}.{relation}{alias}", scan.schema));
-            lines.push(format!("  Output: {}", scan.columns.join(", ")));
+            lines.push(format!("  Output: {}", scan.index_columns.as_ref().unwrap_or(&scan.columns).join(", ")));
             scan.conditions.get(slot).and_then(Option::as_ref).unwrap_or(&terms[slot])
         } else {
             lines.push(format!("Index Scan using {name} on {relation}"));
@@ -297,6 +297,7 @@ struct ScanOutput {
     alias: Option<String>,
     columns: Vec<String>,
     conditions: Vec<Option<String>>,
+    index_columns: Option<Vec<String>>,
 }
 
 fn describe_output(
@@ -321,6 +322,7 @@ fn describe_output(
             alias: table.alias.as_deref().map(string),
             columns: Vec::new(),
             conditions: Vec::new(),
+            index_columns: None,
         }, None),
     };
     let base = view.is_none();
@@ -340,14 +342,16 @@ fn describe_output(
             Some(format!("({} {} {})", operand(left)?, operator.operation()?.symbol(), operand(right)?))
         }).collect();
     }
+    if base && !nested && query.projection.iter().all(|t| matches!(t.expression, Expr::Column(_))) {
+        scan.index_columns = query.projection.iter()
+            .map(|t| resolver.plan_term(None, query, &t.expression, false).ok()).collect();
+    }
     for target in &query.projection {
         let expr = &target.expression;
         let column = match select::constant_value(expr).and_then(|v|v.as_i64().ok().flatten()) {
             Some(n) if expr.sql_type().and_then(|t| t.builtin()) == Some(Oid::BOOL) =>
                 (n != 0).to_string(),
             Some(n) => n.to_string(),
-            _ if base && !nested && matches!(expr, Expr::Column(_)) =>
-                resolver.plan_term(None, query, expr, false)?,
             _ => render(expr)?,
         };
         scan.columns.push(column);
