@@ -285,37 +285,55 @@ pub(crate) fn common<'a>(
     common_at(catalog, &mut values, construct, |_| None)
 }
 
-pub(super) fn common_at(
-    catalog: &dyn Builtins,
-    values: &mut [&mut Expr],
-    construct: &str,
-    position: impl Fn(usize) -> Option<usize>,
-) -> error::Result<ColumnDesc> {
+// IN can fall back to individual operators. Finish type selection and
+// verification before changing operands, so each pair keeps its input types.
+fn common_target<'a>(
+    catalog: &dyn Builtins, inputs: impl Iterator<Item = &'a Expr> + Clone,
+) -> error::Result<Result<Oid, (Oid, Oid, usize)>> {
     let mut candidate = None;
-    let mut nullable = false;
-    let mismatch = |a, b, index| -> error::Result<error::Error> {
-        let state = if construct == "IN" { SqlState::UNDEFINED_FUNCTION } else { SqlState::DATATYPE_MISMATCH };
-        let message = format!("{construct} types {} and {} cannot be matched",
-            catalog.type_label(a)?, catalog.type_label(b)?);
-        let diagnostic = Diagnostic::error(state, message);
-        Ok(match position(index) {
-            Some(offset) => diagnostic.at_offset(offset).into(),
-            None => diagnostic.into(),
-        })
-    };
-    for (index, expr) in values.iter().enumerate() {
-        nullable |= expr.nullable();
+    for (index, expr) in inputs.clone().enumerate() {
         let Some(next) = input(expr) else { continue };
         let Some(current) = candidate else {
             candidate = Some(next);
             continue;
         };
         candidate = resolve::common_candidate(catalog, current, next)?;
-        if candidate.is_none() {
-            return Err(mismatch(current, next, index)?);
-        }
+        if candidate.is_none() { return Ok(Err((current, next, index))); }
     }
     let target = candidate.unwrap_or(Oid::TEXT);
+    for (index, expr) in inputs.enumerate() {
+        if let Some(from) = input(expr) {
+            if !allowed(catalog, from, target, Coercion::Implicit)? {
+                return Ok(Err((from, target, index)));
+            }
+        }
+    }
+    Ok(Ok(target))
+}
+
+pub(super) fn common_at(
+    catalog: &dyn Builtins,
+    values: &mut [&mut Expr],
+    construct: &str,
+    position: impl Fn(usize) -> Option<usize>,
+) -> error::Result<ColumnDesc> {
+    let target = match common_target(catalog, values.iter().map(|v| &**v))? {
+        Ok(target) => target,
+        Err((a, b, index)) => {
+            let message = format!("{construct} types {} and {} cannot be matched",
+                catalog.type_label(a)?, catalog.type_label(b)?);
+            let diagnostic = Diagnostic::error(SqlState::DATATYPE_MISMATCH, message);
+            return Err(crate::diagnostic::locate(diagnostic.into(), position(index)));
+        }
+    };
+    apply_common(catalog, values, target, position)
+}
+
+fn apply_common(
+    catalog: &dyn Builtins, values: &mut [&mut Expr], target: Oid,
+    position: impl Fn(usize) -> Option<usize>,
+) -> error::Result<ColumnDesc> {
+    let nullable = values.iter().any(|expr| expr.nullable());
     let first = values.first().and_then(|v| v.sql_type());
     // Preserve a domain or typmod only for identical declarations. A user
     // type cannot be reconstructed from the static built-in OID table.
@@ -334,11 +352,6 @@ pub(super) fn common_at(
     }).unwrap_or_else(|| target.sql_type());
     let result = result_collation(result, values.iter().map(|v| &**v))?;
     for (index, expr) in values.iter_mut().enumerate() {
-        if let Some(from) = input(expr) {
-            if !allowed(catalog, from, target, Coercion::Implicit)? {
-                return Err(mismatch(from, target, index)?);
-            }
-        }
         validate_literal(expr, target, -1, position(index), None)?;
         coerce_common(catalog, expr, &result)?;
     }
@@ -885,13 +898,15 @@ pub(crate) fn membership(
     operator: query::Comparison,
     subject: &mut Expr,
     values: &mut [Expr],
-) -> error::Result<query::ComparisonOperator> {
-    if let [item] = values {
-        return comparison(catalog, operator, subject, item);
-    }
+) -> error::Result<Option<query::ComparisonOperator>> {
+    if values.len() < 2 { return Ok(None); }
+    let Ok(target) = common_target(catalog, std::iter::once(&*subject).chain(values.iter()))? else {
+        return Ok(None);
+    };
     // The common list type can differ from the winning operator's inputs
     // (e.g. regtype compared by oideq). Keep its conversions on every operand.
-    let column = common(catalog, std::iter::once(&mut *subject).chain(&mut *values), "IN")?;
+    let mut operands: Vec<_> = std::iter::once(&mut *subject).chain(&mut *values).collect();
+    let column = apply_common(catalog, &mut operands, target, |_| None)?;
     let source = Some(column.sql_type.oid());
     let selected = comparison_candidate(catalog, operator, [source; 2])?;
     let apply = |index, value: &mut Expr| -> error::Result<()> {
@@ -904,7 +919,7 @@ pub(crate) fn membership(
     for item in values {
         apply(1, item)?;
     }
-    Ok(query::ComparisonOperator::Catalog(selected.routine.into()))
+    Ok(Some(query::ComparisonOperator::Catalog(selected.routine.into())))
 }
 
 pub(crate) fn comparison_routine(

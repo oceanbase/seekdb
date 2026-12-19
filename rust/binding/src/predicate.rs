@@ -192,7 +192,7 @@ pub(crate) enum PredicateInput<'sql> {
     Logical(LogicalOperator, Vec<(OperandInput<'sql>, usize)>),
     Not(OperandInput<'sql>, usize),
     Between([OperandInput<'sql>; 3], bool, bool),
-    Membership(OperandInput<'sql>, Vec<OperandInput<'sql>>, bool),
+    Membership(OperandInput<'sql>, Vec<OperandInput<'sql>>, bool, Option<usize>),
     Exists(&'sql Node),
     QueryComparison(Comparison, OperandInput<'sql>, &'sql Node, bool, Option<usize>),
     Truth(OperandInput<'sql>, usize),
@@ -252,7 +252,7 @@ impl<'sql> PredicateInput<'sql> {
             let read = |operand| OperandInput::read_membership_operand(operand, context, depth + 1);
             let values = values.iter().map(read).collect::<Option<Vec<_>>>()?;
             let subject = read(subject)?;
-            return (!values.is_empty()).then_some(Self::Membership(subject, values, negated));
+            return (!values.is_empty()).then_some(Self::Membership(subject, values, negated, node.membership_offset()));
         }
         let (operator, left, right) = node.binary_expression()?;
         if let Some((logical, inputs)) = logical_operands(operator, left, right) {
@@ -280,7 +280,7 @@ impl<'sql> PredicateInput<'sql> {
             Self::Like { operands, escape, .. } => operands.iter().any(&test) || escape.iter().any(test),
             Self::Logical(_, operands) => operands.iter().any(|(arg, _)| test(arg)),
             Self::Between(operands, ..) => operands.iter().any(test),
-            Self::Membership(subject, values, _) => test(subject) || values.iter().any(test),
+            Self::Membership(subject, values, ..) => test(subject) || values.iter().any(test),
             Self::Exists(_) => false,
             Self::QueryComparison(_, subject, _, _, _) => test(subject),
         }
@@ -292,7 +292,7 @@ impl<'sql> PredicateInput<'sql> {
 
     pub(crate) fn membership_size(&self) -> usize {
         match self {
-            Self::Membership(_, values, _) => values.len(),
+            Self::Membership(_, values, ..) => values.len(),
             Self::Logical(_, operands) => operands.iter().map(|(arg, _)| arg.membership_size()).sum(),
             _ => 0,
         }
@@ -452,7 +452,7 @@ impl<'sql> PredicateInput<'sql> {
                     operands,
                 }
             }
-            Self::Membership(subject, list, negated) => {
+            Self::Membership(subject, list, negated, pos) => {
                 let mut subject = bind!(subject);
                 let mut values = Vec::with_capacity(list.len());
                 for input in list {
@@ -466,7 +466,19 @@ impl<'sql> PredicateInput<'sql> {
                 crate::type_rules::explicit_collation(std::iter::once(&subject).chain(&values))?;
                 let op = if *negated { Comparison::Ne } else { Comparison::Eq };
                 let operator = if let Some(catalog) = parameters.builtins() {
-                    crate::overload::membership(catalog, op, &mut subject, &mut values)?
+                    let Some(operator) = crate::overload::membership(catalog, op, &mut subject, &mut values)
+                        .map_err(|err| crate::diagnostic::locate(err, *pos))? else {
+                        let mut comparisons = values.into_iter().map(|item| {
+                            catalog_comparison(catalog, op, subject.clone(), item)
+                                .map_err(|err| crate::diagnostic::locate(err, *pos))
+                        });
+                        if comparisons.len() == 1 { return comparisons.next().transpose(); }
+                        let operands = comparisons.map(|p| p.map(|p| Expr::Predicate(Box::new(p))))
+                            .collect::<error::Result<Vec<_>>>()?;
+                        let operator = if *negated { LogicalOperator::And } else { LogicalOperator::Or };
+                        return Ok(Some(Predicate::Logical { operator, operands }));
+                    };
+                    operator
                 } else {
                     for item in &mut values {
                         if !bind_membership_item(&subject, item) {

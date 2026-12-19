@@ -1223,7 +1223,7 @@ peg::parser! {
         rule predicate_tail(level: usize) -> Tail
             = kw("sounds") kw("like") right:simple_expr(level) { Tail::SoundsLike(right) }
             / kw("member") kw("of")? "(" _ value:simple_expr(level+1) ")" end:position!() _ { Tail::Member(value,end) }
-            / negated:kw("not")? tail:(kw("between")
+            / start:position!() negated:kw("not")? tail:(kw("between")
                   symmetric:(enabled(mode.postgres) flag:(kw("symmetric") { true } / kw("asymmetric") { false }) { flag })?
                   low:bit_or(level) kw("and") high:predicate(level+1) { Tail::Between(false, symmetric.unwrap_or(false), low, high) }
                 / insensitive:(kw("like") { false } / enabled(mode.postgres) kw("ilike") { true })
@@ -1238,7 +1238,7 @@ peg::parser! {
                 / pos:position!() kw("in") "(" _ values:(query:select(level+1) &")" { query } / values:expr_list(level+1) { Node::new(Kind::ExprList, values) }) ")" end:position!() _ { Tail::In(false, values, pos, end) })
                 { match tail {
                     Tail::Between(_, symmetric, low, high) => Tail::Between(negated.is_some(), symmetric, low, high),
-                    Tail::In(_, values, pos, end) => Tail::In(negated.is_some(), values, pos, end),
+                    Tail::In(_, values, _, end) => Tail::In(negated.is_some(), values, start, end),
                     Tail::Like(_, insensitive, right, escape) => Tail::Like(negated.is_some(), insensitive, right, escape),
                     Tail::Compare(op, right, pos) => Tail::Compare(if negated.is_some() { "not regexp".into() } else { op },right,pos),
                     _ => unreachable!(),

@@ -359,6 +359,13 @@ impl Node {
         ))
     }
 
+    pub fn membership_offset(&self) -> Option<usize> {
+        match self.unparenthesized().operator {
+            Some(Operator::Membership(pos)) => Some(pos),
+            _ => None,
+        }
+    }
+
     pub fn membership_list(&self) -> Option<(&Self, &[Self], bool)> {
         let node = self.unparenthesized();
         (node.kind == Kind::In && crate::expression::membership_source(node) == ast::MembershipSource::Expressions)
