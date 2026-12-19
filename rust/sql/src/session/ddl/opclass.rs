@@ -229,7 +229,8 @@ pub(super) fn execute(
             let family = family_id(name)?;
             let changes = members.into_iter().map(|member| -> error::Result<_> {
                 let left = signature_type(resolver, member.left)?.oid();
-                let right = signature_type(resolver, member.right)?.oid();
+                let unary = member.right.kind() == parser::NodeKind::Missing;
+                let right = if unary { left } else { signature_type(resolver, member.right)?.oid() };
                 let number = i64::try_from(member.number).map_err(|_| sql_error::unsupported())?;
                 if let Some((a, b)) = member.pair {
                     if signature_type(resolver, a)?.oid() != left || signature_type(resolver, b)?.oid() != right {
@@ -245,8 +246,23 @@ pub(super) fn execute(
                     }
                     MemberObject::Function(func) => {
                         let func = object_name(&func)?;
-                        let function = resolver.function_oid((!func.schema.is_empty()).then_some(func.schema), func.table, &[left, right])?
+                        let args = [left, right];
+                        let signature = if unary { &args[..1] } else { &args[..] };
+                        let function = resolver.function_oid((!func.schema.is_empty()).then_some(func.schema), func.table, signature)?
                             .ok_or_else(|| catalog::Error::MissingMember("function", func.table.into()))?;
+                        let (result, _) = resolver.routine_result_and_volatility(function)?;
+                        let invalid = match (method, number) {
+                            (catalog::IndexMethod::Hash, 1) if !unary => Some("hash function 1 must have one argument"),
+                            (catalog::IndexMethod::Hash, 1) if result != Oid::INT4 => Some("hash function 1 must return integer"),
+                            (catalog::IndexMethod::Hash, 2) if unary => Some("hash function 2 must have two arguments"),
+                            (catalog::IndexMethod::Hash, 2) if result != Oid::INT8 => Some("hash function 2 must return bigint"),
+                            (catalog::IndexMethod::Btree, 1) if unary => Some("ordering comparison functions must have two arguments"),
+                            (catalog::IndexMethod::Btree, 1) if result != Oid::INT4 => Some("ordering comparison functions must return integer"),
+                            _ => None,
+                        };
+                        if let Some(message) = invalid {
+                            return Err(Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION, message).into());
+                        }
                         catalog::FamilyChange::AddSupport { left, right, number, function }
                     }
                 })

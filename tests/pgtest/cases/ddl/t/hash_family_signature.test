@@ -1,0 +1,18 @@
+--disable_query_log
+begin;
+create operator family number_hash using hash;
+create operator family number_tree using btree;
+create function wide(int4) returns bigint as 'select null::bigint' language sql;
+create function binary_wide(int4,int2) returns bigint as 'select null::bigint' language sql;
+savepoint s;
+--error 42P17
+alter operator family number_hash using hash add function 1 wide(int4);
+rollback to s;
+--error 42P17
+alter operator family number_tree using btree add function 1 wide(int4);
+rollback to s;
+--error 42P17
+alter operator family number_hash using hash add function 1 binary_wide(int4,int2);
+rollback to s;
+select 1;
+rollback;
