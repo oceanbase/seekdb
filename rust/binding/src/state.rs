@@ -114,6 +114,10 @@ impl crate::catalog::Builtins for Binder<'_> {
         Ok(self.resolver.domain_type(oid)?)
     }
 
+    fn enum_input(&self, ty: &sql_types::SqlType, label: &str) -> error::Result<Oid> {
+        crate::catalog::enum_input(self.resolver, ty, label)
+    }
+
     fn enum_type(&self, oid: Oid) -> error::Result<sql_types::SqlType> {
         Ok(self.resolver.resolve_type(oid, -1, Oid::INVALID)?)
     }

@@ -403,6 +403,17 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(self.reader.require::<TypeDefinition>(oid)?.typtype == "e")
     }
 
+    /// New values of an existing type cannot be used in indexes before
+    /// commit. A rename keeps its member OID, even when the label changed.
+    pub fn enum_value_safe(self, ty: Oid, member: Oid) -> Result<bool> {
+        let read = self.reader;
+        Ok(!read.snapshot.inserted_here(
+            EnumMember::DEF.tablet(read.db), &row_store::key(i64::from(member)),
+        )? || read.snapshot.inserted_here(
+            TypeDefinition::DEF.tablet(read.db), &row_store::key(i64::from(ty)),
+        )?)
+    }
+
     pub fn enum_position(self, oid: Oid, label: &str) -> Result<Option<u64>> {
         Ok(self.reader.lookup::<EnumMember>(Oid(3503), &relation_name_key(oid, label))?
             .map(|row| row.enumsortorder.value() as u64))

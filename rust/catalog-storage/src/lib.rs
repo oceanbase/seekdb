@@ -122,6 +122,8 @@ pub trait View: Sync {
     /// None when the snapshot sees private catalog changes or predates the slot.
     fn cache_generation(&self, slot: u16) -> Option<u64>;
     fn physical_layout(&self, tablet: TabletId) -> error::Result<Option<Layout>>;
+    /// Whether a visible catalog key was absent before the caller's writes.
+    fn inserted_here(&self, tablet: TabletId, key: &[u8]) -> error::Result<bool>;
     fn get(&self, tablet: TabletId, key: &[u8]) -> error::Result<Option<Vec<u8>>>;
     fn scan(
         &self,

@@ -84,6 +84,16 @@ impl View for Snapshot {
             .tablets
             .read_layout(METADATA_TABLET, tablet, &self.view)?)
     }
+    fn inserted_here(&self, tablet: TabletId, key: &[u8]) -> error::Result<bool> {
+        if !self.written_by_owner(tablet, key)? {
+            return Ok(false);
+        }
+        let committed = self.view.committed_at(self.version())
+            .map_err(crate::TransactionError::classify)?;
+        let read = self.tablets.pin_read(tablet, &committed)?;
+        Ok(read.get_many(&[key])?.pop().flatten().is_none())
+    }
+
     fn get(&self, tablet: TabletId, key: &[u8]) -> error::Result<Option<Vec<u8>>> {
         let read = self.tablets.pin_read(tablet, &self.view)?;
         Ok(read

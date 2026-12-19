@@ -725,6 +725,15 @@ pub(crate) fn explicit(
         }
         if catalog.is_enum(oid)? {
             let result = catalog.enum_type(oid)?;
+            if let InputType::String(bytes) = InputType::of(&value) {
+                let label = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
+                if let Err(error) = catalog.enum_input(&result, label) {
+                    return Err(match error.downcast::<Diagnostic>() {
+                        Ok(report) => report.at_offset(offset).into(),
+                        Err(other) => other,
+                    });
+                }
+            }
             return call(Function::EnumCast(oid), vec![value], result);
         }
         let target = SqlType::composite(oid).ok_or_else(sql_error::unsupported)?;

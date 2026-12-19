@@ -749,17 +749,11 @@ Ok(self.access.resolver()?.constraint_definition(
                 };
                 Ok(scalar::record::normalize(value, fields)?)
             }
-            (EnumInput(oid), [raw]) =>{let raw=raw.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-
+            (EnumInput(oid), [raw]) => {
                 let resolver = self.access.resolver()?;
-                let label = std::str::from_utf8(raw).map_err(|_| sql_error::invalid_row())?;
-                let ty=resolver.resolve_type(oid,-1,Oid::INVALID)?; let Some(member)=ty.enum_members().and_then(|e|e.oid(label)) else {
-                    let name = resolver.format_type(oid, None)?;
-                    return Err(Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
-                        format!(r#"invalid input value for enum {name}: "{label}""#)).into());
-                };
-                Ok(ScalarValue::named_enum(&ty,member).map_err(scalar::Error::from)?)
-
+                let ty = resolver.resolve_type(oid, -1, Oid::INVALID)?;
+                let member = binding::catalog::enum_input(resolver, &ty, text_arg(raw)?)?;
+                Ok(ScalarValue::named_enum(&ty, member).map_err(scalar::Error::from)?)
             }
             (CurrentWalLsn, []) => {
                 let lsn = self.access.instance.engine().current_wal_lsn()?;

@@ -56,6 +56,9 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
     fn domain_type(&self, _oid: Oid) -> error::Result<Option<sql_types::SqlType>> {
         Ok(None)
     }
+    fn enum_input(&self, _ty: &sql_types::SqlType, _label: &str) -> error::Result<Oid> {
+        Err(sql_error::unsupported())
+    }
     fn enum_type(&self, _oid: Oid) -> error::Result<sql_types::SqlType> {
         Err(sql_error::unsupported())
     }
@@ -147,4 +150,25 @@ pub fn lookup_regclass(resolver: ::catalog::Resolver<'_, '_>, text: &str) -> err
             table: &table,
         })?
         .map(|relation| relation.oid()))
+}
+
+pub fn enum_input(
+    resolver: ::catalog::Resolver<'_, '_>,
+    ty: &sql_types::SqlType,
+    label: &str,
+) -> error::Result<Oid> {
+    use sql_error::{Diagnostic, SqlState};
+    let Some(member) = ty.enum_members().and_then(|values| values.oid(label)) else {
+        let name = resolver.format_type(ty.oid(), None)?;
+        return Err(Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
+            format!(r#"invalid input value for enum {name}: "{label}""#)).into());
+    };
+    if !resolver.enum_value_safe(ty.oid(), member)? {
+        let name = resolver.format_type(ty.oid(), None)?;
+        let mut report = Diagnostic::error(SqlState::UNSAFE_NEW_ENUM_VALUE_USAGE,
+            format!(r#"unsafe use of new value "{label}" of enum type {name}"#));
+        report.hint = Some("New enum values must be committed before they can be used.".into());
+        return Err(report.into());
+    }
+    Ok(member)
 }
