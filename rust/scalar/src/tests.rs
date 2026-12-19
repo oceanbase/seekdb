@@ -130,6 +130,9 @@ fn postgres_numeric_uses_value_scale_and_rejects_unrepresentable_products() {
     }
     let factor = PhysicalExpr::constant(number("0.0000000000000001"), NUMERIC);
     let product = PhysicalExpr::try_new(test_call(procedure::NUMERIC_MUL, [factor.clone(), factor]), NUMERIC).unwrap();
+    assert_eq!(product.evaluate(&[]), Ok(number("0.00000000000000000000000000000001")));
+    let factor = PhysicalExpr::constant(number("0.000000000000000000000000000000001"), NUMERIC);
+    let product = PhysicalExpr::try_new(test_call(procedure::NUMERIC_MUL, [factor.clone(), factor]), NUMERIC).unwrap();
     assert_eq!(product.evaluate(&[]), Err(Error::Decimal(DecimalError::OutOfRange)));
 }
 

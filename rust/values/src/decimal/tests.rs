@@ -194,6 +194,11 @@ fn unmodified_numeric_keeps_result_scale_and_checks_finite_limits() {
         "-2.47000"
     );
     let fractional = parse(&format!("0.{}1", "0".repeat(29)));
+    assert_eq!(
+        fractional.mul(&n, &numeric).unwrap().to_sql_text(),
+        format!("-0.{}12350", "0".repeat(29))
+    );
+    let fractional = parse(&format!("0.{}1", "0".repeat(61)));
     assert_eq!(fractional.mul(&n, &numeric), Err(DecimalError::OutOfRange));
     let limit = parse(&"9".repeat(65));
     assert_eq!(

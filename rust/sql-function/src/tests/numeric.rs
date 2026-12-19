@@ -169,6 +169,11 @@ fn numeric_arithmetic_preserves_precision_scale_and_full_width_integer_operands(
     let tiny = decimal("0.0000000000000001");
     assert_eq!(
         invoke(procedure::NUMERIC_MUL, &[tiny.clone(), tiny]),
+        Ok(decimal("0.00000000000000000000000000000001"))
+    );
+    let tiny = decimal("0.000000000000000000000000000000001");
+    assert_eq!(
+        invoke(procedure::NUMERIC_MUL, &[tiny.clone(), tiny]),
         Err(FunctionError::Decimal(DecimalError::OutOfRange))
     );
     let maximum = invoke(
