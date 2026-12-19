@@ -219,7 +219,7 @@ impl<'sql> OperandInput<'sql> {
                 };
                 return text_literal(bytes, collation, form).map(Self::Constant);
             }
-            if context.catalog_types && literal.kind == LiteralKind::Binary {
+            if context.catalog_types && literal.postgres_bit_string {
                 return Some(Self::BitString(literal.text,
                     literal.binary_notation == parser::BinaryNotation::Hex, node.span().start));
             }

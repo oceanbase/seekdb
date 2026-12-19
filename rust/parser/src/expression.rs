@@ -202,6 +202,7 @@ pub(crate) fn expression_literal(expression: &Node) -> ExpressionLiteral<'_> {
         } else {
             ""
         },
+        postgres_bit_string: kind == LiteralKind::Binary && literal.value == 1,
         binary_notation: match literal.kind {
             Kind::HexString => BinaryNotation::Hex,
             Kind::BitString => BinaryNotation::Bit,

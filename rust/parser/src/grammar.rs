@@ -626,7 +626,8 @@ peg::parser! {
         rule binary_literal() -> Node
             = enabled(mode.postgres) start:position!() prefix:$([b'b'|b'B'|b'x'|b'X']) "'" text:syntax_text(<$((!"'" [_])*)>) "'" end:position!() _ {?
                 let kind = if prefix.eq_ignore_ascii_case(b"x") { Kind::HexString } else { Kind::BitString };
-                Node::new(kind,vec![]).text(text.into()).expression(start,end)
+                // The same notation denotes packed bytes in the other dialect.
+                Node::new(kind,vec![]).value(1).text(text.into()).expression(start,end)
             }
             / start:position!() [b'x'|b'X'] "'" text:syntax_text(<$((hex_digit() hex_digit())*)>) "'" end:position!() _ {?
                 Node::new(Kind::HexString,vec![]).text(text.into()).expression(start,end)

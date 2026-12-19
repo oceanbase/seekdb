@@ -55,6 +55,16 @@ fn postgres_select(source: &[u8], parameter_count: u16) -> crate::CompiledQuery<
         .unwrap_or_else(|error| panic!("plan {}: {error:?}", String::from_utf8_lossy(source)))
 }
 
+fn plan_native_select(source: &[u8]) -> error::Result<crate::CompiledQuery<(), ()>> {
+    let bounds = StackBounds { low: 0, high: usize::MAX };
+    let parsed = parse_statement(source, bounds, Default::default())
+        .unwrap_or_else(|_| panic!("parse {}", String::from_utf8_lossy(source)));
+    let Statement::Select { query, explain: None } = parsed.classify().unwrap() else {
+        panic!("expected SELECT");
+    };
+    prepare_select(query, false)
+}
+
 fn plan_postgres_select(source: &[u8], parameter_count: u16) -> error::Result<crate::CompiledQuery<(), ()>> {
     let bounds = StackBounds { low: 0, high: usize::MAX };
     let parsed = crate::statement::parse_postgres(source, bounds, Default::default())
@@ -315,12 +325,21 @@ fn reject_unsupported_results_before_running_native_expressions() {
     for (source, expected) in [
         ("SELECT ABS('123'::text)", SqlState::UNDEFINED_FUNCTION),
         ("SELECT ROUND(X'FF', 1)", SqlState::UNDEFINED_FUNCTION),
-        ("SELECT X'FF'", SqlState::FEATURE_NOT_SUPPORTED),
-        ("SELECT X'01' UNION ALL SELECT NULL", SqlState::FEATURE_NOT_SUPPORTED),
-        ("SELECT CASE WHEN id = 1 THEN X'FF' ELSE NULL END FROM sample WHERE id=1", SqlState::FEATURE_NOT_SUPPORTED),
     ] {
         assert!(matches!(plan_postgres_select(source.as_bytes(), 0),
             Err(error) if has_state(&error, expected)), "{source}");
+    }
+    // PostgreSQL X literals are result-capable bit strings. Packed binary
+    // literals from the native parser still cannot be exposed directly.
+    for source in [
+        "SELECT X'FF'",
+        "SELECT X'01' UNION ALL SELECT NULL",
+        "SELECT CASE WHEN id = 1 THEN X'FF' ELSE NULL END FROM sample WHERE id=1",
+    ] {
+        let plan = postgres_select(source.as_bytes(), 0);
+        assert_eq!(plan.columns()[0].descriptor.sql_type.oid(), Oid::BIT);
+        assert!(matches!(plan_native_select(source.as_bytes()),
+            Err(error) if has_state(&error, SqlState::FEATURE_NOT_SUPPORTED)), "{source}");
     }
 }
 
@@ -646,9 +665,9 @@ fn projection_shares_computed_values_and_skips_unreachable_expressions() {
 #[test]
 fn explicit_charset_conversion_reports_each_reached_distinct_conversion() {
     let sql = b"SELECT CONVERT(X'C3A9' USING utf8mb4), CONVERT(X'41F090' USING utf8mb4), \
-        CONVERT(X'FF' USING utf8mb4), LENGTH(CONVERT(X'FF' USING utf8mb4)), \
+        CONVERT(X'FF' USING utf8mb4), length(CONVERT(X'FF' USING utf8mb4)), \
         CASE WHEN 1=0 THEN CONVERT(X'FE' USING utf8mb4) END, NULL / 0";
-    let plan = postgres_select(sql, 0);
+    let plan = plan_native_select(sql).unwrap();
     assert!(plan.columns()[1..=3].iter().all(|column| column.descriptor.nullable));
     let warnings = std::cell::RefCell::new(Vec::new());
     let warn = |warning: scalar::Warning<'_>| match warning {
@@ -979,10 +998,10 @@ fn native_abs_and_round_execute_exact_values() {
 
 #[test]
 fn native_string_functions_use_character_positions_and_type_output() {
-    let sql = "SELECT SUBSTRING('é🙂Z', 2, 1), CONCAT('é', 123, -0.20), \
-        CONCAT(X'61', '好'), SUBSTRING(CONVERT(X'E5A5BD' USING utf8mb4), 1, 1), CONCAT('a', NULL), \
-        CONCAT('é' COLLATE C, '好'), textcat('a', NULL)";
-    let plan = postgres_select(sql.as_bytes(), 0);
+    let sql = "SELECT substring('é🙂Z', 2, 1), concat('é', 123, -0.20), \
+        concat(X'61', '好'), substring(CONVERT(X'E5A5BD' USING utf8mb4), 1, 1), concat('a', NULL), \
+        concat('é' COLLATE C, '好'), textcat('a', NULL)";
+    let plan = plan_native_select(sql.as_bytes()).unwrap();
     let mut values = Vec::new();
     plan.execute_test(
         &[],
@@ -1057,8 +1076,8 @@ fn charset_and_collation_use_the_declared_type_and_propagate_input_errors() {
 
 #[test]
 fn length_functions_distinguish_text_bytes_and_numeric_output() {
-    let sql = "SELECT OCTET_LENGTH('好'), CHAR_LENGTH('好'), LENGTH(X'E5A5BD'), \
-        OCTET_LENGTH(X'E5A5BD'), OCTET_LENGTH(''), LENGTH((-123)::text), \
+    let sql = "SELECT OCTET_LENGTH('好'), CHAR_LENGTH('好'), LENGTH(decode('E5A5BD','hex')), \
+        OCTET_LENGTH(decode('E5A5BD','hex')), OCTET_LENGTH(''), LENGTH((-123)::text), \
         CHAR_LENGTH((-12.30)::text), LENGTH(0.00::text), LENGTH(NULL), CHAR_LENGTH(NULL)";
     let plan = postgres_select(sql.as_bytes(), 0);
     let mut values = Vec::new();
