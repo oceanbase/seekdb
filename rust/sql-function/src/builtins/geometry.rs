@@ -92,3 +92,82 @@ pub(crate) fn path_intersection_point(call: &FunctionCall<'_>) -> Result<ScalarV
         .map(|p| super::cast::text(p.to_string()))
         .unwrap_or(ScalarValue::NULL))
 }
+
+pub(crate) fn path_closure(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    use sql_types::postgres::builtins::procedure;
+    let Geometry::Path { closed, points } = Geometry::parse(&call.text(0)?, sql_types::Oid::PATH)
+        .map_err(|_| FunctionError::InvalidText)? else {
+        return Err(FunctionError::InvalidText);
+    };
+    let closed = match call.info.description.function_oid {
+        procedure::ISOPEN => return Ok(ScalarValue::boolean(!closed)),
+        procedure::ISCLOSED => return Ok(ScalarValue::boolean(closed)),
+        procedure::POPEN => false,
+        procedure::PCLOSE => true,
+        _ => return Err(FunctionError::InvalidProgram),
+    };
+    Ok(super::cast::text(Geometry::Path { closed, points }.to_string()))
+}
+
+fn checked_float(result: f64, a: f64, b: f64) -> Result<f64, FunctionError> {
+    if result.is_infinite() && a.is_finite() && b.is_finite() {
+        return Err(float_range_error("value out of range: overflow"));
+    }
+    Ok(result)
+}
+
+fn float_range_error(message: &'static str) -> FunctionError {
+    FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE, message,
+    )))
+}
+
+fn circle_area(radius: f64) -> Result<f64, FunctionError> {
+    let square = checked_float(radius * radius, radius, radius)?;
+    if square == 0.0 && radius != 0.0 {
+        return Err(float_range_error("value out of range: underflow"));
+    }
+    let pi = std::f64::consts::PI;
+    checked_float(square * pi, square, pi)
+}
+
+pub(crate) fn circle_measure(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    use sql_types::postgres::builtins::procedure;
+    let r = circle(call, 0)?.radius;
+    let value = match call.info.description.function_oid {
+        procedure::CIRCLE_RADIUS => r,
+        procedure::CIRCLE_DIAMETER => checked_float(r * 2.0, r, 2.0)?,
+        procedure::CIRCLE_AREA => circle_area(r)?,
+        _ => return Err(FunctionError::InvalidProgram),
+    };
+    Ok(ScalarValue::double(value))
+}
+
+pub(crate) fn circle_distance(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let (a, b) = (circle(call, 0)?, circle(call, 1)?);
+    let diff = |a: f64, b: f64| checked_float(a - b, a, b);
+    let x = diff(a.center.0, b.center.0)?;
+    let y = diff(a.center.1, b.center.1)?;
+    let centers = checked_float(x.hypot(y), x, y)?;
+    let radii = checked_float(a.radius + b.radius, a.radius, b.radius)?;
+    let gap = diff(centers, radii)?;
+    Ok(ScalarValue::double(if gap < 0.0 { 0.0 } else { gap }))
+}
+
+pub(crate) fn circle_compare(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    use sql_types::postgres::builtins::procedure;
+    let a = circle_area(circle(call, 0)?.radius)?;
+    let b = circle_area(circle(call, 1)?.radius)?;
+    // PostgreSQL geometry compares areas with an absolute tolerance.
+    // All six comparisons are false for NaN, including inequality.
+    const EPSILON: f64 = 1e-6;
+    Ok(ScalarValue::boolean(match call.info.description.function_oid {
+        procedure::CIRCLE_EQ => a == b || (a - b).abs() <= EPSILON,
+        procedure::CIRCLE_NE => a != b && (a - b).abs() > EPSILON,
+        procedure::CIRCLE_LT => a + EPSILON < b,
+        procedure::CIRCLE_GT => a > b + EPSILON,
+        procedure::CIRCLE_LE => a <= b + EPSILON,
+        procedure::CIRCLE_GE => a + EPSILON >= b,
+        _ => return Err(FunctionError::InvalidProgram),
+    }))
+}

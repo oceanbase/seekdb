@@ -1026,6 +1026,21 @@ macro_rules! builtin_procedures {
             LSEG_CONSTRUCT = 993: lseg(POINT, POINT) -> LSEG, null Strict, Immutable, Propagate, scalar(construct_segment);
 
             // Additional overloads used during operator resolution
+            ISCLOSED = 1430: isclosed(PATH) -> BOOL, null Strict, Immutable, Propagate, scalar(path_closure);
+            ISOPEN = 1431: isopen(PATH) -> BOOL, null Strict, Immutable, Propagate, scalar(path_closure);
+            PCLOSE = 1433: pclose(PATH) -> PATH, null Strict, Immutable, Propagate, scalar(path_closure);
+            POPEN = 1434: popen(PATH) -> PATH, null Strict, Immutable, Propagate, scalar(path_closure);
+            CIRCLE_EQ = 1462: circle_eq(CIRCLE, CIRCLE) -> BOOL, null Strict, Immutable, Propagate, scalar(circle_compare), operator 1500 Eq;
+            CIRCLE_NE = 1463: circle_ne(CIRCLE, CIRCLE) -> BOOL, null Strict, Immutable, Propagate, scalar(circle_compare), operator 1501 Ne;
+            CIRCLE_LT = 1464: circle_lt(CIRCLE, CIRCLE) -> BOOL, null Strict, Immutable, Propagate, scalar(circle_compare), operator 1502 Lt;
+            CIRCLE_GT = 1465: circle_gt(CIRCLE, CIRCLE) -> BOOL, null Strict, Immutable, Propagate, scalar(circle_compare), operator 1503 Gt;
+            CIRCLE_LE = 1466: circle_le(CIRCLE, CIRCLE) -> BOOL, null Strict, Immutable, Propagate, scalar(circle_compare), operator 1504 Le;
+            CIRCLE_GE = 1467: circle_ge(CIRCLE, CIRCLE) -> BOOL, null Strict, Immutable, Propagate, scalar(circle_compare), operator 1505 Ge;
+            CIRCLE_AREA = 1468: area(CIRCLE) -> FLOAT8, null Strict, Immutable, Propagate, scalar(circle_measure);
+            CIRCLE_DIAMETER = 1469: diameter(CIRCLE) -> FLOAT8, null Strict, Immutable, Propagate, scalar(circle_measure);
+            CIRCLE_RADIUS = 1470: radius(CIRCLE) -> FLOAT8, null Strict, Immutable, Propagate, scalar(circle_measure);
+            CIRCLE_DISTANCE = 1471: circle_distance(CIRCLE, CIRCLE) -> FLOAT8, null Strict, Immutable, Propagate, scalar(circle_distance), operator 1520 "<->";
+            CENTER_CIRCLE = 1543: center(CIRCLE) -> POINT, null Strict, Immutable, Propagate, scalar(circle_center);
             CIRCLE_CENTER = 1472: circle_center(CIRCLE) -> POINT, null Strict, Immutable, Propagate, scalar(circle_center);
             CIRCLE_OVERLAP = 1459: circle_overlap(CIRCLE, CIRCLE) -> BOOL, null Strict, Immutable, Propagate, scalar(circle_overlap), operator 1513 "&&";
             POINT_NE = 988: point_ne(POINT, POINT) -> BOOL, null Strict, Immutable, Propagate, scalar(point_ne), operator 713 Ne;
