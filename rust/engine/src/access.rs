@@ -40,6 +40,16 @@ impl Isolation {
     }
 }
 
+/// Status visible to a caller inspecting an exposed transaction ID.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransactionStatus {
+    InProgress,
+    Committed,
+    Aborted,
+    Unknown,
+    Future,
+}
+
 /// Visibility bounds and active transaction IDs at the statement snapshot.
 pub struct TransactionIds {
     pub xmin: u64,
@@ -177,8 +187,16 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn transaction_status(&self, id: u64) -> Result<crate::TransactionStatus, TransactionError> {
-        self.view.transaction_status(transaction::TxId(id)).map_err(TransactionError::classify)
+    pub fn transaction_status(&self, id: u64) -> Result<TransactionStatus, TransactionError> {
+        use transaction::TransactionStatus as Status;
+        let status = self.view.transaction_status(transaction::TxId(id)).map_err(TransactionError::classify)?;
+        Ok(match status {
+            Status::InProgress => TransactionStatus::InProgress,
+            Status::Committed => TransactionStatus::Committed,
+            Status::Aborted => TransactionStatus::Aborted,
+            Status::Unknown => TransactionStatus::Unknown,
+            Status::Future => TransactionStatus::Future,
+        })
     }
 
     pub fn transaction_ids(&self) -> Result<TransactionIds, TransactionError> {

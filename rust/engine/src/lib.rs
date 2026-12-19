@@ -20,9 +20,8 @@ use storage_row::catalog_step;
 mod access;
 mod catalog;
 pub use catalog::CatalogTransaction;
-pub use transaction::TransactionStatus;
 pub use access::{
-    AdvisoryKey, AdvisoryScope, LockWaitKind, RowLockMode, TransactionIds,
+    AdvisoryKey, AdvisoryScope, LockWaitKind, RowLockMode, TransactionIds, TransactionStatus,
     Isolation, LockObject, LockRelease, ObjectLockKind, ObjectLockMode, RowConflict, ScannedRows, Snapshot,
     Statement, StatementLocks, StatementWrites, Transaction, WriteError, WritePosition,
 };
