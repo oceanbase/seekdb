@@ -261,6 +261,10 @@ macro_rules! builtin_procedures {
             RI_FKEY_NOACTION_UPD = 1655: RI_FKey_noaction_upd() -> TRIGGER, null Strict, Volatile, Propagate, declaration_only, implementation Implementation::ReferentialTrigger;
             MONEY_INT4 = 3811: money(INT4) -> MONEY, null Strict, Stable, Propagate, scalar(convert);
             MONEY_INT8 = 3812: money(INT8) -> MONEY, null Strict, Stable, Propagate, scalar(convert);
+            INT4GCD = 5044: gcd(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(gcd);
+            INT8GCD = 5045: gcd(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(gcd);
+            INT4LCM = 5046: lcm(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(lcm);
+            INT8LCM = 5047: lcm(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(lcm);
             TO_CHAR_INT4_TEXT = 1773: to_char(INT4, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(format_integer);
             TO_CHAR_INT8_TEXT = 1774: to_char(INT8, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(format_integer);
             PG_GET_VIEWDEF_TEXT = 1640: pg_get_viewdef(TEXT) -> TEXT, null Strict, Stable, Always, scalar(view_definition), implementation Implementation::ViewDefinition;

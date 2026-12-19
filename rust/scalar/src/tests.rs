@@ -178,7 +178,9 @@ fn numeric_functions_reject_non_numeric_results_with_the_same_payload_width() {
         (ScalarValue::integer(i32::MIN), Oid::INT4.sql_type()),
         (ScalarValue::bigint(i64::MIN), BIGINT),
     ] {
-        assert_eq!(absolute(input, ty.clone(), ty), Err(Error::NumericFunctionOverflow));
+        let width = ty.integer_width().unwrap();
+        let value = i128::from(input.as_i64().unwrap().unwrap()).abs();
+        assert_eq!(absolute(input, ty.clone(), ty), Err(Error::SignedOutOfRange { width, value }));
     }
     for target in [Oid::BOOL.sql_type(), Oid::OID.sql_type()] {
         assert_eq!(

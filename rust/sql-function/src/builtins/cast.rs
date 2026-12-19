@@ -57,7 +57,7 @@ pub fn cast_integer(
     }
 }
 
-fn exact_to_integer(
+pub(super) fn exact_to_integer(
     target: IntegerWidth,
     value: i128,
     overflow: OverflowPolicy,
@@ -129,6 +129,13 @@ pub fn postgres_input(
     let result = SqlType::from_catalog(target, modifier, target.default_collation())
         .ok_or(FunctionError::InvalidText)?;
     input_value(None, value, &result)
+}
+
+pub(super) fn range_error(name: &str) -> FunctionError {
+    FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+        format!("{name} out of range"),
+    )))
 }
 
 fn geometry_input_error(error: sql_types::postgres::PointError<'_>) -> FunctionError {
@@ -992,11 +999,15 @@ fn convert_representation(
                     let signed = i64::from(*byte as i8);
                     ScalarValueView::signed_with_type(&bigint, signed)?
                 }
-                ScalarValueView::Float32 { value: n, .. } => {
-                    ScalarValueView::float32(n.round_ties_even())
-                }
-                ScalarValueView::Float64 { value: n, .. } => {
-                    ScalarValueView::float64(n.round_ties_even())
+                ScalarValueView::Float32 { .. } | ScalarValueView::Float64 { .. } => {
+                    let rounded = view.to_double()?.round_ties_even();
+                    let (min, max) = integer.bounds();
+                    // Test the exclusive upper bound before converting to i64.
+                    // INT64_MAX rounds up to 2^63 when represented as a double.
+                    if !(min as f64..(max + 1) as f64).contains(&rounded) {
+                        return Err(range_error(target.display_name()));
+                    }
+                    return Ok(ScalarValue::signed_integer(integer, rounded as i64)?);
                 }
                 _ => view,
             };
@@ -1013,6 +1024,9 @@ fn convert_representation(
         | Oid::XID
         | Oid::CID => {
             if let ScalarValueView::Signed { value: n, .. } = view {
+                if target == Oid::OID && source == Oid::INT8 && u32::try_from(n).is_err() {
+                    return Err(range_error("OID"));
+                }
                 if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&n) {
                     return Err(FunctionError::IntegerDomainOutOfRange);
                 }

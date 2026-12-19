@@ -25,6 +25,39 @@ pub(crate) fn int8xor(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionEr
     Ok(ScalarValue::bigint(left ^ right))
 }
 
+fn magnitudes(call: &FunctionCall<'_>) -> Result<(i128, i128), FunctionError> {
+    // The absolute value of INT64_MIN and the product of any two signed
+    // 64-bit magnitudes both fit in i128.
+    let magnitude = |i| {
+        let value = call.value(i)?.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+        Ok::<_, FunctionError>(i128::from(value).abs())
+    };
+    Ok((magnitude(0)?, magnitude(1)?))
+}
+
+fn common_divisor(mut a: i128, mut b: i128) -> i128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+fn integer_result(target: &SqlType, value: i128) -> Result<ScalarValue, FunctionError> {
+    let width = target.integer_width().ok_or(FunctionError::TypeMismatch)?;
+    super::cast::exact_to_integer(width, value, values::OverflowPolicy::Error)
+}
+
+pub(crate) fn gcd(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let (a, b) = magnitudes(call)?;
+    integer_result(call.return_type(), common_divisor(a, b))
+}
+
+pub(crate) fn lcm(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let (a, b) = magnitudes(call)?;
+    let value = if a == 0 || b == 0 { 0 } else { a / common_divisor(a, b) * b };
+    integer_result(call.return_type(), value)
+}
+
 fn checked_signed(operation: Arithmetic, left: i64, right: i64) -> Option<i64> {
     match operation {
         Arithmetic::Add => left.checked_add(right),
@@ -181,14 +214,7 @@ pub(crate) fn abs(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError>
             let number = value.absolute(target).map_err(FunctionError::Decimal)?;
             Ok(ScalarValue::decimal_with_type(target, number)?)
         }
-        ScalarValueView::Signed { value, .. } => {
-            let width = target.integer_width().ok_or(FunctionError::TypeMismatch)?;
-            let absolute = value
-                .checked_abs()
-                .ok_or(FunctionError::NumericFunctionOverflow)?;
-            ScalarValue::signed_integer(width, absolute)
-                .map_err(|_| FunctionError::NumericFunctionOverflow)
-        }
+        ScalarValueView::Signed { value, .. } => integer_result(target, i128::from(value).abs()),
         _ => Err(FunctionError::TypeMismatch),
     }
 }

@@ -130,9 +130,11 @@ fn numeric_functions_check_their_declared_domains() {
         (procedure::ABS_INT4, ScalarValue::integer(i32::MIN)),
         (procedure::ABS_INT8, ScalarValue::bigint(i64::MIN)),
     ] {
+        let value = i128::from(input.as_i64().unwrap().unwrap()).abs();
+        let width = prepare(function).description().return_type.integer_width().unwrap();
         assert_eq!(
             invoke(function, &[input]),
-            Err(FunctionError::NumericFunctionOverflow)
+            Err(FunctionError::SignedOutOfRange { width, value })
         );
     }
     for target in [Oid::BOOL, Oid::OID, Oid::INT4, Oid::NUMERIC] {

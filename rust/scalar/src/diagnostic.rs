@@ -88,9 +88,12 @@ fn diagnostic(error: Eval) -> Diagnostic {
             SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
             format!("{} out of range", integer_name(width)),
         ),
-        Eval::Overflow { .. }
-        | Eval::FloatingOverflow { .. }
-        | Eval::NegationOverflow
+        // Checked i64 operations fail before the narrower destination-width check.
+        Eval::Overflow { .. } | Eval::NegationOverflow => (
+            SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+            "bigint out of range",
+        ),
+        Eval::FloatingOverflow { .. }
         | Eval::NumericFunctionOverflow
         | Eval::FloatOutOfRange
         | Eval::IntegerDomainOutOfRange
