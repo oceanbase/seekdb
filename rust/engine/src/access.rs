@@ -187,6 +187,20 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn latest_committed_view(&self) -> Result<Self, TransactionError> {
+        let view = self.view.latest_committed_view().map_err(TransactionError::classify)?;
+        Ok(Self { view, tablets: self.tablets.clone() })
+    }
+
+    pub fn latest_heap_key(&self, tablet: TabletId, key: [u8; 8]) -> Result<[u8; 8], TabletError> {
+        let committed = self.tablets.committed_heap_key(tablet, key, self.version())?;
+        self.view.own_heap_key(tablet, committed).map_err(TabletError::transaction)
+    }
+
+    pub fn allocated_heap_rows(&self, tablet: TabletId) -> Result<u64, TabletError> {
+        Ok(self.tablets.sequence_upper_bound(tablet)? - 1)
+    }
+
     pub fn transaction_status(&self, id: u64) -> Result<TransactionStatus, TransactionError> {
         use transaction::TransactionStatus as Status;
         let status = self.view.transaction_status(transaction::TxId(id)).map_err(TransactionError::classify)?;
@@ -323,6 +337,14 @@ impl storage_row::StatementWrite for StatementWrites<'_> {
     fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8], same_index_keys: bool) -> error::Result<()> {
         self.storage.engine.record_heap_update(&self.tx.0, &self.statement.0, tablet, old, new, same_index_keys)
             .map_err(TransactionError::classify)?;
+        let mut payload = [0; 24];
+        payload[..8].copy_from_slice(&tablet.0.to_be_bytes());
+        payload[8..16].copy_from_slice(&old);
+        payload[16..].copy_from_slice(&new);
+        self.storage.engine.stage_storage_effect(&self.tx.0, transaction::StorageEffect {
+            kind: crate::tablet::effects::HEAP_LINK,
+            payload: &payload,
+        }).map_err(TransactionError::classify)?;
         Ok(())
     }
 

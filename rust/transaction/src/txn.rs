@@ -685,6 +685,37 @@ impl Snapshot {
         Ok(WritePosition { owner, sequence: entry.current_sequence() })
     }
 
+    /// Refresh the committed horizon without advancing the current command's
+    /// own-write boundary or modifying the transaction's pinned snapshot.
+    pub fn latest_committed_view(&self) -> Result<Self> {
+        let reader = self.reader();
+        let state = reader.state.read().unwrap();
+        reader.validate_snapshot(&state, self)?;
+        let mut latest = self.clone();
+        latest.view.version = state.latest_version;
+        latest._reservation = reader.current_pin(&state);
+        Ok(latest)
+    }
+
+    /// The committed chain ends at the first tuple changed by this writer.
+    /// Its updates are in statement order, including any rolled-back ranges.
+    pub fn own_heap_key(&self, tablet: TabletId, mut key: [u8; 8]) -> Result<[u8; 8]> {
+        let Some(own) = self.view_for(tablet).transaction else { return Ok(key) };
+        let reader = self.reader();
+        let state = reader.state.read().unwrap();
+        reader.validate_snapshot(&state, self)?;
+        let entry = state.transactions.get(&own.tx).ok_or(Error::Finished)?;
+        let Some(workspace) = entry.workspace.get() else { return Ok(key) };
+        let writer = workspace.writer.lock().unwrap();
+        for update in &writer.heap_updates {
+            if update.tablet == tablet && update.old == key
+                && update.sequence <= own.sequence && !entry.is_undone(update.sequence) {
+                key = update.new;
+            }
+        }
+        Ok(key)
+    }
+
     pub fn changed_since(&self, tablet: TabletId, key: &[u8], position: WritePosition) -> Result<bool> {
         if self.view_for(tablet).transaction.is_none_or(|own| own.tx != position.owner) {
             return Err(Error::Finished);

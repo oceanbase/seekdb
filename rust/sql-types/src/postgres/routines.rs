@@ -218,6 +218,7 @@ pub enum SessionFunction {
     ObjectDescription,
     ColumnDescription,
     TableSize,
+    CurrentTid,
     RelationFilenode,
     FilenodeRelation,
     SizePretty,

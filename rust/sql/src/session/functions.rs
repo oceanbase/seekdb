@@ -31,6 +31,7 @@ mod input;
 mod json;
 mod privilege;
 mod sequence;
+mod tid;
 
 fn text_arg(value: &ScalarValue) -> error::Result<&str> {
     let bytes = value.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
@@ -624,6 +625,7 @@ Ok(self.access.resolver()?
                 .filenode_relation(Oid(space as u32), Oid(node as u32))?
                 .map_or(ScalarValue::NULL, |relation| ScalarValue::bigint(relation.into())))
             }
+            (CurrentTid, [name, tid]) => self.current_tid(text_arg(name)?, tid),
             (TableSize, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(self.access.resolver()?.table_size(Oid(id as u32))?
                 .map_or(ScalarValue::NULL, |bytes| ScalarValue::bigint(bytes as i64)))

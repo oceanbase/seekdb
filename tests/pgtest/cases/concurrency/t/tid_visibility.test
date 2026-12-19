@@ -1,0 +1,33 @@
+--disable_query_log
+create table tv (n int, val text);
+create index tv_idx on tv(n);
+insert into tv values (1,'one');
+--connect observer
+begin;
+set transaction isolation level repeatable read;
+select ctid,n,currtid2('tv',ctid) as current_tid from tv;
+--switch default
+update tv set n=2 where n=1;
+select ctid from tv;
+--switch observer
+select ctid,n,currtid2('tv',ctid) as current_tid from tv;
+commit;
+--switch default
+select ctid,n,currtid2('tv','(0,1)') as current_tid from tv;
+begin;
+savepoint s;
+update tv set val='other';
+select ctid from tv;
+select currtid2('tv','(0,1)') as current_tid;
+rollback to s;
+select currtid2('tv','(0,1)') as current_tid;
+update tv set n=3;
+select ctid from tv;
+select currtid2('tv','(0,1)') as current_tid;
+commit;
+--kill
+--start
+select currtid2('tv','(0,1)') as current_tid;
+delete from tv;
+select currtid2('tv','(0,1)') as first_id,currtid2('tv','(0,2)') as second_id;
+drop table tv;

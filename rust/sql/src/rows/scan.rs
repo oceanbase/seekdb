@@ -185,10 +185,9 @@ pub(crate) fn append_system_columns(table: &Relation, values: &mut Vec<ScalarVal
 // block/offset format. Offset zero is invalid. Reject overflow, never wrap.
 fn heap_tid(values: &[ScalarValue]) -> Result<i64, values::Error> {
     let locator = values.first().ok_or(values::Error::InvalidRow)?
-        .as_i64()?.filter(|&id| id > 0).ok_or(values::Error::InvalidRow)? - 1;
-    let per_block = i64::from(u16::MAX);
-    let block = u32::try_from(locator / per_block).map_err(|_| values::Error::InvalidRow)?;
-    Ok((i64::from(block) << 16) | (locator % per_block + 1))
+        .as_i64()?.filter(|&id| id > 0).ok_or(values::Error::InvalidRow)?;
+    sql_types::postgres::TupleId::from_heap_locator(locator as u64)
+        .map(|tid| tid.packed()).ok_or(values::Error::InvalidRow)
 }
 
 /// A scan can expose the physical leaf identity without extending the
