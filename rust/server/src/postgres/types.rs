@@ -102,6 +102,9 @@ fn output_type(ty: &SqlType) -> error::Result<(Type, i16)> {
         );
         return Ok((pg, 4));
     }
+    if let Some(size) = ty.native_size() {
+        return Ok((Type::new(String::new(), ty.oid().0, Kind::Simple, String::new()), size));
+    }
     if ty.is_domain() {
         return output_type(ty.base_type());
     }
@@ -224,7 +227,12 @@ impl RowEncoder {
             return Err(sql_error::invalid_row());
         }
         for ((encoding, column), value) in self.columns.iter().zip(columns).zip(values) {
-            if encoding.procedure_label && !value.is_null() {
+            if column.descriptor.sql_type.native_size().is_some() && !value.is_null() {
+                if encoding.format != FieldFormat::Text { return Err(sql_error::unsupported()); }
+                let bytes = value.as_bytes().ok().flatten().ok_or_else(sql_error::invalid_row)?;
+                let text = names.native_text(&column.descriptor.sql_type, bytes)?;
+                self.row.encode_field(&text).map_err(|_| sql_error::invalid_row())?;
+            } else if encoding.procedure_label && !value.is_null() {
                 let id = value.as_i64().ok().flatten().and_then(|n| u32::try_from(n).ok())
                     .ok_or_else(sql_error::invalid_row)?;
                 let label = column.procedure_label(Oid(id))?;

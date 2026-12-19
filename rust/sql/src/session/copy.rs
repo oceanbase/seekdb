@@ -548,13 +548,21 @@ impl Session {
                             }
                             let name = &table.codec().columns()[field.slot].name;
                             serde_json::to_writer(&mut *output, std::str::from_utf8(name)?)?;
-                            let value = functions.to_json(&row.values()[field.slot], field.ty)?;
+                            let datum = &row.values()[field.slot];
+                            if let Some(io) = field.io.as_ref().filter(|_| !datum.is_null()) {
+                                let bytes = datum.as_bytes().ok().flatten().ok_or_else(sql_error::invalid_row)?;
+                                let text = self.type_io(access.owner, io, Some(bytes))?;
+                                output.push(b':');
+                                serde_json::to_writer(&mut *output, std::str::from_utf8(&text)?)?;
+                                continue;
+                            }
+                            let value = functions.to_json(datum, field.ty)?;
                             write!(output, ":{value}")?;
                         }
                         output.write_all(b"}\n")?;
                     } else {
                         text::write_row(&copy.fields, &copy.options, row.values(), output, |io, bytes| {
-                            self.type_io(access.owner.ok_or_else(sql_error::invalid_row)?, io, Some(bytes))
+                            self.type_io(access.owner, io, Some(bytes))
                         })?;
                     }
                     emit_record(sink, copy.options.encoding, output, &progress, true)?;
@@ -590,7 +598,8 @@ impl Session {
                 for (slot, column) in columns.iter().enumerate() {
                     let logical = column.descriptor.sql_type.clone();
                     let ty = field_type(&logical)?;
-                    schema.push(Field { slot, ty, logical, checks: Vec::new(), io: None, force_quote: false, force_null: false, force_not_null: false });
+                    let io = names.output_function(&logical)?;
+                    schema.push(Field { slot, ty, logical, checks: Vec::new(), io, force_quote: false, force_null: false, force_not_null: false });
                 }
                 let names: Vec<_> = columns.iter().map(|c| c.name.as_slice()).collect();
                 bind_flags(&copy.options, &mut schema, &names, &[])?;
@@ -606,19 +615,26 @@ impl Session {
                 if copy.options.force_array { output.push(if count == 0 { b' ' } else { b',' }); }
                 if copy.options.json {
                     let access = match names.0 {
-                        Some(super::Labels::Live(access)) => Some(access),
+                        Some(super::Labels::Live(_, access)) => Some(access),
                         _ => None,
                     };
                     output.push(b'{');
                     for (i, field) in schema.iter().enumerate() {
                         if i > 0 { output.push(b','); }
                         serde_json::to_writer(&mut *output, std::str::from_utf8(&columns[i].name)?)?;
-                        let value = super::functions::json_value(access, &clock, &row[field.slot], field.ty)?;
+                        let datum = &row[field.slot];
+                        if field.io.is_some() && !datum.is_null() {
+                            let bytes = datum.as_bytes().ok().flatten().ok_or_else(sql_error::invalid_row)?;
+                            output.push(b':');
+                            serde_json::to_writer(&mut *output, &names.native_text(&field.logical, bytes)?)?;
+                            continue;
+                        }
+                        let value = super::functions::json_value(access, &clock, datum, field.ty)?;
                         write!(output, ":{value}")?;
                     }
                     output.extend_from_slice(b"}\n");
                 } else {
-                    text::write_row(schema, &copy.options, &row, output, |_, _| Err(sql_error::unsupported()))?;
+                    text::write_row(schema, &copy.options, &row, output, |io, bytes| names.render_native(io, bytes))?;
                 }
                 emit_record(sink, copy.options.encoding, output, &progress, true)?;
                 output.clear();

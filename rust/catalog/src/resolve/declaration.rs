@@ -118,7 +118,11 @@ impl Resolver<'_, '_> {
             SqlType::composite(oid)
         } else if row.is_base_definition() && row.typisdefined == 1 {
             let storage = self.reader.base_storage(&row)?;
-            SqlType::domain(oid, self.resolve_type(storage, typmod, collation)?)
+            if storage == Oid::BYTEA && row.typlen > 0 {
+                SqlType::native_fixed(oid, row.typlen.try_into()?)
+            } else {
+                SqlType::domain(oid, self.resolve_type(storage, typmod, collation)?)
+            }
         } else if row.typtype == "d" {
             if typmod != -1 {
                 return Err(Error::InvalidCatalog);

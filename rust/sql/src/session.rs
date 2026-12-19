@@ -59,11 +59,27 @@ pub struct ObjectNames<'a>(Option<Labels<'a>>);
 
 #[derive(Clone, Copy)]
 enum Labels<'a> {
-    Live(&'a Access<'a>),
+    Live(&'a Session, &'a Access<'a>),
     Saved(&'a std::collections::BTreeMap<(Oid, u32), String>),
 }
 
 impl ObjectNames<'_> {
+    fn output_function(self, ty: &SqlType) -> error::Result<Option<catalog::TypeIo>> {
+        if ty.native_size().is_none() { return Ok(None); }
+        let Some(Labels::Live(_, access)) = self.0 else { return Err(sql_error::unsupported()) };
+        Ok(access.resolver()?.type_io(ty, false)?)
+    }
+
+    fn render_native(self, routine: &catalog::TypeIo, bytes: &[u8]) -> error::Result<Vec<u8>> {
+        let Some(Labels::Live(session, access)) = self.0 else { return Err(sql_error::unsupported()) };
+        session.type_io(access.owner, routine, Some(bytes))
+    }
+
+    pub fn native_text(self, ty: &SqlType, bytes: &[u8]) -> error::Result<String> {
+        let io = self.output_function(ty)?.ok_or_else(sql_error::invalid_row)?;
+        String::from_utf8(self.render_native(&io, bytes)?).map_err(|_| sql_error::invalid_row())
+    }
+
     pub fn label(self, kind: Oid, id: u32) -> error::Result<String> {
         // Materialized RETURNING rows can outlive the statement snapshot.
         // Built-in type names do not require a catalog lookup.
@@ -73,7 +89,7 @@ impl ObjectNames<'_> {
             }
         }
         match self.0.ok_or_else(sql_error::invalid_row)? {
-            Labels::Live(access) => Ok(access.resolver()?.object_name(kind, catalog::Oid(id))?),
+            Labels::Live(_, access) => Ok(access.resolver()?.object_name(kind, catalog::Oid(id))?),
             Labels::Saved(map) => map.get(&(kind, id)).cloned().ok_or_else(sql_error::invalid_row),
         }
     }
@@ -1044,7 +1060,7 @@ impl Session {
                 plan.execute(parameters, access, control, eval, |mut batches| {
                     while let Some(batch) = batches.next_batch(limit)? {
                         let output = functions.output_columns(columns, &batch)?;
-                        emit(&output, batch, ObjectNames(Some(Labels::Live(access))))?;
+                        emit(&output, batch, ObjectNames(Some(Labels::Live(session, access))))?;
                     }
                     Ok(())
                 })

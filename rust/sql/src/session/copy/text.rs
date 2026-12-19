@@ -29,7 +29,7 @@ pub(super) fn read_rows(
 ) -> error::Result<u64> {
     let resolver = access.resolver()?;
     let io = |routine: &catalog::TypeIo, datum: &[u8]| {
-        session.type_io(access.owner.ok_or_else(sql_error::invalid_row)?, routine, Some(datum))
+        session.type_io(access.owner, routine, Some(datum))
     };
     let mut line = Vec::new();
     let mut values = Vec::with_capacity(copy.fields.len());

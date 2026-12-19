@@ -730,7 +730,7 @@ impl Session {
             let proc = resolver.function_oid(None, required(key)?, &[arg])?.ok_or_else(sql_error::unsupported)?;
             let io = resolver.fixed_io(proc, size)?;
             if io.input != (key == "input") { return Err(sql_error::unsupported()); }
-            self.type_io(ddl.storage().transaction(), &io, None)?;
+            self.type_io(Some(ddl.storage().transaction()), &io, None)?;
             Ok(proc)
         };
         let input = function("input", Oid::CSTRING)?;

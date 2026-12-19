@@ -558,6 +558,23 @@ func TestNativeTypeIO(t *testing.T) {
 	if _, err := c.CopyTo(ctx, &out, "COPY disks TO STDOUT"); err != nil || out.String() != data {
 		t.Fatalf("output %q %v", out.String(), err)
 	}
+	result := c.ExecParams(ctx, "SELECT d FROM disks ORDER BY id", nil, nil, nil, nil).Read()
+	if result.Err != nil || len(result.FieldDescriptions) != 1 || result.FieldDescriptions[0].DataTypeSize != 24 ||
+		result.FieldDescriptions[0].DataTypeOID < 16384 || len(result.Rows) != 3 ||
+		string(result.Rows[0][0]) != "(1,2,3)" || result.Rows[1][0] != nil || string(result.Rows[2][0]) != "(-1.75,0,9)" {
+		t.Fatalf("native output %+v", result)
+	}
+	out.Reset()
+	if _, err := c.CopyTo(ctx, &out, "COPY (SELECT id, d FROM disks ORDER BY id) TO STDOUT"); err != nil || out.String() != data {
+		t.Fatalf("query output %q %v", out.String(), err)
+	}
+	for _, source := range []string{"disks", "(SELECT id, d FROM disks ORDER BY id)"} {
+		out.Reset()
+		_, err := c.CopyTo(ctx, &out, "COPY "+source+" TO STDOUT (FORMAT json)")
+		if err != nil || out.String() != "{\"id\":1,\"d\":\"(1,2,3)\"}\n{\"id\":2,\"d\":null}\n{\"id\":3,\"d\":\"(-1.75,0,9)\"}\n" {
+			t.Fatalf("json %q %v", out.String(), err)
+		}
+	}
 }
 
 func TestCopyDomain(t *testing.T) {

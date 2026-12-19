@@ -120,6 +120,7 @@ pub enum TypeInfo {
     Domain {
         oid: Oid,
         base: SqlType,
+        native_size: Option<i16>,
     },
     NamedEnum {
         oid: Oid,
@@ -222,7 +223,23 @@ impl SqlType {
                 TypeInfo::Composite { .. } | TypeInfo::RecordArray { .. } | TypeInfo::EnumArray { .. } | TypeInfo::Opaque { .. }
             ));
         (user_defined(oid) && oid != base.oid() && valid_base)
-            .then(|| Self::shared(TypeInfo::Domain { oid, base }))
+            .then(|| Self::shared(TypeInfo::Domain { oid, base, native_size: None }))
+    }
+
+    // Native datums use the bytea storage codec but retain their own wire identity.
+    pub fn native_fixed(oid: Oid, size: i16) -> Option<Self> {
+        (user_defined(oid) && size > 0).then(|| Self::shared(TypeInfo::Domain {
+            oid,
+            base: Self::varbinary(size as u32),
+            native_size: Some(size),
+        }))
+    }
+
+    pub fn native_size(&self) -> Option<i16> {
+        match self.type_info() {
+            Some(TypeInfo::Domain { native_size, .. }) => *native_size,
+            _ => None,
+        }
     }
 
     pub fn is_domain(&self) -> bool {

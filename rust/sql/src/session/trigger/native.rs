@@ -40,7 +40,7 @@ impl Session {
 
     fn call_host(
         &self,
-        tx: &Transaction,
+        tx: Option<&Transaction>,
         library: &str,
         symbol: &str,
         input: &[u8],
@@ -56,7 +56,10 @@ impl Session {
             )
         })?;
         let probe = self.cancellation_probe();
-        let control = self.nested_control(tx, &probe)?;
+        let control = match tx {
+            Some(tx) => self.nested_control(tx, &probe)?,
+            None => self.read_control(&probe),
+        };
         let output = host.call(library, symbol, input, &|| Ok(control.check()?))?;
         control.check()?;
         if let [b'E', rest @ ..] = &output[..] {
@@ -76,7 +79,7 @@ impl Session {
     }
 
     pub(in crate::session) fn type_io(
-        &self, tx: &Transaction, routine: &catalog::TypeIo, datum: Option<&[u8]>,
+        &self, tx: Option<&Transaction>, routine: &catalog::TypeIo, datum: Option<&[u8]>,
     ) -> error::Result<Vec<u8>> {
         let size = routine.size;
         if size <= 0 { return Err(protocol_error()); }
@@ -124,7 +127,7 @@ impl Session {
         }
         let mut input = scalar_header(args, result, strict);
         input.push(b'V');
-        if self.call_host(tx, library, symbol, &input)? != b"V" {
+        if self.call_host(Some(tx), library, symbol, &input)? != b"V" {
             return Err(protocol_error());
         }
         Ok(())
@@ -176,7 +179,7 @@ impl Session {
             }
         }
         write_catalog(&mut input, resolver, ids)?;
-        let output = self.call_host(tx, library, symbol, &input)?;
+        let output = self.call_host(Some(tx), library, symbol, &input)?;
         let mut bytes = output.strip_prefix(b"F").ok_or_else(protocol_error)?;
         let value = read_value(&result, &mut bytes)?;
         if !bytes.is_empty() {
@@ -191,7 +194,7 @@ impl Session {
         library: &str,
         symbol: &str,
     ) -> error::Result<()> {
-        if self.call_host(tx, library, symbol, b"PGT1V")? != b"V" {
+        if self.call_host(Some(tx), library, symbol, b"PGT1V")? != b"V" {
             return Err(protocol_error());
         }
         Ok(())
@@ -208,7 +211,7 @@ impl Session {
             return Err(sql_error::unsupported());
         }
         let request = encode(call)?;
-        let output = self.call_host(tx, library, symbol, &request)?;
+        let output = self.call_host(Some(tx), library, symbol, &request)?;
         match &output[..] {
             b"N" => Ok(Returned::Null),
             b"P" => Ok(Returned::Old),
