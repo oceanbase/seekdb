@@ -551,6 +551,8 @@ fn bind_column_matching(
             .map(|column| table.column_ref(column)), diagnostic, location, Some(path[0].span().start))
             .map_err(|error| match error {
                 LookupError::UnknownColumn(name, _, _) => LookupError::MissingField(name, path[0].span().start),
+                LookupError::AmbiguousColumn(_, scope, offset) =>
+                    LookupError::AmbiguousColumn(name.to_vec(), scope, offset),
                 other => other,
             })?;
         return Ok(ColumnRef::Column(value));
@@ -565,7 +567,9 @@ fn bind_column_matching(
             .flat_map(|table| {
                 table.columns.iter()
                     .filter(move |column| names_equal(&column.name, name))
-                    .take(1)
+                    .take(if context.catalog_types && matches!(table.relation, crate::RangeTableEntry::Derived { .. }) {
+                        2
+                    } else { 1 })
                     .filter_map(move |column| {
                         let reference = table.column_ref(column);
                         if matches!(&table.relation, crate::RangeTableEntry::Generator { function_source: false, .. }) {

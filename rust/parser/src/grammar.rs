@@ -1352,7 +1352,7 @@ peg::parser! {
                 Node::table(Node::new(Kind::HybridSearchTable,vec![table,parameters]),alias)
             }
         rule relation(level: usize) -> Node = json_table(level) / table_collection(level) / unnest_table(level) / hybrid_search_table() / only:(enabled(mode.postgres) kw("only"))? lateral:(kw("lateral") &"(")? source:("(" _ query:select(level+1) ")" _ { query }
-            / name:relation_name() {? Node::relation(name) }) partition:use_partition()? sample:sample()? snapshot:snapshot(level)?
+            / name:relation_name() (enabled(mode.postgres && only.is_none()) "*" _)? {? Node::relation(name) }) partition:use_partition()? sample:sample()? snapshot:snapshot(level)?
             alias:table_alias()?
             columns:(enabled(source.kind==Kind::Select || (mode.postgres && alias.is_some())) "(" _ names:(ident() ++ ("," _)) ")" _ { names })? indexes:table_index_hint()* {?
                 if lateral.is_some() && source.kind!=Kind::Select { return Err("derived table"); }

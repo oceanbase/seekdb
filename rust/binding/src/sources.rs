@@ -859,7 +859,9 @@ fn append_derived_table<'sql>(
         if std::str::from_utf8(name).is_err() {
             return Ok(None);
         }
-        if !names.insert(name) {
+        // PostgreSQL derives a row type by position. A repeated label is
+        // legal until a reference needs a unique attribute with that name.
+        if !context.catalog_types && !names.insert(name) {
             return Err(crate::diagnostic::duplicate_column(name));
         }
         let Some(column) = query_output_column(output, index, name, rollup) else {
