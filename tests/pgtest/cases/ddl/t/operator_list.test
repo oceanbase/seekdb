@@ -1,0 +1,16 @@
+--disable_query_log
+create domain ordinal as int;
+create function matches_key(ordinal,ordinal) returns bool language plpgsql immutable as 'begin if $1 is null and $2 is null then return false; else return coalesce($1::int,0) = coalesce($2::int,0); end if; end';
+create function differs_key(ordinal,ordinal) returns bool language plpgsql immutable as 'begin return not matches_key($1,$2); end';
+create operator = (leftarg=ordinal,rightarg=ordinal,procedure=matches_key,commutator= =,negator= <>);
+create operator <> (leftarg=ordinal,rightarg=ordinal,procedure=differs_key,commutator= <>,negator= =);
+create table keys (id int, n ordinal);
+insert into keys values (1,null),(2,0),(3,1),(4,2);
+select id, n in (null::ordinal,1::ordinal) as matched, n not in (null::ordinal,1::ordinal) as missed from keys order by id;
+select id, n in (0::ordinal,1::ordinal) as matched, n not in (0::ordinal,1::ordinal) as missed from keys order by id;
+drop table keys;
+drop operator <> (ordinal,ordinal);
+drop operator = (ordinal,ordinal);
+drop function differs_key(ordinal,ordinal);
+drop function matches_key(ordinal,ordinal);
+drop domain ordinal;

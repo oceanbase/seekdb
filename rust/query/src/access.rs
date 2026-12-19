@@ -23,6 +23,10 @@ impl Expr {
     /// call. Only invoked procedures need EXECUTE from the statement's role.
     pub fn called_function(&self) -> Option<Oid> {
         let (function, operands, return_type) = match self {
+            Self::Predicate(p) => return match p.as_ref() {
+                crate::Predicate::Membership { operator: crate::ComparisonOperator::UserComparison(oid), .. } => Some(*oid),
+                _ => None,
+            },
             Self::Aggregate(aggregate) => return aggregate.function.map(|f| f.oid),
             Self::Window(window) => return Some(window.function.oid),
             Self::Call { function, operands, return_type, .. } => (function, operands, return_type),
@@ -33,7 +37,7 @@ impl Expr {
             Function::Sql { oid, .. } => Some(oid),
             Function::CatalogCast { cast, .. } => (cast.function != Oid::INVALID).then_some(cast.function),
             Function::NullIf(crate::ComparisonOperator::Catalog(p)) => Some(p.oid),
-            Function::NullIf(crate::ComparisonOperator::UserEquality(oid)) => Some(oid),
+            Function::NullIf(crate::ComparisonOperator::UserComparison(oid)) => Some(oid),
             Function::Cast | Function::AssignmentCast => {
                 let from = operands.first()?.try_return_type()?.base_type().builtin()?;
                 let to = return_type.base_type().builtin()?;
@@ -94,7 +98,7 @@ impl Expr {
             _ => &[],
         };
         comparisons.iter().filter_map(|c| match c.operator {
-            crate::ComparisonOperator::UserEquality(oid) => Some(oid),
+            crate::ComparisonOperator::UserComparison(oid) => Some(oid),
             _ => None,
         })
     }
@@ -108,7 +112,10 @@ impl Expr {
                     LastValue | AdvisoryLock(_) | TryAdvisoryLock(_) | AdvisoryXactLock(_) |
                     TryAdvisoryXactLock(_)))))
             || self.case_functions().next().is_some()
-            || matches!(self, Self::Call { function: Function::NullIf(crate::ComparisonOperator::UserEquality(_)), .. })
+            || matches!(self, Self::Predicate(p) if matches!(p.as_ref(), crate::Predicate::Membership {
+                operator: crate::ComparisonOperator::UserComparison(_), ..
+            }))
+            || matches!(self, Self::Call { function: Function::NullIf(crate::ComparisonOperator::UserComparison(_)), .. })
             || self.any_child(Self::requires_transaction)
     }
 }

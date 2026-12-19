@@ -295,7 +295,7 @@ fn decimal_operand(value: ScalarValueView<'_>) -> Result<std::borrow::Cow<'_, De
 /// Control forms reuse the selected comparison without reevaluating the subject.
 #[derive(Clone, Debug)]
 pub enum PreparedComparison {
-    UserEquality(Oid),
+    UserComparison(Oid),
     Catalog(Arc<FunctionInfo>),
     Native(Comparison, Option<TextCollation>),
 }
@@ -303,8 +303,8 @@ pub enum PreparedComparison {
 impl PreparedComparison {
     fn test(&self, left: &ScalarValue, right: ScalarValue, left_type: &SqlType, right_type: &SqlType, context: EvalContext<'_>) -> Result<Truth, Error> {
         match self {
-            Self::UserEquality(oid) => Ok(context.functions.services
-                .call(SessionFunction::UserEquality(*oid), &[left.clone(), right])?.truth()?),
+            Self::UserComparison(oid) => Ok(context.functions.services
+                .call(SessionFunction::UserComparison(*oid), &[left.clone(), right])?.truth()?),
             Self::Catalog(function) => Ok(function.invoke(&[left.clone(), right], &context.functions)?.truth()?),
             Self::Native(operation, collation) => {
                 if left.is_null() || right.is_null() {
@@ -1575,7 +1575,9 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::In { operator, input, members, all } => {
                 let value = child(input)?;
-                if value.is_null() {
+                // User operators need not be strict. Let the resolved
+                // function decide which null arguments it accepts.
+                if value.is_null() && !matches!(operator, PreparedComparison::UserComparison(_)) {
                     return Ok(Truth::Unknown.into());
                 }
                 let mut result = Truth::from(*all);

@@ -185,8 +185,8 @@ impl<'a> Lowering<'a> {
                 let query::ComparisonOperator::Catalog(procedure) = operator else { unreachable!() };
                 self.call(function, procedure.volatility, Box::new([left, right]))
             }
-            PreparedComparison::UserEquality(oid) => PhysicalExprKind::SessionCall {
-                function: sql_types::postgres::routines::SessionFunction::UserEquality(oid),
+            PreparedComparison::UserComparison(oid) => PhysicalExprKind::SessionCall {
+                function: sql_types::postgres::routines::SessionFunction::UserComparison(oid),
                 arguments: vec![left, right],
             },
             PreparedComparison::Native(operation, collation) =>
@@ -863,7 +863,7 @@ fn prepare_comparison_types(
     operator: query::ComparisonOperator, comparison: ComparisonType, left: &SqlType, right: &SqlType,
 ) -> Result<PreparedComparison, LoweringError> {
     match operator {
-        query::ComparisonOperator::UserEquality(oid) => Ok(PreparedComparison::UserEquality(oid)),
+        query::ComparisonOperator::UserComparison(oid) => Ok(PreparedComparison::UserComparison(oid)),
         query::ComparisonOperator::Catalog(procedure) => {
             let mut types = [left.clone(), right.clone()];
             for (index, argument) in types.iter_mut().enumerate() {

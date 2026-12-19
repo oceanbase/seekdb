@@ -216,7 +216,7 @@ pub(crate) fn null_if(catalog: &dyn Builtins, mut values: Vec<Expr>) -> error::R
         return Err(sql_error::unsupported());
     };
     let op = match exact_comparison(catalog, query::Comparison::Eq, left, right)? {
-        Some(def) => query::ComparisonOperator::UserEquality(def.oid),
+        Some(def) => query::ComparisonOperator::UserComparison(def.oid),
         None => bind_comparison(catalog, query::Comparison::Eq, left, right, false)?,
     };
     let result = left.sql_type().ok_or_else(sql_error::unsupported)?;
@@ -907,7 +907,10 @@ pub(crate) fn membership(
     // (e.g. regtype compared by oideq). Keep its conversions on every operand.
     let mut operands: Vec<_> = std::iter::once(&mut *subject).chain(&mut *values).collect();
     let column = apply_common(catalog, &mut operands, target, |_| None)?;
-    let source = Some(column.sql_type.oid());
+    if let Some(def) = exact_comparison(catalog, operator, subject, &values[0])? {
+        return Ok(Some(query::ComparisonOperator::UserComparison(def.oid)));
+    }
+    let source = Some(column.sql_type.base_type().oid());
     let selected = comparison_candidate(catalog, operator, [source; 2])?;
     let apply = |index, value: &mut Expr| -> error::Result<()> {
         if !value.comparison_relabel(source, selected.routine.argument_type(index)) {
@@ -1047,7 +1050,7 @@ pub(super) fn subject_comparison(
     crate::type_rules::explicit_collation([subject, other])?;
     if operator == query::Comparison::Eq {
         if let Some(def) = exact_comparison(catalog, operator, subject, other)? {
-            return Ok(query::ComparisonOperator::UserEquality(def.oid).into());
+            return Ok(query::ComparisonOperator::UserComparison(def.oid).into());
         }
     }
     let selected = comparison_operands(catalog, operator, subject, other, true)?;

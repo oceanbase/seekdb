@@ -408,7 +408,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 }))?;
                 Ok(ScalarValue::boolean(found))
             }
-            (UserEquality(oid), args @ [_, _]) => {
+            (UserComparison(oid), args @ [_, _]) => {
                 // The control expression already evaluated both operands. Compile
                 // the call on those two slots once per statement and snapshot.
                 let cached = self.comparisons.borrow().get(&oid).cloned();

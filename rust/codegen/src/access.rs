@@ -74,7 +74,7 @@ pub(super) struct SearchKey<'a> {
 /// operator must still execute as a filter, even if its SQL spelling is unchanged.
 pub fn key_comparison(operator: ComparisonOperator) -> Option<Comparison> {
     match operator {
-        ComparisonOperator::UserEquality(_) => None,
+        ComparisonOperator::UserComparison(_) => None,
         ComparisonOperator::Native(comparison) => Some(comparison),
         ComparisonOperator::Catalog(procedure) => {
             use sql_types::postgres::builtins::{operator, OperatorName};
