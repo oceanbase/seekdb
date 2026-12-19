@@ -17,6 +17,7 @@
 use bytes::{BufMut, BytesMut};
 use pgwire::types::{format::FormatOptions, ToSqlText};
 use postgres_types::{to_sql_checked, IsNull, ToSql, Type};
+use sql_types::postgres::integer;
 use std::error::Error;
 
 #[derive(Debug)]
@@ -223,6 +224,10 @@ impl ToSqlText for MoneyField {
 #[derive(Debug)]
 pub(super) struct SystemId(pub i64);
 
+fn is_unsigned_id(ty: &Type) -> bool {
+    *ty == Type::XID8 || ty.oid() == sql_types::Oid::OID8.0
+}
+
 impl SystemId {
     pub fn decode(ty: &Type, bytes: &[u8], binary: bool) -> Option<i64> {
         if *ty == Type::PG_LSN {
@@ -235,7 +240,10 @@ impl SystemId {
             return Some(value.packed());
         }
         if binary {
-            let len = match *ty { Type::TID => 6, Type::XID8 => 8, _ => 4 };
+            if is_unsigned_id(ty) {
+                return Some(integer::pack_unsigned(u64::from_be_bytes(bytes.try_into().ok()?)));
+            }
+            let len = if *ty == Type::TID { 6 } else { 4 };
             if bytes.len() != len {
                 return None;
             }
@@ -246,9 +254,6 @@ impl SystemId {
         let s = std::str::from_utf8(bytes).ok()?;
         if *ty == Type::TID {
             return Some(sql_types::postgres::TupleId::parse(s)?.packed());
-        }
-        if *ty == Type::XID8 {
-            return Some(s.trim().parse::<u64>().ok()? as i64);
         }
         let n = s.trim().parse::<i64>().ok()?;
         (i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(&n).then_some(i64::from(n as u32))
@@ -261,15 +266,15 @@ impl ToSql for SystemId {
             out.put_slice(&self.0.to_be_bytes()[2..]);
         } else if *ty == Type::PG_LSN {
             out.put_u64(sql_types::postgres::Lsn::unpack(self.0).0);
-        } else if *ty == Type::XID8 {
-            out.put_i64(self.0);
+        } else if is_unsigned_id(ty) {
+            out.put_u64(integer::unpack_unsigned(self.0));
         } else {
             out.put_u32(self.0.try_into()?);
         }
         Ok(IsNull::No)
     }
     fn accepts(ty: &Type) -> bool {
-        matches!(*ty, Type::TID | Type::XID | Type::XID8 | Type::PG_LSN | Type::CID)
+        is_unsigned_id(ty) || matches!(*ty, Type::TID | Type::XID | Type::PG_LSN | Type::CID)
     }
     to_sql_checked!();
 }
@@ -278,8 +283,8 @@ impl ToSqlText for SystemId {
     fn to_sql_text(&self, ty: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
         let value = if *ty == Type::TID {
             sql_types::postgres::TupleId::unpack(self.0).ok_or("invalid tuple ID")?.to_string()
-        } else if *ty == Type::XID8 {
-            (self.0 as u64).to_string()
+        } else if is_unsigned_id(ty) {
+            integer::unpack_unsigned(self.0).to_string()
         } else if *ty == Type::PG_LSN {
             sql_types::postgres::Lsn::unpack(self.0).to_string()
         } else {

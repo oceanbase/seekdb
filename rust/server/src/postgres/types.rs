@@ -31,20 +31,22 @@ use super::errors::error;
 use super::numeric::{Float, Numeric};
 use super::Prepared;
 
-// pgwire echoes supplied types in ParameterDescription. Check them before
-// the parser turns both an unknown OID and an inferred parameter into None.
-pub(super) fn check_parameter_oids(oids: &[u32]) -> PgWireResult<()> {
-    for &oid in oids {
-        if oid != 0
-            && (Type::from_oid(oid).is_none() || Oid(oid).as_builtin().is_none_or(|ty| ty.pseudo() || !ty.sql_type().supports_value()))
-        {
-            return Err(error(
+// Resolve Parse hints here so types newer than postgres-types are not
+// silently treated as untyped parameters. Only OID zero requests inference.
+pub(super) fn check_parameter_oids(oids: &[u32]) -> PgWireResult<Vec<Option<Type>>> {
+    oids.iter().map(|&oid| {
+        if oid == 0 {
+            return Ok(None);
+        }
+        Oid(oid).as_builtin()
+            .filter(|ty| !ty.pseudo() && ty.sql_type().supports_value())
+            .and_then(|ty| wire_type(ty).ok())
+            .map(Some)
+            .ok_or_else(|| error(
                 SqlState::FEATURE_NOT_SUPPORTED,
                 format!("unsupported PostgreSQL parameter type OID {oid}"),
-            ));
-        }
-    }
-    Ok(())
+            ))
+    }).collect()
 }
 
 fn text_parameter(ty: Oid, bytes: &[u8]) -> PgWireResult<ScalarValue> {
@@ -70,6 +72,9 @@ fn network_parameter(ty: Oid, bytes: &[u8], format: FieldFormat) -> PgWireResult
 }
 
 fn wire_type(ty: Oid) -> error::Result<Type> {
+    if ty == Oid::OID8 {
+        return Ok(Type::new(ty.name().into(), ty.0, Kind::Simple, "pg_catalog".into()));
+    }
     Type::from_oid(ty.0).ok_or_else(sql_error::unsupported)
 }
 
@@ -364,7 +369,7 @@ fn encode_integer(encoder: &mut DataRowEncoder, ty: Oid, value: i64) -> error::R
         Oid::OID => {
             encoder.encode_field(&u32::try_from(value).map_err(|_| sql_error::invalid_row())?)
         }
-        Oid::TID|Oid::XID|Oid::XID8|Oid::PG_LSN|Oid::CID=>encoder.encode_field(&SystemId(value)),
+        Oid::TID|Oid::XID|Oid::XID8|Oid::OID8|Oid::PG_LSN|Oid::CID=>encoder.encode_field(&SystemId(value)),
         Oid::INT2 => {
             encoder.encode_field(&i16::try_from(value).map_err(|_| sql_error::invalid_row())?)
         }
@@ -505,7 +510,10 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                         .ok_or_else(|| error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid binary pg_snapshot"))?;
                     Some(ScalarValue::binary(snapshot.to_string().into_bytes().into()))
                 }
-                Type::TID | Type::XID | Type::XID8 | Type::CID => {
+                _ if matches!(ty.oid(), Oid::XID | Oid::XID8 | Oid::OID8) && !binary => {
+                    Some(text_parameter(ty.oid(), bytes)?)
+                }
+                _ if matches!(ty.oid(), Oid::TID | Oid::XID | Oid::XID8 | Oid::OID8 | Oid::CID) => {
                     let id = SystemId::decode(&pg_type, bytes, binary).ok_or_else(|| {
                         let state = if binary {
                             SqlState::INVALID_BINARY_REPRESENTATION

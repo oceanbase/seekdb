@@ -1,0 +1,25 @@
+--disable_query_log
+create table wide_ids(o oid8, x xid8);
+insert into wide_ids values ('-1','0xffffffffffffffff'),('010','010'),('9223372036854775808','9223372036854775808'),('0','0');
+create unique index by_object on wide_ids(o);
+create index by_transaction on wide_ids using hash(x);
+--kill
+--start
+select o, o::bigint as signed_value, x, x::xid as low_bits from wide_ids order by o;
+select min(o), max(o), min(x), max(x) from wide_ids;
+select (-1::smallint)::oid8, (-1::int)::oid8, (-1::bigint)::oid8, '4294967295'::oid::oid8;
+select btoid8cmp('0','-1') as smaller, xid8cmp('-1','0') as larger;
+set enable_seqscan = off;
+select o from wide_ids where o >= '9223372036854775808' order by o;
+update wide_ids set x = '0x09' where x = '-1';
+select o from wide_ids where x = '9';
+select count(*) as removed from wide_ids where x = '-1';
+reset enable_seqscan;
+select pg_input_is_valid('18446744073709551615', 'oid8') as at_max, pg_input_is_valid('18446744073709551616', 'xid8') as overflow;
+--error 22003
+select '18446744073709551616'::oid8;
+--error 22P02
+select '099'::xid;
+--error 42846
+select 1::oid8::oid;
+drop table wide_ids;

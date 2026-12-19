@@ -302,6 +302,7 @@ types! {
     REGNAMESPACE = 4089, "regnamespace", 4;
     REGROLE = 4096, "regrole", 4;
     ANY_MULTIRANGE = 4537, "anymultirange", -1, catalog_only;
+    OID8 = 6437, "oid8", 8;
     XID8 = 5069, "xid8", 8;
     ANYCOMPATIBLE = 5077, "anycompatible", 4;
     ANYCOMPATIBLEARRAY = 5078, "anycompatiblearray", -1;
@@ -324,11 +325,11 @@ impl Lsn {
     }
 
     pub fn packed(self) -> i64 {
-        self.0 as i64 ^ i64::MIN
+        integer::pack_unsigned(self.0)
     }
 
     pub fn unpack(value: i64) -> Self {
-        Self((value ^ i64::MIN) as u64)
+        Self(integer::unpack_unsigned(value))
     }
 }
 

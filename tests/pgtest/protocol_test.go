@@ -886,3 +886,20 @@ func TestMacBinary(t *testing.T) {
 		}
 	}
 }
+
+func TestUnsignedIdentifiers(t *testing.T) {
+	ctx, c := connect(t)
+	for _, oid := range []uint32{5069, 6437} {
+		for _, n := range []uint64{0, 1, 1 << 63, ^uint64(0)} {
+			want := binary.BigEndian.AppendUint64(nil, n)
+			got := c.ExecParams(ctx, "SELECT $1", [][]byte{want}, []uint32{oid}, []int16{1}, []int16{1}).Read()
+			if got.Err != nil || len(got.Rows) != 1 || got.FieldDescriptions[0].DataTypeOID != oid || !bytes.Equal(got.Rows[0][0], want) {
+				t.Fatalf("identifier OID %d for %d returned %x, error %v", oid, n, got.Rows, got.Err)
+			}
+		}
+		got := c.ExecParams(ctx, "SELECT $1", [][]byte{[]byte("0xffffffffffffffff")}, []uint32{oid}, []int16{0}, []int16{0}).Read()
+		if got.Err != nil || len(got.Rows) != 1 || string(got.Rows[0][0]) != "18446744073709551615" {
+			t.Fatalf("identifier OID %d text result %q, error %v", oid, got.Rows, got.Err)
+		}
+	}
+}

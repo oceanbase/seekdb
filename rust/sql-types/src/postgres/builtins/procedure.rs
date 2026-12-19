@@ -533,7 +533,9 @@ macro_rules! builtin_procedures {
             MIN_PG_LSN = 4190: min(PG_LSN) -> PG_LSN, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             PG_LSN_SMALLER = 4188: pg_lsn_smaller(PG_LSN, PG_LSN) -> PG_LSN, null Strict, Immutable, Propagate, support;
             MIN_XID8 = 5100: min(XID8) -> XID8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            MIN_OID8 = 6458: min(OID8) -> OID8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             XID8_SMALLER = 5098: xid8_smaller(XID8, XID8) -> XID8, null Strict, Immutable, Propagate, support;
+            OID8_SMALLER = 6456: oid8smaller(OID8, OID8) -> OID8, null Strict, Immutable, Propagate, support;
             MIN_BYTEA = 6396: min(BYTEA) -> BYTEA, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             BYTEA_SMALLER = 6394: bytea_smaller(BYTEA, BYTEA) -> BYTEA, null Strict, Immutable, Propagate, support;
             MAX_ANYENUM = 3526: max(ANYENUM) -> ANYENUM, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
@@ -567,7 +569,9 @@ macro_rules! builtin_procedures {
             MAX_PG_LSN = 4189: max(PG_LSN) -> PG_LSN, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             PG_LSN_LARGER = 4187: pg_lsn_larger(PG_LSN, PG_LSN) -> PG_LSN, null Strict, Immutable, Propagate, support;
             MAX_XID8 = 5099: max(XID8) -> XID8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            MAX_OID8 = 6457: max(OID8) -> OID8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             XID8_LARGER = 5097: xid8_larger(XID8, XID8) -> XID8, null Strict, Immutable, Propagate, support;
+            OID8_LARGER = 6455: oid8larger(OID8, OID8) -> OID8, null Strict, Immutable, Propagate, support;
             MAX_BYTEA = 6395: max(BYTEA) -> BYTEA, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             BYTEA_LARGER = 6393: bytea_larger(BYTEA, BYTEA) -> BYTEA, null Strict, Immutable, Propagate, support;
 
@@ -654,11 +658,17 @@ macro_rules! builtin_procedures {
             PG_LSN_GT = 3235: pg_lsn_gt(PG_LSN, PG_LSN) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 3225 Gt;
             PG_LSN_GE = 3234: pg_lsn_ge(PG_LSN, PG_LSN) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 3227 Ge;
             XID8EQ = 5084: xid8eq(XID8, XID8) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 5068 Eq;
+            OID8EQ = 6449: oid8eq(OID8, OID8) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 6443 Eq;
             XID8NE = 5085: xid8ne(XID8, XID8) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 5072 Ne;
+            OID8NE = 6450: oid8ne(OID8, OID8) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 6444 Ne;
             XID8LT = 5034: xid8lt(XID8, XID8) -> BOOL, null Strict, Immutable, Propagate, scalar(lt), operator 5073 Lt;
+            OID8LT = 6451: oid8lt(OID8, OID8) -> BOOL, null Strict, Immutable, Propagate, scalar(lt), operator 6445 Lt;
             XID8LE = 5036: xid8le(XID8, XID8) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 5075 Le;
+            OID8LE = 6452: oid8le(OID8, OID8) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 6447 Le;
             XID8GT = 5035: xid8gt(XID8, XID8) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 5074 Gt;
+            OID8GT = 6453: oid8gt(OID8, OID8) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 6446 Gt;
             XID8GE = 5037: xid8ge(XID8, XID8) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 5076 Ge;
+            OID8GE = 6454: oid8ge(OID8, OID8) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 6448 Ge;
 
             // Aggregates and window functions
             COUNT_STAR = 2803: count() -> INT8, kind Aggregate, null CalledOnNullInput, Immutable, Never, aggregate;
@@ -896,6 +906,9 @@ macro_rules! builtin_procedures {
             INT2LE = 148: int2le(INT2, INT2) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 522 Le;
             INT2GT = 146: int2gt(INT2, INT2) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 520 Gt;
             INT2GE = 151: int2ge(INT2, INT2) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 524 Ge;
+            XID8CMP = 5096: xid8cmp(XID8, XID8) -> INT4, null Strict, Immutable, Propagate, scalar(integer_cmp);
+            BTOID8CMP = 6463: btoid8cmp(OID8, OID8) -> INT4, null Strict, Immutable, Propagate, scalar(integer_cmp);
+            OID8_FROM_OID = 6436: oid8(OID) -> OID8, null Strict, Immutable, Propagate, scalar(convert);
             BTINT4CMP = 351: btint4cmp(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(integer_cmp);
             BTINT8CMP = 842: btint8cmp(INT8, INT8) -> INT4, null Strict, Immutable, Propagate, scalar(integer_cmp);
             BTINT48CMP = 2188: btint48cmp(INT4, INT8) -> INT4, null Strict, Immutable, Propagate, scalar(integer_cmp);
@@ -1176,11 +1189,11 @@ pub const fn extremum(transition: Oid) -> Option<bool> {
         ENUM_SMALLER | INT2SMALLER | INT4SMALLER | INT8SMALLER | FLOAT4SMALLER
         | FLOAT8SMALLER | NUMERIC_SMALLER | TEXT_SMALLER | BPCHAR_SMALLER
         | OIDSMALLER | DATE_SMALLER | TIMESTAMP_SMALLER | TIMESTAMPTZ_SMALLER
-        | CASHSMALLER | PG_LSN_SMALLER | XID8_SMALLER | BYTEA_SMALLER => Some(false),
+        | CASHSMALLER | PG_LSN_SMALLER | XID8_SMALLER | OID8_SMALLER | BYTEA_SMALLER => Some(false),
         ENUM_LARGER | INT2LARGER | INT4LARGER | INT8LARGER | FLOAT4LARGER
         | FLOAT8LARGER | NUMERIC_LARGER | TEXT_LARGER | BPCHAR_LARGER
         | OIDLARGER | DATE_LARGER | TIMESTAMP_LARGER | TIMESTAMPTZ_LARGER
-        | CASHLARGER | PG_LSN_LARGER | XID8_LARGER | BYTEA_LARGER => Some(true),
+        | CASHLARGER | PG_LSN_LARGER | XID8_LARGER | OID8_LARGER | BYTEA_LARGER => Some(true),
         _ => None,
     }
 }

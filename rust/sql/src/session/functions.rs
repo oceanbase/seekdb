@@ -811,16 +811,17 @@ Ok(self.access.resolver()?.constraint_definition(
             }
             (SnapshotXmin | SnapshotXmax, [value]) => {
                 let snap = sql_types::postgres::PgSnapshot::parse(text_arg(value)?).ok_or(scalar::Error::InvalidText)?;
-                Ok(ScalarValue::bigint(if function == SnapshotXmin { snap.xmin } else { snap.xmax } as i64))
+                let id = if function == SnapshotXmin { snap.xmin } else { snap.xmax };
+                Ok(ScalarValue::bigint(sql_types::postgres::integer::pack_unsigned(id)))
             }
             (VisibleInSnapshot, [xid, value]) => {
                 let id = xid.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 let snap = sql_types::postgres::PgSnapshot::parse(text_arg(value)?).ok_or(scalar::Error::InvalidText)?;
-                Ok(ScalarValue::boolean(snap.visible(id as u64)))
+                Ok(ScalarValue::boolean(snap.visible(sql_types::postgres::integer::unpack_unsigned(id))))
             }
             (CurrentXactId, []) => {
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
-                Ok(ScalarValue::bigint(tx.exposed_id() as i64))
+                Ok(ScalarValue::bigint(sql_types::postgres::integer::pack_unsigned(tx.exposed_id())))
             }
             (AdvisoryUnlockAll, []) => {
                 self.access.instance.engine().advisory_unlock_all(self.session.client_id);

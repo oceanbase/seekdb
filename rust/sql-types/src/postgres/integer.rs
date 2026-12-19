@@ -70,7 +70,7 @@ pub fn oid(text: &str) -> Result<u32, IntegerError> {
 
 // oidvectorin resumes at the first unconsumed character. oidin requires
 // the remaining characters to be whitespace before checking the narrowing.
-fn scan_oid(input: &str, vector: bool) -> Result<(u32, &str), IntegerError> {
+fn scan_unsigned(input: &str, vector: bool) -> Result<(u64, &str), IntegerError> {
     let digits = input.strip_prefix(['-', '+']).unwrap_or(input);
     let (radix, digits) = match digits.as_bytes() {
         [b'0', b'x' | b'X', d, ..] if d.is_ascii_hexdigit() => (16, &digits[2..]),
@@ -90,6 +90,25 @@ fn scan_oid(input: &str, vector: bool) -> Result<(u32, &str), IntegerError> {
     } else {
         value
     };
+    Ok((value, rest))
+}
+
+pub fn unsigned(text: &str) -> Result<u64, IntegerError> {
+    scan_unsigned(text.trim_ascii_start(), false).map(|(id, _)| id)
+}
+
+// Bias the signed storage key so the existing comparisons, aggregates,
+// index encodings and range scans all preserve unsigned order.
+pub fn pack_unsigned(value: u64) -> i64 {
+    value as i64 ^ i64::MIN
+}
+
+pub fn unpack_unsigned(value: i64) -> u64 {
+    (value ^ i64::MIN) as u64
+}
+
+fn scan_oid(input: &str, vector: bool) -> Result<(u32, &str), IntegerError> {
+    let (value, rest) = scan_unsigned(input, vector)?;
     let id = value as u32;
     // Allow both zero and sign extension of a 32-bit identifier.
     if value != u64::from(id) && value != id as i32 as u64 {

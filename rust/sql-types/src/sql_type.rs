@@ -65,7 +65,7 @@ impl SqlType {
             Some(Oid::INT2) => Some(IntegerWidth::I16),
             Some(Oid::INT4) => Some(IntegerWidth::I32),
             Some(Oid::INT8 | Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE | Oid::REGCLASS | Oid::REGROLE | Oid::REGNAMESPACE
-                | Oid::XID | Oid::XID8 | Oid::PG_LSN | Oid::CID | Oid::TID | Oid::MONEY | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) => Some(IntegerWidth::I64),
+                | Oid::XID | Oid::XID8 | Oid::OID8 | Oid::PG_LSN | Oid::CID | Oid::TID | Oid::MONEY | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) => Some(IntegerWidth::I64),
             _ => None,
         }
     }

@@ -32,6 +32,11 @@ macro_rules! casts {
 }
 
 casts! {
+    10132: INT8 => OID8, Implicit, Oid::INVALID;
+    10133: INT2 => OID8, Implicit, procedure::INT8_FROM_INT2;
+    10134: INT4 => OID8, Implicit, procedure::INT8_FROM_INT4;
+    10135: OID8 => INT8, Assignment, Oid::INVALID;
+    10136: OID => OID8, Assignment, procedure::OID8_FROM_OID;
     10199: MACADDR => MACADDR8, Implicit, procedure::MACADDR_TO_MACADDR8;
     10200: MACADDR8 => MACADDR, Implicit, procedure::MACADDR8_TO_MACADDR;
     10000: INT8 => INT2, Assignment, procedure::INT2_FROM_INT8;

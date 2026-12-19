@@ -234,7 +234,7 @@ fn render(
         ScalarValueView::Signed { value: n, .. } if source == Oid::PG_LSN => {
             sql_types::postgres::Lsn::unpack(n).to_string()
         }
-        ScalarValueView::Signed { value: n, .. } if source == Oid::XID8 => (n as u64).to_string(),
+        ScalarValueView::Signed { value: n, .. } if matches!(source, Oid::XID8 | Oid::OID8) => integer::unpack_unsigned(n).to_string(),
         ScalarValueView::Signed { value: n, .. } if source == Oid::TID => {
             sql_types::postgres::TupleId::unpack(n)
                 .ok_or(FunctionError::InvalidText)?
@@ -992,14 +992,22 @@ fn convert_representation(
             }
         }
         Oid::BOOL => boolean(view),
-        Oid::XID8 if matches!(view, ScalarValueView::Text { .. }) => {
-            let xid = render(context, view, source)?
-                .trim()
-                .parse::<u64>()
-                .map_err(|_| FunctionError::InvalidText)?;
-            Ok(ScalarValue::bigint(xid as i64))
+        Oid::XID8 | Oid::OID8 => {
+            let id = match view {
+                ScalarValueView::Signed { value, .. } if source == target => return Ok(ScalarValue::bigint(value)),
+                ScalarValueView::Signed { value, .. } => value as u64,
+                _ => {
+                    let input = render(context, view, source)?;
+                    integer::unsigned(&input).map_err(|why| input_failure(target, &input, why))?
+                }
+            };
+            Ok(ScalarValue::bigint(integer::pack_unsigned(id)))
         }
-        Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::XID8 => {
+        Oid::INT8 if source == Oid::OID8 => match view {
+            ScalarValueView::Signed { value, .. } => Ok(ScalarValue::bigint(integer::unpack_unsigned(value) as i64)),
+            _ => Err(FunctionError::TypeMismatch),
+        },
+        Oid::INT2 | Oid::INT4 | Oid::INT8 => {
             let integer = result
                 .integer_width()
                 .ok_or(FunctionError::InvalidProgram)?;
@@ -1075,7 +1083,7 @@ fn convert_representation(
                 }
                 return Ok(ScalarValue::bigint(i64::from(n as u32)));
             }
-            if target == Oid::OID {
+            if matches!(target, Oid::OID | Oid::XID) {
                 let input = render(context, view, source)?;
                 let id = integer::oid(&input).map_err(|why| input_failure(target, &input, why))?;
                 return Ok(ScalarValue::bigint(i64::from(id)));

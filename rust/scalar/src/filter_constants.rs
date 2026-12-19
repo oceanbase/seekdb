@@ -56,7 +56,7 @@ fn input_cast(expr: &PhysicalExpr, generic: bool) -> bool {
             | Oid::INET
             | Oid::CIDR
             | Oid::PG_SNAPSHOT
-            | Oid::XID8
+            | Oid::XID8 | Oid::OID8
             | Oid::TID
             | Oid::OID
     ) && constant(input, generic)

@@ -74,6 +74,7 @@ oid	typname	typlen
 5038	pg_snapshot	-1
 5069	xid8	8
 6150	_int4multirange	-1
+6437	oid8	8
 attname	typname
 tableoid	oid
 cmax	cid

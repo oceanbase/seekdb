@@ -81,7 +81,7 @@ impl ColumnKind {
             Oid::LINE | Oid::LSEG | Oid::BOX | Oid::CIRCLE | Oid::INTERVAL => 160,
             Oid::INET_ARRAY | Oid::CIDR_ARRAY | Oid::PG_SNAPSHOT | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::XML | Oid::PATH | Oid::POLYGON | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY => u16::MAX.into(),
             Oid::MONEY => 20,
-            Oid::XID8 => 20,
+            Oid::XID8 | Oid::OID8 => 20,
             Oid::PG_LSN => 17,
             Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGCLASS | Oid::REGTYPE | Oid::XID | Oid::CID => 10,
             Oid::UUID => 16,

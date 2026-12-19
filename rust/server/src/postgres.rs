@@ -631,12 +631,17 @@ input: self.input.clone(),
         PgWireError: From<C::Error>,
     {
         self.start_query(client).await;
-        types::check_parameter_oids(&message.type_oids)?;
+        let supplied = types::check_parameter_oids(&message.type_oids)?;
         if client.transaction_status() == TransactionStatus::Error {
             self.session.lock().unwrap().check_transaction_exit(message.query.as_bytes())
                 .map_err(errors::query_error)?;
         }
-        let parsed = StoredStatement::parse(client, &message, self.query_parser()).await?;
+        let parsed = self.parse_sql(client, &message.query, &supplied).await?
+            .map(|statement| StoredStatement::new(
+                message.name.clone().unwrap_or_else(|| DEFAULT_NAME.to_owned()),
+                statement,
+                supplied,
+            ));
         if let Some(name) = &message.name {
             self.session.lock().unwrap().register_statement(name,
                 parsed.as_ref().map(|stmt| Arc::clone(&stmt.statement))).map_err(errors::query_error)?;
