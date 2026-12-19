@@ -135,3 +135,51 @@ pub(super) fn compare<'a, T>(
     }
     Ok(if unknown { Truth::Unknown } else { Truth::from(operator.test(Ordering::Equal)) }.into())
 }
+
+/// A stored row check can render an input record without opening a nested
+/// session. Its descriptor belongs to the same catalog snapshot as the call.
+pub fn json(bytes: &[u8], fields: &[(String, Oid)]) -> Result<String, Error> {
+    let mut values = parse(bytes)?;
+    if fields.is_empty() && bytes == b"()" { values.clear(); }
+    if fields.len() != values.len() { return Err(Error::InvalidText); }
+    let mut output = vec![b'{'];
+    for (i, ((name, ty), value)) in fields.iter().zip(values).enumerate() {
+        if i != 0 { output.push(b','); }
+        json::format::append_string(name.as_bytes(), true, &mut output);
+        output.push(b':');
+        if let Some(value) = value {
+            append_json(&mut output, *ty, &value)?;
+        } else {
+            output.extend_from_slice(b"null");
+        }
+    }
+    output.push(b'}');
+    String::from_utf8(output).map_err(|_| Error::InvalidText)
+}
+
+fn append_json(out: &mut Vec<u8>, ty: Oid, value: &[u8]) -> Result<(), Error> {
+    match ty {
+        Oid::BOOL => out.extend_from_slice(match value {
+            b"t" | b"true" => b"true", b"f" | b"false" => b"false", _ => return Err(Error::InvalidText),
+        }),
+        Oid::JSON | Oid::JSONB => out.extend_from_slice(value),
+        Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::FLOAT4 | Oid::FLOAT8 | Oid::NUMERIC
+            if !matches!(value, b"NaN" | b"Infinity" | b"-Infinity") => out.extend_from_slice(value),
+        _ if ty.array_element().is_some() => {
+            let items = sql_types::postgres::Array::parse(std::str::from_utf8(value).map_err(|_| Error::InvalidText)?, ty)
+                .ok_or(Error::InvalidText)?;
+            out.push(b'[');
+            for (i, item) in items.elements.iter().enumerate() {
+                if i != 0 { out.push(b','); }
+                if let Some(item) = item {
+                    append_json(out, ty.array_element().ok_or(Error::InvalidText)?, item.as_bytes())?;
+                } else {
+                    out.extend_from_slice(b"null");
+                }
+            }
+            out.push(b']');
+        }
+        _ => json::format::append_string(value, true, out),
+    }
+    Ok(())
+}

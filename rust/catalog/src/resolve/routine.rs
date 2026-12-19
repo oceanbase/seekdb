@@ -141,11 +141,19 @@ impl Resolver<'_, '_> {
             return Err(Error::InvalidCatalog);
         }
         let bytes = p.prosqlbody.as_deref().map(str::as_bytes).unwrap_or(&p._body);
-        let (query::codec::RoutineBody { result: mut body, notices, atomic, cost }, refs) =
+        let (query::codec::RoutineBody { result: mut body, mut notices, atomic, cost }, refs) =
             query::codec::decode_body(bytes, &args, &self).map_err(|err| match err {
                 query::codec::Error::Catalog(err) => err,
                 _ => Error::InvalidCatalog,
             })?;
+        for notice in &mut notices {
+            for arg in &mut notice.arguments {
+                if let sql_types::postgres::NoticeArgument::RowJson { input, fields } = arg {
+                    *fields = self.composite_fields(args[*input].oid())?.into_iter()
+                        .map(|(name, ty)| (name, ty.base_type().oid())).collect();
+                }
+            }
+        }
         // Named result types follow the relation's current live attributes.
         if let query::FunctionBody::Block { result, outputs } = &mut body {
             if result.as_builtin().is_none() {

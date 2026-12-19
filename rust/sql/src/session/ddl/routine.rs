@@ -466,8 +466,9 @@ impl Session {
                 let mut arguments = Vec::new();
                 for value in values {
                     use sql_types::postgres::NoticeArgument;
-                    let value = match value {
-                        NoticeArgument::Input(value) => value,
+                    let (value, as_json) = match value {
+                        NoticeArgument::Input(value) => (value, false),
+                        NoticeArgument::RowJson { input, .. } => (input, true),
                         NoticeArgument::Setting(key) => {
                             arguments.push(NoticeArgument::Setting(key));
                             continue;
@@ -480,7 +481,15 @@ impl Session {
                     }
                     .filter(|&i| i < args.len())
                     .ok_or_else(sql_error::syntax)?;
-                    arguments.push(NoticeArgument::Input(slot));
+                    if as_json {
+                        if !args[slot].is_composite() {
+                            return Err(Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
+                                format!("function row_to_json({}) does not exist", args[slot].oid().display_name())).into());
+                        }
+                        arguments.push(NoticeArgument::RowJson { input: slot, fields: Vec::new() });
+                    } else {
+                        arguments.push(NoticeArgument::Input(slot));
+                    }
                 }
                 let parts = notice_parts(&format, arguments.len())?;
                 notices.push(query::FunctionNotice { parts, arguments });

@@ -449,6 +449,9 @@ impl<'a> Lowering<'a> {
                                                 } else { def.args[*i].builtin() }.ok_or(LoweringError::Unsupported)?,
                                             )),
                                             NoticeArgument::Setting(key) => NoticeArgument::Setting(key.clone()),
+                                            NoticeArgument::RowJson { input, fields } => NoticeArgument::RowJson {
+                                                input: (*input, def.args[*input].oid()), fields: fields.clone(),
+                                            },
                                         })
                                     })
                                     .collect::<Result<_, LoweringError>>()?,

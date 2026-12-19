@@ -25,6 +25,8 @@ use std::cmp::Ordering;
 pub enum NoticeArgument<T> {
     Input(T),
     Setting(String),
+    // The descriptor is resolved anew when the routine is loaded.
+    RowJson { input: T, #[serde(skip)] fields: Vec<(String, Oid)> },
 }
 
 pub const MAINTENANCE_SEARCH_PATH: &str = "pg_catalog, pg_temp";

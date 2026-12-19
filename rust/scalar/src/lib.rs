@@ -526,6 +526,16 @@ impl FunctionNotice {
             let setting;
             let (value, ty) = match arg {
                 NoticeArgument::Input((i, ty)) => (inputs.get(*i).ok_or(Error::MissingInput)?, *ty),
+                NoticeArgument::RowJson { input: (i, _), fields } => {
+                    let input = inputs.get(*i).ok_or(Error::MissingInput)?;
+                    if let Some(bytes) = input.as_bytes()? {
+                        text.push_str(&record::json(bytes, fields)?);
+                    } else {
+                        text.push_str("<NULL>");
+                    }
+                    text.push_str(suffix);
+                    continue;
+                }
                 NoticeArgument::Setting(key) => {
                     let name = ScalarValue::binary(key.as_bytes().to_vec().into());
                     setting = functions.ok_or(Error::MissingInput)?.services
@@ -1046,7 +1056,14 @@ impl PhysicalExpr {
                 bytes += n.parts.capacity() * size_of::<String>() + n.parts.iter().map(String::capacity).sum::<usize>();
                 bytes += n.arguments.capacity() * size_of::<NoticeArgument<(usize, sql_types::Oid)>>();
                 for argument in &n.arguments {
-                    if let NoticeArgument::Setting(key) = argument { bytes += key.capacity(); }
+                    match argument {
+                        NoticeArgument::Setting(key) => bytes += key.capacity(),
+                        NoticeArgument::RowJson { fields, .. } => {
+                            bytes += fields.capacity() * size_of::<(String, Oid)>()
+                                + fields.iter().map(|(name, _)| name.capacity()).sum::<usize>();
+                        }
+                        NoticeArgument::Input(_) => {}
+                    }
                 }
             }
         }

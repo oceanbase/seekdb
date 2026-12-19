@@ -295,6 +295,7 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                     if source.is_some() { ArgumentConversion::Exact } else { ArgumentConversion::Unknown(ty) }
                 }
                 Some(ty) if target == Oid::RECORD && !ty.is_builtin() => {
+                    if catalog.preference(ty)?.0 != b'C' { continue 'candidate; }
                     ArgumentConversion::Any
                 }
                 None => ArgumentConversion::Unknown(target),
@@ -350,7 +351,7 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
         || routine
             .args
             .iter()
-            .any(|argument| !argument.supports_value())
+            .any(|argument| *argument != Oid::RECORD && !argument.supports_value())
     {
         return Err(ResolutionError::Unsupported);
     }

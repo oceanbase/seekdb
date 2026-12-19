@@ -100,6 +100,9 @@ impl ScalarEntry {
             } else {
                 signature.args[index]
             };
+            if expected == Oid::RECORD && argument.base_type().is_composite() {
+                continue;
+            }
             if expected == Oid::ANYENUM {
                 if !argument.base_type().is_named_enum()
                     || enum_type.map(SqlType::oid) != Some(argument.base_type().oid())

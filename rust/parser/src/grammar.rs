@@ -3461,6 +3461,10 @@ peg::parser! {
                         let name = std::str::from_utf8(key.as_text()).map_err(|_| "setting name")?;
                         Ok(sql_types::postgres::NoticeArgument::Setting(name.to_owned()))
                     }
+                    / kw("row_to_json") "(" _ input:(p:parameter() { p.as_text().to_vec() }
+                        / name:ident() { name.text.into_bytes() }) ")" _ {
+                        sql_types::postgres::NoticeArgument::RowJson { input, fields: Vec::new() }
+                    }
                     / p:parameter() { sql_types::postgres::NoticeArgument::Input(p.as_text().to_vec()) }
                     / name:ident() { sql_types::postgres::NoticeArgument::Input(name.text.into_bytes()) }
                 ) { arg })* ";" _ {

@@ -471,7 +471,12 @@ pub fn decode_body<C: Catalog>(
     let mut value: RoutineBody = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
     for notice in &value.notices {
         if notice.parts.len() != notice.arguments.len() + 1 || notice.arguments.iter().any(|arg| {
-            matches!(arg, sql_types::postgres::NoticeArgument::Input(i) if *i >= args.len())
+            use sql_types::postgres::NoticeArgument;
+            match arg {
+                NoticeArgument::Input(i) => *i >= args.len(),
+                NoticeArgument::RowJson { input, .. } => !args.get(*input).is_some_and(SqlType::is_composite),
+                NoticeArgument::Setting(_) => false,
+            }
         }) {
             return Err(Error::InvalidDefinition);
         }
