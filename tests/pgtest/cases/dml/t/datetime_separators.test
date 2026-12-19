@@ -1,0 +1,4 @@
+--disable_query_log
+SELECT '''2022-07-04'''::timestamp AS quoted, '"2005-11-21"'::date AS d, '!1998-03-01 13:23:59'::timestamp AS stamped;
+SELECT '2022-07-04;'::timestamp AS trailing, '!2022-07-04@'::date AS marked;
+SELECT pg_input_is_valid('+2022-07-04','timestamp') AS positive, pg_input_is_valid('-2022-07-04','timestamp') AS negative, pg_input_is_valid('.2022-07-04','timestamp') AS fraction;

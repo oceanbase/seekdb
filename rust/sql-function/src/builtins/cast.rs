@@ -982,6 +982,13 @@ fn convert_representation(
             } else {
                 render(context, view, source)?
             };
+            // PostgreSQL treats punctuation between date/time fields as
+            // separators. Signs and decimal points start their own fields.
+            let trimmed = literal.trim_matches(|c: char| c.is_ascii_whitespace()
+                || (c.is_ascii_punctuation() && !matches!(c, '+' | '-' | '.')));
+            if trimmed.len() != literal.len() {
+                literal = trimmed.to_owned();
+            }
             if target != Oid::DATE {
                 if let Some(n) = Temporal::parse_timestamp_infinity(literal.as_bytes()) {
                     return Ok(ScalarValue::bigint(n));
