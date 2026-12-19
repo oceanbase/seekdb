@@ -15,7 +15,7 @@
 //! Named statements outlive transactions. Every execution
 //! binds against the current catalog snapshot and checks the result shape.
 mod scan;
-pub(super) use scan::plan;
+pub(super) use scan::{plan, PlanChoice};
 use super::{PreparedMetadata, Session, Statement};
 use sql_error::{Diagnostic, SqlState};
 use std::sync::{Arc, atomic::{AtomicI64, Ordering}};

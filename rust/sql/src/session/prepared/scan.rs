@@ -64,10 +64,25 @@ fn simple_scan<T, I>(
     }
 }
 
+/// Compilation can be repeated after a conflicting DDL or when a read
+/// needs a transaction owner. Charge only the plan retained for execution.
+pub(in crate::session) struct PlanChoice {
+    usage: std::sync::Arc<super::PlanUsage>,
+    generic: bool,
+    cost: Option<f64>,
+}
+
+impl PlanChoice {
+    pub(in crate::session) fn record(&self) {
+        if let Some(cost) = self.cost { self.usage.record_cost(cost); }
+        self.usage.record(self.generic);
+    }
+}
+
 pub(in crate::session) fn plan(
     access: &Access<'_>, source: QuerySource<'_>, metadata: &PreparedMetadata,
     values: &[ScalarValue], explain: bool,
-) -> error::Result<(ReadPlan, Option<Vec<String>>)> {
+) -> error::Result<(ReadPlan, Option<Vec<String>>, PlanChoice)> {
     let types = Parameters::Prepared(&metadata.parameters);
     let resolver = access.resolver()?;
     let analyzed = select::analyze_select(resolver, b"", source, select::SelectPurpose::Execute(types), || Ok(access))?;
@@ -82,6 +97,7 @@ pub(in crate::session) fn plan(
     let usage = &metadata.usage;
     let mut generic = values.is_empty() || mode == "force_generic_plan";
     let mut lines = None;
+    let mut sample = None;
     if let Some(predicate) = equality {
         let slots = plan.root().scan_slots();
         if let Some((table, path, aggregate)) = simple_scan(plan.root_mut(), false) {
@@ -100,7 +116,7 @@ pub(in crate::session) fn plan(
                                 && settings.boolean(Key::EnableIndexonlyscan) {
                                 cost = predicate.choose_index(access, &relation, value, path, sequential)?;
                             }
-                            usage.record_cost(cost);
+                            sample = Some(cost);
                         }
                     }
                     if explain {
@@ -113,8 +129,7 @@ pub(in crate::session) fn plan(
     if explain && lines.is_none() {
         lines = Some(crate::session::explain::physical_lines(access, &plan, None)?);
     }
-    usage.record(generic);
-    Ok((plan, lines))
+    Ok((plan, lines, PlanChoice { usage: usage.clone(), generic, cost: sample }))
 }
 
 // Model 128 narrow tuples per page plus per-row CPU and one equality test.

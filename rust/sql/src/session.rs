@@ -165,13 +165,14 @@ type ReadPlan = crate::CompiledQuery<crate::rows::BindingId, catalog::Oid>;
 
 enum ReadExecution {
     Ordinary(ReadPlan, Vec<ScalarValue>),
+    Prepared(ReadPlan, Vec<ScalarValue>, prepared::PlanChoice),
     Point(Arc<ReadPlan>, ScalarValue),
 }
 
 impl ReadExecution {
     fn parts(&self) -> (&ReadPlan, &[ScalarValue]) {
         match self {
-            Self::Ordinary(plan, values) => (plan, values),
+            Self::Ordinary(plan, values) | Self::Prepared(plan, values, _) => (plan, values),
             Self::Point(plan, value) => (plan, std::slice::from_ref(value)),
         }
     }
@@ -838,15 +839,18 @@ impl Session {
                         if explain {
                             let lines = self.with_read_access(
                                 |access, _| prepared::plan(access, query, &statement.metadata, &values, true),
-                                |_, _, (_, lines)| lines.ok_or_else(sql_error::invalid_row),
+                                |_, _, (_, lines, choice)| {
+                                    choice.record();
+                                    lines.ok_or_else(sql_error::invalid_row)
+                                },
                             )?;
                             let rows = lines.into_iter().map(|line| vec![crate::system_view::text(line)]).collect();
                             return self.emit_rows((explain::columns(), rows), &mut emit);
                         }
                         self.execute_read(&mut emit, |access, _| {
-                            let (plan, _) = prepared::plan(access, query, &statement.metadata, &values, false)?;
+                            let (plan, _, choice) = prepared::plan(access, query, &statement.metadata, &values, false)?;
                             let values = crate::relation_names::bind(access, types, &values)?.into_owned();
-                            Ok(ReadExecution::Ordinary(plan, values))
+                            Ok(ReadExecution::Prepared(plan, values, choice))
                         }).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
                             // The recompiled SQL belongs to PREPARE. Its offset
                             // cannot be applied to the current EXECUTE text.
@@ -1085,6 +1089,7 @@ impl Session {
         let checks = RefCell::new(crate::rows::DeferredChecks::default());
         let mut run = |session: &Session, access: &Access<'_>, execution: ReadExecution| {
             let functions = functions::Calls::new(session, access).with_checks(&checks);
+            if let ReadExecution::Prepared(_, _, choice) = &execution { choice.record(); }
             let (plan, parameters) = execution.parts();
             let limit = output_batch_size(plan, access)?;
             let columns = plan.columns();
