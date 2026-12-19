@@ -524,6 +524,42 @@ func TestCopyFreeze(t *testing.T) {
 	}
 }
 
+func TestNativeTypeIO(t *testing.T) {
+	lib := os.Getenv("PG_TYPE_TEST_LIBRARY")
+	if lib == "" {
+		t.Skip("set PG_TYPE_TEST_LIBRARY to the absolute path of PostgreSQL regress.so")
+	}
+	ctx, c := connect(t)
+	quoted := "'" + strings.ReplaceAll(lib, "'", "''") + "'"
+	run := func(sql string) {
+		t.Helper()
+		if _, err := c.Exec(ctx, sql).ReadAll(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("BEGIN")
+	defer func() { c.Exec(ctx, "ROLLBACK").ReadAll() }()
+	run("CREATE FUNCTION disk_in(cstring) RETURNS disk AS " + quoted + ", 'widget_in' LANGUAGE C IMMUTABLE STRICT")
+	run("CREATE FUNCTION disk_out(disk) RETURNS cstring AS " + quoted + ", 'widget_out' LANGUAGE C IMMUTABLE STRICT")
+	run("CREATE TYPE disk (INPUT=disk_in, OUTPUT=disk_out, INTERNALLENGTH=24, ALIGNMENT=double)")
+	run("CREATE TABLE disks(id int, d disk)")
+	data := "1\t(1,2,3)\n2\t\\N\n3\t(-1.75,0,9)\n"
+	if tag, err := c.CopyFrom(ctx, strings.NewReader(data), "COPY disks FROM STDIN"); err != nil || tag.String() != "COPY 3" {
+		t.Fatalf("valid input %s %v", tag, err)
+	}
+	run("SAVEPOINT before_bad_input")
+	_, err := c.CopyFrom(ctx, strings.NewReader("4\t(8,7,6)\n5\tbad\n"), "COPY disks FROM STDIN (ON_ERROR ignore)")
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.Code != "22P02" || !strings.Contains(pg.Where, "line 2, column d") {
+		t.Fatalf("hard error %#v", err)
+	}
+	run("ROLLBACK TO before_bad_input")
+	var out bytes.Buffer
+	if _, err := c.CopyTo(ctx, &out, "COPY disks TO STDOUT"); err != nil || out.String() != data {
+		t.Fatalf("output %q %v", out.String(), err)
+	}
+}
+
 func TestCopyDomain(t *testing.T) {
 	ctx, c := connect(t)
 	if _, err := c.Exec(ctx, "BEGIN; CREATE DOMAIN required_pos AS int NOT NULL CHECK (value > 0); CREATE DOMAIN optional_pos AS int CHECK (value > 0); CREATE TEMP TABLE checked_input(i required_pos, v optional_pos)").ReadAll(); err != nil {

@@ -598,6 +598,8 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
         typcollation: ty.default_collation(),
         typcategory: ty.category().into(),
         typisdefined: 1, typinput: Oid::INVALID, typoutput: Oid::INVALID,
+            typmodin: if ty == Oid::NUMERIC { Oid(2917) } else { Oid::INVALID }, typmodout: if ty == Oid::NUMERIC { Oid(2918) } else { Oid::INVALID },
+            typalign: (match ty.len_bytes() { 1 => "c", 2 => "s", 8 => "d", _ => "i" }).into(),
         typispreferred: ty.preferred().into(),
         typowner: Oid(10), typdefault: None, typdefaultbin: None, typacl: None,
         typnotnull: 0, typbasetype: Oid::INVALID, typtypmod: -1,

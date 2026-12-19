@@ -21,12 +21,16 @@ use values::ScalarValue;
 
 pub(super) fn read_rows(
     copy: &TableCopy,
-    resolver: catalog::Resolver<'_, '_>,
+    access: &crate::rows::Access<'_>,
     source: &mut impl BufRead,
     session: &Session,
     progress: &super::CopyActivity,
     mut insert: impl FnMut(&[ScalarValue], &[usize]) -> error::Result<()>,
 ) -> error::Result<u64> {
+    let resolver = access.resolver()?;
+    let io = |routine: &catalog::TypeIo, datum: &[u8]| {
+        session.type_io(access.owner.ok_or_else(sql_error::invalid_row)?, routine, Some(datum))
+    };
     let mut line = Vec::new();
     let mut values = Vec::with_capacity(copy.fields.len());
     let mut markers = Vec::new();
@@ -96,7 +100,7 @@ pub(super) fn read_rows(
                 session.notices.borrow_mut().push(notice);
             }
         };
-        if let Err(error) = parse(copy, resolver, &line, &mut values, &mut markers, &mut soft_error) {
+        if let Err(error) = parse(copy, resolver, &io, &line, &mut values, &mut markers, &mut soft_error) {
             let mut diagnostic = error.downcast::<Diagnostic>()?;
             let location = format!("COPY {}, line {}", copy.table.target().name(), number);
             let context = diagnostic
@@ -229,6 +233,7 @@ fn input_value(
 fn parse(
     copy: &TableCopy,
     resolver: catalog::Resolver<'_, '_>,
+    io: &impl Fn(&catalog::TypeIo, &[u8]) -> error::Result<Vec<u8>>,
     line: &[u8],
     values: &mut Vec<ScalarValue>,
     markers: &mut Vec<usize>,
@@ -280,6 +285,15 @@ fn parse(
             diagnostic.context = Some(format!(", column {}: {}", name(), input_description(raw)));
             diagnostic
         };
+        // V1 C input functions report hard errors through ereport. These
+        // cannot be recovered through the soft-error context of ON_ERROR.
+        if let (Some(routine), Some(bytes)) = (&field.io, &data) {
+            match io(routine, bytes) {
+                Ok(value) => values.push(ScalarValue::binary(value.into())),
+                Err(error) => return Err(annotate(error.downcast::<Diagnostic>()?).into()),
+            }
+            continue;
+        }
         let converted = input_value(field, resolver, data).and_then(|value| {
             check_input(field, &value)?;
             Ok(value)
@@ -386,6 +400,7 @@ pub(super) fn write_header<'a>(
 
 pub(super) fn write_row(
     fields: &[super::Field], options: &Options, row: &[ScalarValue], output: &mut impl Write,
+    io: impl Fn(&catalog::TypeIo, &[u8]) -> error::Result<Vec<u8>>,
 ) -> error::Result<()> {
     for (i, field) in fields.iter().enumerate() {
         if i != 0 { output.write_all(&[options.delimiter])?; }
@@ -394,7 +409,10 @@ pub(super) fn write_row(
             output.write_all(&options.null)?;
             continue;
         }
-        let text = if field.ty == Oid::BOOL {
+        let text = if let Some(routine) = &field.io {
+            let bytes = value.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+            String::from_utf8(io(routine, bytes)?).map_err(|_| sql_error::invalid_row())?
+        } else if field.ty == Oid::BOOL {
             if value.as_i64().map_err(scalar::Error::from)? == Some(0) { "f".into() } else { "t".into() }
         } else if field.logical.base_type().is_named_enum() {
             value.view(field.logical.base_type()).and_then(|v| v.named_enum_label())

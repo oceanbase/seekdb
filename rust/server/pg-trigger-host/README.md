@@ -120,3 +120,15 @@ the same fixture paths. To run against a native PostgreSQL
 - Extensions must work without SPI, catalog lookups, transition tables,
   persistent backend state, physical system columns or a database connection.
   Standard input and output are reserved for the host protocol.
+
+## Fixed-length base type I/O
+
+For trusted, immutable PostgreSQL V1 functions on pass-by-reference datums,
+set both entries in the colon-separated `SEEKDB_PG_SCALAR_FUNCTIONS` list.
+For example, a 24-byte type can use
+`/absolute/path/lib.so#disk_in#type_input(24)` and
+`/absolute/path/lib.so#disk_out#type_output(24)`. Use the actual exported
+symbols and the exact internal byte length. Only allow trusted local libraries.
+These callbacks are disabled by default. The protocol integration test
+`TestNativeTypeIO` uses `PG_TYPE_TEST_LIBRARY` pointing to the PostgreSQL
+regression library with its widget input and output functions approved.

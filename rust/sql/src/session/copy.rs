@@ -46,6 +46,7 @@ struct Field {
     ty: Oid,
     logical: SqlType,
     checks: Vec<catalog::Check>,
+    io: Option<catalog::TypeIo>,
     force_quote: bool,
     force_null: bool,
     force_not_null: bool,
@@ -105,7 +106,7 @@ impl CopyRequest {
 
 impl TableCopy {
     fn consume<W: executor::StatementWriter<Error = error::Error>>(
-        &self, resolver: catalog::Resolver<'_, '_>, source: &mut impl BufRead, writer: &mut W, target: &W::Storage,
+        &self, access: &crate::rows::Access<'_>, source: &mut impl BufRead, writer: &mut W, target: &W::Storage,
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
         session: &Session, progress: &CopyActivity,
     ) -> error::Result<u64> {
@@ -114,7 +115,7 @@ impl TableCopy {
         };
         let mut count = 0;
         let mut row = plan.row.clone();
-        text::read_rows(self, resolver, source, session, progress, |values, markers| {
+        text::read_rows(self, access, source, session, progress, |values, markers| {
             for &i in markers {
                 row[i].value.clone_from(plan.defaults[i].as_ref().ok_or_else(sql_error::invalid_row)?);
             }
@@ -197,7 +198,7 @@ fn fields(schema: &[catalog_types::Column], table: &str, columns: &[parser::Node
         .map(|slot| {
             let logical = schema[slot].column_type.sql_type.clone();
             let ty = field_type(&logical)?;
-            Ok(Field { slot, ty, logical, checks: Vec::new(), force_quote: false, force_null: false, force_not_null: false })
+            Ok(Field { slot, ty, logical, checks: Vec::new(), io: None, force_quote: false, force_null: false, force_not_null: false })
         })
         .collect()
 }
@@ -359,6 +360,9 @@ impl Session {
             }
         };
         let target = table.target();
+        for field in &mut fields {
+            field.io = access.resolver()?.type_io(&field.logical, input)?;
+        }
         let predicate = if let Some(filter) = syntax.filter {
             let name = catalog::TableName { schema: target.schema()?, table: target.name() };
             let metadata = match target {
@@ -491,13 +495,13 @@ impl Session {
                 let mut after = super::trigger::AfterQueue::default();
                 after.begin(writer, target, &events, pending)?;
                 let count = functions.evaluate(|eval| match target {
-                    Target::Table(table) => copy.consume(access.resolver()?, source, &mut writer.direct(), table, eval, control, session, &progress),
+                    Target::Table(table) => copy.consume(access, source, &mut writer.direct(), table, eval, control, session, &progress),
                     Target::View(view) => {
                         let mut rows = ViewRows {
                             action: None,
                             writer, access, checks: &[], eval, control, old: None, captured: &[],
                         };
-                        copy.consume(access.resolver()?, source, &mut rows, view, eval, control, session, &progress)
+                        copy.consume(access, source, &mut rows, view, eval, control, session, &progress)
                     }
                 })?;
                 after.submit(writer, target, &events, pending)?;
@@ -549,7 +553,9 @@ impl Session {
                         }
                         output.write_all(b"}\n")?;
                     } else {
-                        text::write_row(&copy.fields, &copy.options, row.values(), output)?;
+                        text::write_row(&copy.fields, &copy.options, row.values(), output, |io, bytes| {
+                            self.type_io(access.owner.ok_or_else(sql_error::invalid_row)?, io, Some(bytes))
+                        })?;
                     }
                     emit_record(sink, copy.options.encoding, output, &progress, true)?;
                     output.clear();
@@ -584,7 +590,7 @@ impl Session {
                 for (slot, column) in columns.iter().enumerate() {
                     let logical = column.descriptor.sql_type.clone();
                     let ty = field_type(&logical)?;
-                    schema.push(Field { slot, ty, logical, checks: Vec::new(), force_quote: false, force_null: false, force_not_null: false });
+                    schema.push(Field { slot, ty, logical, checks: Vec::new(), io: None, force_quote: false, force_null: false, force_not_null: false });
                 }
                 let names: Vec<_> = columns.iter().map(|c| c.name.as_slice()).collect();
                 bind_flags(&copy.options, &mut schema, &names, &[])?;
@@ -612,7 +618,7 @@ impl Session {
                     }
                     output.extend_from_slice(b"}\n");
                 } else {
-                    text::write_row(schema, &copy.options, &row, output)?;
+                    text::write_row(schema, &copy.options, &row, output, |_, _| Err(sql_error::unsupported()))?;
                 }
                 emit_record(sink, copy.options.encoding, output, &progress, true)?;
                 output.clear();

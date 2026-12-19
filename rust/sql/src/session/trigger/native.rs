@@ -75,6 +75,36 @@ impl Session {
         Ok(output)
     }
 
+    pub(in crate::session) fn type_io(
+        &self, tx: &Transaction, routine: &catalog::TypeIo, datum: Option<&[u8]>,
+    ) -> error::Result<Vec<u8>> {
+        let size = routine.size;
+        if size <= 0 { return Err(protocol_error()); }
+        let direction = if routine.input { "input" } else { "output" };
+        let mut request = format!("PGF2type_{direction}({size})\0").into_bytes();
+        let op = match datum {
+            None => b'V',
+            Some(_) if routine.input => b'I',
+            Some(_) => b'O',
+        };
+        request.push(op);
+        if let Some(value) = datum {
+            request.extend(size.to_be_bytes());
+            if routine.input {
+                terminated(&mut request, value)?;
+            } else {
+                if value.len() != size as usize { return Err(protocol_error()); }
+                request.extend(value);
+            }
+        }
+        let response = self.call_host(tx, &routine.library, &routine.symbol, &request)?;
+        let bytes = response.strip_prefix(&[op]).ok_or_else(protocol_error)?;
+        if (op == b'I' && bytes.len() != size as usize) || (op == b'V' && !bytes.is_empty()) {
+            return Err(protocol_error());
+        }
+        Ok(bytes.to_vec())
+    }
+
     pub(in crate::session) fn validate_native_scalar(
         &self,
         tx: &Transaction,

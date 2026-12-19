@@ -399,8 +399,9 @@ impl RowCodec {
                     Some(stored_text(sql_type, bytes)?)
                 }
                 (StorageType::Bytes, ScalarValueView::Binary { bytes: value, .. }) => {
-                    let limit = sql_type.max_bytes().ok_or(Error::InvalidRow)?;
-                    if value.len() > limit as usize {
+                    // A PostgreSQL bytea declaration has no column width.
+                    // The physical row builder enforces the overall limit.
+                    if sql_type.max_bytes().is_some_and(|limit| value.len() > limit as usize) {
                         return Err(Error::InvalidRow);
                     }
                     Some(value)

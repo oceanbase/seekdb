@@ -3943,7 +3943,7 @@ peg::parser! {
                     let mut items = vec![Node::relation(input)?, Node::relation(output)?, base];
                     if collatable.is_some() { items.push(Node::missing()); }
                     Ok(items)
-                })? {?
+                } / "(" _ items:(pg_relation_option() ++ ("," _)) ")" _ { items })? {?
                 let mut args = vec![Node::relation(name)?];
                 args.extend(options.unwrap_or_default());
                 Ok(Node::new(Kind::CreateBaseType, args))

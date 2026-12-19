@@ -79,6 +79,23 @@ impl Proc {
 }
 
 impl Resolver<'_, '_> {
+    pub fn fixed_io(self, proc: Oid, size: i16) -> Result<crate::TypeIo> {
+        let entry = self.reader.require::<Proc>(proc)?;
+        let Some((_, Oid::BYTEA, input)) = entry.base_io() else { return Err(Error::UnsupportedConstraint) };
+        Ok(crate::TypeIo {
+            library: entry.probin.ok_or(Error::InvalidCatalog)?,
+            symbol: entry.prosrc, input, size,
+        })
+    }
+
+    pub fn type_io(self, ty: &SqlType, input: bool) -> Result<Option<crate::TypeIo>> {
+        if !ty.is_domain() || ty.base_type().oid() != Oid::BYTEA { return Ok(None); }
+        let row = self.reader.require::<TypeDefinition>(ty.oid())?;
+        if !row.is_base_definition() { return Ok(None); }
+        let size = i16::try_from(row.typlen).map_err(|_| Error::InvalidCatalog)?;
+        self.fixed_io(if input { row.typinput } else { row.typoutput }, size).map(Some)
+    }
+
     pub fn block_function(self, oid: Oid) -> Result<(String, Vec<String>, Arc<SqlFunction>)> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;

@@ -17,16 +17,16 @@ use catalog::{Oid, TableName};
 use sql_types::SqlType;
 
 impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
-    pub fn create_shell(&self, name: TableName<'_>) -> error::Result<()> {
+    pub fn create_shell(&self, name: TableName<'_>) -> error::Result<Oid> {
         self.execute(|catalog| Ok(catalog.create_shell(name)?))
     }
 
-    pub fn create_io_function(&self, name: TableName<'_>, arg: Oid, result: Oid, symbol: &str) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.create_io_function(name,arg,result,symbol)?))
+    pub fn create_io_function(&self, name: TableName<'_>, arg: Oid, result: Oid, symbol: &str, library: Option<&str>) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.create_io_function(name,arg,result,symbol,library)?))
     }
 
-    pub fn complete_base_type(&self, id: Oid, input: Oid, output: Oid, storage: Oid, collatable: bool) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.complete_base_type(id,input,output,storage,collatable)?))
+    pub fn complete_base_type(&self, id: Oid, input: Oid, output: Oid, layout: catalog::BaseLayout) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.complete_base_type(id,input,output,layout)?))
     }
 
     pub fn create_domain(

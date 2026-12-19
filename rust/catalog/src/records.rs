@@ -756,6 +756,7 @@ relations! {
         oid: OID, typname: NAME, typnamespace: OID, typtype: CHAR, typrelid: OID,
         typlen: INT2, typcollation: OID, typcategory: CHAR, typispreferred: BOOL,
         typisdefined: BOOL, typinput: REGPROC, typoutput: REGPROC,
+        typmodin: REGPROC, typmodout: REGPROC, typalign: CHAR,
         typelem: OID, typarray: OID, typnotnull: BOOL, typbasetype: OID, typtypmod: INT4,
         typowner: OID, typdefault: OptionalText, typdefaultbin: OptionalNode, typacl: Acl,
     }

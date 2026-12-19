@@ -968,6 +968,8 @@ impl Session {
                 let name = resolver.creation_target(table_name(target)?)?;
                 if options.is_empty() {
                     ddl.create_shell(name)?;
+                } else if options[0].storage_parameter().is_some() {
+                    self.complete_fixed_type(ddl, resolver, name, options)?;
                 } else {
                     let id = resolver.type_oid(Some(name.schema),name.table)?.ok_or_else(sql_error::unsupported)?;
                     let function = |node: &parser::Node, arg| -> error::Result<_> {
@@ -979,7 +981,7 @@ impl Session {
                     let input = function(&options[0], catalog::Oid::CSTRING)?;
                     let output = function(&options[1],id)?;
                     let storage = routine::signature_type(resolver,&options[2])?.oid();
-                    ddl.complete_base_type(id,input,output,storage,options.len() == 4)?;
+                    ddl.complete_base_type(id,input,output,catalog::BaseLayout::Like { storage, collatable: options.len() == 4 })?;
                 }
                 "CREATE TYPE"
             }

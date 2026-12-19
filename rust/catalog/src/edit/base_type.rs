@@ -26,13 +26,20 @@ impl TypeDefinition {
 
 impl Proc {
     pub(crate) fn base_io(&self) -> Option<(Oid, Oid, bool)> {
-        if self.prolang != Oid(12)
-            || self.pronargs != 1
+        if self.pronargs != 1
             || self.proretset != 0
             || !self._body.is_empty()
         {
             return None;
         }
+        let arg = Oid(self.proargtypes.parse().ok()?);
+        if self.prolang == Proc::C && self.probin.as_ref().is_some_and(|s| !s.is_empty()) {
+            let input = arg == Oid::CSTRING;
+            let ty = if input { self.prorettype } else { arg };
+            return (ty >= Oid(FIRST) && (input || self.prorettype == Oid::CSTRING))
+                .then_some((ty, Oid::BYTEA, input));
+        }
+        if self.prolang != Oid(12) { return None; }
         let (storage, input) = match self.prosrc.as_str() {
             "textin" => (Oid::TEXT, true),
             "textout" => (Oid::TEXT, false),
@@ -42,7 +49,6 @@ impl Proc {
             "int8out" => (Oid::INT8, false),
             _ => return None,
         };
-        let arg = Oid(self.proargtypes.parse().ok()?);
         let (defined, other) = if input {
             (self.prorettype, arg)
         } else {
@@ -72,7 +78,7 @@ impl Reader<'_> {
 }
 
 impl CatalogEdit<'_> {
-    pub fn create_shell(&self, name: TableName<'_>) -> Result<(), Error> {
+    pub fn create_shell(&self, name: TableName<'_>) -> Result<Oid, Error> {
         if !self.superuser()? {
             return Err(Error::PermissionDenied("create a base type"));
         }
@@ -90,7 +96,8 @@ impl CatalogEdit<'_> {
             ObjectAddress::row_type(id),
             ObjectAddress::namespace(ns.oid),
             DependencyKind::Normal,
-        )
+        )?;
+        Ok(id)
     }
 
     pub fn create_io_function(
@@ -99,6 +106,7 @@ impl CatalogEdit<'_> {
         arg: Oid,
         result: Oid,
         symbol: &str,
+        library: Option<&str>,
     ) -> Result<(), Error> {
         if !self.superuser()? {
             return Err(Error::PermissionDenied("use language internal"));
@@ -119,7 +127,7 @@ impl CatalogEdit<'_> {
             prosecdef: 0,
             proleakproof: 0,
             proacl: None,
-            prolang: Oid(12),
+            prolang: if library.is_some() { Proc::C } else { Oid(12) },
             prorettype: result,
             pronargs: 1,
             provariadic: Oid::INVALID,
@@ -133,7 +141,7 @@ impl CatalogEdit<'_> {
             provolatile: Volatility::Immutable,
             prokind: ProcedureKind::Function,
             prosrc: symbol.into(),
-            probin: None,
+            probin: library.map(str::to_owned),
             _body: Vec::new(),
         };
         let (ty, _, _) = row.base_io().ok_or(Error::UnsupportedConstraint)?;
@@ -161,8 +169,7 @@ impl CatalogEdit<'_> {
         oid: Oid,
         input: Oid,
         output: Oid,
-        storage: Oid,
-        collatable: bool,
+        layout: crate::BaseLayout,
     ) -> Result<(), Error> {
         if !self.superuser()? {
             return Err(Error::PermissionDenied("create a base type"));
@@ -175,22 +182,34 @@ impl CatalogEdit<'_> {
             self.lock_procedure(proc, ObjectLockMode::AccessShare)?;
         }
         let w = self.writer();
-        let base = self.bound_type(storage)?;
         let mut next = old.clone();
         next.typinput = input;
         next.typoutput = output;
         // LIKE copies the physical layout. The input and output routines
         // still determine the representation exposed to the executor.
         let io = w.read.base_storage(&next)?;
-        if !compatible_layout(io, storage) || (collatable && storage != Oid::TEXT) {
-            return Err(Error::UnsupportedConstraint);
+        match layout {
+            crate::BaseLayout::Like { storage, collatable } => {
+                if io == Oid::BYTEA || !compatible_layout(io, storage) || (collatable && storage != Oid::TEXT) {
+                    return Err(Error::UnsupportedConstraint);
+                }
+                let base = self.bound_type(storage)?;
+                next.typlen = base.typlen;
+                next.typalign = base.typalign;
+                if collatable { next.typcollation = base.typcollation; }
+            }
+            crate::BaseLayout::Fixed { size, alignment, modifiers } => {
+                if io != Oid::BYTEA || size <= 0 { return Err(Error::UnsupportedConstraint); }
+                next.typlen = size.into();
+                next.typalign = alignment.to_string();
+                if let Some((input, output)) = modifiers {
+                    next.typmodin = input;
+                    next.typmodout = output;
+                }
+            }
         }
         next.typisdefined = 1;
         next.typcategory = "U".into();
-        next.typlen = base.typlen;
-        if collatable {
-            next.typcollation = base.typcollation;
-        }
         w.change(Some(&old), Some(&next))?;
         let array = self.bound_type(old.typarray)?;
         w.change(Some(&array), Some(&next.array_row(array.typname.clone())))?;

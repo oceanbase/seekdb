@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{table_name, Ddl, Notices, Session};
-use catalog::{FunctionDefinition, Resolver};
+use catalog::{FunctionDefinition, Oid, Resolver};
 use ddl::DropBehavior;
 use sql_error::{Diagnostic, SqlState};
 use sql_types::{postgres::routines::{ProcedureKind, Volatility}, SqlType};
@@ -204,13 +204,65 @@ impl Session {
             super::missing_object("schema", name.schema, SqlState::INVALID_SCHEMA_NAME, true, notices)?;
             return Ok(drop_tag);
         }
+        // A C input function may introduce its own shell return type.
+        // Its byte layout and permitted host signature are checked together
+        // when CREATE TYPE completes the shell.
+        if let (Some(body), [(_, arg)]) = (syntax.body.as_ref(), syntax.args.as_slice()) {
+            if body.language_c && body.strict && !body.returns_set && !body.replace
+                && matches!(body.volatility, parser::FunctionVolatility::Immutable)
+            {
+                let input = parser::expression::declared_type_name(arg);
+                let output = parser::expression::declared_type_name(body.result);
+                let is_cstring = |name: Option<(Option<&str>, &str)>|
+                    matches!(name, Some((None | Some("pg_catalog"), "cstring")));
+                if is_cstring(input) || is_cstring(output) {
+                    let incoming = is_cstring(input);
+                    let target = if incoming { body.result } else { *arg };
+                    let (schema, label) = parser::expression::declared_type_name(target)
+                        .ok_or_else(sql_error::unsupported)?;
+                    if target.collection_children().is_some()
+                        || parser::expression::type_syntax(target).argument_count != 0 {
+                        return Err(sql_error::unsupported());
+                    }
+                    let custom = match resolver.type_oid(schema, label)? {
+                        Some(id) => {
+                            if resolver.type_definition(id)?.is_some_and(|row| row.typisdefined == 0) {
+                                let kind = if incoming { "return" } else { "argument" };
+                                let mut notice = super::super::Notice::new("NOTICE", SqlState::SUCCESSFUL_COMPLETION,
+                                    format!("{kind} type {label} is only a shell"));
+                                if !incoming { notice.position = Some(arg.span().start + 1); }
+                                notices.0.push(notice);
+                            }
+                            id
+                        }
+                        None if incoming => {
+                            let dest = resolver.creation_target(catalog::TableName {
+                                schema: schema.unwrap_or(""), table: label,
+                            })?;
+                            let id = ddl.create_shell(dest)?;
+                            let mut notice = super::super::Notice::new("NOTICE", SqlState::SUCCESSFUL_COMPLETION,
+                                format!(r#"type "{label}" is not yet defined"#));
+                            notice.detail = Some("Creating a shell type definition.".into());
+                            notices.0.push(notice);
+                            id
+                        }
+                        None => return Err(sql_error::unsupported()),
+                    };
+                    let (arg, result) = if incoming { (Oid::CSTRING, custom) } else { (custom, Oid::CSTRING) };
+                    let symbol = std::str::from_utf8(body.symbol.unwrap_or(syntax.name.table.as_text()))?;
+                    ddl.create_io_function(resolver.creation_target(name)?, arg, result, symbol,
+                        Some(std::str::from_utf8(body.source)?))?;
+                    return Ok("CREATE FUNCTION");
+                }
+            }
+        }
         if let Some(body) = syntax.body.as_ref().filter(|body| body.internal && body.strict && !body.returns_set
             && !body.replace && matches!(body.volatility, parser::FunctionVolatility::Immutable)
             && matches!(body.source,b"textin" | b"textout" | b"int4in" | b"int4out" | b"int8in" | b"int8out")) {
             let [(_,arg)] = syntax.args.as_slice() else { return Err(sql_error::unsupported()) };
             let input = crate::ddl::declared_type_oid(resolver,arg)?.ok_or_else(sql_error::unsupported)?;
             let result = crate::ddl::declared_type_oid(resolver,body.result)?.ok_or_else(sql_error::unsupported)?;
-            ddl.create_io_function(resolver.creation_target(name)?,input,result,std::str::from_utf8(body.source)?)?;
+            ddl.create_io_function(resolver.creation_target(name)?,input,result,std::str::from_utf8(body.source)?,None)?;
             for (id, kind, position) in [(input, "argument", Some(arg.span().start + 1)), (result,"return", None)] {
                 if let Some(row) = resolver.type_definition(id)?.filter(|row| row.typisdefined == 0) {
                     let mut notice = super::super::Notice::new("NOTICE",SqlState::SUCCESSFUL_COMPLETION,
@@ -256,7 +308,6 @@ impl Session {
             return Ok(drop_tag);
         };
         let name = resolver.creation_target(name)?;
-        use catalog::Oid;
         if body.leakproof && !self.execution_settings().superuser() {
             return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                 "only superuser can define a leakproof function").into());
@@ -646,4 +697,44 @@ pub(super) fn notice_parts(format: &[u8], arguments: usize) -> error::Result<Vec
     }
     parts.push(part);
     Ok(parts)
+}
+
+impl Session {
+    pub(super) fn complete_fixed_type(
+        &self, ddl: &Ddl<'_>, resolver: Resolver<'_, '_>, name: catalog::TableName<'_>, options: &[parser::Node],
+    ) -> error::Result<()> {
+        let mut args = std::collections::BTreeMap::new();
+        for option in options {
+            let (key, value) = option.storage_parameter().ok_or_else(sql_error::syntax)?;
+            let key = std::str::from_utf8(key)?;
+            if !matches!(key, "input" | "output" | "internallength" | "alignment" | "typmod_in" | "typmod_out") {
+                return Err(sql_error::unsupported());
+            }
+            let value = std::str::from_utf8(value.ok_or_else(sql_error::syntax)?)?;
+            if args.insert(key, value).is_some() { return Err(sql_error::syntax()); }
+        }
+        let required = |key: &str| args.get(key).copied().ok_or_else(sql_error::unsupported);
+        let size = required("internallength")?.parse::<i16>().ok().filter(|n| *n > 0)
+            .ok_or_else(sql_error::unsupported)?;
+        let alignment = match args.get("alignment").copied().unwrap_or("int4") {
+            "char" => 'c', "int2" => 's', "int4" => 'i', "double" => 'd',
+            _ => return Err(sql_error::unsupported()),
+        };
+        let modifiers = match (args.get("typmod_in"), args.get("typmod_out")) {
+            (None, None) => None,
+            (Some(&"numerictypmodin"), Some(&"numerictypmodout")) => Some((Oid(2917), Oid(2918))),
+            _ => return Err(sql_error::unsupported()),
+        };
+        let id = resolver.type_oid(Some(name.schema), name.table)?.ok_or_else(sql_error::unsupported)?;
+        let function = |key, arg| -> error::Result<Oid> {
+            let proc = resolver.function_oid(None, required(key)?, &[arg])?.ok_or_else(sql_error::unsupported)?;
+            let io = resolver.fixed_io(proc, size)?;
+            if io.input != (key == "input") { return Err(sql_error::unsupported()); }
+            self.type_io(ddl.storage().transaction(), &io, None)?;
+            Ok(proc)
+        };
+        let input = function("input", Oid::CSTRING)?;
+        let output = function("output", id)?;
+        ddl.complete_base_type(id, input, output, catalog::BaseLayout::Fixed { size, alignment, modifiers })
+    }
 }

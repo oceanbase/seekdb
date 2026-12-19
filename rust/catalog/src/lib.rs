@@ -589,6 +589,21 @@ const PG_CATALOG: Oid = Oid(11);
 
 pub use catalog_types::change::TableName;
 
+/// The physical layout of a PostgreSQL base type. Fixed external values
+/// are stored as bytes and converted only by their declared I/O routines.
+pub enum BaseLayout {
+    Like { storage: Oid, collatable: bool },
+    Fixed { size: i16, alignment: char, modifiers: Option<(Oid, Oid)> },
+}
+
+#[derive(Clone)]
+pub struct TypeIo {
+    pub library: String,
+    pub symbol: String,
+    pub input: bool,
+    pub size: i16,
+}
+
 fn check_name(name: &str) -> Result<()> {
     if name.is_empty() || name.as_bytes().contains(&0) {
         return Err(Error::InvalidCatalog);

@@ -34,6 +34,8 @@ impl TypeDefinition {
             typrelid: Oid::INVALID,
             typcollation: Oid::INVALID,
             typisdefined: 1, typinput: Oid::INVALID, typoutput: Oid::INVALID,
+            typmodin: Oid::INVALID, typmodout: Oid::INVALID,
+            typalign: ("i").into(),
             typispreferred: 0,
             typelem: Oid::INVALID,
             typarray: Oid::INVALID,
