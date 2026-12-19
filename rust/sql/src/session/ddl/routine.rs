@@ -21,6 +21,16 @@ use parser::RoutineTarget;
 
 pub(super) use crate::ddl::signature_type;
 
+// Accept an expression or a complete decision tree of expression returns.
+// The general PL interpreter also supports writes and dynamic SQL.
+fn read_only_return(program: &[parser::BlockStatement]) -> bool {
+    match program {
+        [parser::BlockStatement::Return { .. }] => true,
+        [parser::BlockStatement::If { yes, no, .. }] => read_only_return(yes) && read_only_return(no),
+        _ => false,
+    }
+}
+
 pub(super) fn resolve_function(
     resolver: Resolver<'_, '_>,
     name: catalog::TableName<'_>,
@@ -451,7 +461,13 @@ impl Session {
                 if result.oid() == Oid::RECORD || result.is_composite() {
                     return parser::block_row_query(&program).is_some();
                 }
+                if matches!(program.last(), Some(parser::BlockStatement::If { .. })) {
+                    return true;
+                }
                 if let [parser::BlockStatement::Return { query: sql, .. }] = program.as_slice() {
+                    // Rebind calls involving user-defined scalar arguments
+                    // against the invocation snapshot, including replacement.
+                    if args.iter().any(|ty| ty.is_domain()) { return true; }
                     return parser::parse(sql, crate::statement::postgres_mode(self.compile_settings()),
                         parser::ParseMode::Sql, stack()).ok().is_some_and(|parsed| parsed.root().as_query()
                             .is_some_and(|q| !q.sources().is_empty() || q.filter().is_some()
@@ -689,7 +705,7 @@ impl Session {
             parser::FunctionVolatility::Volatile => Volatility::Volatile,
         };
         if block && volatility != Volatility::Volatile && !parser::anonymous_block(body.source, stack())
-            .is_some_and(|program| matches!(program.as_slice(), [parser::BlockStatement::Return { .. }])) {
+            .is_some_and(|program| read_only_return(&program)) {
             return Err(sql_error::unsupported());
         }
         ddl.create_function(
