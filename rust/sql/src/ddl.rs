@@ -150,6 +150,7 @@ pub(crate) enum DdlStatement<'sql> {
     },
     RefreshMaterializedView(TableReference<'sql>, bool),
     CreateAs {
+        explain: Option<bool>,
         materialized: bool,
         on_commit_drop: bool,
         storage: Vec<catalog::RelationOption<'sql>>,
@@ -271,6 +272,14 @@ pub(crate) fn prepare_ddl<'a>(
     source: &'a [u8],
     settings: crate::CompileSettings,
 ) -> error::Result<Option<DdlStatement<'a>>> {
+    if let Some((creation, analyze)) = node.explained_creation() {
+        let mut command = prepare_ddl(creation, source, settings)?;
+        let Some(DdlStatement::CreateAs { explain, .. }) = &mut command else {
+            return Err(sql_error::unsupported());
+        };
+        *explain = Some(analyze);
+        return Ok(command);
+    }
     let ddl = match node.kind() {
         NodeKind::PgCreateStatistics | NodeKind::PgDropStatistics
         | NodeKind::PgCommentStatistics | NodeKind::PgAlterStatistics =>
@@ -582,7 +591,7 @@ pub(crate) fn prepare_ddl<'a>(
                     return Err(sql_error::unsupported());
                 }
                 DdlStatement::CreateAs {
-                    materialized: false,
+                    explain: None, materialized: false,
                     on_commit_drop: syntax.on_commit_drop,
                     storage: options::bind(syntax.storage, false, false)?,
                     unlogged: syntax.unlogged,
@@ -616,7 +625,7 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::CreateMaterializedView => {
             let (name, query, aliases, data, if_not_exists) = node.materialized_view().ok_or_else(sql_error::syntax)?;
             DdlStatement::CreateAs {
-                materialized: true, on_commit_drop: false, storage: Vec::new(), unlogged: false,
+                explain: None, materialized: true, on_commit_drop: false, storage: Vec::new(), unlogged: false,
                 target: TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() },
                 query: crate::QuerySource { node: query, source, settings },
                 aliases, data, if_not_exists,

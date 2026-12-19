@@ -100,6 +100,7 @@ pub enum Reply {
     Copy(Box<CopyRequest>),
     Deallocate(String),
     DeallocateAll(Vec<String>),
+    Plan(Vec<String>),
     Command(&'static str, Option<u64>),
     Rows,
 }
@@ -544,6 +545,9 @@ impl Session {
                 let (columns, _) = self.show_variables(scope, like)?;
                 (Vec::new(), columns)
             }
+            Statement::Ddl(crate::DdlStatement::CreateAs { explain: Some(_), .. }) if count == 0 => {
+                (Vec::new(), explain::columns())
+            }
             Statement::Copy(_) | Statement::CopyQuery(..) | Statement::Transaction(_) | Statement::Ddl(_) | Statement::Session(_) if count == 0 => {
                 (Vec::new(), Vec::new())
             }
@@ -925,7 +929,13 @@ impl Session {
             }
             Statement::Copy(copy) => self.prepare_copy(copy).map_err(|error| parsed.locate(error)),
             Statement::CopyQuery(copy, source, settings) => self.prepare_copy_query(copy, source, settings).map_err(|error| parsed.locate(error)),
-            Statement::Ddl(command) => self.ddl(command, &parsed),
+            Statement::Ddl(command) => match self.ddl(command, &parsed)? {
+                Reply::Plan(lines) => {
+                    let rows = lines.into_iter().map(|line| vec![crate::system_view::text(line)]).collect();
+                    self.emit_rows((explain::columns(), rows), &mut emit)
+                }
+                reply => Ok(reply),
+            },
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::Json { analyze: true, buffers, verbose }) } => {
                 self.mode_fixed = true;
                 let implicit = self.autocommit() && self.active.is_none();

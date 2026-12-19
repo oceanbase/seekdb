@@ -411,6 +411,10 @@ pub struct CreateTableQuery<'a> {
 }
 
 impl Node {
+    pub fn explained_creation(&self) -> Option<(&Node, bool)> {
+        (self.kind == Kind::ExplainCreateAs).then(|| (&self.children[0], self.value != 0))
+    }
+
     pub fn create_table(&self) -> Option<CreateTableSyntax<'_>> {
         if self.kind != Kind::CreateTable {
             return None;

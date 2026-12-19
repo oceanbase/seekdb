@@ -73,6 +73,7 @@ pub enum NodeKind {
     ExplainPgJson,
     ExplainPgVerboseJson,
     ExplainPgAnalyzeJson,
+    ExplainCreateAs,
     ExplainPgBuffersJson,
     ExplainTraditional,
     ExplainJson,

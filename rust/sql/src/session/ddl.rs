@@ -397,7 +397,8 @@ impl Session {
         use DdlStatement::*;
         // DO, like a function call, can contain only reads. Its nested
         // commands pass through the regular DDL and DML write checks.
-        if tx.is_read_only() && !matches!(command, Block(_)) {
+        let plan_only = matches!(command, CreateAs { explain: Some(false), .. });
+        if tx.is_read_only() && !plan_only && !matches!(command, Block(_)) {
             return Err(TxFailure::ReadOnly.into());
         }
         let target = match &command {
@@ -780,6 +781,7 @@ impl Session {
                 "REFRESH MATERIALIZED VIEW"
             }
             CreateAs {
+                explain,
                 materialized,
                 on_commit_drop: _,
                 storage,
@@ -790,10 +792,13 @@ impl Session {
                 if_not_exists,
                 unlogged,
             } => {
-                let rows =
-                    self.create_as(ddl, target, query, aliases, data, materialized, if_not_exists, unlogged, &storage, notices, settings, relations)?;
-                register_drop(pending)?;
-                return Ok((super::Reply::Command("SELECT", Some(rows)), None));
+                let mut lines = Vec::new();
+                let rows = self.create_as(ddl, target, query, aliases, data, materialized, if_not_exists,
+                    unlogged, &storage, notices, settings, relations, explain.map(|analyze| (analyze, &mut lines)))?;
+                if !plan_only { register_drop(pending)?; }
+                let reply = if explain.is_some() { super::Reply::Plan(lines) }
+                    else { super::Reply::Command("SELECT", Some(rows)) };
+                return Ok((reply, None));
             }
             CreatePartition {
                 storage,

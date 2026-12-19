@@ -4989,6 +4989,17 @@ peg::parser! {
         pub rule expression() -> Node = _ value:expr(0) { value }
         rule explain_costs_off() = kw("costs") (kw("off") / kw("false") / "0" _)
         rule explain_verbose() = kw("verbose") (kw("on") / kw("true") / "1" _)?
+        rule explain_creation() -> Node
+            = enabled(mode.postgres) kw("explain") analyze:(
+                kw("analyze") { true }
+                / "(" _ options:((kw("analyze") { true } / (kw("costs") / kw("summary") / kw("timing") / kw("buffers"))
+                    (kw("off") / kw("false") / "0" _) { false }) ++ ("," _)) ")" _ { options.contains(&true) }
+            ) creation:(select_statement() / ddl()) {?
+                if creation.kind != Kind::CreateTable {
+                    return Err("CREATE TABLE AS or SELECT INTO");
+                }
+                Ok(Node::new(Kind::ExplainCreateAs, vec![creation]).value(analyze.into()))
+            }
         rule explain() -> Node = (kw("explain") / kw("describe") / kw("desc")) hints()?
             format:(enabled(mode.postgres) "(" _ kind:(
                     kw("analyze") "," _ kw("buffers") "," _ kw("format") kw("json") { Kind::ExplainPgBuffersJson }
@@ -5313,7 +5324,7 @@ peg::parser! {
             / enabled(mode.postgres) kw("close") name:ident() {
                 Node::new(Kind::PgCloseCursor, vec![]).text(name.text)
             }
-        rule sql_statement() -> Node = pg_cursor() / select_statement() / pg_copy() / pg_extended_statistics() / pg_publication() / pg_role() / pg_default_privileges() / pg_relation_privileges() / pg_role_membership() / write_statement() / transaction() / ddl() / account_statement() / role_statement() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
+        rule sql_statement() -> Node = pg_cursor() / select_statement() / pg_copy() / pg_extended_statistics() / pg_publication() / pg_role() / pg_default_privileges() / pg_relation_privileges() / pg_role_membership() / write_statement() / transaction() / ddl() / account_statement() / role_statement() / explain_creation() / explain() / show() / enabled_pg_setting() / setting() / flush_privileges() / alter_system() / prepared_statement() / diagnostics() / pg_maintenance() / analyze() / lock_tables() / load_data() / kill() / purge() / restore_table() / restore_database()
         rule statement() -> Node = _ value:(package_statement() / routine_statement(0) / pl_call() / enabled(!mode.postgres) value:anonymous_statement() { value } / sql_statement()) { value }
         pub rule trailing_statement_trivia() = _ (";" _)*
         #[no_eof]

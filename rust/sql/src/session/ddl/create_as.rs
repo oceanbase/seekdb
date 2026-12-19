@@ -40,6 +40,7 @@ impl Session {
         notices: &mut super::Notices,
         settings: &mut Option<Box<variables::SessionSettings>>,
         relations: &[crate::rows::CommonRows],
+        explain: Option<(bool, &mut Vec<String>)>,
     ) -> error::Result<u64> {
         let tx = ddl.storage().transaction();
         let engine = self.instance.engine();
@@ -50,7 +51,7 @@ impl Session {
         // CTAS analyzes its query even when creation will be skipped.
         // Execution and volatile expressions still require a new target.
         let args = query.node.execution_arguments();
-        if args.is_some() && if_not_exists && resolver.relation(name)?.is_some() {
+        if (args.is_some() || explain.is_some()) && if_not_exists && resolver.relation(name)?.is_some() {
             return super::relation_exists(name.table, true, notices).map(|()| 0);
         }
         let statement = args.map(|args| self.require_statement(query.node.as_text(), args.len())).transpose()?;
@@ -119,6 +120,11 @@ impl Session {
         }
         row_store::RowCodec::validate_layout(&columns)?;
         let schema = VersionedColumns::initial(columns);
+        let metrics = explain.as_ref().map(|_| executor::PlanMetrics::default());
+        if let Some((false, lines)) = explain {
+            *lines = super::super::explain::creation(&access, &plan, None)?;
+            return Ok(0);
+        }
         let result = engine.with_savepoint(tx, || -> error::Result<u64> {
             ddl.create_table(
                 name,
@@ -131,10 +137,13 @@ impl Session {
             if let Some(definition) = definition {
                 ddl.materialize(name, definition, data)?;
             }
-            if !data {
-                return Ok(0);
+            let count = if data {
+                self.populate_heap(name, &plan, &access, &values, materialized, settings, metrics.as_ref())?
+            } else { 0 };
+            if let Some((_, lines)) = explain {
+                *lines = super::super::explain::creation(&access, &plan, metrics.as_ref())?;
             }
-            self.populate_heap(name, plan, &access, &values, materialized, settings)
+            Ok(count)
         });
         match result {
             Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::TableExists)) => {
@@ -151,14 +160,15 @@ impl Session {
         if data {
             let access = self.access_for(Some(ddl.storage().transaction()), None)?;
             let plan = crate::select::plan_stored(access.resolver()?, &access, owner, query)?;
-            self.populate_heap(name, plan, &access, &[], true, &mut None)?;
+            self.populate_heap(name, &plan, &access, &[], true, &mut None, None)?;
         }
         Ok(())
     }
 
     fn populate_heap(
-        &self, name: catalog::TableName<'_>, plan: super::super::ReadPlan, access: &crate::rows::Access<'_>,
+        &self, name: catalog::TableName<'_>, plan: &super::super::ReadPlan, access: &crate::rows::Access<'_>,
         values: &[ScalarValue], materialized: bool, settings: &mut Option<Box<variables::SessionSettings>>,
+        metrics: Option<&executor::PlanMetrics>,
     ) -> error::Result<u64> {
         let tx = access.owner.ok_or_else(sql_error::invalid_row)?;
         let engine = self.instance.engine();
@@ -179,7 +189,8 @@ impl Session {
             functions.restrict_search_path();
         }
         let result = functions.evaluate(|eval| {
-            plan.execute(values, access, Default::default(), eval, |mut batches| {
+            let control = metrics.map(|m| executor::ExecContext::default().with_metrics(m)).unwrap_or_default();
+            plan.execute(values, access, control, eval, |mut batches| {
                 while let Some(batch) = batches.next_batch(NonZeroUsize::new(128).unwrap())? {
                     for mut row in batch {
                         row.insert(0, ScalarValue::NULL);

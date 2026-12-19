@@ -319,6 +319,47 @@ fn combine_scan_filters(plan: &mut Value) {
     *plan = scan;
 }
 
+// Keep the physical tree in place until the executor's node counters have
+// been read. WITH NO DATA has a real plan and no executed nodes.
+pub(in crate::session) fn creation(
+    access: &Access<'_>, plan: &ReadPlan, metrics: Option<&PlanMetrics>,
+) -> error::Result<Vec<String>> {
+    fn describe_node(node: &Value, depth: usize, analyze: bool, lines: &mut Vec<String>) -> error::Result<()> {
+        let mut line = if depth == 0 { String::new() } else {
+            format!("{}->  ", " ".repeat(depth * 6 - 4))
+        };
+        line.push_str(node["Node Type"].as_str().ok_or_else(sql_error::invalid_row)?);
+        if let Some(index) = node["Index Name"].as_str() {
+            line.push_str(&format!(" using {index}"));
+        }
+        if let Some(relation) = node["Relation Name"].as_str() {
+            line.push_str(&format!(" on {relation}"));
+        }
+        if analyze {
+            match (node["Actual Rows"].as_f64(), node["Actual Loops"].as_u64()) {
+                (Some(rows), Some(loops)) => line.push_str(&format!(" (actual rows={rows:.2} loops={loops})")),
+                _ => line.push_str(" (never executed)"),
+            }
+        }
+        lines.push(line);
+        for child in node["Plans"].as_array().into_iter().flatten() {
+            describe_node(child, depth + 1, analyze, lines)?;
+        }
+        Ok(())
+    }
+
+    let empty = PlanMetrics::default();
+    let mut tree = render(access, metrics.unwrap_or(&empty), plan.root())?;
+    // A constant projection and its single dummy input form one SQL Result.
+    if matches!(plan.root(), PhysicalNode::Projection { input, .. } if matches!(**input, PhysicalNode::OneRow)) {
+        tree.as_object_mut().ok_or_else(sql_error::invalid_row)?.remove("Plans");
+    }
+    combine_scan_filters(&mut tree);
+    let mut lines = Vec::new();
+    describe_node(&tree, 0, metrics.is_some(), &mut lines)?;
+    Ok(lines)
+}
+
 fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Result<Value> {
     use PhysicalNode::*;
     let measured = |mut plan: Value| {

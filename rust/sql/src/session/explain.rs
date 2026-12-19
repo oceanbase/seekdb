@@ -18,7 +18,7 @@ mod json_plan;
 mod relational;
 mod records;
 pub(super) mod mutation;
-pub(super) use json_plan::{Analysis, json_columns, json_plan};
+pub(super) use json_plan::{Analysis, creation, json_columns, json_plan};
 
 use super::{Access, Oid, Parameters, QueryRows};
 use crate::{select, system_view};

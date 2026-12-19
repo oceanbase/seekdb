@@ -807,19 +807,6 @@ fn generate_block<'sql, C: PlanCatalog>(
                 ColumnOrigins::Relations(Vec::new()),
             ))
         }
-        LogicalPlan::OneRow
-            if spec.projection.len() == 1 && spec.filter.is_empty() && spec.projection[0].expression.returns_set()
-                && spec.projection[0].expression.output_fields().is_empty() =>
-        {
-            let mut lowering = Lowering::new(&[]);
-            let expr = &spec.projection[0].expression;
-            let output = vec![lower::output_column(expr)?];
-            let root = PhysicalNode::FunctionScan { source: None, input: None, function: lowering.expression(expr)?, ordinality: false };
-            Ok((
-                lower::finish_set(spec, root, output, limit, lowering.parameter_types())?,
-                ColumnOrigins::Relations(Vec::new()),
-            ))
-        }
         LogicalPlan::OneRow => Ok((
             lower::project_query(spec, Lowering::new(&[]), PhysicalNode::OneRow, limit)?,
             ColumnOrigins::Relations(vec![]),
