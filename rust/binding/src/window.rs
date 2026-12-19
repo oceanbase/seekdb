@@ -70,12 +70,17 @@ impl<'sql> WindowSpecInput<'sql> {
         let Some(specification) = self.bind(None, true, scope, context, location, catalog)? else {
             return Ok(None);
         };
+        let return_type = if routine.result == sql_types::Oid::ANYELEMENT {
+            arguments.first().and_then(Expr::sql_type).ok_or_else(sql_error::unsupported)?
+        } else {
+            routine.result.sql_type()
+        };
         Ok(Some(Expr::Window(Box::new(Window {
             function: routine.into(),
             nullable: crate::overload::nullable(routine, &arguments),
             arguments,
             display_width: ColumnWidth::Default,
-            return_type: Some(routine.result.sql_type()),
+            return_type: Some(return_type),
             specification: specification.keys,
             frame: specification.frame.shape,
             frame_offsets: specification.frame.offsets,

@@ -342,7 +342,7 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
         Sort { .. } => "Sort",
         Distinct { .. } => "Unique",
         Aggregate { .. } => "Aggregate",
-        WindowAggregates { .. } | RowNumber { .. } => "WindowAgg",
+        WindowAggregates { .. } | WindowRows { .. } => "WindowAgg",
         LockRows { .. } => "LockRows",
         Page { .. } | Limit { .. } => "Limit",
         Append { children: branches } => {

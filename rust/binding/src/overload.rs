@@ -1349,6 +1349,7 @@ fn apply_signature(
             })?
             .array_type()
             .ok_or_else(sql_error::unsupported)?,
+        Oid::ANYELEMENT if proc.args.first() == Some(&Oid::ANYELEMENT) => inputs[0].unwrap_or(Oid::UNKNOWN),
         Oid::ANYELEMENT => inputs[0].and_then(Oid::array_element).ok_or_else(sql_error::unsupported)?,
         Oid::ANYCOMPATIBLEARRAY => compatible,
         ty => ty,

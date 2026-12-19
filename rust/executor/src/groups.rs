@@ -157,16 +157,21 @@ pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
     })
 }
 
-pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
+pub(super) fn window_rows<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
     keys: &[SortKey],
     layout: &RowLayout,
-    output: InputSlot,
+    outputs: &[(InputSlot, crate::plan::WindowValue)],
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     let bound_keys = SortKey::bind_all(keys, layout)?;
+    use crate::plan::WindowValue;
     let mut number = 0_i64;
+    // The state survives pull boundaries, but never a partition change.
+    let mut prior = vec![ScalarValue::NULL; outputs.len()];
+    let mut retained = budget.reserve();
+    retained.resize(row_bytes(&prior))?;
     let mut previous: Option<Vec<ScalarValue>> = None;
     let mut memory = budget.reserve();
     run(&mut |max| {
@@ -185,11 +190,22 @@ pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
                 memory.resize(row_bytes(&key))?;
                 previous = Some(key);
                 number = 0;
+                prior.fill(ScalarValue::NULL);
             }
             number = number
                 .checked_add(1)
                 .ok_or(Error::IntegerDomainOutOfRange)?;
-            *row.get_mut(output.0).ok_or(Error::MissingInput)? = ScalarValue::bigint(number);
+            for ((output, operation), previous_value) in outputs.iter().zip(&mut prior) {
+                let value = match operation {
+                    WindowValue::RowNumber => ScalarValue::bigint(number),
+                    WindowValue::Lag(source) => {
+                        let current = row.get(source.0).ok_or(Error::MissingInput)?;
+                        std::mem::replace(previous_value, current.clone())
+                    }
+                };
+                *row.get_mut(output.0).ok_or(Error::MissingInput)? = value;
+            }
+            retained.resize(row_bytes(&prior))?;
         }
         Ok(Some(rows))
     })

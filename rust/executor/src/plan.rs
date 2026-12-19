@@ -417,6 +417,12 @@ pub struct RowMark {
     pub slot: usize,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum WindowValue {
+    RowNumber,
+    Lag(InputSlot),
+}
+
 pub enum PhysicalNode<T, I> {
     OneRow,
     BindOuter { input: Box<Self> },
@@ -454,11 +460,11 @@ pub enum PhysicalNode<T, I> {
         expressions: Vec<AggregateExpr>,
         outputs: Vec<InputSlot>,
     },
-    RowNumber {
+    WindowRows {
         input: Box<Self>,
         input_layout: Arc<RowLayout>,
         partition: Vec<SortKey>,
-        output: InputSlot,
+        outputs: Vec<(InputSlot, WindowValue)>,
     },
     LockRows { input: Box<Self>, marks: Box<[RowMark]>, policy: LockPolicy },
     Page { input: Box<Self>, count: RowBound, offset: Option<RowBound> },
@@ -488,7 +494,7 @@ impl<T, I> PhysicalNode<T, I> {
             | Self::Limit { input, .. }
             | Self::ScalarSubquery { input, .. }
             | Self::WindowAggregates { input, .. }
-            | Self::RowNumber { input, .. } => Some(input),
+            | Self::WindowRows { input, .. } => Some(input),
             Self::FunctionScan { input, .. } => input.as_deref(),
             Self::Append { .. }
             | Self::ScalarApply { .. }

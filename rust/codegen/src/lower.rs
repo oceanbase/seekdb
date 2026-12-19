@@ -224,7 +224,7 @@ fn sum_expression(
 struct WindowGroup<'a> {
     partition: &'a [Expr],
     order: &'a [SortKey],
-    number: Option<scalar::InputSlot>,
+    rows: Vec<(scalar::InputSlot, Option<&'a Expr>)>,
     aggregates: Vec<(scalar::InputSlot, AggregateFunction, Option<&'a Expr>)>,
 }
 
@@ -337,18 +337,21 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 }
                 let spec = &expression.specification;
                 let slot = scalar::InputSlot(slots.len());
-                let index = windows.iter().position(|group| group.partition == spec.partition)
+                let index = windows.iter().position(|group|
+                    group.partition == spec.partition && group.order == spec.order)
                     .unwrap_or_else(|| {
                         windows.push(WindowGroup {
-                            partition: &spec.partition, order: &[], number: None, aggregates: Vec::new(),
+                            partition: &spec.partition, order: &spec.order, rows: Vec::new(), aggregates: Vec::new(),
                         });
                         windows.len() - 1
                     });
                 let group = &mut windows[index];
                 match expression.function.oid {
-                    sql_types::postgres::builtins::procedure::ROW_NUMBER if expression.arguments.is_empty() && group.number.is_none() => {
-                        group.order = &spec.order;
-                        group.number = Some(slot);
+                    sql_types::postgres::builtins::procedure::ROW_NUMBER if expression.arguments.is_empty() => {
+                        group.rows.push((slot, None));
+                    }
+                    sql_types::postgres::builtins::procedure::LAG if expression.arguments.len() == 1 => {
+                        group.rows.push((slot, expression.arguments.first()));
                     }
                     oid
                         if spec.order.is_empty() && expression.arguments.len() <= 1 => {
@@ -625,6 +628,15 @@ pub(super) fn project_with_probes<'sql, T, I>(
         for order in group.order {
             keys.push(compile_key(&order.expression, order.descending, order.nulls_first)?);
         }
+        let mut rows = Vec::with_capacity(group.rows.len());
+        for (slot, argument) in group.rows {
+            use executor::plan::WindowValue;
+            let operation = match argument {
+                Some(value) => WindowValue::Lag(compile_key(value, false, false)?.slot),
+                None => WindowValue::RowNumber,
+            };
+            rows.push((slot, operation));
+        }
         let mut expressions = Vec::with_capacity(group.aggregates.len());
         let mut outputs = Vec::with_capacity(group.aggregates.len());
         for (output, function, argument) in group.aggregates {
@@ -648,7 +660,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             outputs.push(output);
         }
         has_hidden_columns |= slots.len() != columns_before;
-        window_plans.push((group.number, expressions, outputs, partition, keys));
+        window_plans.push((rows, expressions, outputs, partition, keys));
     }
     let mut group_order = group_keys.clone();
     // Sort within each group so DISTINCT needs just the previous value,
@@ -755,7 +767,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 };
             }
         }
-        for (number, expressions, outputs, partition, keys) in window_plans {
+        for (rows, expressions, outputs, partition, keys) in window_plans {
             if !keys.is_empty() {
                 root = PhysicalNode::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
@@ -767,12 +779,12 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     expressions, outputs,
                 };
             }
-            if let Some(output) = number {
-                root = PhysicalNode::RowNumber {
+            if !rows.is_empty() {
+                root = PhysicalNode::WindowRows {
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
                     partition,
-                    output,
+                    outputs: rows,
                 };
             }
         }

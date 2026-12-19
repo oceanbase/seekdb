@@ -1,0 +1,17 @@
+--disable_query_log
+create table lag_data (part int, id int primary key, v text);
+insert into lag_data values(1,1,'one'),(1,2,null),(1,3,'three'),(2,4,'four'),(2,5,'five');
+select id, v, lag(v) over(partition by part order by id) as prev, lag(id) over(partition by part order by id) as prev_id from lag_data order by id;
+select id, lag(id+2) over(order by id desc) as prev, row_number() over(order by id desc) as rn from lag_data order by id;
+select id, lag(id) over(order by id) as p, lag(id) over(order by id desc) as n from lag_data order by id;
+select count(*) as adjacent from (select n, lag(n) over(partition by n%3 order by n) as prev from generate_series(1,10000) n) s where n - prev = 3;
+--error 42809
+select lag(1);
+--error 42804
+select lag('a') over();
+create view lagged_clocks as select id,lag(v) over(partition by part order by id) as prior from lag_data;
+--kill
+--start
+select * from lagged_clocks order by id;
+drop view lagged_clocks;
+drop table lag_data;

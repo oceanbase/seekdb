@@ -802,9 +802,9 @@ fn instantiate_node<R: StatementReader>(
                 crate::groups::window_aggregates(child, partition, input_layout, expressions, outputs, eval, &check, memory, run)
             })
         }
-        PhysicalNode::RowNumber { input, input_layout, partition, output } => {
+        PhysicalNode::WindowRows { input, input_layout, partition, outputs } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                crate::groups::row_number(child, partition, input_layout, *output, memory, run)
+                crate::groups::window_rows(child, partition, input_layout, outputs, memory, run)
             })
         }
         PhysicalNode::LockRows { input, marks, policy } => {

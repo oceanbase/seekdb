@@ -301,11 +301,11 @@ impl<'sql> CallInput<'sql> {
             }
             BoundCall::Window(function, arguments) => {
                 let Some(window) = &self.window else {
-                    return Err(wrong_kind(format!(
+                    let error = wrong_kind(format!(
                         "window function {} requires an OVER clause",
                         self.name
-                    ))
-                    .into());
+                    ));
+                    return Err(crate::diagnostic::locate(error.into(), self.offset));
                 };
                 if self.filter.is_some() || self.distinct || !self.order.is_empty() {
                     return Err(sql_error::unsupported());

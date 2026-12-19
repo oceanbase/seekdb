@@ -728,6 +728,7 @@ macro_rules! builtin_procedures {
             SUM_FLOAT4 = 2110: sum(FLOAT4) -> FLOAT4, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             SUM_FLOAT8 = 2111: sum(FLOAT8) -> FLOAT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             SUM_NUMERIC = 2114: sum(NUMERIC) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            LAG = 3106: lag(ANYELEMENT) -> ANYELEMENT, kind Window, null CalledOnNullInput, Immutable, Always, window;
             RANK = 3101: rank() -> INT8, kind Window, null CalledOnNullInput, Immutable, Never, window;
             ROW_NUMBER = 3100: row_number() -> INT8, kind Window, null CalledOnNullInput, Immutable, Never, window(row_number);
 

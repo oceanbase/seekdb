@@ -389,7 +389,10 @@ fn describe_node<'a, T, I>(
         PhysicalNode::Distinct { keys, .. } => write!(description, "Distinct {keys:?}"),
         PhysicalNode::Aggregate { keys, expressions, .. } => write!(description, "Aggregate {expressions:?} by {keys:?}"),
         PhysicalNode::WindowAggregates { partition, expressions, outputs, .. } => write!(description, "Window aggregates {expressions:?} into {outputs:?} by {partition:?}"),
-        PhysicalNode::RowNumber { partition, output, .. } => write!(description, "Row number into slot {} by {partition:?}", output.0),
+        PhysicalNode::WindowRows { partition, outputs, .. } => match outputs.as_slice() {
+            [(slot, executor::plan::WindowValue::RowNumber)] => write!(description, "Row number into slot {} by {partition:?}", slot.0),
+            _ => write!(description, "Window rows {outputs:?} by {partition:?}"),
+        },
         PhysicalNode::LockRows { .. } => write!(description, "LockRows"),
         PhysicalNode::Page { count, offset, .. } => match offset {
             Some(offset) => write!(description, "Limit {count} Offset {offset}"),

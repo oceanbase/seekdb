@@ -246,6 +246,9 @@ impl<C: Catalog> Context<'_, C> {
         let expected = if routine.result == TypeOid::ANYENUM {
             arguments.first().and_then(Expr::sql_type).filter(SqlType::is_named_enum)
                 .map(|ty| ty.oid()).ok_or(Error::InvalidDefinition)?
+        } else if routine.result == TypeOid::ANYELEMENT {
+            arguments.first().and_then(Expr::sql_type).map(|ty| ty.oid())
+                .ok_or(Error::InvalidDefinition)?
         } else if routine.result == TypeOid::ANYARRAY {
             arguments.first().and_then(Expr::sql_type).and_then(|ty| ty.oid().array_type())
                 .ok_or(Error::InvalidDefinition)?
@@ -259,6 +262,7 @@ impl<C: Catalog> Context<'_, C> {
                 let ty = routine.argument_type(index);
                 match ty {
                     TypeOid::ANY => false,
+                    TypeOid::ANYELEMENT => arg.sql_type().is_none_or(|ty| ty.oid() != expected),
                     TypeOid::ANYENUM => arg.sql_type().is_none_or(|input| !input.is_named_enum() || input.oid() != expected),
                     TypeOid::ANYNONARRAY => arg.sql_type().is_none_or(|input| input.oid().category() == "A"),
                     _ => arg.sql_type().is_some_and(|input| input.base_type().oid() != ty),
