@@ -377,6 +377,10 @@ impl Key {
                         format = Some(part)
                     }
                     "MDY" | "DMY" | "YMD" if order.is_none() => order = Some(part),
+                    label if order.is_none() && label.starts_with("EURO") => order = Some("DMY".into()),
+                    label if order.is_none() && (label == "US" || label.starts_with("NONEURO")) => {
+                        order = Some("MDY".into())
+                    }
                     _ => return Err(invalid()),
                 }
             }

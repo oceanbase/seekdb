@@ -28,13 +28,13 @@ pub(super) fn parse(input: &str, default_east: Option<i32>) -> Result<Time, Time
     let input = input.trim();
     let Some((date, tail)) = input
         .split_once(char::is_whitespace)
-        .filter(|(s, _)| s.contains('-') && !s.contains(':'))
+        .filter(|(s, _)| s.matches('-').count() == 2 || s.starts_with(['J', 'j']))
     else {
         return Time::parse(input, default_east);
     };
-    let date = date
-        .parse::<jiff::civil::Date>()
+    let date = sql_types::postgres::DateValue::parse_wall(date, sql_types::postgres::DateOrder::Ymd)
         .map_err(|_| TimeError::Syntax)?;
+    let sql_types::postgres::DateValue::Finite(date) = date else { return Err(TimeError::Range) };
     let tail = tail.trim();
     match Time::parse(tail, default_east) {
         Err(TimeError::Syntax) => {}
@@ -45,12 +45,7 @@ pub(super) fn parse(input: &str, default_east: Option<i32>) -> Result<Time, Time
         .ok_or(TimeError::Syntax)?;
     let zone = jiff::tz::TimeZone::get(name).map_err(|_| TimeError::Syntax)?;
     let mut clock = Time::parse(wall, default_east)?;
-    let midnight = date
-        .at(0, 0, 0, 0)
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .map_err(|_| TimeError::Range)?
-        .timestamp()
-        .as_second();
+    let midnight = i64::from(date.days()) * 86_400;
     let east = zone
         .offset_at_local(midnight + clock.micros / SECOND)
         .map_err(|_| TimeError::Range)?;

@@ -90,18 +90,6 @@ pub(super) fn zone(token: &str, raw: &str) -> Result<Option<Zone>, Error> {
     }
 }
 
-fn clock_token(input: &str) -> Option<String> {
-    let (whole, fraction) = input.split_once('.').unwrap_or((input, ""));
-    if !whole.bytes().all(|b| b.is_ascii_digit()) || !fraction.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    match whole.len() {
-        4 => Some(format!("{}:{}", &whole[..2], &whole[2..])),
-        6 => Some(format!("{}:{}:{}", &whole[..2], &whole[2..4], &input[4..])),
-        _ => None,
-    }
-}
-
 fn split_month(input: &str) -> Option<String> {
     let start = input.find(|c: char| c.is_ascii_alphabetic())?;
     let end = start + 3;
@@ -153,12 +141,18 @@ fn parse(
     if era.is_some() {
         fields.pop();
     }
+    let daylight = fields.last().is_some_and(|word| word.eq_ignore_ascii_case("dst"));
+    if daylight { fields.pop(); }
     let mut explicit = None;
     if fields.len() > 1 {
         explicit = zone(fields.last().unwrap(), raw)?;
         if explicit.is_some() {
             fields.pop();
         }
+    }
+    if daylight {
+        let Some(Zone::Fixed(offset)) = explicit else { return Err(invalid()) };
+        explicit = Some(Zone::Fixed(offset + 3600));
     }
     let wall = if fields.len() == 1
         && ["today", "tomorrow", "yesterday", "now"]
@@ -210,8 +204,14 @@ fn parse(
                     continue;
                 }
             }
+            if field.eq_ignore_ascii_case("allballs") {
+                if time.is_some() || explicit.replace(Zone::Fixed(0)).is_some() { return Err(invalid()); }
+                time = Some(Time { micros: 0, east: None });
+                continue;
+            }
             if let Some(sign) = field
                 .find('+')
+                .or_else(|| field.starts_with(['J', 'j']).then(|| field.find('-')).flatten())
                 .filter(|&sign| sign > 0 && !field[..sign].contains(':'))
             {
                 let tz = zone(&field[sign..], raw)?.ok_or_else(invalid)?;
@@ -232,7 +232,8 @@ fn parse(
                 && (date.len() >= 3
                     || date.len() == 1
                         && (date[0].contains(['-', '/', '.']) || date[0].len() >= 6));
-            if field.contains(':') || (compact && clock_token(field).is_some()) {
+            let digits = field.bytes().take_while(u8::is_ascii_digit).count();
+            if field.contains(':') || (compact && matches!(digits, 4 | 6)) {
                 if time.is_some() {
                     return Err(invalid());
                 }
@@ -243,7 +244,7 @@ fn parse(
                     explicit = Some(zone(&field[p..], raw)?.ok_or_else(invalid)?);
                     field = &field[..p];
                 }
-                let mut clock = clock_token(field).unwrap_or_else(|| field.to_owned());
+                let mut clock = field.to_owned();
                 if let Some(s) = meridiem {
                     clock.push_str(s);
                 }
@@ -259,6 +260,19 @@ fn parse(
             return Err(invalid());
         }
         let mut calendar = date.join(" ");
+        if calendar.starts_with(['J', 'j']) {
+            if let Some((day, fraction)) = calendar.split_once('.') {
+                if time.is_some() || fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(invalid());
+                }
+                let fraction = format!("0.{fraction}").parse::<f64>().map_err(|_| invalid())?;
+                time = Some(Time {
+                    micros: (fraction * timestamp::DAY as f64).round_ties_even() as i64,
+                    east: None,
+                });
+                calendar.truncate(day.len());
+            }
+        }
         if let Some(expanded) = split_month(&calendar) {
             calendar = expanded;
         }
@@ -266,7 +280,15 @@ fn parse(
             calendar.push(' ');
             calendar.push_str(era);
         }
-        let day = DateValue::parse_wall(&calendar, order).map_err(|error| match error {
+        if time.is_some() && calendar.eq_ignore_ascii_case("epoch") { return Err(invalid()); }
+        let relative = if ["today", "tomorrow", "yesterday"].iter().any(|s| calendar.eq_ignore_ascii_case(s)) {
+            let ctx = services.ok_or(Error::MissingInput)?;
+            let days = super::clock::relative_time(&calendar, Oid::DATE, ctx)?.ok_or(Error::MissingInput)?;
+            i32::try_from(days).ok().and_then(DateValue::from_days)
+        } else {
+            None
+        };
+        let day = relative.map_or_else(|| DateValue::parse_wall(&calendar, order), Ok).map_err(|error| match error {
             DateError::Syntax => invalid(),
             DateError::Range => range(),
             DateError::Field => overflow(),

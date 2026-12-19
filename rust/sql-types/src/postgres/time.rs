@@ -41,6 +41,7 @@ pub fn fixed_offset(zone: &str) -> Result<i32, TimeError> {
 fn offset(zone: &str, stored: bool) -> Result<i32, TimeError> {
     let hours = match zone.to_ascii_uppercase().as_str() {
         "UTC" | "GMT" | "Z" => 0,
+        "MET" | "CET" => 1,
         "IST" => 2,
         "MSD" => 4,
         "EDT" => -4,
@@ -94,6 +95,14 @@ impl Time {
     }
 
     pub fn parse(input: &str, default_east: Option<i32>) -> Result<Self, TimeError> {
+        let input = input.trim();
+        let input = input.strip_prefix(['T', 't']).unwrap_or(input);
+        let digits = input.bytes().take_while(u8::is_ascii_digit).count();
+        if matches!(digits, 4 | 6) && !input[digits..].starts_with(':') {
+            let seconds = if digits == 4 { "00" } else { &input[4..6] };
+            let expanded = format!("{}:{}:{seconds}{}", &input[..2], &input[2..4], &input[digits..]);
+            return Self::decode(&expanded, default_east, false);
+        }
         Self::decode(input, default_east, false)
     }
 
