@@ -137,10 +137,14 @@ settings! {
     MaxParallelWorkersPerGather => max_parallel_workers_per_gather: SessionDefault, Integer(2) { min: 0, max: 1024, bytes: false }, "maximum parallel workers per gather";
     MaxSyslogFileCount => max_syslog_file_count: Restart, Integer(2) { min: 0, max: u64::MAX, bytes: false }, "maximum number of server log files";
     MaxSyslogFileSize => max_syslog_file_size: Restart, Integer(256 << 20) { min: 1, max: u64::MAX, bytes: true }, "maximum server log file size in bytes";
+    MinParallelIndexScanSize => min_parallel_index_scan_size: SessionDefault, Integer(64) { min: 0, max: i32::MAX as u64, bytes: false }, "minimum index size for a parallel scan", unit = "8kB";
+    MinParallelTableScanSize => min_parallel_table_scan_size: SessionDefault, Integer(1024) { min: 0, max: i32::MAX as u64, bytes: false }, "minimum table size for a parallel scan", unit = "8kB";
     NcharacterSetConnection => ncharacter_set_connection: SessionDefault, Charset(None), "ncharacter set connection";
     QueryTimeout => ob_query_timeout: SessionDefault, Integer(10_000_000) { min: 1, max: i64::MAX as u64, bytes: false }, "query timeout in microseconds";
     TransactionLockTimeout => ob_trx_lock_timeout: SessionDefault, Signed(-1), "transaction lock timeout in microseconds";
     TransactionTimeout => ob_trx_timeout: SessionDefault, Signed(86_400_000_000), "transaction timeout in microseconds";
+    ParallelSetupCost => parallel_setup_cost: SessionDefault, Text(Cow::Borrowed("1000")), "cost of starting a parallel query";
+    ParallelTupleCost => parallel_tuple_cost: SessionDefault, Text(Cow::Borrowed("0.1")), "cost of transferring a tuple from a worker";
     PlanCacheMode => plan_cache_mode: SessionDefault, Text(Cow::Borrowed("auto")), "select generic or custom plans for prepared statements";
     Port => port: Restart, Integer(5432) { min: 1, max: 65535, bytes: false }, "PostgreSQL port";
     RestrictNonsystemRelationKind => restrict_nonsystem_relation_kind: SessionDefault, Text(Cow::Borrowed("")), "restrict access to non-system views and foreign tables";
@@ -235,7 +239,7 @@ impl Key {
             Kind::Bool => "bool",
             Kind::Signed | Kind::Integer { .. } => "integer",
             Kind::Isolation | Kind::Charset | Kind::Collation => "enum",
-            Kind::Text if self == Self::JitAboveCost => "real",
+            Kind::Text if matches!(self, Self::JitAboveCost | Self::ParallelSetupCost | Self::ParallelTupleCost) => "real",
             Kind::Text if self.choices().is_some() => "enum",
             Kind::Text | Kind::TimeZone => "string",
         }
@@ -286,6 +290,9 @@ impl Key {
 
     pub fn show(self, value: &Value) -> String {
         match value {
+            Value::Integer(n) if self.unit() == Some("8kB") && *n != 0 => {
+                Self::WorkMem.show(&Value::Integer(n * 8))
+            }
             Value::Integer(n) if self == Self::WorkMem => {
                 for (scale, suffix) in [(1 << 30, "TB"), (1 << 20, "GB"), (1 << 10, "MB")] {
                     if n % scale == 0 {
@@ -322,9 +329,10 @@ impl Key {
                 format!("invalid value for {}", self.name()),
             )
         };
-        if self == Self::JitAboveCost {
+        if matches!(self, Self::JitAboveCost | Self::ParallelSetupCost | Self::ParallelTupleCost) {
+            let min = if self == Self::JitAboveCost { -1.0 } else { 0.0 };
             let cost = text.parse::<f64>().map_err(|_| invalid())?;
-            if !cost.is_finite() || cost < -1.0 { return Err(invalid()); }
+            if !cost.is_finite() || cost < min { return Err(invalid()); }
             return Ok(Value::Text(Cow::Owned(cost.to_string())));
         }
         if matches!(self, Self::SynchronousCommit | Self::DebugParallelQuery) {
@@ -344,7 +352,10 @@ impl Key {
             return Ok(Value::Signed(value));
         }
         if self == Self::WorkMem {
-            return parse_kilobytes(text).map(Value::Integer).ok_or_else(invalid);
+            return parse_size(text, 1., 64.).map(Value::Integer).ok_or_else(invalid);
+        }
+        if self.unit() == Some("8kB") {
+            return parse_size(text, 8., 0.).map(Value::Integer).ok_or_else(invalid);
         }
         if self.unit() == Some("ms") {
             return parse_millis(text).map(Value::Integer).ok_or_else(invalid);
@@ -494,21 +505,22 @@ impl fmt::Display for Value {
     }
 }
 
-fn parse_kilobytes(text: &str) -> Option<u64> {
+fn parse_size(text: &str, unit_kb: f64, min: f64) -> Option<u64> {
     let text = text.trim();
     let text = text.strip_prefix('+').unwrap_or(text);
     let end = text.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(text.len());
     let amount = text[..end].parse::<f64>().ok()?;
     let scale = match text[end..].trim() {
         "B" => 1. / 1024.,
-        "" | "kB" => 1.,
+        "" => unit_kb,
+        "kB" => 1.,
         "MB" => 1024.,
         "GB" => 1024. * 1024.,
         "TB" => 1024. * 1024. * 1024.,
         _ => return None,
     };
-    let kb = (amount * scale).round_ties_even();
-    (64.0..=i32::MAX as f64).contains(&kb).then_some(kb as u64)
+    let units = (amount * scale / unit_kb).round_ties_even();
+    (min..=i32::MAX as f64).contains(&units).then_some(units as u64)
 }
 
 fn parse_millis(text: &str) -> Option<u64> {
