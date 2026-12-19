@@ -40,6 +40,7 @@ pub use query::LimitValue;
 pub(crate) fn distinct_prefix(
     order: &mut Vec<SortKey>,
     keys: Vec<SortKey>,
+    offsets: impl Iterator<Item = usize>,
     projection: &[query::TargetEntry<'_>],
 ) -> error::Result<usize> {
     fn resolved<'a>(expr: &'a Expr, projection: &'a [query::TargetEntry<'_>]) -> &'a Expr {
@@ -53,26 +54,27 @@ pub(crate) fn distinct_prefix(
         resolved(&a.expression, projection) == resolved(&b.expression, projection)
     };
     let mut remaining = Vec::new();
-    for key in keys {
-        if !remaining.iter().any(|other| same(&key, other)) {
-            remaining.push(key);
+    for (key, offset) in keys.into_iter().zip(offsets) {
+        if !remaining.iter().any(|(other, _)| same(&key, other)) {
+            remaining.push((key, offset));
         }
     }
     let mut prefix = 0;
     for (i, key) in order.iter().enumerate() {
         if remaining.is_empty() { break; }
-        if let Some(index) = remaining.iter().position(|other| same(key, other)) {
+        if let Some(index) = remaining.iter().position(|(other, _)| same(key, other)) {
             remaining.remove(index);
         } else if !order[..i].iter().any(|other| same(key, other)) {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_COLUMN_REFERENCE,
-                "SELECT DISTINCT ON expressions must match initial ORDER BY expressions").into());
+                "SELECT DISTINCT ON expressions must match initial ORDER BY expressions")
+                .at_offset(remaining[0].1).into());
         }
         prefix += 1;
     }
     // With no tie breakers PostgreSQL supplies the remaining keys in
     // declaration order, using the default direction and null placement.
     prefix += remaining.len();
-    order.extend(remaining);
+    order.extend(remaining.into_iter().map(|(key, _)| key));
     Ok(prefix)
 }
 

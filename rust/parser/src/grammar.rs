@@ -1457,7 +1457,8 @@ peg::parser! {
                 })
             }
         rule order_item(level: usize) -> Node = expression:expr(level)
-            direction:(kw("asc") { Kind::Asc } / kw("desc") { Kind::Desc })?
+            direction:(kw("asc") { Kind::Asc } / kw("desc") { Kind::Desc }
+                / enabled(mode.postgres) kw("using") op:("<" _ { Kind::Asc } / ">" _ { Kind::Desc }) { op })?
             nulls:(kw("nulls") value:(kw("first") { 1 } / kw("last") { 2 }) { value })? {
                 Node::new(Kind::SortKey, vec![expression, Node::new(direction.unwrap_or(Kind::Asc), vec![])])
                     .value(nulls.unwrap_or(0))
