@@ -57,6 +57,7 @@ pub(super) struct Options {
     pub csv: bool,
     pub json: bool,
     pub force_array: bool,
+    pub freeze: bool,
     pub header: u64,
     pub match_header: bool,
     pub delimiter: u8,
@@ -202,11 +203,13 @@ impl Options {
             if csv && default.contains(&quote) { return Err(unsupported("CSV quote character must not appear in the DEFAULT specification")); }
             if default == null { return Err(unsupported("NULL specification and DEFAULT specification cannot be the same")); }
         }
-        if binary || on_error != "stop" || ["default", "freeze", "convert_selectively"].iter().any(|name| args.contains_key(name)) {
+        let freeze = args.contains_key("freeze") && flag(&word("freeze", "true"))
+            .ok_or_else(|| invalid("freeze requires a Boolean value"))?;
+        if binary || on_error != "stop" || ["default", "convert_selectively"].iter().any(|name| args.contains_key(name)) {
             return Err(sql_error::unsupported());
         }
         Ok(Self {
-            csv, json, header, match_header, force_array, delimiter, quote, escape, null: null.to_vec(),
+            csv, json, header, match_header, force_array, freeze, delimiter, quote, escape, null: null.to_vec(),
             force_quote: Columns::parse(args.get("force_quote"))?,
             force_null: Columns::parse(args.get("force_null"))?,
             force_not_null: Columns::parse(args.get("force_not_null"))?,

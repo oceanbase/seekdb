@@ -387,6 +387,18 @@ impl Access<'_> {
         })
     }
 
+    pub(crate) fn check_copy_freeze(&self, source: TableReference<'_>) -> error::Result<()> {
+        self.read_relation(table_name(source)?, |r| {
+            let kind = if r.is_partitioned_table() { "partitioned" } else if r.is_foreign_table() {
+                "foreign"
+            } else {
+                return Err(sql_error::unsupported());
+            };
+            Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                format!("cannot perform COPY FREEZE on a {kind} table")).into())
+        })
+    }
+
     pub(crate) fn copy_source(
         &self, source: TableReference<'_>,
     ) -> error::Result<(Relation, Option<catalog::ColumnAccess>)> {
@@ -396,6 +408,12 @@ impl Access<'_> {
                 let mut error = sql_error::Diagnostic::error(sql_error::SqlState::WRONG_OBJECT_TYPE,
                     format!(r#"cannot copy from view "{}""#, r.name().table));
                 error.hint = Some("Try the COPY (SELECT ...) TO variant.".into());
+                return Err(error.into());
+            }
+            if r.is_materialized_view() && !r.is_populated() {
+                let mut error = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                    format!(r#"cannot copy from unpopulated materialized view "{}""#, r.name().table));
+                error.hint = Some("Use the REFRESH MATERIALIZED VIEW command.".into());
                 return Err(error.into());
             }
             require_populated(&r)?;

@@ -58,15 +58,32 @@ impl Calls<'_> {
     }
 
     pub(in crate::session) fn to_json(&self, value: &ScalarValue, ty: Oid) -> error::Result<String> {
-        json_value(Some(self.access), value, ty)
+        json_value(Some(self.access), &self.clock, value, ty)
     }
 }
 
 pub(in crate::session) fn json_value(
-    access: Option<&super::Access<'_>>, value: &ScalarValue, ty: Oid,
+    access: Option<&super::Access<'_>>, clock: &crate::StatementClock, value: &ScalarValue, ty: Oid,
 ) -> error::Result<String> {
     if value.is_null() {
         return Ok("null".to_owned());
+    }
+    if matches!(ty, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
+        use values::{Temporal, TimestampTimeZone};
+        let micros = value.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+        if let Some(infinity) = Temporal::timestamp_infinity(micros) {
+            return quote(infinity);
+        }
+        let mut text = if ty == Oid::TIMESTAMPTZ {
+            let offset = clock.offset_at_utc(micros.div_euclid(1_000_000)).map_err(scalar::Error::from)?;
+            let mut text = Temporal::timestamptz_text(micros, offset).ok_or_else(sql_error::invalid_row)?;
+            if offset % 3600 == 0 { text.push_str(":00"); }
+            text
+        } else {
+            Temporal::DateTime(Some(micros)).iso_text().ok_or_else(sql_error::invalid_row)?
+        };
+        if let Some(at) = text.find(' ') { text.replace_range(at..at + 1, "T"); }
+        return quote(&text);
     }
     let text = scalar::postgres_text(value, ty.as_builtin().unwrap_or(Oid::TEXT))
         .map_err(|_| sql_error::invalid_row())?;

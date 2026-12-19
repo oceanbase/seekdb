@@ -432,6 +432,30 @@ func TestCopyOptions(t *testing.T) {
 	}
 }
 
+func TestCopyPartitions(t *testing.T) {
+	ctx, c := connect(t)
+	_, err := c.Exec(ctx, "BEGIN; SET TIME ZONE 'America/Los_Angeles'; "+
+		"CREATE TABLE branches (k int, v int) PARTITION BY RANGE (k); "+
+		"CREATE TABLE west (v int, k int); ALTER TABLE branches ATTACH PARTITION west FOR VALUES FROM (1) TO (8); "+
+		"INSERT INTO branches VALUES (2, 22)").ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []struct{ sql, data string }{
+		{"COPY branches TO STDOUT (HEADER)", "k\tv\n2\t22\n"},
+		{"COPY (SELECT '2024-06-03 12:34:56+00'::timestamptz AS t) TO STDOUT (FORMAT json)", "{\"t\":\"2024-06-03T05:34:56-07:00\"}\n"},
+	} {
+		var data bytes.Buffer
+		tag, err := c.CopyTo(ctx, &data, out.sql)
+		if err != nil || tag.String() != "COPY 1" || data.String() != out.data {
+			t.Fatalf("%s returned %q %v %v", out.sql, data.String(), tag, err)
+		}
+	}
+	if _, err := c.Exec(ctx, "ROLLBACK").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCopyQuery(t *testing.T) {
 	ctx, c := connect(t)
 	if _, err := c.Exec(ctx, "BEGIN; CREATE TABLE returning_copy (id int, label text)").ReadAll(); err != nil {

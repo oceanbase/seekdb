@@ -268,17 +268,10 @@ impl Session {
             name: syntax.table.table.as_text(),
             schema: syntax.table.schema.map(parser::Node::as_text),
         };
+        if options.freeze { access.check_copy_freeze(source)?; }
         let (table, mut fields, columns, rights, details) = match syntax.direction {
             CopyDirection::ToStdout | CopyDirection::ToFile(_) => {
                 let (table, reads) = access.copy_source(source)?;
-                if table.is_partitioned() {
-                    let mut report = Diagnostic::error(
-                        SqlState::WRONG_OBJECT_TYPE,
-                        format!("cannot copy from partitioned table \"{}\"", table.name),
-                    );
-                    report.hint = Some("Try the COPY (SELECT ...) TO variant.".into());
-                    return Err(report.into());
-                }
                 let fields = fields(table.codec().columns(), &table.name, syntax.columns)?;
                 (ModifyTarget::Table(table), fields, None, reads, Default::default())
             }
@@ -446,12 +439,6 @@ impl Session {
             };
             let table = copy.table.stored()?;
             let access = self.read_access()?;
-            let base = self.instance.engine().read(
-                table.leaf()?.base.tablet,
-                &access.snapshot,
-                None,
-            )?;
-            let mut rows = row_store::scan(table.codec(), &base, None, None)?;
             let mut bytes = Vec::new();
             let output = &mut bytes;
             let mut count = 0;
@@ -462,27 +449,34 @@ impl Session {
                 output.clear();
             }
             let functions = super::functions::Calls::new(self, &access);
-            while let Some(row) = rows.advance()? {
-                if !table.policy_allows(row.values(), false)? { continue; }
-                if copy.options.force_array { output.push(if count == 0 { b' ' } else { b',' }); }
-                if copy.options.json {
-                    output.write_all(b"{")?;
-                    for (index, field) in copy.fields.iter().enumerate() {
-                        if index != 0 {
-                            output.write_all(b",")?;
+            // COPY uses the root column order and policies even across
+            // multiple levels of attached partitions with dropped attributes.
+            for leaf in table.leaves() {
+                let read = self.instance.engine().read(leaf.leaf()?.base.tablet, &access.snapshot, None)?;
+                let mut rows = row_store::scan(leaf.codec(), &read, None, None)?;
+                while let Some(row) = rows.advance()? {
+                    let row = leaf.parent_row(table.codec().layout(), row)?;
+                    if !table.policy_allows(row.values(), false)? { continue; }
+                    if copy.options.force_array { output.push(if count == 0 { b' ' } else { b',' }); }
+                    if copy.options.json {
+                        output.write_all(b"{")?;
+                        for (index, field) in copy.fields.iter().enumerate() {
+                            if index != 0 {
+                                output.write_all(b",")?;
+                            }
+                            let name = &table.codec().columns()[field.slot].name;
+                            serde_json::to_writer(&mut *output, std::str::from_utf8(name)?)?;
+                            let value = functions.to_json(&row.values()[field.slot], field.ty)?;
+                            write!(output, ":{value}")?;
                         }
-                        let name = &table.codec().columns()[field.slot].name;
-                        serde_json::to_writer(&mut *output, std::str::from_utf8(name)?)?;
-                        let value = functions.to_json(&row.values()[field.slot], field.ty)?;
-                        write!(output, ":{value}")?;
+                        output.write_all(b"}\n")?;
+                    } else {
+                        text::write_row(&copy.fields, &copy.options, row.values(), output)?;
                     }
-                    output.write_all(b"}\n")?;
-                } else {
-                    text::write_row(&copy.fields, &copy.options, row.values(), output)?;
+                    emit_record(sink, copy.options.encoding, output)?;
+                    output.clear();
+                    count += 1;
                 }
-                emit_record(sink, copy.options.encoding, output)?;
-                output.clear();
-                count += 1;
             }
             if copy.options.force_array { sink.record(b"]\n")?; }
             sink.flush()?;
@@ -499,6 +493,7 @@ impl Session {
     }
 
     fn export_query(&mut self, copy: QueryCopy, sink: &mut impl CopyOutput) -> error::Result<CopySummary> {
+        let clock = self.statement_clock();
         let mut fields = None;
         let mut count = 0;
         let mut bytes = Vec::new();
@@ -537,7 +532,7 @@ impl Session {
                     for (i, field) in schema.iter().enumerate() {
                         if i > 0 { output.push(b','); }
                         serde_json::to_writer(&mut *output, std::str::from_utf8(&columns[i].name)?)?;
-                        let value = super::functions::json_value(access, &row[field.slot], field.ty)?;
+                        let value = super::functions::json_value(access, &clock, &row[field.slot], field.ty)?;
                         write!(output, ":{value}")?;
                     }
                     output.extend_from_slice(b"}\n");
