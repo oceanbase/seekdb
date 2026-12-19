@@ -809,6 +809,18 @@ impl<C: Catalog> Context<'_, C> {
                     }
                     literal.return_type = ty;
                     self.references.row_types.insert(oid);
+                } else if literal.form == crate::LiteralForm::EnumArray {
+                    let oid = literal.return_type.oid();
+                    let element = literal.return_type.enum_element().ok_or(Error::InvalidDefinition)?.oid();
+                    if self.catalog.record_array_oid(element).map_err(Error::Catalog)? != Some(oid) {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    let current = self.catalog.enum_type(element).map_err(Error::Catalog)?;
+                    let ty = SqlType::enum_array(oid, current).ok_or(Error::InvalidDefinition)?;
+                    let stored = std::str::from_utf8(&literal.bytes).map_err(|_| Error::InvalidDefinition)?;
+                    ty.enum_array_text(stored).ok_or(Error::InvalidDefinition)?;
+                    literal.return_type = ty;
+                    self.references.row_types.insert(element);
                 }
             }
             Expr::Column(c) => return self.column(c, 0),
