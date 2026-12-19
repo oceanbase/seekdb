@@ -320,16 +320,12 @@ impl Node {
     pub fn prepared_types(&self) -> Option<&[Node]> {
         let (body, types) = self.children.split_last()?;
         (self.kind == Kind::Prepare && matches!(body.kind,
-            Kind::Select | Kind::Insert | Kind::Update | Kind::Delete)).then_some(types)
+            Kind::Select | Kind::CreateTable | Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge)).then_some(types)
     }
 
     pub fn execution_arguments(&self) -> Option<&[Node]> {
         (self.kind == Kind::Execute && (self.value == 1 || self.children.is_empty()))
             .then_some(&self.children)
-    }
-
-    pub fn named_execution(&self) -> Option<&[u8]> {
-        (self.kind == Kind::Execute && self.children.is_empty()).then(|| self.as_text())
     }
 
     pub fn alter_column_compression(&self) -> Option<(&[u8], &[u8])> {

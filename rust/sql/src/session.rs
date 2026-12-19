@@ -818,7 +818,7 @@ impl Session {
             }
             Statement::Session(SessionCommand::Execute { name, args }) => {
                 let statement = self.require_statement(name, args.len())?;
-                let values = self.execute_arguments(&statement.metadata, args)
+                let values = self.execute_arguments(&self.read_access()?, &statement.metadata, args)
                     .map_err(|err| parsed.locate(err))?;
                 let parsed = statement.parse(settings)?;
                 match parsed.classify()? {
@@ -837,6 +837,9 @@ impl Session {
                             Ok(located) => located.diagnostic.into(),
                             Err(error) => error,
                         })
+                    }
+                    Statement::Ddl(command @ crate::ddl::DdlStatement::CreateAs { .. }) if values.is_empty() => {
+                        self.ddl(command, &parsed)
                     }
                     Statement::Write(write) => {
                         self.mode_fixed = true;

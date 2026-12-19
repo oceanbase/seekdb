@@ -143,13 +143,13 @@ impl Session {
 
     pub(super) fn execute_arguments(
         &self,
+        access: &crate::rows::Access<'_>,
         metadata: &PreparedMetadata,
         args: &[parser::Node],
     ) -> error::Result<Vec<values::ScalarValue>> {
         if args.is_empty() {
             return Ok(Vec::new());
         }
-        let access = self.read_access()?;
         let resolver = access.resolver()?;
         let catalog = binding::state::Binder::simple(resolver);
         let context = self.compile_settings().binding(b"", false);
@@ -179,7 +179,7 @@ impl Session {
                 })?;
             programs.push(codegen::row_assignment(&value, &[], ty.clone())?);
         }
-        let functions = super::functions::Calls::new(self, &access);
+        let functions = super::functions::Calls::new(self, access);
         let values = functions.evaluate(|eval| {
             programs
                 .iter()
@@ -241,7 +241,8 @@ impl PreparedStatement {
                 query,
                 explain: None,
             } => Ok(query),
-            _ => Err(sql_error::unsupported()),
+            _ => Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
+                "prepared statement is not a SELECT").into()),
         }
     }
 }

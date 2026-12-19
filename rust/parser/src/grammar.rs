@@ -4911,13 +4911,13 @@ peg::parser! {
         pub rule routine_body() -> Node = _ value:(anonymous_statement() / package_block() / kw("create") value:routine_definition(true,0) { value }
             / value:routine_definition(true,0) { value.into_children().into_iter().last().unwrap() } / pl_statement(0)) (";" _)* { value }
         rule execute_named() -> Node
-            = enabled(mode.postgres) kw("execute") name:ident() {
-                Node::new(Kind::Execute,vec![]).text(name.text).at(name.start,name.end)
+            = enabled(mode.postgres) kw("execute") name:ident() args:("(" _ args:expr_list(0) ")" _ { args })? {
+                Node::new(Kind::Execute,args.unwrap_or_default()).text(name.text).value(1).at(name.start,name.end)
             }
         rule prepared_statement() -> Node
             = enabled(mode.postgres) kw("prepare") name:ident()
               types:("(" _ types:(data_type() ++ ("," _)) ")" _ { types })? kw("as")
-              start:position!() query:(select(0) / insert() / update() / delete()) end:position!() {
+              start:position!() query:(select_statement() / write_statement()) end:position!() {
                 let mut children = types.unwrap_or_default();
                 children.push(query);
                 Node::new(Kind::Prepare, children).text(name.text).at(start,end)

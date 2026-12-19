@@ -49,7 +49,11 @@ impl Session {
         let name = resolver.creation_target(crate::rows::table_name(target)?)?;
         // CTAS analyzes its query even when creation will be skipped.
         // Execution and volatile expressions still require a new target.
-        let statement = query.node.named_execution().map(|name| self.require_statement(name, 0)).transpose()?;
+        let args = query.node.execution_arguments();
+        if args.is_some() && if_not_exists && resolver.relation(name)?.is_some() {
+            return super::relation_exists(name.table, true, notices).map(|()| 0);
+        }
+        let statement = args.map(|args| self.require_statement(query.node.as_text(), args.len())).transpose()?;
         let parsed;
         let query = if let Some(saved) = &statement {
             parsed = saved.parse(query.settings)?;
@@ -64,15 +68,24 @@ impl Session {
         } else {
             None
         };
-        let plan = super::super::compile_read(&access, query, Parameters::Simple)?;
+        let (parameters, values) = if let Some(saved) = &statement {
+            let values = self.execute_arguments(&access, &saved.metadata, args.unwrap_or_default())?;
+            (Parameters::Prepared(saved.metadata.parameters.as_slice()), values)
+        } else {
+            (Parameters::Simple, Vec::new())
+        };
+        let values = crate::relation_names::bind(&access, parameters, &values)?;
+        let plan = super::super::plan_read(&access, query, parameters, crate::select::ScanParameters::Execute(&values))?;
         if let Some(saved) = &statement {
             saved.metadata.validate_result(plan.columns())?;
+            saved.metadata.usage.record(saved.metadata.parameters.is_empty() || self.force_generic_plan());
         }
         if if_not_exists && resolver.relation(name)?.is_some() {
             return super::relation_exists(name.table, true, notices).map(|()| 0);
         }
         if aliases.len() > plan.columns().len() {
-            return Err(sql_error::syntax());
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                "too many column names were specified").into());
         }
         let mut columns = vec![row_id()];
         let mut seen = BTreeSet::new();
@@ -121,7 +134,7 @@ impl Session {
             if !data {
                 return Ok(0);
             }
-            self.populate_heap(name, plan, &access, materialized, settings)
+            self.populate_heap(name, plan, &access, &values, materialized, settings)
         });
         match result {
             Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::TableExists)) => {
@@ -138,14 +151,14 @@ impl Session {
         if data {
             let access = self.access_for(Some(ddl.storage().transaction()), None)?;
             let plan = crate::select::plan_stored(access.resolver()?, &access, owner, query)?;
-            self.populate_heap(name, plan, &access, true, &mut None)?;
+            self.populate_heap(name, plan, &access, &[], true, &mut None)?;
         }
         Ok(())
     }
 
     fn populate_heap(
         &self, name: catalog::TableName<'_>, plan: super::super::ReadPlan, access: &crate::rows::Access<'_>,
-        materialized: bool, settings: &mut Option<Box<variables::SessionSettings>>,
+        values: &[ScalarValue], materialized: bool, settings: &mut Option<Box<variables::SessionSettings>>,
     ) -> error::Result<u64> {
         let tx = access.owner.ok_or_else(sql_error::invalid_row)?;
         let engine = self.instance.engine();
@@ -166,7 +179,7 @@ impl Session {
             functions.restrict_search_path();
         }
         let result = functions.evaluate(|eval| {
-            plan.execute(&[], access, Default::default(), eval, |mut batches| {
+            plan.execute(values, access, Default::default(), eval, |mut batches| {
                 while let Some(batch) = batches.next_batch(NonZeroUsize::new(128).unwrap())? {
                     for mut row in batch {
                         row.insert(0, ScalarValue::NULL);
