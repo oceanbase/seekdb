@@ -58,6 +58,13 @@ pub(crate) fn names<'a>(
 
 /// Resolve before set-operation output slots replace the original expressions.
 pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a [u8] {
+    if let query::Expr::Call { function: query::Function::ArrayElement, operands, .. } = expr {
+        if let (Some((_, [array, _])), Some(source)) = (node.unqualified_function(), operands.first()) {
+            if source.try_return_type().is_some_and(|t| t.enum_element().is_some()) {
+                return target_name(array, source);
+            }
+        }
+    }
     let mut input = node;
     let mut cast_name = None;
     loop {
@@ -93,9 +100,14 @@ pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a
         return call.name.as_bytes();
     }
     if matches!(expr, query::Expr::Call { function: query::Function::EnumCast(_) | query::Function::DomainCast(_), .. })
-        || matches!(expr, query::Expr::Literal(lit) if matches!(lit.form, query::LiteralForm::EnumMember(_)))
+        || matches!(expr, query::Expr::Literal(lit) if matches!(lit.form, query::LiteralForm::EnumMember(_) | query::LiteralForm::EnumArray))
     {
-        if let Some(name) = cast_name { return name.as_bytes(); }
+        if let Some(name) = cast_name {
+            if expr.try_return_type().is_some_and(|ty| ty.enum_element().is_some()) {
+                return name.strip_prefix('_').unwrap_or(name).as_bytes();
+            }
+            return name.as_bytes();
+        }
     }
     // A conversion to the expression's own type can disappear during binding.
     // Keep its weak name when the operand supplies no stronger label.

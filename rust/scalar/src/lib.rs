@@ -1294,6 +1294,7 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::ArrayComparison { input, array, function, all } => {
                 let mut arguments = [child(input)?, ScalarValue::NULL];
+                let enum_type = array.result_type().enum_element();
                 let array = child(array)?;
                 let Some(bytes) = array.as_bytes()? else { return Ok(ScalarValue::NULL) };
                 let literal = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
@@ -1301,7 +1302,12 @@ impl PhysicalExpr {
                 let mut result = Truth::from(*all);
                 for (index, element) in array.elements.into_iter().enumerate() {
                     context.check_iteration(index)?;
-                    arguments[1] = element.map_or(ScalarValue::NULL, postgres::text);
+                    arguments[1] = match (enum_type, element) {
+                        (_, None) => ScalarValue::NULL,
+                        (None, Some(text)) => postgres::text(text),
+                        (Some(ty), Some(id)) => ScalarValue::named_enum(ty,
+                            Oid(id.parse().map_err(|_| Error::InvalidText)?))?,
+                    };
                     let matched = function.invoke(&arguments, &context.functions)?.truth()?;
                     if matched == Truth::Unknown {
                         result = Truth::Unknown;
@@ -1333,6 +1339,20 @@ impl PhysicalExpr {
             PhysicalExprKind::ArrayAccess { array, key, ty, membership } => {
                 let value = child(array)?;
                 let item = child(key)?;
+                if let Some(element) = array.result_type().enum_element() {
+                    let (Some(raw), Some(n)) = (value.as_bytes()?, item.as_i64()?) else {
+                        return Ok(ScalarValue::NULL);
+                    };
+                    let literal = std::str::from_utf8(raw).map_err(|_| Error::InvalidText)?;
+                    let parsed = sql_types::postgres::Array::parse(literal, Oid::TEXT_ARRAY)
+                        .ok_or(Error::InvalidText)?;
+                    if parsed.dimensions.len() != 1 { return Ok(ScalarValue::NULL); }
+                    let Some(id) = n.checked_sub(i64::from(parsed.lower()))
+                        .and_then(|offset| usize::try_from(offset).ok())
+                        .and_then(|i| parsed.elements.get(i)).and_then(Option::as_ref)
+                    else { return Ok(ScalarValue::NULL) };
+                    return Ok(ScalarValue::named_enum(element, Oid(id.parse().map_err(|_| Error::InvalidText)?))?);
+                }
                 match (*membership, array.kind()) {
                     (true, PhysicalExprKind::Parameter { slot }) =>
                         context.state.array_membership.lookup(*slot, *ty, &value, &item),

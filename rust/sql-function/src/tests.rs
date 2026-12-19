@@ -114,6 +114,8 @@ fn only_executable_scalar_signatures_can_be_prepared_as_ordinary_calls() {
             }
             if signature.result == Oid::ANYENUM {
                 call.return_type = concrete;
+            } else if signature.result == Oid::ANYARRAY {
+                call.return_type = SqlType::enum_array(Oid(20003), concrete).unwrap();
             }
         }
         let actual = FunctionManager::prepare(call);

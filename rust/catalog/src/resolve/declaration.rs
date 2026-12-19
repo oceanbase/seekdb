@@ -128,6 +128,13 @@ impl Resolver<'_, '_> {
             let base = self.resolve_type(inner.typbasetype, inner.typtypmod.try_into()?, collation)?;
             SqlType::domain(oid, base)
         } else if row.typelem != Oid::INVALID
+            && self.reader.require::<TypeDefinition>(row.typelem)?.typtype == "e"
+        {
+            if typmod != -1 || collation != Oid::INVALID {
+                return Err(Error::InvalidCatalog);
+            }
+            SqlType::enum_array(oid, self.reader.named_enum(row.typelem)?)
+        } else if row.typelem != Oid::INVALID
             && self.reader.require::<TypeDefinition>(row.typelem)?.typtype == "c"
         {
             if typmod != -1 || collation != Oid::INVALID {

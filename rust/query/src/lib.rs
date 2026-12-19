@@ -42,6 +42,7 @@ pub enum LiteralForm {
     Bit,
     /// Member identity survives renames and sort position changes.
     EnumMember(::sql_types::Oid),
+    EnumArray,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

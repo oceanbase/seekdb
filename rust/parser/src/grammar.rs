@@ -1170,8 +1170,12 @@ peg::parser! {
                     "(" _ query:select(level+1) ")" end:position!() _ {?
                         Node::new(kind,vec![query]).value(operator_start as u64).expression(start,end).map(|right| Tail::Compare(op.into(),right,operator_start))
                     }
-                    / enabled(mode.postgres && matches!(op, "<>" | "!=")) kw("all") "(" _ value:expr(level+1) ")" end:position!() _ {
-                        Tail::ArrayComparison("<>".into(), true, value, end)
+                    / enabled(mode.postgres && op != "<=>") kw("all") "(" _ value:expr(level+1) ")" end:position!() _ {
+                        Tail::ArrayComparison(if op == "!=" { "<>" } else { op }.into(), true, value, end)
+                    }
+                    / enabled(mode.postgres && !matches!(op, "=" | "<=>")) (kw("any") / kw("some"))
+                        "(" _ value:expr(level+1) ")" end:position!() _ {
+                        Tail::ArrayComparison(if op == "!=" { "<>" } else { op }.into(), false, value, end)
                     }
                     / enabled(op=="=") start:position!() kw("all") "(" _ value:expr(level+1) ")" end:position!() _ {?
                         Node::new(Kind::All,vec![value]).expression(start,end).map(|right| Tail::Compare(op.into(),right,operator_start))

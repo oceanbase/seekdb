@@ -54,6 +54,8 @@ struct StoredType<Members> {
     record_element: Option<Oid>,
     #[serde(skip_serializing_if = "Option::is_none")]
     domain_base: Option<DomainBase<Members>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enum_element: Option<(Oid, Members)>,
 }
 
 impl SqlType {
@@ -65,6 +67,7 @@ impl SqlType {
             width: self.0.width(),
             lob_size: self.lob_size(),
             members: self.enum_members(),
+            enum_element: self.enum_element().and_then(|ty| Some((ty.oid(), ty.enum_members()?))),
             composite: self.is_composite().then_some(true),
             fields: self.record_fields().map(<[_]>::to_vec),
             range_subtype: self.range_subtype(),
@@ -115,7 +118,18 @@ impl StoredType<EnumMembers> {
             range_subtype,
             fields,
             domain_base,
+            enum_element,
         } = self;
+        if let Some((id, entries)) = enum_element {
+            if typmod != -1 || collation != Oid::INVALID || fields.is_some() || !info::user_defined(id)
+                || width.is_some() || lob_size.is_some() || members.is_some() || opaque.is_some()
+                || composite.is_some() || record_element.is_some() || range_subtype.is_some()
+                || domain_base.is_some() {
+                return None;
+            }
+            let ty = SqlType::shared(TypeInfo::NamedEnum { oid: id, members: entries });
+            return SqlType::enum_array(oid, ty);
+        }
         if let Some(fields) = fields {
             if fields.is_empty() || oid != Oid::RECORD || typmod != -1 || collation != Oid::INVALID
                 || width.is_some() || lob_size.is_some() || members.is_some()

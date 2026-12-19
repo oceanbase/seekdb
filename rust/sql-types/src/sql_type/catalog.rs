@@ -156,7 +156,7 @@ impl SqlType {
     pub fn oid(&self) -> Oid {
         match self.type_info() {
             Some(TypeInfo::AnonymousRecord(_)) => Oid::RECORD,
-            Some(TypeInfo::Range { oid, .. } | TypeInfo::Composite { oid } | TypeInfo::RecordArray { oid, .. } | TypeInfo::Domain { oid, .. } | TypeInfo::NamedEnum { oid, .. } | TypeInfo::Opaque { oid, .. }) => *oid,
+            Some(TypeInfo::Range { oid, .. } | TypeInfo::Composite { oid } | TypeInfo::RecordArray { oid, .. } | TypeInfo::EnumArray { oid, .. } | TypeInfo::Domain { oid, .. } | TypeInfo::NamedEnum { oid, .. } | TypeInfo::Opaque { oid, .. }) => *oid,
             None => self.0.inline_oid().expect("inline type"),
         }
     }

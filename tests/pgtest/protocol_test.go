@@ -1069,3 +1069,27 @@ func TestBitStrings(t *testing.T) {
 		}
 	}
 }
+
+func TestEnumArrayBinary(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "BEGIN; CREATE TYPE activity AS ENUM ('idle','in,use')").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = c.Exec(ctx, "ROLLBACK").ReadAll() }()
+	meta := c.ExecParams(ctx, "SELECT oid,typarray FROM pg_type WHERE typname='activity'", nil, nil, nil, []int16{1}).Read()
+	if meta.Err != nil || len(meta.Rows) != 1 || len(meta.Rows[0][0]) != 4 || len(meta.Rows[0][1]) != 4 {
+		t.Fatalf("enum metadata %v, error %v", meta.Rows, meta.Err)
+	}
+	elem := binary.BigEndian.Uint32(meta.Rows[0][0])
+	array := binary.BigEndian.Uint32(meta.Rows[0][1])
+	got := c.ExecParams(ctx, `SELECT '[0:2]={idle,NULL,"in,use"}'::activity[]`, nil, nil, nil, []int16{1}).Read()
+	var want bytes.Buffer
+	for _, x := range []any{[]uint32{1, 1, elem, 3, 0, 4}, []byte("idle"), []int32{-1, 6}, []byte("in,use")} {
+		if err := binary.Write(&want, binary.BigEndian, x); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got.Err != nil || len(got.Rows) != 1 || got.FieldDescriptions[0].DataTypeOID != array || !bytes.Equal(got.Rows[0][0], want.Bytes()) {
+		t.Fatalf("binary enum array %x, want %x, error %v", got.Rows, want.Bytes(), got.Err)
+	}
+}

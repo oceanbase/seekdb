@@ -84,6 +84,10 @@ impl ScalarEntry {
             if !description.return_type.is_named_enum() || enum_type.map(SqlType::oid) != Some(result) {
                 return Err(PrepareError::ReturnType);
             }
+        } else if signature.result == Oid::ANYARRAY && enum_type.is_some() {
+            if description.return_type.enum_element().map(SqlType::oid) != enum_type.map(SqlType::oid) {
+                return Err(PrepareError::ReturnType);
+            }
         } else if !shared_cast && !matches_type(result, signature.result) {
             return Err(PrepareError::ReturnType);
         }

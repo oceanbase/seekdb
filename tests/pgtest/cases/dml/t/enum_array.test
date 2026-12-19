@@ -1,0 +1,10 @@
+--disable_query_log
+begin;
+create type tempo as enum ('slow','medium','fast','very,fast','NULL');
+select '{slow,medium,"very,fast","NULL",NULL}'::tempo[] as labels;
+select ('[0:1]={slow,medium}'::tempo[])[0] as first_value, ('{slow,NULL}'::tempo[])[2] as absent, ('{medium}'::tempo[])[2] as beyond;
+select 'slow'=any('{slow,NULL}'::tempo[]) as found, 'fast'=any('{slow,NULL}'::tempo[]) as missing, 'slow'=all('{slow,NULL}'::tempo[]) as unknown;
+select 'slow'=any('{}'::tempo[]) as empty_any, 'slow'=all('{}'::tempo[]) as empty_all, 'medium'>all('{slow,slow}'::tempo[]) as ordered;
+select enum_range(NULL::tempo) as labels,enum_range('medium'::tempo,'fast') as bounded,enum_range(null,'medium'::tempo) as prefix,enum_range('fast'::tempo,null) as suffix,enum_range('fast'::tempo,'slow') as reversed;
+select (enum_range(NULL::tempo))[3] as third;
+rollback;

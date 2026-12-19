@@ -97,6 +97,10 @@ impl crate::catalog::Builtins for Binder<'_> {
         crate::catalog::regclass_input(self.resolver, text)
     }
 
+    fn enum_array_type(&self, array: Oid) -> error::Result<Option<sql_types::SqlType>> {
+        Ok(self.resolver.array_type(array)?.filter(|ty| ty.enum_element().is_some()))
+    }
+
     fn record_element(&self, array: Oid) -> error::Result<Option<Oid>> {
         let resolver = self.resolver;
         Ok(resolver.array_type(array)?.and_then(|ty| ty.record_element()))

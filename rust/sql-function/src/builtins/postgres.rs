@@ -33,6 +33,7 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
             SessionFunction::ToJson(Some(call.argument_type(0)?.base_type().oid()))
         }
         SessionFunction::ToJsonb(_) => SessionFunction::ToJsonb(Some(call.argument_type(0)?.base_type().oid())),
+        SessionFunction::EnumRange(_) => SessionFunction::EnumRange(call.argument_type(0)?.base_type().oid()),
         SessionFunction::EnumEndpoint { last, .. } => SessionFunction::EnumEndpoint {
             ty: call.argument_type(0)?.base_type().oid(), last,
         },

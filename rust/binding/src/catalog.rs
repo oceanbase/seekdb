@@ -48,6 +48,7 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
         oid: Oid,
     ) -> error::Result<Vec<(String, sql_types::SqlType)>>;
     fn regclass_input(&self, text: &str) -> error::Result<Oid>;
+    fn enum_array_type(&self, _array: Oid) -> error::Result<Option<sql_types::SqlType>> { Ok(None) }
     fn record_element(&self, _array: Oid) -> error::Result<Option<Oid>> { Ok(None) }
     fn array_type_oid(&self, element: Oid) -> error::Result<Option<Oid>>;
     fn range_type(&self, _oid: Oid) -> error::Result<Option<sql_types::SqlType>> {

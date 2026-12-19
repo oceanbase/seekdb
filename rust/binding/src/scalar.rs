@@ -703,6 +703,13 @@ impl<'sql> OperandInput<'sql> {
                         return crate::overload::array_comparison(catalog, op, *all, values).map(Some);
                     }
                     Self::Array(function, _) => {
+                        if let Some(element) = values[0].sql_type().and_then(|ty| ty.enum_element().cloned()) {
+                            if matches!(function, query::Function::ArrayMember) {
+                                values.swap(0, 1);
+                                return crate::overload::array_comparison(catalog, "=", false, values).map(Some);
+                            }
+                            return crate::overload::call(*function, values, element).map(Some);
+                        }
                         if matches!(function, query::Function::ArrayMember) {
                             let (array, left) = values.split_at_mut(1);
                             crate::overload::infer_array_member(catalog, &mut array[0], &mut left[0])?;

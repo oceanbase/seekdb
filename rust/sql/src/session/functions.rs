@@ -749,6 +749,25 @@ Ok(self.access.resolver()?.constraint_definition(
                 };
                 Ok(scalar::record::normalize(value, fields)?)
             }
+            (EnumRange(oid), [_] | [_, _]) => {
+                let resolver = self.access.resolver()?;
+                let ty = resolver.resolve_type(oid, -1, Oid::INVALID)?;
+                let members = ty.enum_members().ok_or_else(sql_error::invalid_row)?;
+                let mut start = 0;
+                let mut end = members.entries().len();
+                if let [a, b] = arguments {
+                    let rank = |v: &ScalarValue| v.enum_member().and_then(|m| members.rank(m))
+                        .ok_or_else(sql_error::invalid_row);
+                    if !a.is_null() { start = rank(a)?; }
+                    if !b.is_null() { end = rank(b)? + 1; }
+                }
+                let mut items = Vec::with_capacity(end.saturating_sub(start));
+                for (_, label) in &members.entries()[start.min(end)..end] {
+                    let member = binding::catalog::enum_input(resolver, &ty, label)?;
+                    items.push(Some(member.0.to_string()));
+                }
+                Ok(text(sql_types::postgres::Array::vector(1, items).to_string()))
+            }
             (EnumEndpoint { ty: oid, last }, [_]) => {
                 let resolver = self.access.resolver()?;
                 let ty = resolver.resolve_type(oid, -1, Oid::INVALID)?;

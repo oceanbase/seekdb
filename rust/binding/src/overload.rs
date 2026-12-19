@@ -502,6 +502,9 @@ pub(crate) fn coerce(
     if let Some(cast) = rule.filter(|cast| cast.sql_function().is_some()) {
         return sql_cast(catalog, cast, value, target, context);
     }
+    if let Some(element) = target.enum_element() {
+        return enum_array_input(catalog, value, &target, element);
+    }
     if let Some(element) = target.record_element() {
         return record::array(catalog, value, target, element);
     }
@@ -596,6 +599,28 @@ pub(crate) fn coerce(
         return call(Function::Cast, vec![value], target);
     }
     checked_call(catalog, function, value, target)
+}
+
+fn enum_array_input(
+    catalog: &dyn Builtins, value: Expr, target: &SqlType, element: &SqlType,
+) -> error::Result<Expr> {
+    if value.try_return_type() == Some(target) { return Ok(value); }
+    if matches!(value, Expr::Null) {
+        return call(Function::Cast, vec![value], target.clone());
+    }
+    let InputType::String(text) = InputType::of(&value) else { return Err(sql_error::unsupported()) };
+    let raw = std::str::from_utf8(text)?;
+    let mut array = sql_types::postgres::Array::parse(raw, Oid::TEXT_ARRAY)
+        .ok_or_else(|| Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
+            format!(r#"malformed array literal: "{raw}""#)))?;
+    for label in array.elements.iter_mut().flatten() {
+        *label = catalog.enum_input(element, label)?.0.to_string();
+    }
+    Ok(Expr::Literal(Box::new(query::Literal {
+        bytes: array.to_string().into_bytes().into_boxed_slice(),
+        return_type: target.clone(),
+        form: LiteralForm::EnumArray,
+    })))
 }
 
 pub(crate) fn cast_type_oid(catalog: &dyn Builtins, schema: Option<&str>, name: &str) -> error::Result<Oid> {
@@ -737,6 +762,9 @@ pub(crate) fn explicit(
             }
             let input = coerce(catalog, value, domain.base_type().clone(), Coercion::Explicit)?;
             return call(Function::DomainCast(oid), vec![input], domain);
+        }
+        if let Some(ty) = catalog.enum_array_type(oid)? {
+            return coerce(catalog, value, ty, Coercion::Explicit);
         }
         if let Some(element) = catalog.record_element(oid)? {
             let target = SqlType::record_array(oid, element).ok_or_else(sql_error::unsupported)?;
@@ -1044,6 +1072,15 @@ pub(crate) fn array_comparison(
 ) -> error::Result<Expr> {
     let [left, mut array] = <[_; 2]>::try_from(operands).map_err(|_| sql_error::unsupported())?;
     infer_comparison_array(catalog, &mut array, &left)?;
+    if let Some(element) = array.sql_type().and_then(|ty| ty.enum_element().cloned()) {
+        let selected = resolve_operator(catalog, symbol, &[input(&left), Some(element.oid())])?;
+        if selected.routine.args != [Oid::ANYENUM, Oid::ANYENUM] || selected.routine.comparison.is_none() {
+            return Err(sql_error::unsupported());
+        }
+        let left = apply_conversion(catalog, selected.conversions[0], left)?;
+        return call(Function::ArrayComparison { procedure: selected.routine.into(), all },
+            vec![left, array], Oid::BOOL.sql_type());
+    }
     let element = array.sql_type().and_then(|ty| ty.oid().array_element())
         .ok_or_else(|| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
             "op ANY/ALL (array) requires array on right side"))?;
@@ -1292,7 +1329,7 @@ pub(super) fn bind_function(
                 return false;
             }
             routine.args.iter().zip(&values).all(|(&target, value)| {
-                target != Oid::ANYENUM || value.try_return_type().is_some_and(SqlType::is_named_enum)
+                target != Oid::ANYENUM || input(value).is_none() || value.try_return_type().is_some_and(SqlType::is_named_enum)
             })
         }).map(Signature).collect();
     let range = if candidates.is_empty() && matches!(values.len(), 0 | 2 | 3) {
@@ -1380,7 +1417,14 @@ fn apply_signature(
     let compatible = if proc.args.contains(&Oid::ANYCOMPATIBLEARRAY) {
         resolve::compatible_array(catalog, proc.args, inputs)?.ok_or_else(sql_error::unsupported)?
     } else { Oid::INVALID };
+    let enum_array = if proc.result == Oid::ANYARRAY && proc.args.contains(&Oid::ANYENUM) {
+        let element = values.iter().filter_map(Expr::sql_type).find(SqlType::is_named_enum)
+            .ok_or_else(sql_error::unsupported)?;
+        let array = catalog.array_type_oid(element.oid())?.ok_or_else(sql_error::unsupported)?;
+        Some(SqlType::enum_array(array, element).ok_or_else(sql_error::unsupported)?)
+    } else { None };
     let result = match proc.result {
+        Oid::ANYARRAY if enum_array.is_some() => Oid::ANYARRAY,
         Oid::ANYARRAY => inputs[0]
             .ok_or_else(|| {
                 Diagnostic::error(
@@ -1395,7 +1439,9 @@ fn apply_signature(
         Oid::ANYCOMPATIBLEARRAY => compatible,
         ty => ty,
     };
-    let result_type = if result == Oid::RECORD {
+    let result_type = if let Some(array) = enum_array {
+        array
+    } else if result == Oid::RECORD {
         let Implementation::Session(function) = proc.implementation else { return Err(sql_error::unsupported()) };
         let fields = function.output_fields().iter().map(|(n, t)| (n.to_string(), t.sql_type())).collect();
         SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?

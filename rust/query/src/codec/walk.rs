@@ -253,6 +253,9 @@ impl<C: Catalog> Context<'_, C> {
         } else if routine.result == TypeOid::ANYELEMENT {
             arguments.first().and_then(Expr::sql_type).map(|ty| ty.oid())
                 .ok_or(Error::InvalidDefinition)?
+        } else if routine.result == TypeOid::ANYARRAY && enum_type.is_some() {
+            self.catalog.record_array_oid(enum_type.ok_or(Error::InvalidDefinition)?)
+                .map_err(Error::Catalog)?.ok_or(Error::InvalidDefinition)?
         } else if routine.result == TypeOid::ANYARRAY {
             arguments.first().and_then(Expr::sql_type).and_then(|ty| ty.oid().array_type())
                 .ok_or(Error::InvalidDefinition)?
@@ -695,7 +698,13 @@ impl<C: Catalog> Context<'_, C> {
             Function::ArrayComparison { procedure, .. } => {
                 let proc = self.catalog.resolve_procedure(procedure).map_err(Error::Catalog)?;
                 let [input, array] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
-                if input.sql_type().map(|ty| ty.base_type().oid()) != proc.args.first().copied()
+                if let Some(ty) = array.sql_type().and_then(|ty| ty.enum_element().cloned()) {
+                    if proc.args != [Oid::ANYENUM, Oid::ANYENUM] || proc.comparison.is_none()
+                        || result.oid() != Oid::BOOL || procedure.operator.is_none()
+                        || input.sql_type().map(|input| input.oid()) != Some(ty.oid()) {
+                        return Err(Error::InvalidDefinition);
+                    }
+                } else if input.sql_type().map(|ty| ty.base_type().oid()) != proc.args.first().copied()
                     || result.oid() != Oid::BOOL || procedure.operator.is_none()
                     || array.sql_type().map(|ty| ty.oid()) != Some(Oid::TEXT_ARRAY)
                     || !matches!(Function::Procedure(procedure).implementation(),
@@ -706,8 +715,8 @@ impl<C: Catalog> Context<'_, C> {
             }
             Function::ArrayElement | Function::ArrayMember => {
                 let [array, _] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
-                let element = array.sql_type().and_then(|t| t.oid().array_element())
-                    .ok_or(Error::InvalidDefinition)?;
+                let element = array.sql_type().and_then(|t| t.enum_element().map(SqlType::oid)
+                    .or_else(|| t.oid().array_element())).ok_or(Error::InvalidDefinition)?;
                 if result.oid() != if matches!(function, Function::ArrayElement) { element } else { Oid::BOOL } {
                     return Err(Error::InvalidDefinition);
                 }

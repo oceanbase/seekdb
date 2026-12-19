@@ -572,6 +572,8 @@ macro_rules! builtin_procedures {
             ENUM_GT = 3511: enum_gt(ANYENUM, ANYENUM) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 3519 Gt;
             ENUM_LE = 3512: enum_le(ANYENUM, ANYENUM) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 3520 Le;
             ENUM_GE = 3513: enum_ge(ANYENUM, ANYENUM) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 3521 Ge;
+            ENUM_RANGE_BOUNDS = 3530: enum_range(ANYENUM, ANYENUM) -> ANYARRAY, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::EnumRange(Oid::ANYENUM));
+            ENUM_RANGE_ALL = 3531: enum_range(ANYENUM) -> ANYARRAY, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::EnumRange(Oid::ANYENUM));
             ENUM_FIRST = 3528: enum_first(ANYENUM) -> ANYENUM, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::EnumEndpoint { ty: Oid::ANYENUM, last: false });
             ENUM_LAST = 3529: enum_last(ANYENUM) -> ANYENUM, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::EnumEndpoint { ty: Oid::ANYENUM, last: true });
             MIN_ANYENUM = 3527: min(ANYENUM) -> ANYENUM, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;

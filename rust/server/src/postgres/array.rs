@@ -107,6 +107,7 @@ fn decode_element<'a>(element: Oid, raw: &'a [u8], scratch: &'a mut String) -> O
 #[derive(Debug)]
 pub(super) struct ArrayField<'a> {
     pub ty: Oid,
+    pub enum_element: Option<Oid>,
     pub text: &'a str,
 }
 
@@ -114,7 +115,8 @@ type Encoded = Result<IsNull, Box<dyn std::error::Error + Sync + Send>>;
 
 impl ToSql for ArrayField<'_> {
     fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
-        let element = self.ty.array_element().ok_or("expected array type")?;
+        let element = self.enum_element.or_else(|| self.ty.array_element()).ok_or("expected array type")?;
+        let syntax = if self.enum_element.is_some() { Oid::TEXT_ARRAY } else { self.ty };
         // Reserve the header, then fill in dimensions and nulls after one pass.
         let start = out.len();
         out.put_i32(0);
@@ -122,13 +124,13 @@ impl ToSql for ArrayField<'_> {
         out.put_u32(element.0);
         let mut count = 0i32;
         let mut has_nulls = false;
-        let dimensions = Array::visit(self.text, self.ty, |item| {
+        let dimensions = Array::visit(self.text, syntax, |item| {
             if count == 0 {
                 out.put_bytes(0, 8);
             }
             count = count.checked_add(1)?;
             match item {
-                Some(value) => encode_element(element, value, out)?,
+                Some(value) => encode_element(if self.enum_element.is_some() { Oid::TEXT } else { element }, value, out)?,
                 None => {
                     has_nulls = true;
                     out.put_i32(-1);
@@ -159,6 +161,8 @@ impl ToSql for ArrayField<'_> {
 
     fn accepts(ty: &Type) -> bool {
         Oid(ty.oid()).array_element().is_some()
+            || matches!(ty.kind(), postgres_types::Kind::Array(elem)
+                if matches!(elem.kind(), postgres_types::Kind::Enum(_)))
     }
 
     to_sql_checked!();
@@ -244,6 +248,7 @@ mod tests {
         let mut out = BytesMut::new();
         ArrayField {
             ty: Oid::INT4_ARRAY,
+            enum_element: None,
             text: "{}",
         }
         .to_sql(&Type::INT4_ARRAY, &mut out)

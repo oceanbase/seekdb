@@ -366,7 +366,7 @@ impl<'a> Lowering<'a> {
                     .map_err(scalar::Error::from)?,
             ),
             Expr::Literal(literal)
-                if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex | LiteralForm::Bit) =>
+                if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex | LiteralForm::Bit | LiteralForm::EnumArray) =>
             {
                 let value = ScalarValue::from_bytes(&literal.return_type, literal.bytes.as_ref())
                     .map_err(scalar::Error::from)?;
@@ -496,12 +496,15 @@ impl<'a> Lowering<'a> {
                 },
             Expr::Call { function: query::Function::ArrayComparison { procedure, all }, operands, .. } => {
                 let [input, array] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
-                if array.sql_type().and_then(|ty| ty.builtin()) != Some(Oid::TEXT_ARRAY) {
-                    return Err(LoweringError::Unsupported);
-                }
-                // The selected operator consumes one element, not the whole array.
+                let declaration = array.sql_type().ok_or(LoweringError::Unsupported)?;
                 let mut types = procedure.argument_types(operands);
-                types[1] = Oid::TEXT.sql_type();
+                types[1] = if let Some(element) = declaration.enum_element() {
+                    element.clone()
+                } else if declaration.builtin() == Some(Oid::TEXT_ARRAY) {
+                    Oid::TEXT.sql_type()
+                } else {
+                    return Err(LoweringError::Unsupported);
+                };
                 PhysicalExprKind::ArrayComparison {
                     input: self.expression(input)?,
                     array: self.expression(array)?,
@@ -515,7 +518,12 @@ impl<'a> Lowering<'a> {
                 ..
             } => {
                 let [array, key] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
-                let ty = array.sql_type().and_then(|ty| ty.builtin()).ok_or(LoweringError::Unsupported)?;
+                let declaration = array.sql_type().ok_or(LoweringError::Unsupported)?;
+                let ty = if declaration.enum_element().is_some() {
+                    declaration.oid()
+                } else {
+                    declaration.builtin().ok_or(LoweringError::Unsupported)?
+                };
                 PhysicalExprKind::ArrayAccess {
                     array: self.expression(array)?, key: self.expression(key)?, ty,
                     membership: matches!(function, query::Function::ArrayMember),

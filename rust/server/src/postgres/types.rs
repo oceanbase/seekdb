@@ -108,6 +108,10 @@ fn output_type(ty: &SqlType) -> error::Result<(Type, i16)> {
     if ty.range_subtype().is_some() {
         return Ok((Type::new("range".into(), ty.oid().0, Kind::Simple, String::new()), -1));
     }
+    if let Some(element) = ty.enum_element() {
+        let pg = Type::new(String::new(), element.oid().0, Kind::Enum(Vec::new()), String::new());
+        return Ok((Type::new(String::new(), ty.oid().0, Kind::Array(pg), String::new()), -1));
+    }
     if let Some(element) = ty.record_element() {
         let record = Type::new("record".into(), element.0, Kind::Simple, String::new());
         return Ok((Type::new("_record".into(), ty.oid().0, Kind::Array(record), String::new()), -1));
@@ -189,7 +193,7 @@ impl ColumnEncoding {
             Oid::LINE => TextOutput::Line,
             Oid::POINT => TextOutput::Point,
             _ if base.record_element().is_some() || base.record_fields().is_some() || base.is_composite() => TextOutput::TextOnly,
-            oid if oid.array_element().is_some() => TextOutput::Array,
+            oid if oid.array_element().is_some() || base.enum_element().is_some() => TextOutput::Array,
             _ => TextOutput::Plain,
         };
         Self {
@@ -330,7 +334,10 @@ fn encode_value(
                 }
                 TextOutput::Array => {
                     let resolved;
-                    let text = if matches!(oid, Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY) && format == FieldFormat::Text {
+                    let text = if ty.enum_element().is_some() {
+                        resolved = ty.enum_array_text(text).ok_or_else(sql_error::invalid_row)?;
+                        &resolved
+                    } else if matches!(oid, Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY) && format == FieldFormat::Text {
                         // Stored OIDs need the current statement's object names.
                         let mut array = sql_types::postgres::Array::parse(text, oid)
                             .ok_or_else(sql_error::invalid_row)?;
@@ -343,7 +350,7 @@ fn encode_value(
                     } else {
                         text
                     };
-                    encoder.encode_field(&ArrayField { ty: oid, text })
+                    encoder.encode_field(&ArrayField { ty: oid, text, enum_element: ty.enum_element().map(SqlType::oid) })
                 }
                 TextOutput::Plain => encoder.encode_field(&text),
             }
