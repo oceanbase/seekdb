@@ -868,10 +868,13 @@ pub(crate) fn type_unsigned(target: &Node) -> bool {
 pub(crate) fn type_zerofill(target: &Node) -> bool {
     target.kind == Kind::DataType && target.text.as_str() != "geometry" && target.value & 2 != 0
 }
+pub fn explicit_type_name(target: &Node) -> Option<(Option<&str>, &str)> {
+    let reference = child(target, Kind::TypeReference)?;
+    Some((reference.children.first().map(|s| s.text.as_str()), reference.text.as_str()))
+}
+
 pub fn declared_type_name(target: &Node) -> Option<(Option<&str>, &str)> {
-    if let Some(reference) = child(target, Kind::TypeReference) {
-        return Some((reference.children.first().map(|s| s.text.as_str()), reference.text.as_str()));
-    }
+    if let Some(name) = explicit_type_name(target) { return Some(name); }
     // SQL type aliases denote system types even if a namesake row type
     // exists in a schema ahead of pg_catalog.
     let canonical = match target.text.as_str() {

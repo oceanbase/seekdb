@@ -386,7 +386,13 @@ pub fn bind_column_type(
                 && !syntax.has_charset
                 && !syntax.has_collation =>
         {
-            (ColumnKind::Char(text), 1)
+            // The catalog name bpchar omits the length constraint. Only
+            // SQL CHAR and CHARACTER default to one character.
+            if case_sensitive && matches!(parser::expression::explicit_type_name(data_type), Some((_, "bpchar"))) {
+                ColumnKind::catalog_scalar(sql_types::Oid::BPCHAR).ok_or(ColumnError::Unsupported)?
+            } else {
+                (ColumnKind::Char(text), 1)
+            }
         }
         (None, None, None) => {
             if !syntax.has_length || syntax.argument_count != 1 || syntax.length == 0

@@ -1,0 +1,10 @@
+--disable_query_log
+create table samples (label bpchar, letter character, name character(6));
+insert into samples values ('longer', 'x', 'nine'), ('猫   ', '乙', 'dog');
+create view names as select label, letter, name, label::bpchar as same from samples;
+--kill
+--start
+select label = same as unchanged, octet_length(label) as raw, length(label) as length, octet_length(name) as padded from names order by label;
+select attname, atttypmod from pg_attribute where attrelid='names'::regclass and attnum > 0 order by attnum;
+drop view names;
+drop table samples;
