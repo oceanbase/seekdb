@@ -846,6 +846,34 @@ CREATE FUNCTION optional_add(int,int) RETURNS int LANGUAGE C AS ` + quoted)
 	exec("ROLLBACK")
 }
 
+func TestDateEpochs(t *testing.T) {
+	ctx, c := connect(t)
+	const dateOID = 1082
+	for _, tc := range []struct {
+		label string
+		days  int32
+	}{
+		{"0001-01-01 BC", -730485},
+		{"0044-12-31 BC", -745826},
+		{"1970-01-01 AD", -10957},
+		{"2000-01-01 AD", 0},
+		{"2000-02-29 AD", 59},
+		{"12000-03-01 AD", 3652485},
+	} {
+		want := binary.BigEndian.AppendUint32(nil, uint32(tc.days))
+		sql := "SELECT to_date($1,'YYYY-MM-DD BC'),$2"
+		got := c.ExecParams(ctx, sql, [][]byte{[]byte(tc.label), want}, []uint32{25, dateOID}, []int16{0, 1}, []int16{1}).Read()
+		if got.Err != nil || len(got.Rows) != 1 || len(got.Rows[0]) != 2 {
+			t.Fatalf("date %q returned %x, error %v", tc.label, got.Rows, got.Err)
+		}
+		for i, value := range got.Rows[0] {
+			if got.FieldDescriptions[i].DataTypeOID != dateOID || !bytes.Equal(value, want) {
+				t.Fatalf("date %q column %d expected %x, got %x", tc.label, i, want, value)
+			}
+		}
+	}
+}
+
 func TestLineBinary(t *testing.T) {
 	ctx, c := connect(t)
 	const lineOID = 628

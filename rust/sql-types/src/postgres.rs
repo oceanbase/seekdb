@@ -136,6 +136,9 @@ impl DateStyle {
     }
 }
 
+mod date;
+pub use date::Date;
+
 pub mod identifier;
 pub mod record;
 mod money;

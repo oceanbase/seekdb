@@ -253,8 +253,9 @@ fn encode_value(
         }
         ScalarValueView::Signed{value,..} if oid==Oid::MONEY=>encoder.encode_field(&super::catalog_value::MoneyField(value)),
         ScalarValueView::Signed{value:days,..} if oid==Oid::DATE=>{
-            let date=chrono::DateTime::from_timestamp(days.checked_mul(86400).ok_or_else(sql_error::invalid_row)?,0).ok_or_else(sql_error::invalid_row)?.date_naive();
-            encoder.encode_field(&date)
+            let date = i32::try_from(days).ok().and_then(sql_types::postgres::Date::from_days)
+                .ok_or_else(sql_error::invalid_row)?;
+            encoder.encode_field(&super::catalog_value::DateField(date))
         }
         ScalarValueView::Signed{value:micros,..} if matches!(oid,Oid::TIMESTAMP|Oid::TIMESTAMPTZ)=>{
             let offset = if oid == Oid::TIMESTAMPTZ && format == FieldFormat::Text

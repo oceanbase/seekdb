@@ -201,6 +201,28 @@ impl ToSqlText for PointField {
 }
 
 #[derive(Debug)]
+pub(super) struct DateField(pub sql_types::postgres::Date);
+
+impl ToSql for DateField {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        out.put_i32(self.0.wire_days());
+        Ok(IsNull::No)
+    }
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::DATE
+    }
+    to_sql_checked!();
+}
+
+impl ToSqlText for DateField {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, options: &FormatOptions) -> Encoded {
+        let style = sql_types::postgres::DateStyle::parse(&options.date_style);
+        out.put_slice(self.0.text(style).as_bytes());
+        Ok(IsNull::No)
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct MoneyField(pub i64);
 
 impl ToSql for MoneyField {

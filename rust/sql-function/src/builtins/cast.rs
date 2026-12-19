@@ -241,9 +241,10 @@ fn render(
                 .to_string()
         }
         ScalarValueView::Signed { value: n, .. } if source == Oid::DATE => {
-            Temporal::Date(n.try_into().ok())
-                .iso_text()
-                .ok_or(FunctionError::InvalidTemporal)?
+            use sql_types::postgres::{Date, DateStyle};
+            let date = i32::try_from(n).ok().and_then(Date::from_days)
+                .ok_or(FunctionError::InvalidTemporal)?;
+            date.text(context.map_or(DateStyle::Iso, |ctx| ctx.services.date_style()))
         }
         ScalarValueView::Signed { value: n, .. }
             if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) =>

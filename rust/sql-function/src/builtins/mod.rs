@@ -15,6 +15,8 @@
 pub(crate) mod aggregate;
 pub(crate) mod cast;
 mod comparison;
+mod date_mask;
+pub(crate) use date_mask::to_date;
 mod encoding;
 pub(crate) use encoding::{convert_from, convert_to};
 mod xml;
