@@ -128,7 +128,7 @@ const CRATES: &[Crate] = &[
         .used_and_exposed_by(&["storage"]),
     member("json").used_by(&["row_format", "scalar", "sql", "sql_function"]),
     member("logger").used_by(&["engine", "server", "variable_types"]),
-    member("math"),
+    member("math").used_by(&["sql_function"]),
     member("number_parser"),
     member("path_utils"),
     member("uuid_generator").used_by(&["sql_function"]),
