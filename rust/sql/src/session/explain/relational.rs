@@ -84,6 +84,7 @@ fn integer(expr: &Expr) -> Option<String> {
 mod functions;
 
 pub(super) enum Terms {
+    ConstantLists(Vec<String>),
     Functions(functions::Labels),
     Records(super::records::Records),
     FunctionScan { name: String, alias: String, output: String, call: String },
@@ -154,6 +155,19 @@ impl Terms {
         verbose: bool,
     ) -> Option<Self> {
         if verbose {
+            if q.relations.is_empty() && q.filter.is_empty() && !q.projection.is_empty() {
+                let subjects = q.projection.iter().map(|target| {
+                    let Expr::Predicate(predicate) = &target.expression else { return None };
+                    let Predicate::Membership { subject, values, operator, .. } = predicate.as_ref() else { return None };
+                    if !matches!(codegen::key_comparison(*operator), Some(query::Comparison::Eq | query::Comparison::Ne))
+                        || !values.iter().all(|v| v.is_immutable() && !v.depends_on_row() && !v.uses_parameter())
+                    {
+                        return None;
+                    }
+                    resolver.plan_term(None, q, subject, false).ok()
+                }).collect::<Option<Vec<_>>>();
+                if let Some(subjects) = subjects { return Some(Self::ConstantLists(subjects)); }
+            }
             if let Some(scan) = Self::function_scan(resolver, q) { return Some(scan); }
             if let Some(r) = super::records::Records::capture(resolver, q) { return Some(Self::Records(r)); }
         }
@@ -432,10 +446,35 @@ impl Terms {
 
     pub(super) fn render(self, access: &Access<'_>, mut node: &Node) -> Option<Vec<String>> {
         let mut lines = vec![];
+        let root = node;
         while let Node::Projection { input, .. } = node {
             node = input
         }
         match self {
+            Self::ConstantLists(subjects) => {
+                let Node::Projection { expressions: plan::Projection::Expressions { items, .. }, input } = root
+                    else { return None };
+                if !matches!(input.as_ref(), Node::OneRow) || items.len() != subjects.len() { return None; }
+                let mut output = Vec::new();
+                for (item, subject) in items.iter().zip(subjects) {
+                    let plan::ProjectionItem::Compute { expr, .. } = item else { return None };
+                    let scalar::PhysicalExprKind::In { input, members, all, .. } = expr.kind() else { return None };
+                    let ty = input.result_type().builtin()?;
+                    ty.array_type()?;
+                    // Report the post-coercion values of the actual physical operands.
+                    let elements = members.iter().map(|member| {
+                        let value = member.evaluate(&[]).ok()?;
+                        if value.is_null() { return Some(None); }
+                        if member.result_type().builtin()? != ty { return None; }
+                        Some(Some(scalar::type_output(&value, ty).ok()?))
+                    }).collect::<Option<Vec<_>>>()?;
+                    let array = sql_types::postgres::Array::vector(1, elements).to_string().replace(char::from(39), "''");
+                    let op = if *all { "<> ALL" } else { "= ANY" };
+                    output.push(format!("({subject} {op} ('{array}'::{}[]))", ty.display_name()));
+                }
+                lines.push("Result".into());
+                lines.push(format!("  Output: {}", output.join(", ")));
+            }
             Self::Functions(labels) => return labels.render(node),
             Self::Records(records) => return records.render(node),
             Self::FunctionScan { name, alias, output, call } => {

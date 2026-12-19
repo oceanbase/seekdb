@@ -1,0 +1,9 @@
+QUERY PLAN
+Result
+  Output: (((random())::integer)::numeric = ANY ('{1,4,8.0}'::numeric[]))
+QUERY PLAN
+Result
+  Output: (random() <> ALL ('{1,4,NULL,8}'::double precision[]))
+QUERY PLAN
+Result
+  Output: (random() = ANY ('{0.25,0.5,0.75}'::double precision[])), (random() <> ALL ('{2,3}'::double precision[]))
