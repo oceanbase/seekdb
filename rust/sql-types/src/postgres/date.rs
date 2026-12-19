@@ -123,3 +123,49 @@ impl Date {
         text
     }
 }
+
+impl DateStyle {
+    /// A zone abbreviation describes the instant, including historical
+    /// local mean time. ISO instead prints the exact numerical offset.
+    pub fn timestamp(self, micros: i64, zone: Option<(i32, &str)>) -> Option<String> {
+        use std::fmt::Write;
+        const DAY: i64 = 86_400_000_000;
+        let local = micros.checked_add(i64::from(zone.map_or(0, |z| z.0)) * 1_000_000)?;
+        let date = Date::from_days(local.div_euclid(DAY).try_into().ok()?)?;
+        let (year, month, day) = date.calendar();
+        let display = if year <= 0 { 1 - year } else { year };
+        let time = super::time::Time { micros: local.rem_euclid(DAY), east: None };
+        let mut text = if let Self::Numeric { separator: '-', day_first } = self {
+            let weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+                [(date.days() + 4).rem_euclid(7) as usize];
+            let name = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+                [(month - 1) as usize];
+            if day_first {
+                format!("{weekday} {day:02} {name} {time} {display:04}")
+            } else {
+                format!("{weekday} {name} {day:02} {time} {display:04}")
+            }
+        } else {
+            let ymd = self.format(format!("{display:04}-{month:02}-{day:02}"));
+            format!("{ymd} {time}")
+        };
+        if let Some((east, name)) = zone {
+            if matches!(self, Self::Iso) {
+                let seconds = east.unsigned_abs();
+                text.push(if east < 0 { '-' } else { '+' });
+                write!(text, "{:02}", seconds / 3600).ok()?;
+                if seconds % 3600 != 0 {
+                    write!(text, ":{:02}", seconds / 60 % 60).ok()?;
+                }
+                if seconds % 60 != 0 {
+                    write!(text, ":{:02}", seconds % 60).ok()?;
+                }
+            } else {
+                text.push(' ');
+                text.push_str(name);
+            }
+        }
+        if year <= 0 { text.push_str(" BC"); }
+        Some(text)
+    }
+}

@@ -43,7 +43,8 @@ pub(super) fn convert(
     let delta = i64::from(offset) * 1_000_000;
     let shifted = if to_local { micros.checked_add(delta) } else { micros.checked_sub(delta) }
         .ok_or(Error::TemporalFieldOverflow)?;
-    values::CalendarDateTime::from_epoch(Some(shifted)).ok_or(Error::TemporalFieldOverflow)?;
+    sql_types::postgres::Date::from_days(shifted.div_euclid(86_400_000_000) as i32)
+        .ok_or(Error::TemporalFieldOverflow)?;
     Ok(ScalarValue::bigint(shifted))
 }
 
@@ -85,16 +86,21 @@ pub(crate) fn truncate(
                 .ok_or(Error::TemporalFieldOverflow)?,
             true,
         ),
-        unit @ ("month" | "months" | "quarter" | "quarters" | "year" | "years") => {
-            let mut first = values::CalendarDateTime::from_epoch(Some(floor(DAY)?))
-                .ok_or(Error::TemporalFieldOverflow)?;
-            first.date.day = 1;
-            first.date.month = match unit {
-                "year" | "years" => 1,
-                "quarter" | "quarters" => 1 + (first.date.month - 1) / 3 * 3,
-                _ => first.date.month,
+        unit @ ("month" | "months" | "quarter" | "quarters" | "year" | "years"
+              | "decade" | "decades" | "century" | "centuries" | "millennium" | "millennia") => {
+            use sql_types::postgres::Date;
+            let day = Date::from_days(wall.div_euclid(DAY) as i32).ok_or(Error::TemporalFieldOverflow)?;
+            let (y, m, _) = day.calendar();
+            let (year, month) = match unit {
+                "month" | "months" => (y, m),
+                "quarter" | "quarters" => (y, 1 + (m - 1) / 3 * 3),
+                "decade" | "decades" => (y.div_euclid(10) * 10, 1),
+                "century" | "centuries" => ((y - 1).div_euclid(100) * 100 + 1, 1),
+                "millennium" | "millennia" => ((y - 1).div_euclid(1000) * 1000 + 1, 1),
+                _ => (y, 1),
             };
-            (first.to_epoch()?.ok_or(Error::TemporalFieldOverflow)?, true)
+            let first = Date::from_calendar(year, month, 1).ok_or(Error::TemporalFieldOverflow)?;
+            (i64::from(first.days()).checked_mul(DAY).ok_or(Error::TemporalFieldOverflow)?, true)
         }
         _ => {
             return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
@@ -115,6 +121,7 @@ pub(crate) fn truncate(
     let shifted = truncated
         .checked_sub(i64::from(offset) * SECOND)
         .ok_or(Error::TemporalFieldOverflow)?;
-    values::CalendarDateTime::from_epoch(Some(shifted)).ok_or(Error::TemporalFieldOverflow)?;
+    sql_types::postgres::Date::from_days(shifted.div_euclid(86_400_000_000) as i32)
+        .ok_or(Error::TemporalFieldOverflow)?;
     Ok(ScalarValue::bigint(shifted))
 }

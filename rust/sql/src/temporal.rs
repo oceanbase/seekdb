@@ -94,6 +94,13 @@ impl StatementClock {
 }
 
 impl values::TimestampTimeZone for StatementClock {
+    fn abbreviation_at_utc(&self, seconds: i64) -> Option<String> {
+        match &self.0 {
+            variables::TimeZone::Named(zone) => zone.abbreviation_at_utc(seconds),
+            _ => self.0.wall_clock_zone(seconds).map(|(_, label)| label),
+        }
+    }
+
     fn offset_at_utc(&self, seconds: i64) -> Result<i32, values::Error> {
         match &self.0 {
             variables::TimeZone::Named(zone) => zone.offset_at_utc(seconds),

@@ -1,0 +1,13 @@
+--disable_query_log
+BEGIN;
+SET TIME ZONE 'America/Los_Angeles';
+SET DateStyle TO 'Postgres, MDY';
+SELECT date_trunc('month',date '2000-05-13') AS summer, date_trunc('year',date '1801-10-10') AS historical, date_trunc('century',date '0001-01-01 BC') AS before_era;
+SELECT date_trunc('century',date '0101-01-01 BC') AS c, date_trunc('millennium',date '1010-01-01 BC') AS m, date_trunc('decade',date '0001-12-31 BC') AS d;
+SELECT date '0001-01-01 BC'::timestamptz AS absolute, date '0001-01-01 BC'::timestamp AS wall, (date '0001-01-01 BC'::timestamptz)::date AS back;
+SET DateStyle TO 'Postgres, DMY';
+SELECT date '2023-05-04'::timestamp AS wall, date '2023-05-04'::timestamptz AS summer, date '2023-01-04'::timestamptz::text AS winter;
+SET DateStyle TO 'ISO, DMY';
+SELECT date '0001-01-01 BC'::timestamptz AS absolute, date '0001-01-01 BC'::timestamp AS wall;
+SELECT date 'infinity'::timestamptz AS future, date '-infinity'::timestamp AS past, timestamp 'infinity'::date AS far;
+ROLLBACK;

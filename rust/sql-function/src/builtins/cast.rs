@@ -372,8 +372,14 @@ fn render(
             if let Some(text) = Temporal::timestamp_infinity(n) {
                 return Ok(text.into());
             }
-            Temporal::DateTime(Some(n))
-                .iso_text()
+            use sql_types::postgres::DateStyle;
+            let style = context.map_or(DateStyle::Iso, |ctx| ctx.services.date_style());
+            let zone = context.and_then(|ctx| ctx.services.time_zone())
+                .filter(|_| source == Oid::TIMESTAMPTZ);
+            let seconds = n.div_euclid(1_000_000);
+            let name = zone.and_then(|tz| tz.abbreviation_at_utc(seconds)).unwrap_or_default();
+            let offset = zone.map(|tz| tz.offset_at_utc(seconds)).transpose()?;
+            style.timestamp(n, offset.map(|east| (east, name.as_str())))
                 .ok_or(FunctionError::InvalidTemporal)?
         }
         ScalarValueView::Signed { value: n, .. } if source == Oid::REGPROC => match context {
@@ -1054,30 +1060,12 @@ fn convert_representation(
             if target == source && result.typmod() == source_type.typmod() {
                 return Ok(value);
             }
-            if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ)
-                && target != Oid::DATE
-                && value
-                    .as_i64()?
-                    .and_then(Temporal::timestamp_infinity)
-                    .is_some()
-            {
-                return Ok(value);
+            if matches!(source, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
+                return super::clock::convert_calendar(
+                    value.as_i64()?.ok_or(FunctionError::InvalidTemporal)?, source, result, zone,
+                ).map(ScalarValue::bigint);
             }
-            let mut literal = if source == Oid::TIMESTAMPTZ && target != source {
-                let micros = value.as_i64()?.ok_or(FunctionError::InvalidTemporal)?;
-                let offset = zone
-                    .map(|z| z.offset_at_utc(micros.div_euclid(1_000_000)))
-                    .transpose()?
-                    .unwrap_or(0);
-                let local = micros
-                    .checked_add(i64::from(offset) * 1_000_000)
-                    .ok_or(FunctionError::TemporalFieldOverflow)?;
-                Temporal::DateTime(Some(local))
-                    .iso_text()
-                    .ok_or(FunctionError::InvalidTemporal)?
-            } else {
-                render(context, view, source)?
-            };
+            let mut literal = render(context, view, source)?;
             // PostgreSQL treats punctuation between date/time fields as
             // separators. Signs and decimal points start their own fields.
             let trimmed = temporal_fields(&literal);
@@ -1315,21 +1303,7 @@ fn convert_representation(
             Ok(ScalarValue::from_bytes(result, &[byte])?)
         }
         Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BPCHAR => {
-            let mut s = if source == Oid::TIMESTAMPTZ
-                && value
-                    .as_i64()?
-                    .and_then(Temporal::timestamp_infinity)
-                    .is_none()
-            {
-                let micros = value.as_i64()?.ok_or(FunctionError::InvalidTemporal)?;
-                let offset = zone
-                    .map(|z| z.offset_at_utc(micros.div_euclid(1_000_000)))
-                    .transpose()?
-                    .unwrap_or(0);
-                Temporal::timestamptz_text(micros, offset).ok_or(FunctionError::InvalidTemporal)?
-            } else {
-                render(context, view, source)?
-            };
+            let mut s = render(context, view, source)?;
             if source == Oid::BPCHAR && target != Oid::BPCHAR {
                 s.truncate(s.trim_end_matches(' ').len());
             }

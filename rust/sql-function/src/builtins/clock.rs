@@ -311,3 +311,58 @@ pub(super) fn geographic_zone(raw: &str) -> Result<Option<(&str, jiff::tz::TimeZ
     })?;
     Ok(Some((wall.trim_end(), zone)))
 }
+
+/// Cast dates and timestamps without a round trip through the session's
+/// display format. Only the transition between local and absolute time
+/// applies a time zone.
+pub(super) fn convert_calendar(
+    raw: i64,
+    source: Oid,
+    result: &sql_types::SqlType,
+    zone: Option<&dyn TimestampTimeZone>,
+) -> Result<i64, FunctionError> {
+    const DAY: i64 = 86_400 * SECOND;
+    let target = result.oid();
+    let range = FunctionError::TemporalFieldOverflow;
+    let mut micros = match (source, raw) {
+        (Oid::DATE, n) if n == i64::from(i32::MIN) => i64::MIN,
+        (Oid::DATE, n) if n == i64::from(i32::MAX) => i64::MAX,
+        (Oid::DATE, n) => n.checked_mul(DAY).ok_or(range)?,
+        _ => raw,
+    };
+    if values::Temporal::timestamp_infinity(micros).is_some() {
+        return Ok(if target != Oid::DATE {
+            micros
+        } else if micros < 0 {
+            i64::from(i32::MIN)
+        } else {
+            i64::from(i32::MAX)
+        });
+    }
+    if let Some(zone) = zone {
+        let seconds = micros.div_euclid(SECOND);
+        let adjustment = match (source == Oid::TIMESTAMPTZ, target == Oid::TIMESTAMPTZ) {
+            (true, false) => zone.offset_at_utc(seconds)?,
+            (false, true) => -zone.offset_at_local(seconds)?,
+            _ => 0,
+        };
+        micros = micros.checked_add(i64::from(adjustment) * SECOND)
+            .ok_or(FunctionError::TemporalFieldOverflow)?;
+    }
+    if target == Oid::DATE {
+        let days = micros.div_euclid(DAY);
+        sql_types::postgres::Date::from_days(days as i32).ok_or(FunctionError::TemporalFieldOverflow)?;
+        return Ok(days);
+    }
+    if (0..6).contains(&result.typmod()) {
+        let unit = 10_i128.pow(6 - result.typmod() as u32);
+        let epoch = 10_957 * i128::from(DAY);
+        let relative = i128::from(micros) - epoch;
+        let rounded = (relative + relative.signum() * (unit / 2)) / unit * unit;
+        micros = i64::try_from(rounded + epoch).map_err(|_| FunctionError::TemporalFieldOverflow)?;
+    }
+    sql_types::postgres::Date::from_days(micros.div_euclid(DAY) as i32)
+        .filter(|_| values::Temporal::timestamp_infinity(micros).is_none())
+        .ok_or(FunctionError::TemporalFieldOverflow)?;
+    Ok(micros)
+}

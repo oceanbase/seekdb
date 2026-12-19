@@ -272,8 +272,9 @@ fn encode_value(
         ScalarValueView::Signed{value:micros,..} if matches!(oid,Oid::TIMESTAMP|Oid::TIMESTAMPTZ)=>{
             let offset = if oid == Oid::TIMESTAMPTZ && format == FieldFormat::Text
                 && values::Temporal::timestamp_infinity(micros).is_none() {
-                Some(zone.offset_at_utc(micros.div_euclid(1_000_000))
-                    .map_err(|_| sql_error::invalid_row())?)
+                let seconds = micros.div_euclid(1_000_000);
+                let east = zone.offset_at_utc(seconds).map_err(|_| sql_error::invalid_row())?;
+                Some((east, zone.abbreviation_at_utc(seconds).unwrap_or_default()))
             } else {
                 None
             };
@@ -888,7 +889,7 @@ mod tests {
 }
 
 #[derive(Debug)]
-struct Timestamp(i64, Option<i32>);
+struct Timestamp(i64, Option<(i32, String)>);
 
 impl postgres_types::ToSql for Timestamp {
     fn to_sql(
@@ -924,34 +925,9 @@ impl pgwire::types::ToSqlText for Timestamp {
             output.extend_from_slice(text.as_bytes());
             return Ok(postgres_types::IsNull::No);
         }
-        if let Some(offset) = self.1 {
-            let text = values::Temporal::timestamptz_text(self.0, offset)
-                .ok_or("timestamp out of range")?;
-            output.extend_from_slice(text.as_bytes());
-            return Ok(postgres_types::IsNull::No);
-        }
-        if !options.date_style.starts_with("ISO") {
-            let local = chrono::DateTime::from_timestamp_micros(self.0).ok_or("timestamp out of range")?.naive_utc();
-            if options.date_style.starts_with("Postgres") {
-                let pattern = if options.date_style.ends_with("DMY") {
-                    "%a %d %b %H:%M:%S"
-                } else {
-                    "%a %b %d %H:%M:%S"
-                };
-                let fraction = self.0.rem_euclid(1_000_000);
-                let mut text = local.format(pattern).to_string();
-                if fraction != 0 {
-                    text.push_str(format!(".{fraction:06}").trim_end_matches('0'));
-                }
-                text.push_str(&local.format(" %Y").to_string());
-                output.extend_from_slice(text.as_bytes());
-                return Ok(postgres_types::IsNull::No);
-            }
-            return pgwire::types::ToSqlText::to_sql_text(&local, &Type::TIMESTAMP, output, options);
-        }
-        let text = values::Temporal::DateTime(Some(self.0))
-            .iso_text()
-            .ok_or("timestamp out of range")?;
+        let style = sql_types::postgres::DateStyle::parse(&options.date_style);
+        let zone = self.1.as_ref().map(|(offset, name)| (*offset, name.as_str()));
+        let text = style.timestamp(self.0, zone).ok_or("timestamp out of range")?;
         output.extend_from_slice(text.as_bytes());
         Ok(postgres_types::IsNull::No)
     }

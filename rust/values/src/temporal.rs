@@ -61,6 +61,7 @@ pub enum DateRepresentation {
 
 /// Resolve seconds east of UTC at an instant or at a local wall time.
 pub trait TimestampTimeZone {
+    fn abbreviation_at_utc(&self, seconds: i64) -> Option<String>;
     fn offset_at_utc(&self, seconds: i64) -> Result<i32, Error>;
     fn offset_at_local(&self, seconds: i64) -> Result<i32, Error>;
 }
@@ -79,6 +80,11 @@ fn zone_lookup_second(seconds: i64) -> i64 {
 }
 
 impl TimestampTimeZone for jiff::tz::TimeZone {
+    fn abbreviation_at_utc(&self, seconds: i64) -> Option<String> {
+        let instant = jiff::Timestamp::from_second(zone_lookup_second(seconds)).ok()?;
+        Some(self.to_offset_info(instant).abbreviation().into())
+    }
+
     fn offset_at_utc(&self, seconds: i64) -> Result<i32, Error> {
         let instant = jiff::Timestamp::from_second(zone_lookup_second(seconds)).map_err(|_| Error::InvalidTemporal)?;
         Ok(self.to_offset(instant).seconds())
