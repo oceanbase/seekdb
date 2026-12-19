@@ -18,6 +18,8 @@ mod comparison;
 mod xml;
 pub(crate) use xml::{xmlconcat2, xml_is_document};
 mod geometry;
+mod integer_format;
+pub(crate) use integer_format::format_integer;
 pub(crate) use geometry::*;
 pub(crate) mod numeric;
 mod postgres;

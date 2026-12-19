@@ -1,0 +1,12 @@
+even	away	carry	negative
+ 1.2e+02	 1.3e+02	 1.0e+03	-1.23e+04
+scaled	signed_scale	overflow	fits
+01200	 -3000	##.	1
+grouped	zero	optional	bracketed
+4,521.00	.00	4.00	<13>
+teen	second	roman	lower_case	bounds
+11TH	22nd	MMMCMXCIX	xlix	###############
+quoted	sign	leading	trailing
+税:12元	  -3	+034	 45-
+minimum
+-9223372036854775808
