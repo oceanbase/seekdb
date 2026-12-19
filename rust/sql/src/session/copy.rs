@@ -60,14 +60,14 @@ impl CopyRequest {
     }
 
     fn consume<W: executor::StatementWriter<Error = error::Error>>(
-        &self, source: &mut impl BufRead, writer: &mut W, target: &W::Storage,
+        &self, resolver: catalog::Resolver<'_, '_>, source: &mut impl BufRead, writer: &mut W, target: &W::Storage,
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
     ) -> error::Result<u64> {
         let Some(WriteOperation::Insert { rows, .. }) = &self.insert else {
             return Err(sql_error::invalid_row());
         };
         let mut count = 0;
-        text::read_rows(self, source, |values| {
+        text::read_rows(self, resolver, source, |values| {
             let (_, written) = executor::execute_insert(rows, values, writer, target, eval, control,
                 |writer, row| {
                     if let Some(predicate) = &self.predicate {
@@ -136,7 +136,11 @@ fn fields(schema: &[catalog_types::Column], table: &str, columns: &[parser::Node
         .into_iter()
         .map(|slot| {
             let logical = schema[slot].column_type.sql_type.clone();
-            let ty = logical.builtin().ok_or_else(sql_error::unsupported)?;
+            let ty = if logical.is_named_enum() {
+                logical.oid()
+            } else {
+                logical.builtin().ok_or_else(sql_error::unsupported)?
+            };
             Ok(Field { slot, ty, logical })
         })
         .collect()
@@ -314,13 +318,13 @@ impl Session {
                 let mut after = super::trigger::AfterQueue::default();
                 after.begin(writer, target, &events, pending)?;
                 let count = functions.evaluate(|eval| match target {
-                    Target::Table(table) => copy.consume(source, &mut writer.direct(), table, eval, control),
+                    Target::Table(table) => copy.consume(access.resolver()?, source, &mut writer.direct(), table, eval, control),
                     Target::View(view) => {
                         let mut rows = ViewRows {
                             action: None,
                             writer, access, checks: &[], eval, control, old: None, captured: &[],
                         };
-                        copy.consume(source, &mut rows, view, eval, control)
+                        copy.consume(access.resolver()?, source, &mut rows, view, eval, control)
                     }
                 })?;
                 after.submit(writer, target, &events, pending)?;

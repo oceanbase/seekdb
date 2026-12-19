@@ -308,6 +308,38 @@ CREATE TRIGGER after_copy AFTER INSERT ON copy_dispatch FOR EACH STATEMENT EXECU
 
 // Stored tables without a usable primary key keep a hidden heap locator.
 // Check the wire fields against their SQL columns for positional and named COPY.
+func TestCopyEnum(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "BEGIN; CREATE TYPE phase AS ENUM ('initial','in,progress','complete'); CREATE TABLE jobs (stage phase)").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := c.CopyFrom(ctx, strings.NewReader("\"in,progress\"\n"), "COPY jobs FROM STDIN CSV"); err != nil || tag.String() != "COPY 1" {
+		t.Fatalf("CSV input %v %v", tag, err)
+	}
+	for _, out := range []struct{ sql, data string }{
+		{"COPY jobs TO STDOUT", "in,progress\n"},
+		{"COPY jobs TO STDOUT CSV", "\"in,progress\"\n"},
+	} {
+		var data bytes.Buffer
+		tag, err := c.CopyTo(ctx, &data, out.sql)
+		if err != nil || tag.String() != "COPY 1" || data.String() != out.data {
+			t.Fatalf("%s returned %q %v %v", out.sql, data.String(), tag, err)
+		}
+	}
+	if _, err := c.Exec(ctx, "SAVEPOINT before_batch").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.CopyFrom(ctx, strings.NewReader("initial\nwrong\n"), "COPY jobs FROM STDIN")
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.Code != "22P02" || pg.Message != `invalid input value for enum phase: "wrong"` || pg.Where != `COPY jobs, line 2, column stage: "wrong"` {
+		t.Fatalf("unexpected COPY error %#v", err)
+	}
+	results, err := c.Exec(ctx, "ROLLBACK TO before_batch; SELECT stage FROM jobs; ROLLBACK").ReadAll()
+	if err != nil || len(results) != 3 || len(results[1].Rows) != 1 || string(results[1].Rows[0][0]) != "in,progress" {
+		t.Fatalf("COPY rollback returned %v %v", results, err)
+	}
+}
+
 func TestCopyHeapColumns(t *testing.T) {
 	ctx, c := connect(t)
 	_, err := c.Exec(ctx, "BEGIN; CREATE TABLE loads(id int, label text, present bool DEFAULT true)").ReadAll()

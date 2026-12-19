@@ -20,6 +20,7 @@ use values::ScalarValue;
 
 pub(super) fn read_rows(
     copy: &CopyRequest,
+    resolver: catalog::Resolver<'_, '_>,
     source: &mut impl BufRead,
     mut insert: impl FnMut(&[ScalarValue]) -> error::Result<()>,
 ) -> error::Result<u64> {
@@ -47,7 +48,8 @@ pub(super) fn read_rows(
         if std::mem::take(&mut header) { continue; }
         count += 1;
         values.clear();
-        if let Err(mut diagnostic) = parse(copy, &line, &mut values) {
+        if let Err(error) = parse(copy, resolver, &line, &mut values) {
+            let mut diagnostic = error.downcast::<Diagnostic>()?;
             let location = format!("COPY {}, line {}", copy.table.target().name(), count + u64::from(copy.header));
             let context = diagnostic
                 .context
@@ -74,7 +76,12 @@ pub(super) fn read_rows(
     Ok(count)
 }
 
-fn parse(copy: &CopyRequest, line: &[u8], values: &mut Vec<ScalarValue>) -> Result<(), Diagnostic> {
+fn parse(
+    copy: &CopyRequest,
+    resolver: catalog::Resolver<'_, '_>,
+    line: &[u8],
+    values: &mut Vec<ScalarValue>,
+) -> error::Result<()> {
     let mut rest = Some(line);
     if copy.fields.is_empty() && line.is_empty() {
         return Ok(());
@@ -121,6 +128,14 @@ fn parse(copy: &CopyRequest, line: &[u8], values: &mut Vec<ScalarValue>) -> Resu
                 ));
                 diagnostic
             };
+            if field.logical.is_named_enum() {
+                let member = match binding::catalog::enum_input(resolver, &field.logical, &text) {
+                    Ok(member) => member,
+                    Err(error) => return Err(annotate(error.downcast::<Diagnostic>()?).into()),
+                };
+                values.push(ScalarValue::named_enum(&field.logical, member).map_err(scalar::Error::from)?);
+                continue;
+            }
             let value = scalar::postgres_input(text, field.ty, field.logical.typmod()).map_err(|error| {
                 annotate(match error {
                     scalar::Error::Function(report) => *report,
@@ -139,7 +154,7 @@ fn parse(copy: &CopyRequest, line: &[u8], values: &mut Vec<ScalarValue>) -> Resu
         return Err(Diagnostic::error(
             SqlState::BAD_COPY_FILE_FORMAT,
             "extra data after last expected column",
-        ));
+        ).into());
     }
     Ok(())
 }
@@ -195,11 +210,18 @@ pub(super) fn write_row(copy: &CopyRequest, row: &[ScalarValue], output: &mut im
             v if field.ty == Oid::BOOL => {
                 output.write_all(if v.as_i64().map_err(scalar::Error::from)?==Some(0) { b"f" } else { b"t" })?
             }
-            value if copy.csv => {
-                csv::write_field(scalar::postgres_text(value, field.ty)?.as_bytes(), output)?;
-            }
             value => {
-                for byte in scalar::postgres_text(value, field.ty)?.bytes() {
+                let text = if field.logical.is_named_enum() {
+                    value.view(&field.logical).and_then(|v| v.named_enum_label())
+                        .map_err(scalar::Error::from)?.to_owned()
+                } else {
+                    scalar::postgres_text(value, field.ty)?
+                };
+                if copy.csv {
+                    csv::write_field(text.as_bytes(), output)?;
+                    continue;
+                }
+                for byte in text.bytes() {
                     output.write_all(match byte {
                         b'\n' => br"\n",
                         b'\t' => br"\t",
