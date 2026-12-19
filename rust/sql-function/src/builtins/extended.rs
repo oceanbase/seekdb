@@ -390,6 +390,13 @@ pub(crate) fn md5(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     )))
 }
 
+pub(crate) fn hash_int4(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let value = call.value(0)?.as_i64()?.ok_or(Error::TypeMismatch)?;
+    let word = i32::try_from(value).map_err(|_| Error::TypeMismatch)?;
+    let hash = sql_types::postgres::hash_bytes_extended(&word.to_le_bytes(), 0);
+    Ok(ScalarValue::integer(hash as i32))
+}
+
 pub(crate) fn hash_text(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let bytes = call.value(0)?.as_bytes()?.ok_or(Error::TypeMismatch)?;
     let hash = sql_types::postgres::hash_bytes_extended(bytes, 0);

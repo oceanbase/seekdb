@@ -113,6 +113,7 @@ macro_rules! builtin_procedures {
             // Catalog, sequence, and session routines
             MD5_TEXT = 2311: md5(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(md5);
             MD5_BYTEA = 2321: md5(BYTEA) -> TEXT, null Strict, Immutable, Propagate, scalar(md5);
+            HASHINT4 = 450: hashint4(INT4) -> INT4, null Strict, Immutable, Propagate, scalar(hash_int4);
             HASHTEXT = 400: hashtext(TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(hash_text);
             HASHTEXTEXTENDED = 448: hashtextextended(TEXT, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(hash_text_extended);
             PG_SLEEP = 2626: pg_sleep(FLOAT8) -> VOID, null Strict, Volatile, Propagate, scalar(sleep);

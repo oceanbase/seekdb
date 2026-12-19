@@ -275,6 +275,23 @@ impl Session {
         }
         let mut args = Vec::with_capacity(syntax.args.len());
         for (_, node) in &syntax.args {
+            // An internal function can name a shell before CREATE TYPE
+            // supplies its storage. Only a known implementation can supply
+            // the missing physical representation during body analysis.
+            if syntax.args.len() == 1 && syntax.body.as_ref().is_some_and(|body|
+                body.internal && body.source == b"hashint4" && !body.returns_set)
+            {
+                if let Some(id) = crate::ddl::declared_type_oid(resolver, node)? {
+                    if let Some(row) = resolver.type_definition(id)?.filter(|r| r.is_base_definition() && r.typisdefined == 0) {
+                        let mut notice = super::super::Notice::new("NOTICE", SqlState::SUCCESSFUL_COMPLETION,
+                            format!("argument type {} is only a shell", row.typname));
+                        notice.position = Some(node.span().start + 1);
+                        notices.0.push(notice);
+                        args.push(sql_types::SqlType::domain(id, Oid::INT4.sql_type()).ok_or_else(sql_error::unsupported)?);
+                        continue;
+                    }
+                }
+            }
             if syntax.if_exists && !super::type_drop::signature_exists(resolver, node, notices)? {
                 return Ok(drop_tag);
             }
@@ -507,6 +524,8 @@ impl Session {
             let inputs = args.iter().map(|ty| ty.oid()).collect::<Vec<_>>();
             let expression = match (body.source, inputs.as_slice(), result.oid()) {
                 (b"lower", [_], Oid::TEXT) if args[0].base_type().oid() == Oid::TEXT => "SELECT lower($1)",
+                (b"hashint4", [_], Oid::INT4) if args[0].base_type().oid() == Oid::INT4 =>
+                    "SELECT pg_catalog.hashint4($1)",
                 (b"int4eq", [Oid::INT4, Oid::INT4], Oid::BOOL) => "SELECT $1 = $2",
                 (b"int4lt", [Oid::INT4, Oid::INT4], Oid::BOOL) => "SELECT $1 < $2",
                 (name, [a,b], Oid::BOOL) if a == b && a == &Oid::INT4_ARRAY => match name {
