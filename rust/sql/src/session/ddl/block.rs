@@ -1115,6 +1115,9 @@ impl Session {
                         return Err(sql_error::syntax());
                     }
                     let mut state = sqlstate.as_deref().map(exception_state).transpose()?;
+                    // A named condition defaults to its name. A format string
+                    // has already supplied the message and cannot be replaced.
+                    let mut has_message = sqlstate.is_none();
                     let mut constraint = None;
                     for (key, expr) in options {
                         let Datum::Text(value) = self.block_query(&access, expr, frame, control)? else {
@@ -1122,6 +1125,10 @@ impl Session {
                                 "RAISE statement option cannot be null").into());
                         };
                         match key.as_str() {
+                            "message" if !has_message => {
+                                text = value;
+                                has_message = true;
+                            }
                             "errcode" if state.is_none() => state = Some(exception_state(&value)?),
                             "constraint" if constraint.is_none() => constraint = Some(value),
                             _ => return Err(sql_error::syntax()),

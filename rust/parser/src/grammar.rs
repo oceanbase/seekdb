@@ -3395,9 +3395,11 @@ peg::parser! {
                 / kw("exception") { RaiseLevel::Exception } / kw("info") { RaiseLevel::Info }
                 / kw("warning") { RaiseLevel::Warning })?
               message:(code:block_sqlstate() { (code.as_bytes().to_vec(), Some(code)) }
-                / value:string() { (value.as_text().to_vec(), None) })
+                / value:string() { (value.as_text().to_vec(), None) }
+                / !kw("using") condition:ident() { (condition.text.as_bytes().to_vec(), Some(condition.text)) })
               arguments:("," _ value:$(expr(level+1)) { value.trim_ascii().to_vec() })*
-              options:(kw("using") pairs:((name:(kw("errcode") { "errcode" } / kw("constraint") { "constraint" })
+              options:(kw("using") pairs:((name:(kw("errcode") { "errcode" } / kw("constraint") { "constraint" }
+                  / kw("message") { "message" })
                   ("=" / ":=") _ value:$(expr(level+1)) { (name.to_owned(), [b"SELECT ".as_slice(),value].concat()) }) ++ ("," _)) { pairs })? {
                 BlockStatement::Raise { offset, level:severity.unwrap_or(RaiseLevel::Exception), sqlstate:message.1,
                     format:message.0, arguments, options:options.unwrap_or_default() }
