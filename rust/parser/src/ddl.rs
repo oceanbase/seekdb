@@ -1525,6 +1525,7 @@ impl Node {
     pub fn range_option(&self) -> Option<RangeOption<'_>> {
         Some(match self.kind {
             Kind::RangeSubtype => RangeOption::Subtype(&self.children[0]),
+            Kind::RangeSubtypeDiff => RangeOption::SubtypeDiff(TableNameSyntax::from_relation(&self.children[0])),
             Kind::RangeOperatorClass => RangeOption::OperatorClass(TableNameSyntax::from_relation(&self.children[0])),
             Kind::RangeCollation => RangeOption::Collation(TableNameSyntax::from_relation(&self.children[0])),
             Kind::MultirangeName => RangeOption::Multirange(TableNameSyntax::from_relation(&self.children[0])),
@@ -3109,6 +3110,7 @@ pub enum SupportCommand<'a> {
 
 pub enum RangeOption<'a> {
     Subtype(&'a Node),
+    SubtypeDiff(TableNameSyntax<'a>),
     OperatorClass(TableNameSyntax<'a>),
     Collation(TableNameSyntax<'a>),
     Multirange(TableNameSyntax<'a>),

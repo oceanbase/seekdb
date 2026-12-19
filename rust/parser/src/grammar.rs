@@ -2384,6 +2384,7 @@ peg::parser! {
                 Node::new(Kind::RangeSubtype, vec![ty]).at(start, end)
             }
             / start:position!() kind:(kw("subtype_opclass") { Kind::RangeOperatorClass }
+                / kw("subtype_diff") { Kind::RangeSubtypeDiff }
                 / kw("collation") { Kind::RangeCollation }
                 / kw("multirange_type_name") { Kind::MultirangeName })
                 "=" _ name:relation_name() end:position!() {?

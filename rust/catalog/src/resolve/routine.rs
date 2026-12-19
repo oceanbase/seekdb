@@ -300,6 +300,14 @@ impl Resolver<'_, '_> {
             .collect())
     }
 
+    pub fn routine_result_and_volatility(
+        self,
+        oid: Oid,
+    ) -> Result<(Oid, sql_types::postgres::routines::Volatility)> {
+        let row = self.reader.require::<Proc>(oid)?;
+        Ok((row.prorettype, row.provolatile))
+    }
+
     pub fn routine_kind(self, oid: Oid) -> Result<ProcedureKind> {
         Ok(self.reader.require::<Proc>(oid)?.prokind)
     }

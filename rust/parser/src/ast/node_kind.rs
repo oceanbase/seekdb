@@ -439,6 +439,7 @@ pub enum NodeKind {
     CreateEnum,
     CreateRange,
     RangeSubtype,
+    RangeSubtypeDiff,
     RangeOperatorClass,
     RangeCollation,
     MultirangeName,

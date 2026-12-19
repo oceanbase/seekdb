@@ -767,8 +767,16 @@ impl Reader<'_> {
                 self.require::<Collation>(range.rngcollation)?;
             }
             for routine in [range.rngconstruct2, range.rngconstruct3, range.rngmltconstruct0,
-                range.rngmltconstruct1, range.rngmltconstruct2, range.rngcanonical, range.rngsubdiff] {
+                range.rngmltconstruct1, range.rngmltconstruct2, range.rngcanonical] {
                 ensure(routine == Oid::INVALID)?;
+            }
+            if range.rngsubdiff != Oid::INVALID {
+                let proc = self.require::<Proc>(range.rngsubdiff)?;
+                ensure(proc.prorettype == Oid::FLOAT8
+                    && proc.proargtypes == format!("{} {}", base.oid, base.oid))?;
+                if proc.oid >= first {
+                    ensure(edges.remove(&edge(Address::row_type(main.oid), Address::procedure(proc.oid), Normal)))?;
+                }
             }
             if base.oid >= first {
                 ensure(edges.remove(&edge(Address::row_type(main.oid), Address::row_type(base.oid), Normal)))?;
