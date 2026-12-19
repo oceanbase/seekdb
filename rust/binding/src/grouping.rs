@@ -98,6 +98,9 @@ impl<'sql> GroupingInput<'sql> {
                 GroupKey::Position(position) => {
                     let index = usize::try_from(*position).unwrap_or(0).wrapping_sub(1);
                     let Some(column) = projection.get(index) else {
+                        if context.catalog_types {
+                            return Err(crate::diagnostic::sort_position("GROUP BY", *position, sort.expression.span().start));
+                        }
                         return Err(LookupError::UnknownColumn(
                             position.to_string().into_bytes(),
                             ColumnScope::Group,
@@ -213,6 +216,7 @@ pub(crate) fn bind_column_reference(
             return Err(LookupError::AmbiguousColumn(
                 qualified_name(path, 0, context),
                 location,
+                Some(path[0].span().start),
             ).into());
         }
         value.ok_or_else(unknown)

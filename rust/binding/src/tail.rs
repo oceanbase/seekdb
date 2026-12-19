@@ -122,7 +122,7 @@ impl<T> SortInput<T> {
 }
 
 enum OrderInput<'sql> {
-    Position(i32),
+    Position(i64, usize),
     Expression(OperandInput<'sql>),
 }
 
@@ -150,7 +150,7 @@ impl<'sql> TailInput<'sql> {
                     if scope == TailScope::Write {
                         return None;
                     }
-                    OrderInput::Position(literal.integer as i32)
+                    OrderInput::Position(literal.integer as i64, sort.expression.span().start)
                 }
                 Some(literal)
                     if literal.kind == LiteralKind::Placeholder
@@ -208,9 +208,12 @@ impl<'sql> TailInput<'sql> {
         let mut order = Vec::with_capacity(self.order.len());
         for key in &self.order {
             let expression = match &key.value {
-                OrderInput::Position(pos) => {
+                OrderInput::Position(pos, offset) => {
                     let index = (*pos as usize).wrapping_sub(1);
                     let Some(column) = output.get(index) else {
+                        if context.catalog_types {
+                            return Err(crate::diagnostic::sort_position("ORDER BY", *pos, *offset));
+                        }
                         return Err(LookupError::UnknownColumn(pos.to_string().into_bytes(),
                             ColumnScope::Order, None).into());
                     };
@@ -361,8 +364,7 @@ fn find_output_column(
             {
                 return Ok(OutputReference::NeedsParameterEquality);
             }
-            return Err(LookupError::AmbiguousColumn(name.to_vec(),
-                location).into());
+            return Err(LookupError::AmbiguousColumn(name.to_vec(), location, None).into());
         }
     }
     let found = first.or_else(|| {

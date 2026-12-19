@@ -131,6 +131,13 @@ pub(crate) fn generated_insert(table: &[u8], column: &[u8], catalog_types: bool)
     report.into()
 }
 
+pub(crate) fn sort_position(clause: &str, position: i64, offset: usize) -> error::Error {
+    Diagnostic::error(
+        SqlState::INVALID_COLUMN_REFERENCE,
+        format!("{clause} position {position} is not in select list"),
+    ).at_offset(offset).into()
+}
+
 pub(crate) fn grouping() -> error::Error {
     Diagnostic::error(
         SqlState::GROUPING_ERROR,

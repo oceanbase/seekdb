@@ -213,6 +213,7 @@ impl DuplicateKeyScope<'_, '_> {
             return Err(LookupError::AmbiguousColumn(
                 name.to_vec(),
                 ColumnScope::FieldList,
+                Some(path[0].span().start),
             ));
         }
         match target_scope() {

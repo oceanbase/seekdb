@@ -36,7 +36,7 @@ pub(crate) enum LookupError {
     #[error("unresolved column in {1:?}")]
     UnknownColumn(Vec<u8>, ColumnScope, Option<usize>),
     #[error("ambiguous column in {1:?}")]
-    AmbiguousColumn(Vec<u8>, ColumnScope),
+    AmbiguousColumn(Vec<u8>, ColumnScope, Option<usize>),
     #[error("missing column of a resolved table")]
     MissingField(Vec<u8>, usize),
     #[error("ambiguous table")]
@@ -71,10 +71,13 @@ pub(crate) fn finish_lookup(error: error::Error) -> error::Error {
             SqlState::UNDEFINED_COLUMN,
             format!("column {} does not exist", String::from_utf8_lossy(&name)),
         ).at_offset(offset).into(),
-        Ok(LookupError::AmbiguousColumn(name, _)) => Diagnostic::error(
-            SqlState::AMBIGUOUS_COLUMN,
-            format!("column reference \"{}\" is ambiguous", String::from_utf8_lossy(&name)),
-        ).into(),
+        Ok(LookupError::AmbiguousColumn(name, _, offset)) => crate::diagnostic::locate(
+            Diagnostic::error(
+                SqlState::AMBIGUOUS_COLUMN,
+                format!("column reference \"{}\" is ambiguous", String::from_utf8_lossy(&name)),
+            ).into(),
+            offset,
+        ),
         Ok(LookupError::AmbiguousTable(name)) => Diagnostic::error(
             SqlState::AMBIGUOUS_ALIAS,
             format!("table reference \"{}\" is ambiguous", String::from_utf8_lossy(&name)),
@@ -598,7 +601,7 @@ pub(crate) fn unique<T>(
         .next()
         .ok_or_else(|| LookupError::UnknownColumn(name(), location, offset))?;
     if matches.next().is_some() {
-        return Err(LookupError::AmbiguousColumn(name(), location));
+        return Err(LookupError::AmbiguousColumn(name(), location, offset));
     }
     Ok(first)
 }

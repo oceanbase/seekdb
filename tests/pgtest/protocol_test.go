@@ -943,3 +943,20 @@ func TestHiddenRelation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSortReferences(t *testing.T) {
+	ctx, c := connect(t)
+	for _, tc := range []struct {
+		sql, state, token string
+	}{
+		{"SELECT 1 GROUP BY 4", "42P10", "4"},
+		{"SELECT 1 ORDER BY 2", "42P10", "2"},
+		{"SELECT count(*) FROM (VALUES(1)) r(b), (VALUES(2)) s(b) GROUP BY b ORDER BY b", "42702", "b"},
+	} {
+		_, err := c.Exec(ctx, tc.sql).ReadAll()
+		var report *pgconn.PgError
+		if !errors.As(err, &report) || report.Code != tc.state || report.Position != int32(strings.LastIndex(tc.sql, tc.token)+1) {
+			t.Fatalf("%s returned %#v", tc.sql, report)
+		}
+	}
+}

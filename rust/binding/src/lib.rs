@@ -792,6 +792,13 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     };
     let Some((grouping, having, tail::BoundTail { order, limit })) =
         (|| -> error::Result<_> {
+            // PostgreSQL resolves ordering expressions before grouping keys.
+            let order_first = if context.catalog_types {
+                let Some(bound) = tail.bind(&output, context, catalog)? else { return Ok(None) };
+                Some(bound)
+            } else {
+                None
+            };
             let grouping = if let Some(grouping) = grouping {
                 let Some(grouping) = grouping.bind(&output, context, catalog)? else {
                     return Ok(None);
@@ -810,8 +817,12 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             let Some(having) = having.bind(&output, context, ColumnScope::Having, catalog)? else {
                 return Ok(None);
             };
-            let Some(mut tail) = tail.bind(&output, context, catalog)? else {
-                return Ok(None);
+            let mut tail = match order_first {
+                Some(bound) => bound,
+                None => {
+                    let Some(bound) = tail.bind(&output, context, catalog)? else { return Ok(None) };
+                    bound
+                }
             };
             if query.distinct_on().len() > 0 {
                 let Some(keys) = tail::TailInput::read(query.distinct_on(), None, context, tail::TailScope::Select)
