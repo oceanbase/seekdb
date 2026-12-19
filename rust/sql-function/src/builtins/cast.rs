@@ -563,6 +563,11 @@ pub fn convert_value(
             .services
             .call(SessionFunction::ObjectId(target), &[value]);
     }
+    if target == Oid::TEXT_ARRAY && source_type.enum_element().is_some() {
+        let raw = std::str::from_utf8(value.as_bytes()?.ok_or(FunctionError::InvalidText)?)
+            .map_err(|_| FunctionError::InvalidText)?;
+        return Ok(text(source_type.enum_array_text(raw).ok_or(FunctionError::InvalidText)?));
+    }
     if target == Oid::REGTYPE_ARRAY && source == Oid::TEXT_ARRAY {
         let raw = std::str::from_utf8(value.as_bytes()?.ok_or(FunctionError::InvalidText)?)
             .map_err(|_| FunctionError::InvalidText)?;

@@ -500,6 +500,11 @@ pub(crate) fn coerce(
         if value.sql_type().as_ref() == Some(&target) { return Ok(value); }
         return coerce(catalog, value, target.base_type().clone(), context);
     }
+    if context == Coercion::Explicit && target.oid() == Oid::TEXT_ARRAY
+        && value.try_return_type().is_some_and(|ty| ty.enum_element().is_some())
+    {
+        return call(Function::Cast, vec![value], target);
+    }
     let path = conversion_path(catalog, &value, target.oid(), context)?;
     let rule = match path {
         Some(resolve::ConversionPath::Catalog(rule)) => Some(rule),
