@@ -259,7 +259,16 @@ fn resolve_registered_signatures_and_transactional_catalog_changes() -> error::R
             // have value codecs. Record-returning functions expose OUT fields.
             if selected.executable {
                 assert!(entry.result.supports_value() || entry.result == Oid::RECORD, "{entry:?}");
-                assert!(entry.args.iter().all(|argument| argument.supports_value()), "{entry:?}");
+                for &argument in entry.args {
+                    if argument == Oid::RECORD {
+                        // RECORD arguments are bound with the caller's row descriptor.
+                        let record = ::sql_types::SqlType::anonymous_record(vec![("n".into(), Oid::INT4.sql_type())]).unwrap();
+                        assert_eq!(record.oid(), argument);
+                        assert!(record.supports_value() && record.record_fields().is_some());
+                    } else {
+                        assert!(argument.supports_value(), "{entry:?}");
+                    }
+                }
             }
         }
     }
