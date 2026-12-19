@@ -1189,7 +1189,7 @@ impl PhysicalExpr {
         &self,
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
-    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, Error> {
+    ) -> Result<SetRows, Error> {
         self.evaluate_set_with_values(context.outer.unwrap_or_default(), parameters, context)
     }
 
@@ -1198,7 +1198,7 @@ impl PhysicalExpr {
         inputs: &[ScalarValue],
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
-    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, Error> {
+    ) -> Result<SetRows, Error> {
         let set = match self.kind() {
             PhysicalExprKind::Call { function, arguments, .. } =>
                 function.row_function().map(|function| (function, arguments.as_ref())),
@@ -1209,7 +1209,7 @@ impl PhysicalExpr {
         };
         let Some((function, arguments)) = set else {
             let value = self.evaluate_with_values(inputs, parameters, context)?;
-            return Ok(Box::new(std::iter::once(vec![value])));
+            return Ok(Box::new(std::iter::once(Ok(vec![value]))));
         };
         let args = arguments
             .iter()
@@ -1220,9 +1220,10 @@ impl PhysicalExpr {
                 return Ok(Box::new(std::iter::empty()));
             }
             let row = vec![ScalarValue::NULL; function.output_fields().len()];
-            return Ok(Box::new(std::iter::once(row)));
+            return Ok(Box::new(std::iter::once(Ok(row))));
         }
-        Ok(context.functions.services.call_set(function, &args)?)
+        let rows = context.functions.services.call_set(function, &args)?;
+        Ok(Box::new(rows.map(|row| row.map_err(Error::from))))
     }
 
     pub fn evaluate_without_row(&self, parameters: &[ScalarValue], context: EvalContext<'_>) -> Result<ScalarValue, Error> {
@@ -1770,3 +1771,6 @@ pub fn matches_filter(
 
 #[cfg(test)]
 mod tests;
+
+/// Rows are evaluated on demand; the next value can fail after startup.
+pub type SetRows = Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Error>>>;

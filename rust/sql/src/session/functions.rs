@@ -1223,8 +1223,13 @@ impl ExecutionServices for Calls<'_> {
     }
 
     fn call_set(&self, function: SessionFunction, arguments: &[ScalarValue])
-        -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, FunctionError> {
-        self.invoke_set(function, arguments).map_err(|error| self.service_failure(error.into()))
+        -> Result<sql_function::SetRows, FunctionError> {
+        if let SessionFunction::TimestampSeries { zoned } = function {
+            let clock = zoned.then(|| Box::new(self.clock.clone()) as Box<dyn values::TimestampTimeZone>);
+            return sql_function::timestamp_series(arguments, clock);
+        }
+        let rows = self.invoke_set(function, arguments).map_err(|error| self.service_failure(error.into()))?;
+        Ok(Box::new(rows.map(Ok)))
     }
 
     fn transaction_micros(&self) -> Option<i64> {

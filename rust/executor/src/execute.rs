@@ -449,7 +449,7 @@ fn instantiate_node<R: StatementReader>(
             send_rows(
                 Scan(|| {
                     check()?;
-                    Ok(rows.next())
+                    Ok(rows.next().transpose()?)
                 }),
                 run,
             )
@@ -1168,13 +1168,14 @@ fn function_rows(
     ordinality: bool,
     parameters: &[ScalarValue],
     eval: EvalContext<'_>,
-) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, scalar::Error> {
+) -> Result<scalar::SetRows, scalar::Error> {
     let rows = function.evaluate_set(parameters, eval)?;
     if !ordinality {
         return Ok(rows);
     }
-    Ok(Box::new((1_i64..).zip(rows).map(|(number, mut row)| {
+    Ok(Box::new((1_i64..).zip(rows).map(|(number, row)| {
+        let mut row = row?;
         row.push(ScalarValue::bigint(number));
-        row
+        Ok(row)
     })))
 }

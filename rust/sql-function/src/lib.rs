@@ -49,4 +49,6 @@ pub mod test_support;
 #[cfg(test)]
 mod tests;
 
+pub type SetRows = Box<dyn Iterator<Item = Result<Vec<values::ScalarValue>, FunctionError>>>;
+pub use builtins::timestamp_ops::timestamp_series;
 pub use builtins::extended::{interval, make_interval, regexp_replace};

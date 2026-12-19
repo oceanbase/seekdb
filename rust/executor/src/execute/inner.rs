@@ -511,11 +511,11 @@ enum Rows<'a, C> {
     Scan(C),
     Matches(&'a RowLayout, std::slice::Iter<'a, Entry>),
     Union(&'a RowLayout, Vec<&'a [Entry]>),
-    Generated(&'a RowLayout, Box<dyn Iterator<Item = Vec<ScalarValue>>>, Option<Vec<ScalarValue>>),
+    Generated(&'a RowLayout, scalar::SetRows, Option<Vec<ScalarValue>>),
     Saved(&'a RowLayout, std::slice::Iter<'a, Vec<ScalarValue>>),
 }
 
-impl<C: Cursor> Cursor for Rows<'_, C> {
+impl<C: Cursor> Cursor for Rows<'_, C> where C::Error: From<scalar::Error> {
     type Error = C::Error;
 
     fn advance(&mut self) -> Result<Option<impl RowAccess + '_>, C::Error> {
@@ -534,7 +534,7 @@ impl<C: Cursor> Cursor for Rows<'_, C> {
             }
             Self::Scan(cursor) => Ok(cursor.advance()?.map(Item::Scan)),
             Self::Generated(layout, rows, current) => {
-                *current = rows.next();
+                *current = rows.next().transpose()?;
                 Ok(current.as_ref().map(|row| Item::Saved(layout, row)))
             }
             Self::Saved(layout, rows) => Ok(rows.next().map(|row| Item::Saved(layout, row))),

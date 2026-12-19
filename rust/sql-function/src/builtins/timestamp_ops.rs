@@ -153,3 +153,56 @@ pub(crate) fn age(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         time.rem_euclid(timestamp::DAY) * i64::from(sign),
     )))
 }
+
+/// A series owns the zone snapshot and advances by one calendar step per
+/// request. It can have an infinite bound, and an overflow during a later
+/// step is an execution error rather than end of input.
+pub fn timestamp_series(
+    arguments: &[ScalarValue],
+    mut zone: Option<Box<dyn TimestampTimeZone>>,
+) -> Result<crate::SetRows, Error> {
+    let [start, end, step, rest @ ..] = arguments else {
+        return Err(Error::InvalidProgram);
+    };
+    let raw = |value: &ScalarValue| -> Result<String, Error> {
+        Ok(
+            std::str::from_utf8(value.as_bytes()?.ok_or(Error::TypeMismatch)?)
+                .map_err(|_| Error::InvalidText)?
+                .to_owned(),
+        )
+    };
+    let mut current = start.as_i64()?.ok_or(Error::TypeMismatch)?;
+    let end = end.as_i64()?.ok_or(Error::TypeMismatch)?;
+    let span = interval::parse(&raw(step)?)?;
+    if let [name] = rest {
+        zone = Some(Box::new(super::extended::time_zone::named_zone(&raw(
+            name,
+        )?)?));
+    }
+    let invalid = |message| {
+        Error::Function(Box::new(Diagnostic::error(
+            SqlState::INVALID_PARAMETER_VALUE,
+            message,
+        )))
+    };
+    if interval::infinity(&span).is_some() {
+        return Err(invalid("step size cannot be infinite"));
+    }
+    let width = (i128::from(span.months) * 30 + i128::from(span.days)) * i128::from(timestamp::DAY)
+        + i128::from(span.microseconds);
+    if width == 0 {
+        return Err(invalid("step size cannot equal zero"));
+    }
+    let step = step.clone();
+    Ok(Box::new(std::iter::from_fn(move || {
+        if (width > 0 && current > end) || (width < 0 && current < end) {
+            return None;
+        }
+        let value = ScalarValue::bigint(current);
+        let next = super::extended::shift_timestamp(&value, &step, false, zone.as_deref());
+        Some(next.and_then(|n| {
+            current = n.as_i64()?.ok_or(Error::TypeMismatch)?;
+            Ok(vec![value])
+        }))
+    })))
+}

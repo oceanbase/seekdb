@@ -16,7 +16,7 @@ use scalar::{Error, EvalContext, PhysicalExpr};
 use std::sync::Arc;
 use values::ScalarValue;
 
-type SetRows = Box<dyn Iterator<Item = Vec<ScalarValue>>>;
+use scalar::SetRows;
 
 /// Each input row owns one cursor per set-valued target. A short set supplies
 /// NULL until the longest one ends. An empty group produces no output rows.
@@ -51,7 +51,7 @@ impl Expansion {
         let mut row = vec![ScalarValue::NULL; targets.len()];
         let mut produced = false;
         for (slot, rows) in &mut self.sets {
-            if let Some(mut item) = rows.next() {
+            if let Some(mut item) = rows.next().transpose()? {
                 row[*slot] = if let Some(fields) = targets[*slot].result_type().record_fields() {
                     if fields.len() != item.len() { return Err(Error::InvalidRow); }
                     let types = fields.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>();

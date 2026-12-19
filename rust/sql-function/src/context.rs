@@ -48,7 +48,7 @@ pub trait ExecutionServices {
         &self,
         _function: SessionFunction,
         _arguments: &[ScalarValue],
-    ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, FunctionError> {
+    ) -> Result<crate::SetRows, FunctionError> {
         Err(FunctionError::MissingInput)
     }
     fn serial_sequence(&self, _table: &str, _column: &str) -> Result<ScalarValue, FunctionError> {

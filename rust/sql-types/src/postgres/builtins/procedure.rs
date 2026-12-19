@@ -413,6 +413,9 @@ macro_rules! builtin_procedures {
             BTRIM_TEXT = 885: btrim(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(btrim_text);
             STARTS_WITH = 3696: starts_with(TEXT, TEXT) -> BOOL, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StartsWith);
             REPLACE = 2087: replace(TEXT, TEXT, TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Replace);
+            SERIES_TIMESTAMP = 938: generate_series(TIMESTAMP, TIMESTAMP, INTERVAL) -> TIMESTAMP, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TimestampSeries { zoned: false });
+            SERIES_TIMESTAMPTZ = 939: generate_series(TIMESTAMPTZ, TIMESTAMPTZ, INTERVAL) -> TIMESTAMPTZ, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TimestampSeries { zoned: true });
+            SERIES_TIMESTAMPTZ_ZONE = 6274: generate_series(TIMESTAMPTZ, TIMESTAMPTZ, INTERVAL, TEXT) -> TIMESTAMPTZ, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TimestampSeries { zoned: true });
             GENERATE_SERIES_STEP = 1066: generate_series(INT4, INT4, INT4) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSeries);
             GENERATE_SERIES = 1067: generate_series(INT4, INT4) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSeries);
             GENERATE_SERIES_BIGINT_STEP = 1068: generate_series(INT8, INT8, INT8) -> INT8, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSeries);

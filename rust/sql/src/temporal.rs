@@ -88,6 +88,7 @@ impl TemporalConverter for LiteralConverter {
 }
 
 /// A statement keeps its setting even if the session is subsequently changed.
+#[derive(Clone)]
 pub struct StatementClock(pub(super) variables::TimeZone);
 
 impl StatementClock {

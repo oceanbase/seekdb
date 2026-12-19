@@ -184,6 +184,7 @@ pub enum SessionFunction {
     PartitionKey,
     PartitionConstraint,
     GenerateSeries,
+    TimestampSeries { zoned: bool },
     GenerateSubscripts(Oid),
     InputIsValid,
     InputErrorInfo,
@@ -323,7 +324,7 @@ impl SessionFunction {
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::Keywords | Self::AvailableExtensions)
+        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::Keywords | Self::AvailableExtensions)
     }
 
     pub fn strict(self) -> bool {
