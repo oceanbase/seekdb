@@ -73,6 +73,10 @@ pub trait ExecutionServices {
     fn time_zone(&self) -> Option<&dyn values::TimestampTimeZone> {
         None
     }
+    /// Transaction start, in microseconds since the Unix epoch.
+    fn transaction_micros(&self) -> Option<i64> {
+        None
+    }
     /// A time without a date takes its default offset at transaction start.
     fn current_time_offset(&self) -> Result<i32, FunctionError> {
         Ok(0)

@@ -240,3 +240,77 @@ pub(super) fn english_timestamp(input: &str) -> Option<String> {
     }
     Some(iso)
 }
+
+pub(super) fn relative_time(
+    raw: &str, target: Oid, services: &dyn crate::ExecutionServices,
+) -> Result<Option<i64>, FunctionError> {
+    const DAY: i64 = 86_400 * SECOND;
+    let offset = if raw.eq_ignore_ascii_case("now") { None }
+        else if raw.eq_ignore_ascii_case("today") { Some(0) }
+        else if raw.eq_ignore_ascii_case("tomorrow") { Some(1) }
+        else if raw.eq_ignore_ascii_case("yesterday") { Some(-1) }
+        else { return Ok(None) };
+    let Some(now) = services.transaction_micros() else { return Ok(None) };
+    let local = now + i64::from(services.current_time_offset()?) * SECOND;
+    let day = local.div_euclid(DAY) + offset.unwrap_or(0);
+    if target == Oid::DATE { return Ok(Some(day)); }
+    let wall = if offset.is_some() { day * DAY } else { local };
+    if target == Oid::TIMESTAMP { return Ok(Some(wall)); }
+    if offset.is_none() { return Ok(Some(now)); }
+    let east = services.time_zone().map(|z| z.offset_at_local(wall.div_euclid(SECOND)))
+        .transpose()?.unwrap_or(0);
+    Ok(Some(wall - i64::from(east) * SECOND))
+}
+
+pub(super) fn datetime_error(ty: Oid, raw: &str, error: FunctionError) -> FunctionError {
+    use sql_error::{Diagnostic, SqlState};
+    let label = match ty {
+        Oid::TIMESTAMPTZ => "timestamp with time zone",
+        Oid::TIMESTAMP => "timestamp",
+        Oid::DATE => "date",
+        Oid::INTERVAL => "interval",
+        _ => return error,
+    };
+    let diagnostic = match error {
+        FunctionError::InvalidTemporal => Diagnostic::error(SqlState::INVALID_DATETIME_FORMAT,
+            format!(r#"invalid input syntax for type {label}: "{raw}""#)),
+        FunctionError::TemporalFieldOverflow => Diagnostic::error(SqlState::DATETIME_FIELD_OVERFLOW,
+            format!(r#"date/time field value out of range: "{raw}""#)),
+        _ => return error,
+    };
+    FunctionError::Function(Box::new(diagnostic))
+}
+
+/// Parse expanded calendar years without narrowing them to a four-digit
+/// civil timestamp. Distinguish invalid calendar fields from storage overflow.
+pub(super) fn extended_date(raw: &str) -> Result<Option<i64>, FunctionError> {
+    use sql_types::postgres::Date;
+    let mut fields = raw.split('-');
+    let (Some(y), Some(m), Some(d), None) = (fields.next(), fields.next(), fields.next(), fields.next())
+        else { return Ok(None) };
+    if y.len() < 5 || !y.bytes().chain(m.bytes()).chain(d.bytes()).all(|b| b.is_ascii_digit()) {
+        return Ok(None);
+    }
+    let (Ok(year), Ok(month), Ok(day)) = (y.parse::<i32>(), m.parse::<i32>(), d.parse::<i32>())
+        else { return Err(FunctionError::TemporalFieldOverflow) };
+    if year == 0 || Date::from_calendar(2000 + year % 400, month, day).is_none() {
+        return Err(FunctionError::TemporalFieldOverflow);
+    }
+    let Some(date) = Date::from_calendar(year, month, day) else {
+        return Err(FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::DATETIME_FIELD_OVERFLOW, format!(r#"date out of range: "{raw}""#),
+        ))));
+    };
+    Ok(Some(i64::from(date.days())))
+}
+
+pub(super) fn geographic_zone(raw: &str) -> Result<Option<(&str, jiff::tz::TimeZone)>, FunctionError> {
+    let Some((wall, name)) = raw.rsplit_once(char::is_whitespace) else { return Ok(None) };
+    if !name.contains('/') || !name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
+        return Ok(None);
+    }
+    let zone = jiff::tz::TimeZone::get(name).map_err(|_| {
+        zone_error(format!(r#"time zone "{}" not recognized"#, name.to_ascii_lowercase()))
+    })?;
+    Ok(Some((wall.trim_end(), zone)))
+}

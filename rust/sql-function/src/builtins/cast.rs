@@ -295,6 +295,8 @@ pub fn input_value(
             let Ok(Some(bytes)) = input.as_bytes() else { return error };
             let Ok(value) = std::str::from_utf8(bytes) else { return error };
             match error {
+                FunctionError::InvalidTemporal | FunctionError::TemporalFieldOverflow =>
+                    super::clock::datetime_error(ty, value, error),
                 FunctionError::SignedOutOfRange { .. } | FunctionError::IntegerDomainOutOfRange
                 | FunctionError::FloatOutOfRange => input_failure(ty, value, IntegerError::Range),
                 FunctionError::InvalidText | FunctionError::InvalidIntegerLiteral(..)
@@ -516,6 +518,17 @@ pub fn literal_output(ty: Oid, input: &str, interval_style: &str) -> Option<Stri
 
 fn parse_interval(input: &str) -> Result<pg_interval::Interval, FunctionError> {
     use pg_interval::Interval;
+    if let Some((value, unit)) = input.split_once(char::is_whitespace) {
+        if matches!(unit.trim().to_ascii_lowercase().as_str(), "week" | "weeks" | "w") {
+            let weeks: f64 = value.parse().map_err(|_| FunctionError::InvalidTemporal)?;
+            let days = weeks * 7.0;
+            if !days.is_finite() || days.trunc() < i32::MIN as f64 || days.trunc() > i32::MAX as f64 {
+                return Err(FunctionError::TemporalFieldOverflow);
+            }
+            let micros = (days.fract() * 86_400_000_000.0).round_ties_even() as i64;
+            return Ok(Interval::new(0, days as i32, micros));
+        }
+    }
     if input.starts_with('P') {
         return Interval::from_iso(input).map_err(|_| FunctionError::InvalidTemporal);
     }
@@ -1058,7 +1071,21 @@ fn convert_representation(
             if trimmed.len() != literal.len() {
                 literal = trimmed.to_owned();
             }
-            if target != Oid::DATE {
+            if let Some(ctx) = context {
+                if let Some(n) = super::clock::relative_time(&literal, target, ctx.services)? {
+                    return Ok(ScalarValue::bigint(n));
+                }
+            }
+            let mut named_zone = None;
+            if target == Oid::DATE {
+                if let Some(days) = super::clock::extended_date(&literal)? {
+                    return Ok(ScalarValue::bigint(days));
+                }
+            } else {
+                if let Some((wall, zone)) = super::clock::geographic_zone(&literal)? {
+                    named_zone = Some(zone);
+                    literal.truncate(wall.len());
+                }
                 if let Some(n) = Temporal::parse_timestamp_infinity(literal.as_bytes()) {
                     return Ok(ScalarValue::bigint(n));
                 }
@@ -1120,6 +1147,8 @@ fn convert_representation(
                 if target == Oid::TIMESTAMPTZ {
                     let zone = if source == Oid::TIMESTAMPTZ {
                         None
+                    } else if let Some(ref explicit) = named_zone {
+                        Some(explicit as &dyn values::TimestampTimeZone)
                     } else {
                         zone
                     };

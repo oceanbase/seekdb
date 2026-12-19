@@ -1227,6 +1227,10 @@ impl ExecutionServices for Calls<'_> {
         self.invoke_set(function, arguments).map_err(|error| self.service_failure(error.into()))
     }
 
+    fn transaction_micros(&self) -> Option<i64> {
+        Some(self.session.transaction_timestamp)
+    }
+
     fn current_time_offset(&self) -> Result<i32, FunctionError> {
         self.transaction_zone_offset(&self.clock)
     }
