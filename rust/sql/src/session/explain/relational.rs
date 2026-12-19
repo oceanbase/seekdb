@@ -301,7 +301,9 @@ impl Terms {
                     inner,
                 })
             }
-            [entry] if !verbose && q.having.is_empty() && q.grouping.as_ref().is_none_or(|g| g.keys.is_empty()) => {
+            [entry] if !verbose && q.having.is_empty() && q.subqueries.is_empty()
+                && q.projection.iter().any(|item| item.expression.contains_aggregate())
+                && q.grouping.as_ref().is_none_or(|g| g.keys.is_empty()) => {
                 let source = Range::new(entry)?;
                 let filters = q.filter.iter()
                     .map(|p| term(&Expr::Predicate(Box::new(p.clone())), false))
