@@ -765,8 +765,8 @@ fn generate_block<'sql, C: PlanCatalog>(
             if access::match_predicate(&spec.filter).is_some() {return Err(Unsupported.into());}
             let mut parameters = Default::default();
             let target = take_lock(&mut node);
-            let (root, slots, origins) = if target.is_none() && product::filtered_self_join(&node, &spec.filter) {
-                product::build_filtered(node, &mut spec, catalog, &mut parameters)?
+            let (root, slots, origins) = if target.is_none() && product::prefer_left_buffer(&node, &spec.filter, catalog)? {
+                product::build_reversed(node, &mut spec, catalog, &mut parameters)?
             } else if target.is_none() && product::eligible(&node, &spec) {
                 let (root, width) = product::build(node, &mut spec, catalog, &mut parameters)?;
                 spec.filter.clear();

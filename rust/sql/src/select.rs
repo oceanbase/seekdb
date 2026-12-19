@@ -869,7 +869,22 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     }
 
     fn estimated_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
-        Ok(self.resolver.estimated_rows(source.id)?)
+        if let Some(rows) = self.resolver.estimated_rows(source.id)? {
+            return Ok(Some(rows));
+        }
+        // Without ANALYZE, estimate heap density over ten initial pages.
+        // Leave variable-length layouts to the default join order.
+        let Some(table) = self.tables.iter().find(|t| t.columns.id == source.id) else {
+            return Ok(None);
+        };
+        let mut bytes = 24 + 4; // aligned heap tuple header and item pointer
+        for column in &table.columns.columns {
+            if column.visibility == catalog_types::ColumnVisibility::Hidden { continue; }
+            let width = column.column_type.sql_type.oid().len_bytes();
+            if width <= 0 { return Ok(None); }
+            bytes += i32::from(width);
+        }
+        Ok(Some((10 * ((8192 - 24) / bytes).max(1)) as f32))
     }
 
     fn index_scans_enabled(&self) -> bool {

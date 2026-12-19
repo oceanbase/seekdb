@@ -253,9 +253,11 @@ pub(super) fn build<C: PlanCatalog>(
     ))
 }
 
-// Both scans start with the same cardinality. For a predicate on just
-// the left input, cache the smaller, filtered side of a Cartesian join.
-pub(super) fn filtered_self_join(node: &LogicalPlan<'_>, filters: &[Predicate]) -> bool {
+// For an uncorrelated Cartesian join, cache the smaller relation. With
+// equal base cardinality a restriction on just the left side breaks ties.
+pub(super) fn prefer_left_buffer<C: PlanCatalog>(
+    node: &LogicalPlan<'_>, filters: &[Predicate], catalog: &C,
+) -> Result<bool, C::Error> {
     let LogicalPlan::Join {
         left,
         right,
@@ -265,7 +267,7 @@ pub(super) fn filtered_self_join(node: &LogicalPlan<'_>, filters: &[Predicate]) 
         lock: None,
     } = node
     else {
-        return false;
+        return Ok(false);
     };
     let (
         LogicalPlan::Scan {
@@ -280,10 +282,9 @@ pub(super) fn filtered_self_join(node: &LogicalPlan<'_>, filters: &[Predicate]) 
         },
     ) = (&**left, &**right)
     else {
-        return false;
+        return Ok(false);
     };
-    if a.id != b.id
-        || a.only != b.only
+    if a.only != b.only
         || !conditions.is_empty()
         || !exists.is_empty()
         || [a, b].iter().any(|t| {
@@ -293,7 +294,16 @@ pub(super) fn filtered_self_join(node: &LogicalPlan<'_>, filters: &[Predicate]) 
                 || t.index_hints.is_some()
         })
     {
-        return false;
+        return Ok(false);
+    }
+    if filters.is_empty() {
+        return Ok(match (catalog.estimated_rows(a)?, catalog.estimated_rows(b)?) {
+            (Some(left), Some(right)) => left < right,
+            _ => false,
+        });
+    }
+    if a.id != b.id {
+        return Ok(false);
     }
     fn local(expr: &Expr, found: &mut bool) -> bool {
         match expr {
@@ -306,13 +316,13 @@ pub(super) fn filtered_self_join(node: &LogicalPlan<'_>, filters: &[Predicate]) 
         }
     }
     let mut found = false;
-    filters
+    Ok(filters
         .iter()
         .all(|p| p.is_immutable() && !p.any_child(|expr| !local(expr, &mut found)))
-        && found
+        && found)
 }
 
-pub(super) fn build_filtered<C: PlanCatalog>(
+pub(super) fn build_reversed<C: PlanCatalog>(
     node: LogicalPlan<'_>,
     spec: &mut ProjectionSpec<'_>,
     catalog: &mut C,
@@ -336,7 +346,7 @@ pub(super) fn build_filtered<C: PlanCatalog>(
     let prefix = [right.slots];
     let local = [left.slots];
     let mut lower = Lowering::correlated(&[&prefix], &local);
-    let predicates = spec
+    let predicates: Vec<_> = spec
         .filter
         .drain(..)
         .map(|p| lower.predicate(&p))
@@ -347,7 +357,11 @@ pub(super) fn build_filtered<C: PlanCatalog>(
         inner: left.source,
         method: JoinMethod::NestedLoop { probe: None },
         condition: JoinCondition {
-            reuse: InnerReuse::Filtered { outer_width },
+            reuse: if predicates.is_empty() {
+                InnerReuse::Materialize
+            } else {
+                InnerReuse::Filtered { outer_width }
+            },
             exists: Vec::new(),
             predicates,
             output: JoinOutput::Matches,
