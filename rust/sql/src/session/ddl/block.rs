@@ -240,6 +240,8 @@ impl BlockFrame<'_> {
                 sql: sql.into_owned(), position,
             }));
             location
+        } else if matches!(site, SqlSite::Return(..)) && report.state == sql_error::SqlState::CARDINALITY_VIOLATION {
+            format!("query: {sql}\n{location}")
         } else {
             format!("{kind} \"{sql}\"\n{location}")
         };
@@ -579,7 +581,7 @@ impl Session {
         &self,
         access: &Access<'_>,
         source: &[u8],
-        first_only: bool,
+        row_limit: Option<usize>,
         control: executor::ExecContext<'_>,
         frame: &BlockFrame,
     ) -> error::Result<BlockRows> {
@@ -590,7 +592,7 @@ impl Session {
         let mode = if types.is_empty() { Parameters::Simple } else { Parameters::Prepared(&types) };
         let tx = access.owner.ok_or_else(sql_error::unsupported)?;
         let (output, rows) = NestedSql::new(self, tx, control).with_relations(&frame.relations)
-            .query(query, (mode, &parameters), first_only, frame.checks.as_ref())
+            .query(query, (mode, &parameters), row_limit, frame.checks.as_ref())
             .map_err(|err| parsed.locate(err))?;
         BlockRows::from_query((output, rows))
     }
@@ -608,7 +610,13 @@ impl Session {
     fn block_scalar(
         &self, access: &Access<'_>, source: &[u8], frame: &BlockFrame, control: executor::ExecContext<'_>,
     ) -> error::Result<(Oid, Datum)> {
-        let mut result = self.read_block_rows(access, source, true, control, frame)?;
+        // A scalar expression accepts zero or one row. Stop at the second
+        // even for an unbounded source. Non-strict INTO still requests one.
+        let mut result = self.read_block_rows(access, source, Some(2), control, frame)?;
+        if result.rows.len() > 1 {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::CARDINALITY_VIOLATION,
+                "query returned more than one row").into());
+        }
         let [(_, ty)] = result.columns.as_slice() else { return Err(sql_error::unsupported()) };
         let Some(mut row) = result.rows.next() else { return Ok((ty.oid(), Datum::Null)) };
         if row.len() != 1 { return Err(sql_error::invalid_row()); }
@@ -974,7 +982,7 @@ impl Session {
                     target.bind()?;
                 }
                 BlockStatement::Perform { offset, query } => {
-                    let rows = self.read_block_rows(&access, query, false, control, frame)
+                    let rows = self.read_block_rows(&access, query, None, control, frame)
                         .map_err(|err| frame.sql_error(err, SqlSite::Perform(*offset, query)))?;
                     frame.row_count = rows.rows.len() as u64;
                     frame.set_found(frame.row_count > 0);
@@ -1016,7 +1024,7 @@ impl Session {
                         let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
                             return Err(sql_error::unsupported());
                         };
-                        nested.query(query, (Parameters::Simple, &[]), true, frame.checks.as_ref())
+                        nested.query(query, (Parameters::Simple, &[]), Some(1), frame.checks.as_ref())
                             .map_err(|err| parsed.locate(err))
                     };
                     let (columns, rows) = execute()
@@ -1058,7 +1066,7 @@ impl Session {
                             return Err(sql_error::syntax());
                         }
                     }
-                    let rows = self.read_block_rows(&access, query, false, control, frame)?;
+                    let rows = self.read_block_rows(&access, query, None, control, frame)?;
                     if rows.rows.len() == 0 {
                         frame.set_found(false);
                         frame.assign_into(resolver, names, rows.record(resolver, None)?)?;
@@ -1084,7 +1092,7 @@ impl Session {
                     stack.extend(branch.iter().rev().map(Step::Run));
                 }
                 BlockStatement::SelectInto { offset, names, query } => {
-                    let mut rows = self.read_block_rows(&access, query, true, control, frame)
+                    let mut rows = self.read_block_rows(&access, query, Some(1), control, frame)
                         .map_err(|err| frame.sql_error(err, SqlSite::Statement(*offset, query)))?;
                     let first = rows.rows.next();
                     frame.row_count = u64::from(first.is_some());
@@ -1241,7 +1249,7 @@ impl Session {
                                 0
                             }
                             crate::Statement::Select { query, explain: None } => {
-                                let (_, rows) = nested.query(query, (Parameters::Simple, &[]), false, frame.checks.as_ref())
+                                let (_, rows) = nested.query(query, (Parameters::Simple, &[]), None, frame.checks.as_ref())
                                     .map_err(|err| parsed.locate(err))?;
                                 rows.len() as u64
                             }

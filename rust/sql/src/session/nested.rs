@@ -235,7 +235,7 @@ impl<'a> NestedSql<'a> {
         &self,
         query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
-        first_only: bool,
+        row_limit: Option<usize>,
         pending: Option<&RefCell<DeferredChecks>>,
     ) -> error::Result<QueryRows> {
         let (result, checks) = self.statement(|access, checks| {
@@ -253,8 +253,8 @@ impl<'a> NestedSql<'a> {
                     query,
                     params,
                 )?;
-                if first_only {
-                    rows.truncate(1);
+                if let Some(limit) = row_limit {
+                    rows.truncate(limit);
                 }
                 return Ok((output, rows));
             }
@@ -273,20 +273,14 @@ impl<'a> NestedSql<'a> {
                 functions
             };
             let mut rows = Vec::new();
-            let size = if first_only {
-                NonZeroUsize::MIN
-            } else {
-                NonZeroUsize::new(64).unwrap()
-            };
+            let limit = row_limit.unwrap_or(usize::MAX);
             let mut retained = 0;
             functions.evaluate(|eval| {
                 plan.execute(params.1, access, self.control, eval, |mut batches| {
-                    while let Some(batch) = batches.next_batch(size)? {
+                    while let Some(size) = NonZeroUsize::new((limit - rows.len()).min(64)) {
+                        let Some(batch) = batches.next_batch(size)? else { break };
                         self.control.account_rows(&mut retained, &batch)?;
                         rows.extend(batch);
-                        if first_only {
-                            break;
-                        }
                     }
                     Ok(())
                 })

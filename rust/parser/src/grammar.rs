@@ -3404,7 +3404,7 @@ peg::parser! {
             / kw("return") old:(kw("old") { true } / kw("new") { false }) &";" { BlockStatement::ReturnRow { old } }
             / kw("return") kw("next") name:ident() { BlockStatement::ReturnNext(name.text) }
             / kw("return") kw("query") value:$(select(0)) { BlockStatement::ReturnQuery(value.to_vec()) }
-            / offset:position!() kw("return") value:$(expr(0)) {
+            / offset:position!() kw("return") value:$(expr(0) block_from()?) {
                 BlockStatement::Return { offset, query: [b"SELECT ".as_slice(),value].concat() }
             }
             / offset:position!() kw("raise") severity:(kw("notice") { RaiseLevel::Notice }

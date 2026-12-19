@@ -431,7 +431,8 @@ impl Session {
                 if let [parser::BlockStatement::Return { query: sql, .. }] = program.as_slice() {
                     return parser::parse(sql, crate::statement::postgres_mode(self.compile_settings()),
                         parser::ParseMode::Sql, stack()).ok().is_some_and(|parsed| parsed.root().as_query()
-                            .is_some_and(|q| q.projections().any(|item| item.node().contains_subquery())));
+                            .is_some_and(|q| !q.sources().is_empty() || q.filter().is_some()
+                                || q.projections().any(|item| item.node().contains_subquery())));
                 }
                 matches!(program.last(), Some(parser::BlockStatement::Return { .. } | parser::BlockStatement::Exception { .. }
                     | parser::BlockStatement::Raise { level: parser::RaiseLevel::Exception, .. }))
