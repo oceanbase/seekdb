@@ -563,7 +563,8 @@ fn parse_interval(input: &str) -> Result<pg_interval::Interval, FunctionError> {
     };
     let input = expanded.as_deref().unwrap_or(input);
     if !input.contains(['m', 'M', 'u', 'U', 's', 'S', 'h', 'H', 'd', 'D']) {
-        return super::extended::interval::parse(input);
+        return super::extended::interval::parse(input)
+            .or_else(|_| Interval::from_postgres(input).map_err(|_| FunctionError::InvalidTemporal));
     }
 
     // pg_interval lacks subsecond units. Keep those fields in integer

@@ -15,6 +15,7 @@
 //! PostgreSQL calendar intervals shared by scalar evaluation and the wire codec.
 use super::{text, Error, ScalarValue, ScalarValueView};
 use pg_interval::Interval;
+use sql_types::postgres::interval::Interval as Fields;
 
 const POSITIVE: Interval = Interval {
     months: i32::MAX,
@@ -44,12 +45,18 @@ pub fn parse(input: &str) -> Result<Interval, Error> {
     } else if input == "0" {
         Ok(Interval::new(0, 0, 0))
     } else {
-        Interval::from_postgres(input).map_err(|_| Error::InvalidTemporal)
+        let fields = Fields::from_storage(input).ok_or(Error::InvalidTemporal)?;
+        Ok(Interval::new(fields.months, fields.days, fields.micros))
     }
 }
 
 pub fn render(span: Interval) -> String {
-    infinity(&span).map_or_else(|| span.to_postgres(), str::to_owned)
+    Fields {
+        months: span.months,
+        days: span.days,
+        micros: span.microseconds,
+    }
+    .to_string()
 }
 
 pub(crate) fn infinite_value(negative: bool) -> ScalarValue {
@@ -133,4 +140,110 @@ pub(crate) fn scale(
         return Err(overflow());
     }
     Ok(value_of(result))
+}
+
+use crate::FunctionCall;
+use sql_types::postgres::interval::DAY;
+
+fn overflow() -> Error {
+    Error::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::DATETIME_FIELD_OVERFLOW,
+        "interval out of range",
+    )))
+}
+
+fn fields(call: &FunctionCall<'_>, index: usize) -> Result<Fields, Error> {
+    Fields::from_storage(&call.text(index)?).ok_or(Error::InvalidTemporal)
+}
+
+fn finite_result(months: i128, days: i128, micros: i128) -> Result<ScalarValue, Error> {
+    let value = Fields {
+        months: months.try_into().map_err(|_| overflow())?,
+        days: days.try_into().map_err(|_| overflow())?,
+        micros: micros.try_into().map_err(|_| overflow())?,
+    };
+    if matches!(value, Fields::NEGATIVE | Fields::POSITIVE) {
+        return Err(overflow());
+    }
+    Ok(text(value.to_string()))
+}
+
+pub(crate) fn interval_cmp(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    Ok(ScalarValue::integer(
+        fields(call, 0)?.key().cmp(&fields(call, 1)?.key()) as i32,
+    ))
+}
+
+pub(crate) fn isfinite_interval(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    Ok(ScalarValue::boolean(!matches!(
+        fields(call, 0)?,
+        Fields::POSITIVE | Fields::NEGATIVE
+    )))
+}
+
+fn add(a: Fields, b: Fields, sign: i128) -> Result<ScalarValue, Error> {
+    let infinity_sign = |v| match v {
+        Fields::NEGATIVE => -1,
+        Fields::POSITIVE => 1,
+        _ => 0,
+    };
+    let x = infinity_sign(a);
+    let y = infinity_sign(b) * sign;
+    if x != 0 || y != 0 {
+        if x + y == 0 {
+            return Err(overflow());
+        }
+        return Ok(infinite_value(x + y < 0));
+    }
+    finite_result(
+        i128::from(a.months) + sign * i128::from(b.months),
+        i128::from(a.days) + sign * i128::from(b.days),
+        i128::from(a.micros) + sign * i128::from(b.micros),
+    )
+}
+
+pub(crate) fn interval_pl(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    add(fields(call, 0)?, fields(call, 1)?, 1)
+}
+
+pub(crate) fn interval_mi(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    add(fields(call, 0)?, fields(call, 1)?, -1)
+}
+
+pub(crate) fn interval_um(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    add(Fields::default(), fields(call, 0)?, -1)
+}
+
+fn justify(call: &FunctionCall<'_>, days: bool, hours: bool) -> Result<ScalarValue, Error> {
+    let value = fields(call, 0)?;
+    if matches!(value, Fields::NEGATIVE | Fields::POSITIVE) {
+        return Ok(text(value.to_string()));
+    }
+    let day = i128::from(DAY);
+    let month = day * 30;
+    let mut months = i128::from(value.months);
+    let mut micros = i128::from(value.micros);
+    let mut total = i128::from(value.days) * day;
+    if hours {
+        total += micros;
+    }
+    if days {
+        total += months * month;
+        months = total / month;
+        total %= month;
+    }
+    if hours {
+        micros = total % day;
+    }
+    finite_result(months, total / day, micros)
+}
+
+pub(crate) fn justify_interval(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    justify(call, true, true)
+}
+pub(crate) fn justify_hours(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    justify(call, false, true)
+}
+pub(crate) fn justify_days(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    justify(call, true, false)
 }

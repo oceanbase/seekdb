@@ -89,14 +89,11 @@ impl ToSqlText for IntervalField {
             out.extend_from_slice(value.as_bytes());
             return Ok(IsNull::No);
         }
-        let start = out.len();
-        let result = self.0.to_sql_text(ty, out, options)?;
-        // pgwire pads fractions to six places in the default style.
-        if options.interval_style.eq_ignore_ascii_case("postgres") && out[start..].contains(&b'.') {
-            while out.last() == Some(&b'0') { out.truncate(out.len() - 1); }
-            if out.last() == Some(&b'.') { out.truncate(out.len() - 1); }
+        if options.interval_style.eq_ignore_ascii_case("postgres") {
+            out.extend_from_slice(sql::interval::render(self.0).as_bytes());
+            return Ok(IsNull::No);
         }
-        Ok(result)
+        self.0.to_sql_text(ty, out, options)
     }
 }
 

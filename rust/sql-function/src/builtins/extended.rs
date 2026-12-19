@@ -19,6 +19,10 @@ use values::{Decimal, ScalarValue, ScalarValueView, Temporal};
 
 pub(super) mod bytea;
 pub mod interval;
+pub(crate) use interval::{
+    interval_cmp, interval_mi, interval_pl, interval_um, isfinite_interval, justify_days,
+    justify_hours, justify_interval,
+};
 pub mod time_zone;
 
 fn text(value: String) -> ScalarValue {
@@ -96,8 +100,7 @@ pub(crate) fn extract_interval(call: &FunctionCall<'_>) -> Result<ScalarValue, E
     let micros = {
         let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
         let raw = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
-        let interval =
-            pg_interval::Interval::from_postgres(raw).map_err(|_| Error::InvalidTemporal)?;
+        let interval = interval::parse(raw)?;
         if field == b"hour" {
             // Interval hours retain their sign and are not reduced modulo 24.
             return integer(interval.microseconds / 3_600_000_000);

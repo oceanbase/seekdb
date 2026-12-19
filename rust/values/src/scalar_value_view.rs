@@ -251,6 +251,15 @@ impl<'a> ScalarValueView<'a> {
             return Err(Error::TypeMismatch);
         }
         let ty = left_type.oid();
+        if ty == Oid::INTERVAL && ty == right_type.oid() {
+            let key = |bytes: &[u8]| {
+                std::str::from_utf8(bytes).ok()
+                    .and_then(sql_types::postgres::interval::Interval::from_storage)
+                    .map(|span| span.key())
+                    .ok_or(Error::InvalidTemporal)
+            };
+            return Ok(key(a)?.cmp(&key(b)?));
+        }
         if ty == Oid::TIME_WITH_TIME_ZONE && ty == right_type.oid() {
             let key = |bytes: &[u8]| {
                 let value = std::str::from_utf8(bytes).map_err(|_| Error::InvalidTemporal)?;

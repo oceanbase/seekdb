@@ -15,6 +15,7 @@
 //! Stable identities for the built-in scalar subset shared with the catalog.
 
 pub mod time;
+pub mod interval;
 pub mod integer;
 use crate::SqlType;
 use std::cmp::Ordering;
