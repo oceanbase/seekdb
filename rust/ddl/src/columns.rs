@@ -589,7 +589,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         only: bool,
     ) -> error::Result<()> {
         self.execute(|catalog| {
-            for edit in catalog.lock_attributes(name, expected, from, catalog::AttributeOperation::Rename { only })? {
+            let mut edits = catalog.lock_attributes(name, expected, from, catalog::AttributeOperation::Rename { only })?;
+            // Acquire locks root-first, but check and rename the descendants before the root.
+            if edits.len() > 1 { edits.rotate_left(1); }
+            for edit in edits {
                 catalog.stage_column_rename(&edit, to)?;
                 if let Some((tablet, revision)) = catalog.publish_attribute(edit)? {
                     self.storage

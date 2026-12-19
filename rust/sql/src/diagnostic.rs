@@ -593,7 +593,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::StatisticsTooWide => Some(SqlState::TOO_MANY_COLUMNS),
             Catalog::UnivariateStatisticsKinds => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::UnknownStatisticsKind(_) => Some(SqlState::SYNTAX_ERROR),
-            Catalog::DuplicateStatisticsKey(_) | Catalog::DuplicateColumn => Some(SqlState::DUPLICATE_COLUMN),
+            Catalog::ColumnNameCollision(..) | Catalog::DuplicateStatisticsKey(_) | Catalog::DuplicateColumn => Some(SqlState::DUPLICATE_COLUMN),
             Catalog::UnsupportedAlter { kind, .. } | Catalog::InvalidSequenceOwner { kind, .. } => {
                 let mut report = Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, catalog.to_string());
                 report.detail = Some(format!("This operation is not supported for {kind}."));

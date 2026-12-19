@@ -139,7 +139,11 @@ impl Session {
                 if relation.is_index() {
                     return ddl.rename_index(owner, expected, target, *index);
                 }
-                return ddl.rename_table(owner, catalog::TableName { schema: owner.schema, table: target });
+                return ddl.rename_table(owner, catalog::TableName { schema: owner.schema, table: target })
+                    .map_err(|error| match error.downcast_ref() {
+                        Some(catalog::Error::TableExists) => catalog::Error::DuplicateRelation(target.into()).into(),
+                        _ => error,
+                    });
             }
             [Cmd::RenameConstraint { from, to, only }] => {
                 return ddl.rename_constraint(owner, expected, text(from)?, text(to)?, *only);

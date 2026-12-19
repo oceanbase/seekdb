@@ -451,6 +451,8 @@ pub enum Error {
     IndexExists,
     #[error(r#"relation "{0}" already exists"#)]
     DuplicateRelation(String),
+    #[error(r#"column "{1}" of relation "{0}" already exists"#)]
+    ColumnNameCollision(String, String),
     #[error("index does not exist")]
     IndexNotFound,
     #[error(r#"index "{0}" is already associated with a constraint"#)]

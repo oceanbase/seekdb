@@ -278,7 +278,11 @@ impl Session {
             if syntax.if_exists && !super::type_drop::signature_exists(resolver, node, notices)? {
                 return Ok(drop_tag);
             }
-            args.push(signature_type(resolver, node)?);
+            args.push(if syntax.target == RoutineTarget::Aggregate && syntax.body.is_none() {
+                crate::ddl::identity_type(resolver, node)?
+            } else {
+                signature_type(resolver, node)?
+            });
         }
         let Some(body) = syntax.body else {
             let Some(oid) = resolve_routine(

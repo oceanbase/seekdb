@@ -124,10 +124,13 @@ pub(super) fn binary_operator(
             }
         }
     }
+    let resolve = if matches!(syntax.action, OperatorAction::Drop { .. }) {
+        crate::ddl::identity_type
+    } else { signature_type };
     let left = (syntax.left.kind() != parser::NodeKind::Missing)
-        .then(|| signature_type(resolver, syntax.left)).transpose()?;
+        .then(|| resolve(resolver, syntax.left)).transpose()?;
     let lhs = left.as_ref().map_or(Oid::INVALID, |ty| ty.oid());
-    let right = signature_type(resolver, syntax.right)?;
+    let right = resolve(resolver, syntax.right)?;
     let lookup = || -> error::Result<Oid> {
         resolver
             .operator_oid(

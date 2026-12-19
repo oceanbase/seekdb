@@ -2336,6 +2336,9 @@ pub(crate) fn optimize_relations(node: &Node) -> &[Node] {
 impl Node {
     pub fn support_object(&self) -> Option<SupportSyntax<'_>> {
         let command = match self.kind {
+            Kind::PgSupportCreate if self.as_text() == b"aggregate" => SupportCommand::Aggregate(
+                self.children[1..].iter().map(|option| (option.as_text(), &option.children[0])).collect(),
+            ),
             Kind::PgSupportCreate if self.as_text() == b"conversion" => SupportCommand::Conversion {
                 from: self.children[1].as_text(), to: self.children[2].as_text(),
                 proc: TableNameSyntax::from_relation(&self.children[3]),
@@ -3156,6 +3159,7 @@ pub struct SupportSyntax<'a> {
 }
 
 pub enum SupportCommand<'a> {
+    Aggregate(Vec<(&'a [u8], &'a Node)>),
     Conversion { from: &'a [u8], to: &'a [u8], proc: TableNameSyntax<'a> },
     TextSearch(Vec<(&'a [u8], TableNameSyntax<'a>)>),
     Move(&'a [u8]),

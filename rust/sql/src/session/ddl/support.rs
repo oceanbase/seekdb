@@ -83,6 +83,40 @@ fn text_search(
     Ok(definition)
 }
 
+fn validate_aggregate(
+    resolver: Resolver<'_, '_>, options: &[(&[u8], &parser::Node)],
+) -> error::Result<()> {
+    use sql_error::{Diagnostic, SqlState};
+    let option = |key: &[u8]| options.iter().rev().find(|(name, _)| *name == key).map(|(_, value)| *value);
+    let required = |key: &[u8], label: &str| option(key).ok_or_else(|| Diagnostic::error(
+        SqlState::INVALID_FUNCTION_DEFINITION, format!("aggregate {label} must be specified"),
+    ));
+    let input = crate::ddl::signature_type(resolver, required(b"basetype", "input type")?)?;
+    let transition = required(b"sfunc", "sfunc")?;
+    let state = crate::ddl::signature_type(resolver, required(b"stype", "stype")?)?;
+    let function = |node: &parser::Node, args: &[sql_types::SqlType]| -> error::Result<(String, Oid)> {
+        let name = object(TableNameSyntax::from_relation(node))?;
+        let label = if name.schema.is_empty() { name.table.to_owned() } else { format!("{}.{}", name.schema, name.table) };
+        let Some(oid) = resolver.typed_function_oid((!name.schema.is_empty()).then_some(name.schema), name.table, args)? else {
+            let types = args.iter().map(|t| resolver.format_type(t.oid(), None)).collect::<Result<Vec<_>, _>>()?;
+            return Err(Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
+                format!("function {label}({}) does not exist", types.join(", "))).into());
+        };
+        resolver.require_execute(oid)?;
+        Ok((label, resolver.routine_result_and_volatility(oid)?.0))
+    };
+    let (name, result) = function(transition, &[state.clone(), input])?;
+    if result != state.oid() {
+        return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH, format!(
+            "return type of transition function {name} is not {}", resolver.format_type(state.oid(), None)?,
+        )).into());
+    }
+    if let Some(finalizer) = option(b"finalfunc") {
+        function(finalizer, &[state])?;
+    }
+    Ok(())
+}
+
 pub(super) fn execute(
     ddl: &Ddl<'_>,
     resolver: Resolver<'_, '_>,
@@ -91,6 +125,12 @@ pub(super) fn execute(
     notices: &mut Notices,
 ) -> error::Result<&'static str> {
     let name = object(syntax.name)?;
+    if let SupportCommand::Aggregate(options) = &syntax.command {
+        resolver.creation_target(name)?;
+        validate_aggregate(resolver, options)?;
+        // The executor currently installs built-in aggregate kernels only.
+        return Err(sql_error::unsupported());
+    }
     if let SupportCommand::Drop { if_exists, .. } = syntax.command {
         if !name.schema.is_empty() && resolver.namespace_oid(name.schema)?.is_none() {
             super::missing_object("schema", name.schema, sql_error::SqlState::INVALID_SCHEMA_NAME, if_exists, notices)?;
@@ -148,6 +188,7 @@ pub(super) fn execute(
         _ => return Err(sql_error::syntax()),
     };
     let definition = match syntax.command {
+        SupportCommand::Aggregate(_) => unreachable!("aggregate options handled before support objects"),
         SupportCommand::Move(schema) => {
             let oid = resolver.support_oid(kind, name)?;
             ddl.transfer(

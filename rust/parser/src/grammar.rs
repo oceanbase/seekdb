@@ -1958,7 +1958,8 @@ peg::parser! {
         }
 
         rule select_query(level: usize) -> Box<Select> = depth(level) keyword("select") hints:hint_slot() options:select_option(level)*
-            projection:(items:(item(level) ++ ("," _)) { items } / enabled(mode.postgres) { vec![] })
+            projection:(!(enabled(mode.postgres) kw("from")) items:(item(level) ++ ("," _)) { items }
+                / enabled(mode.postgres && !options.iter().any(|node| node.kind == Kind::Distinct)) { vec![] })
             into:(pg_into_table() / select_into(level))?
             from:(kw("from") tables:(kw("dual") { vec![] } / tables:(table(level) ++ ("," _)) { tables }) { tables })?
             filter:(kw("where") value:expr(level) { value })?
@@ -3490,6 +3491,16 @@ peg::parser! {
               / kw("dictionary") { "dictionary" }) { name.into() }
         rule support_kind() -> String
             = text_search_kind() / kw("conversion") { "conversion".into() }
+        rule legacy_aggregate_option() -> Node
+            = key:(kw("basetype") { "basetype" } / kw("stype") { "stype" }) "=" _ value:data_type() {
+                Node::new(Kind::PgRelationOption, vec![value]).text(key.into())
+            }
+            / key:(kw("sfunc") { "sfunc" } / kw("finalfunc") { "finalfunc" }) "=" _ name:expression_name() {?
+                Ok(Node::new(Kind::PgRelationOption, vec![Node::relation(name)?]).text(key.into()))
+            }
+            / kw("initcond") "=" _ seed:string() {
+                Node::new(Kind::PgRelationOption, vec![seed]).text("initcond".into())
+            }
         rule support_option() -> Node
             = name:qualified_ident() "=" _ target:relation_name() {?
                 Ok(Node::new(Kind::PgRelationOption, vec![Node::relation(target)?]).text(name.text))
@@ -3519,7 +3530,13 @@ peg::parser! {
             = kw("select") kw("new") "." _ "*" _
             / kw("values") "(" _ kw("new") "." _ "*" _ ")" _
         rule ddl() -> Node
-            = enabled(mode.postgres) kw("create") kind:text_search_kind() name:relation_name()
+            = enabled(mode.postgres) kw("create") kw("aggregate") name:expression_name()
+              "(" _ options:(legacy_aggregate_option() ++ ("," _)) ")" _ {?
+                let mut args = vec![Node::relation(name)?];
+                args.extend(options);
+                Ok(Node::new(Kind::PgSupportCreate, args).text("aggregate".into()))
+            }
+            / enabled(mode.postgres) kw("create") kind:text_search_kind() name:relation_name()
               "(" _ opts:(support_option() ++ ("," _)) ")" _ {?
                 let mut args = vec![Node::relation(name)?];
                 args.extend(opts);
@@ -3827,7 +3844,9 @@ peg::parser! {
                 Node::new(Kind::TransferOperator, vec![name,left,right,Node::name(dest)])
             }
             / enabled(mode.postgres) kw("drop") kw("operator") optional:if_exists()? name:operator_name()
-                "(" _ left:(kw("none") { Node::missing() } / data_type()) "," _ right:data_type() ")" _ behavior:drop_behavior() {
+                "(" _ left:(kw("none") { Node::missing() } / data_type())
+                right:("," _ right:data_type() { right } / pos:position!() &")" { Node::missing().at(pos,pos) })
+                ")" _ behavior:drop_behavior() {
                 Node::new(Kind::DropOperator, vec![name,left,right]).value(behavior | (u64::from(optional.is_some()) << 2))
             }
             / enabled(mode.postgres) kw("drop") kw("operator")
@@ -3915,7 +3934,9 @@ peg::parser! {
                 / kw("aggregate") { "aggregate" }) exists:if_exists()?
               targets:((enabled(kind == "aggregate") name:expression_name() "(" _ "*" _ ")" _ {?
                     Ok(Node::new(Kind::DropSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,vec![])]))
-                } / pg_function_reference(Kind::DropSqlFunction)) ++ ("," _)) behavior:drop_behavior() {
+                } / enabled(kind == "aggregate") name:expression_name() "(" _ args:(sql_argument() ++ ("," _)) ")" _ {?
+                    Ok(Node::new(Kind::DropSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args)]))
+                } / enabled(kind != "aggregate") routine:pg_function_reference(Kind::DropSqlFunction) {routine}) ++ ("," _)) behavior:drop_behavior() {
                 let targets = targets.into_iter().map(|node| {
                     node.value(u64::from(exists.is_some())).text(kind.into())
                 }).collect();
@@ -4172,7 +4193,7 @@ peg::parser! {
             }
             / keyword("alter") hints:hint_slot() kw("table") present:if_exists()? only:(enabled(mode.postgres) kw("only"))? name:relation_name() actions:(first:(alter_partition() / alter_action())? rest:("," _ value:alter_action() { value })* {
                 let mut actions=vec![];actions.extend(first);actions.extend(rest);actions
-            }) {?
+            }) enabled(!mode.postgres || !actions.is_empty()) {?
                 Ok(Node::new(Kind::AlterTable,vec![Node::relation(name)?,Node::list(Kind::AlterTableActions,actions.into_iter().filter(|value| value.kind!=Kind::Missing).collect()),Node::optional(present),Node::list(Kind::Hints,hints.unwrap_or_default())]).value(only.is_some().into()))
             }
             / enabled(!pl) kw("use") name:ident() { Node::new(Kind::UseDatabase, vec![Node::name(name)]) }

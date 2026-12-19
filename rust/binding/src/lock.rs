@@ -16,6 +16,23 @@ use parser::query::{LockClause, Query};
 
 pub use query::{QueryLock};
 
+fn strength(query: Query<'_>) -> &'static str {
+    match query.lock() {
+        Some(LockClause::KeyShare | LockClause::KeyShareSkipLocked | LockClause::KeyShareNoWait) => "KEY SHARE",
+        Some(LockClause::Share | LockClause::ShareSkipLocked | LockClause::ShareNoWait) => "SHARE",
+        Some(LockClause::NoKeyUpdate | LockClause::NoKeyUpdateSkipLocked | LockClause::NoKeyUpdateNoWait) => "NO KEY UPDATE",
+        _ => "UPDATE",
+    }
+}
+
+pub(super) fn check_grouping(query: Query<'_>) -> error::Result<()> {
+    if query.lock().is_some() && query.grouping().is_some() {
+        return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            format!("FOR {} is not allowed with GROUP BY clause", strength(query))).into());
+    }
+    Ok(())
+}
+
 pub(super) fn check_targets(
     query: Query<'_>, tables: &[super::ScopedTable<'_>], context: super::BindingContext<'_>,
 ) -> error::Result<Vec<query::RelationIndex>> {
@@ -37,12 +54,7 @@ pub(super) fn check_targets(
     }
     for target in query.lock_targets() {
         let Some(table) = tables.iter().find(|t| super::table_name_matches(t.relation.visible_name(), target.as_text(), context)) else {
-            let clause = match query.lock() {
-                Some(LockClause::KeyShare | LockClause::KeyShareSkipLocked | LockClause::KeyShareNoWait) => "KEY SHARE",
-                Some(LockClause::Share | LockClause::ShareSkipLocked | LockClause::ShareNoWait) => "SHARE",
-                Some(LockClause::NoKeyUpdate | LockClause::NoKeyUpdateSkipLocked | LockClause::NoKeyUpdateNoWait) => "NO KEY UPDATE",
-                _ => "UPDATE",
-            };
+            let clause = strength(query);
             let name = String::from_utf8_lossy(target.as_text());
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_TABLE,
                 format!(r#"relation "{name}" in FOR {clause} clause not found in FROM clause"#))

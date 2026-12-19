@@ -388,7 +388,13 @@ pub(crate) fn prepare_ddl<'a>(
             DdlStatement::Cast(node.cast_ddl().ok_or_else(sql_error::syntax)?, drop_behavior(node))
         }
         NodeKind::CreateOperator | NodeKind::TransferOperator | NodeKind::DropOperator => {
-            DdlStatement::BinaryOperator(node.binary_operator_ddl().ok_or_else(sql_error::syntax)?, drop_behavior(node))
+            let syntax = node.binary_operator_ddl().ok_or_else(sql_error::syntax)?;
+            if syntax.right.kind() == NodeKind::Missing {
+                let mut diagnostic = sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR, "missing argument");
+                diagnostic.hint = Some("Use NONE to denote the missing argument of a unary operator.".into());
+                return Err(diagnostic.at_offset(syntax.right.span().start).into());
+            }
+            DdlStatement::BinaryOperator(syntax, drop_behavior(node))
         }
         NodeKind::TransferOperatorClass | NodeKind::TransferOperatorFamily |
         NodeKind::CreateOperatorFamily | NodeKind::AddOperatorFamily | NodeKind::DropFamilyOperator |
@@ -1003,6 +1009,15 @@ pub(crate) fn sequence_width(
         _ => Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,
             "sequence type must be smallint, integer, or bigint").into()),
     }
+}
+
+// Object identity lookup reports a missing type without the declaration's source position.
+pub(crate) fn identity_type(resolver: catalog::Resolver<'_, '_>, node: &parser::Node) -> error::Result<sql_types::SqlType> {
+    signature_type(resolver, node).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
+        Ok(located) if located.diagnostic.state == sql_error::SqlState::UNDEFINED_OBJECT => located.diagnostic.into(),
+        Ok(located) => located.into(),
+        Err(err) => err,
+    })
 }
 
 pub(crate) fn signature_type(resolver: catalog::Resolver<'_, '_>, node: &parser::Node) -> error::Result<sql_types::SqlType> {

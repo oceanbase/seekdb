@@ -723,6 +723,10 @@ impl Session {
                     TransactionCommand::Commit if !failed_transaction => (command, "COMMIT"),
                     _ => (TransactionCommand::Rollback, "ROLLBACK"),
                 };
+                if self.active.is_none() && !matches!(command, TransactionCommand::Begin(_)) {
+                    self.notices.borrow_mut().push(Notice::new("WARNING", sql_error::SqlState::NO_ACTIVE_SQL_TRANSACTION,
+                        "there is no transaction in progress".into()));
+                }
                 self.transaction(command).map(|()| Reply::Command(tag, None))
             },
             Statement::Session(SessionCommand::ShowParameter(name)) => {

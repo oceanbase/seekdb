@@ -508,6 +508,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     let Some(filter) = Conditions::read(query.filter().map(parser::AstExpr::as_node), context) else {
         return Ok(None);
     };
+    if context.catalog_types { lock::check_grouping(query)?; }
     let grouping = match query.grouping() {
         Some(grouping) => {
             let Some(grouping) = grouping::GroupingInput::read(grouping, context) else {
