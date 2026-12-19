@@ -95,6 +95,60 @@ fn floating_to_integer(
     exact_to_integer(target, i128::from(rounded as i64), overflow)
 }
 
+fn numeric_overflow(ty: &SqlType) -> FunctionError {
+    use sql_error::{Diagnostic, SqlState};
+    let code = SqlState::NUMERIC_VALUE_OUT_OF_RANGE;
+    let Some(spec) = ty.numeric_spec() else {
+        return FunctionError::Function(Box::new(Diagnostic::error(code, "value overflows numeric format")));
+    };
+    let mut report = Diagnostic::error(code, "numeric field overflow");
+    let power = i32::from(spec.precision) - i32::from(spec.scale);
+    let bound = if power == 0 { "1".into() } else { format!("10^{power}") };
+    report.detail = Some(format!(
+        "A field with precision {}, scale {} must round to an absolute value less than {bound}.",
+        spec.precision, spec.scale,
+    ));
+    FunctionError::Function(Box::new(report))
+}
+
+/// Shift the decimal point before the single typmod rounding step. Never
+/// allocate zero padding proportional to an unchecked exponent.
+fn numeric_input(input: &str, ty: &SqlType) -> Result<Decimal, DecimalError> {
+    let Some((mantissa, exponent)) = input.split_once(['e', 'E']) else {
+        return Decimal::parse_literal(input.as_bytes(), ty);
+    };
+    let magnitude = mantissa.strip_prefix(['-', '+']).unwrap_or(mantissa);
+    let (whole, fraction) = magnitude.split_once('.').unwrap_or((magnitude, ""));
+    let suffix = exponent.strip_prefix(['-', '+']).unwrap_or(exponent);
+    if (whole.is_empty() && fraction.is_empty()) || suffix.is_empty()
+        || !whole.bytes().chain(fraction.bytes()).chain(suffix.bytes()).all(|c| c.is_ascii_digit())
+    {
+        return Err(DecimalError::InvalidLiteral);
+    }
+    let shift = exponent.parse::<i32>().map_err(|_| DecimalError::OutOfRange)?;
+    let digits = format!("{whole}{fraction}");
+    let significant = digits.trim_start_matches('0');
+    let scale = fraction.len() as i64 - i64::from(shift);
+    let width = i64::from(SqlType::MAX_DECIMAL_PRECISION);
+    if scale > width || (!significant.is_empty() && significant.len() as i64 - scale.min(0) > width) {
+        return Err(DecimalError::OutOfRange);
+    }
+    let mut normalized = if mantissa.starts_with('-') { String::from("-") } else { String::new() };
+    if scale <= 0 {
+        if significant.is_empty() { normalized.push('0'); } else {
+            normalized.push_str(significant);
+            normalized.extend(std::iter::repeat_n('0', (-scale) as usize));
+        }
+    } else {
+        let split = significant.len().saturating_sub(scale as usize);
+        normalized.push_str(&significant[..split]);
+        normalized.push('.');
+        normalized.extend(std::iter::repeat_n('0', (scale as usize).saturating_sub(significant.len())));
+        normalized.push_str(&significant[split..]);
+    }
+    Decimal::parse_literal(normalized.as_bytes(), ty)
+}
+
 fn decimal_operand(
     value: ScalarValueView<'_>,
 ) -> Result<std::borrow::Cow<'_, Decimal>, FunctionError> {
@@ -924,7 +978,22 @@ fn convert_representation(
             } else {
                 target
             };
-            let mut array = Array::parse(&input, ty).ok_or(FunctionError::InvalidText)?;
+            let mut array = if matches!(ty, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) {
+                let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?;
+                let mut items = Vec::new();
+                let mut failure = None;
+                let dimensions = Array::visit(&input, ty, |item| {
+                    match item.map(|raw| postgres_input(raw.to_owned(), element, -1)
+                        .and_then(|number| postgres_text(&number, element))).transpose()
+                    {
+                        Ok(value) => { items.push(value); Some(()) }
+                        Err(error) => { failure = Some(error); None }
+                    }
+                }).ok_or_else(|| failure.unwrap_or(FunctionError::InvalidText))?;
+                Array { dimensions, elements: items }
+            } else {
+                Array::parse(&input, ty).ok_or(FunctionError::InvalidText)?
+            };
             if target == Oid::NUMERIC_ARRAY {
                 for item in array.elements.iter_mut().flatten() {
                     let number = postgres_input(std::mem::take(item), Oid::NUMERIC, -1)?;
@@ -1286,11 +1355,12 @@ fn convert_representation(
                     decimal_operand(view)?.cast(result)
                 }
                 _ => {
-                    Decimal::parse_literal(render(context, view, source)?.trim().as_bytes(), result)
+                    numeric_input(render(context, view, source)?.trim(), result)
                 }
             }
             .map_err(|e| match e {
                 DecimalError::InvalidLiteral => FunctionError::InvalidText,
+                DecimalError::OutOfRange => numeric_overflow(result),
                 _ => FunctionError::Decimal(e),
             })?;
             Ok(ScalarValue::decimal_with_type(result, number)?)

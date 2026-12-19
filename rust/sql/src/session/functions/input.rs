@@ -66,6 +66,20 @@ impl Calls<'_> {
         // Name and typmod errors above belong to the statement. Only errors
         // raised by decoding this particular value can become a soft result.
         match self.read_input(value, &target) {
+            Ok(parsed) if target.is_domain() => {
+                // Domain violations are soft, errors thrown while evaluating
+                // the constraint expression itself abort the statement.
+                match self.invoke(SessionFunction::DomainInput(target.oid()), &[parsed]) {
+                    Ok(_) => Ok(None),
+                    Err(error) => {
+                        let report = crate::into_diagnostic(error)?;
+                        match report.state {
+                            SqlState::CHECK_VIOLATION | SqlState::NOT_NULL_VIOLATION => Ok(Some(report)),
+                            _ => Err(report.into()),
+                        }
+                    }
+                }
+            }
             Ok(_) => Ok(None),
             Err(error) => {
                 let report = crate::into_diagnostic(error)?;
@@ -113,9 +127,6 @@ impl Calls<'_> {
             )
             .map_err(scalar::Error::from)?,
         };
-        if target.is_domain() {
-            return self.invoke(SessionFunction::DomainInput(target.oid()), &[parsed]);
-        }
         Ok(parsed)
     }
 }
