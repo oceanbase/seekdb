@@ -406,7 +406,10 @@ impl<C: Catalog> Context<'_, C> {
     }
 
     fn expressions(&mut self, values: &mut [Expr]) -> Result<(), Error<C::Error>> {
-        values.iter_mut().try_for_each(|e| self.expr(e))
+        for value in values {
+            self.expr(value)?;
+        }
+        Ok(())
     }
 
     // Finish validating and remapping each call before descending. The
@@ -775,6 +778,35 @@ impl<C: Catalog> Context<'_, C> {
         self.visit_expr(expr, true)
     }
 
+    // Catalog lookups and enum reconstruction must not reserve stack
+    // space in every parent frame of a nested function call.
+    fn validate_literal(&mut self, literal: &mut crate::Literal) -> Result<(), Error<C::Error>> {
+        if let crate::LiteralForm::EnumMember(member) = literal.form {
+            let oid = literal.return_type.oid();
+            let ty = self.catalog.enum_type(oid).map_err(Error::Catalog)?;
+            if !literal.bytes.is_empty() || !literal.return_type.is_named_enum()
+                || ty.enum_members().and_then(|m| m.label(member)).is_none()
+            {
+                return Err(Error::InvalidDefinition);
+            }
+            literal.return_type = ty;
+            self.references.row_types.insert(oid);
+        } else if literal.form == crate::LiteralForm::EnumArray {
+            let oid = literal.return_type.oid();
+            let element = literal.return_type.enum_element().ok_or(Error::InvalidDefinition)?.oid();
+            if self.catalog.record_array_oid(element).map_err(Error::Catalog)? != Some(oid) {
+                return Err(Error::InvalidDefinition);
+            }
+            let current = self.catalog.enum_type(element).map_err(Error::Catalog)?;
+            let ty = SqlType::enum_array(oid, current).ok_or(Error::InvalidDefinition)?;
+            let stored = std::str::from_utf8(&literal.bytes).map_err(|_| Error::InvalidDefinition)?;
+            ty.enum_array_text(stored).ok_or(Error::InvalidDefinition)?;
+            literal.return_type = ty;
+            self.references.row_types.insert(element);
+        }
+        Ok(())
+    }
+
     pub(super) fn visit_expr(
         &mut self, expr: &mut Expr, preserve_result: bool,
     ) -> Result<(), Error<C::Error>> {
@@ -798,31 +830,7 @@ impl<C: Catalog> Context<'_, C> {
             // Query execution supplies transaction time, just as the writer
             // does for defaults. Store the clock expression, never its value.
             Expr::StatementTimestamp { .. } => return Ok(()),
-            Expr::Literal(literal) => {
-                if let crate::LiteralForm::EnumMember(member) = literal.form {
-                    let oid = literal.return_type.oid();
-                    let ty = self.catalog.enum_type(oid).map_err(Error::Catalog)?;
-                    if !literal.bytes.is_empty() || !literal.return_type.is_named_enum()
-                        || ty.enum_members().and_then(|m| m.label(member)).is_none()
-                    {
-                        return Err(Error::InvalidDefinition);
-                    }
-                    literal.return_type = ty;
-                    self.references.row_types.insert(oid);
-                } else if literal.form == crate::LiteralForm::EnumArray {
-                    let oid = literal.return_type.oid();
-                    let element = literal.return_type.enum_element().ok_or(Error::InvalidDefinition)?.oid();
-                    if self.catalog.record_array_oid(element).map_err(Error::Catalog)? != Some(oid) {
-                        return Err(Error::InvalidDefinition);
-                    }
-                    let current = self.catalog.enum_type(element).map_err(Error::Catalog)?;
-                    let ty = SqlType::enum_array(oid, current).ok_or(Error::InvalidDefinition)?;
-                    let stored = std::str::from_utf8(&literal.bytes).map_err(|_| Error::InvalidDefinition)?;
-                    ty.enum_array_text(stored).ok_or(Error::InvalidDefinition)?;
-                    literal.return_type = ty;
-                    self.references.row_types.insert(element);
-                }
-            }
+            Expr::Literal(literal) => self.validate_literal(literal)?,
             Expr::Column(c) => return self.column(c, 0),
             Expr::OuterColumn { levels, value } if *levels > 0 => return self.column(value, *levels),
             Expr::Call { function: Function::Field(slot), operands, return_type, .. } => {
