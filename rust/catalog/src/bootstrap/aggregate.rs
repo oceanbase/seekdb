@@ -136,7 +136,7 @@ fn numeric_aggregate(function: Oid, finalize: Oid) -> Aggregate {
     }
 }
 
-pub(super) fn entries() -> [Aggregate; 58] {
+pub(super) fn entries() -> [Aggregate; 60] {
     [
         boolean(BOOL_AND, BOOLAND_STATEFUNC, BOOL_ALLTRUE, Oid(58)),
         boolean(BOOL_OR, BOOLOR_STATEFUNC, BOOL_ANYTRUE, Oid(59)),
@@ -164,6 +164,7 @@ pub(super) fn entries() -> [Aggregate; 58] {
         extremum(MIN_TIMESTAMPTZ, TIMESTAMPTZ_SMALLER, Oid::TIMESTAMPTZ, Oid(1322)),
         extremum(MIN_MONEY, CASHSMALLER, Oid::MONEY, Oid(902)),
         extremum(MIN_PG_LSN, PG_LSN_SMALLER, Oid::PG_LSN, Oid(3224)),
+        extremum(MIN_TID, TIDSMALLER, Oid::TID, Oid(2799)),
         extremum(MIN_OID8, OID8_SMALLER, Oid::OID8, Oid(6445)),
         extremum(MIN_XID8, XID8_SMALLER, Oid::XID8, Oid(5073)),
         extremum(MIN_BYTEA, BYTEA_SMALLER, Oid::BYTEA, Oid(1957)),
@@ -182,6 +183,7 @@ pub(super) fn entries() -> [Aggregate; 58] {
         extremum(MAX_TIMESTAMPTZ, TIMESTAMPTZ_LARGER, Oid::TIMESTAMPTZ, Oid(1324)),
         extremum(MAX_MONEY, CASHLARGER, Oid::MONEY, Oid(903)),
         extremum(MAX_PG_LSN, PG_LSN_LARGER, Oid::PG_LSN, Oid(3225)),
+        extremum(MAX_TID, TIDLARGER, Oid::TID, Oid(2800)),
         extremum(MAX_OID8, OID8_LARGER, Oid::OID8, Oid(6446)),
         extremum(MAX_XID8, XID8_LARGER, Oid::XID8, Oid(5074)),
         extremum(MAX_BYTEA, BYTEA_LARGER, Oid::BYTEA, Oid(1959)),

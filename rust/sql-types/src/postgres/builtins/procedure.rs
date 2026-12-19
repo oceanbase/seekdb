@@ -258,6 +258,17 @@ macro_rules! builtin_procedures {
             ARRAY_GE = 396: array_ge(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 1075 Ge;
             JSONB_EQ = 4043: jsonb_eq(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 3240 Eq;
             JSONB_NE = 4038: jsonb_ne(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 3241 Ne;
+            TID_BLOCK = 6515: tid_block(TID) -> INT8, null Strict, Immutable, Propagate, scalar(tid_block);
+            TID_OFFSET = 6516: tid_offset(TID) -> INT4, null Strict, Immutable, Propagate, scalar(tid_offset);
+            TIDGT = 2790: tidgt(TID, TID) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 2800 Gt;
+            TIDLT = 2791: tidlt(TID, TID) -> BOOL, null Strict, Immutable, Propagate, scalar(lt), operator 2799 Lt;
+            TIDGE = 2792: tidge(TID, TID) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 2802 Ge;
+            TIDLE = 2793: tidle(TID, TID) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 2801 Le;
+            BTTIDCMP = 2794: bttidcmp(TID, TID) -> INT4, null Strict, Immutable, Propagate, scalar(integer_cmp);
+            TIDLARGER = 2795: tidlarger(TID, TID) -> TID, null Strict, Immutable, Propagate, support;
+            TIDSMALLER = 2796: tidsmaller(TID, TID) -> TID, null Strict, Immutable, Propagate, support;
+            MAX_TID = 2797: max(TID) -> TID, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            MIN_TID = 2798: min(TID) -> TID, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             TIDEQ = 1292: tideq(TID, TID) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 387 Eq;
             TIDNE = 1265: tidne(TID, TID) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 402 Ne;
             MACADDR_EQ = 830: macaddr_eq(MACADDR, MACADDR) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 1220 Eq;
@@ -1316,11 +1327,11 @@ pub const fn extremum(transition: Oid) -> Option<bool> {
         ENUM_SMALLER | INT2SMALLER | INT4SMALLER | INT8SMALLER | FLOAT4SMALLER
         | FLOAT8SMALLER | NUMERIC_SMALLER | TEXT_SMALLER | BPCHAR_SMALLER
         | OIDSMALLER | DATE_SMALLER | TIMESTAMP_SMALLER | TIMESTAMPTZ_SMALLER
-        | CASHSMALLER | PG_LSN_SMALLER | XID8_SMALLER | OID8_SMALLER | BYTEA_SMALLER => Some(false),
+        | CASHSMALLER | PG_LSN_SMALLER | XID8_SMALLER | OID8_SMALLER | TIDSMALLER | BYTEA_SMALLER => Some(false),
         ENUM_LARGER | INT2LARGER | INT4LARGER | INT8LARGER | FLOAT4LARGER
         | FLOAT8LARGER | NUMERIC_LARGER | TEXT_LARGER | BPCHAR_LARGER
         | OIDLARGER | DATE_LARGER | TIMESTAMP_LARGER | TIMESTAMPTZ_LARGER
-        | CASHLARGER | PG_LSN_LARGER | XID8_LARGER | OID8_LARGER | BYTEA_LARGER => Some(true),
+        | CASHLARGER | PG_LSN_LARGER | XID8_LARGER | OID8_LARGER | TIDLARGER | BYTEA_LARGER => Some(true),
         _ => None,
     }
 }

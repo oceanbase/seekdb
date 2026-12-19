@@ -388,6 +388,14 @@ impl TupleId {
         Some(Self { block: block as u32, offset })
     }
 
+    pub fn block(self) -> u32 {
+        self.block
+    }
+
+    pub fn offset(self) -> u16 {
+        self.offset
+    }
+
     pub fn packed(self) -> i64 {
         (i64::from(self.block) << 16) | i64::from(self.offset)
     }

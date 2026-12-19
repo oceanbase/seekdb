@@ -121,6 +121,18 @@ pub(crate) fn bit_xor(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     Ok(ScalarValue::bigint(integer(call, 0)? ^ integer(call, 1)?))
 }
 
+fn tuple_id(call: &FunctionCall<'_>) -> Result<sql_types::postgres::TupleId, Error> {
+    sql_types::postgres::TupleId::unpack(integer(call, 0)?).ok_or(Error::TypeMismatch)
+}
+
+pub(crate) fn tid_block(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    Ok(ScalarValue::bigint(i64::from(tuple_id(call)?.block())))
+}
+
+pub(crate) fn tid_offset(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    Ok(ScalarValue::integer(i32::from(tuple_id(call)?.offset())))
+}
+
 pub(crate) fn bit_not(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     Ok(ScalarValue::bigint(!integer(call, 0)?))
 }
