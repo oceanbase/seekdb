@@ -199,50 +199,38 @@ impl<C: Catalog> Context<'_, C> {
             }
         }
         if self.direction == Direction::Store {
-            self.grouping_dependencies(q)?;
+            if let Some(group) = &q.grouping {
+                self.references.constraints.extend(group.dependencies.iter().map(|(_, oid)| *oid));
+            }
         }
         self.levels.pop();
         Ok(())
     }
 
-    // A primary key permits ungrouped columns of the same range table
-    // entry outside aggregates. Only keys common to all grouping sets count.
     fn grouping_dependencies(&mut self, q: &Query<'_>) -> Result<(), Error<C::Error>> {
         let Some(group) = &q.grouping else { return Ok(()) };
-        if group.rollup {
-            return Ok(());
-        }
-        for (index, entry) in q.relations.iter().enumerate() {
-            let RangeTableEntry::Table(table) = entry else { continue };
-            let keys: Vec<_> = group.keys.iter().enumerate().filter_map(|(i, key)| {
-                let Expr::Column(ColumnRef::Column(var)) = &key.expression else { return None };
-                if var.relation.0 != index || !group.sets.iter().all(|set| set.contains(&i)) {
+        for &(id, constraint) in &group.dependencies {
+            let Some(RangeTableEntry::Table(table)) = q.relations.get(id.0) else {
+                return Err(Error::InvalidDefinition);
+            };
+            let keys = group.keys.iter().enumerate().filter_map(|(i, key)| {
+                let value = match &key.expression {
+                    Expr::OutputRef { index, .. } => &q.projection.get(index.0)?.expression,
+                    expr => expr,
+                };
+                let Expr::Column(ColumnRef::Column(var)) = value else { return None };
+                if var.relation != id || !group.sets.iter().all(|set| set.contains(&i)) {
                     return None;
                 }
                 match var.identity {
-                    ColumnIdentity::Attribute(num) => Some(num),
+                    ColumnIdentity::Attribute(number) => Some(number),
                     _ => None,
                 }
-            }).collect();
-            if keys.is_empty() {
-                continue;
+            }).collect::<Vec<_>>();
+            if self.catalog.grouping_constraint(table.id, &keys).map_err(Error::Catalog)? != Some(constraint) {
+                return Err(Error::InvalidDefinition);
             }
-            fn ungrouped(expr: &Expr, index: usize, group: &Grouping) -> bool {
-                if matches!(expr, Expr::Aggregate(_)) || group.keys.iter().any(|k| k.expression == *expr) {
-                    return false;
-                }
-                matches!(expr, Expr::Column(ColumnRef::Column(v)) if v.relation.0 == index)
-                    || expr.any_child(|child| ungrouped(child, index, group))
-            }
-            let uses = |expr: &Expr| ungrouped(expr, index, group);
-            if q.projection.iter().any(|t| uses(&t.expression))
-                || q.having.iter().any(|p| p.any_child(uses))
-                || q.order.iter().any(|k| uses(&k.expression))
-            {
-                self.references.constraints.extend(
-                    self.catalog.grouping_constraint(table.id, &keys).map_err(Error::Catalog)?
-                );
-            }
+            self.references.constraints.insert(constraint);
         }
         Ok(())
     }

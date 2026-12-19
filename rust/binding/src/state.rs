@@ -63,6 +63,15 @@ impl<'a> Binder<'a> {
 }
 
 impl crate::catalog::Builtins for Binder<'_> {
+    fn grouping_constraint(&self, table: Oid, keys: &[query::CatalogColumnId]) -> error::Result<Option<Oid>> {
+        use query::codec::Catalog;
+        let relation = self.resolver.relation_by_oid(table)?;
+        let numbers = relation.attributes.iter()
+            .filter_map(|(&number, (id, _))| keys.contains(id).then_some(number))
+            .collect::<Vec<_>>();
+        Ok(self.resolver.grouping_constraint(table, &numbers)?)
+    }
+
     fn parameter_inference(&self) -> &ParameterInference {
         &self.inference
     }

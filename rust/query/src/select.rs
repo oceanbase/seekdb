@@ -140,6 +140,9 @@ pub struct Grouping {
     /// denotes an ordinary GROUP BY, while an empty inner list is ().
     pub sets: Vec<Vec<usize>>,
     pub keys: Vec<SortKey>,
+    /// Each occurrence of a relation and the primary key that allows its
+    /// ungrouped values to appear in this query block.
+    pub dependencies: Vec<(super::RelationIndex, catalog_types::Oid)>,
     pub explicit_direction: bool,
     pub rollup: bool,
 }

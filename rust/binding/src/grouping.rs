@@ -151,6 +151,7 @@ impl<'sql> GroupingInput<'sql> {
         Ok(Some(Grouping {
             sets,
             keys,
+            dependencies: Vec::new(),
             explicit_direction,
             rollup: self.rollup,
         }))
@@ -185,6 +186,89 @@ pub(crate) fn check_grouping_arguments(
     {
         return Err(sql_error::Diagnostic::error(sql_error::SqlState::GROUPING_ERROR,
             "arguments to GROUPING must be grouping expressions of the associated query level").into());
+    }
+    Ok(())
+}
+
+/// Check post-aggregation expressions, respecting grouped expressions as
+/// units and non-deferrable primary keys common to every grouping set.
+pub(crate) fn check_columns(
+    syntax: parser::query::Query<'_>,
+    scope: &Namespace<'_, '_>,
+    grouping: Option<&mut Grouping>,
+    having: &[query::Predicate],
+    order: &[SortKey],
+    catalog: &dyn crate::catalog::Builtins,
+) -> error::Result<()> {
+    let projection = scope.output.unwrap_or_default();
+    if grouping.is_none() && having.is_empty()
+        && !projection.iter().any(|item| item.expression.contains_aggregate())
+        && !order.iter().any(|key| key.expression.contains_aggregate())
+    {
+        return Ok(());
+    }
+    let keys = grouping.as_deref().into_iter().flat_map(|g| &g.keys)
+        .map(|key| scope.target(&key.expression)).collect::<Vec<_>>();
+    let mut dependent = Vec::new();
+    let mut check = |expr: &Expr, source: Option<&Node>| -> error::Result<()> {
+        expr.try_for_each_ungrouped(&keys, &mut |var| {
+            let index = var.relation.0;
+            if dependent.iter().any(|(id, _)| *id == var.relation) {
+                return Ok(());
+            }
+            let table = &scope.tables[index];
+            if let (Some(group), query::RangeTableEntry::Table(relation)) = (grouping.as_deref(), &table.relation) {
+                let grouped = keys.iter().enumerate().filter_map(|(i, key)| {
+                    let Expr::Column(ColumnRef::Column(column)) = key else { return None };
+                    if column.relation != var.relation || group.rollup
+                        || !group.sets.iter().all(|set| set.contains(&i))
+                    {
+                        return None;
+                    }
+                    column.catalog_id()
+                }).collect::<Vec<_>>();
+                if !grouped.is_empty() {
+                    if let Some(constraint) = catalog.grouping_constraint(relation.id, &grouped)? {
+                        dependent.push((var.relation, constraint));
+                        return Ok(());
+                    }
+                }
+            }
+            let Some(column) = table.columns.iter().find(|c| table.column_ref(c).identity == var.identity) else {
+                return Err(sql_error::unsupported());
+            };
+            let name = String::from_utf8_lossy(&column.name);
+            let alias = String::from_utf8_lossy(table.relation.visible_name());
+            let report = sql_error::Diagnostic::error(sql_error::SqlState::GROUPING_ERROR,
+                format!(r#"column "{alias}.{name}" must appear in the GROUP BY clause or be used in an aggregate function"#));
+            let pos = source.map(|node| {
+                node.find_column_reference(|path| {
+                    path.last().is_some_and(|field| field.as_text() == column.name)
+                        && (path.len() == 1 || path[path.len()-2].as_text() == alias.as_bytes())
+                }).unwrap_or(node).span().start
+            });
+            Err(crate::diagnostic::locate(report.into(), pos))
+        })
+    };
+    let mut items = syntax.projections().map(|item| item.expression().as_node()).peekable();
+    for item in projection {
+        if !item.from_star {
+            while items.peek().is_some_and(|node| node.wildcard_path().is_some()) {
+                items.next();
+            }
+        }
+        let node = if item.from_star { items.peek().copied() } else { items.next() };
+        check(&item.expression, node)?;
+    }
+    let mut sorts = syntax.order();
+    for key in order {
+        check(&key.expression, sorts.next().map(|sort| sort.expression))?;
+    }
+    for predicate in having {
+        predicate.try_for_each_child(|expr| check(expr, syntax.having().map(parser::AstExpr::as_node)))?;
+    }
+    if let Some(group) = grouping {
+        group.dependencies = dependent;
     }
     Ok(())
 }

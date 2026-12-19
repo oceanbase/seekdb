@@ -15,6 +15,7 @@
 //! Construct the initial logical operator tree from a rewritten bound query.
 
 mod cte;
+mod grouping;
 mod logical_plan;
 
 pub use logical_plan::{LogicalPlan, RowLimit, RowProbe, ScalarProbe, SubqueryTest, Unsupported};
@@ -44,6 +45,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     {
         return Err(Unsupported);
     }
+    grouping::add_dependent_keys(&mut query);
     let mut distinct = query.options.distinct;
     // The semi-join path has a single, flat inner scan. Nested and
     // sibling subqueries need independent probes on the current row.

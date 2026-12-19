@@ -269,7 +269,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
         columns.push(column);
     }
     let has_aggregate = query.projection.iter().any(|t| t.expression.contains_aggregate());
-    let needs_projection = (has_aggregate || !query.group_sets.is_empty()) && query.projection.iter().any(|t| {
+    let needs_projection = (has_aggregate || !group_keys.is_empty() || !query.group_sets.is_empty()) && query.projection.iter().any(|t| {
         !matches!(t.expression, Expr::Aggregate(_)) && !slot_expressions.contains(&&t.expression)
     });
     // A grouped ORDER BY can reference an unselected group key. Forward it

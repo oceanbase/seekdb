@@ -615,6 +615,21 @@ impl Predicate {
 }
 
 impl Expr {
+    /// Visit only local columns that must be supplied by a functional dependency.
+    /// Aggregate arguments and whole grouping expressions are evaluated before grouping.
+    pub fn try_for_each_ungrouped<E>(
+        &self,
+        keys: &[&Expr],
+        check: &mut impl FnMut(&Var) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match self {
+            Self::Aggregate(_) | Self::Subquery { .. } | Self::OutputRef { .. } => Ok(()),
+            _ if keys.contains(&self) => Ok(()),
+            Self::Column(ColumnRef::Column(column)) => check(column),
+            _ => self.try_for_each_child(|child| child.try_for_each_ungrouped(keys, check)),
+        }
+    }
+
     /// Visit the values consumed by an expression above aggregation. Stop
     /// at an aggregate or grouping key: its operands use the pre-group row.
     pub fn visit_group_inputs(&self, keys: &[Expr], visit: &mut impl FnMut(&Expr)) {

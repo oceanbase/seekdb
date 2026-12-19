@@ -36,6 +36,9 @@ pub fn object_array_input(
 
 /// Snapshot-scoped metadata. The binding layer owns candidate selection.
 pub trait Builtins: FunctionCatalog<Error = error::Error> {
+    fn grouping_constraint(&self, _table: Oid, _keys: &[query::CatalogColumnId]) -> error::Result<Option<Oid>> {
+        Ok(None)
+    }
     fn parameter_inference(&self) -> &crate::ParameterInference;
     fn current_schema(&self) -> error::Result<Option<&str>>;
     fn collation_oid(&self, name: &str) -> error::Result<Option<Oid>>;

@@ -790,7 +790,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         }),
         ..namespace
     };
-    let Some((grouping, having, tail::BoundTail { order, limit })) =
+    let Some((mut grouping, having, tail::BoundTail { order, limit })) =
         (|| -> error::Result<_> {
             // PostgreSQL resolves ordering expressions before grouping keys.
             let order_first = if context.catalog_types {
@@ -850,6 +850,9 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     }
     if context.catalog_types {
         grouping::check_grouping_arguments(&projection, grouping.as_ref(), &having, &order)?;
+        if let Some(builtins) = catalog.builtins() {
+            grouping::check_columns(query, &output, grouping.as_mut(), &having, &order, builtins)?;
+        }
     }
     let lock_targets = lock::check_targets(query, &from.scope, context)?;
     Ok(Some(Query {

@@ -395,9 +395,8 @@ impl<'sql> OperandInput<'sql> {
                 };
                 return duplicate.bind_column(path, scope, context, true, parameters);
             }
-            Self::Column(path) if matches!(
-                location, ColumnScope::Group | ColumnScope::Having | ColumnScope::HavingAggregate
-            ) => {
+            Self::Column(path) if location == ColumnScope::Group
+                || (!context.catalog_types && matches!(location, ColumnScope::Having | ColumnScope::HavingAggregate)) => {
                 return match bind_column_reference(path, scope, context, location, parameters) {
                     Err(error) if LookupError::missing(&error).is_some() => {
                         bind_outer_column(path, scope, context, location, error, parameters)

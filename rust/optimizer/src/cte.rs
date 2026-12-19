@@ -32,6 +32,7 @@ fn localize_ctes<'sql>(
     scopes: &mut Vec<Vec<Option<CommonTableExpr<'sql>>>>,
     unused: &mut Vec<RelationRef<'sql>>,
 ) -> Result<(), Unsupported> {
+    super::grouping::prune_source(block, unused);
     let definitions = std::mem::take(&mut block.common_tables);
     let count = definitions.len();
     for (index, mut definition) in definitions.into_iter().enumerate() {
