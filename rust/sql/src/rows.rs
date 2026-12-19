@@ -798,6 +798,10 @@ impl ReadCatalog for &Access<'_> {
     fn fulltext_indexes(&mut self, _: &BindingId) -> error::Result<Vec<FulltextIndex>> {
         Ok(Vec::new())
     }
+    fn hash_aggregation_enabled(&self) -> bool {
+        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableHashagg))
+    }
+
     fn tuple_index(
         &mut self, table: &BindingId, filters: &[query::Predicate], order: &[u64],
     ) -> error::Result<Option<(Oid, executor::plan::TupleSearch)>> {

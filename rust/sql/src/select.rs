@@ -131,6 +131,7 @@ pub(crate) trait ReadCatalog {
         filters: &[query::Predicate], virtuals: query::VirtualColumns, parameters: ScanParameters<'_>) -> error::Result<Self::Table>;
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
+    fn hash_aggregation_enabled(&self) -> bool { true }
     fn tuple_index(
         &mut self, _table: &Self::Table, _filter: &[query::Predicate], _order: &[u64],
     ) -> error::Result<Option<(Self::Index, executor::plan::TupleSearch)>> { Ok(None) }
@@ -908,6 +909,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
             bytes += i32::from(width);
         }
         Ok(Some((10 * ((8192 - 24) / bytes).max(1)) as f32))
+    }
+
+    fn hash_aggregation_enabled(&self) -> bool {
+        self.catalog.hash_aggregation_enabled()
     }
 
     fn index_scans_enabled(&self) -> bool {

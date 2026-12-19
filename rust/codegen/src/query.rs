@@ -73,6 +73,7 @@ impl Default for JoinMethods {
 pub trait PlanCatalog {
     fn join_methods(&self) -> JoinMethods { JoinMethods::default() }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
+    fn hash_aggregation_enabled(&self) -> bool { true }
     fn index_scans_enabled(&self) -> bool { true }
     type Table;
     type Index;

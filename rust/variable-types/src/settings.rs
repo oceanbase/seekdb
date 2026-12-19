@@ -116,6 +116,7 @@ settings! {
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
     DefaultReadOnly => default_transaction_read_only: SessionDefault, Bool(false), "read-only default for new transactions", report = true;
     EnableBitmapscan => enable_bitmapscan: SessionDefault, Bool(true), "enable bitmap scan plans";
+    EnableHashagg => enable_hashagg: SessionDefault, Bool(true), "enable hashed aggregation plans";
     EnableHashjoin => enable_hashjoin: SessionDefault, Bool(true), "enable hash join plans";
     EnableIndexonlyscan => enable_indexonlyscan: SessionDefault, Bool(true), "enable index-only scan plans";
     EnableIndexscan => enable_indexscan: SessionDefault, Bool(true), "enable index scan plans";

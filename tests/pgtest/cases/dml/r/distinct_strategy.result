@@ -1,0 +1,38 @@
+enable_hashagg
+on
+QUERY PLAN
+Unique
+  ->  Sort
+        Sort Key: (((n.n * 10) + m.m))
+        ->  Nested Loop
+              ->  Function Scan on generate_series t
+              ->  Materialize
+                    ->  Nested Loop
+                          ->  Function Scan on generate_series m
+                                Filter: (m > 1)
+                          ->  Function Scan on generate_series n
+v
+22
+23
+24
+32
+33
+34
+42
+43
+44
+52
+53
+54
+QUERY PLAN
+Sort
+  Sort Key: (((n.n * 10) + m.m))
+  ->  HashAggregate
+        Group Key: ((n.n * 10) + m.m)
+        ->  Nested Loop
+              ->  Function Scan on generate_series t
+              ->  Materialize
+                    ->  Nested Loop
+                          ->  Function Scan on generate_series m
+                                Filter: (m > 1)
+                          ->  Function Scan on generate_series n

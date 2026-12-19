@@ -187,7 +187,7 @@ pub(super) fn build<C: PlanCatalog>(
         matches!(expr, Expr::Column(ColumnRef::Column(v)) if v.relation.0 == pos)
             || expr.any_child(|child| uses(child, pos))
     }
-    spec.hash_distinct = inputs.iter().any(|(rows, pos, _)| {
+    spec.hash_distinct = catalog.hash_aggregation_enabled() && inputs.iter().any(|(rows, pos, _)| {
         *rows > 1.0 && !spec.projection.iter().any(|t| uses(&t.expression, *pos))
     });
     inputs.sort_by(|a, b| a.0.total_cmp(&b.0));
