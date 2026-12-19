@@ -104,6 +104,39 @@ invoke_scalar(StringInfo input, StringInfo output, FmgrInfo *info)
     send_datum(output, expr->funcresulttype, byval, result, fcinfo->isnull);
 }
 
+/* Fixed-length pass-by-reference type I/O is distinct from varlena
+ * scalar calls. The explicitly permitted signature includes the byte size. */
+static void
+invoke_type_io(StringInfo input, StringInfo output, FmgrInfo *info,
+               const char *signature, int op)
+{
+    int size = pq_getmsgint(input, 2);
+    Datum argument;
+    Datum result;
+
+    if (size < 1 || size > PG_INT16_MAX ||
+        strcmp(signature, psprintf("type_%s(%d)", op == 'I' ? "input" : "output", size)) != 0)
+        elog(ERROR, "invalid type I/O signature");
+    if (op == 'I')
+        argument = CStringGetDatum(pstrdup(pq_getmsgrawstring(input)));
+    else
+    {
+        void *bytes = palloc(size);
+
+        pq_copymsgbytes(input, bytes, size);
+        argument = PointerGetDatum(bytes);
+    }
+    pq_getmsgend(input);
+    info->fn_nargs = 1;
+    info->fn_strict = true;
+    result = FunctionCall1(info, argument);
+    pq_sendbyte(output, op);
+    if (op == 'I')
+        pq_sendbytes(output, DatumGetPointer(result), size);
+    else
+        appendStringInfoString(output, DatumGetCString(result));
+}
+
 static void
 dispatch(StringInfo input, StringInfo output, const char *library, const char *symbol)
 {
@@ -113,9 +146,10 @@ dispatch(StringInfo input, StringInfo output, const char *library, const char *s
 
     const char *tag = pq_getmsgbytes(input, 4);
     bool scalar = memcmp(tag, "PGF2", 4) == 0;
+    const char *signature = NULL;
 
     if (scalar)
-        (void) pq_getmsgrawstring(input); /* signature checked by server */
+        signature = pq_getmsgrawstring(input); /* signature checked by server */
     else if (memcmp(tag, "PGT1", 4) != 0)
         elog(ERROR, "wrong host protocol version");
     op = pq_getmsgbyte(input);
@@ -127,6 +161,12 @@ dispatch(StringInfo input, StringInfo output, const char *library, const char *s
         case 'V':
             pq_getmsgend(input);
             pq_sendbyte(output, 'V');
+            break;
+        case 'I':
+        case 'O':
+            if (!scalar)
+                elog(ERROR, "expected a type I/O request");
+            invoke_type_io(input, output, &info, signature, op);
             break;
         case 'F':
             if (!scalar)
