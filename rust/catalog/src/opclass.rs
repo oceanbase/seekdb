@@ -323,6 +323,12 @@ impl IndexMethod {
         input == Oid::INT4_ARRAY && function.prolang == Oid(12) && function.prosrc == "btarraycmp"
     }
 
+    pub(crate) fn accepts_hash(self, input: Oid, function: &Proc) -> bool {
+        self == Self::Hash && function.proargtypes == argument_vector(&[input])
+            && function.prorettype == Oid::INT4 && function.proretset == 0
+            && function.prokind == sql_types::postgres::routines::ProcedureKind::Function
+    }
+
     pub(crate) fn accepts_support(self, input: Oid, function: &Proc) -> bool {
         let (_, arguments, result) = self.partition_support(input);
         (function.prolang == Proc::SQL || Self::native_integer_order(function.oid) || Self::native_array_order(input, function)) && function.proargtypes == argument_vector(&arguments)
@@ -368,6 +374,12 @@ impl OperatorClass {
 
     pub(crate) fn support(&self, reader: Reader<'_>) -> Result<AccessProcedure> {
         self.support_member(reader)?.ok_or(Error::UnsupportedConstraint)
+    }
+
+    pub(crate) fn hash_member(&self, reader: Reader<'_>) -> Result<Option<AccessProcedure>> {
+        if self.opcmethod != HASH { return Ok(None); }
+        let key = member_key(self.opcfamily, self.opcintype, 1);
+        reader.lookup::<AccessProcedure>(Oid(2655), &key)
     }
 
     pub(crate) fn support_member(&self, reader: Reader<'_>) -> Result<Option<AccessProcedure>> {

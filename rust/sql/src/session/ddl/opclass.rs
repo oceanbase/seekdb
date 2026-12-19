@@ -294,6 +294,22 @@ pub(super) fn execute(
                 if signature_type(resolver, member.left)? != input {
                     return Err(sql_error::unsupported());
                 }
+                if member.right.kind() == parser::NodeKind::Missing {
+                    let MemberObject::Function(function) = member.object else { return Err(sql_error::syntax()) };
+                    if method != catalog::IndexMethod::Hash || member.number != 1 || support.is_some() {
+                        return Err(sql_error::unsupported());
+                    }
+                    if let Some((a, b)) = member.pair {
+                        if signature_type(resolver, a)? != input || signature_type(resolver, b)? != input {
+                            return Err(sql_error::unsupported());
+                        }
+                    }
+                    let function = object_name(&function)?;
+                    let schema = (!function.schema.is_empty()).then_some(function.schema);
+                    support = Some(resolver.function_oid(schema, function.table, &[input.oid()])?
+                        .ok_or_else(|| catalog::Error::MissingMember("function", function.table.into()))?);
+                    continue;
+                }
                 let right = signature_type(resolver, member.right)?;
                 match member.object {
                     MemberObject::Operator(op) if right == input => {

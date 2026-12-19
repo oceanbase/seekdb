@@ -110,18 +110,20 @@ impl Reader<'_> {
                 }
                 operators += 1;
             }
-            let Some(support) = class.support_member(self)? else {
-                ensure(method == IndexMethod::Hash)?;
-                continue;
-            };
-            let function = self.require::<Proc>(support.amproc)?;
-            let input = sql_types::postgres::Oid::as_builtin(class.opcintype)
-                .ok_or(Error::InvalidCatalog)?;
-            ensure(method.accepts_support(input, &function))?;
-            let member = Address::whole(AccessProcedure::DEF.oid, support.oid);
-            consume(member, owner, Internal)?;
-            consume(member, Address::procedure(support.amproc), Normal)?;
-            procedures += 1;
+            let partition = class.support_member(self)?;
+            ensure(partition.is_some() || method == IndexMethod::Hash)?;
+            for support in partition.into_iter().chain(class.hash_member(self)?) {
+                let function = self.require::<Proc>(support.amproc)?;
+                if method == IndexMethod::Hash && support.amprocnum == 1 {
+                    ensure(method.accepts_hash(class.opcintype, &function))?;
+                } else {
+                    ensure(class.opcintype.is_builtin() && method.accepts_support(class.opcintype, &function))?;
+                }
+                let member = Address::whole(AccessProcedure::DEF.oid, support.oid);
+                consume(member, owner, Internal)?;
+                consume(member, Address::procedure(support.amproc), Normal)?;
+                procedures += 1;
+            }
         }
         ensure(
             self.all::<AccessOperator>()?.iter().filter(|member| member.oid >= first).count() == operators

@@ -224,15 +224,18 @@ impl CatalogEdit<'_> {
                 self.lock_procedure(id, ObjectLockMode::AccessShare)?;
             }
             let function = w.read.require::<Proc>(id)?;
-            let ty = Oid::as_builtin(input).ok_or(Error::UnsupportedConstraint)?;
-            let valid = match def.method {
-                IndexMethod::Btree => matches!(ty, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::INT4_ARRAY),
-                IndexMethod::Hash => matches!(ty, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::TEXT),
-            };
-            if !valid || !def.method.accepts_support(ty, &function) {
-                return Err(Error::UnsupportedConstraint);
+            if def.method.accepts_hash(input, &function) {
+                Some((id, 1))
+            } else {
+                let valid = match def.method {
+                    IndexMethod::Btree => matches!(input, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::INT4_ARRAY),
+                    IndexMethod::Hash => matches!(input, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::TEXT),
+                };
+                if !valid || !def.method.accepts_support(input, &function) {
+                    return Err(Error::UnsupportedConstraint);
+                }
+                Some((id, def.method.partition_support(input).0))
             }
-            Some((id, def.method.partition_support(ty).0))
         } else if def.method == IndexMethod::Hash {
             None
         } else {

@@ -3251,8 +3251,8 @@ peg::parser! {
             }
             / kw("function") number:sequence_number()
                 pair:("(" _ left:data_type() "," _ right:data_type() ")" _ { vec![left, right] })? name:relation_name()
-                "(" _ left:data_type() "," _ right:data_type() ")" _ {?
-                let mut args = vec![left, right, Node::relation(name)?];
+                "(" _ left:data_type() right:("," _ ty:data_type() { ty })? ")" _ {?
+                let mut args = vec![left, Node::optional(right), Node::relation(name)?];
                 args.extend(pair.unwrap_or_default());
                 Ok(Node::new(Kind::SupportMember, args).value(number))
             }
