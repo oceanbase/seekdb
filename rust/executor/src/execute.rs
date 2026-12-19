@@ -455,20 +455,6 @@ fn instantiate_node<R: StatementReader>(
             )
         }
         PhysicalNode::Append { .. } => unreachable!(),
-        PhysicalNode::Filter { input, predicates } => {
-            let predicates = scalar::bind_filter_constants(predicates, params, eval)?;
-            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                run(&mut |max| {
-                    collect_rows(max, |request| {
-                        check()?;
-                        child(request)?
-                            .map(|b| filter(b, &predicates, params, eval))
-                            .transpose()
-                            .map_err(R::Error::from)
-                    })
-                })
-            })
-        }
         PhysicalNode::ProjectSet { input, targets } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 let mut active: Option<project_set::Expansion> = None;
@@ -485,17 +471,6 @@ fn instantiate_node<R: StatementReader>(
                     let row = batch.pop().ok_or(Error::MissingInput)?;
                     active = Some(project_set::Expansion::new(row, targets, params, eval)?);
                 }), run)
-            })
-        }
-        PhysicalNode::Projection { input, expressions } => {
-            let projection = Project::new(expressions);
-            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                run(&mut |max| {
-                    child(max)?
-                        .map(|rows| projection.apply(rows, params, eval))
-                        .transpose()
-                        .map_err(R::Error::from)
-                })
             })
         }
         PhysicalNode::OneRow => {
@@ -798,26 +773,6 @@ fn instantiate_node<R: StatementReader>(
         PhysicalNode::IndexNestedLoopJoin(join) => {
             join_rows(join, inputs, reader, control, eval, memory, run)
         }
-        PhysicalNode::Sort { input, input_layout, keys, presorted } => {
-            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                let mut sort = Sort::new(keys, input_layout, &check, memory)?.with_prefix(*presorted)?;
-                run(&mut |max| sort.next_batch(child, max))
-            })
-        }
-        PhysicalNode::Distinct { input, input_layout, keys } => {
-            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                crate::groups::distinct(child, keys, input_layout, memory, run)
-            })
-        }
-        PhysicalNode::Aggregate { input, input_layout, keys, sets, expressions } => {
-            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                if sets.is_empty() {
-                    crate::groups::aggregate(child, keys, input_layout, expressions, eval, &check, memory, run)
-                } else {
-                    crate::groups::grouping_sets(child, sets, input_layout, expressions, eval, &check, memory, run)
-                }
-            })
-        }
         PhysicalNode::WindowAggregates { input, input_layout, partition, expressions, outputs } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 crate::groups::window_aggregates(child, partition, input_layout, expressions, outputs, eval, &check, memory, run)
@@ -891,13 +846,76 @@ fn instantiate_node<R: StatementReader>(
             validate_tables(input, reader)?;
             run(&mut |_| Ok(None))
         }
-        PhysicalNode::Limit { input, count, offset } => {
+        PhysicalNode::Filter { input, .. } | PhysicalNode::Projection { input, .. }
+        | PhysicalNode::Sort { input, .. } | PhysicalNode::Distinct { input, .. }
+        | PhysicalNode::Aggregate { input, .. } | PhysicalNode::Limit { input, .. } =>
+            unary(node, params, eval, memory, check, |child| {
+                instantiate(input, inputs, reader, control, eval, memory, child)
+            }, run),
+
+    }
+}
+
+/// The same operators can run over a storage cursor or a worker's partition.
+pub(super) fn unary<T, I, E: From<Error> + From<crate::MemoryLimit>>(
+    node: &PhysicalNode<T, I>, params: &[ScalarValue], eval: EvalContext<'_>,
+    memory: &MemoryBudget, check: impl Fn() -> Result<(), E>,
+    open: impl FnOnce(&mut Run<'_, E>) -> Result<(), E>, run: &mut Run<'_, E>,
+) -> Result<(), E> {
+    match node {
+        PhysicalNode::Filter { predicates, .. } => {
+            let predicates = scalar::bind_filter_constants(predicates, params, eval)?;
+            open(&mut |child| {
+                run(&mut |max| {
+                    collect_rows(max, |request| {
+                        check()?;
+                        child(request)?
+                            .map(|b| filter(b, &predicates, params, eval))
+                            .transpose()
+                            .map_err(E::from)
+                    })
+                })
+            })
+        }
+        PhysicalNode::Projection { expressions, .. } => {
+            let projection = Project::new(expressions);
+            open(&mut |child| {
+                run(&mut |max| {
+                    child(max)?
+                        .map(|rows| projection.apply(rows, params, eval))
+                        .transpose()
+                        .map_err(E::from)
+                })
+            })
+        }
+        PhysicalNode::Sort { input_layout, keys, presorted, .. } => {
+            open(&mut |child| {
+                let mut sort = Sort::new(keys, input_layout, &check, memory)?.with_prefix(*presorted)?;
+                run(&mut |max| sort.next_batch(child, max))
+            })
+        }
+        PhysicalNode::Distinct { input_layout, keys, .. } => {
+            open(&mut |child| {
+                crate::groups::distinct(child, keys, input_layout, memory, run)
+            })
+        }
+        PhysicalNode::Aggregate { input_layout, keys, sets, expressions, .. } => {
+            open(&mut |child| {
+                if sets.is_empty() {
+                    crate::groups::aggregate(child, keys, input_layout, expressions, eval, &check, memory, run)
+                } else {
+                    crate::groups::grouping_sets(child, sets, input_layout, expressions, eval, &check, memory, run)
+                }
+            })
+        }
+        PhysicalNode::Limit { count, offset, .. } => {
             let mut skip = *offset;
             let mut remaining = *count;
-            instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+            open(&mut |child| {
                 run(&mut |max| page(child, &mut skip, &mut remaining, max))
             })
         }
+        _ => Err(Error::MissingInput.into()),
     }
 }
 
