@@ -642,6 +642,9 @@ typispreferred	0	0	16	1	0	-1	0
 typisdefined	0	0	16	1	0	-1	0
 typinput	0	0	24	4	0	-1	0
 typoutput	0	0	24	4	0	-1	0
+typmodin	0	0	24	4	0	-1	0
+typmodout	0	0	24	4	0	-1	0
+typalign	0	0	18	1	0	-1	0
 typelem	0	0	26	4	0	-1	0
 typarray	0	0	26	4	0	-1	0
 typnotnull	0	0	16	1	0	-1	0
@@ -651,7 +654,7 @@ typowner	0	0	26	4	0	-1	0
 typdefault	0	0	25	-1	0	-1	0
 typdefaultbin	0	0	194	-1	0	-1	0
 typacl	0	0	1034	-1	0	-1	0
-oid	typname	typnamespace	typtype	typrelid	typlen	typcollation	typcategory	typispreferred	typisdefined	typinput	typoutput	typelem	typarray	typnotnull	typbasetype	typtypmod	typowner	typdefault	typdefaultbin	typacl
+oid	typname	typnamespace	typtype	typrelid	typlen	typcollation	typcategory	typispreferred	typisdefined	typinput	typoutput	typmodin	typmodout	typalign	typelem	typarray	typnotnull	typbasetype	typtypmod	typowner	typdefault	typdefaultbin	typacl
 pg_user_mapping
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
