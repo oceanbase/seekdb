@@ -1939,10 +1939,10 @@ peg::parser! {
                 }
         rule pg_into_table() -> Node
             = enabled(mode.postgres) kw("into") temp:temporary()? unlogged:kw("unlogged")?
-              kw("table")? name:relation_name() {?
+              kw("table")? start:position!() name:relation_name() end:position!() {?
                 let mut children = vec![Node::relation(name)?];
                 children.extend(temp);
-                Ok(Node::new(Kind::PgIntoTable,children).value(unlogged.is_some().into()))
+                Ok(Node::new(Kind::PgIntoTable,children).value(unlogged.is_some().into()).at(start,end))
             }
 
         rule select_statement() -> Node = query:query_expression(0) {?

@@ -144,6 +144,8 @@ impl Select {
     }
 
     pub fn combine(mut self: Box<Self>, kind: Kind, right: Box<Self>) -> Result<Box<Self>, &'static str> {
+        // Only the leftmost SELECT may supply an INTO destination.
+        let destination = self.into.take_if(|node| node.kind == Kind::PgIntoTable);
         let right = Node::select(right)?;
         let flatten = matches!(kind, Kind::Union | Kind::UnionAll)
             && !self.parenthesized
@@ -158,6 +160,7 @@ impl Select {
             vec![Node::select(self)?, right]
         };
         let mut combined = Box::<Self>::default();
+        combined.into = destination;
         combined.set = Some(Node::new(kind, children));
         Ok(combined)
     }
@@ -1377,9 +1380,6 @@ impl Node {
     }
 
     pub(crate) fn select(query: Box<Select>) -> Result<Self, &'static str> {
-        if query.into.as_ref().is_some_and(|into| into.kind == Kind::PgIntoTable) {
-            return Err("INTO is only allowed in a top-level SELECT");
-        }
         if query.into.is_some() && query.into_end.is_some() {
             return Err("one INTO clause");
         }

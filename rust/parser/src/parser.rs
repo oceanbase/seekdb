@@ -542,18 +542,24 @@ fn parse_source(source: std::borrow::Cow<'_, [u8]>, source_prefix: usize,
         error
     })?;
     let mut truncated = Vec::new();
-    let parameters = prepare_tokens(&mut root, mode.postgres, &mut truncated);
+    let parameters = prepare_tokens(&mut root, mode.postgres, &mut truncated)?;
     truncated.sort_unstable_by_key(|t| t.0);
     truncated.dedup();
     Ok(Parsed { root, expanded_sql, source_prefix, parameters, truncated, pl })
 }
 
-fn prepare_tokens(node: &mut Node, postgres: bool, truncated: &mut Vec<(usize, String)>) -> Parameters {
+fn prepare_tokens(node: &mut Node, postgres: bool, truncated: &mut Vec<(usize, String)>) -> Result<Parameters, ParseFailure> {
+    let view = node.kind == Kind::CreateView;
     let mut bindings = Parameters { count: 0, ordinal: false, named: false };
     let mut names: Vec<(String, usize)> = Vec::new();
     let mut parameters = Vec::new();
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
+        // select_statement already transformed a top-level destination to CTAS.
+        if node.kind == Kind::PgIntoTable {
+            let reason = if view { "views must not contain SELECT INTO" } else { "SELECT ... INTO is not allowed here" };
+            return Err(ParseFailure::at(ParseErrorKind::Syntax, reason, node.span()));
+        }
         if postgres && node.kind == Kind::Ident && node.as_text().len() > 63 {
             if let Ok(name) = std::str::from_utf8(node.as_text()) {
                 let clipped = sql_types::postgres::identifier::clip(name, 0).to_owned();
@@ -579,7 +585,7 @@ fn prepare_tokens(node: &mut Node, postgres: bool, truncated: &mut Vec<(usize, S
                 bindings.named = true;
             }
         }
-        return bindings;
+        return Ok(bindings);
     }
     parameters.sort_by_key(|parameter| parameter.start);
     for node in parameters {
@@ -603,5 +609,5 @@ fn prepare_tokens(node: &mut Node, postgres: bool, truncated: &mut Vec<(usize, S
             }) as u64;
         }
     }
-    bindings
+    Ok(bindings)
 }

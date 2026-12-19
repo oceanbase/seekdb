@@ -32,6 +32,12 @@ impl From<crate::statement::SyntaxError> for error::Error {
                 report.hint = Some(r"Unicode escapes must be \uXXXX or \UXXXXXXXX.".into());
                 report
             }
+            parser::ParseErrorKind::Syntax if error.description == "views must not contain SELECT INTO" => {
+                return Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, error.description).into();
+            }
+            parser::ParseErrorKind::Syntax if error.description == "SELECT ... INTO is not allowed here" => {
+                Diagnostic::error(SqlState::SYNTAX_ERROR, error.description)
+            }
             parser::ParseErrorKind::Syntax => {
                 let description = error.description;
                 let message = match error.token.as_deref() {
