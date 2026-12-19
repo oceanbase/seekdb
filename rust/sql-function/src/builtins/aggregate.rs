@@ -23,7 +23,27 @@ use sql_types::{
 use values::{Decimal, ScalarValue};
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct AggregateState(Option<i128>);
+pub enum AggregateState {
+    #[default]
+    Empty,
+    Integer(i128),
+    Interval {
+        sum: sql_types::postgres::interval::Interval,
+        count: u64,
+        positive: bool,
+        negative: bool,
+    },
+}
+
+impl AggregateState {
+    fn integer(self) -> Result<Option<i128>, FunctionError> {
+        match self {
+            Self::Empty => Ok(None),
+            Self::Integer(n) => Ok(Some(n)),
+            Self::Interval { .. } => Err(FunctionError::InvalidRow),
+        }
+    }
+}
 
 pub(crate) type Transition =
     fn(AggregateState, Option<&ScalarValue>) -> Result<AggregateState, FunctionError>;
@@ -86,7 +106,7 @@ impl FunctionManager {
             FunctionRegistry::final_function(definition.final_function)?
         };
         Some(AggregateInfo {
-            initial: AggregateState(initial),
+            initial: initial.map_or(AggregateState::Empty, AggregateState::Integer),
             strict: definition.transition_strict,
             transition: FunctionRegistry::transition(definition.transition)?,
             finalize,
@@ -129,9 +149,9 @@ pub(crate) use decrement_rows as decrement_non_null;
 pub(crate) use increment_rows as increment_non_null;
 
 fn change_count(state: AggregateState, delta: i128) -> Result<AggregateState, FunctionError> {
-    let value = state.0.ok_or(FunctionError::InvalidRow)? + delta;
+    let value = state.integer()?.ok_or(FunctionError::InvalidRow)? + delta;
     i64::try_from(value).map_err(|_| FunctionError::IntegerDomainOutOfRange)?;
-    Ok(AggregateState(Some(value)))
+    Ok(AggregateState::Integer(value))
 }
 
 pub(crate) fn integer_sum(
@@ -142,17 +162,17 @@ pub(crate) fn integer_sum(
         return Ok(state);
     };
     let sum = state
-        .0
+        .integer()?
         .unwrap_or_default()
         .checked_add(i128::from(value))
         .ok_or(FunctionError::IntegerDomainOutOfRange)?;
-    Ok(AggregateState(Some(sum)))
+    Ok(AggregateState::Integer(sum))
 }
 
 pub(crate) use integer_sum as bigint_sum;
 
 fn int8_result(state: AggregateState) -> Result<ScalarValue, FunctionError> {
-    match state.0 {
+    match state.integer()? {
         None => Ok(ScalarValue::NULL),
         Some(value) => Ok(ScalarValue::bigint(
             i64::try_from(value).map_err(|_| FunctionError::IntegerDomainOutOfRange)?,
@@ -161,7 +181,7 @@ fn int8_result(state: AggregateState) -> Result<ScalarValue, FunctionError> {
 }
 
 pub(crate) fn numeric_poly_sum(state: AggregateState) -> Result<ScalarValue, FunctionError> {
-    let Some(value) = state.0 else {
+    let Some(value) = state.integer()? else {
         return Ok(ScalarValue::NULL);
     };
     let result = Oid::NUMERIC.sql_type();
@@ -173,4 +193,76 @@ pub(crate) fn numeric_poly_sum(state: AggregateState) -> Result<ScalarValue, Fun
 
 pub(crate) fn row_number(position: i64) -> Result<ScalarValue, FunctionError> {
     Ok(ScalarValue::bigint(position))
+}
+
+pub(crate) fn interval_accum(
+    state: AggregateState,
+    input: Option<&ScalarValue>,
+) -> Result<AggregateState, FunctionError> {
+    use super::extended::interval::overflow;
+    use sql_types::postgres::interval::Interval;
+    let Some(bytes) = input.ok_or(FunctionError::MissingInput)?.as_bytes()? else {
+        return Ok(state);
+    };
+    let v = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(Interval::from_storage)
+        .ok_or(FunctionError::InvalidTemporal)?;
+    let (mut sum, mut count, mut positive, mut negative) = match state {
+        AggregateState::Empty => (Interval::default(), 0, false, false),
+        AggregateState::Interval {
+            sum,
+            count,
+            positive,
+            negative,
+        } => (sum, count, positive, negative),
+        AggregateState::Integer(_) => return Err(FunctionError::InvalidRow),
+    };
+    match v {
+        Interval::POSITIVE => positive = true,
+        Interval::NEGATIVE => negative = true,
+        _ => {
+            sum.months = sum.months.checked_add(v.months).ok_or_else(overflow)?;
+            sum.days = sum.days.checked_add(v.days).ok_or_else(overflow)?;
+            sum.micros = sum.micros.checked_add(v.micros).ok_or_else(overflow)?;
+            if matches!(sum, Interval::POSITIVE | Interval::NEGATIVE) {
+                return Err(overflow());
+            }
+            count = count.checked_add(1).ok_or_else(overflow)?;
+        }
+    }
+    Ok(AggregateState::Interval {
+        sum,
+        count,
+        positive,
+        negative,
+    })
+}
+
+pub(crate) fn interval_average(state: AggregateState) -> Result<ScalarValue, FunctionError> {
+    use super::extended::interval;
+    match state {
+        AggregateState::Empty => Ok(ScalarValue::NULL),
+        AggregateState::Integer(_) => Err(FunctionError::InvalidRow),
+        AggregateState::Interval {
+            positive: true,
+            negative: true,
+            ..
+        } => Err(interval::overflow()),
+        AggregateState::Interval {
+            sum,
+            count,
+            positive,
+            negative,
+        } => {
+            if positive || negative {
+                return Ok(interval::infinite_value(negative));
+            }
+            interval::scale_span(
+                pg_interval::Interval::new(sum.months, sum.days, sum.micros),
+                count as f64,
+                true,
+            )
+        }
+    }
 }

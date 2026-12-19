@@ -999,12 +999,12 @@ macro_rules! builtin_procedures {
             INT8_AVG = 1964: int8_avg(INT8_ARRAY) -> NUMERIC, null Strict, Immutable, Always, support;
             NUMERIC_POLY_AVG = 3389: numeric_poly_avg(INTERNAL) -> NUMERIC, null CalledOnNullInput, Immutable, Always, support;
             NUMERIC_AVG = 1837: numeric_avg(INTERNAL) -> NUMERIC, null CalledOnNullInput, Immutable, Always, support;
-            INTERVAL_AVG_ACCUM = 1843: interval_avg_accum(INTERNAL, INTERVAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
+            INTERVAL_AVG_ACCUM = 1843: interval_avg_accum(INTERNAL, INTERVAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, transition(interval_accum);
             INTERVAL_AVG_COMBINE = 3325: interval_avg_combine(INTERNAL, INTERNAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
             INTERVAL_AVG_ACCUM_INV = 3549: interval_avg_accum_inv(INTERNAL, INTERVAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
             INTERVAL_AVG_SERIALIZE = 6324: interval_avg_serialize(INTERNAL) -> BYTEA, null Strict, Immutable, Always, support;
             INTERVAL_AVG_DESERIALIZE = 6325: interval_avg_deserialize(BYTEA, INTERNAL) -> INTERNAL, null Strict, Immutable, Always, support;
-            INTERVAL_AVG = 1844: interval_avg(INTERNAL) -> INTERVAL, null CalledOnNullInput, Immutable, Always, support;
+            INTERVAL_AVG = 1844: interval_avg(INTERNAL) -> INTERVAL, null CalledOnNullInput, Immutable, Always, final_function(interval_average);
             INT8INC = 1219: int8inc(INT8) -> INT8, null Strict, Immutable, Always, transition(increment_rows);
             INT8INC_ANY = 2804: int8inc_any(INT8, ANY) -> INT8, null Strict, Immutable, Always, transition(increment_non_null);
             INT8DEC = 3546: int8dec(INT8) -> INT8, null Strict, Immutable, Always, transition(decrement_rows);

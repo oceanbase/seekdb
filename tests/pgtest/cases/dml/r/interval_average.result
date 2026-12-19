@@ -1,0 +1,9 @@
+g	avg	count	sum
+1	15 days 12:00:00	2	3
+2	infinity	2	4
+3	NULL	0	3
+4	-12:00:02.5	2	8
+avg	avg
+2 mons 18 days -00:00:01	infinity
+avg
+NULL

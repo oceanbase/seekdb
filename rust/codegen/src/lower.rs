@@ -149,7 +149,7 @@ fn apply_limit<T, I>(node: PhysicalNode<T, I>, limit: optimizer::RowLimit) -> Ph
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AggregateFunction {
-    Grouping, Count, Sum, Min, Max, BoolAnd, BoolOr, Every, ArrayAgg, JsonbAgg, StringAgg, JsonbObjectAgg,
+    Grouping, Count, Sum, Average, Min, Max, BoolAnd, BoolOr, Every, ArrayAgg, JsonbAgg, StringAgg, JsonbObjectAgg,
 }
 
 fn aggregate_kind(oid: Oid) -> Result<AggregateFunction, LoweringError> {
@@ -157,6 +157,7 @@ fn aggregate_kind(oid: Oid) -> Result<AggregateFunction, LoweringError> {
     use AggregateFunction::*;
     Ok(match oid {
         COUNT_STAR | COUNT_ANY => Count,
+        AVG_INTERVAL => Average,
         SUM_INT2 | SUM_INT4 | SUM_INT8 | SUM_NUMERIC | SUM_FLOAT4 | SUM_FLOAT8 => Sum,
         ARRAY_AGG => ArrayAgg,
         STRING_AGG => StringAgg,
@@ -426,7 +427,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     }
                 }
                 let slot = scalar::InputSlot(slots.len());
-                if matches!(kind, AggregateFunction::Count | AggregateFunction::Sum)
+                if matches!(kind, AggregateFunction::Count | AggregateFunction::Sum | AggregateFunction::Average)
                     && !aggregate.distinct && !(condition.is_some() && aggregate.arguments.is_empty()) {
                     let proc = aggregate.function.ok_or(LoweringError::Unsupported)?;
                     let def = query.definitions.get(&proc.oid).ok_or(LoweringError::Unsupported)?;

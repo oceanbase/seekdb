@@ -83,16 +83,13 @@ pub(crate) fn scale(
 ) -> Result<ScalarValue, Error> {
     let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
     let input = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
-    let span = parse(input)?;
+    scale_span(parse(input)?, factor, divide)
+}
+
+pub(crate) fn scale_span(span: Interval, factor: f64, divide: bool) -> Result<ScalarValue, Error> {
     if divide && factor == 0.0 {
         return Err(Error::DivisionByZero);
     }
-    let overflow = || {
-        Error::Function(Box::new(sql_error::Diagnostic::error(
-            sql_error::SqlState::DATETIME_FIELD_OVERFLOW,
-            "interval out of range",
-        )))
-    };
     if factor.is_nan() {
         return Err(overflow());
     }
@@ -150,7 +147,7 @@ pub(crate) fn scale(
 use crate::FunctionCall;
 use sql_types::postgres::interval::DAY;
 
-fn overflow() -> Error {
+pub(crate) fn overflow() -> Error {
     Error::Function(Box::new(sql_error::Diagnostic::error(
         sql_error::SqlState::DATETIME_FIELD_OVERFLOW,
         "interval out of range",

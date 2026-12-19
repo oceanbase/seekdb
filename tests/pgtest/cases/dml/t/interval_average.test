@@ -1,0 +1,10 @@
+--disable_query_log
+create table avg_spans(g int, v interval);
+insert into avg_spans values (1, '1 mon'),(1,'1 day'),(1,null),(2, '1 year'),(2,'infinity'),(3, null),(4,'-1 day'),(4,'-5 seconds');
+select g,avg(v),count(v),sum(g) from avg_spans group by g order by g;
+select avg(v) filter(where isfinite(v)), avg(v) from avg_spans;
+select avg(v) from avg_spans where false;
+insert into avg_spans values(2,'-infinity');
+--error 22008
+select avg(v) from avg_spans where g=2;
+drop table avg_spans;
