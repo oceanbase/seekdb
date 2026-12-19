@@ -158,6 +158,9 @@ pub enum JoinOutput {
 pub enum InnerReuse {
     Scan,
     Materialize,
+    /// Every join predicate references only the inner table. Prefilter
+    /// the buffer and retain the predicates for an unbuffered fallback.
+    Filtered { outer_width: usize },
     Empty,
 }
 

@@ -583,8 +583,27 @@ fn instantiate_node<R: StatementReader>(
         }
         PhysicalNode::Join { outer, inner, method, condition } => {
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
-                let storage = inner::prepare(inner, params, reader, control, eval, memory)?
-                    .reuse(reader, condition.reuse, control, memory, |_| Ok(true))?;
+                use crate::plan::InnerReuse;
+                let storage = inner::prepare(inner, params, reader, control, eval, memory)?;
+                let storage = match condition.reuse {
+                    InnerReuse::Filtered { outer_width } => {
+                        storage.reuse(reader, InnerReuse::Materialize, control, memory, |row| {
+                            for predicate in &condition.predicates {
+                                let value = predicate.evaluate_with_borrowed_input(
+                                    |slot, ty| {
+                                        let index = slot.0.checked_sub(outer_width).ok_or(Error::MissingInput)?;
+                                        Ok(row.get(index).ok_or(Error::MissingInput)?.view(ty)?)
+                                    }, params, eval,
+                                )?;
+                                if value.truth()? != scalar::Truth::True { return Ok(false); }
+                            }
+                            Ok(true)
+                        })?
+                    }
+                    reuse => storage.reuse(reader, reuse, control, memory, |_| Ok(true))?,
+                };
+                let prefiltered = matches!(condition.reuse, InnerReuse::Filtered { .. })
+                    && matches!(storage, inner::Prepared::Buffered { .. });
                 use crate::plan::JoinMethod;
                 let (storage, probe) = match method {
                     JoinMethod::NestedLoop { probe } => (storage, *probe),
@@ -646,7 +665,9 @@ fn instantiate_node<R: StatementReader>(
                     memory,
                     run,
                     condition.output,
-                    |row| qualify(row, condition, params, eval, reader, control, memory),
+                    |row| if prefiltered { Ok(true) } else {
+                        qualify(row, condition, params, eval, reader, control, memory)
+                    },
                 )
             })
         }

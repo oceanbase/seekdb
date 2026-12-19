@@ -14,13 +14,13 @@
 
 //! Cost independent, bounded integer series under ordered DISTINCT. Local
 //! filters run at their own scans and the smaller product can be reused.
-use super::{LogicalPlan, Lowering, PlanCatalog, ProjectionSpec, Unsupported, input};
+use super::{input, LogicalPlan, Lowering, PlanCatalog, ProjectionSpec, Unsupported};
 use executor::plan::{
     Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode, PhysicalPlan,
     Projection, ProjectionItem,
 };
 use query::{ColumnRef, Expr, Function, JoinKind, Predicate};
-use sql_types::{RowLayout, SqlType, postgres::builtins::procedure::*};
+use sql_types::{postgres::builtins::procedure::*, RowLayout, SqlType};
 use std::collections::BTreeMap;
 
 fn cardinality(node: &LogicalPlan<'_>) -> Option<u64> {
@@ -250,5 +250,126 @@ pub(super) fn build<C: PlanCatalog>(
             expressions,
         },
         width,
+    ))
+}
+
+// Both scans start with the same cardinality. For a predicate on just
+// the left input, cache the smaller, filtered side of a Cartesian join.
+pub(super) fn filtered_self_join(node: &LogicalPlan<'_>, filters: &[Predicate]) -> bool {
+    let LogicalPlan::Join {
+        left,
+        right,
+        kind: JoinKind::Inner,
+        conditions,
+        exists,
+        lock: None,
+    } = node
+    else {
+        return false;
+    };
+    let (
+        LogicalPlan::Scan {
+            table: a,
+            lock: None,
+            ..
+        },
+        LogicalPlan::Scan {
+            table: b,
+            lock: None,
+            ..
+        },
+    ) = (&**left, &**right)
+    else {
+        return false;
+    };
+    if a.id != b.id
+        || a.only != b.only
+        || !conditions.is_empty()
+        || !exists.is_empty()
+        || [a, b].iter().any(|t| {
+            t.sampling.is_some()
+                || t.snapshot.is_some()
+                || t.partitions.is_some()
+                || t.index_hints.is_some()
+        })
+    {
+        return false;
+    }
+    fn local(expr: &Expr, found: &mut bool) -> bool {
+        match expr {
+            Expr::Column(ColumnRef::Column(v)) => {
+                *found = true;
+                v.relation.0 == 0
+            }
+            Expr::Column(_) | Expr::Subquery { .. } | Expr::OutputRef { .. } => false,
+            _ => !expr.any_child(|child| !local(child, found)),
+        }
+    }
+    let mut found = false;
+    filters
+        .iter()
+        .all(|p| p.is_immutable() && !p.any_child(|expr| !local(expr, &mut found)))
+        && found
+}
+
+pub(super) fn build_filtered<C: PlanCatalog>(
+    node: LogicalPlan<'_>,
+    spec: &mut ProjectionSpec<'_>,
+    catalog: &mut C,
+    parameters: &mut BTreeMap<usize, SqlType>,
+) -> Result<
+    (
+        PhysicalNode<C::Table, C::Index>,
+        Vec<Vec<u64>>,
+        Vec<super::ColumnOrigin>,
+    ),
+    C::Error,
+> {
+    let LogicalPlan::Join { left, right, .. } = node else {
+        return Err(Unsupported.into());
+    };
+    let left = input(*left, &[], &[], catalog, parameters)?;
+    let right = input(*right, &[], &[], catalog, parameters)?;
+    let outer_width = right.slots.len();
+    let width = outer_width + left.slots.len();
+    // Compile the left predicates at their physical offset after the right columns.
+    let prefix = [right.slots];
+    let local = [left.slots];
+    let mut lower = Lowering::correlated(&[&prefix], &local);
+    let predicates = spec
+        .filter
+        .drain(..)
+        .map(|p| lower.predicate(&p))
+        .collect::<Result<_, _>>()?;
+    parameters.extend(lower.parameter_types());
+    let join = PhysicalNode::Join {
+        outer: Box::new(super::outer_node(right.source)),
+        inner: left.source,
+        method: JoinMethod::NestedLoop { probe: None },
+        condition: JoinCondition {
+            reuse: InnerReuse::Filtered { outer_width },
+            exists: Vec::new(),
+            predicates,
+            output: JoinOutput::Matches,
+            left_nulls: None,
+            lateral: false,
+            parent_width: 0,
+        },
+    };
+    let items = (outer_width..width)
+        .chain(0..outer_width)
+        .map(|slot| ProjectionItem::Forward(scalar::InputSlot(slot)))
+        .collect();
+    let root = PhysicalNode::Projection {
+        input: Box::new(join),
+        expressions: Projection::Expressions {
+            items,
+            memo_slots: 0,
+        },
+    };
+    Ok((
+        root,
+        local.into_iter().chain(prefix).collect(),
+        vec![left.origin, right.origin],
     ))
 }
