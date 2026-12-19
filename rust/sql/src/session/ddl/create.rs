@@ -308,8 +308,11 @@ impl Session {
                     (IndexMethod::Gin, Some(access)) => access,
                     (IndexMethod::Gin, None) if key.class.is_none() => catalog::IndexAccess::GinRecordArray,
                     (IndexMethod::Hash, None) => match key.plain_name {
-                        Some(name) => column(name, key.expression)?.column_type.sql_type.builtin()
-                            .and_then(catalog::IndexAccess::scalar_hash).ok_or_else(sql_error::unsupported)?,
+                        Some(name) => {
+                            let ty = &column(name, key.expression)?.column_type.sql_type;
+                            let input = if ty.is_named_enum() { catalog::Oid::ANYENUM } else { ty.oid() };
+                            catalog::IndexAccess::scalar_hash(input).ok_or_else(sql_error::unsupported)?
+                        }
                         None if key.class.is_none() => catalog::IndexAccess::HashRecord,
                         _ => return Err(sql_error::unsupported()),
                     },

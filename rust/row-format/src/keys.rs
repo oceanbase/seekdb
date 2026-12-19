@@ -68,7 +68,9 @@ impl RowCodec {
 /// The executor rechecks equality for every row in the bucket.
 pub fn scalar_hash(value: &ScalarValue) -> Result<Option<i64>, Error> {
     let hash = |bytes: &[u8]| i64::from(sql_types::postgres::hash_bytes_extended(bytes, 0) as u32);
-    if let Ok(integer) = value.as_i64() {
+    if let Some(member) = value.enum_member() {
+        Ok(Some(hash(&member.0.to_be_bytes())))
+    } else if let Ok(integer) = value.as_i64() {
         Ok(integer.map(|n| hash(&n.to_be_bytes())))
     } else {
         Ok(value.as_bytes().map_err(|_| Error::InvalidRow)?.map(hash))
@@ -301,7 +303,9 @@ pub fn append(key: &mut Vec<u8>, field: &ScalarValue) -> Result<(), Error> {
         return Ok(());
     }
     key.push(0);
-    if let Ok(Some(n)) = field.as_i64() {
+    if let Some(member) = field.enum_member() {
+        key.extend_from_slice(&super::key(i64::from(member)));
+    } else if let Ok(Some(n)) = field.as_i64() {
         key.extend_from_slice(&super::key(n));
     } else if let Ok(Some(n)) = field.as_decimal() {
         decimal_key(key, n);

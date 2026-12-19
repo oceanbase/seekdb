@@ -321,7 +321,11 @@ impl Writer<'_> {
             }
             self.insert(&attr)?;
             collations.push(attr.attcollation);
-            types.push(attr.atttypid);
+            types.push(if column.definition.data_type == catalog_types::column_history::ColumnKind::NamedEnum {
+                Oid::ANYENUM
+            } else {
+                attr.atttypid
+            });
             numbers.push(num.to_string());
         }
         self.insert(&IndexEntry {

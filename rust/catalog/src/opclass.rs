@@ -48,7 +48,7 @@ pub enum IndexAccess {
 
 impl IndexAccess {
     pub fn scalar_hash(ty: Oid) -> Option<Self> {
-        matches!(ty, Oid::INT4 | Oid::OID8 | Oid::XID8 | Oid::MACADDR | Oid::MACADDR8 | Oid::UUID).then_some(Self::HashScalar(ty))
+        matches!(ty, Oid::INT4 | Oid::OID8 | Oid::XID8 | Oid::MACADDR | Oid::MACADDR8 | Oid::UUID | Oid::ANYENUM).then_some(Self::HashScalar(ty))
     }
 
     pub fn projected_encoding(self) -> Option<row_store::IndexEncoding> {
@@ -188,6 +188,8 @@ const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
         false,
     ),
     (10000, BTREE, "array_ops", 397, Oid::ANYARRAY, true),
+    (10071, BTREE, "enum_ops", 3522, Oid::ANYENUM, true),
+    (10072, HASH, "enum_ops", 3523, Oid::ANYENUM, true),
     (10078, BTREE, "range_ops", 3901, Oid::ANY_RANGE, true),
     (10080, GIST, "range_ops", 3919, Oid::ANY_RANGE, true),
     (10001, HASH, "array_ops", 627, Oid::ANYARRAY, true),

@@ -265,6 +265,9 @@ impl Reader<'_> {
     pub(crate) fn index_classes(self, method: Oid, attrs: &[Attribute]) -> Result<String> {
         let types = attrs.iter().map(|a| {
             let oid = a.atttypid;
+            if oid >= Oid(FIRST) && self.resolver().is_enum(oid)? {
+                return Ok(Oid::ANYENUM);
+            }
             // A computed attribute has no source column storage kind.
             if a._kind == 0 && oid >= Oid(FIRST) {
                 let ty = a.type_ref(self)?;
@@ -418,7 +421,7 @@ impl Reader<'_> {
         rel: Oid,
         parts: &[IndexPart],
     ) -> Result<Vec<Attribute>> {
-        attributes(id, self.require::<Class>(id)?.relam, parts, &self.attributes(rel)?)
+        attributes(self, id, self.require::<Class>(id)?.relam, parts, &self.attributes(rel)?)
     }
 }
 
@@ -460,7 +463,7 @@ pub(crate) fn distinct_index_field(names: &mut std::collections::BTreeSet<String
     name
 }
 
-fn attributes(id: Oid, method: Oid, parts: &[IndexPart], columns: &[Attribute]) -> Result<Vec<Attribute>> {
+fn attributes(reader: Reader<'_>, id: Oid, method: Oid, parts: &[IndexPart], columns: &[Attribute]) -> Result<Vec<Attribute>> {
     let mut names = std::collections::BTreeSet::new();
     parts
         .iter()
@@ -498,7 +501,12 @@ fn attributes(id: Oid, method: Oid, parts: &[IndexPart], columns: &[Attribute]) 
                 attr.attcollation = *oid;
             }
             if method == crate::opclass::HASH && attr.atttypid != Oid::INT4 {
-                crate::IndexAccess::scalar_hash(attr.atttypid).ok_or(Error::UnsupportedConstraint)?;
+                let input = if attr.atttypid >= Oid(FIRST) && reader.resolver().is_enum(attr.atttypid)? {
+                    Oid::ANYENUM
+                } else {
+                    attr.atttypid
+                };
+                crate::IndexAccess::scalar_hash(input).ok_or(Error::UnsupportedConstraint)?;
                 // The operator class keeps the source type. The physical
                 // index attribute is the 32-bit hash code.
                 attr = Attribute::computed(id, slot, &attr.attname, Oid::INT4.sql_type())?;
@@ -692,7 +700,7 @@ impl Writer<'_> {
             .collect::<Result<Vec<_>>>()?;
         let old = self.read.attributes(entry.indexrelid)?;
         let method = self.read.require::<Class>(entry.indexrelid)?.relam;
-        let mut next = attributes(entry.indexrelid, method, parts, &columns)?;
+        let mut next = attributes(self.read, entry.indexrelid, method, parts, &columns)?;
         if old.len() != next.len() {
             return Err(Error::InvalidCatalog);
         }
@@ -781,7 +789,7 @@ impl Writer<'_> {
             self.link_index(&mut class, rel, parent)?;
         }
         self.insert(&class)?;
-        let attrs = attributes(id, class.relam, index.parts, &columns)?;
+        let attrs = attributes(self.read, id, class.relam, index.parts, &columns)?;
         for attr in &attrs {
             self.insert(attr)?;
         }

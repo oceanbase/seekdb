@@ -73,6 +73,14 @@ impl ScalarValue {
         Ok(ScalarValueView::signed_with_type(&declaration, value)?.into_owned())
     }
 
+    /// Stable identity for equality keys. Member OIDs do not encode rank.
+    pub fn enum_member(&self) -> Option<Oid> {
+        match self.0 {
+            Repr::NamedEnum(member) => Some(member),
+            _ => None,
+        }
+    }
+
     pub fn named_enum(declaration: &SqlType, member: Oid) -> Result<Self, Error> {
         Ok(ScalarValueView::named_enum(declaration, member)?.into_owned())
     }
