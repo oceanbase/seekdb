@@ -94,6 +94,17 @@ pub(crate) fn values_width() -> error::Error {
     .into()
 }
 
+pub(crate) fn alias_width(name: &[u8], available: usize, specified: usize) -> error::Error {
+    Diagnostic::error(
+        SqlState::INVALID_COLUMN_REFERENCE,
+        format!(
+            r#"table "{}" has {available} columns available but {specified} columns specified"#,
+            String::from_utf8_lossy(name)
+        ),
+    )
+    .into()
+}
+
 pub(crate) fn query_width() -> error::Error {
     Diagnostic::error(
         SqlState::SYNTAX_ERROR,

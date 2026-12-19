@@ -188,7 +188,7 @@ pub(crate) struct BoundFrom<'sql> {
 }
 
 enum SourceInputNode<'sql> {
-    Table { image: bool },
+    Table { image: bool, aliases: &'sql [Node] },
     Derived(DerivedTable<'sql>, Option<LateralPrefix>),
     HybridSearch(HybridSearchTable<'sql>),
     Values(&'sql [Node]),
@@ -383,7 +383,10 @@ impl<'sql> SourceInput<'sql> {
                             });
                             input.leaves += 1;
                             input.names.push(table);
-                            input.nodes.push((id, SourceInputNode::Table { image: node.returning_image().is_some() }));
+                            input.nodes.push((id, SourceInputNode::Table {
+                                image: node.returning_image().is_some(),
+                                aliases: table.columns,
+                            }));
                         } else if let Some(rows) = node.as_values_rows() {
                             completed.push(Subtree { id, first_table: input.leaves });
                             input.leaves += 1;
@@ -516,7 +519,7 @@ impl<'sql> SourceInput<'sql> {
         });
         for (id, node) in self.nodes {
             let source = match node {
-                SourceInputNode::Table { image } => {
+                SourceInputNode::Table { image, aliases } => {
                     let (source, name, cte, snapshot, partitions) = named.next().expect("named FROM source");
                     let relation = if let Some((reference, columns)) = cte {
                         if source.index_hints.is_some() || snapshot.is_some() || !partitions.is_empty() {
@@ -563,6 +566,21 @@ impl<'sql> SourceInput<'sql> {
                         }
                         relation
                     };
+                    if !aliases.is_empty() {
+                        let table = &mut scope[relation.0];
+                        // Rename the visible prefix in this scope only. Keep the
+                        // catalog column IDs and skip internal columns.
+                        let mut visible = table.columns.iter_mut()
+                            .filter(|column| column.visibility == ColumnVisibility::Visible);
+                        for (index, alias) in aliases.iter().enumerate() {
+                            let Some(column) = visible.next() else {
+                                return Err(crate::diagnostic::alias_width(
+                                    table.relation.visible_name(), index, aliases.len(),
+                                ));
+                            };
+                            column.name = alias.as_text().to_vec();
+                        }
+                    }
                     if image {
                         scope[relation.0].qualified_only = true;
                         scope[relation.0].null_extended = true;
@@ -822,7 +840,14 @@ fn append_derived_table<'sql>(
     context: BindingContext<'_>,
 ) -> error::Result<Option<RelationIndex>> {
     if !aliases.is_empty() && aliases.len() != query.projection.len() {
-        return Err(crate::diagnostic::query_width());
+        if !context.catalog_types {
+            return Err(crate::diagnostic::query_width());
+        }
+        if aliases.len() > query.projection.len() {
+            return Err(crate::diagnostic::alias_width(
+                alias.unwrap_or_default(), query.projection.len(), aliases.len(),
+            ));
+        }
     }
     let rollup = query.grouping.as_ref().is_some_and(|grouping| grouping.rollup);
     let output_names = query.projection.iter().enumerate().map(|(index, output)| {

@@ -102,6 +102,7 @@ pub struct NamedTable<'a> {
     pub schema: Option<&'a Node>,
     pub name: &'a Node,
     pub alias: Option<&'a Node>,
+    pub columns: &'a [Node],
     pub index_hints: &'a [Node],
     pub sampling: Option<&'a Node>,
     pub snapshot: Option<&'a Node>,
@@ -506,7 +507,7 @@ impl Node {
     pub fn as_named_table(&self) -> Option<NamedTable<'_>> {
         self.as_named_query_table()
             .filter(|table| table.index_hints.is_empty() && table.sampling.is_none()
-                && table.snapshot.is_none() && table.partitions.is_empty())
+                && table.snapshot.is_none() && table.partitions.is_empty() && table.columns.is_empty())
     }
 
     pub fn as_named_query_table(&self) -> Option<NamedTable<'_>> {
@@ -518,7 +519,7 @@ impl Node {
         };
         if relation.kind != Kind::Relation
             || !attributes.iter().all(|node| matches!(node.kind,
-                Kind::TableAlias | Kind::TableIndexHints | Kind::Sample | Kind::Snapshot | Kind::UsePartition))
+                Kind::TableAlias | Kind::DerivedColumns | Kind::TableIndexHints | Kind::Sample | Kind::Snapshot | Kind::UsePartition))
         {
             return None;
         }
@@ -527,6 +528,7 @@ impl Node {
             schema: relation_has_schema(relation).then(|| relation_schema(relation)),
             name: relation_name(relation),
             alias: table_has_alias(self).then(|| table_alias(self)),
+            columns: table_columns(self),
             index_hints: table_index_hints(self),
             sampling: child(self, Kind::Sample),
             snapshot: child(self, Kind::Snapshot).map(|node| &node.children[0]),
