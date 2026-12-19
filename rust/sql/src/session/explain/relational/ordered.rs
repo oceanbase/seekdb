@@ -46,7 +46,10 @@ impl Labels {
                 expressions.push(&key.expression);
             }
         }
-        let targets = expressions.into_iter().map(|expr| resolver.plan_term(None, query, expr, derived.is_some()).ok())
+        let targets = expressions.into_iter().map(|expr| {
+            let term = resolver.plan_term(None, query, expr, derived.is_some()).ok()?;
+            Some(if matches!(expr, Expr::Call { sql: Some(_), .. }) { format!("({term})") } else { term })
+        })
             .collect::<Option<_>>()?;
         let conditions = query.filter.iter().map(|predicate|
             super::super::filter(resolver, query, &range.alias, predicate).ok()

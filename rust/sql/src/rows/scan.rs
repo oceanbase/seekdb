@@ -408,7 +408,7 @@ impl<'tx> IndexReader for Access<'tx> {
             })));
         }
         let rows = match encoding {
-            IndexEncoding::Signed if matches!(key.heap, Some(executor::plan::HeapFetch::Ordered)) =>
+            IndexEncoding::Signed if key.bound.is_empty() =>
                 row_store::tuple_range(index, None, None)?,
             IndexEncoding::TextRange => row_store::tuple_range(index, None, None)?,
             IndexEncoding::Tuple | IndexEncoding::JsonbPath | IndexEncoding::Trigram
@@ -446,6 +446,15 @@ impl<'tx> IndexReader for Access<'tx> {
             })));
         }
         let target = table.index_target(*id)?;
+        if *encoding == IndexEncoding::Signed && !target.unique && key.bound.is_empty() {
+            let codec = table.codec();
+            return Ok(Box::new(rows.map(move |row| {
+                let id = row_store::LocatorBitmap::locator(&row?.1)?;
+                let mut values = vec![ScalarValue::NULL; codec.layout().len()];
+                values[codec.primary_slot()] = ScalarValue::bigint(id);
+                finish(values, None)
+            })));
+        }
         let covering = if key.bound.is_empty() {
             target.projected_key(table.codec(), &[])
         } else {

@@ -90,6 +90,10 @@ impl Expr {
         used || self.any_child(|expr| expr.any_column(visit))
     }
 
+    pub fn references_input(&self) -> bool {
+        self.any_column(&mut |_, _| true)
+    }
+
     /// Write expressions read the old values in a single target relation.
     pub fn read_columns(&self, ids: &mut BTreeSet<u64>) {
         self.any_column(&mut |col, _| {

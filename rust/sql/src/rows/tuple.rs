@@ -58,6 +58,21 @@ pub(super) fn distinct_index(
         return Ok(None);
     }
     let codec = relation.codec();
+    // A non-unique compact key includes a locator even for a NULL value.
+    // Prefer the most recently created of equally narrow paths.
+    if keys.is_empty() && required.is_empty() {
+        if !enabled(variables::Key::EnableIndexonlyscan) { return Ok(None); }
+        let mut candidate = None;
+        for index in relation.indexes().iter().filter(|index| !index.partial) {
+            let target = relation.index_target(index.oid)?;
+            if !target.unique && target.encoding == row_store::IndexEncoding::Signed {
+                candidate = Some(candidate.map_or(index.oid, |oid: Oid| oid.max(index.oid)));
+            }
+        }
+        return Ok(candidate.map(|storage| codegen::OrderedIndex {
+            storage, positions: Vec::new(), fetch_heap: false,
+        }));
+    }
     let mut partial = None;
     for index in relation.indexes().iter().filter(|index| !index.partial) {
         let target = relation.index_target(index.oid)?;

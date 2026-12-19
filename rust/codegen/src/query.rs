@@ -948,6 +948,21 @@ fn scan<C: PlanCatalog>(
         return Err(Unsupported.into());
     }
     catalog.require_base(&input.handle)?;
+    // Row-independent expressions still have to be evaluated once per row.
+    // A complete secondary index can supply the row stream without the heap.
+    if hint.is_none() && !parallel && spec.distinct && spec.order.is_empty()
+        && spec.lock.is_none() && spec.filter.is_empty() && spec.group_keys.is_empty()
+        && spec.group_sets.is_empty() && spec.having.is_empty() && catalog.index_scans_enabled()
+        && spec.projection.iter().all(|item| matches!(&item.expression,
+            query::Expr::Call { sql: Some(_), .. } if !item.expression.references_input()))
+    {
+        if let Some(path) = catalog.distinct_index(&input.handle, &[], &[])? {
+            let key = executor::plan::TupleSearch {
+                heap: None, bound: Vec::new(), comparison: query::Comparison::Eq, bitmap: false,
+            };
+            return Ok(AccessStrategy::Index { storage: path.storage, value: executor::plan::IndexSearch::Tuple(key) });
+        }
+    }
     if hint.is_none() && !parallel && spec.filter.is_empty() && spec.lock.is_none()
         && !spec.order.is_empty() && (!spec.distinct || spec.distinct_on == spec.order.len())
         && spec.group_keys.is_empty() && spec.group_sets.is_empty() && spec.having.is_empty()
