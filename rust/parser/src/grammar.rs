@@ -5364,6 +5364,9 @@ peg::parser! {
               (kw("from") / kw("in"))? name:ident() {
                 Node::new(Kind::PgFetchCursor, vec![]).text(name.text).value(count.unwrap_or(1))
             }
+            / enabled(mode.postgres) kw("close") kw("all") {
+                Node::new(Kind::PgCloseCursor, vec![])
+            }
             / enabled(mode.postgres) kw("close") name:ident() {
                 Node::new(Kind::PgCloseCursor, vec![]).text(name.text)
             }

@@ -57,6 +57,8 @@ impl Access<'_> {
             use catalog::SystemView;
             let (config, settings) = self.settings.ok_or_else(sql_error::invalid_row)?;
             let rows = match source {
+                VirtualSource::System(SystemView::Cursors) =>
+                    self.cursors.ok_or_else(sql_error::invalid_row)?.borrow().rows(),
                 VirtualSource::System(SystemView::PreparedStatements) => {
                     crate::session::prepared::rows(self.prepared.ok_or_else(sql_error::invalid_row)?)
                 }

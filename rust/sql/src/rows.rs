@@ -112,6 +112,7 @@ pub(crate) struct Access<'a> {
     /// the statements executed to materialize WITH definitions.
     pub statement_settings: Option<&'a RefCell<Option<Box<variables::SessionSettings>>>>,
     pub prepared: Option<&'a crate::session::prepared::Statements>,
+    pub cursors: Option<&'a RefCell<crate::session::cursor::Portals>>,
     pub common: &'a [CommonRows],
     pub transition_tables: &'a [CommonRows],
     pub settings: Option<(
@@ -207,7 +208,7 @@ impl Access<'_> {
     /// view. Only the preceding definitions are visible in the namespace.
     pub(crate) fn with_common<'a>(&'a self, common: &'a [CommonRows]) -> Access<'a> {
         Access {
-            prepared: self.prepared,
+            prepared: self.prepared, cursors: self.cursors,
             statement_settings: self.statement_settings,
             statement: self.statement,
             common, transition_tables: self.transition_tables, bindings: Default::default(), settings: self.settings,

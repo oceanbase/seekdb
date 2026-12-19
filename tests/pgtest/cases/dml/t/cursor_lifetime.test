@@ -1,0 +1,22 @@
+--disable_query_log
+begin;
+declare saved cursor for select 1 as k union all select 2;
+declare old_c cursor for select 7 as old;
+select name,is_holdable,is_binary,is_scrollable,creation_time is not null as created from pg_cursors order by name;
+savepoint one;
+fetch next from saved;
+close old_c;
+declare old_c cursor for select 8 as new;
+declare added cursor for select 3;
+select name from pg_cursors order by 1;
+rollback to one;
+select name from pg_cursors order by 1;
+fetch next from saved;
+declare fresh cursor for select 42;
+release savepoint one;
+select name from pg_cursors order by 1;
+close all;
+select count(*) as remaining from pg_cursors;
+declare fresh cursor for select 3;
+commit;
+select count(*) as remaining from pg_cursors;

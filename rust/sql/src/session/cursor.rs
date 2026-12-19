@@ -32,6 +32,96 @@ pub(super) struct Cursor {
     current: Option<i64>,
 }
 
+struct Portal {
+    serial: u64,
+    statement: String,
+    created: i64,
+    // A portal is visible while its query is being set up. Only a ready
+    // portal can be fetched from or closed.
+    cursor: Option<Cursor>,
+}
+
+#[derive(Default)]
+pub(crate) struct Portals {
+    entries: std::collections::BTreeMap<String, Portal>,
+    serial: u64,
+    savepoints: Vec<(Vec<u8>, u64)>,
+}
+
+impl Portals {
+    pub(super) fn is_empty(&self) -> bool { self.entries.is_empty() }
+
+    pub(super) fn clear(&mut self) { *self = Self::default(); }
+
+    pub(super) fn savepoint(&mut self, name: &[u8]) {
+        self.savepoints.push((name.to_vec(), self.serial));
+    }
+
+    pub(super) fn release(&mut self, name: &[u8]) {
+        if let Some(i) = self.savepoints.iter().rposition(|(key, _)| key == name) {
+            self.savepoints.truncate(i);
+        }
+    }
+
+    pub(super) fn rollback_to(&mut self, name: &[u8]) {
+        if let Some(i) = self.savepoints.iter().rposition(|(key, _)| key == name) {
+            self.savepoints.truncate(i + 1);
+            let serial = self.savepoints[i].1;
+            // Rollback discards new portals but never reverses FETCH or CLOSE.
+            self.entries.retain(|_, portal| portal.serial <= serial);
+        }
+    }
+
+    pub(super) fn begin(&mut self, name: &str, source: &[u8]) -> error::Result<()> {
+        if self.entries.contains_key(name) {
+            return Err(Diagnostic::error(SqlState::DUPLICATE_CURSOR,
+                format!(r#"cursor "{name}" already exists"#)).into());
+        }
+        let micros = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_micros();
+        let created = sql_types::postgres::timestamp::from_unix(micros.try_into()?)
+            .ok_or_else(sql_error::invalid_row)?;
+        let statement = std::str::from_utf8(source)?.to_owned();
+        self.serial += 1;
+        self.entries.insert(name.to_owned(), Portal { serial: self.serial, created, statement, cursor: None });
+        Ok(())
+    }
+
+    pub(super) fn finish(&mut self, name: &str, result: error::Result<Cursor>) -> error::Result<()> {
+        match result {
+            Ok(cursor) => {
+                self.entries.get_mut(name).ok_or_else(|| missing(name))?.cursor = Some(cursor);
+                Ok(())
+            }
+            Err(err) => {
+                self.entries.remove(name);
+                Err(err)
+            }
+        }
+    }
+
+    pub(super) fn close(&mut self, name: &str) -> error::Result<()> {
+        if name.is_empty() {
+            self.entries.retain(|_, portal| portal.cursor.is_none());
+        } else {
+            let portal = self.entries.get(name).ok_or_else(|| missing(name))?;
+            if portal.cursor.is_none() {
+                return Err(Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
+                    format!(r#"cannot drop portal "{name}" while it is being set up"#)).into());
+            }
+            self.entries.remove(name);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn rows(&self) -> Vec<Vec<ScalarValue>> {
+        use crate::system_view::text;
+        self.entries.iter().map(|(name, portal)| vec![
+            text(name), text(&portal.statement), ScalarValue::boolean(false), ScalarValue::boolean(false),
+            ScalarValue::boolean(false), ScalarValue::bigint(portal.created),
+        ]).collect()
+    }
+}
+
 fn missing(name: &str) -> error::Error {
     Diagnostic::error(SqlState::INVALID_CURSOR_NAME, format!(r#"cursor "{name}" does not exist"#)).into()
 }
@@ -55,47 +145,13 @@ impl Session {
                 return Err(Diagnostic::error(SqlState::NO_ACTIVE_SQL_TRANSACTION,
                     "DECLARE CURSOR can only be used in transaction blocks").into());
             }
-            if self.cursors.contains_key(name) {
-                return Err(Diagnostic::error(SqlState::DUPLICATE_CURSOR,
-                    format!(r#"cursor "{name}" already exists"#)).into());
-            }
-            let query = crate::QuerySource { node, source, settings: self.compile_settings() };
-            let mut columns = Vec::new();
-            let mut rows = Vec::new();
-            self.read(query, None, None, &mut |fields, batch, _| {
-                if columns.is_empty() { columns.extend_from_slice(fields); }
-                rows.extend(batch);
-                Ok(())
-            })?;
-            let mut position = None;
-            if node.contains_query_lock() {
-                let select = node.as_query().ok_or_else(sql_error::unsupported)?;
-                let table = self.cursor_table(select.sources())?;
-                let codec = table.codec();
-                let key = if table.primary_name.is_some() {
-                    Some(codec.primary_slot())
-                } else {
-                    table.indexes().iter().find(|index| index.primary)
-                        .and_then(|index| table.index_target(index.oid).ok())
-                        .and_then(|target| table.unique_key(target.tablet)?.1)
-                        .and_then(|slots| match slots.as_slice() { [slot] => Some(*slot), _ => None })
-                };
-                if let Some(slot) = key.filter(|_| !table.has_descendants()) {
-                    let key = &codec.columns()[slot];
-                    if let Some(slot) = columns.iter().position(|c|
-                        !c.computed && (c.original_name == key.name || (c.original_name.is_empty() && c.name == key.name))) {
-                        position = Some(Position {
-                            relation: table.oid(), column: String::from_utf8(key.name.clone())?, slot,
-                        });
-                    }
-                }
-            }
-            self.cursors.insert(name.into(), Cursor {
-                columns, rows: rows.into_iter(), position, current: None,
-            });
+            self.cursors.get_mut().begin(name, source)?;
+            let result = self.declare_cursor(node, source);
+            self.cursors.get_mut().finish(name, result)?;
             Ok(Reply::Command("DECLARE CURSOR", None))
         } else if let Some(count) = command.fetch_count() {
-            let cursor = self.cursors.get_mut(name).ok_or_else(|| missing(name))?;
+            let cursor = self.cursors.get_mut().entries.get_mut(name)
+                .and_then(|entry| entry.cursor.as_mut()).ok_or_else(|| missing(name))?;
             let count = usize::try_from(count).unwrap_or(usize::MAX);
             let rows = cursor.rows.by_ref().take(count).collect::<Vec<_>>();
             if count > 0 {
@@ -106,15 +162,51 @@ impl Session {
             emit(&cursor.columns, rows, ObjectNames(None))?;
             Ok(Reply::Rows)
         } else {
-            self.cursors.remove(name).ok_or_else(|| missing(name))?;
-            Ok(Reply::Command("CLOSE CURSOR", None))
+            self.cursors.get_mut().close(name)?;
+            Ok(Reply::Command(if name.is_empty() { "CLOSE CURSOR ALL" } else { "CLOSE CURSOR" }, None))
         }
+    }
+
+    fn declare_cursor(&mut self, node: &Node, source: &[u8]) -> error::Result<Cursor> {
+        let query = crate::QuerySource { node, source, settings: self.compile_settings() };
+        let mut columns = Vec::new();
+        let mut rows = Vec::new();
+        self.read(query, None, None, &mut |fields, batch, _| {
+            if columns.is_empty() { columns.extend_from_slice(fields); }
+            rows.extend(batch);
+            Ok(())
+        })?;
+        let mut position = None;
+        if node.contains_query_lock() {
+            let select = node.as_query().ok_or_else(sql_error::unsupported)?;
+            let table = self.cursor_table(select.sources())?;
+            let codec = table.codec();
+            let key = if table.primary_name.is_some() {
+                Some(codec.primary_slot())
+            } else {
+                table.indexes().iter().find(|index| index.primary)
+                    .and_then(|index| table.index_target(index.oid).ok())
+                    .and_then(|target| table.unique_key(target.tablet)?.1)
+                    .and_then(|slots| match slots.as_slice() { [slot] => Some(*slot), _ => None })
+            };
+            if let Some(slot) = key.filter(|_| !table.has_descendants()) {
+                let key = &codec.columns()[slot];
+                if let Some(slot) = columns.iter().position(|c|
+                    !c.computed && (c.original_name == key.name || (c.original_name.is_empty() && c.name == key.name))) {
+                    position = Some(Position {
+                        relation: table.oid(), column: String::from_utf8(key.name.clone())?, slot,
+                    });
+                }
+            }
+        }
+        Ok(Cursor { columns, rows: rows.into_iter(), position, current: None })
     }
 
     pub(super) fn positioned_write(&self, node: &Node) -> error::Result<Option<Node>> {
         let Some(name) = node.current_of() else { return Ok(None) };
         let name = std::str::from_utf8(name)?;
-        let cursor = self.cursors.get(name).ok_or_else(|| missing(name))?;
+        let portals = self.cursors.borrow();
+        let cursor = portals.entries.get(name).and_then(|entry| entry.cursor.as_ref()).ok_or_else(|| missing(name))?;
         let sources = node.as_update().map(|u| u.sources())
             .or_else(|| node.as_delete().map(|d| d.sources())).ok_or_else(sql_error::unsupported)?;
         let table = self.cursor_table(sources)?;

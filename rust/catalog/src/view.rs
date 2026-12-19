@@ -57,7 +57,7 @@ macro_rules! system_views {
 
 // View OID, name, row type OID, namespace OID and column definitions.
 system_views! {
-    AvailableExtensions 12081 "pg_available_extensions" 12082 11 [
+    AvailableExtensions 12086 "pg_available_extensions" 12088 11 [
         ("name", Oid::NAME, false), ("default_version", Oid::TEXT, false),
         ("installed_version", Oid::TEXT, true), ("comment", Oid::TEXT, true),
     ];
@@ -123,6 +123,11 @@ system_views! {
         ("most_common_freqs", Oid::FLOAT4_ARRAY, true), ("histogram_bounds", Oid::ANYARRAY, true),
         ("correlation", Oid::FLOAT4, true), ("most_common_elems", Oid::ANYARRAY, true),
         ("most_common_elem_freqs", Oid::FLOAT4_ARRAY, true), ("elem_count_histogram", Oid::FLOAT4_ARRAY, true),
+    ];
+    Cursors 12082 "pg_cursors" 12084 11 [
+        ("name", Oid::TEXT, false), ("statement", Oid::TEXT, false),
+        ("is_holdable", Oid::BOOL, false), ("is_binary", Oid::BOOL, false),
+        ("is_scrollable", Oid::BOOL, false), ("creation_time", Oid::TIMESTAMPTZ, false),
     ];
     PreparedStatements 12095 "pg_prepared_statements" 12097 11 [
         ("name", Oid::TEXT, false), ("statement", Oid::TEXT, false),
