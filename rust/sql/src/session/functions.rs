@@ -435,8 +435,9 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
             }
             (Native { oid, element, .. }, args) => {
                 let owner = self.access.owner.ok_or_else(sql_error::unsupported)?;
-                let (symbol, _, def) = self.access.resolver()?.block_function(oid)?;
-                self.session.native_scalar(owner, &symbol, &def, element, args)
+                let resolver = self.access.resolver()?;
+                let (symbol, _, def) = resolver.block_function(oid)?;
+                self.session.native_scalar(owner, resolver, &symbol, &def, element, args)
             }
             (Block { oid, .. }, args) => self.session.call_block(self.access, oid, args,
                 self.checks.map(|queue| queue.borrow_mut()).as_deref_mut()),

@@ -816,6 +816,15 @@ CREATE FUNCTION optional_add(int,int) RETURNS int LANGUAGE C AS ` + quoted)
 	if string(row[0]) != "-42" || string(row[1]) != "树" || row[2] != nil || string(row[3]) != "-2" || string(row[4]) != "3" || row[5] != nil {
 		t.Fatalf("scalar results %q", row)
 	}
+	exec("CREATE FUNCTION implicit_relabel(oid,oid) RETURNS boolean LANGUAGE C STRICT AS " + quoted)
+	exec("CREATE DOMAIN native_domain AS integer")
+	row = exec(`SELECT implicit_relabel(23,20),implicit_relabel(1043,25),
+                       implicit_relabel(1007,2277),implicit_relabel(23,2277),
+                       implicit_relabel('native_domain'::regtype::oid,23),
+                       implicit_relabel(23,'native_domain'::regtype::oid)`)[0].Rows[0]
+	if string(bytes.Join(row, nil)) != "fttftf" {
+		t.Fatalf("binary coercion with domain and array arguments %q", row)
+	}
 	exec("SAVEPOINT clean")
 	fail := func(sql, code string) {
 		t.Helper()

@@ -19,6 +19,7 @@
 #include "commands/trigger.h"
 #include "fmgr.h"
 #include "miscadmin.h"
+#include "parser/parse_coerce.h"
 #include "utils/builtins.h"
 #include "utils/rel.h"
 
@@ -114,4 +115,12 @@ optional_add(PG_FUNCTION_ARGS)
         ereport(ERROR, (errcode(ERRCODE_NUMERIC_VALUE_OUT_OF_RANGE),
                         errmsg("sum outside int32")));
     PG_RETURN_INT32((int32) (a + b));
+}
+
+PG_FUNCTION_INFO_V1(implicit_relabel);
+
+Datum
+implicit_relabel(PG_FUNCTION_ARGS)
+{
+    PG_RETURN_BOOL(IsBinaryCoercible(PG_GETARG_OID(0), PG_GETARG_OID(1)));
 }

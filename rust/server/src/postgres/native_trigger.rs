@@ -113,7 +113,7 @@ impl INativeTriggerHost for TriggerHost {
         mut input: &[u8],
         check: &dyn Fn() -> error::Result<()>,
     ) -> error::Result<Vec<u8>> {
-        let signature = if let Some(payload) = input.strip_prefix(b"PGF1") {
+        let signature = if let Some(payload) = input.strip_prefix(b"PGF2") {
             let end = payload
                 .iter()
                 .position(|b| *b == 0)

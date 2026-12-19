@@ -20,6 +20,7 @@
 #include "utils/memutils.h"
 #include "utils/rel.h"
 
+#include "catalog.h"
 #include "tuple.h"
 
 /* This adapter deliberately uses PostgreSQL's server-side ABI and loader.
@@ -96,6 +97,7 @@ invoke_scalar(StringInfo input, StringInfo output, FmgrInfo *info)
         if (info->fn_strict && fcinfo->args[i].isnull)
             elog(ERROR, "null passed to strict scalar function");
     }
+    read_catalog(input);
     pq_getmsgend(input);
     result = FunctionCallInvoke(fcinfo);
     pq_sendbyte(output, 'F');
@@ -110,7 +112,7 @@ dispatch(StringInfo input, StringInfo output, const char *library, const char *s
     int op;
 
     const char *tag = pq_getmsgbytes(input, 4);
-    bool scalar = memcmp(tag, "PGF1", 4) == 0;
+    bool scalar = memcmp(tag, "PGF2", 4) == 0;
 
     if (scalar)
         (void) pq_getmsgrawstring(input); /* signature checked by server */

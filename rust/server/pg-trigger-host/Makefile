@@ -12,6 +12,6 @@ all:
 else
 .PHONY: pg-trigger-host
 pg-trigger-host: $(OBJS)
-	$(CC) $(CPPFLAGS) $(CFLAGS) "$(TRIGGER_HOST_DIR)/host.c" "$(TRIGGER_HOST_DIR)/tuple.c" \
-		$(call expand_subsys,$^) $(LDFLAGS) -Wl,--wrap=main $(LIBS) -o "$(HOST_OUTPUT)"
+	$(CC) $(CPPFLAGS) $(CFLAGS) "$(TRIGGER_HOST_DIR)/host.c" "$(TRIGGER_HOST_DIR)/tuple.c" "$(TRIGGER_HOST_DIR)/catalog.c" \
+		$(call expand_subsys,$^) $(LDFLAGS) -Wl,--wrap=main,--wrap=SearchSysCache1,--wrap=SearchSysCache2,--wrap=ReleaseSysCache $(LIBS) -o "$(HOST_OUTPUT)"
 endif

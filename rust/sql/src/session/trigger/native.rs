@@ -48,7 +48,7 @@ impl Session {
         let host = self.native_host.as_ref().ok_or_else(|| {
             Diagnostic::error(
                 SqlState::FEATURE_NOT_SUPPORTED,
-                if input.starts_with(b"PGF1") {
+                if input.starts_with(b"PGF2") {
                     "C scalar host is not configured"
                 } else {
                     "C trigger host is not configured"
@@ -103,6 +103,7 @@ impl Session {
     pub(in crate::session) fn native_scalar(
         &self,
         tx: &Transaction,
+        resolver: catalog::Resolver<'_, '_>,
         symbol: &str,
         def: &query::SqlFunction,
         element: Option<Oid>,
@@ -131,11 +132,20 @@ impl Session {
         input.extend(result.oid().0.to_be_bytes());
         input.push(def.strict as u8);
         input.extend((args.len() as u16).to_be_bytes());
+        let mut ids = Vec::new();
         for (arg, ty) in args.iter().zip(&def.args) {
             let ty = resolve(ty)?;
             input.extend(ty.oid().0.to_be_bytes());
             write_value(&mut input, &ty, arg)?;
+            if ty.oid() == Oid::OID && !arg.is_null() {
+                let value = arg
+                    .as_i64()
+                    .map_err(scalar::Error::from)?
+                    .ok_or_else(sql_error::invalid_row)?;
+                ids.push(Oid(value as u32));
+            }
         }
+        write_catalog(&mut input, resolver, ids)?;
         let output = self.call_host(tx, library, symbol, &input)?;
         let mut bytes = output.strip_prefix(b"F").ok_or_else(protocol_error)?;
         let value = read_value(&result, &mut bytes)?;
@@ -190,6 +200,88 @@ impl Session {
     }
 }
 
+// A helper process has no backend connection. Send the fixed type metadata
+// reachable from OID arguments and cast edges in the statement's snapshot.
+fn write_catalog(
+    buf: &mut Vec<u8>,
+    resolver: catalog::Resolver<'_, '_>,
+    mut pending: Vec<Oid>,
+) -> error::Result<()> {
+    use sql_types::postgres::routines::{CastMethod, Coercion};
+    let mut types = std::collections::BTreeMap::new();
+    while let Some(id) = pending.pop() {
+        if id == Oid::INVALID || types.contains_key(&id) {
+            continue;
+        }
+        if let Some(row) = resolver.type_definition(id)? {
+            pending.extend([row.typbasetype, row.typelem]);
+            types.insert(id, row);
+        }
+    }
+    let count = u16::try_from(types.len()).map_err(|_| sql_error::unsupported())?;
+    buf.extend(count.to_be_bytes());
+    for row in types.values() {
+        buf.extend(row.oid.0.to_be_bytes());
+        terminated(buf, row.typname.as_bytes())?;
+        buf.extend(row.typnamespace.0.to_be_bytes());
+        buf.extend(row.typowner.0.to_be_bytes());
+        buf.extend((row.typlen as i16).to_be_bytes());
+        buf.push(
+            *row.typtype
+                .as_bytes()
+                .first()
+                .ok_or_else(sql_error::invalid_row)?,
+        );
+        buf.push(
+            *row.typcategory
+                .as_bytes()
+                .first()
+                .ok_or_else(sql_error::invalid_row)?,
+        );
+        buf.push(row.typispreferred as u8);
+        buf.push(row.typisdefined as u8);
+        for id in [
+            row.typrelid,
+            row.typelem,
+            row.typarray,
+            row.typinput,
+            row.typoutput,
+        ] {
+            buf.extend(id.0.to_be_bytes());
+        }
+        buf.push(row.typnotnull as u8);
+        buf.extend(row.typbasetype.0.to_be_bytes());
+        buf.extend((row.typtypmod as i32).to_be_bytes());
+        buf.extend(row.typcollation.0.to_be_bytes());
+    }
+    let offset = buf.len();
+    let mut edges = 0u32;
+    buf.extend(edges.to_be_bytes());
+    for &from in types.keys() {
+        for &to in types.keys() {
+            let Some(rule) = resolver.cast(from, to)? else {
+                continue;
+            };
+            for id in [rule.oid, rule.source, rule.target, rule.function] {
+                buf.extend(id.0.to_be_bytes());
+            }
+            buf.push(match rule.context {
+                Coercion::Implicit => b'i',
+                Coercion::Assignment => b'a',
+                Coercion::Explicit => b'e',
+            });
+            buf.push(match rule.method {
+                CastMethod::Binary => b'b',
+                CastMethod::InputOutput => b'i',
+                CastMethod::Function => b'f',
+            });
+            edges += 1;
+        }
+    }
+    buf[offset..offset + 4].copy_from_slice(&edges.to_be_bytes());
+    Ok(())
+}
+
 fn scalar_type(oid: Oid) -> bool {
     matches!(
         oid,
@@ -216,7 +308,7 @@ fn scalar_header(args: &[SqlType], result: &SqlType, strict: bool) -> Vec<u8> {
         .map(|ty| ty.oid().0.to_string())
         .collect::<Vec<_>>()
         .join(",");
-    format!("PGF1{mode}({types})={}\0", result.oid().0).into_bytes()
+    format!("PGF2{mode}({types})={}\0", result.oid().0).into_bytes()
 }
 
 fn visible(table: Target<'_>) -> impl Iterator<Item = (usize, &Column)> {

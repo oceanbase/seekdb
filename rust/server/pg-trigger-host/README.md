@@ -47,7 +47,11 @@ execution. Approving a trigger never authorizes it as a scalar function.
 Scalar arguments and results use the same types as trigger fields. An
 `anyelement` declaration uses OID 2283 and is resolved at the call site.
 Only approve polymorphic functions that handle the actual input types.
-Composite values, set results, SPI and backend catalog access are unavailable.
+The host supplies the linked backend type routines with a read-only view of
+type identity, domain bases, array elements and casts reachable from OID
+arguments in the current SQL snapshot. This supports `IsBinaryCoercible`.
+Direct cache access by extensions, general catalog access, SPI, composite
+values and set results remain unsupported.
 Loading a symbol verifies its PostgreSQL ABI metadata. The operator remains
 responsible for matching the SQL signature to the extension's implementation.
 
@@ -84,7 +88,7 @@ cc -O2 -fPIC -shared -I"$("$PG_BIN_DIR/pg_config" --includedir-server)" \
     tests/pgtest/fixtures/trigger_api.c -o "$PG_TRIGGER_TEST_LIBRARY"
 export PG_SCALAR_TEST_LIBRARY=$PG_TRIGGER_TEST_LIBRARY
 lib=$PG_TRIGGER_TEST_LIBRARY
-export SEEKDB_PG_SCALAR_FUNCTIONS="$lib#checked_identity#strict(2283)=2283:$lib#optional_add#nullable(23,23)=23"
+export SEEKDB_PG_SCALAR_FUNCTIONS="$lib#checked_identity#strict(2283)=2283:$lib#optional_add#nullable(23,23)=23:$lib#implicit_relabel#strict(26,26)=16"
 export SEEKDB_PG_TRIGGER_FUNCTIONS="$lib#edit_row:$lib#check_columns:$lib#interrupt_row"
 ```
 
