@@ -221,9 +221,9 @@ pub trait PartitionedReader: IndexReader {
 }
 
 /// The SQL dispatcher can instantiate any access path supported by a plan.
-pub trait StatementReader: IndexReader<Error: Send> + AnnReader + FulltextReader + PartitionedReader {}
+pub trait StatementReader: IndexReader<Error: Send, Table: Sync, Index: Sync> + AnnReader + FulltextReader + PartitionedReader {}
 
 impl<R> StatementReader for R
 where
-    R: IndexReader<Error: Send> + AnnReader + FulltextReader + PartitionedReader,
+    R: IndexReader<Error: Send, Table: Sync, Index: Sync> + AnnReader + FulltextReader + PartitionedReader,
 {}

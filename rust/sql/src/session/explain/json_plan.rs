@@ -381,6 +381,7 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
         ProjectSet { .. } => "ProjectSet",
         Filter { .. } => "Filter",
         Sort { presorted, .. } => if *presorted > 0 { "Incremental Sort" } else { "Sort" },
+        Gather { keys, .. } => if keys.is_empty() { "Gather" } else { "Gather Merge" },
         Distinct { .. } => "Unique",
         Aggregate { .. } => "Aggregate",
         WindowAggregates { .. } | WindowRows { .. } => "WindowAgg",
@@ -449,6 +450,9 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
         }
     };
     let mut plan = json!({"Node Type": kind});
+    if let Gather { split, .. } = node {
+        plan["Workers Planned"] = json!(1 + usize::from(split.is_some()));
+    }
     if !children.is_empty() {
         plan["Plans"] = Value::Array(children);
     }

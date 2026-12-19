@@ -136,7 +136,7 @@ fn page<E>(
     limited(child, remaining, max)
 }
 
-fn send_rows<E>(
+pub(super) fn send_rows<E>(
     mut source: impl BatchSource<Row = Vec<ScalarValue>, Error = E>,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
@@ -769,6 +769,8 @@ fn instantiate_node<R: StatementReader>(
                 })
             })
         }
+        PhysicalNode::Gather { input, split, keys } =>
+            crate::parallel::gather(input, *split, keys, params, reader, control, run),
         PhysicalNode::Scan { table, access } => scan(table, access, inputs, reader, control, run),
         PhysicalNode::IndexNestedLoopJoin(join) => {
             join_rows(join, inputs, reader, control, eval, memory, run)

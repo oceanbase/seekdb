@@ -803,6 +803,45 @@ impl ReadCatalog for &Access<'_> {
         tuple::distinct_index(self, table, keys, required)
     }
 
+    fn parallel_scan(&self, table: &BindingId, index: bool, first: bool)
+        -> error::Result<Option<codegen::ParallelScan>> {
+        use variables::{Key, Value};
+        let Some((_, settings)) = self.settings else { return Ok(None) };
+        let integer = |key| match settings.get(key) {
+            Some(Value::Integer(value)) => *value,
+            _ => 0,
+        };
+        let cost = |key| match settings.get(key) {
+            Some(Value::Text(value)) => value.parse::<f64>().unwrap_or(f64::INFINITY),
+            _ => f64::INFINITY,
+        };
+        let workers = integer(Key::MaxParallelWorkersPerGather);
+        if workers == 0 || table.is_virtual() { return Ok(None); }
+        let relation = self.resolve(table)?;
+        if relation.is_temporary() || relation.has_row_security() || relation.has_descendants()
+            || relation.is_partitioned() || relation.codec().has_virtual_columns()
+        {
+            return Ok(None);
+        }
+        // Charge the scan by estimated pages and tuples. A worker applying
+        // LIMIT 1 sends at most one tuple even on a full-table miss.
+        let rows = f64::from(self.resolver()?.estimated_rows(relation.oid())?.unwrap_or(1000.));
+        let width = if index { 16 } else { 28 + 4 * relation.codec().layout().len() };
+        let pages = (rows * width as f64 / 8192.).ceil();
+        let min = if index { Key::MinParallelIndexScanSize } else { Key::MinParallelTableScanSize };
+        let transfer = if first { 2. } else { rows };
+        let overhead = cost(Key::ParallelSetupCost) + transfer * cost(Key::ParallelTupleCost);
+        if pages < integer(min) as f64 || overhead >= (pages + 0.01 * rows) / 2. {
+            return Ok(None);
+        }
+        // Index cursors currently own the complete ordered stream. For a
+        // heap, split at half the estimated locator span, retaining both tails.
+        let split = (workers > 1 && !index).then(|| {
+            if has_heap_locator(&relation) { (rows * 0.5) as i64 } else { -1 }
+        });
+        Ok(Some(codegen::ParallelScan { split }))
+    }
+
     fn sort_enabled(&self) -> bool {
         self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableSort))
     }

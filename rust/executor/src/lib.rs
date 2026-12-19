@@ -35,6 +35,7 @@ pub use reader::{
 };
 
 mod gather;
+mod parallel;
 use gather::with_partitions;
 
 use std::num::NonZeroUsize;

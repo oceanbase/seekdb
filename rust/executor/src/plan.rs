@@ -442,6 +442,9 @@ pub enum WindowValue {
 
 pub enum PhysicalNode<T, I> {
     OneRow,
+    /// An optional inclusive split point divides the full signed key space.
+    /// Empty keys concatenate streams, otherwise the worker runs are merged.
+    Gather { input: Box<Self>, split: Option<i64>, keys: Vec<SortKey> },
     BindOuter { input: Box<Self> },
     FunctionScan {
         /// Original FROM position and the WHERE terms evaluated at this scan.
@@ -503,7 +506,8 @@ impl<T, I> PhysicalNode<T, I> {
 
     pub fn unary_input(&self) -> Option<&Self> {
         match self {
-            Self::BindOuter { input }
+            Self::Gather { input, .. }
+            | Self::BindOuter { input }
             | Self::Filter { input, .. }
             | Self::Projection { input, .. }
             | Self::ProjectSet { input, .. }

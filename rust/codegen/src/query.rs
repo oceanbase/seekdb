@@ -15,6 +15,7 @@
 //! Lower a logical query block against the statement's authorized storage handles.
 
 mod product;
+mod parallel;
 
 use query::{RelationRef, FulltextMatch, RelationIndex};
 use catalog_types::{FulltextIndex, name_matches};
@@ -76,7 +77,14 @@ impl Default for JoinMethods {
     }
 }
 
+pub struct ParallelScan {
+    pub split: Option<i64>,
+}
+
 pub trait PlanCatalog {
+    fn parallel_scan(&self, _table: &Self::Table, _index: bool, _first: bool)
+        -> Result<Option<ParallelScan>, Self::Error> { Ok(None) }
+    fn parallel_safe(&self, _oid: sql_types::Oid) -> Result<bool, Self::Error> { Ok(false) }
     fn join_methods(&self) -> JoinMethods { JoinMethods::default() }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
@@ -691,12 +699,15 @@ fn generate_block<'sql, C: PlanCatalog>(
                 if parallel || !input.ordinary { return Err(Unsupported.into()); }
                 spec.lock = Some(scan_lock(policy, &input.origin, &input.slots, 0)?);
             }
-            let access = scan(
+            let mut access = scan(
                 &mut spec, relation, &table, &mut input, catalog, parallel, limit.count == Some(1),
             )?;
             if spec.lock.is_some() && matches!(access, AccessStrategy::Fulltext { .. }) {
                 return Err(Unsupported.into());
             }
+            let gather = if !parallel && table.index_hints.is_none() && input.ordinary {
+                parallel::choose(catalog, &input.handle, &spec, &mut access, limit.count == Some(1))?
+            } else { None };
             let lookup_column;
             let ids = match &access {
                 AccessStrategy::Fulltext { output, .. } => {
@@ -710,10 +721,11 @@ fn generate_block<'sql, C: PlanCatalog>(
                 table: input.handle,
                 access: lower::scan_access(access),
             };
-            Ok((
-                lower::project_query(spec, lowering, root, limit)?,
-                ColumnOrigins::SingleTable(input.origin),
-            ))
+            let mut result = lower::project_query(spec, lowering, root, limit)?;
+            if let Some(gather) = gather {
+                gather.apply(&mut result.plan.root);
+            }
+            Ok((result, ColumnOrigins::SingleTable(input.origin)))
         }
         LogicalPlan::ScalarApply { outer, probes } => {
             let (mut outer, mut filters) = match *outer {

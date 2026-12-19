@@ -342,6 +342,10 @@ impl Resolver<'_, '_> {
             .collect())
     }
 
+    pub fn routine_parallel_safe(self, oid: Oid) -> Result<bool> {
+        Ok(self.reader.require::<Proc>(oid)?.proparallel == "s")
+    }
+
     pub fn routine_result_and_volatility(
         self,
         oid: Oid,

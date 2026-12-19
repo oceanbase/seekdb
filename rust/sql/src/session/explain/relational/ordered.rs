@@ -74,6 +74,7 @@ impl Labels {
         let mut targets = &self.targets;
         let mut derived = self.derived.as_ref();
         let mut after_unique = false;
+        let mut parallel = false;
         loop {
             let prefix = if lines.is_empty() { String::new() } else { format!("{indent}->  ") };
             match node {
@@ -85,6 +86,19 @@ impl Labels {
                 Node::Projection { input, .. } | Node::Filter { input, .. } => {
                     node = input;
                     continue;
+                }
+                Node::Gather { split, keys, .. } => {
+                    parallel = true;
+                    let kind = if keys.is_empty() { "Gather" } else { "Gather Merge" };
+                    lines.push(format!("{prefix}{kind}"));
+                    let pad = " ".repeat(prefix.len() + 2);
+                    lines.push(format!("{pad}Workers Planned: {}", 1 + usize::from(split.is_some())));
+                }
+                Node::Aggregate { sets, input_layout, expressions, keys, .. }
+                    if parallel && executor::plan::hash_group_keys(sets, input_layout, expressions) => {
+                    lines.push(format!("{prefix}HashAggregate"));
+                    let pad = " ".repeat(prefix.len() + 2);
+                    lines.push(format!("{pad}Group Key: {}", Self::keys(targets, keys)?));
                 }
                 Node::Limit { .. } => lines.push(format!("{prefix}Limit")),
                 Node::Distinct { .. } => {
@@ -115,7 +129,8 @@ impl Labels {
                         }
                         _ => return None,
                     };
-                    lines.push(format!("{prefix}{name}"));
+                    let mode = if parallel { "Parallel " } else { "" };
+                    lines.push(format!("{prefix}{mode}{name}"));
                     if !self.conditions.is_empty() {
                         let mut condition = self.conditions.join(" AND ");
                         if self.conditions.len() > 1 { condition = format!("({condition})"); }

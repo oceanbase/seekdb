@@ -133,6 +133,8 @@ pub(crate) trait ReadCatalog {
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> { Ok(None) }
+    fn parallel_scan(&self, _table: &Self::Table, _index: bool, _first: bool)
+        -> error::Result<Option<codegen::ParallelScan>> { Ok(None) }
     fn sort_enabled(&self) -> bool { true }
     fn hash_aggregation_enabled(&self) -> bool { true }
     fn tuple_index(
@@ -384,6 +386,8 @@ fn describe_node<'a, T, I>(
     let name = |bytes| String::from_utf8_lossy(bytes);
     write!(description, "{:indent$}", "")?;
     match node {
+        PhysicalNode::Gather { keys, .. } =>
+            write!(description, "{}", if keys.is_empty() { "Gather" } else { "Gather Merge" }),
         PhysicalNode::OneRow => write!(description, "One row"),
         PhysicalNode::Images { .. } => write!(description, "Returning rows"),
         PhysicalNode::Values { rows } => write!(description, "Values ({} rows)", rows.len()),
@@ -917,6 +921,15 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     fn distinct_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
         self.catalog.distinct_index(table, keys, required)
+    }
+
+    fn parallel_scan(&self, table: &Self::Table, index: bool, first: bool)
+        -> error::Result<Option<codegen::ParallelScan>> {
+        self.catalog.parallel_scan(table, index, first)
+    }
+
+    fn parallel_safe(&self, oid: sql_types::Oid) -> error::Result<bool> {
+        Ok(self.resolver.routine_parallel_safe(oid)?)
     }
 
     fn sort_enabled(&self) -> bool { self.catalog.sort_enabled() }
