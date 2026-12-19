@@ -1325,6 +1325,7 @@ macro_rules! builtin_procedures {
             INTERVAL_LE = 1165: interval_le(INTERVAL, INTERVAL) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 1333 Le;
             INTERVAL_GE = 1166: interval_ge(INTERVAL, INTERVAL) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 1335 Ge;
             INTERVAL_GT = 1167: interval_gt(INTERVAL, INTERVAL) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 1334 Gt;
+            INTERVAL_SCALE = 1200: interval(INTERVAL, INT4) -> INTERVAL, null Strict, Immutable, Propagate, scalar(convert);
             INTERVAL_CMP = 1315: interval_cmp(INTERVAL, INTERVAL) -> INT4, null Strict, Immutable, Propagate, scalar(interval_cmp);
             ISFINITE_INTERVAL = 1390: isfinite(INTERVAL) -> BOOL, null Strict, Immutable, Propagate, scalar(isfinite_interval);
             JUSTIFY_HOURS = 1175: justify_hours(INTERVAL) -> INTERVAL, null Strict, Immutable, Always, scalar(justify_hours);

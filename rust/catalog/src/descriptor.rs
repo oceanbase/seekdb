@@ -348,7 +348,7 @@ impl Attribute {
             let expected = definition.sql_type.as_ref().ok_or(Error::InvalidCatalog)?;
             // Numeric, clock and bit-string modifiers live in pg_attribute. Their
             // storage kinds describe the carrier, not an occurrence's typmod.
-            let catalog_modifier = matches!(expected.oid(), Oid::NUMERIC | Oid::BIT | Oid::VARBIT | Oid::TIME | Oid::TIME_WITH_TIME_ZONE);
+            let catalog_modifier = matches!(expected.oid(), Oid::NUMERIC | Oid::BIT | Oid::VARBIT | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::INTERVAL);
             if ty.base_type().oid() != expected.oid()
                 || (!catalog_modifier && ty.base_type().typmod() != expected.typmod())
             {

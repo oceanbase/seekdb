@@ -60,6 +60,11 @@ impl NumericSpec {
 
 impl Oid {
     pub fn declared(self, size: u32) -> Option<SqlType> {
+        if self == Self::INTERVAL {
+            let n = i32::try_from(size).ok()?;
+            let modifier = if n <= 6 { crate::postgres::interval::Range::Full.typmod(Some(n))? } else { n };
+            return SqlType::from_catalog(self, modifier, self.default_collation());
+        }
         if matches!(self, Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::TIMESTAMP | Self::TIMESTAMPTZ) && size <= 6 {
             SqlType::from_catalog(self, size as i32, Oid::INVALID)
         } else if matches!(self, Self::BIT | Self::VARBIT) {
@@ -85,6 +90,7 @@ impl SqlType {
     /// catalog resolution.
     pub fn from_catalog(oid: Oid, typmod: i32, collation: Oid) -> Option<Self> {
         let valid = match oid {
+            Oid::INTERVAL => crate::postgres::interval::Range::decode(typmod).is_some(),
             Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ => (-1..=6).contains(&typmod),
             Oid::BIT | Oid::VARBIT => typmod == -1 || (1..=Self::MAX_BITS).contains(&typmod),
             Oid::NUMERIC => typmod == -1 || NumericSpec::from_typmod(typmod).is_some(),

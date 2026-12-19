@@ -247,6 +247,16 @@ pub fn bind_column_type(
     case_sensitive: bool,
 ) -> Result<ColumnDefinition, ColumnError> {
     let syntax = parser::expression::type_syntax(data_type);
+    if case_sensitive && syntax.name == TypeName::Named && syntax.argument_count == 1
+        && matches!(parser::expression::declared_type_name(data_type), Some((None | Some("pg_catalog"), "interval")))
+    {
+        let size = u32::try_from(syntax.length).map_err(|_| ColumnError::Unsupported)?;
+        let ty = sql_types::Oid::INTERVAL.declared(size).ok_or(ColumnError::Unsupported)?;
+        let (kind, size) = ColumnKind::from_type(&ty).ok_or(ColumnError::Unsupported)?;
+        let mut column = ColumnDefinition::for_create(id, name.to_vec(), kind, size, 0, true);
+        column.sql_type = Some(ty);
+        return Ok(column);
+    }
     if case_sensitive && syntax.name == TypeName::Time && syntax.argument_count <= 1 {
         use sql_types::Oid;
         let oid = match parser::expression::declared_type_name(data_type) {

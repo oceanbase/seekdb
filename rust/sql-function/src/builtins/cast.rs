@@ -485,7 +485,7 @@ pub fn literal_output(ty: Oid, input: &str, interval_style: &str) -> Option<Stri
     match ty {
         Oid::UUID => Some(sql_types::postgres::parse_uuid(input.as_bytes())?.to_string()),
         Oid::INTERVAL => {
-            let value = super::interval_input::read(input, interval_style).ok()?;
+            let value = super::interval_input::read(input, interval_style, -1).ok()?;
             Some(super::extended::interval::format(value, interval_style))
         }
         Oid::BYTEA => {
@@ -723,6 +723,13 @@ fn convert_representation(
                     .map_err(geometry_input_error)?;
             Ok(text(geometry.to_string()))
         }
+        Oid::INTERVAL if source == Oid::INTERVAL => {
+            let input = std::str::from_utf8(view.as_bytes()?.ok_or(FunctionError::TypeMismatch)?)
+                .map_err(|_| FunctionError::InvalidText)?;
+            let span = super::extended::interval::parse(input)?;
+            let span = super::interval_input::adjust(span, result.typmod())?;
+            Ok(super::extended::interval::value_of(span))
+        }
         Oid::INTERVAL if source == Oid::TIME => {
             let clock = sql_types::postgres::time::Time::from_storage(&render(context, view, source)?, false)
                 .map_err(|_| FunctionError::InvalidTemporal)?;
@@ -731,7 +738,7 @@ fn convert_representation(
         Oid::INTERVAL => {
             let input = render(context, view, source)?;
             let style = context.map_or("postgres", |ctx| ctx.services.interval_style());
-            let interval = super::interval_input::read(&input, style)?;
+            let interval = super::interval_input::read(&input, style, result.typmod())?;
             Ok(text(super::extended::interval::render(interval)))
         }
         Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES if source == target => Ok(value),

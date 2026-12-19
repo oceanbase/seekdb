@@ -117,7 +117,7 @@ pub fn assignment_expression(
     crate::overload::coerce(
         catalog,
         value,
-        if matches!(target.builtin(), Some(Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ)) {
+        if matches!(target.builtin(), Some(Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::INTERVAL)) {
             target
         } else {
             // Storage checks text length. A varchar(n) cast would silently truncate it.

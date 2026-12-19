@@ -322,7 +322,7 @@ pub(super) fn common_at(
                 return Err(mismatch(from, target, index)?);
             }
         }
-        validate_literal(expr, target, position(index), None)?;
+        validate_literal(expr, target, -1, position(index), None)?;
         coerce_common(catalog, expr, &result)?;
     }
     column_type(result, nullable)
@@ -594,6 +594,11 @@ pub(crate) fn coerce(
     if to == Oid::BIT && matches!(input(&value), Some(Oid::INT4 | Oid::INT8)) {
         return checked_call(catalog, function, value, target);
     }
+    // An interval's trailing field determines the units of an unadorned
+    // number, so its input routine must see the destination typmod.
+    if to == Oid::INTERVAL && input(&value) != Some(to) {
+        return checked_call(catalog, function, value, target);
+    }
     // Keep the base conversion and each occurrence's typmod separate.
     if target.typmod() != -1 {
         if input(&value) != Some(to) {
@@ -643,7 +648,7 @@ pub(crate) fn cast_type_oid(catalog: &dyn Builtins, schema: Option<&str>, name: 
 /// Validate immutable built-in input functions, even for dead branches.
 /// Keep the original expression for deparsing and dependency tracking.
 pub(crate) fn validate_literal(
-    expr: &Expr, target: Oid, position: Option<usize>, temporal: Option<&dyn crate::TemporalConverter>,
+    expr: &Expr, target: Oid, modifier: i32, position: Option<usize>, temporal: Option<&dyn crate::TemporalConverter>,
 ) -> error::Result<()> {
     if !matches!(target, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) && !matches!(target, Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8
         | Oid::XID | Oid::XID8 | Oid::OID8 | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT
@@ -663,7 +668,8 @@ pub(crate) fn validate_literal(
             sql_function::conversion::validate_timestamp(text, target, converter.date_order(), converter.has_zone_history())
         }
     } else {
-        sql_function::conversion::postgres_input(text.to_owned(), target, -1).map(|_| ())
+        let modifier = if target == Oid::INTERVAL { modifier } else { -1 };
+        sql_function::conversion::postgres_input(text.to_owned(), target, modifier).map(|_| ())
     };
     match result {
         Ok(_) => Ok(()),
@@ -678,6 +684,7 @@ pub(crate) fn validate_literal(
 fn builtin_declaration(builtin: Oid, name: &str, sizes: &[i32]) -> error::Result<SqlType> {
     let invalid = || Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "invalid type modifier");
     match (builtin, sizes) {
+        (Oid::INTERVAL, [n]) => builtin.declared(*n as u32),
         (Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ, [n]) if (0..=6).contains(n) => SqlType::from_catalog(builtin, *n, builtin.default_collation()),
         (Oid::BIT, []) if name == "bit" => builtin.declared(1),
         (Oid::BIT | Oid::VARBIT, [n]) => {
@@ -838,7 +845,7 @@ pub(crate) fn explicit(
     let target = builtin_declaration(builtin, name, &sizes)
         .map_err(|err| crate::diagnostic::locate(err, type_offset))?;
     let target = result_collation(target, std::iter::once(&value))?;
-    validate_literal(&value, builtin, Some(offset), temporal)?;
+    validate_literal(&value, builtin, target.typmod(), Some(offset), temporal)?;
     coerce(catalog, value, target, Coercion::Explicit)
 }
 

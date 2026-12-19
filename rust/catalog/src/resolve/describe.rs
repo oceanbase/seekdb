@@ -422,6 +422,7 @@ impl Resolver<'_, '_> {
                     format!("numeric({precision},{scale})")
                 }
                 Oid::TIME if m >= 0 => format!("time({m}) without time zone"),
+                Oid::INTERVAL if m >= 0 => sql_types::postgres::interval::Range::declaration(m).ok_or(Error::InvalidCatalog)?,
                 Oid::TIME_WITH_TIME_ZONE if m >= 0 => format!("time({m}) with time zone"),
                 Oid::TIMESTAMP if m >= 0 => format!("timestamp({m}) without time zone"),
                 Oid::TIMESTAMPTZ if m >= 0 => format!("timestamp({m}) with time zone"),

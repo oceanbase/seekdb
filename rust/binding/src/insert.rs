@@ -547,7 +547,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
                             if context.catalog_types && subscript.is_none() {
                                 if let Err(diagnostic) = crate::overload::validate_literal(
                                     &expr, column.column_type.sql_type.base_type().oid(),
-                                    Some(crate::boolean::offset(value)), context.temporal_converter,
+                                    column.column_type.sql_type.base_type().typmod(), Some(crate::boolean::offset(value)), context.temporal_converter,
                                 ) {
                                     error = Some(diagnostic);
                                     break;

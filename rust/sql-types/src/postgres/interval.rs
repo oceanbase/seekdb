@@ -145,3 +145,89 @@ impl fmt::Display for Interval {
         Ok(())
     }
 }
+
+/// The high half of an interval typmod is PostgreSQL's field mask.
+/// The low half holds fractional precision, or 0xffff when unspecified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Range {
+    Year = 4,
+    Month = 2,
+    YearMonth = 6,
+    Day = 8,
+    Hour = 1024,
+    Minute = 2048,
+    Second = 4096,
+    DayHour = 1032,
+    DayMinute = 3080,
+    DaySecond = 7176,
+    HourMinute = 3072,
+    HourSecond = 7168,
+    MinuteSecond = 6144,
+    Full = 32767,
+}
+
+impl Range {
+    pub fn typmod(self, precision: Option<i32>) -> Option<i32> {
+        if let Some(n) = precision {
+            if !(0..=6).contains(&n) || self as i32 & 4096 == 0 {
+                return None;
+            }
+        }
+        Some(((self as i32) << 16) | precision.unwrap_or(0xffff))
+    }
+
+    pub fn decode(modifier: i32) -> Option<(Self, Option<i32>)> {
+        use Range::*;
+        if modifier == -1 {
+            return Some((Full, None));
+        }
+        let range = [
+            Year,
+            Month,
+            YearMonth,
+            Day,
+            Hour,
+            Minute,
+            Second,
+            DayHour,
+            DayMinute,
+            DaySecond,
+            HourMinute,
+            HourSecond,
+            MinuteSecond,
+            Full,
+        ]
+        .into_iter()
+        .find(|&r| r as i32 == modifier >> 16)?;
+        let precision = match modifier & 0xffff {
+            65535 => None,
+            n => Some(n),
+        };
+        range.typmod(precision)?;
+        Some((range, precision))
+    }
+
+    pub fn declaration(modifier: i32) -> Option<String> {
+        use Range::*;
+        let (range, precision) = Self::decode(modifier)?;
+        let suffix = match range {
+            Year => " year",
+            Month => " month",
+            YearMonth => " year to month",
+            Day => " day",
+            Hour => " hour",
+            Minute => " minute",
+            Second => " second",
+            DayHour => " day to hour",
+            DayMinute => " day to minute",
+            DaySecond => " day to second",
+            HourMinute => " hour to minute",
+            HourSecond => " hour to second",
+            MinuteSecond => " minute to second",
+            Full => "",
+        };
+        let scale = precision.map_or_else(String::new, |n| format!("({n})"));
+        Some(format!("interval{suffix}{scale}"))
+    }
+}

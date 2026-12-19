@@ -115,7 +115,7 @@ impl<'sql> AssignmentInput<'sql> {
         if context.catalog_types && self.subscript.is_none() {
             if let AssignmentValue::Scalar(expr) = &assignment.value {
                 crate::overload::validate_literal(expr, assignment.target.column_type.sql_type.base_type().oid(),
-                    Some(self.value_offset), context.temporal_converter)?;
+                    assignment.target.column_type.sql_type.base_type().typmod(), Some(self.value_offset), context.temporal_converter)?;
             }
         }
         Ok(Some(assignment))

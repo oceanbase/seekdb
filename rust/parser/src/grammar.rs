@@ -15,6 +15,7 @@
 use crate::{access, ddl, load_data, select_into, lex::{decode_string as decode, reserved}, node::*, SqlMode};
 use std::borrow::Cow;
 use crate::budget::Budget;
+use sql_types::postgres::interval::Range as IntervalRange;
 use crate::diagnostic::Diagnostics;
 
 fn identifier(text: &str, mode: SqlMode) -> String {
@@ -671,6 +672,14 @@ peg::parser! {
         }} / expected!("user variable")
         rule atom(level: usize) -> Node
             = temporal_literal() / binary_literal() / number() / string_expression() / bool_null() / parameter()
+            / enabled(mode.postgres) start:position!() kw("interval")
+                precision:("(" _ n:type_size() ")" _ { n })? value:string()
+                range:(enabled(precision.is_none()) r:interval_range() { r })? end:position!() {?
+                let target=Node::new(Kind::CastType,precision.or(range).into_iter().collect())
+                    .text("interval".into()).at(start,end);
+                let name=Node::new(Kind::Ident,vec![]).text("cast".into()).at(start,start);
+                Node::named_call(Kind::Cast,name,vec![value,target]).expression(start,end)
+            }
             / enabled(mode.postgres) start:position!() &(kw("time") / kw("timetz") / kw("timestamp") / kw("timestamptz") / ident() [b'\'']) target:pg_cast_type() value:string() {?
                 let end=value.end;
                 let name=Node::new(Kind::Ident,vec![]).text("cast".into()).at(start,start);
@@ -2281,15 +2290,37 @@ peg::parser! {
                 PostgresTypeName { schema: schema.map(|s| s.text), name,
                     modifiers: parameters.unwrap_or_default(), array: !array.is_empty() }
             }
+        rule interval_range() -> Node
+            = start:position!() range:(
+                kw("year") kw("to") kw("month") { IntervalRange::YearMonth }
+                / kw("day") kw("to") kw("hour") { IntervalRange::DayHour }
+                / kw("day") kw("to") kw("minute") { IntervalRange::DayMinute }
+                / kw("day") kw("to") kw("second") { IntervalRange::DaySecond }
+                / kw("hour") kw("to") kw("minute") { IntervalRange::HourMinute }
+                / kw("hour") kw("to") kw("second") { IntervalRange::HourSecond }
+                / kw("minute") kw("to") kw("second") { IntervalRange::MinuteSecond }
+                / kw("year") { IntervalRange::Year }
+                / kw("month") { IntervalRange::Month }
+                / kw("day") { IntervalRange::Day }
+                / kw("hour") { IntervalRange::Hour }
+                / kw("minute") { IntervalRange::Minute }
+                / kw("second") { IntervalRange::Second }
+            ) precision:("(" _ n:type_size() ")" _ { n })? end:position!() {?
+                let n = precision.as_ref().map(|n| n.text.as_str().parse::<i32>().unwrap_or(-1));
+                let m = range.typmod(n).ok_or("interval precision")?;
+                Node::number(&m.to_string(),start,end)
+            }
         rule pg_cast_type() -> Node
             = start:position!() target:pg_type_target()
               parameters:("(" _ values:(type_size() ++ ("," _)) ")" _ { values })?
+              interval:(enabled(mode.postgres && target.1=="interval" && parameters.is_none()) r:interval_range() { r })?
               zone:(enabled(target.0.is_none() && matches!(target.1.as_str(),"time"|"timestamp")) z:pg_time_zone() { z })?
               array:(enabled(mode.postgres) "[" _ "]" _)? end:position!() {
                 let (schema, name) = target;
                 let name = if zone==Some(true) { format!("{name}tz") } else { name };
                 let name = if array.is_some() { format!("_{name}") } else {name};
                 let mut children = parameters.unwrap_or_default();
+                children.extend(interval);
                 if let Some(schema) = schema { children.insert(0, Node::name(schema)); }
                 Node::new(Kind::CastType,children).text(name).at(start,end)
             }
@@ -2409,11 +2440,13 @@ peg::parser! {
             parameters:("(" _ values:(enabled(matches!(name,"char"|"varchar"|"binary"|"varbinary"|"text"|"blob"))
                 value:string_length() { vec![value] } / enabled(name=="float") value:fractional_type_size() { vec![value] }
                 / values:(type_size() ++ ("," _)) { values }) ")" _ { values })?
+            interval:(enabled(mode.postgres && parameters.is_none() && declaration.1.as_ref().is_some_and(|t|t.text.as_str()=="interval"))
+                r:interval_range() { vec![r] })?
             zone:(enabled(matches!(name,"time"|"timestamp") && declaration.1.is_none()) z:pg_time_zone() { z })?
             unsigned:(kw("unsigned") { true } / kw("signed") { false })? zerofill:kw("zerofill")? binary:kw("binary")?
             charset:(charset_keyword() !kw("default") value:charset_name() { value.with_kind(Kind::Charset) })? end:position!() {?
                 let span=crate::Span { start,end };
-                let mut value=Node::data_type(name, parameters.unwrap_or_default(), unsigned, zerofill.is_some(), start, end)
+                let mut value=Node::data_type(name, parameters.or(interval).unwrap_or_default(), unsigned, zerofill.is_some(), start, end)
                     .map_err(|message| diagnostics.record(message,span,end))?;
                 if (binary.is_some() || charset.is_some())
                     && !matches!(name,"char"|"varchar"|"tinytext"|"text"|"mediumtext"|"longtext"|"string") {

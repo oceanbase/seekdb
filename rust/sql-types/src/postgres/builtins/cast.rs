@@ -39,6 +39,7 @@ casts! {
     10183: INTERVAL => TIME, Assignment, procedure::TIME_INTERVAL;
     10184: TIME_WITH_TIME_ZONE => TIME, Assignment, procedure::TIME_TIMETZ;
     10226: TIME => TIME, Implicit, procedure::TIME_SCALE;
+    10229: INTERVAL => INTERVAL, Implicit, procedure::INTERVAL_SCALE;
     10230: TIME_WITH_TIME_ZONE => TIME_WITH_TIME_ZONE, Implicit, procedure::TIMETZ_SCALE;
     10132: INT8 => OID8, Implicit, Oid::INVALID;
     10133: INT2 => OID8, Implicit, procedure::INT8_FROM_INT2;

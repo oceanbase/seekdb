@@ -17,7 +17,7 @@
 use crate::FunctionError;
 use pg_interval::Interval;
 use sql_error::{Diagnostic, SqlState};
-use sql_types::postgres::interval::DAY;
+use sql_types::postgres::interval::{Range as SpanRange, DAY};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Unit {
@@ -242,8 +242,16 @@ impl Parts {
     }
 }
 
-fn postgres(text: &str, style: &str) -> Result<Interval> {
+fn postgres(text: &str, style: &str, range: SpanRange) -> Result<Interval> {
     let mut parts = Parts::default();
+    let trailing = match range {
+        SpanRange::Year => Year,
+        SpanRange::Month | SpanRange::YearMonth => Month,
+        SpanRange::Day => Day,
+        SpanRange::Hour | SpanRange::DayHour => Hour,
+        SpanRange::Minute | SpanRange::DayMinute | SpanRange::HourMinute => Minute,
+        _ => Second,
+    };
     let mut tokens = text
         .strip_prefix('@')
         .unwrap_or(text)
@@ -266,7 +274,7 @@ fn postgres(text: &str, style: &str) -> Result<Interval> {
             return parts.finish(true);
         }
         if token.contains(':') {
-            parts.clock(token, false)?;
+            parts.clock(token, range == SpanRange::MinuteSecond)?;
             continue;
         }
         let unsigned = token.strip_prefix(['+', '-']).unwrap_or(token);
@@ -289,8 +297,9 @@ fn postgres(text: &str, style: &str) -> Result<Interval> {
         } else {
             match tokens.peek().copied() {
                 Some(next) if next.contains(':') => Day,
-                None => Second,
-                Some(word) if word.eq_ignore_ascii_case("ago") => Second,
+                Some(next) if trailing == Hour && number(next).is_ok() => Day,
+                None => trailing,
+                Some(word) if word.eq_ignore_ascii_case("ago") => trailing,
                 Some(word) => {
                     tokens.next();
                     unit(word)?
@@ -302,7 +311,12 @@ fn postgres(text: &str, style: &str) -> Result<Interval> {
     parts.finish(false)
 }
 
-pub(super) fn read(raw: &str, style: &str) -> std::result::Result<Interval, FunctionError> {
+pub(super) fn read(
+    raw: &str,
+    style: &str,
+    modifier: i32,
+) -> std::result::Result<Interval, FunctionError> {
+    let (range, _) = SpanRange::decode(modifier).ok_or(FunctionError::InvalidProgram)?;
     let input = raw.trim();
     if input
         .trim_start_matches(['+', '-'])
@@ -313,9 +327,9 @@ pub(super) fn read(raw: &str, style: &str) -> std::result::Result<Interval, Func
     let parsed = if input.starts_with('P') {
         iso(input)
     } else {
-        postgres(input, style)
+        postgres(input, style, range)
     };
-    parsed.map_err(|err| {
+    let value = parsed.map_err(|err| {
         let (state, message) = match err {
             Syntax => (
                 SqlState::INVALID_DATETIME_FORMAT,
@@ -331,7 +345,46 @@ pub(super) fn read(raw: &str, style: &str) -> std::result::Result<Interval, Func
             ),
         };
         FunctionError::Function(Box::new(Diagnostic::error(state, message)))
-    })
+    })?;
+    adjust(value, modifier)
+}
+
+pub(super) fn adjust(
+    mut v: Interval,
+    modifier: i32,
+) -> std::result::Result<Interval, FunctionError> {
+    use SpanRange::*;
+    if modifier == -1 || super::extended::interval::infinity(&v).is_some() {
+        return Ok(v);
+    }
+    let (range, precision) = SpanRange::decode(modifier).ok_or(FunctionError::InvalidProgram)?;
+    match range {
+        Year | Month | YearMonth => {
+            if range == Year {
+                v.months = v.months / 12 * 12;
+            }
+            v.days = 0;
+            v.microseconds = 0;
+        }
+        Day => v.microseconds = 0,
+        Hour | DayHour => v.microseconds = v.microseconds / 3_600_000_000 * 3_600_000_000,
+        Minute | DayMinute | HourMinute => {
+            v.microseconds = v.microseconds / 60_000_000 * 60_000_000
+        }
+        _ => {}
+    }
+    if let Some(p) = precision {
+        let unit = 10i128.pow(6 - p as u32);
+        let n = i128::from(v.microseconds);
+        let rounded = (n + n.signum() * (unit / 2)) / unit * unit;
+        v.microseconds = rounded.try_into().map_err(|_| {
+            FunctionError::Function(Box::new(Diagnostic::error(
+                SqlState::DATETIME_FIELD_OVERFLOW,
+                "interval out of range",
+            )))
+        })?;
+    }
+    Ok(v)
 }
 
 // ISO input uses a floating number, including exponent notation.
