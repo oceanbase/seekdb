@@ -292,6 +292,31 @@ fn decimal_operand(value: ScalarValueView<'_>) -> Result<std::borrow::Cow<'_, De
     }
 }
 
+/// Original member offsets allow collision checks with the selected SQL
+/// equality and retain the original expression for plan display.
+#[derive(Debug)]
+pub struct IntegerMembership {
+    equality: Oid,
+    buckets: std::collections::HashMap<i32, Vec<usize>>,
+    null: Option<usize>,
+}
+
+impl IntegerMembership {
+    pub fn prepare(equality: Oid, members: &[Arc<PhysicalExpr>]) -> Option<Arc<Self>> {
+        let mut index = Self { equality, buckets: Default::default(), null: None };
+        for (i, member) in members.iter().enumerate() {
+            match member.evaluate(&[]).ok()?.as_i64().ok()? {
+                None => index.null = Some(i),
+                Some(word) => {
+                    let hash = sql_types::postgres::hash_int4(i32::try_from(word).ok()?);
+                    index.buckets.entry(hash).or_default().push(i);
+                }
+            }
+        }
+        Some(Arc::new(index))
+    }
+}
+
 /// Control forms reuse the selected comparison without reevaluating the subject.
 #[derive(Clone, Debug)]
 pub enum PreparedComparison {
@@ -640,6 +665,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         negated: bool,
     },
     In {
+        index: Option<Arc<IntegerMembership>>,
         operator: PreparedComparison,
         input: T,
         members: Vec<T>,
@@ -782,11 +808,13 @@ impl<T> PhysicalExprKind<T> {
                 negated,
             },
             Self::In {
+                index,
                 operator,
                 input,
                 members,
                 all,
             } => PhysicalExprKind::In {
+                index,
                 operator,
                 input: map(input)?,
                 members: members.into_iter().map(&mut map).collect::<Result<_, _>>()?,
@@ -1573,17 +1601,39 @@ impl PhysicalExpr {
                     Truth::Unknown
                 }.into())
             }
-            PhysicalExprKind::In { operator, input, members, all } => {
+            PhysicalExprKind::In { index, operator, input, members, all } => {
                 let value = child(input)?;
                 // User operators need not be strict. Let the resolved
                 // function decide which null arguments it accepts.
                 if value.is_null() && !matches!(operator, PreparedComparison::UserComparison(_)) {
                     return Ok(Truth::Unknown.into());
                 }
+                // A non-strict equality can match a null subject to any key.
+                // For other subjects probe one bucket, then the null key.
+                let probe = match index {
+                    Some(table) if !value.is_null() => {
+                        let word = i32::try_from(value.as_i64()?.ok_or(Error::TypeMismatch)?)
+                            .map_err(|_| Error::TypeMismatch)?;
+                        let hash = sql_types::postgres::hash_int4(word);
+                        Some((table.buckets.get(&hash), table.null))
+                    }
+                    _ => None,
+                };
+                let linear = if probe.is_none() { 0..members.len() } else { 0..0 };
+                let (bucket, null) = probe.unwrap_or_default();
+                let candidates = linear.chain(bucket.into_iter().flatten().copied()).chain(null);
                 let mut result = Truth::from(*all);
-                for (index, member) in members.iter().enumerate() {
-                    context.check_iteration(index)?;
-                    let matched = operator.test(&value, child(member)?, input.result_type(), member.result_type(), context)?;
+                for (step, offset) in candidates.enumerate() {
+                    context.check_iteration(step)?;
+                    let member = &members[offset];
+                    let test = |op: &PreparedComparison| op.test(
+                        &value, child(member)?, input.result_type(), member.result_type(), context);
+                    let matched = if let Some(table) = index {
+                        let equal = test(&PreparedComparison::UserComparison(table.equality))?;
+                        if *all { equal.negated() } else { equal }
+                    } else {
+                        test(operator)?
+                    };
                     if matched == Truth::Unknown {
                         result = Truth::Unknown;
                     } else if matched != Truth::from(*all) {

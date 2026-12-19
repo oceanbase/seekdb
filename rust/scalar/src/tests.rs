@@ -57,7 +57,7 @@ fn membership_stops_on_cancellation_and_disconnect() {
         let member = PhysicalExpr::input(InputSlot(1), BIGINT);
         let expression = PhysicalExpr::try_new(PhysicalExprKind::In {
             input: PhysicalExpr::input(InputSlot(0), BIGINT), members: vec![member; 200],
-            operator: PreparedComparison::Native(Comparison::Eq, None), all: false,
+            index: None, operator: PreparedComparison::Native(Comparison::Eq, None), all: false,
         }, BOOLEAN).unwrap();
         let cancelled = AtomicBool::new(false);
         let disconnected = AtomicBool::new(false);

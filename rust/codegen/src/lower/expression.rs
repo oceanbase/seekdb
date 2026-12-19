@@ -707,7 +707,13 @@ impl<'a> Lowering<'a> {
                 let members = values.iter().map(|value| self.expression(value)).collect::<Result<Vec<_>, _>>()?;
                 let member = members.iter().find(|value| value.result_type() != &SqlType::NULL)
                     .or_else(|| members.first()).ok_or(LoweringError::Unsupported)?;
+                let index = match operator {
+                    query::ComparisonOperator::HashedMembership { equality, .. } =>
+                        scalar::IntegerMembership::prepare(*equality, &members),
+                    _ => None,
+                };
                 PhysicalExprKind::In {
+                    index,
                     operator: prepare_comparison(*operator, *comparison_type, &input, member)?,
                     input, members, all: *negated,
                 }
@@ -863,7 +869,9 @@ fn prepare_comparison_types(
     operator: query::ComparisonOperator, comparison: ComparisonType, left: &SqlType, right: &SqlType,
 ) -> Result<PreparedComparison, LoweringError> {
     match operator {
-        query::ComparisonOperator::UserComparison(oid) => Ok(PreparedComparison::UserComparison(oid)),
+        query::ComparisonOperator::UserComparison(oid)
+        | query::ComparisonOperator::HashedMembership { comparison: oid, .. } =>
+            Ok(PreparedComparison::UserComparison(oid)),
         query::ComparisonOperator::Catalog(procedure) => {
             let mut types = [left.clone(), right.clone()];
             for (index, argument) in types.iter_mut().enumerate() {

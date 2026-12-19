@@ -114,6 +114,10 @@ impl crate::catalog::Builtins for Binder<'_> {
         Ok(self.resolver.range_type(oid)?)
     }
 
+    fn is_base_definition(&self, oid: Oid) -> error::Result<bool> {
+        Ok(self.resolver.is_base_definition(oid)?)
+    }
+
     fn domain_type(&self, oid: Oid) -> error::Result<Option<sql_types::SqlType>> {
         Ok(self.resolver.domain_type(oid)?)
     }
@@ -149,6 +153,11 @@ impl crate::catalog::Builtins for Binder<'_> {
 
     fn type_label(&self, oid: Oid) -> error::Result<String> {
         Ok(self.resolver.format_type(oid, None)?)
+    }
+
+    fn int4_membership(&self, ty: Oid, comparison: Oid, negated: bool)
+        -> error::Result<Option<(Oid, Oid)>> {
+        Ok(self.resolver.int4_membership(ty, comparison, negated)?)
     }
 
     fn operator_function(&self, schema: Option<&str>, symbol: &str,

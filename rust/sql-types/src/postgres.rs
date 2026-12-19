@@ -72,7 +72,7 @@ pub mod acl;
 mod snapshot;
 pub use snapshot::PgSnapshot;
 mod hash;
-pub use hash::hash_bytes_extended;
+pub use hash::{hash_bytes_extended, hash_int4};
 
 /// Encodings available for conversion from a UTF-8 database.
 #[derive(Clone, Copy, PartialEq, Eq)]

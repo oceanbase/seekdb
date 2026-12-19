@@ -15,6 +15,10 @@
 
 //! PostgreSQL lookup3 hashing for textual SQL and partition keys.
 
+pub fn hash_int4(value: i32) -> i32 {
+    hash_bytes_extended(&value.to_le_bytes(), 0) as i32
+}
+
 fn mix(state: &mut [u32; 3]) {
     for rot in [4, 6, 8, 16, 19, 4] {
         state[0] = state[0].wrapping_sub(state[2]) ^ state[2].rotate_left(rot);

@@ -24,7 +24,10 @@ impl Expr {
     pub fn called_function(&self) -> Option<Oid> {
         let (function, operands, return_type) = match self {
             Self::Predicate(p) => return match p.as_ref() {
-                crate::Predicate::Membership { operator: crate::ComparisonOperator::UserComparison(oid), .. } => Some(*oid),
+                crate::Predicate::Membership {
+                    operator: crate::ComparisonOperator::UserComparison(oid)
+                        | crate::ComparisonOperator::HashedMembership { comparison: oid, .. }, ..
+                } => Some(*oid),
                 _ => None,
             },
             Self::Aggregate(aggregate) => return aggregate.function.map(|f| f.oid),
@@ -60,6 +63,13 @@ impl Expr {
         if let Self::Call { sql: Some(def), .. } = self {
             if let crate::FunctionBody::Expression(body) = &def.body {
                 body.collect_functions(calls);
+            }
+        }
+        if let Self::Predicate(p) = self {
+            if let crate::Predicate::Membership {
+                operator: crate::ComparisonOperator::HashedMembership { equality, hash, .. }, ..
+            } = p.as_ref() {
+                calls.extend([*equality, *hash]);
             }
         }
         calls.extend(self.case_functions());
@@ -113,7 +123,7 @@ impl Expr {
                     TryAdvisoryXactLock(_)))))
             || self.case_functions().next().is_some()
             || matches!(self, Self::Predicate(p) if matches!(p.as_ref(), crate::Predicate::Membership {
-                operator: crate::ComparisonOperator::UserComparison(_), ..
+                operator: crate::ComparisonOperator::UserComparison(_) | crate::ComparisonOperator::HashedMembership { .. }, ..
             }))
             || matches!(self, Self::Call { function: Function::NullIf(crate::ComparisonOperator::UserComparison(_)), .. })
             || self.any_child(Self::requires_transaction)

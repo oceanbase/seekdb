@@ -149,6 +149,10 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok((schema.nspname, self.resolve_type(oid, -1, row.typcollation)?))
     }
 
+    pub fn is_base_definition(self, oid: Oid) -> Result<bool> {
+        Ok(self.reader.require::<TypeDefinition>(oid)?.is_base_definition())
+    }
+
     pub fn domain_type(self, oid: Oid) -> Result<Option<sql_types::SqlType>> {
         let row = self.reader.require::<TypeDefinition>(oid)?;
         if row.typtype != "d" && !(row.is_base_definition() && row.typisdefined == 1) {
@@ -281,6 +285,26 @@ impl<'s, 'p> Resolver<'s, 'p> {
         self.find_in_path(schema, |ns| {
             Ok(self.reader.operator_by_signature(symbol, left, right, ns)?.map(|row| row.oid))
         })
+    }
+
+    /// Only specialize the known int4 kernel. Other support functions can
+    /// define a different partition of the same physical representation.
+    pub fn int4_membership(self, ty: Oid, comparison: Oid, negated: bool) -> Result<Option<(Oid, Oid)>> {
+        let Some(class) = self.reader.all::<OperatorClass>()?.into_iter().find(|c|
+            c.opcintype == ty && c.opcmethod == crate::opclass::HASH && c.opcdefault != 0
+        ) else { return Ok(None) };
+        let Some(member) = class.hash_member(self.reader)? else { return Ok(None) };
+        let eq = self.reader.require::<Operator>(class.operator(self.reader, 1)?.amopopr)?;
+        let selected = if negated {
+            if eq.oprnegate == Oid::INVALID { return Ok(None); }
+            self.reader.require::<Operator>(eq.oprnegate)?.oprcode
+        } else { eq.oprcode };
+        let hash = self.reader.require::<Proc>(member.amproc)?;
+        use sql_types::postgres::routines::Volatility::Immutable;
+        Ok((selected == comparison && hash.prolang == Oid(12) && hash.prosrc == "hashint4"
+            && hash.proisstrict != 0 && hash.provolatile == Immutable
+            && self.reader.require::<Proc>(eq.oprcode)?.provolatile == Immutable)
+            .then_some((eq.oprcode, hash.oid)))
     }
 
     pub fn operator_function(self, schema: Option<&str>, symbol: &str, left: Oid, right: Oid)

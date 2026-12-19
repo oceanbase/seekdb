@@ -813,6 +813,11 @@ pub(crate) fn explicit(
             return coerce(catalog, value, ty, Coercion::Explicit);
         }
         if let Some(domain) = catalog.domain_type(oid)? {
+            // User base types share the domain storage representation but
+            // only actual domains have constraints to check on a null input.
+            if matches!(value, Expr::Null) && catalog.is_base_definition(oid)? {
+                return call(Function::Cast, vec![value], domain);
+            }
             if let Some(resolve::ConversionPath::Catalog(cast)) =
                 conversion_path(catalog, &value, oid, Coercion::Explicit)?
             {
@@ -908,6 +913,18 @@ pub(crate) fn membership(
     let mut operands: Vec<_> = std::iter::once(&mut *subject).chain(&mut *values).collect();
     let column = apply_common(catalog, &mut operands, target, |_| None)?;
     if let Some(def) = exact_comparison(catalog, operator, subject, &values[0])? {
+        // PG19 hashes constant scalar-array comparisons from nine items on.
+        if values.len() >= 9 && def.volatility == sql_types::postgres::routines::Volatility::Immutable
+            && column.sql_type.base_type().oid() == Oid::INT4
+            && values.iter().all(|v| v.is_immutable() && !v.depends_on_row() && !v.uses_parameter())
+        {
+            let negated = operator == query::Comparison::Ne;
+            if let Some((equality, hash)) = catalog.int4_membership(def.args[0].oid(), def.oid, negated)? {
+                catalog.require_execute(equality)?;
+                catalog.require_execute(hash)?;
+                return Ok(Some(query::ComparisonOperator::HashedMembership { comparison: def.oid, equality, hash }));
+            }
+        }
         return Ok(Some(query::ComparisonOperator::UserComparison(def.oid)));
     }
     let source = Some(column.sql_type.base_type().oid());
