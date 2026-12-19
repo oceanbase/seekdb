@@ -30,12 +30,38 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use crate::{QuerySource, TableReference};
 
-pub(crate) fn constant_value(expr: &query::Expr) -> Option<ScalarValue> {
+fn evaluate_constant(expr: &query::Expr) -> Option<Result<ScalarValue, scalar::Error>> {
     if expr.depends_on_row() || expr.uses_parameter()
         || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable) {
         return None;
     }
-    codegen::row_expression(expr, &[]).ok()?.evaluate(&[]).ok()
+    Some(codegen::row_expression(expr, &[]).ok()?.evaluate(&[]))
+}
+
+pub(crate) fn constant_value(expr: &query::Expr) -> Option<ScalarValue> {
+    evaluate_constant(expr)?.ok()
+}
+
+// A nonconstant test cannot prove a result arm dead. Plan its immutable
+// result even if no input row will select it. Stop at a known true test.
+fn plan_case_constants(expr: &query::Expr) -> error::Result<()> {
+    let query::Expr::Case(case) = expr else { return Ok(()) };
+    if case.operand.is_some() { return Ok(()); }
+    let check = |value: &query::Expr| -> error::Result<()> {
+        match evaluate_constant(value) {
+            Some(Err(scalar::Error::MissingInput)) | Some(Ok(_)) => Ok(()),
+            Some(Err(error)) => Err(error.into()),
+            None => plan_case_constants(value),
+        }
+    };
+    for [condition, result] in &case.arms {
+        match constant_value(condition).and_then(|v| v.truth().ok()) {
+            Some(values::Truth::True) => return check(result),
+            Some(_) => continue,
+            None => check(result)?,
+        }
+    }
+    check(&case.otherwise)
 }
 
 pub(crate) enum ReadSource<T, V = Table> {
@@ -789,6 +815,11 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     rewrite::query(&mut bound);
     debug_assert!(bound.has_valid_conditions(), "invalid condition after rewrite");
     observe(&bound)?;
+    if matches!(scans, ScanParameters::Execute(_)) {
+        for item in &bound.projection {
+            plan_case_constants(&item.expression)?;
+        }
+    }
     let requires_transaction = bound.requires_transaction();
     let optimizer::OptimizedQuery { plan: logical, unused_sources } = optimizer::optimize(bound)?;
     let mut storage = StorageCatalog { resolver, scans, catalog: &mut catalog, tables, index_scan, joins };

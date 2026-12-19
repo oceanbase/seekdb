@@ -110,6 +110,20 @@ pub(super) fn restrict(
     binding: &mut Binding,
     filters: &[Predicate],
 ) -> error::Result<()> {
+    // A constant WHERE condition can eliminate every scan, independently
+    // of constraint exclusion. Unavailable context is not a proof.
+    for filter in filters {
+        if filter.any_child(|expr| expr.depends_on_row() || expr.uses_parameter()) || !filter.is_immutable() {
+            continue;
+        }
+        let expression = Expr::Predicate(Box::new(filter.clone()));
+        if crate::select::constant_value(&expression)
+            .and_then(|v| v.truth().ok()).is_some_and(|truth| truth != values::Truth::True)
+        {
+            binding.selected = Some(Vec::new());
+            return Ok(());
+        }
+    }
     let mode = access
         .settings
         .and_then(|(_, settings)| settings.get(variables::Key::ConstraintExclusion));
