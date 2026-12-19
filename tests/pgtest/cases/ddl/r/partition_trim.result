@@ -1,0 +1,12 @@
+l	r	b	multibyte	no_chars	strict
+abc  !	!  abc	abc	b	abc	t
+id	part
+1	strip_match
+2	strip_match
+3	strip_null
+id	part
+1	strip_even
+2	strip_even
+3	strip_even
+4	strip_odd
+5	strip_even

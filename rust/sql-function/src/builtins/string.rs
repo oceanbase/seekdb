@@ -210,6 +210,36 @@ pub(crate) fn similar_substring(call: &FunctionCall<'_>) -> Result<ScalarValue, 
     }
 }
 
+fn trim_text(call: &FunctionCall<'_>, left: bool, right: bool) -> Result<ScalarValue, FunctionError> {
+    let input = call.text(0)?;
+    let set = match call.arguments().len() {
+        1 => " ".into(),
+        2 => call.text(1)?,
+        _ => return Err(FunctionError::InvalidProgram),
+    };
+    let remove = |ch: char| set.contains(ch);
+    let mut result = input.as_ref();
+    if left {
+        result = result.trim_start_matches(remove);
+    }
+    if right {
+        result = result.trim_end_matches(remove);
+    }
+    call.text_result(result)
+}
+
+pub(crate) fn btrim_text(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    trim_text(call, true, true)
+}
+
+pub(crate) fn ltrim_text(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    trim_text(call, true, false)
+}
+
+pub(crate) fn rtrim_text(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    trim_text(call, false, true)
+}
+
 fn trim_bytes(call: &FunctionCall<'_>, left: bool, right: bool) -> Result<ScalarValue, FunctionError> {
     let mut bytes = call.value(0)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
     let set = call.value(1)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;

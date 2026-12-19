@@ -442,22 +442,6 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
             (JsonKey(ty), [value]) => self.json_key(value, ty).map(text),
             (JsonBuildObject, args) => json::build_jsonb(args, true),
             (JsonBuildArray, args) => json::build_jsonb(args, false),
-            (TrimLeft | TrimRight | TrimBoth, [input, rest @ ..]) =>{let input=input.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-
-                let input = std::str::from_utf8(input).map_err(|_| sql_error::invalid_row())?;
-                let chars = match rest {
-                    [] => " ",
-                    [bytes] => std::str::from_utf8(bytes.as_bytes().ok().flatten().ok_or_else(sql_error::invalid_row)?).map_err(|_| sql_error::invalid_row())?,
-                    _ => return Err(sql_error::invalid_row()),
-                };
-                let remove = |c: char| chars.contains(c);
-                Ok(text(match function {
-                    TrimLeft => input.trim_start_matches(remove),
-                    TrimRight => input.trim_end_matches(remove),
-                    _ => input.trim_matches(remove),
-                }))
-
-            }
             (Strpos, [input, needle]) => {
                 let input = text_arg(input)?;
                 let index = input.find(text_arg(needle)?).map_or(0, |pos| input[..pos].chars().count() + 1);
