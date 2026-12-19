@@ -219,7 +219,7 @@ impl SqlType {
         // its base identity for catalog lookup and dependency tracking.
         let valid_base = base.builtin().is_some() || base.is_named_enum()
             || matches!(base.type_info(), Some(
-                TypeInfo::Composite { .. } | TypeInfo::RecordArray { .. } | TypeInfo::Opaque { .. }
+                TypeInfo::Composite { .. } | TypeInfo::RecordArray { .. } | TypeInfo::EnumArray { .. } | TypeInfo::Opaque { .. }
             ));
         (user_defined(oid) && oid != base.oid() && valid_base)
             .then(|| Self::shared(TypeInfo::Domain { oid, base }))
