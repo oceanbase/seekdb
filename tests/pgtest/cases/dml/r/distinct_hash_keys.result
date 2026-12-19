@@ -1,0 +1,23 @@
+QUERY PLAN
+Unique
+  ->  Sort
+        Sort Key: ((g % 1000))
+        ->  Function Scan on generate_series g
+QUERY PLAN
+HashAggregate
+  Group Key: (g % 1000)
+  ->  Function Scan on generate_series g
+QUERY PLAN
+HashAggregate
+  Group Key: ((g % 1000))::text
+  ->  Function Scan on generate_series g
+count
+1000
+k	a	b	n
+0			0
+1	a	bc	1
+1	ab	c	1
+NULL			NULL
+NULL	NULL		NULL
+enable_sort
+on

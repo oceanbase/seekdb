@@ -803,6 +803,10 @@ impl ReadCatalog for &Access<'_> {
         tuple::distinct_index(self, table, keys, required)
     }
 
+    fn sort_enabled(&self) -> bool {
+        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableSort))
+    }
+
     fn hash_aggregation_enabled(&self) -> bool {
         self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableHashagg))
     }

@@ -24,7 +24,7 @@ pub(super) struct Labels {
 
 impl Labels {
     pub(super) fn capture(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
-        if q.relations.len() < 2 {
+        if q.relations.is_empty() || (q.relations.len() == 1 && !q.options.distinct) {
             return None;
         }
         let mut scans = Vec::new();
@@ -61,7 +61,7 @@ impl Labels {
         let outputs = q
             .projection
             .iter()
-            .map(|t| resolver.plan_term(None, q, &t.expression, true).ok())
+            .map(|t| resolver.plan_term(None, q, &t.expression, q.relations.len() > 1).ok())
             .collect::<Option<_>>()?;
         Some(Self {
             scans,
@@ -143,6 +143,10 @@ impl Labels {
                     lines.push(format!("{indent}->  Materialize"));
                 }
                 self.walk(&inner.root, depth + 1 + usize::from(materialized), lines)
+            }
+            Node::FunctionScan { source: None, .. } if self.scans.len() == 1 && self.predicates.is_empty() => {
+                lines.push(label(&format!("Function Scan on {}", self.scans[0])));
+                Some(())
             }
             Node::FunctionScan { .. } | Node::Filter { .. } => {
                 let (scan, count) = match node {

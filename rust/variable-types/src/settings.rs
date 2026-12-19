@@ -123,6 +123,7 @@ settings! {
     EnableMergejoin => enable_mergejoin: SessionDefault, Bool(true), "enable merge join plans";
     EnableNestloop => enable_nestloop: SessionDefault, Bool(true), "enable nested-loop join plans";
     EnableSeqscan => enable_seqscan: SessionDefault, Bool(true), "enable sequential scan plans";
+    EnableSort => enable_sort: SessionDefault, Bool(true), "enable explicit sort steps";
     ExtraFloatDigits => extra_float_digits: SessionDefault, Signed(1), "adjust the number of digits displayed for floating-point values";
     IntegerDatetimes => integer_datetimes: ReadOnly, Bool(true), "integer date and time storage", report = true;
     IntervalStyle => intervalstyle: SessionDefault, Text(Cow::Borrowed("postgres")), "interval display format", report = true;

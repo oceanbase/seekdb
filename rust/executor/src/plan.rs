@@ -115,13 +115,20 @@ pub struct GroupingSet {
     pub key_count: usize,
 }
 
-/// Independent single-column integer grouping sets can deduplicate keys
-/// while consuming the input, without retaining or sorting the source rows.
+/// Binary text equality and signed integer equality admit a direct hash key.
+pub fn hashable_group_column(ty: &SqlType) -> bool {
+    ty.is_signed_integer() || (ty.builtin() == Some(sql_types::Oid::TEXT)
+        && ty.text_collation() == Some(charset::TextCollation::C))
+}
+
+/// Multiple grouping sets currently support independent integer keys.
 pub fn hash_group_keys(sets: &[GroupingSet], layout: &RowLayout, exprs: &[AggregateExpr]) -> bool {
     !sets.is_empty()
         && exprs.iter().all(|e| matches!(e, AggregateExpr::GroupKey(_) | AggregateExpr::Grouping(_)))
-        && sets.iter().all(|set| set.key_count == 1 && set.order.len() == 1
-            && layout.column(set.order[0].slot.0).is_some_and(|c| c.sql_type.is_signed_integer()))
+        && sets.iter().all(|set| set.key_count > 0 && set.key_count == set.order.len()
+            && set.order.iter().all(|key| layout.column(key.slot.0).is_some_and(|c|
+                if sets.len() == 1 { hashable_group_column(&c.sql_type) }
+                else { set.key_count == 1 && c.sql_type.is_signed_integer() })))
 }
 
 mod aggregate;

@@ -603,7 +603,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
         if query.distinct && query.distinct_on == 0 {
             for slot in 0..output.len() {
                 if !keys.iter().any(|key| key.slot.0 == slot) {
-                    keys.push(PhysicalSortKey { slot: scalar::InputSlot(slot), descending: false, nulls_first: true });
+                    keys.push(PhysicalSortKey { slot: scalar::InputSlot(slot), descending: false, nulls_first: false });
                 }
             }
         }
@@ -808,16 +808,24 @@ pub(super) fn project_with_probes<'sql, T, I>(
             } else {
                 query.distinct.then(|| keys.clone())
             };
-            // A single integer key can be deduplicated with a hash table before
-            // sorting. DISTINCT ON must keep the first row in the requested order.
-            let hash = query.hash_distinct && query.distinct && query.distinct_on == 0 && !query.order.is_empty()
-                && input_layout.len() == 1 && keys.len() == 1
-                && input_layout.column(0).is_some_and(|c| c.sql_type.is_signed_integer());
+            // DISTINCT ON must keep the first row in the requested order.
+            let hash = query.hash_distinct && query.distinct && query.distinct_on == 0
+                && !keys.is_empty() && input_layout.len() == keys.len()
+                && (query.order.is_empty() || keys.len() == 1)
+                && input_layout.columns().iter().all(|c| executor::plan::hashable_group_column(&c.sql_type));
             if hash {
+                let mut groups = Vec::new();
+                let expressions = (0..input_layout.len()).map(|i| {
+                    let original = &query.projection[i].expression;
+                    let first = optimizer::key_output(&query.projection, original).unwrap_or(i);
+                    let key = keys[first];
+                    if !groups.iter().any(|k: &PhysicalSortKey| k.slot == key.slot) { groups.push(key); }
+                    AggregateExpr::GroupKey(key.slot)
+                }).collect();
                 root = PhysicalNode::Aggregate {
-                    input: Box::new(root), input_layout: input_layout.clone(), keys: keys.clone(),
-                    sets: vec![executor::plan::GroupingSet { order: keys.clone(), key_count: 1 }],
-                    expressions: vec![AggregateExpr::GroupKey(keys[0].slot)],
+                    input: Box::new(root), input_layout: input_layout.clone(), keys: groups.clone(),
+                    sets: vec![executor::plan::GroupingSet { key_count: groups.len(), order: groups }],
+                    expressions,
                 };
             }
             let presorted = query.input_order.len();
@@ -828,7 +836,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             let requested = if restore {
                 keys.get(..query.requested_order).ok_or(LoweringError::Unsupported)?.to_vec()
             } else { Vec::new() };
-            if presorted < keys.len() {
+            if presorted < keys.len() && (!hash || !query.order.is_empty()) {
                 let keys = order.into_iter().map(|i| keys[i]).collect();
                 root = PhysicalNode::Sort { presorted, input: Box::new(root), input_layout: input_layout.clone(), keys };
             }

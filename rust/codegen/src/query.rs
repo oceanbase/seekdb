@@ -81,6 +81,7 @@ pub trait PlanCatalog {
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
         -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> { Ok(None) }
+    fn sort_enabled(&self) -> bool { true }
     fn hash_aggregation_enabled(&self) -> bool { true }
     fn index_scans_enabled(&self) -> bool { true }
     type Table;
@@ -643,6 +644,9 @@ fn generate_block<'sql, C: PlanCatalog>(
         _ => return Err(Unsupported.into()),
     }
     spec.resolve_aggregates(catalog)?;
+    if spec.distinct && spec.distinct_on == 0 && spec.order.is_empty() && catalog.hash_aggregation_enabled() {
+        spec.hash_distinct = !catalog.sort_enabled();
+    }
     if spec.distinct && spec.distinct_on == 0 && !catalog.hash_aggregation_enabled()
         && matches!(node, LogicalPlan::Scan { .. } | LogicalPlan::Inline { .. })
         && spec.projection.iter().all(|t| matches!(t.expression, query::Expr::Column(_)))

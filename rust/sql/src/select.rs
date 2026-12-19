@@ -133,6 +133,7 @@ pub(crate) trait ReadCatalog {
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> { Ok(None) }
+    fn sort_enabled(&self) -> bool { true }
     fn hash_aggregation_enabled(&self) -> bool { true }
     fn tuple_index(
         &mut self, _table: &Self::Table, _filter: &[query::Predicate], _order: &[u64],
@@ -917,6 +918,8 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
         self.catalog.distinct_index(table, keys, required)
     }
+
+    fn sort_enabled(&self) -> bool { self.catalog.sort_enabled() }
 
     fn hash_aggregation_enabled(&self) -> bool {
         self.catalog.hash_aggregation_enabled()

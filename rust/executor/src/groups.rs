@@ -502,6 +502,55 @@ impl Group {
     }
 }
 
+/// Each component is self-delimiting. NULL belongs to one group and is
+/// distinct from both an empty string and a zero integer.
+fn distinct_tuples<E: From<Error> + From<MemoryLimit>>(
+    child: &mut Pull<'_, E>, keys: &[SortKey], exprs: &[AggregateExpr],
+    check: &dyn Fn() -> Result<(), E>, budget: &MemoryBudget, run: &mut Run<'_, E>,
+) -> Result<(), E> {
+    let mut retained = budget.reserve();
+    let mut pending = None;
+    run(&mut |max| {
+        if pending.is_none() {
+            let mut groups = std::collections::HashMap::new();
+            let mut key = Vec::new();
+            while let Some(batch) = child(max)? {
+                for row in batch {
+                    check()?;
+                    key.clear();
+                    for field in keys {
+                        let value = row.get(field.slot.0).ok_or(Error::MissingInput)?;
+                        if value.is_null() {
+                            key.push(0);
+                        } else if let Ok(Some(n)) = value.as_i64() {
+                            key.push(1);
+                            key.extend_from_slice(&n.to_ne_bytes());
+                        } else {
+                            let bytes = value.as_bytes().map_err(Error::from)?.ok_or(Error::InvalidRow)?;
+                            key.push(2);
+                            key.extend_from_slice(&bytes.len().to_ne_bytes());
+                            key.extend_from_slice(bytes);
+                        }
+                    }
+                    if !groups.contains_key(&key) {
+                        let values = keys.iter().map(|k| row[k.slot.0].clone()).collect::<Vec<_>>();
+                        retained.grow(row_bytes(&values) + key.len() + 2 * size_of::<(Vec<u8>, Vec<ScalarValue>)>())?;
+                        groups.insert(key.clone(), values);
+                    }
+                }
+            }
+            pending = Some(groups.into_values());
+        }
+        let mut out = Vec::new();
+        for key in pending.as_mut().ok_or(Error::InvalidProgram)?.take(max.get()) {
+            check()?;
+            let group = Group { key, states: std::iter::repeat_with(State::default).take(exprs.len()).collect() };
+            out.push(group.emit(keys, exprs)?);
+        }
+        Ok((!out.is_empty()).then_some(out))
+    })
+}
+
 fn distinct_sets<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
     sets: &[crate::plan::GroupingSet],
@@ -573,6 +622,11 @@ pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     if crate::plan::hash_group_keys(sets, layout, exprs) {
+        if let [set] = sets {
+            if set.key_count > 1 || !layout.column(set.order[0].slot.0).is_some_and(|c| c.sql_type.is_signed_integer()) {
+                return distinct_tuples(child, &set.order, exprs, check, budget, run);
+            }
+        }
         return distinct_sets(child, sets, exprs, check, budget, run);
     }
     use crate::spill::SortRow;
