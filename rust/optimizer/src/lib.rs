@@ -141,6 +141,13 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     if !query.common_tables.is_empty() && !matches!(root, LogicalPlan::Inline { .. }) {
         return Err(Unsupported);
     }
+    // When every DISTINCT ON key is fixed by the filter, there is at
+    // most one group. Keep all tie breakers and page the single winner.
+    let single_group = distinct && fixed_distinct_keys(&query);
+    if single_group {
+        query.order.drain(..query.options.distinct_on);
+        distinct = false;
+    }
     if !query.filter.is_empty() {
         root = LogicalPlan::Filter {
             input: Box::new(root),
@@ -181,13 +188,42 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             keys: query.order,
         };
     }
+    if single_group {
+        root = LogicalPlan::Limit {
+            input: Box::new(root), limit: RowLimit { count: Some(1), offset: 0 },
+        };
+    }
     if let Some(limit) = query.limit {
         root = match row_limit(&limit) {
+            _ if single_group => LogicalPlan::Page { input: Box::new(root), limit },
             Ok(limit) => LogicalPlan::Limit { input: Box::new(root), limit },
             Err(_) => LogicalPlan::Page { input: Box::new(root), limit },
         };
     }
     Ok(root)
+}
+
+fn fixed_distinct_keys(query: &Query<'_>) -> bool {
+    let prefix = query.options.distinct_on;
+    if prefix == 0 || query.order.len() < prefix || query.grouping.is_some() || !query.having.is_empty()
+        || query.projection.iter().any(|c| c.expression.contains_set_returning_call() || c.expression.contains_aggregate())
+    {
+        return false;
+    }
+    query.order[..prefix].iter().all(|key| {
+        let column = match &key.expression {
+            Expr::OutputRef { index, .. } => &query.projection[index.0].expression,
+            expr => expr,
+        };
+        matches!(column, Expr::Column(_)) && column.sql_type().is_some_and(|ty| ty.is_signed_integer())
+            && query.filter.iter().any(|predicate| {
+                let Predicate::Compare { left, operator, right, .. } = predicate else { return false };
+                if operator.operation() != Some(query::Comparison::Eq) { return false; }
+                let value = if left == column { right } else if right == column { left } else { return false };
+                value.sql_type().is_some_and(|ty| ty.is_signed_integer())
+                    && value.is_immutable() && !value.depends_on_row()
+            })
+    })
 }
 
 /// An alias or ordinal names a specific output, even for a volatile call.
