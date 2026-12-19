@@ -118,6 +118,11 @@ macro_rules! builtin_procedures {
             PG_SLEEP = 2626: pg_sleep(FLOAT8) -> VOID, null Strict, Volatile, Propagate, scalar(sleep);
             TIMEOFDAY = 274: timeofday() -> TEXT, null Strict, Volatile, Never, scalar(session), implementation Implementation::Session(SessionFunction::TimeOfDay);
             CLOCK_TIMESTAMP = 2649: clock_timestamp() -> TIMESTAMPTZ, null Strict, Volatile, Propagate, scalar(clock_timestamp);
+            UUIDV4 = 6428: uuidv4() -> UUID, null Strict, Volatile, Never, scalar(random_uuid);
+            UUIDV7 = 6429: uuidv7() -> UUID, null Strict, Volatile, Never, scalar(uuid_v7);
+            UUIDV7_INTERVAL = 6430: uuidv7(INTERVAL) -> UUID, null Strict, Volatile, Propagate, scalar(uuid_v7);
+            UUID_EXTRACT_TIMESTAMP = 6342: uuid_extract_timestamp(UUID) -> TIMESTAMPTZ, null Strict, Immutable, Always, scalar(uuid_timestamp);
+            UUID_EXTRACT_VERSION = 6343: uuid_extract_version(UUID) -> INT2, null Strict, Immutable, Always, scalar(uuid_version);
             GEN_RANDOM_UUID = 3432: gen_random_uuid() -> UUID, null Strict, Volatile, Propagate, scalar(random_uuid);
             JSON_ARRAY_LENGTH = 3956: json_array_length(JSON) -> INT4, null Strict, Immutable, Propagate, scalar(json_array_length);
             JSONB_ARRAY_LENGTH = 3207: jsonb_array_length(JSONB) -> INT4, null Strict, Immutable, Propagate, scalar(json_array_length);

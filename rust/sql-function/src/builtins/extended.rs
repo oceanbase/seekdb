@@ -164,10 +164,15 @@ fn apply_extract(
                 b"hour" if source != Oid::DATE => {
                     integer(local.rem_euclid(MICROS_PER_DAY) / 3_600_000_000)
                 }
-                b"day" => {
-                    let time = days.checked_mul(MICROS_PER_DAY).ok_or(Error::TemporalFieldOverflow)?;
-                    let date = values::CalendarDateTime::from_epoch(Some(time)).ok_or(Error::TemporalFieldOverflow)?;
-                    integer(i64::from(date.date.day))
+                b"year" | b"month" | b"day" => {
+                    let (year, month, day) = i32::try_from(days).ok()
+                        .and_then(sql_types::postgres::Date::from_days)
+                        .ok_or(Error::TemporalFieldOverflow)?.calendar();
+                    integer(i64::from(match field.as_slice() {
+                        b"year" => year - i32::from(year <= 0),
+                        b"month" => month,
+                        _ => day,
+                    }))
                 }
                 b"isodow" => integer((days + 3).rem_euclid(7) + 1),
                 b"dow" => integer((days + 4).rem_euclid(7)),
@@ -189,13 +194,13 @@ fn apply_extract(
     )
 }
 
-fn shift_timestamp(
+pub(super) fn shift_timestamp(
     timestamp: &ScalarValue,
     delta: &ScalarValue,
     subtract: bool,
     zone: Option<&dyn values::TimestampTimeZone>,
 ) -> Result<ScalarValue, Error> {
-    use values::CalendarDateTime;
+    const DAY: i64 = 86_400_000_000;
     let (Some(mut utc), Some(bytes)) = (timestamp.as_i64()?, delta.as_bytes()?) else {
         return Ok(ScalarValue::NULL);
     };
@@ -229,10 +234,11 @@ fn shift_timestamp(
             .unwrap_or(0);
         let local = checked(utc.checked_add(i64::from(offset) * 1_000_000))?;
         let next = if months != 0 {
-            let civil = CalendarDateTime::from_epoch(Some(local))
-                .and_then(|v| v.add_months(sign * i64::from(months)))
+            let date = sql_types::postgres::Date::from_days(local.div_euclid(DAY) as i32)
+                .and_then(|d| d.add_months(sign * i64::from(months)))
                 .ok_or(Error::TemporalFieldOverflow)?;
-            checked(civil.to_epoch()?)?
+            let midnight = checked(i64::from(date.days()).checked_mul(DAY))?;
+            checked(midnight.checked_add(local.rem_euclid(DAY)))?
         } else {
             let delta = checked((sign * i64::from(days)).checked_mul(86_400_000_000))?;
             checked(local.checked_add(delta))?
@@ -244,7 +250,10 @@ fn shift_timestamp(
         utc = checked(next.checked_sub(i64::from(offset) * 1_000_000))?;
     }
     let result = checked(utc.checked_add(checked(interval.microseconds.checked_mul(sign))?))?;
-    CalendarDateTime::from_epoch(Some(result)).ok_or(Error::TemporalFieldOverflow)?;
+    if Temporal::timestamp_infinity(result).is_some()
+        || sql_types::postgres::Date::from_days(result.div_euclid(DAY) as i32).is_none() {
+        return Err(Error::TemporalFieldOverflow);
+    }
     Ok(ScalarValue::bigint(result))
 }
 

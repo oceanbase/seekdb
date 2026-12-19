@@ -989,6 +989,11 @@ fn convert_representation(
             if literal.trim().eq_ignore_ascii_case("epoch") {
                 return Ok(ScalarValue::bigint(0));
             }
+            if target == Oid::TIMESTAMPTZ && literal.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
+                if let Some(iso) = super::clock::english_timestamp(&literal) {
+                    literal = iso;
+                }
+            }
             // The traditional PostgreSQL date style has a textual month
             // and the year after the clock. A timestamp without time zone
             // retains the wall fields, even when a zone is present.

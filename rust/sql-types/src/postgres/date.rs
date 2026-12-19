@@ -67,6 +67,15 @@ impl Date {
         Self::from_days(days.try_into().ok()?)
     }
 
+    /// Add calendar months and clamp to the last valid day of the target month.
+    pub fn add_months(self, months: i64) -> Option<Self> {
+        let (year, month, day) = self.calendar();
+        let index = (i64::from(year) * 12 + i64::from(month) - 1).checked_add(months)?;
+        let year = i32::try_from(index.div_euclid(12)).ok()?;
+        let month = index.rem_euclid(12) as i32 + 1;
+        (day.min(28)..=day).rev().find_map(|d| Self::from_calendar(year, month, d))
+    }
+
     pub fn calendar(self) -> (i32, i32, i32) {
         let days = self.0 + 719_468;
         let cycle = days.div_euclid(146_097);

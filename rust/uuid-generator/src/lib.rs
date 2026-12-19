@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! UUID v1 generation with a process-wide node ID and clock sequence, and random v4 UUIDs.
+//! UUID v1, random v4 and time-ordered v7 generation.
 //! Every platform uses a random node without reading network-interface addresses.
 
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::{ContextV1, Timestamp, Uuid};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,6 +43,31 @@ pub fn generate_v4() -> Result<Uuid> {
     let mut bytes = [0; 16];
     random_bytes(&mut bytes)?;
     Ok(uuid::Builder::from_random_bytes(bytes).into_uuid())
+}
+
+/// Reserve one instant before applying any SQL calendar adjustment. Each
+/// step spans at least one of the 4096 fractional slots in a millisecond.
+pub fn v7_timestamp() -> Result<Duration> {
+    static LAST: std::sync::Mutex<Duration> = std::sync::Mutex::new(Duration::ZERO);
+    const STEP: Duration = Duration::from_nanos(1_000_000 / 4096 + 1);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| Error::Clock)?;
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *last = now.max(last.checked_add(STEP).ok_or(Error::Clock)?);
+    Ok(*last)
+}
+
+pub fn generate_v7(timestamp: Duration) -> Result<Uuid> {
+    let millis = timestamp.as_millis();
+    if millis >= 1 << 48 {
+        return Err(Error::Clock);
+    }
+    let mut bytes = [0; 16];
+    bytes[..6].copy_from_slice(&(millis as u64).to_be_bytes()[2..]);
+    let fraction = (timestamp.subsec_nanos() % 1_000_000) * 4096 / 1_000_000;
+    bytes[6..8].copy_from_slice(&(0x7000 | fraction as u16).to_be_bytes());
+    random_bytes(&mut bytes[8..])?;
+    bytes[8] = 0x80 | (bytes[8] & 0x3f);
+    Ok(Uuid::from_bytes(bytes))
 }
 
 pub fn generate() -> Result<Uuid> {

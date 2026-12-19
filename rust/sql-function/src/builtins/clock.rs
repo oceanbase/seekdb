@@ -189,3 +189,54 @@ pub(crate) fn clock_zone(call: &FunctionCall<'_>) -> Result<ScalarValue, Functio
     };
     call.text_result(&shifted.to_string())
 }
+
+/// Convert English month names and a clock with optional meridiem to
+/// canonical input. GMT/UTC-prefixed offsets use the POSIX sign convention.
+pub(super) fn english_timestamp(input: &str) -> Option<String> {
+    let (wall, suffix) = input.trim().rsplit_once(char::is_whitespace)?;
+    let (wall, offset) = if let Some(prefix) = suffix
+        .get(..3)
+        .filter(|s| s.eq_ignore_ascii_case("GMT") || s.eq_ignore_ascii_case("UTC"))
+    {
+        let zone = &suffix[prefix.len()..];
+        let east = if zone.is_empty() {
+            0
+        } else if zone.starts_with(['+', '-']) {
+            -sql_types::postgres::time::fixed_offset(zone).ok()?
+        } else {
+            return None;
+        };
+        (wall, Some(east))
+    } else if suffix.eq_ignore_ascii_case("AM") || suffix.eq_ignore_ascii_case("PM") {
+        (input.trim(), None)
+    } else if let Ok(east) = sql_types::postgres::time::fixed_offset(suffix) {
+        (wall, Some(east))
+    } else {
+        (input.trim(), None)
+    };
+    let fields = wall
+        .replace(',', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let formats = [
+        "%A %B %d %Y %I:%M:%S%.f %p",
+        "%B %d %Y %I:%M:%S%.f %p",
+        "%A %B %d %Y %T%.f",
+        "%B %d %Y %T%.f",
+        "%a %b %d %T%.f %Y",
+    ];
+    let dt = formats
+        .into_iter()
+        .find_map(|f| jiff::civil::DateTime::strptime(f, &fields).ok())?;
+    let mut iso = dt.strftime("%Y-%m-%d %T%.6f").to_string();
+    if let Some(east) = offset {
+        let offset = Time {
+            micros: 0,
+            east: Some(east),
+        }
+        .to_string();
+        iso.push_str(&offset[8..]);
+    }
+    Some(iso)
+}
