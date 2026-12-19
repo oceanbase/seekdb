@@ -628,10 +628,26 @@ impl Snapshot {
     /// A creation effect can name an already published root. Only a genuinely
     /// new tablet has no physical rows outside the creating transaction.
     pub fn owns_unpublished_tablet(&self, tablet: TabletId) -> Result<bool> {
+        self.owns_new_tablet(tablet, false)
+    }
+
+    /// A named savepoint starts a SQL subtransaction. Internal statement
+    /// boundaries do not change ownership. Rolling back trims the effects,
+    /// and releasing the savepoint transfers its creations to the parent.
+    pub fn owns_current_tablet(&self, tablet: TabletId) -> Result<bool> {
+        self.owns_new_tablet(tablet, true)
+    }
+
+    fn owns_new_tablet(&self, tablet: TabletId, current_scope: bool) -> Result<bool> {
         let Some(own) = self.view.transaction else { return Ok(false) };
         let state = self.handles.reader.state.read().unwrap();
         let creating = state.transactions.get(&own.tx).is_some_and(|entry| {
-            entry.outcome() == Outcome::Active && entry.creates_tablet(tablet)
+            let floor = if current_scope {
+                entry.read_state().savepoints.as_deref().and_then(|points| {
+                    points.boundaries.values().rev().find(|point| point.name.is_some())
+                }).map_or(0, |point| point.effect_count)
+            } else { 0 };
+            entry.outcome() == Outcome::Active && entry.creates_tablet_since(tablet, floor)
         });
         Ok(creating
             && !state.live_tablets.contains(&tablet)
@@ -1417,8 +1433,12 @@ impl TxEntry {
     }
 
     fn creates_tablet(&self, tablet: TabletId) -> bool {
+        self.creates_tablet_since(tablet, 0)
+    }
+
+    fn creates_tablet_since(&self, tablet: TabletId, floor: usize) -> bool {
         self.workspace().effects.as_ref().is_some_and(|effects| {
-            effects.iter().any(|effect| effect.created_tablets()
+            effects.iter().skip(floor).any(|effect| effect.created_tablets()
                 .is_some_and(|mut ids| ids.any(|id| id == tablet)))
         })
     }

@@ -197,6 +197,10 @@ impl Snapshot {
         self.view.own_heap_key(tablet, committed).map_err(TabletError::transaction)
     }
 
+    pub fn owns_current_tablet(&self, tablet: TabletId) -> Result<bool, TransactionError> {
+        self.view.owns_current_tablet(tablet).map_err(TransactionError::classify)
+    }
+
     pub fn allocated_heap_rows(&self, tablet: TabletId) -> Result<u64, TabletError> {
         Ok(self.tablets.sequence_upper_bound(tablet)? - 1)
     }

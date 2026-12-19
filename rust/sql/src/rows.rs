@@ -392,7 +392,7 @@ impl Access<'_> {
             let kind = if r.is_partitioned_table() { "partitioned" } else if r.is_foreign_table() {
                 "foreign"
             } else {
-                return Err(sql_error::unsupported());
+                return Ok(());
             };
             Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
                 format!("cannot perform COPY FREEZE on a {kind} table")).into())

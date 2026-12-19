@@ -483,6 +483,47 @@ func TestCopyConditions(t *testing.T) {
 	}
 }
 
+func TestCopyFreeze(t *testing.T) {
+	ctx, c := connect(t)
+	run := func(sql string) {
+		t.Helper()
+		if _, err := c.Exec(ctx, sql).ReadAll(); err != nil {
+			t.Fatal(sql, err)
+		}
+	}
+	freeze := func(code string) {
+		t.Helper()
+		tag, err := c.CopyFrom(ctx, strings.NewReader("11\n12\n"), "COPY frozen_input FROM STDIN (FREEZE)")
+		var pg *pgconn.PgError
+		if code == "" {
+			if err != nil || tag.String() != "COPY 2" {
+				t.Fatalf("freeze %s %v", tag, err)
+			}
+		} else if !errors.As(err, &pg) || pg.Code != code {
+			t.Fatalf("expected %s got %#v", code, err)
+		}
+	}
+	run("BEGIN; CREATE TEMP TABLE frozen_input(i int)")
+	freeze("")
+	run("COMMIT")
+	freeze("55000")
+	run("BEGIN; TRUNCATE frozen_input; SAVEPOINT s")
+	freeze("55000")
+	run("ROLLBACK TO s; TRUNCATE frozen_input")
+	freeze("")
+	run("ROLLBACK TO s")
+	freeze("55000")
+	run("ROLLBACK TO s; TRUNCATE frozen_input; RELEASE SAVEPOINT s")
+	freeze("")
+	run("COMMIT; BEGIN; TRUNCATE frozen_input; DECLARE c CURSOR FOR SELECT 1")
+	freeze("25000")
+	run("ROLLBACK")
+	var out bytes.Buffer
+	if _, err := c.CopyTo(ctx, &out, "COPY frozen_input TO STDOUT"); err != nil || out.String() != "11\n12\n" {
+		t.Fatalf("committed rows %q %v", out.String(), err)
+	}
+}
+
 func TestCopyDomain(t *testing.T) {
 	ctx, c := connect(t)
 	if _, err := c.Exec(ctx, "BEGIN; CREATE DOMAIN required_pos AS int NOT NULL CHECK (value > 0); CREATE DOMAIN optional_pos AS int CHECK (value > 0); CREATE TEMP TABLE checked_input(i required_pos, v optional_pos)").ReadAll(); err != nil {

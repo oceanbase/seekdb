@@ -323,8 +323,24 @@ impl Session {
                             report.hint = Some("Use INSERT statements instead.".into());
                             return Err(report.into());
                         }
+                        if options.freeze {
+                            if !self.cursors.is_empty() {
+                                return Err(Diagnostic::error(SqlState::INVALID_TRANSACTION_STATE,
+                                    "cannot perform COPY FREEZE because of prior transaction activity").into());
+                            }
+                            // A new heap is published atomically with its data.
+                            // Committed versions use commit sequence numbers,
+                            // with no wrapping tuple XIDs requiring later vacuum.
+                            if !access.snapshot.owns_current_tablet(table.leaf()?.base.tablet)? {
+                                return Err(Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+                                    "cannot perform COPY FREEZE because the table was not created or truncated in the current subtransaction").into());
+                            }
+                        }
                         Some(table)
                     }
+                    ModifyTarget::View(_) if options.freeze => return Err(Diagnostic::error(
+                        SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+                        "cannot perform COPY FREEZE because the table was not created or truncated in the current subtransaction").into()),
                     ModifyTarget::View(_) => None,
                 };
                 let schema = stored.as_ref().map_or(write.catalog.columns.as_slice(), |t| t.codec().columns());
