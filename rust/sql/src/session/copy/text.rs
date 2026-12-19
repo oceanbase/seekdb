@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{TableCopy, csv};
+use super::{Options, TableCopy, csv};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::postgres::Oid;
 use std::io::{BufRead, Write};
@@ -27,14 +27,15 @@ pub(super) fn read_rows(
     let mut line = Vec::new();
     let mut values = Vec::with_capacity(copy.fields.len());
     let mut count = 0;
-    let mut header = copy.header;
+    let options = &copy.options;
+    let mut number = 0u64;
     loop {
         line.clear();
         if source.read_until(b'\n', &mut line)? == 0 {
             break;
         }
-        if copy.csv {
-            csv::complete_record(source, &mut line)?;
+        if options.csv {
+            csv::complete_record(options, source, &mut line)?;
         }
         if line.last() == Some(&b'\n') {
             line.pop();
@@ -42,14 +43,27 @@ pub(super) fn read_rows(
         if line.last() == Some(&b'\r') {
             line.pop();
         }
-        if line == br"\." {
-            break;
+        number += 1;
+        if !options.csv {
+            if line == br"\." { break; }
+            let mut at = 0;
+            while at < line.len() {
+                if line[at] == b'\\' {
+                    if line.get(at + 1) == Some(&b'.') {
+                        let mut report = Diagnostic::error(SqlState::BAD_COPY_FILE_FORMAT,
+                            "end-of-copy marker is not alone on its line");
+                        report.context = Some(format!("COPY {}, line {number}", copy.table.target().name()));
+                        return Err(report.into());
+                    }
+                    at += 1;
+                }
+                at += 1;
+            }
         }
-        if copy.encoding != sql_types::postgres::Encoding::Utf8 {
-            let decoded = sql_function::conversion::decode_bytes(copy.encoding, &line).map_err(|error| {
+        if options.encoding != sql_types::postgres::Encoding::Utf8 {
+            let decoded = sql_function::conversion::decode_bytes(options.encoding, &line).map_err(|error| {
                 match error {
                     sql_function::FunctionError::Function(mut report) => {
-                        let number = count + 1 + u64::from(copy.header && !header);
                         report.context = Some(format!("COPY {}, line {number}", copy.table.target().name()));
                         error::Error::from(*report)
                     }
@@ -58,12 +72,15 @@ pub(super) fn read_rows(
             })?;
             line = decoded.into_bytes();
         }
-        if std::mem::take(&mut header) { continue; }
+        if number <= options.header {
+            if options.match_header { check_header(copy, &line)?; }
+            continue;
+        }
         count += 1;
         values.clear();
         if let Err(error) = parse(copy, resolver, &line, &mut values) {
             let mut diagnostic = error.downcast::<Diagnostic>()?;
-            let location = format!("COPY {}, line {}", copy.table.target().name(), count + u64::from(copy.header));
+            let location = format!("COPY {}, line {}", copy.table.target().name(), number);
             let context = diagnostic
                 .context
                 .take()
@@ -74,7 +91,6 @@ pub(super) fn read_rows(
         if let Err(error) = insert(&values) {
             // Preserve non-SQL failures for transaction retry and recovery.
             let mut diagnostic = error.downcast::<Diagnostic>()?;
-            let number = count + u64::from(copy.header);
             let text = String::from_utf8_lossy(&line);
             let end = text.floor_char_boundary(100);
             let suffix = if end < text.len() { "..." } else { "" };
@@ -87,6 +103,49 @@ pub(super) fn read_rows(
         }
     }
     Ok(count)
+}
+
+fn read_field(options: &Options, input: &[u8]) -> (usize, Option<Vec<u8>>) {
+    if options.csv { return csv::field(options, input); }
+    let mut end = 0;
+    while end < input.len() && input[end] != options.delimiter {
+        if input[end] == b'\\' && end + 1 < input.len() { end += 1; }
+        end += 1;
+    }
+    let raw = &input[..end];
+    (end, (raw != options.null).then(|| unescape(raw)))
+}
+
+fn check_header(copy: &TableCopy, line: &[u8]) -> error::Result<()> {
+    let table = copy.table.target();
+    let failure = |message: String| {
+        let mut error = Diagnostic::error(SqlState::BAD_COPY_FILE_FORMAT, message);
+        error.context = Some(format!(r#"COPY {}, line 1: "{}""#, table.name(), String::from_utf8_lossy(line)));
+        error::Error::from(error)
+    };
+    let mut names = Vec::new();
+    let mut rest = Some(line);
+    while let Some(input) = rest {
+        let (end, name) = read_field(&copy.options, input);
+        names.push(name);
+        rest = input.get(end + 1..);
+    }
+    if names.len() != copy.fields.len() {
+        return Err(failure(format!("wrong number of fields in header line: got {}, expected {}",
+            names.len(), copy.fields.len())));
+    }
+    for (index, (name, field)) in names.iter().zip(&copy.fields).enumerate() {
+        let expected = &table.columns()[field.slot].name;
+        if name.as_ref() != Some(expected) {
+            let got = match name {
+                Some(bytes) => format!(r#""{}""#, String::from_utf8_lossy(bytes)),
+                None => format!(r#"null value ("{}")"#, String::from_utf8_lossy(&copy.options.null)),
+            };
+            return Err(failure(format!(r#"column name mismatch in header line field {}: got {}, expected "{}""#,
+                index + 1, got, String::from_utf8_lossy(expected))));
+        }
+    }
+    Ok(())
 }
 
 fn parse(
@@ -107,19 +166,14 @@ fn parse(
                 format!("missing data for column \"{}\"", name()),
             )
         })?;
-        let (end, data) = if copy.csv {
-            csv::field(input)
-        } else {
-            let mut end = 0;
-            while end < input.len() && input[end] != b'\t' {
-                if input[end] == b'\\' && end + 1 < input.len() {
-                    end += 1;
-                }
-                end += 1;
+        let (end, mut data) = read_field(&copy.options, input);
+        if copy.options.csv {
+            if data.is_none() && field.force_not_null {
+                data = Some(copy.options.null.clone());
+            } else if field.force_null && data.as_ref() == Some(&copy.options.null) {
+                data = None;
             }
-            let raw = &input[..end];
-            (end, (raw != br"\N").then(|| unescape(raw)))
-        };
+        }
         rest = input.get(end + 1..);
         let raw = &input[..end];
         if let Some(data) = data {
@@ -212,47 +266,57 @@ fn unescape(raw: &[u8]) -> Vec<u8> {
     result
 }
 
-pub(super) fn write_row(fields: &[super::Field], csv: bool, row: &[ScalarValue], output: &mut impl Write) -> error::Result<()> {
+fn write_value(options: &Options, text: &[u8], force: bool, output: &mut impl Write) -> std::io::Result<()> {
+    if options.csv { return csv::write_field(options, text, force, output); }
+    for &byte in text {
+        let escaped: &[u8] = match byte {
+            b'\n' => br"\n",
+            b'\t' => br"\t",
+            b'\r' => br"\r",
+            b'\\' => br"\\",
+            8 => br"\b",
+            12 => br"\f",
+            11 => br"\v",
+            other => {
+                if other == options.delimiter { output.write_all(b"\\")?; }
+                std::slice::from_ref(&byte)
+            }
+        };
+        output.write_all(escaped)?;
+    }
+    Ok(())
+}
+
+pub(super) fn write_header<'a>(
+    options: &Options, names: impl Iterator<Item = &'a [u8]>, output: &mut impl Write,
+) -> std::io::Result<()> {
+    for (i, name) in names.enumerate() {
+        if i != 0 { output.write_all(&[options.delimiter])?; }
+        write_value(options, name, false, output)?;
+    }
+    output.write_all(b"\n")
+}
+
+pub(super) fn write_row(
+    fields: &[super::Field], options: &Options, row: &[ScalarValue], output: &mut impl Write,
+) -> error::Result<()> {
     for (i, field) in fields.iter().enumerate() {
-        if i != 0 {
-            output.write_all(if csv { b"," } else { b"\t" })?;
+        if i != 0 { output.write_all(&[options.delimiter])?; }
+        let value = &row[field.slot];
+        if value.is_null() {
+            output.write_all(&options.null)?;
+            continue;
         }
-        match &row[field.slot] {
-            v if v.is_null() && csv => {}
-            v if v.is_null() => output.write_all(br"\N")?,
-            v if field.ty == Oid::BOOL => {
-                let text = if v.as_i64().map_err(scalar::Error::from)? == Some(0) { b"f" } else { b"t" };
-                if csv {
-                    csv::write_field(text, field.force_quote, output)?;
-                } else {
-                    output.write_all(text)?;
-                }
-            }
-            value => {
-                let text = if field.logical.is_named_enum() {
-                    value.view(&field.logical).and_then(|v| v.named_enum_label())
-                        .map_err(scalar::Error::from)?.to_owned()
-                } else {
-                    scalar::postgres_text(value, field.ty)?
-                };
-                if csv {
-                    csv::write_field(text.as_bytes(), field.force_quote, output)?;
-                    continue;
-                }
-                for byte in text.bytes() {
-                    output.write_all(match byte {
-                        b'\n' => br"\n",
-                        b'\t' => br"\t",
-                        b'\r' => br"\r",
-                        b'\\' => br"\\",
-                        8 => br"\b",
-                        12 => br"\f",
-                        11 => br"\v",
-                        _ => std::slice::from_ref(&byte),
-                    })?;
-                }
-            }
-        }
+        let text = if field.ty == Oid::BOOL {
+            if value.as_i64().map_err(scalar::Error::from)? == Some(0) { "f".into() } else { "t".into() }
+        } else if field.logical.is_named_enum() {
+            value.view(&field.logical).and_then(|v| v.named_enum_label())
+                .map_err(scalar::Error::from)?.to_owned()
+        } else {
+            scalar::postgres_text(value, field.ty)?
+        };
+        let force = field.force_quote || (fields.len() == 1 && text == r"\.");
+        write_value(options, text.as_bytes(), force, output)?;
     }
     output.write_all(b"\n")?;
     Ok(())

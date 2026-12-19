@@ -357,15 +357,15 @@ impl Node {
         (self.kind == Kind::PgRelationOptions).then_some((self.value != 0, &self.children))
     }
 
+    pub fn copy_arguments(&self) -> &[Node] {
+        if self.kind == Kind::PgCopyOption { &self.children } else { &[] }
+    }
+
     pub fn pg_copy_query(&self) -> Option<CopyQuerySyntax<'_>> {
         (self.kind == Kind::PgCopyQuery).then(|| CopyQuerySyntax {
             query: &self.children[0],
-            csv: matches!(self.value, 1 | 2),
-            header: self.value == 2,
-            json: self.value == 3,
+            options: &self.children[2].children,
             path: (self.children[1].kind != Kind::Missing).then(|| self.children[1].as_text()),
-            encoding: (self.children[2].kind != Kind::Missing).then(|| self.children[2].as_text()),
-            quote: &self.children[3..],
         })
     }
 
@@ -380,11 +380,8 @@ impl Node {
         Some(CopySyntax {
             table: TableNameSyntax::from_relation(&self.children[0]),
             columns: &self.children[4..],
-            encoding: (self.children[3].kind != Kind::Missing).then(|| self.children[3].as_text()),
+            options: &self.children[3].children,
             filter: (self.children[2].kind != Kind::Missing).then_some(&self.children[2]),
-            json: self.value == 3,
-            csv: matches!(self.value, 1 | 2),
-            header: self.value == 2,
             direction,
         })
     }
@@ -3119,22 +3116,15 @@ pub enum CopyDirection<'a> {
 pub struct CopyQuerySyntax<'a> {
     pub query: &'a Node,
     pub path: Option<&'a [u8]>,
-    pub encoding: Option<&'a [u8]>,
-    pub csv: bool,
-    pub header: bool,
-    pub json: bool,
-    pub quote: &'a [Node],
+    pub options: &'a [Node],
 }
 
 pub struct CopySyntax<'a> {
     pub table: TableNameSyntax<'a>,
     pub columns: &'a [Node],
     pub direction: CopyDirection<'a>,
-    pub encoding: Option<&'a [u8]>,
     pub filter: Option<&'a Node>,
-    pub json: bool,
-    pub csv: bool,
-    pub header: bool,
+    pub options: &'a [Node],
 }
 
 pub struct SupportSyntax<'a> {

@@ -399,6 +399,39 @@ func TestCopyEncoding(t *testing.T) {
 	}
 }
 
+func TestCopyOptions(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "CREATE TEMP TABLE copy_opts (v text, n int)").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	in := "COPY copy_opts (n,v) FROM STDIN WITH (HEADER MATCH, FORMAT csv, DELIMITER '|', QUOTE '$', ESCAPE '!')"
+	tag, err := c.CopyFrom(ctx, strings.NewReader("n|v\n1|$a!$b\nc$\n2|\n"), in)
+	if err != nil || tag.String() != "COPY 2" {
+		t.Fatalf("custom CSV %v %v", tag, err)
+	}
+	_, err = c.CopyFrom(ctx, strings.NewReader("v|n\n3|wrong\n"), in)
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.Code != "22P04" || pg.Where != "COPY copy_opts, line 1: \"v|n\"" {
+		t.Fatalf("header mismatch %#v", err)
+	}
+	tag, err = c.CopyFrom(ctx, strings.NewReader("one\ntwo\nNULL,3\n\"NULL\",4\n"),
+		"COPY copy_opts FROM STDIN (FORMAT csv, HEADER 2, NULL 'NULL', FORCE_NOT_NULL(v), FORCE_NULL(v))")
+	if err != nil || tag.String() != "COPY 2" {
+		t.Fatalf("null fields %v %v", tag, err)
+	}
+	for _, out := range []struct{ sql, data string }{
+		{"COPY (SELECT n,v FROM copy_opts ORDER BY n) TO STDOUT (FORMAT csv, FORCE_QUOTE(n), DELIMITER '|', QUOTE '$', ESCAPE '!')", "$1$|$a!$b\nc$\n$2$|\n$3$|NULL\n$4$|\n"},
+		{"COPY (SELECT n FROM copy_opts ORDER BY n) TO STDOUT (FORMAT json, FORCE_ARRAY)", "[\n {\"n\":1}\n,{\"n\":2}\n,{\"n\":3}\n,{\"n\":4}\n]\n"},
+		{"COPY (SELECT v FROM copy_opts ORDER BY n) TO STDOUT (HEADER)", "v\na$b\\nc\n\\N\nNULL\n\\N\n"},
+	} {
+		var data bytes.Buffer
+		tag, err := c.CopyTo(ctx, &data, out.sql)
+		if err != nil || data.String() != out.data || tag.String() != "COPY 4" {
+			t.Fatalf("%s returned %q %v %v", out.sql, data.String(), tag, err)
+		}
+	}
+}
+
 func TestCopyQuery(t *testing.T) {
 	ctx, c := connect(t)
 	if _, err := c.Exec(ctx, "BEGIN; CREATE TABLE returning_copy (id int, label text)").ReadAll(); err != nil {

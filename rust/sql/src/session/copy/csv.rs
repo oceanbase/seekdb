@@ -12,82 +12,70 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use super::Options;
 use sql_error::{Diagnostic, SqlState};
 use std::io::{BufRead, Write};
 
-/// A newline ends the record only outside a quoted field. Doubled quotes
-/// inside a field toggle twice and leave the quoting state unchanged.
 pub(super) fn complete_record(
-    source: &mut impl BufRead,
-    record: &mut Vec<u8>,
+    options: &Options, source: &mut impl BufRead, record: &mut Vec<u8>,
 ) -> error::Result<()> {
-    let mut start = 0;
+    let mut pos = 0;
     let mut quoted = false;
     loop {
-        for &byte in &record[start..] {
-            if byte == b'"' {
+        while let Some(&byte) = record.get(pos) {
+            pos += 1;
+            if quoted && byte == options.escape && record.get(pos)
+                .is_some_and(|b| *b == options.quote || *b == options.escape)
+            {
+                pos += 1;
+            } else if byte == options.quote {
                 quoted = !quoted;
             }
         }
-        if !quoted {
-            return Ok(());
-        }
-        start = record.len();
+        if !quoted { return Ok(()); }
         if source.read_until(b'\n', record)? == 0 {
-            return Err(Diagnostic::error(
-                SqlState::BAD_COPY_FILE_FORMAT,
-                "unterminated CSV quoted field",
-            )
-            .into());
+            return Err(Diagnostic::error(SqlState::BAD_COPY_FILE_FORMAT, "unterminated CSV quoted field").into());
         }
     }
 }
 
-/// Return the input width and decoded field. Only an unquoted empty field is NULL.
-pub(super) fn field(input: &[u8]) -> (usize, Option<Vec<u8>>) {
+pub(super) fn field(options: &Options, input: &[u8]) -> (usize, Option<Vec<u8>>) {
     let mut quoted = false;
+    let mut saw_quote = false;
     let mut pos = 0;
     let mut bytes = Vec::new();
     while let Some(&byte) = input.get(pos) {
-        match byte {
-            b',' if !quoted => break,
-            b'"' if quoted && input.get(pos + 1) == Some(&b'"') => {
-                pos += 1;
-                bytes.push(b'"');
-            }
-            b'"' => quoted = !quoted,
-            _ => bytes.push(byte),
+        if !quoted && byte == options.delimiter { break; }
+        if quoted && byte == options.escape && input.get(pos + 1)
+            .is_some_and(|b| *b == options.quote || *b == options.escape)
+        {
+            pos += 1;
+            bytes.push(input[pos]);
+        } else if byte == options.quote {
+            quoted = !quoted;
+            saw_quote = true;
+        } else {
+            bytes.push(byte);
         }
         pos += 1;
     }
-    (pos, (pos != 0).then_some(bytes))
+    (pos, (saw_quote || input[..pos] != options.null).then_some(bytes))
 }
 
-pub(super) fn write_header<'a>(names: impl Iterator<Item = &'a [u8]>, output: &mut impl Write) -> std::io::Result<()> {
-    for (i, name) in names.enumerate() {
-        if i != 0 {
-            output.write_all(b",")?;
-        }
-        write_field(name, false, output)?;
-    }
-    output.write_all(b"\n")
-}
-
-pub(super) fn write_field(bytes: &[u8], force: bool, output: &mut impl Write) -> std::io::Result<()> {
-    if !force && !bytes.is_empty()
-        && bytes != br"\."
-        && !bytes
-            .iter()
-            .any(|b| matches!(b, b',' | b'"' | b'\r' | b'\n'))
-    {
+pub(super) fn write_field(
+    options: &Options, bytes: &[u8], force: bool, output: &mut impl Write,
+) -> std::io::Result<()> {
+    if !force && bytes != options.null && !bytes.iter().any(|&b| {
+        b == options.delimiter || b == options.quote || matches!(b, b'\r' | b'\n')
+    }) {
         return output.write_all(bytes);
     }
-    output.write_all(b"\"")?;
-    for part in bytes.split_inclusive(|&b| b == b'"') {
-        output.write_all(part)?;
-        if part.ends_with(b"\"") {
-            output.write_all(b"\"")?;
+    output.write_all(&[options.quote])?;
+    for &byte in bytes {
+        if byte == options.quote || byte == options.escape {
+            output.write_all(&[options.escape])?;
         }
+        output.write_all(&[byte])?;
     }
-    output.write_all(b"\"")
+    output.write_all(&[options.quote])
 }

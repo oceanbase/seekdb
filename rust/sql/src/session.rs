@@ -897,8 +897,8 @@ impl Session {
                 };
                 self.savepoint(point).map(|()| Reply::Command(tag, None))
             }
-            Statement::Copy(copy) => self.prepare_copy(copy),
-            Statement::CopyQuery(copy, source, settings) => self.prepare_copy_query(copy, source, settings),
+            Statement::Copy(copy) => self.prepare_copy(copy).map_err(|error| parsed.locate(error)),
+            Statement::CopyQuery(copy, source, settings) => self.prepare_copy_query(copy, source, settings).map_err(|error| parsed.locate(error)),
             Statement::Ddl(command) => self.ddl(command, &parsed),
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::Json { analyze: true, buffers, verbose }) } => {
                 self.mode_fixed = true;

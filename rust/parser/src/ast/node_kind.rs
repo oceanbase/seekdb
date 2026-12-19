@@ -404,6 +404,8 @@ pub enum NodeKind {
     PgCopyFrom,
     PgCopyTo,
     PgCopyQuery,
+    PgCopyOptions,
+    PgCopyOption,
     Inherits,
     PgRelationOption,
     PgPartitionKey,
