@@ -675,8 +675,14 @@ impl Node {
         self.children.first().filter(|_| self.kind == Kind::PgDeclareCursor)
     }
 
+    pub fn cursor_scroll(&self) -> Option<bool> {
+        (self.kind == Kind::PgDeclareCursor && self.value != 0).then_some(self.value == 1)
+    }
+
+    pub fn fetch_backward(&self) -> bool { self.kind == Kind::PgFetchBackward }
+
     pub fn fetch_count(&self) -> Option<u64> {
-        (self.kind == Kind::PgFetchCursor).then_some(self.value)
+        matches!(self.kind, Kind::PgFetchCursor | Kind::PgFetchBackward).then_some(self.value)
     }
 
     pub fn current_of(&self) -> Option<&[u8]> {

@@ -5367,13 +5367,20 @@ peg::parser! {
         ) { command }
 
         rule pg_cursor() -> Node
-            = enabled(mode.postgres) kw("declare") name:ident() kw("cursor") kw("for") select:select(0) {
-                Node::new(Kind::PgDeclareCursor, vec![select]).text(name.text)
+            = enabled(mode.postgres) kw("declare") name:ident()
+              scroll:(kw("scroll") { 1 } / kw("no") kw("scroll") { 2 })?
+              kw("cursor") kw("for") select:select(0) {
+                Node::new(Kind::PgDeclareCursor, vec![select]).text(name.text).value(scroll.unwrap_or(0))
             }
-            / enabled(mode.postgres) kw("fetch") kw("forward")?
-              count:(kw("all") { u64::MAX } / kw("next") { 1 } / n:number() { n.value })?
+            / enabled(mode.postgres) kw("fetch")
+              movement:(kw("prior") { (true, 1) } / kw("next") { (false, 1) }
+                / back:(kw("backward") { true } / kw("forward") { false })?
+                  count:(kw("all") { u64::MAX } / n:number() { n.value })? {
+                    (back.unwrap_or(false), count.unwrap_or(1))
+                })
               (kw("from") / kw("in"))? name:ident() {
-                Node::new(Kind::PgFetchCursor, vec![]).text(name.text).value(count.unwrap_or(1))
+                let kind = if movement.0 { Kind::PgFetchBackward } else { Kind::PgFetchCursor };
+                Node::new(kind, vec![]).text(name.text).value(movement.1)
             }
             / enabled(mode.postgres) kw("close") kw("all") {
                 Node::new(Kind::PgCloseCursor, vec![])

@@ -384,6 +384,7 @@ pub enum NodeKind {
     PgIntoTable,
     PgDeclareCursor,
     PgFetchCursor,
+    PgFetchBackward,
     PgCloseCursor,
     PgCurrentOf,
     PgRule,

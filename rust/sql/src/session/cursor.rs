@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Transaction-local, forward-only cursors. The locking read retains the
+//! Transaction-local cursors with materialized row positions. The locking read retains the
 //! original projection while positioned writes use the locked row's key.
 use super::{ObjectNames, Reply, Session};
 use parser::Node;
@@ -27,9 +27,41 @@ struct Position {
 
 pub(super) struct Cursor {
     columns: Vec<crate::SelectColumn>,
-    rows: std::vec::IntoIter<Vec<ScalarValue>>,
+    rows: Vec<Vec<ScalarValue>>,
+    // Zero is before the first row, len + 1 is after the last row.
+    at: usize,
+    scroll: bool,
     position: Option<Position>,
     current: Option<i64>,
+}
+
+impl Cursor {
+    fn fetch(&mut self, count: usize, backward: bool) -> error::Result<Vec<Vec<ScalarValue>>> {
+        if backward && !self.scroll && count != 0 {
+            let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+                "cursor can only scan forward");
+            report.hint = Some("Declare it with SCROLL option to enable backward scan.".into());
+            return Err(report.into());
+        }
+        if count == 0 {
+            let current = self.at.checked_sub(1).and_then(|i| self.rows.get(i));
+            return Ok(current.cloned().into_iter().collect());
+        }
+        let end = self.rows.len();
+        let rows = if backward {
+            let high = self.at.saturating_sub(1);
+            self.at = self.at.saturating_sub(count);
+            self.rows[self.at.saturating_sub(1)..high].iter().rev().cloned().collect()
+        } else {
+            let low = self.at.min(end);
+            self.at = self.at.saturating_add(count).min(end + 1);
+            self.rows[low..self.at.min(end)].to_vec()
+        };
+        self.current = self.position.as_ref().and_then(|p| {
+            self.rows.get(self.at.checked_sub(1)?)?.get(p.slot)?.as_i64().ok().flatten()
+        });
+        Ok(rows)
+    }
 }
 
 struct Portal {
@@ -136,14 +168,14 @@ impl Portals {
 
     pub(super) fn finish_query(&mut self, name: &str, rows: error::Result<super::QueryRows>) -> error::Result<()> {
         self.finish(name, rows.map(|(columns, rows)| Cursor {
-            columns, rows: rows.into_iter(), position: None, current: None,
+            columns, rows, at: 0, scroll: false, position: None, current: None,
         }))
     }
 
     pub(super) fn fetch_one(&mut self, name: &str) -> error::Result<super::QueryRows> {
         let cursor = self.entries.get_mut(name).and_then(Portal::cursor_mut)
             .ok_or_else(|| missing(name))?;
-        Ok((cursor.columns.clone(), cursor.rows.next().into_iter().collect()))
+        Ok((cursor.columns.clone(), cursor.fetch(1, false)?))
     }
 
     pub(super) fn close(&mut self, name: &str) -> error::Result<()> {
@@ -165,7 +197,7 @@ impl Portals {
         use crate::system_view::text;
         self.entries.iter().map(|(name, portal)| vec![
             text(name), text(&portal.statement), ScalarValue::boolean(false), ScalarValue::boolean(false),
-            ScalarValue::boolean(false), ScalarValue::bigint(portal.created),
+            ScalarValue::boolean(portal.cursor().is_some_and(|cursor| cursor.scroll)), ScalarValue::bigint(portal.created),
         ]).collect()
     }
 }
@@ -228,20 +260,21 @@ impl Session {
                 return Err(Diagnostic::error(SqlState::NO_ACTIVE_SQL_TRANSACTION,
                     "DECLARE CURSOR can only be used in transaction blocks").into());
             }
+            if command.cursor_scroll() == Some(true) && node.contains_query_lock() {
+                let mut report = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                    "DECLARE SCROLL CURSOR ... FOR UPDATE is not supported");
+                report.detail = Some("Scrollable cursors must be READ ONLY.".into());
+                return Err(report.into());
+            }
             self.cursors.get_mut().begin(name, source)?;
-            let result = self.declare_cursor(node, source);
+            let result = self.declare_cursor(node, source, command.cursor_scroll());
             self.cursors.get_mut().finish(name, result)?;
             Ok(Reply::Command("DECLARE CURSOR", None))
         } else if let Some(count) = command.fetch_count() {
             let cursor = self.cursors.get_mut().entries.get_mut(name)
                 .and_then(Portal::cursor_mut).ok_or_else(|| missing(name))?;
             let count = usize::try_from(count).unwrap_or(usize::MAX);
-            let rows = cursor.rows.by_ref().take(count).collect::<Vec<_>>();
-            if count > 0 {
-                cursor.current = if rows.len() == count {
-                    cursor.position.as_ref().and_then(|p| rows.last()?.get(p.slot)?.as_i64().ok().flatten())
-                } else { None };
-            }
+            let rows = cursor.fetch(count, command.fetch_backward())?;
             emit(&cursor.columns, rows, ObjectNames(None))?;
             Ok(Reply::Rows)
         } else {
@@ -250,7 +283,7 @@ impl Session {
         }
     }
 
-    fn declare_cursor(&mut self, node: &Node, source: &[u8]) -> error::Result<Cursor> {
+    fn declare_cursor(&mut self, node: &Node, source: &[u8], scroll: Option<bool>) -> error::Result<Cursor> {
         let query = crate::QuerySource { node, source, settings: self.compile_settings() };
         let mut columns = Vec::new();
         let mut rows = Vec::new();
@@ -282,7 +315,9 @@ impl Session {
                 }
             }
         }
-        Ok(Cursor { columns, rows: rows.into_iter(), position, current: None })
+        let scroll = scroll.unwrap_or_else(|| !node.contains_query_lock() && node.as_query().is_some_and(|q|
+            q.order().len() != 0 || matches!(q.sources(), [source] if source.as_named_query_table().is_some())));
+        Ok(Cursor { columns, rows, at: 0, scroll, position, current: None })
     }
 
     pub(super) fn positioned_write(&self, node: &Node) -> error::Result<Option<Node>> {

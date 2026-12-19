@@ -1,0 +1,21 @@
+--disable_query_log
+begin;
+create table back_rows(i int);
+insert into back_rows values (1),(2),(3);
+declare a cursor for select * from back_rows limit 2;
+declare b cursor for select 1;
+declare c cursor for select i from back_rows order by i;
+declare d cursor for select * from back_rows for update;
+select name,is_scrollable from pg_cursors order by 1;
+fetch backward 1 in a;
+fetch 1 in a;
+fetch forward 0 in a;
+fetch forward 1 in a;
+fetch backward 1 in a;
+fetch all in a;
+fetch backward all in a;
+fetch backward 1 in a;
+fetch forward all in a;
+--error 55000
+fetch backward 1 in d;
+rollback;
