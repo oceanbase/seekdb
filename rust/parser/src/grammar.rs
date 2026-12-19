@@ -1118,7 +1118,7 @@ peg::parser! {
                     .text(symbol.into()).expression(start,end)
             }
             --
-            enabled(mode.postgres) start:position!() op:syntax_text(<$("~" / "@" / "|/" / "||/")>) _ value:@ {
+            enabled(mode.postgres) start:position!() op:syntax_text(<$("~" / "@" !"@" / "|/" / "||/")>) _ value:@ {
                 Node::unary(op, value?, start)
             }
             --
