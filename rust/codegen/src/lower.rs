@@ -54,6 +54,9 @@ pub(super) struct ProjectionSpec<'sql> {
     pub distinct: bool,
     pub hash_distinct: bool,
     pub distinct_on: usize,
+    pub requested_order: usize,
+    /// Positions in the grouping prefix supplied in order by the input.
+    pub input_order: Vec<usize>,
     pub lock: Option<(Vec<executor::plan::RowMark>, executor::plan::LockPolicy)>,
 }
 
@@ -816,9 +819,17 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     expressions: vec![AggregateExpr::GroupKey(keys[0].slot)],
                 };
             }
-            root = PhysicalNode::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
+            let restore = query.input_order.iter().take(query.requested_order)
+                .enumerate().any(|(i, &position)| i != position);
+            let requested = if restore { keys[..query.requested_order].to_vec() } else { Vec::new() };
+            if query.input_order.len() != keys.len() {
+                root = PhysicalNode::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
+            }
             if let Some(keys) = distinct_keys.filter(|_| !hash) {
-                root = PhysicalNode::Distinct { input: Box::new(root), input_layout, keys };
+                root = PhysicalNode::Distinct { input: Box::new(root), input_layout: input_layout.clone(), keys };
+            }
+            if restore {
+                root = PhysicalNode::Sort { input: Box::new(root), input_layout, keys: requested };
             }
         }
     }

@@ -445,7 +445,12 @@ impl<'tx> IndexReader for Access<'tx> {
                 finish(row.into_values(), writer)
             })));
         }
-        let covering = table.index_target(*id)?.covering_key(table.codec()).ok_or_else(sql_error::invalid_row)?;
+        let target = table.index_target(*id)?;
+        let covering = if key.bound.is_empty() {
+            target.projected_key(table.codec(), &[])
+        } else {
+            target.covering_key(table.codec())
+        }.ok_or_else(sql_error::invalid_row)?;
         Ok(Box::new(rows.map(move |row| {
             let (key, payload) = row?;
             finish(covering.decode(table.codec(), &key, &payload)?, None)

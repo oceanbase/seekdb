@@ -73,6 +73,8 @@ impl Default for JoinMethods {
 pub trait PlanCatalog {
     fn join_methods(&self) -> JoinMethods { JoinMethods::default() }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
+    fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
+        -> Result<Option<(Self::Index, Vec<usize>)>, Self::Error> { Ok(None) }
     fn hash_aggregation_enabled(&self) -> bool { true }
     fn index_scans_enabled(&self) -> bool { true }
     type Table;
@@ -607,8 +609,9 @@ fn generate_block<'sql, C: PlanCatalog>(
         spec.order = keys;
         node = *input;
     }
-    if let LogicalPlan::Distinct { input, prefix } = node {
+    if let LogicalPlan::Distinct { input, prefix, requested_order } = node {
         spec.distinct = true;
+        spec.requested_order = requested_order;
         spec.distinct_on = prefix;
         node = *input;
     }
@@ -874,6 +877,34 @@ fn scan<C: PlanCatalog>(
         return Err(Unsupported.into());
     }
     catalog.require_base(&input.handle)?;
+    if hint.is_none() && !parallel && spec.filter.is_empty() && spec.lock.is_none()
+        && spec.distinct_on > 0 && spec.distinct_on == spec.order.len()
+        && spec.group_keys.is_empty() && spec.group_sets.is_empty() && spec.having.is_empty()
+        && catalog.index_scans_enabled()
+    {
+        use query::{ColumnRef, Expr};
+        let column = |expr: &Expr| {
+            let Expr::Column(ColumnRef::Column(var)) = expr else { return None };
+            Some(var.catalog_id()?.0)
+        };
+        let projected = spec.projection.iter().map(|item| column(&item.expression)).collect::<Option<Vec<_>>>();
+        let keys = spec.order.iter().map(|key| {
+            if key.descending || key.nulls_first { return None; }
+            match &key.expression {
+                Expr::OutputRef { index, .. } => column(&spec.projection.get(index.0)?.expression),
+                expr => column(expr),
+            }
+        }).collect::<Option<Vec<_>>>();
+        if let (Some(keys), Some(projected)) = (keys, projected) {
+            if let Some((storage, permutation)) = catalog.distinct_index(&input.handle, &keys, &projected)? {
+                spec.input_order = permutation;
+                let key = executor::plan::TupleSearch {
+                    heap: None, bound: Vec::new(), comparison: query::Comparison::Eq, bitmap: false,
+                };
+                return Ok(AccessStrategy::Index { storage, value: executor::plan::IndexSearch::Tuple(key) });
+            }
+        }
+    }
     if hint.is_none() && !parallel && (spec.filter.is_empty() || first) && spec.lock.is_none()
         && !spec.distinct && spec.group_keys.is_empty() && spec.group_sets.is_empty()
         && spec.having.is_empty() && !spec.order.is_empty() && catalog.index_scans_enabled()

@@ -44,6 +44,35 @@ fn fixed_char_bound(column: &Expr, value: &Expr) -> Option<(u64, ScalarValue)> {
     Some((var.catalog_id()?.0, bound))
 }
 
+/// Any permutation of all grouping columns gives adjacent equal rows.
+/// Keep the original projection slots so a requested final order can be
+/// applied after removing duplicates.
+pub(super) fn distinct_index(
+    access: &Access<'_>, table: &BindingId, keys: &[u64], required: &[u64],
+) -> error::Result<Option<(Oid, Vec<usize>)>> {
+    if table.is_virtual() || access.settings.is_some_and(|(_, settings)|
+        !settings.boolean(variables::Key::EnableIndexonlyscan)) {
+        return Ok(None);
+    }
+    let relation = access.resolve(table)?;
+    if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned() {
+        return Ok(None);
+    }
+    let codec = relation.codec();
+    for index in relation.indexes().iter().filter(|index| !index.partial) {
+        let target = relation.index_target(index.oid)?;
+        let Some(key) = target.projected_key(codec, required) else { continue };
+        let mut permutation = Vec::new();
+        for &slot in key.slots().iter().take(keys.len()) {
+            let Some(pos) = keys.iter().position(|&id| id == codec.columns()[slot].id) else { break };
+            if permutation.contains(&pos) { break; }
+            permutation.push(pos);
+        }
+        if permutation.len() == keys.len() { return Ok(Some((index.oid, permutation))); }
+    }
+    Ok(None)
+}
+
 pub(super) fn choose(
     access: &Access<'_>,
     table: &BindingId,

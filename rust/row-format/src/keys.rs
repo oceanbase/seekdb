@@ -524,6 +524,13 @@ pub struct CoveringKey {
 
 impl IndexTarget {
     pub fn covering_key(&self, codec: &RowCodec) -> Option<CoveringKey> {
+        let all = codec.columns().iter().map(|column| column.id).collect::<Vec<_>>();
+        self.projected_key(codec, &all)
+    }
+
+    /// Recover only columns consumed by the projection. The locator is
+    /// present even when there are no INCLUDE attributes in the payload.
+    pub fn projected_key(&self, codec: &RowCodec, required: &[u64]) -> Option<CoveringKey> {
         if self.encoding != super::IndexEncoding::Tuple || codec.has_virtual_columns() {
             return None;
         }
@@ -550,8 +557,10 @@ impl IndexTarget {
         }
         included.sort_unstable();
         included.dedup();
-        if keys.is_empty() || included.is_empty() || !codec.columns().iter().enumerate().all(|(i, col)| {
-            i == codec.primary_slot() || keys.contains(&i) || included.iter().any(|id| u64::from(*id) == col.id)
+        if keys.is_empty() || !required.iter().all(|id| {
+            codec.columns()[codec.primary_slot()].id == *id
+                || keys.iter().any(|&slot| codec.columns()[slot].id == *id)
+                || included.iter().any(|&column| u64::from(column) == *id)
         }) {
             return None;
         }
@@ -564,7 +573,14 @@ impl CoveringKey {
 
     pub fn decode(&self, codec: &RowCodec, mut key: &[u8], payload: &[u8]) -> Result<Vec<ScalarValue>, Error> {
         let (locator, image) = payload.split_at_checked(8).ok_or(Error::InvalidRow)?;
-        let mut values = codec.decode(locator, image, Some(&self.included))?.into_values();
+        let mut values = if self.included.is_empty() {
+            let mut row = vec![ScalarValue::NULL; codec.layout().len()];
+            let id = u64::from_be_bytes(locator.try_into().map_err(|_| Error::InvalidRow)?);
+            row[codec.primary_slot()] = ScalarValue::bigint((id ^ (1 << 63)) as i64);
+            row
+        } else {
+            codec.decode(locator, image, Some(&self.included))?.into_values()
+        };
         for &slot in &self.keys {
             let ty = &codec.layout().column(slot).ok_or(Error::InvalidRow)?.sql_type;
             values[slot] = match key.split_off_first().ok_or(Error::InvalidRow)? {

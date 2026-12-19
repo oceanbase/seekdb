@@ -798,6 +798,11 @@ impl ReadCatalog for &Access<'_> {
     fn fulltext_indexes(&mut self, _: &BindingId) -> error::Result<Vec<FulltextIndex>> {
         Ok(Vec::new())
     }
+    fn distinct_index(&self, table: &BindingId, keys: &[u64], required: &[u64])
+        -> error::Result<Option<(Oid, Vec<usize>)>> {
+        tuple::distinct_index(self, table, keys, required)
+    }
+
     fn hash_aggregation_enabled(&self) -> bool {
         self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableHashagg))
     }

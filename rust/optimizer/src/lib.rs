@@ -180,6 +180,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         root = LogicalPlan::Distinct {
             input: Box::new(root),
             prefix: query.options.distinct_on,
+            requested_order: query.options.requested_order,
         };
     }
     if !query.order.is_empty() {

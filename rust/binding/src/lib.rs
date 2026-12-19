@@ -831,6 +831,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                 let Some(keys) = tail::TailInput::read(query.distinct_on(), None, context, tail::TailScope::Select)
                     else { return Ok(None) };
                 let Some(keys) = keys.bind(&output, context, catalog)? else { return Ok(None) };
+                options.requested_order = tail.order.len();
                 let offsets = query.distinct_on().map(|key| key.expression.span().start);
                 options.distinct_on = tail::distinct_prefix(&mut tail.order, keys.order, offsets, &projection)?;
             }

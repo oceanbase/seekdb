@@ -220,6 +220,9 @@ pub struct SelectOptions {
     /// Nonzero for DISTINCT ON. Only this prefix of the order defines equality.
     #[serde(default)]
     pub distinct_on: usize,
+    /// ORDER BY keys explicitly requested before adding grouping keys.
+    #[serde(default)]
+    pub requested_order: usize,
     pub straight_join: bool,
     pub calc_found_rows: bool,
 }
