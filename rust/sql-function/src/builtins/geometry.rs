@@ -82,6 +82,27 @@ fn intersection(call: &FunctionCall<'_>, close: bool) -> Result<Option<Point>, F
     }))
 }
 
+// PostgreSQL path ordering compares vertex counts, independent of closure.
+pub(crate) fn path_compare(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    use sql_types::postgres::builtins::procedure;
+    let count = |index| {
+        let Geometry::Path { points, .. } = Geometry::parse(&call.text(index)?, sql_types::Oid::PATH)
+            .map_err(|_| FunctionError::InvalidText)? else {
+            return Err(FunctionError::InvalidText);
+        };
+        Ok(points.len())
+    };
+    let (a, b) = (count(0)?, count(1)?);
+    Ok(ScalarValue::boolean(match call.info.description.function_oid {
+        procedure::PATH_N_LT => a < b,
+        procedure::PATH_N_GT => a > b,
+        procedure::PATH_N_EQ => a == b,
+        procedure::PATH_N_LE => a <= b,
+        procedure::PATH_N_GE => a >= b,
+        _ => return Err(FunctionError::InvalidProgram),
+    }))
+}
+
 pub(crate) fn path_inter(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     Ok(ScalarValue::boolean(intersection(call, true)?.is_some()))
 }

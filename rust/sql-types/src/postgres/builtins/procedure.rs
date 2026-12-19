@@ -1242,6 +1242,11 @@ macro_rules! builtin_procedures {
             POINT_MUL = 1443: point_mul(POINT, POINT) -> POINT, null Strict, Immutable, Always, declaration_only, operator 733 "*";
             POINT_DIV = 1444: point_div(POINT, POINT) -> POINT, null Strict, Immutable, Always, declaration_only, operator 734 "/";
             PATH_ADD = 1435: path_add(PATH, PATH) -> PATH, null Strict, Immutable, Always, declaration_only, operator 735 "+";
+            PATH_N_LT = 982: path_n_lt(PATH, PATH) -> BOOL, null Strict, Immutable, Propagate, scalar(path_compare), operator 793 Lt;
+            PATH_N_GT = 983: path_n_gt(PATH, PATH) -> BOOL, null Strict, Immutable, Propagate, scalar(path_compare), operator 794 Gt;
+            PATH_N_EQ = 984: path_n_eq(PATH, PATH) -> BOOL, null Strict, Immutable, Propagate, scalar(path_compare), operator 792 Eq;
+            PATH_N_LE = 985: path_n_le(PATH, PATH) -> BOOL, null Strict, Immutable, Propagate, scalar(path_compare), operator 795 Le;
+            PATH_N_GE = 986: path_n_ge(PATH, PATH) -> BOOL, null Strict, Immutable, Propagate, scalar(path_compare), operator 796 Ge;
             PATH_INTER = 973: path_inter(PATH, PATH) -> BOOL, null Strict, Immutable, Propagate, scalar(path_inter), operator 798 "?#";
             PATH_INTERSECTION_POINT = 16381: path_intersection_point(PATH, PATH) -> POINT, null Strict, Immutable, Always, scalar(path_intersection_point);
             PATH_ADD_PT = 1436: path_add_pt(PATH, POINT) -> PATH, null Strict, Immutable, Always, declaration_only, operator 736 "+";
