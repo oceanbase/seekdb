@@ -491,6 +491,10 @@ macro_rules! builtin_procedures {
             PG_GET_CONSTRAINTDEF_OID_BOOL = 2508: pg_get_constraintdef(OID, BOOL) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ConstraintDef);
             PG_GET_EXPR_PG_NODE_TREE_OID = 1716: pg_get_expr(PG_NODE_TREE, OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ExpressionDef);
             PG_GET_EXPR_PG_NODE_TREE_OID_BOOL = 2509: pg_get_expr(PG_NODE_TREE, OID, BOOL) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ExpressionDef);
+            PG_CURRENT_XACT_ID_IF_ASSIGNED = 5060: pg_current_xact_id_if_assigned() -> XID8, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AssignedXactId(TransactionIdFormat::Xid8));
+            TXID_CURRENT_IF_ASSIGNED = 3348: txid_current_if_assigned() -> INT8, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::AssignedXactId(TransactionIdFormat::Bigint));
+            PG_XACT_STATUS = 5066: pg_xact_status(XID8) -> TEXT, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::XactStatus(TransactionIdFormat::Xid8));
+            TXID_STATUS = 3360: txid_status(INT8) -> TEXT, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::XactStatus(TransactionIdFormat::Bigint));
             PG_CURRENT_XACT_ID = 5059: pg_current_xact_id() -> XID8, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentXactId(TransactionIdFormat::Xid8));
             XID = 5071: xid(XID8) -> XID, null Strict, Immutable, Propagate, scalar(convert);
             TIMESTAMP_DATE = 2024: timestamp(DATE) -> TIMESTAMP, null Strict, Immutable, Propagate, scalar(convert);

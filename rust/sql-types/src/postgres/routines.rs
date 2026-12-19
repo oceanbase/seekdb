@@ -260,6 +260,8 @@ pub enum SessionFunction {
     ExpressionDef,
     CurrentSchema,
     CurrentXactId(TransactionIdFormat),
+    AssignedXactId(TransactionIdFormat),
+    XactStatus(TransactionIdFormat),
     CurrentValue,
     SetValue,
     LastValue,

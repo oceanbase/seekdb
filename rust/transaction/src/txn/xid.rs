@@ -16,8 +16,17 @@
 //! commits, while transaction IDs order admissions. Neither implies the other.
 
 use super::{
-    Arc, Error, Ordering, Reader, Result, Snapshot, SnapshotReservation, State, Transaction, TxId,
+    Arc, Error, Ordering, Outcome, Reader, Result, Snapshot, SnapshotReservation, State, Transaction, TxId,
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransactionStatus {
+    InProgress,
+    Committed,
+    Aborted,
+    Unknown,
+    Future,
+}
 
 pub struct TransactionIds {
     pub xmin: u64,
@@ -31,6 +40,10 @@ pub(super) struct Frontier {
 }
 
 impl Transaction {
+    pub fn id_is_exposed(&self) -> bool {
+        self.operation.visibility.exposed.load(Ordering::Acquire)
+    }
+
     /// An ID returned to SQL can outlive even a read-only transaction.
     pub fn exposed_id(&self) -> TxId {
         self.operation
@@ -57,7 +70,17 @@ impl State {
 
     /// Invalidate before deciding the owner. Only readers that will outlive
     /// the publication need a frozen copy of the old active set.
-    pub(super) fn finish_xid(&mut self, id: TxId) {
+    pub(super) fn finish_xid(&mut self, id: TxId, outcome: Outcome) {
+        // The storage directory can release a read-only decision immediately.
+        // Retain only recent IDs published to clients, without pinning rows,
+        // workspaces or the WAL history required for a full transaction handle.
+        const RETAINED_IDS: usize = 4096;
+        if self.transactions.get(&id).is_some_and(|entry| entry.visibility.exposed.load(Ordering::Acquire)) {
+            self.live.exposed_outcomes.insert(id, outcome);
+            if self.live.exposed_outcomes.len() > RETAINED_IDS {
+                self.live.exposed_outcomes.pop_first();
+            }
+        }
         let mut old = None;
         for index in 0..self.live.current_read_pins.len() {
             let Some(pin) = self.live.current_read_pins[index].take() else {
@@ -87,6 +110,27 @@ impl Reader {
 }
 
 impl Snapshot {
+    /// Status is a live observation independent of the read snapshot's age.
+    pub fn transaction_status(&self, id: TxId) -> Result<TransactionStatus> {
+        let state = self.reader().state.read().unwrap();
+        state.running()?;
+        if id.0 > state.live.last_id.load(Ordering::Acquire) {
+            return Ok(TransactionStatus::Future);
+        }
+        // Admission IDs are shared with internal transactions. Only IDs
+        // exposed to clients or published as row writers are SQL XIDs.
+        let outcome = state.transactions.get(&id)
+            .filter(|entry| entry.visibility.exposed.load(Ordering::Acquire))
+            .map(|entry| entry.outcome())
+            .or_else(|| state.live.exposed_outcomes.get(&id).copied());
+        Ok(match outcome {
+            Some(Outcome::Active) => TransactionStatus::InProgress,
+            Some(Outcome::Committed { .. }) => TransactionStatus::Committed,
+            Some(Outcome::Aborted) => TransactionStatus::Aborted,
+            None => TransactionStatus::Unknown,
+        })
+    }
+
     pub fn transaction_ids(&self) -> Result<TransactionIds> {
         let pin = &self._reservation;
         let frontier = if let Some(saved) = pin.xids.get() {

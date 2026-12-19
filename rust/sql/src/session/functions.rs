@@ -819,6 +819,36 @@ Ok(self.access.resolver()?.constraint_definition(
                 let snap = sql_types::postgres::PgSnapshot::parse(text_arg(value)?).ok_or(scalar::Error::InvalidText)?;
                 Ok(ScalarValue::boolean(snap.visible(format.decode(id))))
             }
+            (AssignedXactId(format), []) => {
+                let Some(tx) = self.access.owner else { return Ok(ScalarValue::NULL) };
+                if tx.id_is_exposed() || self.access.snapshot.has_transaction_writes() {
+                    Ok(ScalarValue::bigint(format.encode(tx.exposed_id())))
+                } else {
+                    Ok(ScalarValue::NULL)
+                }
+            }
+            (XactStatus(format), [value]) => {
+                use engine::TransactionStatus;
+                let raw = value.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let id = format.decode(raw);
+                // InvalidTransactionId, BootstrapTransactionId and FrozenTransactionId
+                // are independent of the epoch.
+                let status = match id as u32 {
+                    0 => TransactionStatus::Unknown,
+                    1 | 2 => TransactionStatus::Committed,
+                    _ => self.access.snapshot.transaction_status(id)?,
+                };
+                Ok(match status {
+                    TransactionStatus::Unknown => ScalarValue::NULL,
+                    TransactionStatus::InProgress => text("in progress"),
+                    TransactionStatus::Committed => text("committed"),
+                    TransactionStatus::Aborted => text("aborted"),
+                    TransactionStatus::Future => return Err(Diagnostic::error(
+                        SqlState::INVALID_PARAMETER_VALUE,
+                        format!("transaction ID {id} is in the future"),
+                    ).into()),
+                })
+            }
             (CurrentXactId(format), []) => {
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
                 Ok(ScalarValue::bigint(format.encode(tx.exposed_id())))

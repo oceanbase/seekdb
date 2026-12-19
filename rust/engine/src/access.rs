@@ -88,6 +88,10 @@ pub enum LockWaitKind {
 pub struct Transaction(pub(super) transaction::Transaction);
 
 impl Transaction {
+    pub fn id_is_exposed(&self) -> bool {
+        self.0.id_is_exposed()
+    }
+
     pub fn exposed_id(&self) -> u64 {
         self.0.exposed_id().0
     }
@@ -173,6 +177,10 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub fn transaction_status(&self, id: u64) -> Result<crate::TransactionStatus, TransactionError> {
+        self.view.transaction_status(transaction::TxId(id)).map_err(TransactionError::classify)
+    }
+
     pub fn transaction_ids(&self) -> Result<TransactionIds, TransactionError> {
         let ids = self.view.transaction_ids().map_err(TransactionError::classify)?;
         Ok(TransactionIds { xmin: ids.xmin, xmax: ids.xmax, in_progress: ids.in_progress })

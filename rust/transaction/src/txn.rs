@@ -24,7 +24,7 @@ mod statement;
 mod serializable;
 mod directory;
 mod xid;
-pub use xid::TransactionIds;
+pub use xid::{TransactionIds, TransactionStatus};
 pub(crate) use directory::TransactionDirectory;
 mod index_changes;
 pub use index_changes::IndexChanges;
@@ -1641,6 +1641,7 @@ struct LiveState {
     // Receipt acknowledgement can lag the state change or arrive out of order.
     checkpoint_min_scn: u64,
     highest_completed: u64,
+    exposed_outcomes: BTreeMap<TxId, Outcome>,
     current_read_pins: [OnceLock<Arc<SnapshotReservation>>; SNAPSHOT_SHARDS],
     pending_publications: BTreeMap<TabletId, PendingPublication>,
     deferred_evictions: BTreeMap<TabletId, DeferredEviction>,
@@ -2090,7 +2091,7 @@ impl State {
                 }
             }
         }
-        self.finish_xid(tx);
+        self.finish_xid(tx, outcome);
         self.transactions.decide(tx, part, outcome, NonZeroU64::new(version));
         if decision != Decision::Commit {
             return outcome;
@@ -5301,7 +5302,7 @@ impl Engine {
                     }
                     let outcome = Outcome::Committed { version: state.latest_version };
                     if entry.visibility.exposed.load(Ordering::Acquire) {
-                        state.finish_xid(id);
+                        state.finish_xid(id, outcome);
                     }
                     state.transactions.decide(id, 0, outcome, None);
                     let retired = release_decision_resources(&self.deadlines, &mut state, id, outcome, wait_end);
