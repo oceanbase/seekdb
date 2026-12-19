@@ -256,12 +256,20 @@ pub(super) fn convert_calendar(
     zone: Option<&dyn TimestampTimeZone>,
 ) -> Result<i64, FunctionError> {
     let target = result.oid();
-    let range = FunctionError::TemporalFieldOverflow;
+    let range = || {
+        if source == Oid::DATE {
+            FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::DATETIME_FIELD_OVERFLOW, "date out of range for timestamp",
+            )))
+        } else {
+            FunctionError::TemporalFieldOverflow
+        }
+    };
     let mut micros = match (source, raw) {
         (Oid::DATE, n) if n == i64::from(i32::MIN) => i64::MIN,
         (Oid::DATE, n) if n == i64::from(i32::MAX) => i64::MAX,
         (Oid::DATE, n) => sql_types::postgres::Date::from_days(n as i32)
-            .and_then(timestamp::midnight).ok_or(range)?,
+            .and_then(timestamp::midnight).ok_or_else(range)?,
         _ => raw,
     };
     if values::Temporal::timestamp_infinity(micros).is_some() {
@@ -281,14 +289,14 @@ pub(super) fn convert_calendar(
             _ => 0,
         };
         micros = micros.checked_add(i64::from(adjustment) * SECOND)
-            .ok_or(FunctionError::TemporalFieldOverflow)?;
+            .ok_or_else(range)?;
     }
     if target == Oid::DATE {
         let date = timestamp::date(micros).filter(|day| day.julian() >= 0)
-            .ok_or(FunctionError::TemporalFieldOverflow)?;
+            .ok_or_else(range)?;
         return Ok(i64::from(date.days()));
     }
-    timestamp::round(micros, result.typmod()).ok_or(FunctionError::TemporalFieldOverflow)
+    timestamp::round(micros, result.typmod()).ok_or_else(range)
 }
 
 pub(super) fn finite_clock_shift(raw: &str, error: &'static str) -> Result<i64, FunctionError> {
