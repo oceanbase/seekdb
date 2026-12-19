@@ -758,9 +758,9 @@ impl Node {
             .then(|| (node.children[0].unparenthesized(), node.children[1].text.as_str()))
     }
 
-    pub fn comparison_offset(&self) -> Option<usize> {
+    pub fn binary_operator_offset(&self) -> Option<usize> {
         let node = self.unparenthesized();
-        // Synthetic comparisons have no operator token.
+        // Synthetic expressions have no operator token.
         (node.kind == Kind::Binary && node.value != 0).then_some(node.value as usize)
     }
 

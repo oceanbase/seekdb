@@ -555,13 +555,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                 }
                 let label = labels.and_then(|list| list.get(i)).unwrap_or(target);
-                let alias = if self.pretty && label.display_name.as_ref() == b"?column?"
-                    && matches!(target.expression, Expr::Call { function: Function::ArrayConstructor, .. })
-                {
-                    display_name(b"array", true)?
-                } else {
-                    display_name(&label.display_name, self.pretty)?
-                };
+                let alias = display_name(&label.display_name, self.pretty)?;
                 if label.explicit_alias || (self.pretty && matches!(target.expression, Expr::Call { function: Function::Field(_), .. }))
                     || (text.rsplit('.').next() != Some(alias.as_str())
                     && !(self.pretty && alias == "\"?column?\"")) {

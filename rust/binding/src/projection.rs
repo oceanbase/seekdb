@@ -74,6 +74,9 @@ pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a
             break;
         }
     }
+    if input.array_constructor_elements().is_some() {
+        return b"array";
+    }
     if input.row_expression().is_some() {
         return b"row";
     }
@@ -92,8 +95,12 @@ pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a
     if matches!(expr, query::Expr::Call { function: query::Function::EnumCast(_) | query::Function::DomainCast(_), .. }) {
         if let Some(name) = cast_name { return name.as_bytes(); }
     }
-    if input.row_expression().is_some() { return b"row"; }
-    implicit_name(expr).as_bytes()
+    // A conversion to the expression's own type can disappear during binding.
+    // Keep its weak name when the operand supplies no stronger label.
+    match (implicit_name(expr), cast_name) {
+        ("?column?", Some(name)) => name.as_bytes(),
+        (label, _) => label.as_bytes(),
+    }
 }
 
 /// Anonymous SELECT expressions need stable attribute names. Never turn

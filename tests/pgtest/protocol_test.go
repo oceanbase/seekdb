@@ -909,6 +909,7 @@ func TestOperatorPositions(t *testing.T) {
 	for _, tc := range []struct {
 		sql, token, state string
 	}{
+		{"SELECT 123 /* gap */ || 2.5", "||", "42883"},
 		{"SELECT '1'::xid /* gap */   >= '2'::xid", ">=", "42883"},
 		{"SELECT 1::oid8 /* gap */   ::oid", "::oid", "42846"},
 		{"SELECT 'x'::xid8", "'x'", "22P02"},

@@ -44,6 +44,7 @@ pub(crate) enum OperandInput<'sql> {
     BinaryOperator {
         schema: Option<&'sql str>,
         symbol: &'sql str,
+        offset: Option<usize>,
         operands: Box<[Self; 2]>,
     },
     UnaryOperator(&'static str, Box<Self>),
@@ -349,13 +350,13 @@ impl<'sql> OperandInput<'sql> {
         };
         let left = Self::read_operand(left, context, depth + 1)?;
         let right = Self::read_operand(right, context, depth + 1)?;
-        Some(Self::BinaryOperator { schema, symbol, operands: Box::new([left, right]) })
+        Some(Self::BinaryOperator { schema, symbol, offset: node.binary_operator_offset(), operands: Box::new([left, right]) })
     }
 
     pub(crate) fn is_constant(&self) -> bool {
         match self {
             Self::Constant(_) | Self::Parameter(_) => true,
-            Self::BinaryOperator { schema: None, symbol, operands } if *symbol != "||" => {
+            Self::BinaryOperator { schema: None, symbol, operands, .. } if *symbol != "||" => {
                 operands.iter().all(Self::is_constant)
             }
             Self::UnaryOperator(_, operand) | Self::Collate { value: operand, .. } => operand.is_constant(),
@@ -625,7 +626,7 @@ impl<'sql> OperandInput<'sql> {
                 return crate::overload::explicit(catalog, value, *schema, name, modifiers, *offset)
                     .map_err(|err| crate::diagnostic::locate(err, *cast_offset)).map(Some);
             }
-            Self::BinaryOperator { schema, symbol, operands } => {
+            Self::BinaryOperator { schema, symbol, offset, operands } => {
                 let [left, right] = &**operands;
                 let Some(left) = left.bind(scope, context, location, parameters)? else {
                     return Ok(None);
@@ -634,7 +635,8 @@ impl<'sql> OperandInput<'sql> {
                     return Ok(None);
                 };
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
-                crate::overload::qualified_operator(catalog, *schema, symbol, left, right)?
+                crate::overload::qualified_operator(catalog, *schema, symbol, left, right)
+                    .map_err(|err| crate::diagnostic::locate(err, *offset))?
             }
             Self::UnaryOperator(symbol, value) => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else {

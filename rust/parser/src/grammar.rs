@@ -1066,6 +1066,9 @@ peg::parser! {
                 Node::new(Kind::QualifiedOperator, vec![Node::missing(),left,right])
                     .text(symbol.into()).expression(start,end)
             }
+            left:(@) enabled(mode.postgres) pos:position!() "||" _ right:@ {
+                Node::binary("concat".into(),left?,right?).map(|node| node.value(pos as u64))
+            }
             left:(@) enabled(mode.postgres) kw("operator") "(" _ schema:qualified_ident() "." _
                 symbol:syntax_text(<$([b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "?#" / "?" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~" / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
                 ")" _ right:@ {
@@ -1113,7 +1116,7 @@ peg::parser! {
             value:simple_expr(level) { Ok(value) }
         } {? value }
         rule simple_expr(level: usize) -> Node = left:unary(level)
-            rest:(enabled(mode.pipes_as_concat) "||" _ right:unary(level) { ("concat".into(),right) })* {? chain(left,rest) }
+            rest:(enabled(mode.pipes_as_concat && !mode.postgres) "||" _ right:unary(level) { ("concat".into(),right) })* {? chain(left,rest) }
         rule comparison_tail(level: usize) -> Tail
             = operator_start:position!() op:(enabled(pl) "==" { "=" } / value:syntax_text(<$("<=>" / "<=" / ">=" / "<>" / "!=" / "=" / "<" / ">")>) { value }) _
                 tail:(enabled(op!="<=>") start:position!() kind:(kw("all") { Kind::All } / (kw("any") / kw("some")) { Kind::Any })

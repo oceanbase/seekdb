@@ -267,9 +267,9 @@ impl<'sql> PredicateInput<'sql> {
             ))
         } else if left.scalar_query().is_some() || right.scalar_query().is_some() {
             let operand = |node| OperandInput::read_membership_operand(node, context, depth + 1);
-            Some(Self::Compare(comparison, [operand(left)?, operand(right)?], node.comparison_offset()))
+            Some(Self::Compare(comparison, [operand(left)?, operand(right)?], node.binary_operator_offset()))
         } else {
-            Some(Self::Compare(comparison, [read(left)?, read(right)?], node.comparison_offset()))
+            Some(Self::Compare(comparison, [read(left)?, read(right)?], node.binary_operator_offset()))
         }
     }
 

@@ -112,6 +112,7 @@ fn resolution_error(
     error: ResolutionError<error::Error>,
     name: CallName<'_>,
     inputs: &[Option<Oid>],
+    name_exists: bool,
 ) -> error::Error {
     let (state, reason) = match error {
         ResolutionError::Catalog(error) => return error,
@@ -138,7 +139,16 @@ fn resolution_error(
         .map(|input| input.map_or("unknown", Oid::display_name))
         .collect::<Vec<_>>()
         .join(", ");
-    Diagnostic::error(state, format!("{kind} {name}({types}) {reason}")).into()
+    let mut report = Diagnostic::error(state, format!("{kind} {name}({types}) {reason}"));
+    if state == SqlState::UNDEFINED_FUNCTION {
+        if name_exists {
+            report.detail = Some(format!("No {kind} of that name accepts the given argument types."));
+            report.hint = Some("You might need to add explicit type casts.".into());
+        } else {
+            report.detail = Some(format!("There is no {kind} of that name."));
+        }
+    }
+    report.into()
 }
 
 fn resolve_operator(
@@ -147,7 +157,7 @@ fn resolve_operator(
     inputs: &[Option<Oid>],
 ) -> error::Result<ResolvedFunction> {
     let selected = resolve::operator(catalog, symbol, inputs)
-        .map_err(|error| resolution_error(error, CallName::Operator(symbol), inputs))?;
+        .map_err(|error| resolution_error(error, CallName::Operator(symbol), inputs, true))?;
     catalog.require_execute(selected.routine.oid)?;
     Ok(selected)
 }
@@ -1230,8 +1240,16 @@ pub(super) fn bind_function(
         }
     }
     let allow_type_name = syntax.scalar_arguments().is_some() && catalog.builtin_namespace(syntax.schema)?;
-    let resolved = resolve::function_candidates(catalog, name, &inputs, allow_type_name, candidates)
-        .map_err(|error| resolution_error(error, CallName::Function(name), &inputs))?;
+    let has_candidates = !candidates.is_empty();
+    let resolved = match resolve::function_candidates(catalog, name, &inputs, allow_type_name, candidates) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            // The overload search is arity-filtered. Check all arities for the diagnostic.
+            let found = has_candidates || (matches!(error, ResolutionError::Undefined)
+                && !catalog.procedure_oids(syntax.schema, name)?.is_empty());
+            return Err(resolution_error(error, CallName::Function(name), &inputs, found));
+        }
+    };
     let selected = match resolved {
         FunctionMatch::TypeCast(target) => {
             let builtin = target.as_builtin().ok_or_else(sql_error::unsupported)?;

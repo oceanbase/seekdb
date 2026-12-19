@@ -26,6 +26,16 @@ pub(crate) fn upper(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionErro
     call.text_result(&call.text(0)?.to_uppercase())
 }
 
+pub(crate) fn reverse_text(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    call.text_result(&call.text(0)?.chars().rev().collect::<String>())
+}
+
+pub(crate) fn reverse_bytes(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let mut bytes = call.value(0)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?.to_vec();
+    bytes.reverse();
+    Ok(ScalarValue::binary(bytes.into()))
+}
+
 pub(crate) fn octets(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let bytes = call
         .value(0)?

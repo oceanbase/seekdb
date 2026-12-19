@@ -717,6 +717,8 @@ macro_rules! builtin_procedures {
             OVERLAPS_TSTZ_INTERVAL = 1305: overlaps(TIMESTAMPTZ, INTERVAL, TIMESTAMPTZ, INTERVAL) -> BOOL, null CalledOnNullInput, Stable, Always, scalar(overlaps_tstz);
             SUBSTRING_TEXT_INT4_INT4 = 936: substring(TEXT, INT4, INT4) -> TEXT, null Strict, Immutable, Propagate, scalar(substr_length);
             SUBSTRING_TEXT_INT4 = 937: substring(TEXT, INT4) -> TEXT, null Strict, Immutable, Propagate, scalar(substr_from);
+            REVERSE_TEXT = 3062: reverse(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(reverse_text);
+            REVERSE_BYTEA = 6382: reverse(BYTEA) -> BYTEA, null Strict, Immutable, Propagate, scalar(reverse_bytes);
             LENGTH_TEXT = 1317: length(TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(length);
             LENGTH_BPCHAR = 1318: length(BPCHAR) -> INT4, null Strict, Immutable, Propagate, scalar(length);
             CHAR_LENGTH_BPCHAR = 1372: char_length(BPCHAR) -> INT4, null Strict, Immutable, Propagate, scalar(length);
