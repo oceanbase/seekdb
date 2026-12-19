@@ -3239,6 +3239,8 @@ peg::parser! {
             / kw("commutator") "=" _ name:operator_name() { (3,name) }
             / kw("restrict") "=" _ kw("eqsel") { (4,Node::missing()) }
             / kw("join") "=" _ kw("eqjoinsel") { (5,Node::missing()) }
+            / kw("negator") "=" _ name:operator_name() { (6,name) }
+            / kw("merges") { (7,Node::missing()) }
 
         rule operator_member() -> Node
             = kw("operator") number:sequence_number() name:operator_name()
@@ -3868,15 +3870,16 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("create") kw("operator") name:operator_name()
                 "(" _ properties:(operator_property() ++ ("," _)) ")" _ {?
-                let mut args = [None, None, None, None, None, None];
+                let mut args = [None, None, None, None, None, None, None, None];
                 for (index, node) in properties {
                     if args[index].replace(node).is_some() { return Err("duplicate operator property"); }
                 }
-                let [Some(proc), Some(left), Some(right), commutator, _, _] = args else {return Err("binary operator properties")};
-                if commutator.is_some_and(|op| op.as_text() != name.as_text()) {
+                let [Some(proc), Some(left), Some(right), commutator, _, _, negator, merges] = args else {return Err("binary operator properties")};
+                if commutator.as_ref().is_some_and(|op| op.as_text() != name.as_text()) {
                     return Err("self-commutating operator");
                 }
-                Ok(Node::new(Kind::CreateOperator, vec![name, left, right, proc]))
+                let flags = u64::from(commutator.is_some()) | (u64::from(merges.is_some()) << 1);
+                Ok(Node::new(Kind::CreateOperator, vec![name, left, right, proc, Node::optional(negator)]).value(flags))
             }
             / enabled(mode.postgres) kw("alter") kw("operator") name:operator_name()
                 "(" _ left:data_type() "," _ right:data_type() ")" _ kw("set") kw("schema") dest:ident() {

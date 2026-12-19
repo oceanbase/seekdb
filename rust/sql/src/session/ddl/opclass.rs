@@ -142,7 +142,7 @@ pub(super) fn binary_operator(
             .ok_or_else(|| catalog::Error::MissingMember("operator", name.table.into()).into())
     };
     match syntax.action {
-        OperatorAction::Create(function) => {
+        OperatorAction::Create { function, commutes, merges, negator } => {
             let left = left.ok_or_else(sql_error::syntax)?;
             let f = object_name(&function)?;
             let proc = resolver
@@ -157,7 +157,13 @@ pub(super) fn binary_operator(
                         format!("function {} does not exist", f.table),
                     )
                 })?;
-            ddl.create_operator(resolver.creation_target(name)?, left.oid(), right.oid(), proc)?;
+            let target = resolver.creation_target(name)?;
+            let negator = negator.as_ref().map(object_name).transpose()?;
+            if negator.is_some_and(|n| !n.schema.is_empty() && n.schema != target.schema) {
+                return Err(sql_error::unsupported());
+            }
+            let options = catalog::OperatorOptions { commutes, merges, negator: negator.map(|n| n.table) };
+            ddl.create_operator(target, left.oid(), right.oid(), proc, options)?;
             Ok("CREATE OPERATOR")
         }
         OperatorAction::Transfer(dest) => {

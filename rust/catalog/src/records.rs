@@ -917,7 +917,7 @@ relations! {
 
     table Operator pg_operator 2617 false {
         oid: OID, oprname: NAME, oprnamespace: OID, oprleft: OID, oprright: OID,
-        oprresult: OID, oprcode: REGPROC, oprkind: CHAR,
+        oprresult: OID, oprcode: REGPROC, oprkind: CHAR, oprcom: OID, oprnegate: OID, oprcanmerge: BOOL,
     }
     primary 2688 pg_operator_oid_index (oid);
     index 2689 pg_operator_oprname_l_r_n_index (oprname, oprleft, oprright, oprnamespace) true as SIGNATURE_INDEX;

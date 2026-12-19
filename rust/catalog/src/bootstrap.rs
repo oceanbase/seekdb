@@ -489,6 +489,7 @@ trait Seed: Copy {
                 [left, right] => (left, right),
                 _ => unreachable!(),
             };
+            let (oprcom, oprnegate, oprcanmerge) = index::comparison_links(operator.name, left, right);
             self.accept(&Operator {
                 oid: operator.oid,
                 oprname: operator.name.symbol().into(),
@@ -498,6 +499,7 @@ trait Seed: Copy {
                 oprright: right,
                 oprresult: procedure.result,
                 oprcode: procedure.oid,
+                oprcom, oprnegate, oprcanmerge,
             })?;
         }
         for aggregate in aggregate::entries() {

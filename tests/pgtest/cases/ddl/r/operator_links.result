@@ -1,0 +1,12 @@
+symmetric	negated	oprcanmerge
+t	t	t
+oprname	pending	linked	symmetric	oprcanmerge
+<>	t	t	f	f
+=	f	t	t	t
+oprname	pending	linked	symmetric	oprcanmerge
+<>	f	t	t	t
+=	f	t	t	t
+?column?	?column?
+f	t
+oprname	unlinked
+=	t

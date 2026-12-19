@@ -51,7 +51,7 @@ use storage::*;
 
 pub use edit::{
     ForeignObject, DomainCheck, DomainValidation, SchemaObject, SupportDefinition, SupportKind, PublicationOptions, PublicationTable,
-    AffectedExpressions, RevisionDependencies, AttributeEdit, AttributeOperation, FamilyChange, OperatorClassDefinition, CatalogEdit, CheckInheritance, CommentTarget, NewRelation,
+    AffectedExpressions, RevisionDependencies, AttributeEdit, AttributeOperation, FamilyChange, OperatorClassDefinition, OperatorOptions, CatalogEdit, CheckInheritance, CommentTarget, NewRelation,
     ClusterEdit, ColumnTarget, ConstraintTarget, ValidationTarget, DatabaseDrop, DependencyClosure, DropBehavior,
     FunctionChange, FunctionDefinition, IndexBuild, PartitionKeyRebuild, InheritedCheck, InlineIndex, ReplicaIdentity, CopiedCheck, LikeOptions, Parents, TableCopy, LockedTree, PartitionEdit,
     PersistenceChange, RecordChange, RecordIndexes, SequenceReplacement, TruncateTargets, StatisticsSample, StatisticsDefinition, StoredCheck, StoredIndex, StoredStatistics, TableChange,

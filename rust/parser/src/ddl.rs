@@ -2577,7 +2577,7 @@ pub struct OperatorSyntax<'a> {
 }
 
 pub enum OperatorAction<'a> {
-    Create(TableNameSyntax<'a>),
+    Create { function: TableNameSyntax<'a>, commutes: bool, merges: bool, negator: Option<TableNameSyntax<'a>> },
     Transfer(&'a [u8]),
     Drop { if_exists: bool },
 }
@@ -2861,7 +2861,12 @@ impl Node {
 
     pub fn binary_operator_ddl(&self) -> Option<OperatorSyntax<'_>> {
         let action = match self.kind {
-            Kind::CreateOperator => OperatorAction::Create(TableNameSyntax::from_relation(&self.children[3])),
+            Kind::CreateOperator => OperatorAction::Create {
+                function: TableNameSyntax::from_relation(&self.children[3]),
+                commutes: self.value & 1 != 0,
+                merges: self.value & 2 != 0,
+                negator: self.children.get(4).filter(|n| n.kind != Kind::Missing).map(TableNameSyntax::from_relation),
+            },
             Kind::TransferOperator => OperatorAction::Transfer(self.children[3].as_text()),
             Kind::DropOperator => OperatorAction::Drop { if_exists: self.value & 4 != 0 },
             _ => return None,

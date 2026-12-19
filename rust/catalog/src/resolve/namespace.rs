@@ -289,6 +289,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
             return Ok(None);
         };
         let op = self.reader.require::<Operator>(oid)?;
+        if op.oprcode == Oid::INVALID { return Err(Error::UnsupportedConstraint); }
         let proc = self.reader.require::<Proc>(op.oprcode)?;
         if proc.user_defined() {
             self.candidate(proc).map(Some)

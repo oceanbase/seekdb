@@ -28,7 +28,17 @@ impl Reader<'_> {
         };
         for op in self.all::<Operator>()?.into_iter().filter(|op| op.oid >= first) {
             self.require::<Namespace>(op.oprnamespace)?;
-            ensure(op.accepts(&self.require::<Proc>(op.oprcode)?))?;
+            if op.oprcode == Oid::INVALID {
+                ensure(op.oprresult == Oid::INVALID && op.oprcom == Oid::INVALID && op.oprcanmerge == 0)?;
+            } else {
+                ensure(op.accepts(&self.require::<Proc>(op.oprcode)?))?;
+            }
+            ensure(op.oprcom == Oid::INVALID || (op.oprcom == op.oid && op.oprleft == op.oprright))?;
+            if op.oprnegate != Oid::INVALID {
+                let peer = self.require::<Operator>(op.oprnegate)?;
+                ensure(peer.oid != op.oid && peer.oprnegate == op.oid
+                    && peer.oprleft == op.oprleft && peer.oprright == op.oprright)?;
+            }
             for target in op.references() {
                 consume(op.address(), target, Normal)?;
             }

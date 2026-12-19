@@ -1241,7 +1241,14 @@ impl Writer<'_> {
                 self.change_owned(Some(&ns), None)?;
             }
             id if id == Cast::DEF.oid => self.remove(&self.read.require::<Cast>(oid)?)?,
-            id if id == Operator::DEF.oid => self.remove(&self.read.require::<Operator>(oid)?)?,
+            id if id == Operator::DEF.oid => {
+                let op = self.read.require::<Operator>(oid)?;
+                if op.oprnegate != Oid::INVALID {
+                    let peer = self.read.require::<Operator>(op.oprnegate)?;
+                    self.change(Some(&peer), Some(&Operator { oprnegate: Oid::INVALID, ..peer.clone() }))?;
+                }
+                self.remove(&op)?;
+            }
             id if id == OperatorClass::DEF.oid => self.remove(&self.read.require::<OperatorClass>(oid)?)?,
             id if id == OperatorFamily::DEF.oid => self.remove(&self.read.require::<OperatorFamily>(oid)?)?,
             id if id == AccessProcedure::DEF.oid => self.remove(&self.read.require::<AccessProcedure>(oid)?)?,
