@@ -120,6 +120,7 @@ pub enum LogicalPlan<'sql> {
         input: Box<Self>,
         prefix: usize,
         requested_order: usize,
+        unordered_consumer: bool,
     },
     Order {
         input: Box<Self>,

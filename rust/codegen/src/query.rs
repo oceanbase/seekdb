@@ -616,8 +616,9 @@ fn generate_block<'sql, C: PlanCatalog>(
         spec.order = keys;
         node = *input;
     }
-    if let LogicalPlan::Distinct { input, prefix, requested_order } = node {
+    if let LogicalPlan::Distinct { input, prefix, requested_order, unordered_consumer } = node {
         spec.distinct = true;
+        spec.hash_distinct = unordered_consumer && catalog.hash_aggregation_enabled();
         spec.requested_order = requested_order;
         spec.distinct_on = prefix;
         node = *input;
@@ -645,7 +646,7 @@ fn generate_block<'sql, C: PlanCatalog>(
     }
     spec.resolve_aggregates(catalog)?;
     if spec.distinct && spec.distinct_on == 0 && spec.order.is_empty() && catalog.hash_aggregation_enabled() {
-        spec.hash_distinct = !catalog.sort_enabled();
+        spec.hash_distinct |= !catalog.sort_enabled();
     }
     if spec.distinct && spec.distinct_on == 0 && !catalog.hash_aggregation_enabled()
         && matches!(node, LogicalPlan::Scan { .. } | LogicalPlan::Inline { .. })

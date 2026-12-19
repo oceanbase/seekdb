@@ -106,6 +106,12 @@ pub(super) enum Terms {
         outer: Vec<String>,
         inner: Vec<String>,
     },
+    GroupedInput {
+        source: Range,
+        output: Vec<String>,
+        input: Vec<String>,
+        verbose: bool,
+    },
     PlainAggregate {
         source: Range,
         filters: Vec<String>,
@@ -322,6 +328,17 @@ impl Terms {
                     inner,
                 })
             }
+            [RangeTableEntry::Derived { query: child, .. }]
+                if child.options.distinct && child.filter.is_empty() && q.filter.is_empty()
+                    && q.grouping.is_none() && q.having.is_empty() && q.projection.iter().all(|t|
+                        matches!(t.expression, Expr::Aggregate(_))) => {
+                let [entry] = child.relations.as_slice() else { return None };
+                let source = Range::new(entry)?;
+                let output = q.projection.iter().map(|t| term(&t.expression, verbose)).collect::<Option<_>>()?;
+                let input = child.projection.iter().map(|t|
+                    resolver.plan_term(None, child, &t.expression, verbose).ok()).collect::<Option<_>>()?;
+                Some(Self::GroupedInput { source, input, output, verbose })
+            }
             [entry] if !verbose && q.having.is_empty() && q.subqueries.is_empty()
                 && q.projection.iter().any(|item| item.expression.contains_aggregate())
                 && q.grouping.as_ref().is_none_or(|g| g.keys.is_empty()) => {
@@ -490,6 +507,24 @@ impl Terms {
                 lines.push(format!("Function Scan on {name} {alias}"));
                 lines.push(format!("  Output: {output}"));
                 lines.push(format!("  Function Call: {call}"));
+            }
+            Self::GroupedInput { source, input: labels, output, verbose } => {
+                let Node::Aggregate { input, keys, sets, .. } = node else { return None };
+                if !keys.is_empty() || !sets.is_empty() { return None; }
+                node = input;
+                while let Node::Projection { input, .. } = node { node = input; }
+                let Node::Aggregate { input, input_layout, keys, sets, expressions } = node else { return None };
+                if !plan::hash_group_keys(sets, input_layout, expressions) || sets.len() != 1 { return None; }
+                let groups = keys.iter().map(|k| labels.get(k.slot.0).map(String::as_str))
+                    .collect::<Option<Vec<_>>>()?;
+                let scan = source.scan(access, base(input)?, verbose)?;
+                lines.push("Aggregate".into());
+                if verbose { lines.push(format!("  Output: {}", output.join(", "))); }
+                lines.push("  ->  HashAggregate".into());
+                if verbose { lines.push(format!("        Output: {}", labels.join(", "))); }
+                lines.push(format!("        Group Key: {}", groups.join(", ")));
+                lines.push(format!("        ->  {scan}"));
+                if verbose { lines.push(format!("              Output: {}", labels.join(", "))); }
             }
             Self::Append(ranges) => {
                 let Node::Append { children } = node else { return None };

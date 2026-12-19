@@ -158,6 +158,15 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             predicates: query.filter,
         };
     }
+    // Counting a derived result cannot observe the order of its groups.
+    if let LogicalPlan::Inline { input, .. } = &mut root {
+        if let LogicalPlan::Distinct { prefix: 0, unordered_consumer, .. } = input.as_mut() {
+            use sql_types::postgres::builtins::procedure;
+            *unordered_consumer = !query.projection.is_empty() && query.projection.iter().all(|item|
+                matches!(&item.expression, Expr::Aggregate(a) if a.filter.is_none() && a.order.is_empty()
+                    && a.function.is_some_and(|f| f.oid == procedure::COUNT_STAR)));
+        }
+    }
     let input = Box::new(root);
     let columns = query.projection;
     let mut root = if query.grouping.is_some() || !query.having.is_empty()
@@ -185,6 +194,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             input: Box::new(root),
             prefix: query.options.distinct_on,
             requested_order: query.options.requested_order,
+            unordered_consumer: false,
         };
     }
     if !query.order.is_empty() {
