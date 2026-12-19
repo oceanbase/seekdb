@@ -405,6 +405,8 @@ impl Session {
             settings.connection_collation = *rule;
         }
         settings.date_order = crate::temporal::DateOrder::from_style(self.date_style());
+        settings.has_zone_history = matches!(self.settings.get(Key::TimeZone),
+            Some(Setting::TimeZone(variables::TimeZone::Named(_))));
         if self.settings.boolean(Key::StandardStrings) {
             settings.sql_mode = settings.sql_mode.with_standard_strings();
         }

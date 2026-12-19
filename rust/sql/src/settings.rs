@@ -128,6 +128,7 @@ pub(crate) struct CompileSettings {
     pub parallel_scan: bool,
     pub sql_mode: SqlMode,
     pub connection_collation: TextCollation,
+    pub has_zone_history: bool,
     pub date_order: crate::temporal::DateOrder,
 }
 
@@ -142,7 +143,9 @@ impl Default for CompileSettings {
             joins: codegen::JoinMethods::default(),
             parallel_scan: true,
             sql_mode: SqlMode::default(),
-            connection_collation: TextCollation::DEFAULT,date_order:crate::temporal::DateOrder::Mdy,
+            connection_collation: TextCollation::DEFAULT,
+            has_zone_history: false,
+            date_order: crate::temporal::DateOrder::Mdy,
         }
     }
 }
@@ -153,6 +156,7 @@ impl CompileSettings {
             && self.bitmap_scan == previous.bitmap_scan && self.sequential_scan == previous.sequential_scan
             && self.parallel_scan == previous.parallel_scan
             && self.joins == previous.joins
+            && self.has_zone_history == previous.has_zone_history
             && self.date_order == previous.date_order && self.connection_collation == previous.connection_collation
             && self.sql_mode.parser_mode() == previous.sql_mode.parser_mode()
     }
@@ -164,7 +168,7 @@ impl CompileSettings {
         context.cast_default_collation = context.connection_collation;
 
 
-        context.temporal_converter = Some(crate::temporal::converter(self.date_order));
+        context.temporal_converter = Some(crate::temporal::converter(self.date_order, self.has_zone_history));
         context
     }
 }

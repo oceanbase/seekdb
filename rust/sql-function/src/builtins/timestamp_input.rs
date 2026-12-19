@@ -361,8 +361,18 @@ pub fn timestamp_literal(
     }
 }
 
-pub fn validate_timestamp(raw: &str, target: Oid, order: DateOrder) -> Result<(), Error> {
-    match parse(super::cast::temporal_fields(raw), target, order, None, None) {
+pub fn validate_timestamp(
+    raw: &str,
+    target: Oid,
+    order: DateOrder,
+    has_zone_history: bool,
+) -> Result<(), Error> {
+    // For fixed offsets no historical abbreviation can be resolved locally.
+    // Use a zero displacement to validate the spelling without adjusting the
+    // wall clock. Region lookups require the zone at evaluation time.
+    let fixed = jiff::tz::TimeZone::UTC;
+    let zone = (!has_zone_history).then_some(&fixed as &dyn TimestampTimeZone);
+    match parse(super::cast::temporal_fields(raw), target, order, zone, None) {
         // The transaction clock is available only during evaluation.
         Ok(_) | Err(Error::MissingInput) => Ok(()),
         Err(e) => Err(e),

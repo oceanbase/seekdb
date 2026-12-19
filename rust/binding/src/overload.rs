@@ -660,7 +660,7 @@ pub(crate) fn validate_literal(
         if target == Oid::DATE {
             sql_function::conversion::validate_date(text, converter.date_order())
         } else {
-            sql_function::conversion::validate_timestamp(text, target, converter.date_order())
+            sql_function::conversion::validate_timestamp(text, target, converter.date_order(), converter.has_zone_history())
         }
     } else {
         sql_function::conversion::postgres_input(text.to_owned(), target, -1).map(|_| ())

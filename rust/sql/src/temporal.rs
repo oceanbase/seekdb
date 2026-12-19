@@ -16,14 +16,15 @@ use binding::{TemporalConversionError, TemporalConverter, TemporalKind, Temporal
 
 pub(crate) use sql_types::postgres::DateOrder;
 
-struct LiteralConverter(DateOrder);
+struct LiteralConverter(DateOrder, bool);
 
-pub(super) fn converter(order: DateOrder) -> &'static dyn TemporalConverter {
-    match order {
-        DateOrder::Dmy => &LiteralConverter(DateOrder::Dmy),
-        DateOrder::Mdy => &LiteralConverter(DateOrder::Mdy),
-        DateOrder::Ymd => &LiteralConverter(DateOrder::Ymd),
-    }
+pub(super) fn converter(order: DateOrder, history: bool) -> &'static dyn TemporalConverter {
+    let variants = match order {
+        DateOrder::Dmy => &[LiteralConverter(DateOrder::Dmy, false), LiteralConverter(DateOrder::Dmy, true)],
+        DateOrder::Mdy => &[LiteralConverter(DateOrder::Mdy, false), LiteralConverter(DateOrder::Mdy, true)],
+        DateOrder::Ymd => &[LiteralConverter(DateOrder::Ymd, false), LiteralConverter(DateOrder::Ymd, true)],
+    };
+    &variants[usize::from(history)]
 }
 
 impl LiteralConverter {
@@ -38,6 +39,8 @@ impl LiteralConverter {
 }
 
 impl TemporalConverter for LiteralConverter {
+    fn has_zone_history(&self) -> bool { self.1 }
+
     fn date_order(&self) -> DateOrder {
         self.0
     }
