@@ -15,12 +15,12 @@
 use crate::builtins::cast::postgres_text as render;
 use crate::{FunctionCall, FunctionError as Error};
 use sql_types::{postgres::{timestamp, Array}, Oid};
-use values::{Decimal, ScalarValue, ScalarValueView, Temporal};
+use values::{ScalarValue, ScalarValueView, Temporal};
 
 pub(super) mod bytea;
 pub mod interval;
 pub(crate) use interval::{
-    interval_cmp, interval_mi, interval_pl, interval_um, isfinite_interval, justify_days,
+    extract_interval, interval_hash, truncate_interval, interval_cmp, interval_mi, interval_pl, interval_um, isfinite_interval, justify_days,
     justify_hours, justify_interval,
 };
 pub mod time_zone;
@@ -82,49 +82,6 @@ fn shift_date(
     Ok(ScalarValue::bigint(shifted))
 }
 
-pub(crate) fn extract_interval(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    let field = call.value(0)?;
-    let value = call.value(1)?;
-    let field = field
-        .as_bytes()?
-        .ok_or(Error::TypeMismatch)?
-        .to_ascii_lowercase();
-    let unsupported = || {
-        Error::Function(Box::new(sql_error::Diagnostic::error(
-            sql_error::SqlState::FEATURE_NOT_SUPPORTED,
-            "unit not supported for this temporal type",
-        )))
-    };
-    let integer =
-        |n: i64| ScalarValue::decimal(Decimal::from_integer(n.into())).map_err(Error::from);
-    let micros = {
-        let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
-        let raw = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
-        let interval = interval::parse(raw)?;
-        if field == b"hour" {
-            // Interval hours retain their sign and are not reduced modulo 24.
-            return integer(interval.microseconds / 3_600_000_000);
-        }
-        if field != b"epoch" {
-            return Err(unsupported());
-        }
-        let months = i128::from(interval.months);
-        let days = i128::from(interval.days) + months % 12 * 30;
-        ((months / 12 * 31_557_600 + days * 86_400) * 1_000_000) + i128::from(interval.microseconds)
-    };
-    let sign = if micros < 0 { "-" } else { "" };
-    let magnitude = micros.unsigned_abs();
-    crate::conversion::postgres_input(
-        format!(
-            "{sign}{}.{:06}",
-            magnitude / 1_000_000,
-            magnitude % 1_000_000
-        ),
-        Oid::NUMERIC,
-        -1,
-    )
-}
-
 pub(super) fn shift_timestamp(
     timestamp: &ScalarValue,
     delta: &ScalarValue,
@@ -144,7 +101,9 @@ pub(super) fn shift_timestamp(
             i64::MAX
         };
         if Temporal::timestamp_infinity(utc).is_some() && utc != end {
-            return Err(Error::TemporalFieldOverflow);
+            return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::DATETIME_FIELD_OVERFLOW, "timestamp out of range",
+            ))));
         }
         return Ok(ScalarValue::bigint(end));
     }

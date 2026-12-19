@@ -17,6 +17,8 @@ use super::{text, Error, ScalarValue, ScalarValueView};
 use pg_interval::Interval;
 use sql_types::postgres::interval::Interval as Fields;
 
+mod calendar;
+pub(crate) use calendar::{extract_interval, interval_hash, truncate_interval};
 mod output;
 pub use output::format;
 

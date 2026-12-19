@@ -243,6 +243,10 @@ macro_rules! builtin_procedures {
             EXTRACT_TEXT_DATE = 6199: extract(TEXT, DATE) -> NUMERIC, null Strict, Immutable, Always, scalar(extract_calendar);
             EXTRACT_TEXT_TIMESTAMP = 6202: extract(TEXT, TIMESTAMP) -> NUMERIC, null Strict, Immutable, Always, scalar(extract_calendar);
             EXTRACT_TEXT_TIMESTAMPTZ = 6203: extract(TEXT, TIMESTAMPTZ) -> NUMERIC, null Strict, Stable, Always, scalar(extract_calendar);
+            DATE_PART_INTERVAL = 1172: date_part(TEXT, INTERVAL) -> FLOAT8, null Strict, Immutable, Always, scalar(extract_interval);
+            DATE_TRUNC_INTERVAL = 1218: date_trunc(TEXT, INTERVAL) -> INTERVAL, null Strict, Immutable, Propagate, scalar(truncate_interval);
+            INTERVAL_HASH = 1697: interval_hash(INTERVAL) -> INT4, null Strict, Immutable, Propagate, scalar(interval_hash);
+            INTERVAL_HASH_EXTENDED = 3418: interval_hash_extended(INTERVAL, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(interval_hash);
             EXTRACT_TEXT_INTERVAL = 6204: extract(TEXT, INTERVAL) -> NUMERIC, null Strict, Immutable, Always, scalar(extract_interval);
             TXID_CURRENT = 2943: txid_current() -> INT8, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentXactId(TransactionIdFormat::Bigint));
             TXID_CURRENT_SNAPSHOT = 2944: txid_current_snapshot() -> TXID_SNAPSHOT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentSnapshot);

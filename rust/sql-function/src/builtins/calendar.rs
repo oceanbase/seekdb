@@ -175,7 +175,7 @@ pub(super) fn unit_error(field: &str, ty: Oid, known: bool) -> Error {
     )))
 }
 
-fn scaled(n: i128, scale: u8, part: bool) -> Result<ScalarValue, Error> {
+pub(super) fn scaled(n: i128, scale: u8, part: bool) -> Result<ScalarValue, Error> {
     if part {
         Ok(ScalarValue::double(n as f64 / 10f64.powi(i32::from(scale))))
     } else {
