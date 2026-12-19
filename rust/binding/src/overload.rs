@@ -557,6 +557,11 @@ pub(crate) fn coerce(
     } else {
         Function::Cast
     };
+    // The integer-to-bit conversion needs the requested width to choose
+    // the low bits and sign-extend. Resizing the default one-bit result loses data.
+    if to == Oid::BIT && matches!(input(&value), Some(Oid::INT4 | Oid::INT8)) {
+        return checked_call(catalog, function, value, target);
+    }
     // Keep the base conversion and each occurrence's typmod separate.
     if target.typmod() != -1 {
         if input(&value) != Some(to) {
@@ -588,7 +593,7 @@ pub(crate) fn validate_literal(expr: &Expr, target: Oid, position: Option<usize>
         | Oid::XID | Oid::XID8 | Oid::OID8 | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT
         | Oid::OID | Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
         | Oid::MONEY | Oid::PG_LSN | Oid::UUID | Oid::TID | Oid::JSON | Oid::JSONB
-        | Oid::MACADDR | Oid::MACADDR8 | Oid::POINT | Oid::LINE | Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON | Oid::CIRCLE)
+        | Oid::BIT | Oid::VARBIT | Oid::MACADDR | Oid::MACADDR8 | Oid::POINT | Oid::LINE | Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON | Oid::CIRCLE)
     {
         return Ok(());
     }
@@ -608,6 +613,16 @@ fn builtin_declaration(builtin: Oid, name: &str, sizes: &[i32]) -> error::Result
     let invalid = || Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "invalid type modifier");
     match (builtin, sizes) {
         (Oid::TIMESTAMP | Oid::TIMESTAMPTZ, [n]) if (0..=6).contains(n) => SqlType::from_catalog(builtin, *n, builtin.default_collation()),
+        (Oid::BIT, []) if name == "bit" => builtin.declared(1),
+        (Oid::BIT | Oid::VARBIT, [n]) => {
+            if !(1..=SqlType::MAX_BITS).contains(n) {
+                let limit = if *n < 1 { "must be at least 1".into() }
+                    else { format!("cannot exceed {}", SqlType::MAX_BITS) };
+                return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+                    format!("length for type {} {limit}", builtin.name())).into());
+            }
+            builtin.declared(*n as u32)
+        }
         (Oid::BPCHAR, []) if name == "char" => builtin.declared(1),
         (_, []) => Some(builtin.sql_type()),
         (Oid::VARCHAR | Oid::BPCHAR, [n]) => {
@@ -678,6 +693,7 @@ pub(crate) fn explicit(
     name: &str,
     modifiers: &[parser::Node],
     offset: usize,
+    type_offset: Option<usize>,
 ) -> error::Result<Expr> {
     let oid = cast_type_oid(catalog, schema, name)?;
     let Some(builtin) = Oid::as_builtin(oid) else {
@@ -727,7 +743,8 @@ pub(crate) fn explicit(
             std::str::from_utf8(m.as_text()).ok().and_then(|s| s.parse::<i32>().ok()).ok_or_else(invalid)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let target = builtin_declaration(builtin, name, &sizes)?;
+    let target = builtin_declaration(builtin, name, &sizes)
+        .map_err(|err| crate::diagnostic::locate(err, type_offset))?;
     let target = result_collation(target, std::iter::once(&value))?;
     validate_literal(&value, builtin, Some(offset))?;
     coerce(catalog, value, target, Coercion::Explicit)

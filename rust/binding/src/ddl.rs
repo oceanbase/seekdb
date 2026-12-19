@@ -247,6 +247,21 @@ pub fn bind_column_type(
     case_sensitive: bool,
 ) -> Result<ColumnDefinition, ColumnError> {
     let syntax = parser::expression::type_syntax(data_type);
+    if case_sensitive && syntax.name == TypeName::Bit {
+        use sql_types::Oid;
+        let oid = if syntax.spelling == "varbit" { Oid::VARBIT } else { Oid::BIT };
+        let ty = if syntax.has_length {
+            oid.declared(syntax.length.try_into().map_err(|_| ColumnError::Unsupported)?)
+        } else if oid == Oid::BIT {
+            oid.declared(1)
+        } else {
+            Some(oid.sql_type())
+        }.ok_or(ColumnError::Unsupported)?;
+        let (kind, size) = ColumnKind::from_type(&ty).ok_or(ColumnError::Unsupported)?;
+        let mut column = ColumnDefinition::for_create(id, name.to_vec(), kind, size, 0, true);
+        column.sql_type = Some(ty);
+        return Ok(column);
+    }
     if case_sensitive && syntax.name == TypeName::Decimal && !syntax.is_unsigned && !syntax.zerofill {
         let builtin = sql_types::postgres::Oid::NUMERIC;
         let (kind, size) = ColumnKind::from_type(&builtin.sql_type()).ok_or(ColumnError::Unsupported)?;

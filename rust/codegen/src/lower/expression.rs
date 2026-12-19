@@ -361,7 +361,7 @@ impl<'a> Lowering<'a> {
                     .map_err(scalar::Error::from)?,
             ),
             Expr::Literal(literal)
-                if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex) =>
+                if matches!(literal.form, LiteralForm::Text | LiteralForm::Hex | LiteralForm::Bit) =>
             {
                 let value = ScalarValue::from_bytes(&literal.return_type, literal.bytes.as_ref())
                     .map_err(scalar::Error::from)?;

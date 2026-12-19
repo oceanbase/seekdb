@@ -615,7 +615,7 @@ fn inaccessible_column(error: error::Error, table: &ScopedTable<'_>, catalog: &i
 fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
     use crate::predicate::PredicateInput;
     match operand {
-        OperandInput::Constant(_)
+        OperandInput::Constant(_) | OperandInput::BitString(..)
         | OperandInput::Temporal(..) | OperandInput::StatementTimestamp { .. }
         | OperandInput::Parameter(_)
         | OperandInput::Column(_)

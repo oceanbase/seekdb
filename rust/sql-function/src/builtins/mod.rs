@@ -24,6 +24,8 @@ pub(crate) use xml::{xmlconcat2, xml_is_document};
 mod geometry;
 mod lsn;
 pub(crate) use lsn::lsn_arithmetic;
+pub(crate) mod bits;
+pub(crate) use bits::bit_operation;
 mod mac;
 mod money;
 pub(crate) use money::{cash, cash_words};

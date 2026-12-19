@@ -100,6 +100,10 @@ pub(super) fn apply(
             )
         }
         ScalarValueView::Text { .. } if target_type.builtin().is_some() => Ok(value),
+        ScalarValueView::Binary { bytes, .. } if matches!(target_type.oid(), Oid::BIT | Oid::VARBIT) => {
+            sql_function::conversion::check_bit_length(bytes.len(), target_type)?;
+            Ok(value)
+        }
         ScalarValueView::Binary { .. } if target_type == &Oid::BYTEA.sql_type() => Ok(value),
         ScalarValueView::Binary { bytes, .. } if target_type.is_varbinary() => {
             let target = target_type.binary_width().ok_or(Error::TypeMismatch)?;

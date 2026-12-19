@@ -88,6 +88,7 @@ impl Expr {
                 LiteralForm::Temporal=>literal.return_type.clone(),
                 LiteralForm::Text => Oid::TEXT.sql_type(),
                 LiteralForm::Hex => Oid::BYTEA.sql_type(),
+                LiteralForm::Bit => Oid::BIT.sql_type(),
                 LiteralForm::Decimal => Oid::NUMERIC.sql_type(),
                 LiteralForm::Double => Oid::FLOAT8.sql_type(),
             }),

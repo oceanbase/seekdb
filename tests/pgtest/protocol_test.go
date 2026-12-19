@@ -1015,3 +1015,25 @@ func TestNumericSpecial(t *testing.T) {
 		}
 	}
 }
+
+func TestBitStrings(t *testing.T) {
+	ctx, c := connect(t)
+	for _, oid := range []uint32{1560, 1562} {
+		for _, tc := range []struct {
+			text   string
+			packed []byte
+		}{
+			{"", nil}, {"1", []byte{0x80}}, {"0101011", []byte{0x56}},
+			{"00001111", []byte{0x0f}}, {"101100001", []byte{0xb0, 0x80}},
+		} {
+			want := binary.BigEndian.AppendUint32(nil, uint32(len(tc.text)))
+			want = append(want, tc.packed...)
+			got := c.ExecParams(ctx, "SELECT $1, $2", [][]byte{[]byte(tc.text), want}, []uint32{oid, oid}, []int16{0, 1}, []int16{1, 0}).Read()
+			if got.Err != nil || len(got.Rows) != 1 || len(got.Rows[0]) != 2 ||
+				got.FieldDescriptions[0].DataTypeOID != oid || got.Rows[0][1] == nil ||
+				!bytes.Equal(got.Rows[0][0], want) || string(got.Rows[0][1]) != tc.text {
+				t.Fatalf("type %d bits %q expected %x, got %x, error %v", oid, tc.text, want, got.Rows, got.Err)
+			}
+		}
+	}
+}

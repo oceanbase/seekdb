@@ -768,6 +768,11 @@ impl Node {
         (node.kind == Kind::Binary && node.value != 0).then_some(node.value as usize)
     }
 
+    pub fn cast_type_offset(&self) -> Option<usize> {
+        let node = self.unparenthesized();
+        (node.kind == Kind::Cast).then(|| cast_target(node).start)
+    }
+
     pub fn cast_offset(&self) -> Option<usize> {
         let node = self.unparenthesized();
         if node.kind != Kind::Cast {
@@ -866,6 +871,7 @@ pub fn declared_type_name(target: &Node) -> Option<(Option<&str>, &str)> {
         "smallint" => "int2", "int" => "int4", "bigint" => "int8",
         "bool" | "boolean" => "bool", "char" => "bpchar",
         "varchar" => "varchar", "text" => "text",
+        "bit" => "bit", "varbit" => "varbit",
         _ => return None,
     };
     Some((Some("pg_catalog"), canonical))
@@ -912,7 +918,7 @@ pub fn type_syntax(target: &Node) -> TypeSyntax<'_> {
             "timestamp" => TypeName::Timestamp,
             "year" => TypeName::Year,
             "json" => TypeName::Json,
-            "bit" => TypeName::Bit,
+            "bit" | "varbit" => TypeName::Bit,
             "geometry" => TypeName::Geometry,
             "signed" => TypeName::Signed,
             "unsigned" => TypeName::Unsigned,

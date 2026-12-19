@@ -167,5 +167,13 @@ casts! {
     10221: BOOL => BPCHAR, Assignment, procedure::TEXT_FROM_BOOL;
     10224: BPCHAR => BPCHAR, Implicit, procedure::BPCHAR_TYPMOD;
     10225: VARCHAR => VARCHAR, Implicit, procedure::VARCHAR_TYPMOD;
+    10203: BIT => VARBIT, Implicit, Oid::INVALID;
+    10204: VARBIT => BIT, Implicit, Oid::INVALID;
+    10205: INT8 => BIT, Explicit, procedure::BIT_FROM_INT8;
+    10206: INT4 => BIT, Explicit, procedure::BIT_FROM_INT4;
+    10207: BIT => INT8, Explicit, procedure::INT8_FROM_BIT;
+    10208: BIT => INT4, Explicit, procedure::INT4_FROM_BIT;
+    10231: BIT => BIT, Implicit, procedure::BIT_TYPMOD;
+    10232: VARBIT => VARBIT, Implicit, procedure::VARBIT_TYPMOD;
     10233: NUMERIC => NUMERIC, Implicit, procedure::NUMERIC_TYPMOD;
 }

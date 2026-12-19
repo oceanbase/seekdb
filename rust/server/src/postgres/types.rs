@@ -348,6 +348,9 @@ fn encode_value(
                 TextOutput::Plain => encoder.encode_field(&text),
             }
         }
+        ScalarValueView::Binary { bytes, .. } if matches!(oid, Oid::BIT | Oid::VARBIT) => {
+            encoder.encode_field(&super::catalog_value::BitField(bytes))
+        }
         ScalarValueView::Binary { bytes, .. } if matches!(oid, Oid::MACADDR | Oid::MACADDR8) => {
             encoder.encode_field(&super::catalog_value::MacField(bytes))
         }
@@ -410,7 +413,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
             let value = match pg_type {
                 // Use the SQL input functions for text so range and syntax errors
                 // have the same SQLSTATE as casts and COPY.
-                Type::MACADDR | Type::MACADDR8 | Type::LINE | Type::POINT | Type::MONEY | Type::PG_SNAPSHOT | Type::TXID_SNAPSHOT | Type::INTERVAL if !binary => {
+                Type::BIT | Type::VARBIT | Type::MACADDR | Type::MACADDR8 | Type::LINE | Type::POINT | Type::MONEY | Type::PG_SNAPSHOT | Type::TXID_SNAPSHOT | Type::INTERVAL if !binary => {
                     Some(text_parameter(ty.oid(), bytes)?)
                 }
                 Type::BOOL_ARRAY | Type::NUMERIC_ARRAY | Type::UUID_ARRAY | Type::TID_ARRAY | Type::INT8_ARRAY | Type::INT4_ARRAY | Type::INT2_ARRAY
@@ -468,6 +471,16 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                             .ok_or_else(|| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type uuid"))?
                     };
                     Some(ScalarValue::binary(id.as_bytes().as_slice().into()))
+                }
+                Type::BIT | Type::VARBIT => {
+                    let invalid = || error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid input for bit string");
+                    let (header, data) = bytes.split_first_chunk::<4>().ok_or_else(invalid)?;
+                    let len = usize::try_from(i32::from_be_bytes(*header)).map_err(|_| invalid())?;
+                    if data.len() != len.div_ceil(8) {
+                        return Err(invalid());
+                    }
+                    let bits: Vec<_> = (0..len).map(|i| b'0' + ((data[i / 8] >> (7 - i % 8)) & 1)).collect();
+                    Some(ScalarValue::binary(bits.into()))
                 }
                 Type::MACADDR | Type::MACADDR8 => {
                     let extended = pg_type == Type::MACADDR8;

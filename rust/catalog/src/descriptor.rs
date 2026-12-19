@@ -344,12 +344,15 @@ impl Attribute {
             ty
         } else {
             let expected = definition.sql_type.as_ref().ok_or(Error::InvalidCatalog)?;
+            // Numeric and bit-string bounds are carried by pg_attribute. Their
+            // storage kinds describe the carrier, not an occurrence's typmod.
+            let catalog_modifier = matches!(expected.oid(), Oid::NUMERIC | Oid::BIT | Oid::VARBIT);
             if ty.base_type().oid() != expected.oid()
-                || (!ty.base_type().is_decimal() && ty.base_type().typmod() != expected.typmod())
+                || (!catalog_modifier && ty.base_type().typmod() != expected.typmod())
             {
                 return Err(Error::InvalidCatalog);
             }
-            if !ty.is_domain() && (expected.is_lob() || expected.is_varbinary()) {
+            if !catalog_modifier && !ty.is_domain() && (expected.is_lob() || expected.is_varbinary()) {
                 if ty.collation_oid() == expected.collation_oid() {
                     expected.clone()
                 } else {

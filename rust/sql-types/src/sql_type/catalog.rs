@@ -62,6 +62,8 @@ impl Oid {
     pub fn declared(self, size: u32) -> Option<SqlType> {
         if matches!(self, Self::TIMESTAMP | Self::TIMESTAMPTZ) && size <= 6 {
             SqlType::from_catalog(self, size as i32, Oid::INVALID)
+        } else if matches!(self, Self::BIT | Self::VARBIT) {
+            SqlType::from_catalog(self, size.try_into().ok()?, Oid::INVALID)
         } else if matches!(self, Self::VARCHAR | Self::BPCHAR) {
             let typmod = i32::try_from(size).ok()?.checked_add(VAR_HEADER)?;
             SqlType::from_catalog(self, typmod, self.default_collation())
@@ -73,6 +75,7 @@ impl Oid {
 
 impl SqlType {
     pub const MAX_CHARACTERS: i32 = 10_485_760;
+    pub const MAX_BITS: i32 = 8 * Self::MAX_CHARACTERS;
 
     pub(crate) const fn unmodified(builtin: Oid) -> Self {
         Self(Repr::catalog(builtin, -1, builtin.default_collation()))
@@ -83,6 +86,7 @@ impl SqlType {
     pub fn from_catalog(oid: Oid, typmod: i32, collation: Oid) -> Option<Self> {
         let valid = match oid {
             Oid::TIMESTAMP | Oid::TIMESTAMPTZ => (-1..=6).contains(&typmod),
+            Oid::BIT | Oid::VARBIT => typmod == -1 || (1..=Self::MAX_BITS).contains(&typmod),
             Oid::NUMERIC => typmod == -1 || NumericSpec::from_typmod(typmod).is_some(),
             Oid::VARCHAR | Oid::BPCHAR => {
                 typmod == -1 || (VAR_HEADER + 1..=VAR_HEADER + Self::MAX_CHARACTERS).contains(&typmod)

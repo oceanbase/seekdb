@@ -410,6 +410,8 @@ impl Resolver<'_, '_> {
         if let Some(ty) = Oid::as_builtin(oid) {
             let m = typmod.unwrap_or(-1);
             return Ok(match ty {
+                Oid::BIT if typmod == Some(-1) => "\"bit\"".into(),
+                Oid::BIT | Oid::VARBIT if m >= 1 => format!("{}({m})", oid.display_name()),
                 Oid::BPCHAR if typmod == Some(-1) => "bpchar".into(),
                 Oid::VARCHAR | Oid::BPCHAR if m >= 4 => {
                     format!("{}({})", ty.display_name(), m - 4)

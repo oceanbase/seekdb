@@ -224,6 +224,9 @@ pub fn input_value(
     result: &SqlType,
 ) -> Result<ScalarValue, FunctionError> {
     let ty = result.oid();
+    if matches!(ty, Oid::BIT | Oid::VARBIT) {
+        return super::bits::input(&value, result, false);
+    }
     if let Some(width) = result.max_chars()
         .filter(|width| value.chars().skip(*width as usize).any(|ch| ch != ' '))
     {
@@ -326,6 +329,9 @@ fn render(
             let mut result = String::new();
             append_text(&mut result, bytes, collation, source)?;
             result
+        }
+        ScalarValueView::Binary { bytes, .. } if matches!(source, Oid::BIT | Oid::VARBIT) => {
+            std::str::from_utf8(bytes).map_err(|_| FunctionError::InvalidText)?.to_owned()
         }
         ScalarValueView::Binary { bytes, .. } if matches!(source, Oid::MACADDR | Oid::MACADDR8) => {
             sql_types::postgres::mac::MacAddress(bytes).to_string()
@@ -588,6 +594,10 @@ pub(crate) fn convert(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionEr
     } else {
         target
     };
+    if matches!(result.oid(), Oid::BIT | Oid::VARBIT) && call.arguments().len() == 3 {
+        return super::bits::coerce(call.value(0)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?.to_vec(),
+            result, call.value(2)?.as_i64()? == Some(1));
+    }
     // bpchar and varchar take an isExplicit argument. An implicit
     // coercion may discard only trailing spaces, never other characters.
     if let ([_, _, explicit], Some(limit)) = (call.arguments(), result.max_chars()) {
@@ -703,6 +713,18 @@ fn convert_representation(
                 FunctionError::Function(Box::new(sql_error::Diagnostic::error(state, message)))
             })?;
             Ok(text(clock.to_string()))
+        }
+        Oid::BIT if matches!(source, Oid::INT4 | Oid::INT8) => {
+            let n = value.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+            let width = result.typmod().max(1) as usize;
+            let bits: Vec<_> = (0..width).rev()
+                .map(|i| b'0' + ((n >> i.min(63)) & 1) as u8)
+                .collect();
+            Ok(ScalarValue::binary(bits.into()))
+        }
+        Oid::BIT | Oid::VARBIT => {
+            let raw = render(context, view, source)?;
+            super::bits::input(&raw, result, source != Oid::UNKNOWN)
         }
         Oid::MACADDR | Oid::MACADDR8 => {
             use sql_error::{Diagnostic, SqlState};
@@ -1049,6 +1071,14 @@ fn convert_representation(
                 .ok_or(FunctionError::InvalidProgram)?;
             let bigint = Oid::INT8.sql_type();
             let v = match view {
+                ScalarValueView::Binary { bytes, .. } if source == Oid::BIT => {
+                    if bytes.len() > integer.bits() as usize {
+                        return Err(range_error(target.display_name()));
+                    }
+                    let n = bytes.iter().fold(0i64, |n, b| (n << 1) | i64::from(b & 1));
+                    let n = if target == Oid::INT4 { i64::from(n as i32) } else { n };
+                    return Ok(ScalarValue::signed_integer(integer, n)?);
+                }
                 ScalarValueView::Binary { bytes, .. } => {
                     if bytes.len() > target.len_bytes() as usize {
                         return Err(FunctionError::IntegerDomainOutOfRange);

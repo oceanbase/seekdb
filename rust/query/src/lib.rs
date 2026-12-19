@@ -39,6 +39,7 @@ pub enum LiteralForm {
     Text,
     Hex,
     Decimal,
+    Bit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

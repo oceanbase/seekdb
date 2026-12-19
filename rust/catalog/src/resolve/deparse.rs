@@ -1266,6 +1266,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 match literal.form {
                     LiteralForm::Text => format!("'{}'", raw.replace('\'', "''")),
                     LiteralForm::Hex => format!("X'{raw}'"),
+                    LiteralForm::Bit => format!("'{raw}'::\"bit\""),
                     _ => raw.into(),
                 }
             }
@@ -1412,7 +1413,16 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     format!("'{}'::regclass", name.replace('\'', "''"))
                 }
                 Function::AssignmentCast | Function::CatalogCast { context: ::sql_types::postgres::routines::Coercion::Assignment, .. } => {
-                    self.expr(operands.first().ok_or(Error::InvalidCatalog)?)?
+                    let arg = operands.first().ok_or(Error::InvalidCatalog)?;
+                    let text = self.expr(arg)?;
+                    if matches!(result.oid(), Oid::BIT | Oid::VARBIT)
+                        && matches!(arg, Expr::Literal(l) if l.form == LiteralForm::Text)
+                    {
+                        let ty = self.resolver.format_type(result.oid(), Some(-1))?;
+                        format!("{text}::{ty}")
+                    } else {
+                        text
+                    }
                 }
                 Function::DomainCast(_) | Function::EnumCast(_) | Function::RecordInput(_) | Function::Cast | Function::CatalogCast { .. } => {
                     if let (true, Some(output), [Expr::Literal(l)]) = (self.pretty, self.resolver.literal_output, operands.as_ref()) {

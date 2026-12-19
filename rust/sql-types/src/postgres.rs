@@ -252,6 +252,8 @@ types! {
     UNKNOWN = 705, "unknown", -2;
     CIRCLE = 718, "circle", 24;
     MONEY = 790, "money", 8;
+    BIT = 1560, "bit", -1;
+    VARBIT = 1562, "varbit", -1;
     MACADDR = 829, "macaddr", 6;
     MACADDR8 = 774, "macaddr8", 8;
     INET = 869, "inet", -1;
@@ -493,6 +495,7 @@ impl Oid {
             Self::FLOAT4 => "real",
             Self::FLOAT8 => "double precision",
             Self::VARCHAR => "character varying",
+            Self::VARBIT => "bit varying",
             Self::BPCHAR => "character",
             _ => self.name(),
         }
@@ -512,6 +515,7 @@ impl Oid {
             Self::PG_NDISTINCT | Self::PG_DEPENDENCIES => "Z",
             Self::TXID_SNAPSHOT | Self::PG_SNAPSHOT | Self::MACADDR | Self::MACADDR8 | Self::UUID | Self::JSONB | Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::PG_LSN | Self::CID => "U",
             Self::CHAR | Self::PG_NODE_TREE => "Z",
+            Self::BIT | Self::VARBIT => "V",
             Self::NAME | Self::TEXT | Self::BPCHAR | Self::VARCHAR => "S",
             Self::INT2_VECTOR
             | Self::OID_VECTOR
@@ -529,6 +533,7 @@ impl Oid {
         matches!(
             self,
             Self::BOOL
+                | Self::VARBIT
                 | Self::TEXT
                 | Self::OID
                 | Self::INET

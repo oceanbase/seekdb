@@ -433,6 +433,32 @@ impl ToSqlText for LineField {
 }
 
 #[derive(Debug)]
+pub(super) struct BitField<'a>(pub &'a [u8]);
+
+impl ToSql for BitField<'_> {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        out.put_i32(i32::try_from(self.0.len())?);
+        for chunk in self.0.chunks(8) {
+            let bits = chunk.iter().fold(0u8, |a, b| (a << 1) | (b & 1));
+            out.put_u8(bits << (8 - chunk.len()));
+        }
+        Ok(IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        matches!(*ty, Type::BIT | Type::VARBIT)
+    }
+    to_sql_checked!();
+}
+
+impl ToSqlText for BitField<'_> {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+        out.put_slice(self.0);
+        Ok(IsNull::No)
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct MacField<'a>(pub &'a [u8]);
 
 impl ToSql for MacField<'_> {

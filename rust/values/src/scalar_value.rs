@@ -127,6 +127,10 @@ impl ScalarValue {
         if declaration.oid() == Oid::CHAR {
             return (bytes.len() == 1).then_some(()).ok_or(Error::TypeMismatch);
         }
+        if matches!(declaration.oid(), Oid::BIT | Oid::VARBIT)
+            && !bytes.iter().all(|b| matches!(b, b'0' | b'1')) {
+            return Err(Error::TypeMismatch);
+        }
         if matches!(declaration.oid(), Oid::UUID | Oid::MACADDR | Oid::MACADDR8)
             && bytes.len() != declaration.oid().len_bytes() as usize {
             return Err(Error::TypeMismatch);

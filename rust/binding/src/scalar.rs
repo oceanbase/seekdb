@@ -39,6 +39,7 @@ pub(crate) enum OperandInput<'sql> {
     InsertedColumn(&'sql [Node]),
     Constant(Expr),
     NumericOverflow(usize),
+    BitString(&'sql [u8], bool, usize),
     Parameter(usize),
     ViewVariable,
     BinaryOperator {
@@ -69,7 +70,7 @@ pub(crate) enum OperandInput<'sql> {
         options: Box<Self>,
     },
     MatchScore,
-    NamedCast(Box<Self>, Option<&'sql str>, &'sql str, &'sql [Node], usize, Option<usize>),
+    NamedCast(Box<Self>, Option<&'sql str>, &'sql str, &'sql [Node], usize, Option<usize>, Option<usize>),
     Call(Box<crate::function::CallInput<'sql>>),
     Collate {
         value: Box<Self>,
@@ -218,6 +219,10 @@ impl<'sql> OperandInput<'sql> {
                 };
                 return text_literal(bytes, collation, form).map(Self::Constant);
             }
+            if context.catalog_types && literal.kind == LiteralKind::Binary {
+                return Some(Self::BitString(literal.text,
+                    literal.binary_notation == parser::BinaryNotation::Hex, node.span().start));
+            }
             if literal.kind == LiteralKind::Binary && literal.charset.is_empty() {
                 let bytes = parser::decode_binary_literal(literal.text, literal.binary_notation);
                 return Some(Self::Constant(Expr::Literal(Box::new(
@@ -326,7 +331,7 @@ impl<'sql> OperandInput<'sql> {
         }
         if let Some((value, schema, name, params)) = node.named_cast() {
             let operand = Self::read_operand(value, context, depth + 1)?;
-            return Some(Self::NamedCast(Box::new(operand), schema, name, params, crate::boolean::offset(value), node.cast_offset()));
+            return Some(Self::NamedCast(Box::new(operand), schema, name, params, crate::boolean::offset(value), node.cast_offset(), node.cast_type_offset()));
         }
         if let Some(case) = CaseInput::read(node, context, depth) {
             return Some(Self::Case(Box::new(case)));
@@ -358,7 +363,7 @@ impl<'sql> OperandInput<'sql> {
 
     pub(crate) fn is_constant(&self) -> bool {
         match self {
-            Self::Constant(_) | Self::Parameter(_) => true,
+            Self::Constant(_) | Self::BitString(..) | Self::Parameter(_) => true,
             Self::BinaryOperator { schema: None, symbol, operands, .. } if *symbol != "||" => {
                 operands.iter().all(Self::is_constant)
             }
@@ -382,7 +387,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Call(call) => call.references_column(),
             Self::Predicate(predicate) => predicate.references_column(),
             Self::Row(items) => items.iter().any(Self::references_column),
-            Self::Constant(_) | Self::NumericOverflow(_) | Self::Parameter(_) | Self::ViewVariable | Self::Subquery(_) => false,
+            Self::Constant(_) | Self::BitString(..) | Self::NumericOverflow(_) | Self::Parameter(_) | Self::ViewVariable | Self::Subquery(_) => false,
         }
     }
 
@@ -449,6 +454,21 @@ impl<'sql> OperandInput<'sql> {
                     }
                     Err(error) => return Err(error.into()),
                 }
+            }
+            Self::BitString(bytes, hex, pos) => {
+                let digits = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
+                let raw = format!("{}{digits}", if *hex { 'x' } else { 'b' });
+                let value = match sql_function::conversion::postgres_input(raw, Oid::BIT, -1) {
+                    Ok(value) => value,
+                    Err(sql_function::FunctionError::Function(report)) => return Err(report.at_offset(*pos).into()),
+                    Err(_) => return Err(sql_error::invalid_row().into()),
+                };
+                let bytes = value.as_bytes().ok().flatten().ok_or_else(sql_error::invalid_row)?;
+                Expr::Literal(Box::new(crate::Literal {
+                    form: LiteralForm::Bit,
+                    return_type: Oid::BIT.sql_type(),
+                    bytes: bytes.into(),
+                }))
             }
             Self::NumericOverflow(pos) => return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "value overflows numeric format",
@@ -592,7 +612,7 @@ impl<'sql> OperandInput<'sql> {
                 }
                 return crate::overload::anonymous_record(fields).map(Some);
             }
-            Self::NamedCast(value, schema, name, modifiers, offset, cast_offset) => {
+            Self::NamedCast(value, schema, name, modifiers, offset, cast_offset, type_offset) => {
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
                 // An explicit target supplies the element type before unknown
                 // literals and parameters default to text, even for ARRAY[].
@@ -626,7 +646,7 @@ impl<'sql> OperandInput<'sql> {
                     }
                 }
                 let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
-                return crate::overload::explicit(catalog, value, *schema, name, modifiers, *offset)
+                return crate::overload::explicit(catalog, value, *schema, name, modifiers, *offset, *type_offset)
                     .map_err(|err| crate::diagnostic::locate(err, *cast_offset)).map(Some);
             }
             Self::BinaryOperator { schema, symbol, offset, operands } => {

@@ -594,7 +594,11 @@ peg::parser! {
             }
         rule hex_digit() = [b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F']
         rule binary_literal() -> Node
-            = start:position!() [b'x'|b'X'] "'" text:syntax_text(<$((hex_digit() hex_digit())*)>) "'" end:position!() _ {?
+            = enabled(mode.postgres) start:position!() prefix:$([b'b'|b'B'|b'x'|b'X']) "'" text:syntax_text(<$((!"'" [_])*)>) "'" end:position!() _ {?
+                let kind = if prefix.eq_ignore_ascii_case(b"x") { Kind::HexString } else { Kind::BitString };
+                Node::new(kind,vec![]).text(text.into()).expression(start,end)
+            }
+            / start:position!() [b'x'|b'X'] "'" text:syntax_text(<$((hex_digit() hex_digit())*)>) "'" end:position!() _ {?
                 Node::new(Kind::HexString,vec![]).text(text.into()).expression(start,end)
             }
             / enabled(!mode.postgres) start:position!() "0x" text:syntax_text(<$(hex_digit()+)>) !cont() end:position!() _ {?
@@ -2191,6 +2195,7 @@ peg::parser! {
             / kw("varbinary") { "varbinary" } / kw("binary") { "binary" }
             / kw("datetime") { "datetime" } / kw("timestamp") { "timestamp" }
             / kw("time") { "time" } / kw("date") { "date" } / kw("year") { "year" } / kw("json") { "json" }
+            / enabled(mode.postgres) kw("bit") kw("varying") { "varbit" }
             / kw("bit") { "bit" }
         rule type_size() -> Node = start:position!() text:syntax_text(<$([b'0'..=b'9']+)>) !cont() end:position!() _ {? Node::number(text, start, end) }
         rule fractional_type_size() -> Node
@@ -2238,6 +2243,7 @@ peg::parser! {
                 / kw("bigint") { "int8".into() } / kw("boolean") { "bool".into() }
                 / kw("real") { "float4".into() } / kw("double") kw("precision") { "float8".into() }
                 / kw("decimal") { "numeric".into() }
+                / kw("bit") kw("varying") { "varbit".into() }
                 / (kw("character") / kw("char")) kw("varying") { "varchar".into() }
                 / "\"char\"" _ { "\"char\"".into() }
                 / (kw("char") / kw("character")) { "char".into() }
@@ -2329,6 +2335,7 @@ peg::parser! {
                     "float4" => "float", "float8" => "double", "date" => "date", "timestamp" | "timestamptz" => "timestamp",
                     "int2" => "smallint", "int4" => "int", "int8" => "bigint",
                     "bool" => "bool", "varchar" => "varchar", "bpchar" => "char", "text" => "text",
+                    "bit" => "bit", "varbit" => "varbit",
                     _ => "named",
                 };
                 let reference = Node::new(Kind::TypeReference, schema.into_iter().collect()).text(name.text);
