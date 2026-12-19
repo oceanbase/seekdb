@@ -568,7 +568,7 @@ pub(crate) fn cast_type_oid(catalog: &dyn Builtins, schema: Option<&str>, name: 
 pub(crate) fn validate_literal(expr: &Expr, target: Oid, position: Option<usize>) -> error::Result<()> {
     if !matches!(target, Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8
         | Oid::OID | Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
-        | Oid::POINT | Oid::LINE | Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON | Oid::CIRCLE)
+        | Oid::MACADDR | Oid::MACADDR8 | Oid::POINT | Oid::LINE | Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON | Oid::CIRCLE)
     {
         return Ok(());
     }

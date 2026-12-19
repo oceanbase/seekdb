@@ -124,7 +124,7 @@ impl crate::IndexAccess {
             return Ok(classes.join(" "));
         }
         let class = match self {
-            Self::HashInt4 => OperatorClass::default_oid(self.oid(), Oid::INT4)
+            Self::HashScalar(input) => OperatorClass::default_oid(self.oid(), input)
                 .ok_or(Error::InvalidCatalog)?,
             Self::HashRecord => OperatorClass::default_oid(self.oid(), Oid::RECORD)
                 .ok_or(Error::InvalidCatalog)?,
@@ -320,8 +320,7 @@ impl Reader<'_> {
             let class = self.require::<OperatorClass>(entry.single_class()?)?;
             return match class.opcintype {
                 Oid::RECORD => Ok(crate::IndexAccess::HashRecord),
-                Oid::INT4 => Ok(crate::IndexAccess::HashInt4),
-                _ => Err(Error::InvalidCatalog),
+                ty => crate::IndexAccess::scalar_hash(ty).ok_or(Error::InvalidCatalog),
             };
         }
         if method == crate::opclass::SPGIST && entry.single_class()? == crate::opclass::SPGIST_TEXT_OPS {
@@ -499,7 +498,10 @@ fn attributes(id: Oid, method: Oid, parts: &[IndexPart], columns: &[Attribute]) 
                 attr.attcollation = *oid;
             }
             if method == crate::opclass::HASH && attr.atttypid != Oid::INT4 {
-                return Err(Error::UnsupportedConstraint);
+                crate::IndexAccess::scalar_hash(attr.atttypid).ok_or(Error::UnsupportedConstraint)?;
+                // The operator class keeps the source type. The physical
+                // index attribute is the 32-bit hash code.
+                attr = Attribute::computed(id, slot, &attr.attname, Oid::INT4.sql_type())?;
             }
             if method == crate::opclass::GIN && attr.atttypid < Oid(FIRST) {
                 let key = crate::opclass::index_key_type(method, attr.atttypid)

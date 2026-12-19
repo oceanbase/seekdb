@@ -32,6 +32,8 @@ macro_rules! casts {
 }
 
 casts! {
+    10199: MACADDR => MACADDR8, Implicit, procedure::MACADDR_TO_MACADDR8;
+    10200: MACADDR8 => MACADDR, Implicit, procedure::MACADDR8_TO_MACADDR;
     10000: INT8 => INT2, Assignment, procedure::INT2_FROM_INT8;
     10001: INT8 => INT4, Assignment, procedure::INT4_FROM_INT8;
     10002: INT8 => FLOAT4, Implicit, procedure::FLOAT4_FROM_INT8;

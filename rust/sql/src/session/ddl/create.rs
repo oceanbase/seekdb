@@ -308,8 +308,8 @@ impl Session {
                     (IndexMethod::Gin, Some(access)) => access,
                     (IndexMethod::Gin, None) if key.class.is_none() => catalog::IndexAccess::GinRecordArray,
                     (IndexMethod::Hash, None) => match key.plain_name {
-                        Some(name) if column(name, key.expression)?.column_type.sql_type.builtin()
-                            == Some(sql_types::Oid::INT4) => catalog::IndexAccess::HashInt4,
+                        Some(name) => column(name, key.expression)?.column_type.sql_type.builtin()
+                            .and_then(catalog::IndexAccess::scalar_hash).ok_or_else(sql_error::unsupported)?,
                         None if key.class.is_none() => catalog::IndexAccess::HashRecord,
                         _ => return Err(sql_error::unsupported()),
                     },

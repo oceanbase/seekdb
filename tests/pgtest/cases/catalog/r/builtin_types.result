@@ -22,12 +22,15 @@ oid	typname	typlen
 602	path	-1
 603	box	32
 604	polygon	-1
+628	line	24
 650	cidr	-1
 651	_cidr	-1
 700	float4	4
 701	float8	8
 718	circle	24
+774	macaddr8	8
 790	money	8
+829	macaddr	6
 869	inet	-1
 1000	_bool	-1
 1002	_char	-1

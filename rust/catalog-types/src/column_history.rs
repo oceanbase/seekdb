@@ -85,6 +85,8 @@ impl ColumnKind {
             Oid::PG_LSN => 17,
             Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGCLASS | Oid::REGTYPE | Oid::XID | Oid::CID => 10,
             Oid::UUID => 16,
+            Oid::MACADDR => 6,
+            Oid::MACADDR8 => 8,
             Oid::TID => 18,
             Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::JSONB | Oid::JSON | Oid::PG_NODE_TREE | Oid::VARCHAR | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::UUID_ARRAY | Oid::BOOL_ARRAY | Oid::NUMERIC_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY | Oid::TEXT_ARRAY | Oid::ACLITEM_ARRAY => u16::MAX.into(),
             _ => return None,

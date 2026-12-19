@@ -866,3 +866,23 @@ func TestLineBinary(t *testing.T) {
 		t.Fatalf("zero coefficients returned %v", bad.Err)
 	}
 }
+
+func TestMacBinary(t *testing.T) {
+	ctx, c := connect(t)
+	short := []byte{0, 1, 2, 253, 254, 255}
+	long := []byte{0, 1, 2, 255, 254, 253, 254, 255}
+	for _, tc := range []struct {
+		oid         uint32
+		name        string
+		input, want []byte
+	}{
+		{829, "macaddr", short, short},
+		{774, "macaddr8", long, long},
+		{774, "macaddr8", short, long},
+	} {
+		got := c.ExecParams(ctx, "SELECT $1::"+tc.name, [][]byte{tc.input}, []uint32{tc.oid}, []int16{1}, []int16{1}).Read()
+		if got.Err != nil || len(got.Rows) != 1 || !bytes.Equal(got.Rows[0][0], tc.want) {
+			t.Fatalf("binary %s for %x returned %x, error %v", tc.name, tc.input, got.Rows, got.Err)
+		}
+	}
+}

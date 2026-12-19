@@ -279,6 +279,9 @@ fn render(
             append_text(&mut result, bytes, collation, source)?;
             result
         }
+        ScalarValueView::Binary { bytes, .. } if matches!(source, Oid::MACADDR | Oid::MACADDR8) => {
+            sql_types::postgres::mac::MacAddress(bytes).to_string()
+        }
         ScalarValueView::Binary { bytes, .. } if source == Oid::UUID => {
             sql_types::postgres::Uuid::from_slice(bytes)
                 .map_err(|_| FunctionError::TypeMismatch)?
@@ -652,6 +655,33 @@ fn convert_representation(
                 FunctionError::Function(Box::new(sql_error::Diagnostic::error(state, message)))
             })?;
             Ok(text(clock.to_string()))
+        }
+        Oid::MACADDR | Oid::MACADDR8 => {
+            use sql_error::{Diagnostic, SqlState};
+            use sql_types::postgres::mac::{self, MacError};
+            let extended = target == Oid::MACADDR8;
+            let bytes = if matches!(source, Oid::MACADDR | Oid::MACADDR8) {
+                mac::resize(view.as_bytes()?.ok_or(FunctionError::TypeMismatch)?, extended)
+            } else {
+                let raw = render(context, view, source)?;
+                match mac::parse(&raw, extended) {
+                    Err(MacError::Octet) => return Err(FunctionError::Function(Box::new(
+                        Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+                            format!(r#"invalid octet value in "macaddr" value: "{raw}""#)),
+                    ))),
+                    other => other,
+                }
+            };
+            match bytes {
+                Ok(bytes) => Ok(ScalarValue::binary(bytes.into())),
+                Err(MacError::CannotShorten) => {
+                    let mut report = Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+                        "macaddr8 data out of range to convert to macaddr");
+                    report.hint = Some("Only addresses that have FF and FE as values in the 4th and 5th bytes from the left, for example xx:xx:xx:ff:fe:xx:xx:xx, are eligible to be converted from macaddr8 to macaddr.".into());
+                    Err(FunctionError::Function(Box::new(report)))
+                }
+                Err(_) => Err(FunctionError::InvalidText),
+            }
         }
         Oid::UUID if source == Oid::UUID => Ok(value),
         Oid::UUID => {

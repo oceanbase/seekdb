@@ -118,8 +118,8 @@ pub fn lookup<R: RowRead>(
             let values = std::slice::from_ref(value);
             tuple_range(read, Some(values), Some(values))?
         }
-        IndexEncoding::IntegerHash => {
-            let hash = row_format::integer_hash(signed()?);
+        IndexEncoding::ScalarHash => {
+            let hash = row_format::scalar_hash(value).map_err(|_| Error::Unsupported)?.ok_or(Error::Unsupported)?;
             return signed_range(read, hash, hash);
         }
         IndexEncoding::Signed => {let n=signed()?; return signed_range(read,n,n)},

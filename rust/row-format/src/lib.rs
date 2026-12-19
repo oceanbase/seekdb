@@ -26,7 +26,7 @@ pub enum IndexEncoding {
     TextPrefix,
     TextRange,
     ExclusionOps(sql_types::postgres::ExclusionOps),
-    IntegerHash,
+    ScalarHash,
     RecordHash,
     RecordArray,
     BigEndianPrefix,
@@ -60,7 +60,7 @@ pub struct IndexTarget {
 mod trigram;
 pub use trigram::like_trigram;
 mod keys;
-pub use keys::{integer_hash, append as append_key, CoveringKey, equality_key, not_distinct_key, KeyOrder, KeyPart, RecordKey, UniqueProbe};
+pub use keys::{scalar_hash, append as append_key, CoveringKey, equality_key, not_distinct_key, KeyOrder, KeyPart, RecordKey, UniqueProbe};
 mod expression;
 pub use expression::{RowExpression, RowTransform};
 mod codec;

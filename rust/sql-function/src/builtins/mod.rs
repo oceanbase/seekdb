@@ -20,6 +20,8 @@ pub(crate) use encoding::{convert_from, convert_to};
 mod xml;
 pub(crate) use xml::{xmlconcat2, xml_is_document};
 mod geometry;
+mod mac;
+pub(crate) use mac::mac_operation;
 mod integer_format;
 pub(crate) use integer_format::format_integer;
 pub(crate) use geometry::*;

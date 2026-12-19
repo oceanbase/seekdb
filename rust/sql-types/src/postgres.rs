@@ -139,6 +139,7 @@ impl DateStyle {
 pub mod identifier;
 pub mod record;
 mod money;
+pub mod mac;
 mod point;
 mod float;
 pub use float::FloatText;
@@ -247,6 +248,8 @@ types! {
     UNKNOWN = 705, "unknown", -2;
     CIRCLE = 718, "circle", 24;
     MONEY = 790, "money", 8;
+    MACADDR = 829, "macaddr", 6;
+    MACADDR8 = 774, "macaddr8", 8;
     INET = 869, "inet", -1;
     BOOL_ARRAY = 1000, "_bool", -1;
     CHAR_ARRAY = 1002, "_char", -1;
@@ -502,7 +505,7 @@ impl Oid {
             Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::DATE | Self::TIMESTAMP | Self::TIMESTAMPTZ => "D",
             Self::BOOL => "B",
             Self::PG_NDISTINCT | Self::PG_DEPENDENCIES => "Z",
-            Self::PG_SNAPSHOT | Self::UUID | Self::JSONB | Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::PG_LSN | Self::CID => "U",
+            Self::PG_SNAPSHOT | Self::MACADDR | Self::MACADDR8 | Self::UUID | Self::JSONB | Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::PG_LSN | Self::CID => "U",
             Self::CHAR | Self::PG_NODE_TREE => "Z",
             Self::NAME | Self::TEXT | Self::BPCHAR | Self::VARCHAR => "S",
             Self::INT2_VECTOR

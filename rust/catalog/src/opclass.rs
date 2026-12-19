@@ -36,7 +36,7 @@ pub enum IndexAccess {
     Gist,
     GistExclusion(sql_types::postgres::ExclusionOps),
     Spgist,
-    HashInt4,
+    HashScalar(Oid),
     HashRecord,
     GinRecordArray,
     GinIntArray,
@@ -47,13 +47,17 @@ pub enum IndexAccess {
 }
 
 impl IndexAccess {
+    pub fn scalar_hash(ty: Oid) -> Option<Self> {
+        matches!(ty, Oid::INT4 | Oid::MACADDR | Oid::MACADDR8).then_some(Self::HashScalar(ty))
+    }
+
     pub fn projected_encoding(self) -> Option<row_store::IndexEncoding> {
         match self {
             Self::GistExclusion(ops) => Some(row_store::IndexEncoding::ExclusionOps(ops)),
             Self::GinIntArray => Some(row_store::IndexEncoding::IntArray),
             Self::SpgistText => Some(row_store::IndexEncoding::TextPrefix),
             Self::BrinText => Some(row_store::IndexEncoding::TextRange),
-            Self::HashInt4 => Some(row_store::IndexEncoding::IntegerHash),
+            Self::HashScalar(_) => Some(row_store::IndexEncoding::ScalarHash),
             Self::HashRecord => Some(row_store::IndexEncoding::RecordHash),
             Self::GinRecordArray => Some(row_store::IndexEncoding::RecordArray),
             Self::GinPath => Some(row_store::IndexEncoding::JsonbPath),
@@ -68,7 +72,7 @@ impl IndexAccess {
             Self::Gist | Self::GistExclusion(_) => GIST,
             Self::Spgist | Self::SpgistText => SPGIST,
             Self::BrinText => BRIN,
-            Self::HashRecord | Self::HashInt4 => HASH,
+            Self::HashRecord | Self::HashScalar(_) => HASH,
             Self::GinIntArray | Self::GinRecordArray | Self::GinPath | Self::GinTrigram(_) => GIN,
         }
     }
@@ -107,6 +111,10 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
     (1970, BTREE, "float_ops"),
     (435, HASH, "date_ops"),
     (627, HASH, "array_ops"),
+    (1984, BTREE, "macaddr_ops"),
+    (1985, HASH, "macaddr_ops"),
+    (3371, BTREE, "macaddr8_ops"),
+    (3372, HASH, "macaddr8_ops"),
     (1974, BTREE, "network_ops"),
     (1988, BTREE, "numeric_ops"),
     (1976, BTREE, "integer_ops"),
@@ -142,6 +150,10 @@ const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
     (3124, BTREE, "int8_ops", 1976, Oid::INT8, true),
     (3125, BTREE, "numeric_ops", 1988, Oid::NUMERIC, true),
     (10067, BTREE, "uuid_ops", 2968, Oid::UUID, true),
+    (10024, BTREE, "macaddr_ops", 1984, Oid::MACADDR, true),
+    (10025, HASH, "macaddr_ops", 1985, Oid::MACADDR, true),
+    (10026, BTREE, "macaddr8_ops", 3371, Oid::MACADDR8, true),
+    (10027, HASH, "macaddr8_ops", 3372, Oid::MACADDR8, true),
     (10015, BTREE, "inet_ops", 1974, Oid::INET, true),
     (10009, BTREE, "cidr_ops", 1974, Oid::INET, false),
     (3126, BTREE, "text_ops", 1994, Oid::TEXT, true),

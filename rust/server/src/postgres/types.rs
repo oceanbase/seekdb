@@ -342,6 +342,9 @@ fn encode_value(
                 TextOutput::Plain => encoder.encode_field(&text),
             }
         }
+        ScalarValueView::Binary { bytes, .. } if matches!(oid, Oid::MACADDR | Oid::MACADDR8) => {
+            encoder.encode_field(&super::catalog_value::MacField(bytes))
+        }
         ScalarValueView::Binary { bytes, .. } if oid == Oid::UUID => {
             let id = sql_types::postgres::Uuid::from_slice(bytes).map_err(|_| sql_error::invalid_row())?;
             encoder.encode_field(&super::catalog_value::UuidField(id))
@@ -401,7 +404,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
             let value = match pg_type {
                 // Use the SQL input functions for text so range and syntax errors
                 // have the same SQLSTATE as casts and COPY.
-                Type::LINE | Type::POINT | Type::MONEY | Type::PG_SNAPSHOT | Type::INTERVAL if !binary => {
+                Type::MACADDR | Type::MACADDR8 | Type::LINE | Type::POINT | Type::MONEY | Type::PG_SNAPSHOT | Type::INTERVAL if !binary => {
                     Some(text_parameter(ty.oid(), bytes)?)
                 }
                 Type::BOOL_ARRAY | Type::NUMERIC_ARRAY | Type::UUID_ARRAY | Type::TID_ARRAY | Type::INT8_ARRAY | Type::INT4_ARRAY | Type::INT2_ARRAY
@@ -459,6 +462,15 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                             .ok_or_else(|| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type uuid"))?
                     };
                     Some(ScalarValue::binary(id.as_bytes().as_slice().into()))
+                }
+                Type::MACADDR | Type::MACADDR8 => {
+                    let extended = pg_type == Type::MACADDR8;
+                    if !extended && bytes.len() != 6 {
+                        return Err(error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid input for macaddr"));
+                    }
+                    let addr = sql_types::postgres::mac::resize(bytes, extended)
+                        .map_err(|_| error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid input for macaddr8"))?;
+                    Some(ScalarValue::binary(addr.into()))
                 }
                 Type::LINE => {
                     let ([a, b, c], []) = bytes.as_chunks::<8>() else {

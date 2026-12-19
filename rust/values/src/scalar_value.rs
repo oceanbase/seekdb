@@ -125,7 +125,8 @@ impl ScalarValue {
         if declaration.oid() == Oid::CHAR {
             return (bytes.len() == 1).then_some(()).ok_or(Error::TypeMismatch);
         }
-        if declaration.oid() == sql_types::Oid::UUID && bytes.len() != 16 {
+        if matches!(declaration.oid(), Oid::UUID | Oid::MACADDR | Oid::MACADDR8)
+            && bytes.len() != declaration.oid().len_bytes() as usize {
             return Err(Error::TypeMismatch);
         }
         if declaration

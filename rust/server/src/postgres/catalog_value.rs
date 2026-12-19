@@ -404,3 +404,25 @@ impl ToSqlText for LineField {
         Ok(IsNull::No)
     }
 }
+
+#[derive(Debug)]
+pub(super) struct MacField<'a>(pub &'a [u8]);
+
+impl ToSql for MacField<'_> {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        out.put_slice(self.0);
+        Ok(IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        matches!(*ty, Type::MACADDR | Type::MACADDR8)
+    }
+    to_sql_checked!();
+}
+
+impl ToSqlText for MacField<'_> {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+        out.put_slice(sql_types::postgres::mac::MacAddress(self.0).to_string().as_bytes());
+        Ok(IsNull::No)
+    }
+}

@@ -66,8 +66,13 @@ impl RowCodec {
 
 /// Stable bucket used by both index maintenance and point scans.
 /// The executor rechecks equality for every row in the bucket.
-pub fn integer_hash(value: i64) -> i64 {
-    i64::from(sql_types::postgres::hash_bytes_extended(&value.to_be_bytes(), 0) as u32)
+pub fn scalar_hash(value: &ScalarValue) -> Result<Option<i64>, Error> {
+    let hash = |bytes: &[u8]| i64::from(sql_types::postgres::hash_bytes_extended(bytes, 0) as u32);
+    if let Ok(integer) = value.as_i64() {
+        Ok(integer.map(|n| hash(&n.to_be_bytes())))
+    } else {
+        Ok(value.as_bytes().map_err(|_| Error::InvalidRow)?.map(hash))
+    }
 }
 
 impl IndexTarget {
@@ -151,13 +156,13 @@ impl IndexTarget {
             key.extend_from_slice(primary);
             return Ok(storage_row::IndexRows::from_buf([storage_row::IndexRow::key_only(key)]));
         }
-        if self.encoding == super::IndexEncoding::IntegerHash {
+        if self.encoding == super::IndexEncoding::ScalarHash {
             let [KeyPart::Column(slot, _)] = self.parts.as_slice() else {
                 return Err(Error::InvalidRow);
             };
-            let value = row.get(*slot).ok_or(Error::InvalidRow)?.as_i64().map_err(|_| Error::InvalidRow)?;
-            let Some(value) = value else { return Ok(Default::default()) };
-            let mut key = super::key(integer_hash(value)).to_vec();
+            let field = row.get(*slot).ok_or(Error::InvalidRow)?;
+            let Some(hash) = scalar_hash(field)? else { return Ok(Default::default()) };
+            let mut key = super::key(hash).to_vec();
             key.extend_from_slice(primary);
             return Ok(storage_row::IndexRows::from_buf([storage_row::IndexRow::key_only(key)]));
         }
