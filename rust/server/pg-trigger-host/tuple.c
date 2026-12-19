@@ -28,14 +28,10 @@
  * catalog-free descriptor builder for the physical storage classes, then
  * restore the actual type identity before making a tuple or slot.
  */
-static void
-read_attribute(StringInfo input, TupleDesc desc, int index, Oid relid)
+static Oid
+storage_type(Oid type)
 {
-    const char *name = pq_getmsgrawstring(input);
-    Oid type = pq_getmsgint(input, 4);
-    int32 typmod = pq_getmsgint(input, 4);
     Oid storage;
-    Form_pg_attribute attr;
 
     switch (type)
     {
@@ -60,8 +56,27 @@ read_attribute(StringInfo input, TupleDesc desc, int index, Oid relid)
             break;
         default:
             ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-                            errmsg("unsupported C trigger column type %u", type)));
+                            errmsg("unsupported PostgreSQL datum type %u", type)));
     }
+    return storage;
+}
+
+bool
+scalar_by_value(Oid type)
+{
+    return storage_type(type) != TEXTOID;
+}
+
+static void
+read_attribute(StringInfo input, TupleDesc desc, int index, Oid relid)
+{
+    const char *name = pq_getmsgrawstring(input);
+    Oid type = pq_getmsgint(input, 4);
+    int32 typmod = pq_getmsgint(input, 4);
+    Oid storage;
+    Form_pg_attribute attr;
+
+    storage = storage_type(type);
     TupleDescInitBuiltinEntry(desc, index + 1, name, storage, typmod, 0);
     attr = TupleDescAttr(desc, index);
     attr->attrelid = relid;
@@ -79,6 +94,47 @@ read_attribute(StringInfo input, TupleDesc desc, int index, Oid relid)
 
 /* Fixed-width values travel as big-endian 64-bit words, including float
  * bits. Varlena payloads do not carry a PostgreSQL or engine header. */
+Datum
+read_datum(StringInfo input, bool byval, bool *isnull)
+{
+    *isnull = pq_getmsgbyte(input);
+    if (*isnull)
+        return (Datum) 0;
+    if (byval)
+        return Int64GetDatum(pq_getmsgint64(input));
+    else
+    {
+        int len = pq_getmsgint(input, 4);
+        const char *bytes = pq_getmsgbytes(input, len);
+
+        return PointerGetDatum(cstring_to_text_with_len(bytes, len));
+    }
+}
+
+void
+send_datum(StringInfo output, Oid type, bool byval, Datum value, bool isnull)
+{
+    pq_sendbyte(output, isnull);
+    if (isnull)
+        return;
+    if (byval)
+    {
+        /* Heap access sign-extends some four-byte datums. */
+        if (type == OIDOID || type == FLOAT4OID)
+            pq_sendint64(output, DatumGetUInt32(value));
+        else
+            pq_sendint64(output, DatumGetInt64(value));
+    }
+    else
+    {
+        struct varlena *v = PG_DETOAST_DATUM_PACKED(value);
+        int len = VARSIZE_ANY_EXHDR(v);
+
+        pq_sendint32(output, len);
+        pq_sendbytes(output, VARDATA_ANY(v), len);
+    }
+}
+
 static HeapTuple
 read_tuple(StringInfo input, Relation rel, TupleTableSlot **slot)
 {
@@ -91,18 +147,7 @@ read_tuple(StringInfo input, Relation rel, TupleTableSlot **slot)
     {
         Form_pg_attribute attr = TupleDescAttr(desc, i);
 
-        nulls[i] = pq_getmsgbyte(input);
-        if (nulls[i])
-            continue;
-        if (attr->attbyval)
-            values[i] = Int64GetDatum(pq_getmsgint64(input));
-        else
-        {
-            int len = pq_getmsgint(input, 4);
-            const char *bytes = pq_getmsgbytes(input, len);
-
-            values[i] = PointerGetDatum(cstring_to_text_with_len(bytes, len));
-        }
+        values[i] = read_datum(input, attr->attbyval, &nulls[i]);
     }
 
     tuple = heap_form_tuple(desc, values, nulls);
@@ -127,25 +172,7 @@ send_tuple(StringInfo output, TupleDesc desc, HeapTuple tuple)
     {
         Form_pg_attribute attr = TupleDescAttr(desc, i);
 
-        pq_sendbyte(output, nulls[i]);
-        if (nulls[i])
-            continue;
-        if (attr->attbyval)
-        {
-            /* Heap access sign-extends some four-byte datums. */
-            if (attr->atttypid == OIDOID || attr->atttypid == FLOAT4OID)
-                pq_sendint64(output, DatumGetUInt32(values[i]));
-            else
-                pq_sendint64(output, DatumGetInt64(values[i]));
-        }
-        else
-        {
-            struct varlena *v = PG_DETOAST_DATUM_PACKED(values[i]);
-            int len = VARSIZE_ANY_EXHDR(v);
-
-            pq_sendint32(output, len);
-            pq_sendbytes(output, VARDATA_ANY(v), len);
-        }
+        send_datum(output, attr->atttypid, attr->attbyval, values[i], nulls[i]);
     }
 }
 

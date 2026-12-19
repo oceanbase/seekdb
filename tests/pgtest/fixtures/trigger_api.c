@@ -90,3 +90,28 @@ interrupt_row(PG_FUNCTION_ARGS)
     ereport(ERROR, (errcode(ERRCODE_CHECK_VIOLATION), errmsg("invalid label")));
     PG_RETURN_POINTER(NULL);
 }
+
+PG_FUNCTION_INFO_V1(checked_identity);
+PG_FUNCTION_INFO_V1(optional_add);
+
+Datum
+checked_identity(PG_FUNCTION_ARGS)
+{
+    if (get_fn_expr_argtype(fcinfo->flinfo, 0) != get_fn_expr_rettype(fcinfo->flinfo))
+        elog(ERROR, "unexpected polymorphic result type");
+    PG_RETURN_DATUM(PG_GETARG_DATUM(0));
+}
+
+Datum
+optional_add(PG_FUNCTION_ARGS)
+{
+    int64 a = PG_ARGISNULL(0) ? 0 : PG_GETARG_INT32(0);
+    int64 b = PG_ARGISNULL(1) ? 0 : PG_GETARG_INT32(1);
+
+    if (PG_ARGISNULL(0) && PG_ARGISNULL(1))
+        PG_RETURN_NULL();
+    if (a + b > PG_INT32_MAX || a + b < PG_INT32_MIN)
+        ereport(ERROR, (errcode(ERRCODE_NUMERIC_VALUE_OUT_OF_RANGE),
+                        errmsg("sum outside int32")));
+    PG_RETURN_INT32((int32) (a + b));
+}

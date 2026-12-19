@@ -389,13 +389,18 @@ impl<'a> Lowering<'a> {
                 }
                 let arguments = operands.iter().map(|arg| self.expression(arg)).collect::<Result<_, _>>()?;
                 let query::FunctionBody::Expression(expr) = &def.body else {
+                    use sql_types::postgres::routines::SessionFunction;
+                    let function = if matches!(def.body, query::FunctionBody::Native { .. }) {
+                        let element = def.args.iter().zip(operands.iter())
+                            .find(|(ty, _)| ty.oid() == Oid::ANYELEMENT)
+                            .and_then(|(_, arg)| arg.sql_type()).map(|ty| ty.oid());
+                        SessionFunction::Native { oid: def.oid, strict: def.strict, element }
+                    } else {
+                        SessionFunction::Block { oid: def.oid, strict: def.strict, returns_set: def.returns_set }
+                    };
                     return Self::build(
                         PhysicalExprKind::SessionCall {
-                            function: sql_types::postgres::routines::SessionFunction::Block {
-                                oid: def.oid,
-                                strict: def.strict,
-                                returns_set: def.returns_set,
-                            },
+                            function,
                             arguments,
                         },
                         result_type,

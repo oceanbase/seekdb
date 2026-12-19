@@ -281,6 +281,13 @@ impl Session {
             outputs.push((std::str::from_utf8(name)?.to_string(), ty));
         }
         let result = match declared {
+            Some(Oid::ANYELEMENT) if body.language_c && outputs.is_empty() => {
+                if !args.iter().any(|ty| ty.oid() == Oid::ANYELEMENT) {
+                    return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
+                        "cannot determine result data type").into());
+                }
+                Oid::ANYELEMENT.sql_type()
+            }
             Some(Oid::VOID) if body.plpgsql && !body.returns_set && outputs.is_empty() => Oid::VOID.sql_type(),
             Some(Oid::RECORD) if body.plpgsql && body.returns_set && outputs.len() >= 2 => Oid::RECORD.sql_type(),
             _ if !outputs.is_empty() => return Err(sql_error::unsupported()),
@@ -400,20 +407,32 @@ impl Session {
         } else {
             None
         };
+        let mut native = None;
+        let mut source = body.source;
         let scalar = if body.language_c {
             if !self.execution_settings().superuser() {
                 return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                     "permission denied for language c").into());
             }
-            // Native compatibility exports are statically linked. Never open
-            // a client-supplied path or execute a foreign ABI.
+            // The built-in path operator is statically linked. Other C routines
+            // must pass validation by the configured PostgreSQL host.
             let module = std::path::Path::new(std::str::from_utf8(body.source)?)
                 .file_name().and_then(|s| s.to_str());
             let inputs = args.iter().map(|t| t.oid()).collect::<Vec<_>>();
             match (module, syntax.name.table.as_text(), inputs.as_slice(), result.oid()) {
                 (Some("regress.so" | "regress.dylib"), b"interpt_pp", [Oid::PATH, Oid::PATH], Oid::POINT)
-                    if body.strict && !body.returns_set =>
+                    if body.symbol.is_none() && body.strict && !body.returns_set =>
                     Some(b"SELECT pg_catalog.path_intersection_point($1, $2)".to_vec()),
+                _ if !body.returns_set => {
+                    source = body.symbol.unwrap_or(syntax.name.table.as_text());
+                    let library = std::str::from_utf8(body.source)?;
+                    self.validate_native_scalar(ddl.storage().transaction(), library,
+                        std::str::from_utf8(source)?, &args, &result, body.strict)?;
+                    native = Some(query::FunctionBody::Native {
+                        result: result.oid(), library: library.to_owned(),
+                    });
+                    None
+                }
                 _ => return Err(sql_error::unsupported()),
             }
         } else if body.internal {
@@ -470,13 +489,13 @@ impl Session {
         } else {
             None
         };
-        let query_body = !body.plpgsql && !body.returns_set && result.builtin().is_some()
+        let query_body = !body.language_c && !body.plpgsql && !body.returns_set && result.builtin().is_some()
             && parser::parse(body.source, crate::statement::postgres_mode(self.compile_settings()),
                 parser::ParseMode::Sql, parser::StackBounds { low: 0, high: usize::MAX }).ok().is_some_and(|p| {
                     p.root().as_query().is_some_and(|query| !query.sources().is_empty()
                         || query.projections().any(|item| item.node().contains_subquery()))
                 });
-        let value = if query_body {
+        let value = if let Some(native) = native { native } else if query_body {
             let tx = ddl.storage().transaction();
             let access = crate::session::Access {
                 statement: None,
@@ -584,6 +603,7 @@ impl Session {
                 internal: body.internal,
                 strict: body.strict,
                 leakproof: body.leakproof,
+                parallel: body.parallel,
                 cost,
                 notices,
                 args,
@@ -591,7 +611,7 @@ impl Session {
                 result,
                 returns_set: body.returns_set,
                 volatility,
-                source: std::str::from_utf8(body.source)
+                source: std::str::from_utf8(source)
                     .map_err(|_| sql_error::syntax())?
                     .into(),
                 body: value,

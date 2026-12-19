@@ -325,6 +325,20 @@ fn sql_call(
 ) -> error::Result<Expr> {
     catalog.require_execute(def.oid)?;
     let supplied = values.len();
+    let mut element = None;
+    if matches!(def.body, query::FunctionBody::Native { .. }) {
+        for (arg, ty) in values.iter().zip(&def.args) {
+            if ty.oid() == Oid::ANYELEMENT {
+                let actual = Some(arg.argument_type()).filter(|t| t.oid() != Oid::UNKNOWN)
+                    .ok_or_else(|| Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                        "could not determine polymorphic type because input has type unknown"))?;
+                if element.replace(actual.clone()).is_some_and(|t| t.oid() != actual.oid()) {
+                    return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                        "arguments declared anyelement are not all alike").into());
+                }
+            }
+        }
+    }
     let mut operands = values
         .into_iter()
         .zip(&def.args)
@@ -336,7 +350,7 @@ fn sql_call(
     let defaults = def.omitted_arguments(supplied).ok_or_else(sql_error::unsupported)?;
     let body = match &def.body {
         query::FunctionBody::Expression(expr) => Some(expr.as_ref()),
-        query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. } => None,
+        query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. } | query::FunctionBody::Native { .. } => None,
     };
     for expr in defaults.iter().chain(body) {
         for oid in expr.called_functions() {
@@ -344,7 +358,11 @@ fn sql_call(
         }
     }
     operands.extend_from_slice(defaults);
-    let result = def.result.clone();
+    let result = if def.result.oid() == Oid::ANYELEMENT {
+        element.ok_or_else(sql_error::unsupported)?
+    } else {
+        def.result.clone()
+    };
     Ok(Expr::Call {
         function: Function::Sql { oid: def.oid, supplied },
         return_type: result,

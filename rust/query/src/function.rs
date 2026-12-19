@@ -85,6 +85,8 @@ pub enum FunctionBody {
     Expression(Box<crate::Expr>),
     /// Scalar LANGUAGE SQL with a FROM clause. Rebind prosrc on invocation.
     SqlQuery { result: Oid },
+    /// A PostgreSQL V1 entry point. The link symbol is stored in prosrc.
+    Native { result: Oid, library: String },
     /// The PL/pgSQL program in prosrc is parsed and bound at execution.
     Block { result: Oid, outputs: Vec<(String, Oid)> },
 }
@@ -93,7 +95,7 @@ impl FunctionBody {
     pub fn sql_type(&self) -> Option<sql_types::SqlType> {
         match self {
             Self::Expression(expr) => expr.try_return_type().cloned(),
-            Self::SqlQuery { result } => result.as_builtin().map(Oid::sql_type),
+            Self::SqlQuery { result } | Self::Native { result, .. } => result.as_builtin().map(Oid::sql_type),
             Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type).or_else(|| SqlType::composite(*result)),
         }
     }

@@ -61,6 +61,47 @@ invoke(StringInfo input, StringInfo output, FmgrInfo *info)
     }
 }
 
+/* Give V1 extensions access to concrete argument types through
+ * get_fn_expr_argtype(), even for a polymorphic SQL declaration. */
+static void
+invoke_scalar(StringInfo input, StringInfo output, FmgrInfo *info)
+{
+    FuncExpr *expr = makeNode(FuncExpr);
+    FunctionCallInfo fcinfo;
+    Datum result;
+    bool byval;
+
+    info->fn_oid = pq_getmsgint(input, 4);
+    expr->funcid = info->fn_oid;
+    expr->funcresulttype = pq_getmsgint(input, 4);
+    byval = scalar_by_value(expr->funcresulttype);
+    info->fn_strict = pq_getmsgbyte(input);
+    info->fn_nargs = pq_getmsgint(input, 2);
+    if (info->fn_nargs < 0 || info->fn_nargs > FUNC_MAX_ARGS)
+        elog(ERROR, "invalid scalar argument count");
+    info->fn_expr = (Node *) expr;
+    fcinfo = palloc0(SizeForFunctionCallInfo(info->fn_nargs));
+    InitFunctionCallInfoData(*fcinfo, info, info->fn_nargs, InvalidOid, NULL, NULL);
+    for (int i = 0; i < info->fn_nargs; i++)
+    {
+        Param *param = makeNode(Param);
+
+        param->paramkind = PARAM_EXTERN;
+        param->paramid = i + 1;
+        param->paramtype = pq_getmsgint(input, 4);
+        param->paramtypmod = -1;
+        expr->args = lappend(expr->args, param);
+        fcinfo->args[i].value = read_datum(input, scalar_by_value(param->paramtype),
+                                           &fcinfo->args[i].isnull);
+        if (info->fn_strict && fcinfo->args[i].isnull)
+            elog(ERROR, "null passed to strict scalar function");
+    }
+    pq_getmsgend(input);
+    result = FunctionCallInvoke(fcinfo);
+    pq_sendbyte(output, 'F');
+    send_datum(output, expr->funcresulttype, byval, result, fcinfo->isnull);
+}
+
 static void
 dispatch(StringInfo input, StringInfo output, const char *library, const char *symbol)
 {
@@ -68,8 +109,13 @@ dispatch(StringInfo input, StringInfo output, const char *library, const char *s
     void *handle;
     int op;
 
-    if (memcmp(pq_getmsgbytes(input, 4), "PGT1", 4) != 0)
-        elog(ERROR, "wrong trigger protocol version");
+    const char *tag = pq_getmsgbytes(input, 4);
+    bool scalar = memcmp(tag, "PGF1", 4) == 0;
+
+    if (scalar)
+        (void) pq_getmsgrawstring(input); /* signature checked by server */
+    else if (memcmp(tag, "PGT1", 4) != 0)
+        elog(ERROR, "wrong host protocol version");
     op = pq_getmsgbyte(input);
     info.fn_addr = (PGFunction) load_external_function(library, symbol, true, &handle);
     (void) fetch_finfo_record(handle, symbol);
@@ -80,7 +126,14 @@ dispatch(StringInfo input, StringInfo output, const char *library, const char *s
             pq_getmsgend(input);
             pq_sendbyte(output, 'V');
             break;
+        case 'F':
+            if (!scalar)
+                elog(ERROR, "expected a scalar request");
+            invoke_scalar(input, output, &info);
+            break;
         case 'T':
+            if (scalar)
+                elog(ERROR, "expected a trigger request");
             invoke(input, output, &info);
             break;
         default:

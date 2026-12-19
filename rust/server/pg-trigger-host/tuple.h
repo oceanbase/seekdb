@@ -18,3 +18,6 @@
 
 extern void read_trigger_data(StringInfo input, TriggerData *data);
 extern void send_tuple(StringInfo output, TupleDesc desc, HeapTuple tuple);
+extern bool scalar_by_value(Oid type);
+extern Datum read_datum(StringInfo input, bool byval, bool *isnull);
+extern void send_datum(StringInfo output, Oid type, bool byval, Datum value, bool isnull);

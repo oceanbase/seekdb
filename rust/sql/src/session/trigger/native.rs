@@ -48,7 +48,11 @@ impl Session {
         let host = self.native_host.as_ref().ok_or_else(|| {
             Diagnostic::error(
                 SqlState::FEATURE_NOT_SUPPORTED,
-                "C trigger host is not configured",
+                if input.starts_with(b"PGF1") {
+                    "C scalar host is not configured"
+                } else {
+                    "C trigger host is not configured"
+                },
             )
         })?;
         let probe = self.cancellation_probe();
@@ -69,6 +73,76 @@ impl Session {
             .into());
         }
         Ok(output)
+    }
+
+    pub(in crate::session) fn validate_native_scalar(
+        &self,
+        tx: &Transaction,
+        library: &str,
+        symbol: &str,
+        args: &[SqlType],
+        result: &SqlType,
+        strict: bool,
+    ) -> error::Result<()> {
+        if args.len() > 100
+            || args
+                .iter()
+                .chain([result])
+                .any(|ty| ty.oid() != Oid::ANYELEMENT && !scalar_type(ty.oid()))
+        {
+            return Err(sql_error::unsupported());
+        }
+        let mut input = scalar_header(args, result, strict);
+        input.push(b'V');
+        if self.call_host(tx, library, symbol, &input)? != b"V" {
+            return Err(protocol_error());
+        }
+        Ok(())
+    }
+
+    pub(in crate::session) fn native_scalar(
+        &self,
+        tx: &Transaction,
+        symbol: &str,
+        def: &query::SqlFunction,
+        element: Option<Oid>,
+        args: &[ScalarValue],
+    ) -> error::Result<ScalarValue> {
+        let query::FunctionBody::Native { library, .. } = &def.body else {
+            return Err(sql_error::invalid_row());
+        };
+        if def.args.len() != args.len() {
+            return Err(sql_error::invalid_row());
+        }
+        let resolve = |ty: &SqlType| {
+            if ty.oid() == Oid::ANYELEMENT {
+                element
+                    .filter(|oid| scalar_type(*oid))
+                    .map(Oid::sql_type)
+                    .ok_or_else(sql_error::unsupported)
+            } else {
+                Ok(ty.clone())
+            }
+        };
+        let result = resolve(&def.result)?;
+        let mut input = scalar_header(&def.args, &def.result, def.strict);
+        input.push(b'F');
+        input.extend(def.oid.0.to_be_bytes());
+        input.extend(result.oid().0.to_be_bytes());
+        input.push(def.strict as u8);
+        input.extend((args.len() as u16).to_be_bytes());
+        for (arg, ty) in args.iter().zip(&def.args) {
+            let ty = resolve(ty)?;
+            input.extend(ty.oid().0.to_be_bytes());
+            write_value(&mut input, &ty, arg)?;
+        }
+        let output = self.call_host(tx, library, symbol, &input)?;
+        let mut bytes = output.strip_prefix(b"F").ok_or_else(protocol_error)?;
+        let value = read_value(&result, &mut bytes)?;
+        if !bytes.is_empty() {
+            return Err(protocol_error());
+        }
+        Ok(value)
     }
 
     pub(in crate::session) fn validate_native_trigger(
@@ -114,6 +188,35 @@ impl Session {
             _ => Err(protocol_error()),
         }
     }
+}
+
+fn scalar_type(oid: Oid) -> bool {
+    matches!(
+        oid,
+        Oid::BOOL
+            | Oid::INT2
+            | Oid::INT4
+            | Oid::INT8
+            | Oid::OID
+            | Oid::FLOAT4
+            | Oid::FLOAT8
+            | Oid::TEXT
+            | Oid::BYTEA
+            | Oid::VARCHAR
+            | Oid::BPCHAR
+    )
+}
+
+// Authorize the declared ABI, including the null contract, on both CREATE
+// and execution. Polymorphic arguments travel with concrete OIDs at call time.
+fn scalar_header(args: &[SqlType], result: &SqlType, strict: bool) -> Vec<u8> {
+    let mode = if strict { "strict" } else { "nullable" };
+    let types = args
+        .iter()
+        .map(|ty| ty.oid().0.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("PGF1{mode}({types})={}\0", result.oid().0).into_bytes()
 }
 
 fn visible(table: Target<'_>) -> impl Iterator<Item = (usize, &Column)> {

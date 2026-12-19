@@ -158,6 +158,9 @@ impl Resolver<'_, '_> {
                 p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || !notices.is_empty()))
             || matches!(&body, query::FunctionBody::SqlQuery { .. } if
                 p.prolang != Proc::SQL || p.proretset != 0 || !notices.is_empty())
+            || matches!(&body, query::FunctionBody::Native { .. }) != (p.prolang == Proc::C)
+            || matches!(&body, query::FunctionBody::Native { library, .. } if
+                library.is_empty() || Some(library) != p.probin.as_ref() || p.proretset != 0 || !notices.is_empty())
             || args.len() as i64 != p.pronargs
             || body.sql_type().is_none_or(|ty| ty.oid() != p.prorettype)
         {

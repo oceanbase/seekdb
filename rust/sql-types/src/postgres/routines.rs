@@ -166,6 +166,7 @@ pub enum SessionFunction {
     Unnest(Oid),
     CurrentSchemas,
     Block { oid: Oid, strict: bool, returns_set: bool },
+    Native { oid: Oid, strict: bool, element: Option<Oid> },
     ToJson(Option<Oid>),
     StartsWith,
     Replace,
@@ -294,7 +295,7 @@ impl SessionFunction {
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::ViewPredicate(_) | Self::ArrayPosition(_) | Self::StringToArray | Self::JsonBuildObject | Self::JsonBuildArray | Self::DomainInput(_) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. })
+        !matches!(self, Self::ViewPredicate(_) | Self::ArrayPosition(_) | Self::StringToArray | Self::JsonBuildObject | Self::JsonBuildArray | Self::DomainInput(_) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::Native { strict: false, .. })
     }
 }
 

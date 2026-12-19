@@ -26,6 +26,7 @@ pub enum FunctionChange<'a> {
 pub struct FunctionDefinition {
     pub cost: f32,
     pub leakproof: bool,
+    pub parallel: &'static str,
     pub kind: sql_types::postgres::routines::ProcedureKind,
     pub defaults: Vec<query::Expr>,
     pub replace: bool,
@@ -86,6 +87,16 @@ impl CatalogEdit<'_> {
         {
             return Err(Error::UnsupportedConstraint);
         }
+        let probin = match &def.body {
+            query::FunctionBody::Native { library, .. } => {
+                if def.plpgsql || def.internal || def.standard || def.returns_set
+                    || !def.notices.is_empty() || library.is_empty() || def.source.is_empty() {
+                    return Err(Error::UnsupportedConstraint);
+                }
+                Some(library.clone())
+            }
+            _ => None,
+        };
         let (body, mut refs) = query::codec::encode_body(
             query::codec::RoutineBody { cost: Some(def.cost), result: def.body, notices: def.notices, atomic: def.atomic },
             &def.args, &w.read.resolver(),
@@ -120,8 +131,8 @@ impl CatalogEdit<'_> {
             oid,
             proname: name.table.into(),
             pronamespace: ns.oid,
-            proowner: self.actor, proparallel: "u".into(), prosecdef: 0, proleakproof: def.leakproof.into(), proacl: None,
-            prolang: if def.internal { Oid(12) } else if def.plpgsql { Proc::PLPGSQL } else { Proc::SQL },
+            proowner: self.actor, proparallel: def.parallel.into(), prosecdef: 0, proleakproof: def.leakproof.into(), proacl: None,
+            prolang: if probin.is_some() { Proc::C } else if def.internal { Oid(12) } else if def.plpgsql { Proc::PLPGSQL } else { Proc::SQL },
             prorettype: def.result.oid(),
             pronargs: def.args.len().try_into()?,
             provariadic: Oid::INVALID,
@@ -135,7 +146,7 @@ impl CatalogEdit<'_> {
             proretset: def.returns_set.into(),
             provolatile: def.volatility,
             prokind: def.kind,
-            prosrc, probin: None, prosqlbody, pronargdefaults, proargdefaults,
+            prosrc, probin, prosqlbody, pronargdefaults, proargdefaults,
             _body: body,
         };
         let mut indexes = RecordIndexes::default();

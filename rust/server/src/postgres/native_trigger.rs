@@ -31,7 +31,7 @@ const POLL: Duration = Duration::from_millis(10);
 
 struct TriggerHost {
     command: PathBuf,
-    functions: Vec<(String, String)>,
+    functions: Vec<(String, String, Option<String>)>,
 }
 
 pub(super) fn configured() -> Option<Arc<dyn INativeTriggerHost>> {
@@ -40,16 +40,32 @@ pub(super) fn configured() -> Option<Arc<dyn INativeTriggerHost>> {
         if !command.is_absolute() {
             return None;
         }
-        let list = std::env::var_os("SEEKDB_PG_TRIGGER_FUNCTIONS")?;
-        let functions = std::env::split_paths(&list)
-            .map(|entry| {
-                let (path, symbol) = entry.to_str()?.rsplit_once('#')?;
+        let mut functions = Vec::new();
+        for (key, scalar) in [
+            ("SEEKDB_PG_TRIGGER_FUNCTIONS", false),
+            ("SEEKDB_PG_SCALAR_FUNCTIONS", true),
+        ] {
+            let Some(list) = std::env::var_os(key) else {
+                continue;
+            };
+            for entry in std::env::split_paths(&list) {
+                let entry = entry.to_str()?;
+                let (pair, signature) = if scalar {
+                    let (pair, signature) = entry.rsplit_once('#')?;
+                    (pair, Some(signature.to_owned()))
+                } else {
+                    (entry, None)
+                };
+                let (path, symbol) = pair.rsplit_once('#')?;
                 if !Path::new(path).is_absolute() || symbol.is_empty() {
                     return None;
                 }
-                Some((path.to_owned(), symbol.to_owned()))
-            })
-            .collect::<Option<Vec<_>>>()?;
+                functions.push((path.to_owned(), symbol.to_owned(), signature));
+            }
+        }
+        if functions.is_empty() {
+            return None;
+        }
         Some(Arc::new(TriggerHost { command, functions }))
     });
     HOST.clone()
@@ -97,14 +113,31 @@ impl INativeTriggerHost for TriggerHost {
         mut input: &[u8],
         check: &dyn Fn() -> error::Result<()>,
     ) -> error::Result<Vec<u8>> {
-        let (path, name) = self
+        let signature = if let Some(payload) = input.strip_prefix(b"PGF1") {
+            let end = payload
+                .iter()
+                .position(|b| *b == 0)
+                .ok_or_else(host_error)?;
+            Some(std::str::from_utf8(&payload[..end]).map_err(|_| host_error())?)
+        } else if input.starts_with(b"PGT1") {
+            None
+        } else {
+            return Err(host_error());
+        };
+        let (path, name, _) = self
             .functions
             .iter()
-            .find(|(path, name)| path == library && name == symbol)
+            .find(|(path, name, sig)| {
+                path == library && name == symbol && sig.as_deref() == signature
+            })
             .ok_or_else(|| {
                 Diagnostic::error(
                     SqlState::INSUFFICIENT_PRIVILEGE,
-                    "C trigger entry point is not permitted",
+                    if signature.is_some() {
+                        "C scalar entry point is not permitted"
+                    } else {
+                        "C trigger entry point is not permitted"
+                    },
                 )
             })?;
         if input.len() > MAX_FRAME {

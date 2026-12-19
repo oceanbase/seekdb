@@ -1,6 +1,6 @@
-# PostgreSQL 19 C trigger host
+# PostgreSQL 19 C function host
 
-The Rust server can run approved PostgreSQL V1 trigger entry points. This
+The Rust server can run approved PostgreSQL V1 trigger and scalar entry points. This
 feature is disabled by default. SQL still owns trigger order, roles, the
 statement snapshot, the event queue and rollback. For each validation or
 call, the server starts one local helper and exchanges a bounded binary
@@ -34,6 +34,23 @@ entry point as trusted code with the server's operating system permissions.
 The process boundary contains crashes and supports cancellation. It provides
 no sandbox against a malicious extension. External effects cannot roll back.
 
+## Scalar functions
+
+Set `SEEKDB_PG_SCALAR_FUNCTIONS` independently of the trigger list. Separate
+entries with colons. Each entry names an absolute library path, the link
+symbol, and the exact SQL calling convention. For example,
+`/opt/ext.so#distance#strict(23,23)=20` allows two int4 arguments and an
+int8 result. Use `nullable` in place of `strict` only for functions that can
+accept SQL NULLs. The server checks this contract at creation and again at
+execution. Approving a trigger never authorizes it as a scalar function.
+
+Scalar arguments and results use the same types as trigger fields. An
+`anyelement` declaration uses OID 2283 and is resolved at the call site.
+Only approve polymorphic functions that handle the actual input types.
+Composite values, set results, SPI and backend catalog access are unavailable.
+Loading a symbol verifies its PostgreSQL ABI metadata. The operator remains
+responsible for matching the SQL signature to the extension's implementation.
+
 ## Run the PostgreSQL regression
 
 Use the PostgreSQL revision recorded in
@@ -65,17 +82,19 @@ before starting an isolated server.
 export PG_TRIGGER_TEST_LIBRARY="$work/trigger_api.so"
 cc -O2 -fPIC -shared -I"$("$PG_BIN_DIR/pg_config" --includedir-server)" \
     tests/pgtest/fixtures/trigger_api.c -o "$PG_TRIGGER_TEST_LIBRARY"
+export PG_SCALAR_TEST_LIBRARY=$PG_TRIGGER_TEST_LIBRARY
 lib=$PG_TRIGGER_TEST_LIBRARY
+export SEEKDB_PG_SCALAR_FUNCTIONS="$lib#checked_identity#strict(2283)=2283:$lib#optional_add#nullable(23,23)=23"
 export SEEKDB_PG_TRIGGER_FUNCTIONS="$lib#edit_row:$lib#check_columns:$lib#interrupt_row"
 ```
 
 Point `DATABASE_URL` at that server as a superuser. In the client shell use
-the same `PG_TRIGGER_TEST_LIBRARY` value. To run against a native PostgreSQL
+the same fixture paths. To run against a native PostgreSQL
 19 test instance, omit `PG_TRIGGER_TEST_ISOLATED`.
 
 ```bash
 (cd tools/sqltest && PG_TRIGGER_TEST_ISOLATED=1 go test -count=1 \
-    -run '^TestNativeTrigger$' ../../tests/pgtest/protocol_test.go)
+    -run '^TestNative(Trigger|Scalar)$' ../../tests/pgtest/protocol_test.go)
 ```
 
 ## Supported contract

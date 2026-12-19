@@ -210,7 +210,17 @@ impl Resolver<'_, '_> {
             Volatility::Stable => " STABLE",
             Volatility::Volatile => "",
         };
+        let parallel = match p.proparallel.as_str() {
+            "s" => " PARALLEL SAFE",
+            "r" => " PARALLEL RESTRICTED",
+            _ => "",
+        };
         let strict = if p.proisstrict != 0 { " STRICT" } else { "" };
+        let options = if volatility.is_empty() && parallel.is_empty() && strict.is_empty() {
+            String::new()
+        } else {
+            format!("\n{volatility}{parallel}{strict}")
+        };
         let security = if p.prosecdef != 0 { "\n SECURITY DEFINER" } else { "" };
         let body = if p.prosqlbody.is_some() {
             let function = self.load_function(p.clone())?;
@@ -236,7 +246,7 @@ impl Resolver<'_, '_> {
             format!("AS $${0}$$", p.prosrc)
         };
         Ok(Some(format!(
-            "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {result}\n LANGUAGE {}{volatility}{strict}{security}\n{body}\n",
+            "CREATE OR REPLACE FUNCTION {}.{}({args})\n RETURNS {result}\n LANGUAGE {}{options}{security}\n{body}\n",
             identifier::quote(ns.nspname), identifier::quote(p.proname),
             identifier::quote(lang.lanname),
         )))

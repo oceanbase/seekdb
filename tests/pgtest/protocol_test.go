@@ -787,3 +787,52 @@ CREATE TRIGGER verify_stmt BEFORE UPDATE OF label ON native_rows FOR EACH STATEM
 	}
 	exec("ROLLBACK")
 }
+
+func TestNativeScalar(t *testing.T) {
+	lib := os.Getenv("PG_SCALAR_TEST_LIBRARY")
+	if lib == "" {
+		t.Skip("set PG_SCALAR_TEST_LIBRARY to the absolute path of the V1 fixture")
+	}
+	ctx, c := connect(t)
+	quoted := "'" + strings.ReplaceAll(lib, "'", "''") + "'"
+	exec := func(sql string) []*pgconn.Result {
+		t.Helper()
+		results, err := c.Exec(ctx, sql).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return results
+	}
+	exec(`BEGIN;
+CREATE FUNCTION native_id(anyelement) RETURNS anyelement AS ` + quoted + `, 'checked_identity'
+    LANGUAGE C STRICT IMMUTABLE PARALLEL SAFE;
+CREATE FUNCTION optional_add(int,int) RETURNS int LANGUAGE C AS ` + quoted)
+	row := exec("SELECT prosrc, probin, proparallel FROM pg_proc WHERE oid='native_id(anyelement)'::regprocedure")[0].Rows[0]
+	if string(row[0]) != "checked_identity" || string(row[1]) != lib || string(row[2]) != "s" {
+		t.Fatalf("catalog metadata %q", row)
+	}
+	row = exec(`SELECT native_id(-42),native_id('树'::text),native_id(NULL::bigint),
+                       optional_add(5,-7),optional_add(NULL,3),optional_add(NULL,NULL)`)[0].Rows[0]
+	if string(row[0]) != "-42" || string(row[1]) != "树" || row[2] != nil || string(row[3]) != "-2" || string(row[4]) != "3" || row[5] != nil {
+		t.Fatalf("scalar results %q", row)
+	}
+	exec("SAVEPOINT clean")
+	fail := func(sql, code string) {
+		t.Helper()
+		_, err := c.Exec(ctx, sql).ReadAll()
+		report, ok := err.(*pgconn.PgError)
+		if !ok || report.Code != code || c.TxStatus() != 'E' {
+			t.Fatalf("wanted %s in an aborted transaction, got %v, status %c", code, err, c.TxStatus())
+		}
+		exec("ROLLBACK TO clean")
+	}
+	fail("SELECT optional_add(2147483647,1)", "22003")
+	fail("SELECT native_id('unknown')", "42804")
+	if os.Getenv("PG_TRIGGER_TEST_ISOLATED") == "1" {
+		fail("CREATE FUNCTION bad(int,int) RETURNS text LANGUAGE C AS "+quoted+",'optional_add'", "42501")
+		fail("CREATE FUNCTION bad(int,int) RETURNS int LANGUAGE C STRICT AS "+quoted+",'optional_add'", "42501")
+		fail("CREATE FUNCTION bad() RETURNS int LANGUAGE C AS "+quoted+",'edit_row'", "42501")
+		fail("CREATE FUNCTION bad() RETURNS trigger LANGUAGE C AS "+quoted+",'optional_add'", "42501")
+	}
+	exec("ROLLBACK")
+}

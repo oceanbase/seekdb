@@ -3198,11 +3198,15 @@ peg::parser! {
             / kw("language") kw("plpgsql") { (5,None) }
             / kw("language") kw("internal") { (9,None) }
             / kw("language") kw("c") { (10,None) }
-            / kw("as") body:sql_body() { (1,Some(body)) }
+            / kw("as") body:sql_body() symbol:("," _ s:sql_body() { s })? {
+                let mut body = body;
+                body.children.extend(symbol);
+                (1,Some(body))
+            }
             / kw("immutable") { (2,None) }
             / kw("cost") cost:number() { (11, Some(cost)) }
             / kw("leakproof") { (12, None) }
-            / kw("parallel") (kw("safe") / kw("restricted") / kw("unsafe")) { (8,None) }
+            / kw("parallel") mode:(kw("safe") { 13 } / kw("restricted") { 14 } / kw("unsafe") { 8 }) { (mode,None) }
             / kw("stable") { (3,None) }
             / kw("volatile") { (4,None) }
             / strict:function_strictness() { (if strict {6} else {7},None) }
@@ -3717,7 +3721,7 @@ peg::parser! {
                     Node::new(Kind::FunctionArgument, vec![ty,Node::name(name)]).value(1)
                 } / input_parameter()) ** ("," _)) ")" _ kw("returns") set:kw("setof")? result:data_type()
                 options:sql_function_option()* standard:standard_sql_body()? {?
-                let mut parallel = false;
+                let mut parallel = None;
                 let mut cost = None;
                 let mut leakproof = false;
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
@@ -3727,22 +3731,23 @@ peg::parser! {
                         1 if body.is_none() => body = value,
                         2..=4 if volatility.is_none() => volatility = Some(key),
                         6 | 7 if strict.is_none() => strict = Some(key == 6),
-                        8 if !parallel => parallel = true,
+                        8 | 13 | 14 if parallel.is_none() => parallel = Some(key),
                         11 if cost.is_none() => cost = value,
                         12 if !leakproof => leakproof = true,
                         _ => return Err("conflicting or redundant options"),
                     }
                 }
                 let plpgsql = language == Some(5);
+                let parallel = match parallel { Some(13) => 1u64, Some(14) => 2, _ => 0 };
                 let body = match (body, standard) {
-                    (Some(source), None) if language.is_some() => source.value(0),
+                    (Some(source), None) if language.is_some() && (source.children.is_empty() || language == Some(10)) => source.value(0),
                     (None, Some(source)) if matches!(language, None | Some(0)) => source,
                     _ => return Err("function body"),
                 };
                 let mode = u64::from(language == Some(10)) * 256 + u64::from(language == Some(9)) * 128 + u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set.is_some());
                 let mut children = vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body];
                 children.extend(cost);
-                Ok(Node::new(Kind::CreateSqlFunction, children).value(mode | u64::from(leakproof) << 9))
+                Ok(Node::new(Kind::CreateSqlFunction, children).value(mode | u64::from(leakproof) << 9 | parallel << 10))
             }
             / enabled(mode.postgres) kw("alter") kw("function") name:relation_name()
                 "(" _ args:(sql_argument() ** ("," _)) ")" _
