@@ -262,7 +262,9 @@ impl<'sql> OperandInput<'sql> {
         if depth >= MAX_EXPRESSION_DEPTH {
             return None;
         }
-        if let Some((symbol, operand)) = node.numeric_prefix() {
+        if let Some((symbol, operand)) = node.numeric_prefix().or_else(|| {
+            node.bitwise_negation().filter(|_| context.catalog_types).map(|operand| ("~", operand))
+        }) {
             let operand = Self::read_operand(operand, context, depth + 1)?;
             if let ("-", Self::Constant(value)) = (symbol, &operand) {
                 if let Some(negative) = negative_literal(value) {

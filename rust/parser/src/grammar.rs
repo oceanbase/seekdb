@@ -1028,14 +1028,14 @@ peg::parser! {
             parts.0.into_iter().rev().try_fold(parts.1, |value, (start, op)| Node::unary(op,value,start))
         }
         rule bit_or(level: usize) -> Node = value:precedence!{
-            left:(@) enabled(mode.postgres) symbol:syntax_text(<$([b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / "|" !"|" / "->>" / "->" / "?#" / "?" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
+            left:(@) enabled(mode.postgres) symbol:syntax_text(<$([b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "?#" / "?" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
                 Node::new(Kind::QualifiedOperator, vec![Node::missing(),left,right])
                     .text(symbol.into()).expression(start,end)
             }
             left:(@) enabled(mode.postgres) kw("operator") "(" _ schema:qualified_ident() "." _
-                symbol:syntax_text(<$([b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / "|" !"|" / "->>" / "->" / "?#" / "?" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~" / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
+                symbol:syntax_text(<$([b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "?#" / "?" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~" / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
                 ")" _ right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
@@ -1044,11 +1044,15 @@ peg::parser! {
                     .text(symbol.into()).expression(start,end)
             }
             --
+            enabled(mode.postgres) start:position!() "~" _ value:@ {
+                Node::unary("~", value?, start)
+            }
+            --
             left:(@) enabled(!mode.postgres) "|" !"|" _ right:@ { Node::binary("|".into(),left?,right?) }
             --
             left:(@) enabled(!mode.postgres) "&" !"&" _ right:@ { Node::binary("&".into(),left?,right?) }
             --
-            left:(@) op:syntax_text(<$(enabled(!mode.postgres) "<<" / ">>")>) _ right:@ { Node::binary(op.into(),left?,right?) }
+            left:(@) enabled(!mode.postgres) op:syntax_text(<$("<<" / ">>")>) _ right:@ { Node::binary(op.into(),left?,right?) }
             --
             left:(@) op:syntax_text(<$("+" / "-")>) _ kw("interval") depth(level) quantity:expr(level+1) unit:date_unit() {
                 let date=left?;let (start,end)=(date.start,unit.end);

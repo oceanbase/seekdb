@@ -1121,8 +1121,26 @@ impl Calls<'_> {
                 }
                 Ok(Box::new(rows.into_iter()))
             }
-            (SessionFunction::GenerateSeries, [start, end]) =>{let start=start.as_i64().ok().flatten().ok_or_else(||scalar::Error::TypeMismatch)?;let end=end.as_i64().ok().flatten().ok_or_else(||scalar::Error::TypeMismatch)?;
-Ok(Box::new((start..=end).map(|v| vec![ScalarValue::bigint(v)])))
+            (SessionFunction::GenerateSeries, [start, end, rest @ ..]) => {
+                let integer = |value: &ScalarValue| value.as_i64()?.ok_or(scalar::Error::TypeMismatch);
+                let start = integer(start)?;
+                let end = integer(end)?;
+                let step = match rest {
+                    [] => 1,
+                    [step] => integer(step)?,
+                    _ => return Err(scalar::Error::TypeMismatch),
+                };
+                if step == 0 {
+                    return Err(scalar::Error::Function(Box::new(Diagnostic::error(
+                        SqlState::INVALID_PARAMETER_VALUE, "step size cannot equal zero",
+                    ))));
+                }
+                // Crossing the signed boundary ends the series, including when
+                // the last requested element is exactly INT64_MIN or INT64_MAX.
+                let rows = std::iter::successors(Some(start), move |v| v.checked_add(step))
+                    .take_while(move |&v| if step > 0 { v <= end } else { v >= end })
+                    .map(|v| vec![ScalarValue::bigint(v)]);
+                Ok(Box::new(rows))
             }
             (SessionFunction::PartitionAncestors, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||scalar::Error::TypeMismatch)?;
 

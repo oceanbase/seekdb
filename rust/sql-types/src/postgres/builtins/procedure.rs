@@ -304,7 +304,10 @@ macro_rules! builtin_procedures {
             BTRIM_TEXT = 885: btrim(TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TrimBoth);
             STARTS_WITH = 3696: starts_with(TEXT, TEXT) -> BOOL, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StartsWith);
             REPLACE = 2087: replace(TEXT, TEXT, TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Replace);
+            GENERATE_SERIES_STEP = 1066: generate_series(INT4, INT4, INT4) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSeries);
             GENERATE_SERIES = 1067: generate_series(INT4, INT4) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSeries);
+            GENERATE_SERIES_BIGINT_STEP = 1068: generate_series(INT8, INT8, INT8) -> INT8, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSeries);
+            GENERATE_SERIES_BIGINT = 1069: generate_series(INT8, INT8) -> INT8, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSeries);
             PG_PARTITION_TREE = 3423: pg_partition_tree(REGCLASS) -> RECORD, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::PartitionTree);
             PG_SIZE_PRETTY_NUMERIC = 3166: pg_size_pretty(NUMERIC) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SizePretty);
             PG_OPERATOR_IS_VISIBLE = 2082: pg_operator_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CatalogVisible(Oid(2617)));
@@ -567,10 +570,19 @@ macro_rules! builtin_procedures {
             BPCHARICREGEXNE = 1657: bpcharicregexne(BPCHAR, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: true, negate: true }, operator 1235 "!~*";
             INT2AND = 1892: int2and(INT2, INT2) -> INT2, null Strict, Immutable, Propagate, scalar(bit_and), operator 1874 "&";
             INT2OR = 1893: int2or(INT2, INT2) -> INT2, null Strict, Immutable, Propagate, scalar(bit_or), operator 1875 "|";
+            INT2XOR = 1894: int2xor(INT2, INT2) -> INT2, null Strict, Immutable, Propagate, scalar(bit_xor), operator 1876 "#";
+            INT2NOT = 1895: int2not(INT2) -> INT2, null Strict, Immutable, Propagate, scalar(bit_not), operator 1877 "~";
+            INT2SHR = 1897: int2shr(INT2, INT4) -> INT2, null Strict, Immutable, Propagate, scalar(bit_shift_right), operator 1879 ">>";
             INT4AND = 1898: int4and(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(bit_and), operator 1880 "&";
             INT4OR = 1899: int4or(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(bit_or), operator 1881 "|";
+            INT4XOR = 1900: int4xor(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(bit_xor), operator 1882 "#";
+            INT4NOT = 1901: int4not(INT4) -> INT4, null Strict, Immutable, Propagate, scalar(bit_not), operator 1883 "~";
+            INT4SHR = 1903: int4shr(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(bit_shift_right), operator 1885 ">>";
             INT8AND = 1904: int8and(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(bit_and), operator 1886 "&";
             INT8OR = 1905: int8or(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(bit_or), operator 1887 "|";
+            INT8XOR = 1906: int8xor(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(bit_xor), operator 1888 "#";
+            INT8NOT = 1907: int8not(INT8) -> INT8, null Strict, Immutable, Propagate, scalar(bit_not), operator 1889 "~";
+            INT8SHR = 1909: int8shr(INT8, INT4) -> INT8, null Strict, Immutable, Propagate, scalar(bit_shift_right), operator 1891 ">>";
             ARRAYOVERLAP = 2747: arrayoverlap(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(array), implementation Implementation::ArrayPredicate(ArrayPredicate::Overlap), operator 2750 "&&";
             ARRAYCONTAINS = 2748: arraycontains(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(array), implementation Implementation::ArrayPredicate(ArrayPredicate::Contains), operator 2751 "@>";
             ARRAYCONTAINED = 2749: arraycontained(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(array), implementation Implementation::ArrayPredicate(ArrayPredicate::ContainedBy), operator 2752 "<@";
@@ -922,7 +934,6 @@ macro_rules! builtin_procedures {
             INT42GE = 169: int42ge(INT4, INT2) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 543 Ge;
 
             // Arithmetic operators
-            INT8XOR = 1906: int8xor(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(int8xor), operator 1888 "#";
             INT8MOD = 945: int8mod(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(modulo), operator 439 "%";
             INT4MUL = 141: int4mul(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(multiply), operator 514 "*";
             INT2MUL = 152: int2mul(INT2, INT2) -> INT2, null Strict, Immutable, Propagate, scalar(multiply), operator 526 "*";

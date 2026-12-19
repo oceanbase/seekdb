@@ -19,12 +19,6 @@ use values::{
     Decimal, DecimalError, ScalarValue, ScalarValueView,
 };
 
-pub(crate) fn int8xor(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let left = call.value(0)?.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
-    let right = call.value(1)?.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
-    Ok(ScalarValue::bigint(left ^ right))
-}
-
 fn magnitudes(call: &FunctionCall<'_>) -> Result<(i128, i128), FunctionError> {
     // The absolute value of INT64_MIN and the product of any two signed
     // 64-bit magnitudes both fit in i128.

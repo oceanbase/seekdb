@@ -117,6 +117,26 @@ pub(crate) fn bit_or(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     Ok(ScalarValue::bigint(integer(call, 0)? | integer(call, 1)?))
 }
 
+pub(crate) fn bit_xor(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    Ok(ScalarValue::bigint(integer(call, 0)? ^ integer(call, 1)?))
+}
+
+pub(crate) fn bit_not(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    Ok(ScalarValue::bigint(!integer(call, 0)?))
+}
+
+pub(crate) fn bit_shift_right(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let value = integer(call, 0)?;
+    let shift = call.int4(1)? as u32;
+    // int2 is promoted to a signed int in PostgreSQL before the shift.
+    let result = match call.return_type().oid() {
+        Oid::INT2 | Oid::INT4 => i64::from((value as i32).wrapping_shr(shift)),
+        Oid::INT8 => value.wrapping_shr(shift),
+        _ => return Err(Error::TypeMismatch),
+    };
+    Ok(ScalarValue::bigint(result))
+}
+
 pub(crate) fn random(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     if call.arguments().is_empty() {
         return Ok(ScalarValue::double(fastrand::f64()));
