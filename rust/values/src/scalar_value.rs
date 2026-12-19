@@ -99,8 +99,9 @@ impl ScalarValue {
         let fits = if !value.is_finite() {
             declaration.is_dynamic_numeric() || (declaration.is_decimal() && value.is_nan())
         } else if declaration.is_dynamic_numeric() {
+            // Dynamic NUMERIC values are range-checked when the coefficient
+            // is constructed. A fixed declaration has a separate limit.
             value.scale() <= crate::decimal::MAX_SCALE
-                && value.required_precision() <= SqlType::MAX_DECIMAL_PRECISION
         } else {
             declaration
                 .decimal_parts()

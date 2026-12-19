@@ -200,7 +200,13 @@ fn unmodified_numeric_keeps_result_scale_and_checks_finite_limits() {
     );
     let fractional = parse(&format!("0.{}1", "0".repeat(61)));
     assert_eq!(fractional.mul(&n, &numeric), Err(DecimalError::OutOfRange));
-    let limit = parse(&"9".repeat(65));
+    let next = parse(&"9".repeat(65)).add(&parse("1"), &numeric).unwrap();
+    assert_eq!(next.to_sql_text(), format!("1{}", "0".repeat(65)));
+    assert_eq!(
+        next.cast(&SqlType::decimal(65, 0).unwrap()),
+        Err(DecimalError::OutOfRange)
+    );
+    let limit = parse(&"9".repeat(Decimal::MAX_INTEGER_DIGITS));
     assert_eq!(
         limit.add(&parse("1"), &numeric),
         Err(DecimalError::OutOfRange)

@@ -546,6 +546,9 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                     *unit = i32::try_from(n).map_err(|_| sql_error::invalid_row())?;
                 }
                 let seconds = seconds.as_float().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                if seconds.is_finite() && (seconds * 1_000_000.0).is_infinite() {
+                    return Err(Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "value out of range: overflow").into());
+                }
                 scalar::make_interval(units, seconds).ok_or_else(|| {
                     Diagnostic::error(SqlState::DATETIME_FIELD_OVERFLOW, "interval out of range").into()
                 })

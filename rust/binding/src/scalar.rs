@@ -986,10 +986,11 @@ fn decimal_literal(text: &[u8], postgres: bool) -> Option<Expr> {
     }
     let whole_digits = whole.iter().skip_while(|&&byte| byte == b'0').count();
     let precision = whole_digits + fraction.len();
-    if precision > usize::from(SqlType::MAX_DECIMAL_PRECISION) {
+    if !postgres && precision > usize::from(SqlType::MAX_DECIMAL_PRECISION) {
         return None;
     }
-    let return_type = if postgres && fraction.len() > usize::from(SqlType::MAX_DECIMAL_SCALE) {
+    let return_type = if postgres && (fraction.len() > usize::from(SqlType::MAX_DECIMAL_SCALE)
+        || precision > usize::from(SqlType::MAX_DECIMAL_PRECISION)) {
         Oid::NUMERIC.sql_type()
     } else {
         SqlType::decimal(precision.max(1) as u8, fraction.len() as u8).ok()?

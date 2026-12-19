@@ -129,8 +129,13 @@ fn numeric_input(input: &str, ty: &SqlType) -> Result<Decimal, DecimalError> {
     let digits = format!("{whole}{fraction}");
     let significant = digits.trim_start_matches('0');
     let scale = fraction.len() as i64 - i64::from(shift);
-    let width = i64::from(SqlType::MAX_DECIMAL_PRECISION);
-    if scale > width || (!significant.is_empty() && significant.len() as i64 - scale.min(0) > width) {
+    let max_precision = i64::from(SqlType::MAX_DECIMAL_PRECISION);
+    let too_wide = if ty.is_dynamic_numeric() {
+        significant.len() as i64 - scale > Decimal::MAX_INTEGER_DIGITS as i64
+    } else {
+        significant.len() as i64 - scale.min(0) > max_precision
+    };
+    if scale > max_precision || (!significant.is_empty() && too_wide) {
         return Err(DecimalError::OutOfRange);
     }
     let mut normalized = if mantissa.starts_with('-') { String::from("-") } else { String::new() };

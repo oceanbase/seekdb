@@ -124,6 +124,9 @@ impl Decimal {
         None
     }
 
+    /// PostgreSQL stores a signed 16-bit base-10000 weight.
+    pub const MAX_INTEGER_DIGITS: usize = 131_072;
+
     pub fn from_sql_text(input: &[u8]) -> Result<Self, DecimalError> {
         if let Some(value) = Self::parse_special(input) {
             return Ok(value);
@@ -133,7 +136,42 @@ impl Decimal {
             .position(|&byte| byte == b'.')
             .map_or(0, |point| input.len() - point - 1);
         let scale = u8::try_from(scale).map_err(|_| DecimalError::OutOfRange)?;
-        Self::parse_at(input, MAX_PRECISION, scale)
+        if input.len() <= usize::from(MAX_PRECISION) {
+            return Self::parse_at(input, MAX_PRECISION, scale);
+        }
+        let magnitude = input
+            .strip_prefix(b"-")
+            .or_else(|| input.strip_prefix(b"+"))
+            .unwrap_or(input);
+        let point = magnitude
+            .iter()
+            .position(|&b| b == b'.')
+            .unwrap_or(magnitude.len());
+        let whole = &magnitude[..point];
+        let fraction = magnitude.get(point + 1..).unwrap_or_default();
+        if (whole.is_empty() && fraction.is_empty())
+            || !whole.iter().chain(fraction).all(u8::is_ascii_digit)
+        {
+            return Err(DecimalError::InvalidLiteral);
+        }
+        let start = whole.iter().position(|&b| b != b'0').unwrap_or(whole.len());
+        if whole.len() - start > Self::MAX_INTEGER_DIGITS || scale > MAX_SCALE {
+            return Err(DecimalError::OutOfRange);
+        }
+        let digits = [&whole[start..], fraction].concat();
+        let mut coefficient = if digits.is_empty() {
+            BigInt::from(0)
+        } else {
+            BigInt::parse_bytes(&digits, 10).ok_or(DecimalError::InvalidLiteral)?
+        };
+        if input.starts_with(b"-") {
+            coefficient = -coefficient;
+        }
+        Ok(Self {
+            class: Class::Finite,
+            coefficient,
+            scale,
+        })
     }
 
     pub fn to_sql_text(&self) -> String {
@@ -503,7 +541,19 @@ impl Decimal {
             if scale > MAX_SCALE {
                 return Err(DecimalError::OutOfRange);
             }
-            return Self::checked_coefficient(coefficient, MAX_PRECISION, scale);
+            // Avoid decimal conversion for coefficients that clearly fit.
+            // The decimal limit applies before the point, independently of scale.
+            if coefficient.bits() > (Self::MAX_INTEGER_DIGITS * 3) as u64
+                && coefficient.magnitude().to_str_radix(10).len()
+                    > Self::MAX_INTEGER_DIGITS + usize::from(scale)
+            {
+                return Err(DecimalError::OutOfRange);
+            }
+            return Ok(Self {
+                class: Class::Finite,
+                coefficient,
+                scale,
+            });
         }
         let (precision, target_scale) = limits(target_type)?;
         Self::quantize_at(coefficient, scale, precision, target_scale)
