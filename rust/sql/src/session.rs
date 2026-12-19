@@ -1208,7 +1208,7 @@ impl Session {
     }
 
     fn check_parameter_access(&self, key: Key) -> error::Result<()> {
-        if key == Key::SessionReplicationRole && !self.execution_settings().superuser() {
+        if matches!(key, Key::SessionReplicationRole | Key::AllowInPlaceTablespaces) && !self.execution_settings().superuser() {
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
                 format!(r#"permission denied to set parameter "{}""#, key.name()),

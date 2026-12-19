@@ -217,6 +217,10 @@ impl Reader<'_> {
                 member.rolname, role.rolname
             ));
         }
+        if edge.classid == Tablespace::DEF.oid {
+            let space = self.require::<Tablespace>(edge.objid)?;
+            return Ok(format!("owner of tablespace {}", space.spcname));
+        }
         if edge.classid == Database::DEF.oid {
             return Ok(format!(
                 "privileges for database {}",

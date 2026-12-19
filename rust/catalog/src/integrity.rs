@@ -37,6 +37,19 @@ impl Reader<'_> {
             }
         }
         self.verify_memberships(&mut owners)?;
+        for space in self.all::<Tablespace>()? {
+            if space.oid < Oid(crate::FIRST) {
+                continue;
+            }
+            crate::check_name(&space.spcname)?;
+            self.require::<Role>(space.spcowner)?;
+            let slot = owners.iter().position(|d| d._key == i64::from(space.oid))
+                .ok_or(Error::InvalidCatalog)?;
+            let edge = owners.swap_remove(slot);
+            ensure(edge.dbid == Oid::INVALID && edge.classid == Tablespace::DEF.oid
+                && edge.objid == space.oid && edge.objsubid == 0 && edge.deptype == "o"
+                && edge.refclassid == Role::DEF.oid && edge.refobjid == space.spcowner)?;
+        }
         for db in self.all::<Database>()? {
             self.verify_acl(&db)?;
             ensure(db.datdba == Oid(10) && db.datallowconn == 1)?;

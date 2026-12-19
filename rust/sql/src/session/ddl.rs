@@ -199,6 +199,17 @@ impl Session {
                 return self.concurrent_detach(*table, *child).map_err(|error| parsed.locate(error));
             }
         }
+        let tablespace_command = match &command {
+            DdlStatement::CreateTablespace { .. } => Some("CREATE TABLESPACE"),
+            DdlStatement::DropTablespace { .. } => Some("DROP TABLESPACE"),
+            _ => None,
+        };
+        if let Some(tag) = tablespace_command.filter(|_| self.active.is_some()) {
+            return Err(sql_error::Diagnostic::error(
+                sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
+                format!("{tag} cannot run inside a transaction block"),
+            ).into());
+        }
         let database_command = matches!(
             command,
             DdlStatement::CreateDatabase { .. } | DdlStatement::DropDatabase { .. }
@@ -248,7 +259,7 @@ impl Session {
         };
         let concurrent_index = matches!(&command, DdlStatement::CreateIndex(i) if i.concurrently)
             || matches!(&command, DdlStatement::ReindexIndex(_, true));
-        let implicit = self.active.is_none() && (self.autocommit() || database_command || concurrent_index);
+        let implicit = self.active.is_none() && (self.autocommit() || database_command || tablespace_command.is_some() || concurrent_index);
         if self.active.is_none() {
             self.active = Some(self.begin_transaction(false)?);
         }
@@ -602,6 +613,44 @@ impl Session {
                         format!(r#"role "{name}" does not exist, skipping"#)));
                 }
                 "DROP ROLE"
+            }
+            CreateTablespace { name, location } => {
+                use sql_error::{Diagnostic, SqlState};
+                if !self.execution_settings().superuser() {
+                    let mut error = Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
+                        format!(r#"permission denied to create tablespace "{name}""#));
+                    error.hint = Some("Must be superuser to create a tablespace.".into());
+                    return Err(error.into());
+                }
+                if location.contains('\'') {
+                    return Err(Diagnostic::error(SqlState::INVALID_NAME,
+                        "tablespace location cannot contain single quotes").into());
+                }
+                if name.contains(['\n','\r']) {
+                    return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+                        format!(r#"tablespace name "{name}" contains a newline or carriage return character"#)).into());
+                }
+                if std::path::Path::new(location).is_absolute() {
+                    return Err(sql_error::unsupported());
+                }
+                if !location.is_empty() || !self.settings.boolean(variables::Key::AllowInPlaceTablespaces) {
+                    return Err(Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION,
+                        "tablespace location must be an absolute path").into());
+                }
+                if name.starts_with("pg_") {
+                    let mut error = Diagnostic::error(SqlState::RESERVED_NAME,
+                        format!(r#"unacceptable tablespace name "{name}""#));
+                    error.detail = Some(r#"The prefix "pg_" is reserved for system tablespaces."#.into());
+                    return Err(error.into());
+                }
+                ddl.create_tablespace(name)?;
+                "CREATE TABLESPACE"
+            }
+            DropTablespace { name, if_exists } => {
+                if !ddl.drop_tablespace(name)? {
+                    missing_object("tablespace", name, sql_error::SqlState::UNDEFINED_OBJECT, if_exists, notices)?;
+                }
+                "DROP TABLESPACE"
             }
             CreateDatabase {
                 name,

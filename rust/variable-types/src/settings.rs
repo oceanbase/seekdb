@@ -91,6 +91,7 @@ const fn validate(entries: &[Definition]) {
 }
 
 settings! {
+    AllowInPlaceTablespaces => allow_in_place_tablespaces: SessionDefault, Bool(false), "allow tablespaces inside the data directory";
     AllowSystemTableMods => allow_system_table_mods: ReadOnly, Bool(false), "allow direct system catalog modifications";
     ApplicationName => application_name: SessionDefault, Text(Cow::Borrowed("")), "application name", report = true;
     Autocommit => autocommit: SessionDefault, Bool(true), "commit each statement automatically";
@@ -218,7 +219,7 @@ impl Key {
     }
 
     pub fn context(self) -> &'static str {
-        if self == Self::SessionReplicationRole { return "superuser"; }
+        if matches!(self, Self::SessionReplicationRole | Self::AllowInPlaceTablespaces) { return "superuser"; }
         match self.definition().mode {
             Mode::ReadOnly => "internal",
             Mode::Bootstrap | Mode::Restart => "postmaster",

@@ -246,6 +246,16 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.change_owner(name, expected, to)?))
     }
 
+    pub fn create_tablespace(&self, name: &str) -> error::Result<()> {
+        self.catalog.lock_settings(&self.storage)?;
+        self.execute_cluster(|catalog| Ok(catalog.create_tablespace(self.actor, name)?))
+    }
+
+    pub fn drop_tablespace(&self, name: &str) -> error::Result<bool> {
+        self.catalog.lock_settings(&self.storage)?;
+        self.execute_cluster(|catalog| Ok(catalog.drop_tablespace(self.actor, name)?))
+    }
+
     pub fn create_database(&self, name: &str) -> error::Result<()> {
         self.execute_cluster(|catalog| {
             catalog

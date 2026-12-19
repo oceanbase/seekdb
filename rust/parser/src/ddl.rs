@@ -1677,6 +1677,14 @@ impl Node {
         self.value & 2 != 0
     }
 
+    pub fn tablespace_location(&self) -> Option<&[u8]> {
+        (self.kind == Kind::CreateTablespace).then(|| self.children[0].as_text())
+    }
+
+    pub fn drop_tablespace_if_exists(&self) -> bool {
+        self.kind == Kind::DropTablespace && self.value != 0
+    }
+
     pub fn drop_database(&self) -> Option<DropDatabaseSyntax<'_>> {
         (self.kind == Kind::DropDatabase).then(|| DropDatabaseSyntax {
             force: self.value != 0,

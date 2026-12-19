@@ -220,6 +220,8 @@ pub(crate) enum DdlStatement<'sql> {
         names: Vec<&'sql str>,
         if_exists: bool,
     },
+    CreateTablespace { name: &'sql str, location: &'sql str },
+    DropTablespace { name: &'sql str, if_exists: bool },
     CreateDatabase {
         name: &'sql str,
         if_not_exists: bool,
@@ -778,6 +780,14 @@ pub(crate) fn prepare_ddl<'a>(
                 behavior: drop_behavior(node),
             }
         }
+        NodeKind::CreateTablespace => DdlStatement::CreateTablespace {
+            name: std::str::from_utf8(node.as_text())?,
+            location: std::str::from_utf8(node.tablespace_location().ok_or_else(sql_error::syntax)?)?,
+        },
+        NodeKind::DropTablespace => DdlStatement::DropTablespace {
+            name: std::str::from_utf8(node.as_text())?,
+            if_exists: node.drop_tablespace_if_exists(),
+        },
         NodeKind::CreateDatabase => {
             let Some(definition @ DatabaseDefinitionSyntax::Create {
                 name,

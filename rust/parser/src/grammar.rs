@@ -3917,6 +3917,12 @@ peg::parser! {
             / kw("alter") kw("schema") name:ident() kw("rename") kw("to") dest:ident() {
                 Node::new(Kind::RenameSchema, vec![Node::name(name),Node::name(dest)])
             }
+            / enabled(mode.postgres) kw("create") kw("tablespace") name:ident() kw("location") location:string() {
+                Node::new(Kind::CreateTablespace, vec![location]).text(name.text)
+            }
+            / enabled(mode.postgres) kw("drop") kw("tablespace") present:if_exists()? name:ident() {
+                Node::new(Kind::DropTablespace, vec![]).text(name.text).value(present.is_some() as u64)
+            }
             / kw("create") kw("database") absent:if_not_exists()? name:ident() options:database_option()* {
                 Node::new(Kind::CreateDatabase, vec![Node::optional(absent), Node::name(name), Node::list(Kind::DatabaseOptions,options)])
             }

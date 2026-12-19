@@ -320,8 +320,13 @@ impl Resolver<'_, '_> {
     }
 
     pub fn tablespace_location(self, oid: Oid) -> Result<Option<String>> {
-        // Both built-in tablespaces live under the instance data directory.
-        Ok(self.reader.get::<Tablespace>(oid)?.map(|_| String::new()))
+        Ok(self.reader.get::<Tablespace>(oid)?.map(|_| {
+            if oid < Oid(crate::FIRST) {
+                String::new()
+            } else {
+                format!("pg_tblspc/{oid}")
+            }
+        }))
     }
 
     fn stored_bytes(self, shared: bool) -> Result<u64> {

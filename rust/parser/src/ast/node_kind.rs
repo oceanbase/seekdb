@@ -336,6 +336,8 @@ pub enum NodeKind {
     DropSchema,
     RenameSchema,
     DropNamedIndex,
+    CreateTablespace,
+    DropTablespace,
     CreateDatabase,
     AlterDatabase,
     DatabaseOptions,
