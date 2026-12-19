@@ -1,0 +1,101 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+
+//! Label unary ordering paths using their physical slots and input scan.
+use super::{Access, Expr, Node, Query, Range, quote};
+use executor::plan::{IndexSearch, PrimaryKeySelection, PrimaryScan, ScanAccess, SortKey};
+
+pub(in super::super) struct Labels {
+    range: Range,
+    targets: Vec<String>,
+    conditions: Vec<String>,
+}
+
+impl Labels {
+    pub(super) fn capture(resolver: catalog::Resolver<'_, '_>, query: &Query<'_>) -> Option<Self> {
+        if !query.options.distinct { return None; }
+        let [entry] = query.relations.as_slice() else { return None };
+        let range = Range::new(entry)?;
+        let mut expressions = query.projection.iter().map(|item| &item.expression).collect::<Vec<_>>();
+        for key in &query.order {
+            if !matches!(key.expression, Expr::OutputRef { .. }) && !expressions.contains(&&key.expression) {
+                expressions.push(&key.expression);
+            }
+        }
+        let targets = expressions.into_iter().map(|expr| resolver.plan_term(None, query, expr, false).ok())
+            .collect::<Option<_>>()?;
+        let conditions = query.filter.iter().map(|predicate|
+            super::super::filter(resolver, query, &range.alias, predicate).ok()
+        ).collect::<Option<_>>()?;
+        Some(Self { range, targets, conditions })
+    }
+
+    fn keys(&self, keys: &[SortKey]) -> Option<String> {
+        keys.iter().map(|key| {
+            let mut name = self.targets.get(key.slot.0)?.clone();
+            if key.descending { name.push_str(" DESC"); }
+            if key.nulls_first != key.descending {
+                name.push_str(if key.nulls_first { " NULLS FIRST" } else { " NULLS LAST" });
+            }
+            Some(name)
+        }).collect::<Option<Vec<_>>>().map(|keys| keys.join(", "))
+    }
+
+    pub(super) fn render(&self, access: &Access<'_>, mut node: &Node) -> Option<Vec<String>> {
+        let mut lines = Vec::new();
+        let mut indent = String::new();
+        loop {
+            let prefix = if lines.is_empty() { String::new() } else { format!("{indent}->  ") };
+            match node {
+                Node::Projection { input, .. } | Node::Filter { input, .. } => {
+                    node = input;
+                    continue;
+                }
+                Node::Limit { .. } => lines.push(format!("{prefix}Limit")),
+                Node::Distinct { .. } => lines.push(format!("{prefix}Unique")),
+                Node::Sort { keys, .. } => {
+                    lines.push(format!("{prefix}Sort"));
+                    lines.push(format!("{}  Sort Key: {}", " ".repeat(prefix.len()), self.keys(keys)?));
+                }
+                Node::Scan { table, access: path } => {
+                    let scan = self.range.scan(access, table, false)?;
+                    let name = match path {
+                        ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => scan,
+                        ScanAccess::Secondary { index, key: IndexSearch::Tuple(key) }
+                            if key.bound.is_empty() && !key.bitmap => {
+                            let binding = access.binding(table).ok()?;
+                            let (_, leaf) = binding.leaves().next()?;
+                            let index = leaf.indexes().iter().find(|i| i.oid == *index)?;
+                            let name = quote(String::from_utf8(index.name.clone()).ok()?);
+                            let method = if key.heap_key.is_some() { "Index Scan" } else { "Index Only Scan" };
+                            format!("{method} using {name} on {}", scan.strip_prefix("Seq Scan on ")?)
+                        }
+                        _ => return None,
+                    };
+                    lines.push(format!("{prefix}{name}"));
+                    if !self.conditions.is_empty() {
+                        let mut condition = self.conditions.join(" AND ");
+                        if self.conditions.len() > 1 { condition = format!("({condition})"); }
+                        lines.push(format!("{}  Filter: {condition}", " ".repeat(prefix.len())));
+                    }
+                    return Some(lines);
+                }
+                _ => return None,
+            }
+            indent = " ".repeat(prefix.len() + 2);
+            node = node.unary_input()?;
+        }
+    }
+}

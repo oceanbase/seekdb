@@ -82,8 +82,10 @@ fn integer(expr: &Expr) -> Option<String> {
 }
 
 mod functions;
+mod ordered;
 
 pub(super) enum Terms {
+    Ordered(ordered::Labels),
     ConstantLists(Vec<String>),
     Functions(functions::Labels),
     Records(super::records::Records),
@@ -172,6 +174,7 @@ impl Terms {
             if let Some(r) = super::records::Records::capture(resolver, q) { return Some(Self::Records(r)); }
         }
         if !verbose {
+            if let Some(labels) = ordered::Labels::capture(resolver, q) { return Some(Self::Ordered(labels)); }
             if let Some(labels) = functions::Labels::capture(resolver, q) {
                 return Some(Self::Functions(labels));
             }
@@ -475,6 +478,7 @@ impl Terms {
                 lines.push("Result".into());
                 lines.push(format!("  Output: {}", output.join(", ")));
             }
+            Self::Ordered(labels) => return labels.render(access, node),
             Self::Functions(labels) => return labels.render(node),
             Self::Records(records) => return records.render(node),
             Self::FunctionScan { name, alias, output, call } => {
