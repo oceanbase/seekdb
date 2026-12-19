@@ -712,16 +712,39 @@ fn order_view_filters(
     resolver: ::catalog::Resolver<'_, '_>, query: &mut query::Query<'_>,
 ) -> error::Result<()> {
     let [query::RangeTableEntry::View { table, query: child }] = &mut query.relations[..] else { return Ok(()) };
-    if query.filter.is_empty() || query.lock.is_some() || child.filter.is_empty()
+    if query.filter.is_empty() || query.lock.is_some() || child.lock.is_some()
         || child.limit.is_some() || child.grouping.is_some() || child.set.is_some() || child.options.distinct
-        || child.relations.len() != 1 || !child.projection.iter().all(|e|
-            matches!(e.expression, Expr::Column(_) | Expr::Subquery { kind: query::SubqueryKind::Scalar, .. })) {
+        || child.relations.len() != 1 {
         return Ok(());
     }
     let barrier = resolver.security_barrier(table.id)?;
+    let unfiltered = child.filter.is_empty();
+    if unfiltered {
+        // Move a comparison through a plain projection only if it cannot
+        // change a row count, cross a barrier or suppress volatile effects.
+        if barrier || query.filter.len() != 1 || !query.subqueries.is_empty()
+            || !child.having.is_empty() || !child.order.is_empty() || !child.subqueries.is_empty()
+            || !matches!(child.relations.as_slice(), [query::RangeTableEntry::Table(_)])
+            || child.projection.iter().any(|e| {
+                let expr = &e.expression;
+                !expr.is_immutable() || expr.contains_window() || expr.contains_aggregate()
+                    || expr.contains_set_returning_call()
+            })
+        {
+            return Ok(());
+        }
+    } else if !child.projection.iter().all(|e|
+        matches!(e.expression, Expr::Column(_) | Expr::Subquery { kind: query::SubqueryKind::Scalar, .. }))
+    {
+        return Ok(());
+    }
     let mut early = Vec::new();
     query.filter.retain(|predicate| {
-        if !inexpensive_filter(predicate, barrier) { return true; }
+        if unfiltered {
+            if !matches!(predicate, query::Predicate::Compare { .. }) || !predicate.is_immutable() {
+                return true;
+            }
+        } else if !inexpensive_filter(predicate, barrier) { return true; }
         let mut pushed = predicate.clone();
         let mut invalid = false;
         pushed.substitute_columns(&mut |var, level| {

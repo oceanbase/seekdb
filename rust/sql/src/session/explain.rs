@@ -65,7 +65,7 @@ pub(super) fn describe(
         if !verbose { barrier = barrier_scan(resolver, expanded, true); }
         relational = relational::Terms::capture(resolver, expanded, verbose);
         if verbose && relational.is_none() {
-            output = describe_output(resolver, expanded)?;
+            output = describe_output(resolver, expanded, false)?;
         }
         Ok(())
     })?;
@@ -83,8 +83,17 @@ pub(super) fn describe(
         let name = sql_types::postgres::identifier::quote(String::from_utf8(index.name.clone())?);
         let relation = sql_types::postgres::identifier::quote(table.name.clone());
         let terms = terms?;
-        lines.push(format!("Index Scan using {name} on {relation}"));
-        lines.push(format!("  Index Cond: {}", terms[slot]));
+        let condition = if let Some(scan) = &output {
+            let alias = scan.alias.as_ref().map(|alias|
+                format!(" {}", sql_types::postgres::identifier::quote(alias.clone()))).unwrap_or_default();
+            lines.push(format!("Index Scan using {name} on {}.{relation}{alias}", scan.schema));
+            lines.push(format!("  Output: {}", scan.columns.join(", ")));
+            scan.conditions.get(slot).and_then(Option::as_ref).unwrap_or(&terms[slot])
+        } else {
+            lines.push(format!("Index Scan using {name} on {relation}"));
+            &terms[slot]
+        };
+        lines.push(format!("  Index Cond: {condition}"));
         let required = if index.partial { resolver.index_predicate(*oid)? } else { None };
         let residual = terms.iter().enumerate().filter(|(i, _)| *i != slot &&
             !matches!(&required, Some(Expr::Predicate(p)) if p.as_ref() == &filters[*i]))
@@ -287,11 +296,13 @@ struct ScanOutput {
     schema: String,
     alias: Option<String>,
     columns: Vec<String>,
+    conditions: Vec<Option<String>>,
 }
 
 fn describe_output(
     resolver: catalog::Resolver<'_, '_>,
     query: &query::Query<'_>,
+    nested: bool,
 ) -> error::Result<Option<ScanOutput>> {
     use query::RangeTableEntry;
     use sql_types::postgres::identifier::quote;
@@ -301,7 +312,7 @@ fn describe_output(
     let string = |s: &[u8]| String::from_utf8_lossy(s).into_owned();
     let (mut scan, view) = match source {
         RangeTableEntry::View { query: child, .. } => {
-            let Some(mut scan) = describe_output(resolver, child)? else { return Ok(None) };
+            let Some(mut scan) = describe_output(resolver, child, true)? else { return Ok(None) };
             let columns = std::mem::take(&mut scan.columns);
             (scan, Some(columns))
         }
@@ -309,15 +320,34 @@ fn describe_output(
             schema: quote(string(&table.schema)),
             alias: table.alias.as_deref().map(string),
             columns: Vec::new(),
+            conditions: Vec::new(),
         }, None),
     };
+    let base = view.is_none();
     let mut render = resolver.plan_renderer(query, table.id, &quote(string(source.visible_name())), view)?;
+    if base {
+        scan.conditions = query.filter.iter().map(|predicate| {
+            let Predicate::Compare { left, operator, right, .. } = predicate else { return None };
+            let mut operand = |expr: &Expr| {
+                if expr.sql_type()?.builtin() == Some(Oid::BPCHAR) {
+                    if let Some(bytes) = select::constant_value(expr).and_then(|v| v.into_bytes().ok()) {
+                        let escaped = std::str::from_utf8(&bytes).ok()?.replace(char::from(39), "''");
+                        return Some(format!("'{escaped}'::bpchar"));
+                    }
+                }
+                render(expr).ok()
+            };
+            Some(format!("({} {} {})", operand(left)?, operator.operation()?.symbol(), operand(right)?))
+        }).collect();
+    }
     for target in &query.projection {
         let expr = &target.expression;
         let column = match select::constant_value(expr).and_then(|v|v.as_i64().ok().flatten()) {
             Some(n) if expr.sql_type().and_then(|t| t.builtin()) == Some(Oid::BOOL) =>
                 (n != 0).to_string(),
             Some(n) => n.to_string(),
+            _ if base && !nested && matches!(expr, Expr::Column(_)) =>
+                resolver.plan_term(None, query, expr, false)?,
             _ => render(expr)?,
         };
         scan.columns.push(column);

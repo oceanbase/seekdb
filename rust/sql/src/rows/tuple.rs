@@ -19,6 +19,31 @@ use executor::plan::TupleSearch;
 use query::{CatalogColumnId, ColumnRef, Comparison, Expr, Function, Predicate};
 use values::ScalarValue;
 
+// Removing a bpchar typmod preserves equality. Narrowing to another
+// width can discard non-space characters, so it cannot use the base key.
+fn fixed_char_bound(column: &Expr, value: &Expr) -> Option<(u64, ScalarValue)> {
+    let field = match column {
+        Expr::Call { function: Function::Cast, operands, return_type, .. }
+            if return_type.builtin() == Some(Oid::BPCHAR) && return_type.typmod() == -1 => {
+                let [field] = operands.as_ref() else { return None };
+                field
+            }
+        _ => column,
+    };
+    let Expr::Column(ColumnRef::Column(var)) = field else { return None };
+    let ty = &var.column_type.sql_type;
+    if ty.builtin() != Some(Oid::BPCHAR) || ty.typmod() <= 4
+        || value.sql_type()?.builtin() != Some(Oid::BPCHAR)
+        || column.sql_type()?.collation_oid() != ty.collation_oid()
+    {
+        return None;
+    }
+    let bytes = crate::select::constant_value(value)?.into_bytes().ok()?;
+    let raw = std::str::from_utf8(&bytes).ok()?.trim_end_matches(' ');
+    let bound = scalar::postgres_input(raw.to_owned(), Oid::BPCHAR, ty.typmod()).ok()?;
+    Some((var.catalog_id()?.0, bound))
+}
+
 pub(super) fn choose(
     access: &Access<'_>,
     table: &BindingId,
@@ -49,6 +74,26 @@ pub(super) fn choose(
             }
         }
         return Ok(None);
+    }
+    if enabled(variables::Key::EnableIndexscan) {
+        let relation = access.resolve(table)?;
+        if !relation.has_descendants() && !relation.is_partitioned() {
+            for (slot, predicate) in filter.iter().enumerate() {
+                let Predicate::Compare { left, right, operator, .. } = predicate else { continue };
+                if codegen::key_comparison(*operator) != Some(Comparison::Eq) { continue; }
+                let Some((column, value)) = fixed_char_bound(left, right)
+                    .or_else(|| fixed_char_bound(right, left)) else { continue };
+                for index in relation.indexes().iter().filter(|i| !i.partial && i.column == column) {
+                    let target = relation.index_target(index.oid)?;
+                    if target.encoding == row_store::IndexEncoding::Tuple && target.unique {
+                        return Ok(Some((index.oid, TupleSearch {
+                            heap_key: Some(slot), bound: vec![value],
+                            comparison: Comparison::Eq, bitmap: false,
+                        })));
+                    }
+                }
+            }
+        }
     }
     if !enabled(variables::Key::EnableSeqscan) && enabled(variables::Key::EnableIndexscan) {
         let relation = access.resolve(table)?;
