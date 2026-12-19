@@ -14,41 +14,34 @@
 
 use binding::{TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DateOrder {
-    Mdy,
-    Dmy,
-    Ymd,
+pub(crate) use sql_types::postgres::DateOrder;
+
+struct LiteralConverter(DateOrder);
+
+pub(super) fn converter(order: DateOrder) -> &'static dyn TemporalConverter {
+    match order {
+        DateOrder::Dmy => &LiteralConverter(DateOrder::Dmy),
+        DateOrder::Mdy => &LiteralConverter(DateOrder::Mdy),
+        DateOrder::Ymd => &LiteralConverter(DateOrder::Ymd),
+    }
 }
 
-impl DateOrder {
-    pub(super) fn from_style(style: &str) -> Self {
-        match style.split_once(", ").map(|(_, order)| order) {
-            Some("DMY") => Self::Dmy,
-            Some("YMD") => Self::Ymd,
-            _ => Self::Mdy,
-        }
-    }
-
-    pub(super) fn converter(self) -> &'static dyn TemporalConverter {
-        match self {
-            Self::Dmy => &Self::Dmy,
-            Self::Mdy => &Self::Mdy,
-            Self::Ymd => &Self::Ymd,
-        }
-    }
-
-    fn date(self, text: &str) -> Option<chrono::NaiveDate> {
-        let format = match (text.find(['-', '/', '.'])?, self) {
-            (4, _) | (_, Self::Ymd) => "%Y-%m-%d",
-            (_, Self::Mdy) => "%m-%d-%Y",
-            (_, Self::Dmy) => "%d-%m-%Y",
+impl LiteralConverter {
+    fn date(&self, text: &str) -> Option<chrono::NaiveDate> {
+        let format = match (text.find(['-', '/', '.'])?, self.0) {
+            (4, _) | (_, DateOrder::Ymd) => "%Y-%m-%d",
+            (_, DateOrder::Mdy) => "%m-%d-%Y",
+            (_, DateOrder::Dmy) => "%d-%m-%Y",
         };
         chrono::NaiveDate::parse_from_str(&text.replace(['/', '.'], "-"), format).ok()
     }
 }
 
-impl TemporalConverter for DateOrder {
+impl TemporalConverter for LiteralConverter {
+    fn date_order(&self) -> DateOrder {
+        self.0
+    }
+
     fn convert(
         &self,
         kind: TemporalKind,

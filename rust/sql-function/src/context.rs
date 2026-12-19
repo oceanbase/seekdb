@@ -67,6 +67,9 @@ pub trait ExecutionServices {
     ) -> Result<ScalarValue, FunctionError> {
         Err(FunctionError::MissingInput)
     }
+    fn date_order(&self) -> sql_types::postgres::DateOrder {
+        sql_types::postgres::DateOrder::Mdy
+    }
     fn date_style(&self) -> sql_types::postgres::DateStyle {
         sql_types::postgres::DateStyle::Iso
     }

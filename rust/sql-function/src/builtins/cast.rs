@@ -183,6 +183,20 @@ pub(super) fn text(value: String) -> ScalarValue {
     ScalarValue::text(value.into_bytes().into(), TextCollation::C).expect("Rust strings are UTF-8")
 }
 
+pub fn validate_date(value: &str, order: sql_types::postgres::DateOrder) -> Result<(), FunctionError> {
+    let literal = temporal_fields(value);
+    // Relative keywords require a transaction clock. Resolve them on execution.
+    if ["now", "today", "tomorrow", "yesterday"].iter().any(|word| literal.eq_ignore_ascii_case(word)) {
+        return Ok(());
+    }
+    super::clock::date_input(literal, order).map(|_| ())
+}
+
+fn temporal_fields(input: &str) -> &str {
+    input.trim_matches(|c: char| c.is_ascii_whitespace()
+        || (c.is_ascii_punctuation() && !matches!(c, '+' | '-' | '.')))
+}
+
 pub fn postgres_input(
     value: String,
     target: Oid,
@@ -347,8 +361,8 @@ fn render(
                 .to_string()
         }
         ScalarValueView::Signed { value: n, .. } if source == Oid::DATE => {
-            use sql_types::postgres::{Date, DateStyle};
-            let date = i32::try_from(n).ok().and_then(Date::from_days)
+            use sql_types::postgres::{DateValue, DateStyle};
+            let date = i32::try_from(n).ok().and_then(DateValue::from_days)
                 .ok_or(FunctionError::InvalidTemporal)?;
             date.text(context.map_or(DateStyle::Iso, |ctx| ctx.services.date_style()))
         }
@@ -1066,8 +1080,7 @@ fn convert_representation(
             };
             // PostgreSQL treats punctuation between date/time fields as
             // separators. Signs and decimal points start their own fields.
-            let trimmed = literal.trim_matches(|c: char| c.is_ascii_whitespace()
-                || (c.is_ascii_punctuation() && !matches!(c, '+' | '-' | '.')));
+            let trimmed = temporal_fields(&literal);
             if trimmed.len() != literal.len() {
                 literal = trimmed.to_owned();
             }
@@ -1078,9 +1091,8 @@ fn convert_representation(
             }
             let mut named_zone = None;
             if target == Oid::DATE {
-                if let Some(days) = super::clock::extended_date(&literal)? {
-                    return Ok(ScalarValue::bigint(days));
-                }
+                let order = context.map_or(sql_types::postgres::DateOrder::Mdy, |ctx| ctx.services.date_order());
+                return super::clock::date_input(&literal, order).map(ScalarValue::bigint);
             } else {
                 if let Some((wall, zone)) = super::clock::geographic_zone(&literal)? {
                     named_zone = Some(zone);
@@ -1129,12 +1141,7 @@ fn convert_representation(
                     }
                 }
             }
-            let ty = if target == Oid::DATE {
-                if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
-                    literal.truncate(10);
-                }
-                sql_types::TemporalType::Date
-            } else {
+            let ty = {
                 if literal.len() == 10 {
                     literal.push_str(" 00:00:00");
                 } else if target == Oid::TIMESTAMP && literal.len() == 16 {

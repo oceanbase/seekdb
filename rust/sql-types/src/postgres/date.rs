@@ -22,7 +22,7 @@ pub struct Date(i32);
 impl Date {
     const JULIAN_EPOCH: i32 = 2_440_588;
     const JULIAN_END: i32 = 2_147_483_494;
-    const WIRE_EPOCH: i32 = 10_957;
+    pub(super) const WIRE_EPOCH: i32 = 10_957;
 
     pub fn from_days(days: i32) -> Option<Self> {
         (-Self::JULIAN_EPOCH..Self::JULIAN_END - Self::JULIAN_EPOCH)

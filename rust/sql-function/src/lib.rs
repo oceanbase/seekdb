@@ -39,7 +39,7 @@ pub use manager::{FunctionManager, PrepareError};
 pub mod conversion {
     pub use crate::builtins::encoding::{decode_bytes, encode_text};
     pub use crate::builtins::bits::check_bit_length;
-    pub use crate::builtins::cast::{cast_integer, convert_value, input_value, postgres_input, postgres_text};
+    pub use crate::builtins::cast::{cast_integer, convert_value, input_value, postgres_input, postgres_text, validate_date};
 }
 
 #[cfg(any(test, feature = "test-support"))]

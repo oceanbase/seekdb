@@ -1239,6 +1239,13 @@ impl ExecutionServices for Calls<'_> {
         Ok(zone.offset_at_utc(self.session.transaction_timestamp.div_euclid(1_000_000))?)
     }
 
+    fn date_order(&self) -> sql_types::postgres::DateOrder {
+        let pending = self.pending().borrow();
+        let settings = pending.as_deref().unwrap_or(&self.session.settings);
+        let Some(variables::Value::Text(style)) = settings.get(Key::DateStyle) else { unreachable!() };
+        sql_types::postgres::DateOrder::from_style(style)
+    }
+
     fn date_style(&self) -> sql_types::postgres::DateStyle {
         let pending = self.pending().borrow();
         let settings = pending.as_deref().unwrap_or(&self.session.settings);

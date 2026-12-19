@@ -201,7 +201,7 @@ impl ToSqlText for PointField {
 }
 
 #[derive(Debug)]
-pub(super) struct DateField(pub sql_types::postgres::Date);
+pub(super) struct DateField(pub sql_types::postgres::DateValue);
 
 impl ToSql for DateField {
     fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {

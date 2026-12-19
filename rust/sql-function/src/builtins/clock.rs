@@ -281,27 +281,24 @@ pub(super) fn datetime_error(ty: Oid, raw: &str, error: FunctionError) -> Functi
     FunctionError::Function(Box::new(diagnostic))
 }
 
-/// Parse expanded calendar years without narrowing them to a four-digit
-/// civil timestamp. Distinguish invalid calendar fields from storage overflow.
-pub(super) fn extended_date(raw: &str) -> Result<Option<i64>, FunctionError> {
-    use sql_types::postgres::Date;
-    let mut fields = raw.split('-');
-    let (Some(y), Some(m), Some(d), None) = (fields.next(), fields.next(), fields.next(), fields.next())
-        else { return Ok(None) };
-    if y.len() < 5 || !y.bytes().chain(m.bytes()).chain(d.bytes()).all(|b| b.is_ascii_digit()) {
-        return Ok(None);
-    }
-    let (Ok(year), Ok(month), Ok(day)) = (y.parse::<i32>(), m.parse::<i32>(), d.parse::<i32>())
-        else { return Err(FunctionError::TemporalFieldOverflow) };
-    if year == 0 || Date::from_calendar(2000 + year % 400, month, day).is_none() {
-        return Err(FunctionError::TemporalFieldOverflow);
-    }
-    let Some(date) = Date::from_calendar(year, month, day) else {
-        return Err(FunctionError::Function(Box::new(sql_error::Diagnostic::error(
-            sql_error::SqlState::DATETIME_FIELD_OVERFLOW, format!(r#"date out of range: "{raw}""#),
-        ))));
-    };
-    Ok(Some(i64::from(date.days())))
+pub(super) fn date_input(raw: &str, order: sql_types::postgres::DateOrder) -> Result<i64, FunctionError> {
+    use sql_types::postgres::{DateError, DateValue};
+    use sql_error::{Diagnostic, SqlState};
+    let date = DateValue::parse(raw, order).map_err(|e| {
+        let mut diagnostic = match e {
+            DateError::Syntax => Diagnostic::error(SqlState::INVALID_DATETIME_FORMAT,
+                format!(r#"invalid input syntax for type date: "{raw}""#)),
+            DateError::Range => Diagnostic::error(SqlState::DATETIME_FIELD_OVERFLOW,
+                format!(r#"date out of range: "{raw}""#)),
+            DateError::Order | DateError::Field => Diagnostic::error(SqlState::DATETIME_FIELD_OVERFLOW,
+                format!(r#"date/time field value out of range: "{raw}""#)),
+        };
+        if e == DateError::Order {
+            diagnostic.hint = Some(r#"Perhaps you need a different "DateStyle" setting."#.into());
+        }
+        FunctionError::Function(Box::new(diagnostic))
+    })?;
+    Ok(i64::from(date.days()))
 }
 
 pub(super) fn geographic_zone(raw: &str) -> Result<Option<(&str, jiff::tz::TimeZone)>, FunctionError> {

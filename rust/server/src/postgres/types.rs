@@ -265,7 +265,7 @@ fn encode_value(
         }
         ScalarValueView::Signed{value,..} if oid==Oid::MONEY=>encoder.encode_field(&super::catalog_value::MoneyField(value)),
         ScalarValueView::Signed{value:days,..} if oid==Oid::DATE=>{
-            let date = i32::try_from(days).ok().and_then(sql_types::postgres::Date::from_days)
+            let date = i32::try_from(days).ok().and_then(sql_types::postgres::DateValue::from_days)
                 .ok_or_else(sql_error::invalid_row)?;
             encoder.encode_field(&super::catalog_value::DateField(date))
         }
@@ -969,7 +969,7 @@ fn temporal_parameter(raw: &[u8], ty: &Type, binary: bool) -> PgWireResult<value
         return if *ty == Type::DATE {
             let days = i32::from_be_bytes(raw.try_into().map_err(|_| invalid())?);
             Ok(Temporal::Date(Some(
-                days.checked_add(10_957).ok_or_else(invalid)?,
+                sql_types::postgres::DateValue::from_wire(days).ok_or_else(invalid)?.days(),
             )))
         } else {
             let micros = i64::from_be_bytes(raw.try_into().map_err(|_| invalid())?);

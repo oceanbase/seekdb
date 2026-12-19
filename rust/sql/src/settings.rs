@@ -164,7 +164,7 @@ impl CompileSettings {
         context.cast_default_collation = context.connection_collation;
 
 
-        context.temporal_converter = Some(self.date_order.converter());
+        context.temporal_converter = Some(crate::temporal::converter(self.date_order));
         context
     }
 }

@@ -614,7 +614,7 @@ peg::parser! {
         rule signed_literal() -> Node
             = start:position!() op:syntax_text(<$([b'+' | b'-'])>) _ value:number() {? Node::unary(op,value,start) }
             / temporal_literal() / binary_literal() / number() / string_expression() / bool_null()
-        rule temporal_kind() -> Kind = keyword("date") { Kind::DateLiteral }
+        rule temporal_kind() -> Kind = enabled(!mode.postgres) keyword("date") { Kind::DateLiteral }
             / enabled(!mode.postgres) keyword("time") { Kind::TimeLiteral } / keyword("timestamp") { Kind::TimestampLiteral }
         rule temporal_literal() -> Node = start:position!() kind:temporal_kind() _
             text:("'" text:$([^b'\'']*) "'" { text } / "\"" text:$([^b'"']*) "\"" { text }) end:position!() _ {?

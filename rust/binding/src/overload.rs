@@ -322,7 +322,7 @@ pub(super) fn common_at(
                 return Err(mismatch(from, target, index)?);
             }
         }
-        validate_literal(expr, target, position(index))?;
+        validate_literal(expr, target, position(index), None)?;
         coerce_common(catalog, expr, &result)?;
     }
     column_type(result, nullable)
@@ -642,8 +642,10 @@ pub(crate) fn cast_type_oid(catalog: &dyn Builtins, schema: Option<&str>, name: 
 
 /// Validate immutable built-in input functions, even for dead branches.
 /// Keep the original expression for deparsing and dependency tracking.
-pub(crate) fn validate_literal(expr: &Expr, target: Oid, position: Option<usize>) -> error::Result<()> {
-    if !matches!(target, Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8
+pub(crate) fn validate_literal(
+    expr: &Expr, target: Oid, position: Option<usize>, temporal: Option<&dyn crate::TemporalConverter>,
+) -> error::Result<()> {
+    if target != Oid::DATE && !matches!(target, Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8
         | Oid::XID | Oid::XID8 | Oid::OID8 | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT
         | Oid::OID | Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
         | Oid::FLOAT4 | Oid::FLOAT8 | Oid::MONEY | Oid::PG_LSN | Oid::UUID | Oid::TID | Oid::JSON | Oid::JSONB
@@ -653,7 +655,13 @@ pub(crate) fn validate_literal(expr: &Expr, target: Oid, position: Option<usize>
     }
     let InputType::String(bytes) = InputType::of(expr) else { return Ok(()) };
     let text = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
-    match sql_function::conversion::postgres_input(text.to_owned(), target, -1) {
+    let result = if target == Oid::DATE {
+        let Some(converter) = temporal else { return Ok(()) };
+        sql_function::conversion::validate_date(text, converter.date_order())
+    } else {
+        sql_function::conversion::postgres_input(text.to_owned(), target, -1).map(|_| ())
+    };
+    match result {
         Ok(_) => Ok(()),
         Err(sql_function::FunctionError::Function(report)) => Err(match position {
             Some(offset) => report.at_offset(offset).into(),
@@ -748,6 +756,7 @@ pub(crate) fn explicit(
     modifiers: &[parser::Node],
     offset: usize,
     type_offset: Option<usize>,
+    temporal: Option<&dyn crate::TemporalConverter>,
 ) -> error::Result<Expr> {
     let oid = cast_type_oid(catalog, schema, name)?;
     let Some(builtin) = Oid::as_builtin(oid) else {
@@ -825,7 +834,7 @@ pub(crate) fn explicit(
     let target = builtin_declaration(builtin, name, &sizes)
         .map_err(|err| crate::diagnostic::locate(err, type_offset))?;
     let target = result_collation(target, std::iter::once(&value))?;
-    validate_literal(&value, builtin, Some(offset))?;
+    validate_literal(&value, builtin, Some(offset), temporal)?;
     coerce(catalog, value, target, Coercion::Explicit)
 }
 

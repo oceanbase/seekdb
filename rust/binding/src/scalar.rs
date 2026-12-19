@@ -646,7 +646,7 @@ impl<'sql> OperandInput<'sql> {
                     }
                 }
                 let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
-                return crate::overload::explicit(catalog, value, *schema, name, modifiers, *offset, *type_offset)
+                return crate::overload::explicit(catalog, value, *schema, name, modifiers, *offset, *type_offset, context.temporal_converter)
                     .map_err(|err| crate::diagnostic::locate(err, *cast_offset)).map(Some);
             }
             Self::BinaryOperator { schema, symbol, offset, operands } => {
