@@ -16,6 +16,7 @@
 use scalar::Error;
 use std::cell::Cell;
 use std::num::NonZeroUsize;
+use std::time::{Duration, Instant};
 use values::ScalarValue;
 
 pub(crate) type OuterBindings<'a> = Option<&'a [ScalarValue]>;
@@ -133,7 +134,18 @@ enum Phase {
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OperatorStatistics {
+    /// Pre-order position in this activation tree. A child's output row
+    /// count is its parent's input count on that edge.
+    pub node_id: usize,
+    pub parent_id: Option<usize>,
     pub operator: &'static str,
+    pub pulls: u64,
+    pub exhausted: u64,
+    pub filtered: u64,
+    pub null_extended: u64,
+    /// Time spent inside this node, including calls into children.
+    pub inclusive_time: Duration,
+    pub first_batch_time: Option<Duration>,
     pub opens: u64,
     pub batches: u64,
     pub rows: u64,
@@ -142,10 +154,34 @@ pub struct OperatorStatistics {
     pub early_closes: u64,
 }
 
+/// Empty when instrumentation is disabled. No clock is read on that path.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Counters<'a>(pub Option<&'a Cell<OperatorStatistics>>);
+
+impl Counters<'_> {
+    pub fn record(self, update: impl FnOnce(&mut OperatorStatistics)) {
+        if let Some(cell) = self.0 {
+            let mut stats = cell.get();
+            update(&mut stats);
+            cell.set(stats);
+        }
+    }
+
+    fn start(self) -> Option<Instant> {
+        self.0.map(|_| Instant::now())
+    }
+
+    fn finish(self, start: Option<Instant>) {
+        if let Some(start) = start {
+            self.record(|stats| stats.inclusive_time += start.elapsed());
+        }
+    }
+}
+
 pub(crate) struct State<'execution, E> {
     operator: Option<Box<dyn OperatorState<E> + 'execution>>,
     phase: Phase,
-    statistics: Option<&'execution Cell<OperatorStatistics>>,
+    statistics: Counters<'execution>,
 }
 
 impl<'execution, E: From<Error>> State<'execution, E> {
@@ -153,25 +189,27 @@ impl<'execution, E: From<Error>> State<'execution, E> {
         Self {
             operator: Some(Box::new(operator)),
             phase: Phase::Dormant,
-            statistics: None,
+            statistics: Counters::default(),
         }
     }
 
-    pub(crate) fn track(mut self, counters: Option<&'execution Cell<OperatorStatistics>>) -> Self {
+    pub(crate) fn track(mut self, counters: Counters<'execution>) -> Self {
         self.statistics = counters;
         self
     }
 
     pub(crate) fn next_batch(&mut self, output: &mut RowBatch, outer: OuterBindings<'_>) -> Result<(), E> {
         output.clear();
+        let start = self.statistics.start();
+        self.statistics.record(|stats| stats.pulls += 1);
         match self.phase {
             Phase::Dormant => {
                 self.phase = Phase::Running;
-                self.record(|stats| stats.opens += 1);
+                self.statistics.record(|stats| stats.opens += 1);
             }
             Phase::Ready | Phase::Rebinding => {
                 self.phase = Phase::Running;
-                self.record(|stats| stats.rescans += 1);
+                self.statistics.record(|stats| stats.rescans += 1);
             }
             Phase::Running => (),
             Phase::Exhausted => return Ok(()),
@@ -179,6 +217,7 @@ impl<'execution, E: From<Error>> State<'execution, E> {
         }
         let demand = output.required_rows();
         let result = self.operator.as_mut().unwrap().next_batch(output, outer);
+        self.statistics.finish(start);
         output.set_required_rows(demand);
         if let Err(error) = result {
             output.clear();
@@ -190,8 +229,10 @@ impl<'execution, E: From<Error>> State<'execution, E> {
         }
         if output.is_empty() {
             self.phase = Phase::Exhausted;
+            self.statistics.record(|stats| stats.exhausted += 1);
         } else {
-            self.record(|stats| {
+            self.statistics.record(|stats| {
+                stats.first_batch_time.get_or_insert(stats.inclusive_time);
                 stats.batches += 1;
                 stats.rows += output.len() as u64;
             });
@@ -217,14 +258,16 @@ impl<'execution, E: From<Error>> State<'execution, E> {
         // Reset may be requested by LIMIT or EXISTS before the next outer
         // binding exists. Count a new round only when it is actually pulled.
         if self.phase == Phase::Running {
-            self.record(|stats| stats.early_closes += 1);
+            self.statistics.record(|stats| stats.early_closes += 1);
         }
+        let start = self.statistics.start();
         let operator = self.operator.as_mut().unwrap();
         let result = if next == Phase::Rebinding {
             operator.rebind()
         } else {
             operator.rescan()
         };
+        self.statistics.finish(start);
         if let Err(error) = result {
             return self.fail(error);
         }
@@ -233,7 +276,7 @@ impl<'execution, E: From<Error>> State<'execution, E> {
     }
 
     fn fail(&mut self, error: E) -> Result<(), E> {
-        self.record(|stats| stats.failures += 1);
+        self.statistics.record(|stats| stats.failures += 1);
         self.phase = Phase::Failed;
         self.operator = None;
         Err(error)
@@ -241,20 +284,16 @@ impl<'execution, E: From<Error>> State<'execution, E> {
 }
 
 impl<E> State<'_, E> {
-    fn record(&self, update: impl FnOnce(&mut OperatorStatistics)) {
-        if let Some(cell) = self.statistics {
-            let mut stats = cell.get();
-            update(&mut stats);
-            cell.set(stats);
-        }
-    }
-
     pub(crate) fn close(&mut self) {
         if self.phase == Phase::Running {
-            self.record(|stats| stats.early_closes += 1);
+            self.statistics.record(|stats| stats.early_closes += 1);
         }
         self.phase = Phase::Closed;
-        self.operator = None;
+        if self.operator.is_some() {
+            let start = self.statistics.start();
+            self.operator = None;
+            self.statistics.finish(start);
+        }
     }
 }
 
@@ -284,7 +323,7 @@ mod tests {
     #[test]
     fn failure_discards_partial_output_and_closes_once() {
         let statistics = Cell::new(OperatorStatistics::default());
-        let mut state = State::new(FailingOperator).track(Some(&statistics));
+        let mut state = State::new(FailingOperator).track(Counters(Some(&statistics)));
         let demand = NonZeroUsize::new(2048).unwrap();
         let mut output = RowBatch::new(demand);
         assert_eq!(output.rows.capacity(), 0);
@@ -296,13 +335,9 @@ mod tests {
         state.close();
         state.close();
         assert_eq!(state.rescan(), Err(Error::InvalidProgram));
-        assert_eq!(
-            statistics.get(),
-            OperatorStatistics {
-                opens: 1,
-                failures: 1,
-                ..Default::default()
-            }
-        );
+        let counts = statistics.get();
+        assert_eq!((counts.opens, counts.pulls, counts.failures), (1, 2, 1));
+        assert_eq!((counts.rows, counts.batches, counts.early_closes), (0, 0, 0));
+        assert_eq!(counts.first_batch_time, None);
     }
 }

@@ -22,7 +22,7 @@ use crate::memory::{row_bytes, MemoryBudget};
 use crate::plan::{FilterOperator, LimitOperator, ProjectionOperator, TableScanOperator};
 use crate::plan::{IndexSearch, Operator, PhysicalPlan, PrimaryScan, ScanAccess};
 use crate::projection::Project;
-use crate::state::{OperatorState, OperatorStatistics, OuterBindings, RowBatch, State};
+use crate::state::{Counters, OperatorState, OperatorStatistics, OuterBindings, RowBatch, State};
 use crate::{
     BatchSource, Cursor, ExecContext, IndexReader, PartitionReader, ReadInterruption, Scan, ScanBounds,
     StatementReader,
@@ -164,6 +164,18 @@ pub fn execute_with_statistics<R: StatementReader>(
     result
 }
 
+// The thread scope owns an allocation. Serial plans never need it.
+fn with_workers<'env, T>(
+    parallel: bool,
+    run: impl for<'scope> FnOnce(Option<&'scope std::thread::Scope<'scope, 'env>>) -> T,
+) -> T {
+    if parallel {
+        std::thread::scope(|scope| run(Some(scope)))
+    } else {
+        run(None)
+    }
+}
+
 fn run_query<R: StatementReader>(
     plan: &PhysicalPlan<R::Table, R::Index>,
     evaluation: Evaluation<'_>,
@@ -176,10 +188,23 @@ fn run_query<R: StatementReader>(
     let execution = control.execution();
     let context = evaluation.context.with_control(&execution);
     let parameters = evaluation.parameters;
-    let resources: Vec<_> = (0..plan.resources).map(|_| scan::Resources::new()).collect();
+    // A single point or range scan needs one stable handle, no heap array.
+    let single;
+    let multiple;
+    let resources: &[_] = match plan.resources {
+        0 => &[],
+        1 => {
+            single = scan::Resources::new();
+            std::slice::from_ref(&single)
+        }
+        count => {
+            multiple = (0..count).map(|_| scan::Resources::new()).collect::<Vec<_>>();
+            &multiple
+        }
+    };
     // Even on error, cursors drop before prepared handles. A parallel scan's
     // workers finish before the handles or the statement snapshot go away.
-    std::thread::scope(|scope| {
+    with_workers(plan.parallel, |scope| {
         let mut factory = StateFactory {
             evaluation: Evaluation { parameters, context },
             reader,
@@ -187,7 +212,8 @@ fn run_query<R: StatementReader>(
             memory,
             scope,
             resources: resources.iter(),
-            statistics: statistics.unwrap_or_default().iter(),
+            statistics: statistics.unwrap_or_default().iter().enumerate(),
+            current: Counters::default(),
         };
         let root = factory.build(plan.root(), plan.scan_slots.as_deref())?;
         consume(QueryBatches {
@@ -206,21 +232,24 @@ struct StateFactory<'a, 'env, 'plan: 'env, R: StatementReader> {
     reader: &'plan R,
     control: ExecContext<'plan>,
     memory: &'plan MemoryBudget,
-    scope: &'a std::thread::Scope<'a, 'env>,
+    scope: Option<&'a std::thread::Scope<'a, 'env>>,
     resources: std::slice::Iter<'a, scan::Resources<R>>,
-    statistics: std::slice::Iter<'a, Cell<OperatorStatistics>>,
+    statistics: std::iter::Enumerate<std::slice::Iter<'a, Cell<OperatorStatistics>>>,
+    current: Counters<'a>,
 }
 
 impl<'a, 'plan, R: StatementReader> StateFactory<'a, '_, 'plan, R> {
-    fn track_probe(&mut self, state: State<'a, R::Error>, name: &'static str) -> State<'a, R::Error> {
-        let statistics = self.statistics.next();
-        if let Some(counters) = statistics {
-            counters.set(OperatorStatistics {
-                operator: name,
-                ..Default::default()
-            });
-        }
-        state.track(statistics)
+    fn counters(&mut self, name: &'static str) -> Counters<'a> {
+        let Some((node_id, cell)) = self.statistics.next() else {
+            return Counters::default();
+        };
+        cell.set(OperatorStatistics {
+            node_id,
+            parent_id: self.current.0.map(|parent| parent.get().node_id),
+            operator: name,
+            ..Default::default()
+        });
+        Counters(Some(cell))
     }
 
     fn build(
@@ -231,8 +260,9 @@ impl<'a, 'plan, R: StatementReader> StateFactory<'a, '_, 'plan, R> {
         let evaluation = self.evaluation;
         let control = self.control;
         let memory = self.memory;
-        let statistics = self.statistics.next();
-        let mut name = node.name();
+        let parent = self.current;
+        let statistics = self.counters(node.name());
+        self.current = statistics;
 
         // A scalar probe is lazy. Evaluate its enclosing projection and predicate
         // with the same per-row input accessor so CASE can skip an unused branch.
@@ -245,7 +275,7 @@ impl<'a, 'plan, R: StatementReader> StateFactory<'a, '_, 'plan, R> {
             _ => (applied, None),
         };
         let state = if let Operator::ScalarApply { outer, probes } = applied {
-            name = "ScalarApply";
+            statistics.record(|stats| stats.operator = "ScalarApply");
             self.apply(outer, probes, projection, filters, slots)?
         } else {
             match node {
@@ -265,14 +295,20 @@ impl<'a, 'plan, R: StatementReader> StateFactory<'a, '_, 'plan, R> {
                     self.scan(table, access, slots)?
                 }
                 Operator::Projection(ProjectionOperator { input, expressions }) => {
-                    State::new(ProjectionState {
-                        input: self.build(input, slots)?,
-                        pending: RowBatch::new(NonZeroUsize::MIN),
-                        project: Project::new(expressions),
-                        evaluation,
-                    })
+                    let input = self.build(input, slots)?;
+                    if let Some(width) = expressions.prefix_width() {
+                        State::new(PrefixState { input, width })
+                    } else {
+                        State::new(ProjectionState {
+                            input,
+                            pending: RowBatch::new(NonZeroUsize::MIN),
+                            project: Project::new(expressions),
+                            evaluation,
+                        })
+                    }
                 }
                 Operator::Filter(FilterOperator { input, predicates }) => State::new(FilterState {
+                    counters: statistics,
                     pending: RowBatch::new(NonZeroUsize::MIN),
                     input: self.build(input, slots)?,
                     predicates,
@@ -372,29 +408,35 @@ impl<'a, 'plan, R: StatementReader> StateFactory<'a, '_, 'plan, R> {
                         self.build(plan.root(), plan.scan_slots.as_deref())?
                     } else {
                         let probe = self.join_scan(inner, *probe, condition)?;
-                        self.track_probe(probe, "InnerScan")
+                        probe.track(self.counters("InnerScan"))
                     };
-                    State::new(crate::nested_loop::NestedLoopJoinState::new(
-                        left,
-                        right,
-                        condition,
-                        evaluation.parameters,
-                        evaluation.context,
-                        memory,
-                    ))
+                    State::new(
+                        crate::nested_loop::NestedLoopJoinState::new(
+                            left,
+                            right,
+                            condition,
+                            evaluation.parameters,
+                            evaluation.context,
+                            memory,
+                        )
+                        .with_counters(statistics),
+                    )
                 }
                 Operator::IndexNestedLoopJoin(join) => {
                     let left = self.build(&join.outer, slots)?;
                     let right = self.index_probe(join)?;
-                    let right = self.track_probe(right, "IndexProbe");
-                    State::new(crate::nested_loop::NestedLoopJoinState::new(
-                        left,
-                        right,
-                        &join.condition,
-                        evaluation.parameters,
-                        evaluation.context,
-                        memory,
-                    ))
+                    let right = right.track(self.counters("IndexProbe"));
+                    State::new(
+                        crate::nested_loop::NestedLoopJoinState::new(
+                            left,
+                            right,
+                            &join.condition,
+                            evaluation.parameters,
+                            evaluation.context,
+                            memory,
+                        )
+                        .with_counters(statistics),
+                    )
                 }
                 Operator::SubqueryFilter {
                     outer,
@@ -407,12 +449,7 @@ impl<'a, 'plan, R: StatementReader> StateFactory<'a, '_, 'plan, R> {
                 }
             }
         };
-        if let Some(counters) = statistics {
-            counters.set(OperatorStatistics {
-                operator: name,
-                ..Default::default()
-            });
-        }
+        self.current = parent;
         Ok(state.track(statistics))
     }
 }

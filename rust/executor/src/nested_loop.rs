@@ -14,13 +14,14 @@
 
 use crate::memory::{row_bytes, MemoryBudget, Reservation};
 use crate::plan::{JoinCondition, JoinOutput};
-use crate::state::{OperatorState, OuterBindings, RowBatch, State};
+use crate::state::{Counters, OperatorState, OuterBindings, RowBatch, State};
 use crate::{MemoryLimit, ReadInterruption};
 use scalar::{Error, EvalContext, ExpressionWorkspace};
 use std::num::NonZeroUsize;
 use values::ScalarValue;
 
 struct Predicate<'a> {
+    counters: Counters<'a>,
     condition: &'a JoinCondition,
     parameters: &'a [ScalarValue],
     eval: EvalContext<'a>,
@@ -44,7 +45,7 @@ impl Predicate<'_> {
             .unwrap_or_default()
             .get(..self.condition.parent_width)
             .ok_or(Error::MissingInput)?;
-        self.condition.predicates.matches_with_input(
+        let accepted = self.condition.predicates.matches_with_input(
             |slot, declaration| {
                 let value = if slot.0 < prefix.len() {
                     &prefix[slot.0]
@@ -60,7 +61,11 @@ impl Predicate<'_> {
             self.parameters,
             eval,
             &self.workspace,
-        )
+        )?;
+        if !accepted {
+            self.counters.record(|stats| stats.filtered += 1);
+        }
+        Ok(accepted)
     }
 }
 
@@ -104,13 +109,14 @@ impl PreservedRight<'_> {
     fn drain<E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
         &mut self,
         output: &mut RowBatch,
-        eval: EvalContext<'_>,
+        predicate: &Predicate<'_>,
     ) -> Result<(), E> {
         self.phase = RightPhase::Drain;
         while let Some((row, matched)) = self.rows.get(self.position) {
-            eval.control.check()?;
+            predicate.eval.control.check()?;
             self.position += 1;
             if !matched {
+                predicate.counters.record(|stats| stats.null_extended += 1);
                 output.write_row(|target| {
                     target.resize(self.left_width, ScalarValue::NULL);
                     target.extend_from_slice(row);
@@ -161,6 +167,7 @@ impl<'a, E> NestedLoopJoinState<'a, E> {
             outer,
             inner,
             predicate: Predicate {
+                counters: Counters::default(),
                 condition,
                 parameters,
                 eval,
@@ -179,15 +186,19 @@ impl<'a, E> NestedLoopJoinState<'a, E> {
         }
     }
 
+    pub(crate) fn with_counters(mut self, counters: Counters<'a>) -> Self {
+        self.predicate.counters = counters;
+        self
+    }
+
     fn finish_outer(&mut self, output: &mut RowBatch) -> Result<(), MemoryLimit> {
-        let HeldRow {
-            mut row, matched, ..
-        } = self.held.take().unwrap();
+        let HeldRow { mut row, matched, .. } = self.held.take().unwrap();
         self.memory.resize(0)?;
         if !matched {
             match self.predicate.condition.output {
                 JoinOutput::Matches => return Ok(()),
                 JoinOutput::PreserveLeft { null_width } => {
+                    self.predicate.counters.record(|stats| stats.null_extended += 1);
                     row.resize(row.len() + null_width, ScalarValue::NULL);
                 }
                 JoinOutput::Anti => {}
@@ -214,7 +225,7 @@ impl<E: From<Error> + From<MemoryLimit> + From<ReadInterruption>> OperatorState<
                     right.load(&mut self.inner, &mut self.batch)?;
                 }
                 RightPhase::Probe => {}
-                RightPhase::Drain => return right.drain(output, self.predicate.eval),
+                RightPhase::Drain => return right.drain(output, &self.predicate),
             }
         }
         while output.len() < limit.get() {
@@ -223,7 +234,7 @@ impl<E: From<Error> + From<MemoryLimit> + From<ReadInterruption>> OperatorState<
                 self.outer.next_batch(&mut self.batch, parent)?;
                 if self.batch.is_empty() {
                     if let Some(right) = &mut self.preserved {
-                        return right.drain(output, self.predicate.eval);
+                        return right.drain(output, &self.predicate);
                     }
                     return Ok(());
                 }
@@ -245,9 +256,8 @@ impl<E: From<Error> + From<MemoryLimit> + From<ReadInterruption>> OperatorState<
                 } else {
                     None
                 };
-                self.memory.resize(
-                    row_bytes(&row).saturating_add(bindings.as_ref().map_or(0, row_bytes)),
-                )?;
+                self.memory
+                    .resize(row_bytes(&row).saturating_add(bindings.as_ref().map_or(0, row_bytes)))?;
                 self.held = Some(HeldRow {
                     bindings,
                     row,
@@ -368,11 +378,7 @@ mod tests {
     }
 
     impl OperatorState<TestError> for Rows {
-        fn next_batch(
-            &mut self,
-            output: &mut RowBatch,
-            _: OuterBindings<'_>,
-        ) -> Result<(), TestError> {
+        fn next_batch(&mut self, output: &mut RowBatch, _: OuterBindings<'_>) -> Result<(), TestError> {
             for value in self.values[self.position..]
                 .iter()
                 .take(output.required_rows().get())
@@ -392,11 +398,7 @@ mod tests {
     struct Probe(i64);
 
     impl OperatorState<TestError> for Probe {
-        fn next_batch(
-            &mut self,
-            output: &mut RowBatch,
-            outer: OuterBindings<'_>,
-        ) -> Result<(), TestError> {
+        fn next_batch(&mut self, output: &mut RowBatch, outer: OuterBindings<'_>) -> Result<(), TestError> {
             let end = match outer.unwrap()[0].as_i64().unwrap() {
                 Some(1) => 5,
                 None | Some(2) => 0,
@@ -465,16 +467,7 @@ mod tests {
             assert!(batch.is_empty());
             assert_eq!(
                 result,
-                [
-                    (1, 0),
-                    (1, 1),
-                    (1, 2),
-                    (1, 3),
-                    (1, 4),
-                    (3, 0),
-                    (3, 1),
-                    (3, 2)
-                ]
+                [(1, 0), (1, 1), (1, 2), (1, 3), (1, 4), (3, 0), (3, 1), (3, 2)]
             );
         });
     }
@@ -510,11 +503,7 @@ mod tests {
             let mut batch = RowBatch::new(NonZeroUsize::MIN);
             for right in [value(1), value(1), null.clone()] {
                 join.next_batch(&mut batch, Some(&[value(1)])).unwrap();
-                let left = if right.is_null() {
-                    null.clone()
-                } else {
-                    value(7)
-                };
+                let left = if right.is_null() { null.clone() } else { value(7) };
                 assert_eq!(batch.rows(), [vec![left, right]]);
             }
             join.rescan().unwrap();
@@ -567,11 +556,7 @@ mod tests {
             join.rescan().unwrap();
             batch.set_required_rows(NonZeroUsize::new(4).unwrap());
             join.next_batch(&mut batch, None).unwrap();
-            let expected = [
-                ScalarValue::NULL,
-                ScalarValue::bigint(8),
-                ScalarValue::bigint(8),
-            ];
+            let expected = [ScalarValue::NULL, ScalarValue::bigint(8), ScalarValue::bigint(8)];
             assert_eq!(batch.rows(), expected.map(|v| vec![ScalarValue::NULL, v]));
             join.next_batch(&mut batch, None).unwrap();
             assert!(batch.is_empty());

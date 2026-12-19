@@ -184,6 +184,18 @@ pub enum ProjectionItem {
 }
 
 impl Projection {
+    /// A contiguous prefix can be returned in the child's output buffer.
+    pub(crate) fn prefix_width(&self) -> Option<usize> {
+        match self {
+            Self::Prefix(width) => Some(*width),
+            Self::Expressions { items, .. } => items
+                .iter()
+                .enumerate()
+                .all(|(index, item)| matches!(item, ProjectionItem::Forward(slot) if slot.0 == index))
+                .then_some(items.len()),
+        }
+    }
+
     pub fn bind(
         expressions: Vec<Arc<PhysicalExpr>>,
         columns: &[ColumnDesc],
@@ -273,6 +285,7 @@ pub struct PhysicalPlan<T, I> {
     pub(crate) root: Operator<T, I>,
     pub(crate) output: RowLayout,
     pub(crate) ordered: bool,
+    pub(crate) parallel: bool,
     pub(crate) scan_slots: Option<Vec<usize>>,
     pub(crate) resources: usize,
     pub(crate) operator_count: usize,
@@ -282,10 +295,18 @@ impl<T, I> PhysicalPlan<T, I> {
     pub fn new(root: Operator<T, I>, output: RowLayout) -> Self {
         let ordered = crate::projection::needs_row_order(&root);
         let scan_slots = crate::projection::scan_slots(&root);
+        let mut parallel = false;
         let mut resources = 0;
         let mut operator_count = 0;
         root.visit(&mut |node| {
             operator_count += 1;
+            parallel |= matches!(
+                node,
+                Operator::TableScan(TableScanOperator {
+                    access: ScanAccess::Table(PrimaryScan::ParallelRanges(_)),
+                    ..
+                })
+            );
             if matches!(
                 node,
                 Operator::IndexNestedLoopJoin(_)
@@ -307,6 +328,7 @@ impl<T, I> PhysicalPlan<T, I> {
             root,
             output,
             ordered,
+            parallel,
             scan_slots,
             resources,
             operator_count,

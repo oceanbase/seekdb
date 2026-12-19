@@ -134,7 +134,16 @@ fn right_probe_statistics_count_only_executed_rounds() {
         statistics.iter().map(|s| s.operator).collect::<Vec<_>>(),
         ["NestedLoop", "TableScan", "InnerScan"]
     );
+    let edges = statistics
+        .iter()
+        .map(|stats| (stats.node_id, stats.parent_id, stats.rows))
+        .collect::<Vec<_>>();
+    assert_eq!(edges, [(0, None, 3), (1, Some(0), 3), (2, Some(0), 3)]);
+    for stats in &statistics {
+        assert!(stats.first_batch_time.unwrap() <= stats.inclusive_time);
+    }
     let inner = statistics[2];
+    assert_eq!((inner.pulls, inner.exhausted, inner.early_closes), (6, 3, 0));
     assert_eq!(
         (
             inner.opens,

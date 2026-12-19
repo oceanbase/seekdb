@@ -117,6 +117,28 @@ impl<E: From<Error>> OperatorState<E> for FunctionScanState<'_> {
     }
 }
 
+pub(super) struct PrefixState<'a, E> {
+    pub input: State<'a, E>,
+    pub width: usize,
+}
+
+impl<E: From<Error>> OperatorState<E> for PrefixState<'_, E> {
+    fn next_batch(&mut self, output: &mut RowBatch, outer: OuterBindings<'_>) -> Result<(), E> {
+        self.input.next_batch(output, outer)?;
+        for row in output.rows_mut() {
+            if row.len() < self.width {
+                return Err(Error::InvalidRow.into());
+            }
+            row.truncate(self.width);
+        }
+        Ok(())
+    }
+
+    fn rescan(&mut self) -> Result<(), E> {
+        self.input.rescan()
+    }
+}
+
 pub(super) struct ProjectionState<'a, E> {
     pub input: State<'a, E>,
     pub pending: RowBatch,
@@ -146,6 +168,7 @@ impl<E: From<Error>> OperatorState<E> for ProjectionState<'_, E> {
 }
 
 pub(super) struct FilterState<'a, E> {
+    pub counters: Counters<'a>,
     pub input: State<'a, E>,
     pub pending: RowBatch,
     pub predicates: &'a ExpressionGroup,
@@ -171,6 +194,8 @@ impl<E: From<Error>> OperatorState<E> for FilterState<'_, E> {
                     .matches(row, self.evaluation.parameters, eval, &self.workspace)?
                 {
                     output.push(std::mem::take(row));
+                } else {
+                    self.counters.record(|stats| stats.filtered += 1);
                 }
             }
             self.pending.clear();

@@ -28,6 +28,7 @@ struct ProbeState<'a, E> {
 }
 
 struct ScalarApplyState<'a, R: StatementReader> {
+    counters: Counters<'a>,
     child: State<'a, R::Error>,
     pending: RowBatch,
     probes: &'a [ScalarProbe<R::Table, R::Index>],
@@ -65,6 +66,7 @@ impl<'a, 'p, R: StatementReader> StateFactory<'a, '_, 'p, R> {
             });
         }
         Ok(State::new(ScalarApplyState {
+            counters: self.current,
             child,
             pending: RowBatch::new(NonZeroUsize::MIN),
             probes,
@@ -86,6 +88,7 @@ impl<'a, 'p, R: StatementReader> StateFactory<'a, '_, 'p, R> {
         test: &'p SubqueryTest,
     ) -> State<'a, R::Error> {
         State::new(SubqueryFilterState {
+            counters: self.current,
             child,
             inner,
             predicates,
@@ -191,6 +194,7 @@ impl<R: StatementReader> OperatorState<R::Error> for ScalarApplyState<'_, R> {
                             eval,
                             workspace,
                         )? {
+                            self.counters.record(|stats| stats.filtered += 1);
                             return Ok(None);
                         }
                     }
@@ -277,6 +281,7 @@ fn evaluate_probe<E: From<Error> + From<ReadInterruption> + From<crate::MemoryLi
 }
 
 struct SubqueryFilterState<'a, R: StatementReader> {
+    counters: Counters<'a>,
     child: State<'a, R::Error>,
     inner: &'a Inner<R::Table, R::Index>,
     predicates: &'a ExpressionGroup,
@@ -385,6 +390,8 @@ impl<R: StatementReader> OperatorState<R::Error> for SubqueryFilterState<'_, R> 
                 if accepted {
                     output.rows_mut().swap(count, index);
                     count += 1;
+                } else {
+                    self.counters.record(|stats| stats.filtered += 1);
                 }
             }
             output.truncate(count);

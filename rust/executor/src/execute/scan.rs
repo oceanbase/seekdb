@@ -193,7 +193,7 @@ impl<'a, 'plan, R: StatementReader> StateFactory<'a, '_, 'plan, R> {
                 let layout = R::layout(storage);
                 let snapshot = reader.snapshot(storage)?;
                 let gather = crate::gather::start(
-                    scope,
+                    scope.ok_or_else(R::invalid_row)?,
                     ranges.iter().cloned(),
                     move |range, worker| {
                         let cancelled = worker.cancel.clone();
