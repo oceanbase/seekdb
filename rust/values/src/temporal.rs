@@ -65,13 +65,27 @@ pub trait TimestampTimeZone {
     fn offset_at_local(&self, seconds: i64) -> Result<i32, Error>;
 }
 
+// PostgreSQL timestamps extend beyond Jiff's civil date range. After the
+// last zone transition, recurring rules repeat with the Gregorian cycle.
+// Shift only the lookup, preserving the original timestamp for arithmetic.
+fn zone_lookup_second(seconds: i64) -> i64 {
+    const CYCLE: i64 = 146_097 * 86_400;
+    const BASE: i64 = 13_569_465_600; // 2400-01-01 UTC
+    if seconds > jiff::Timestamp::MAX.as_second() - 86_400 {
+        BASE + (seconds - BASE) % CYCLE
+    } else {
+        seconds
+    }
+}
+
 impl TimestampTimeZone for jiff::tz::TimeZone {
     fn offset_at_utc(&self, seconds: i64) -> Result<i32, Error> {
-        let instant = jiff::Timestamp::from_second(seconds).map_err(|_| Error::InvalidTemporal)?;
+        let instant = jiff::Timestamp::from_second(zone_lookup_second(seconds)).map_err(|_| Error::InvalidTemporal)?;
         Ok(self.to_offset(instant).seconds())
     }
 
     fn offset_at_local(&self, seconds: i64) -> Result<i32, Error> {
+        let seconds = zone_lookup_second(seconds);
         let wall = jiff::Timestamp::from_second(seconds).map_err(|_| Error::InvalidTemporal)?;
         // PostgreSQL uses the later instant for a gap (pre-transition offset)
         // and for a fold (post-transition offset).

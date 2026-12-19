@@ -1,0 +1,8 @@
+--disable_query_log
+begin;
+set time zone 'America/Los_Angeles';
+select ('2024-01-15 05:00:00-08'::timestamptz + interval '8400 years') = ('2024-01-15 13:00:00+00'::timestamptz + interval '3068037 days') as winter;
+select ('2024-07-15 05:00:00-07'::timestamptz + interval '8400 years') - interval '8400 years' = '2024-07-15 05:00:00-07'::timestamptz as summer;
+select ('2024-03-09 12:00:00-08'::timestamptz + interval '8400 years' + interval '1 day') = ('2024-03-09 12:00:00-08'::timestamptz + interval '8400 years' + interval '23 hours') as spring;
+select ('2024-11-02 12:00:00-07'::timestamptz + interval '8400 years' + interval '1 day') = ('2024-11-02 12:00:00-07'::timestamptz + interval '8400 years' + interval '25 hours') as autumn;
+rollback;
