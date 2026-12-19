@@ -46,6 +46,7 @@ pub trait Catalog {
     type Error;
     fn record_assignment(&self, from: &SqlType, to: &SqlType) -> Result<bool, Self::Error>;
     fn record_array_oid(&self, element: Oid) -> Result<Option<Oid>, Self::Error>;
+    fn enum_type(&self, oid: Oid) -> Result<SqlType, Self::Error>;
     fn domain_type(&self, oid: Oid) -> Result<Option<SqlType>, Self::Error>;
     fn record_fields(&self, oid: Oid) -> Result<RecordFields, Self::Error>;
     fn grouping_constraint(&self, table: Oid, keys: &[i16]) -> Result<Option<Oid>, Self::Error>;
@@ -228,7 +229,13 @@ impl<'a, C: Catalog> Context<'a, C> {
                     (Direction::Load, ColumnIdentity::Output(OutputOrdinal(index))) => index,
                     _ => return Err(Error::InvalidDefinition),
                 };
-                if &var.column_type.sql_type != types.get(slot).ok_or(Error::InvalidDefinition)? {
+                let expected = types.get(slot).ok_or(Error::InvalidDefinition)?;
+                if self.direction == Direction::Load && expected.is_named_enum()
+                    && var.column_type.sql_type.is_named_enum()
+                    && var.column_type.sql_type.oid() == expected.oid()
+                {
+                    var.column_type.sql_type = expected.clone();
+                } else if &var.column_type.sql_type != expected {
                     return Err(Error::InvalidDefinition);
                 }
                 var.identity = match self.direction {

@@ -82,7 +82,7 @@ impl Reader<'_> {
             chain.push(row);
             row = parent;
         }
-        if chain.is_empty() || !matches!(row.typtype.as_str(), "b" | "c") {
+        if chain.is_empty() || !matches!(row.typtype.as_str(), "b" | "c" | "e") {
             return Err(Error::InvalidCatalog);
         }
         Ok(chain)
@@ -150,7 +150,7 @@ impl CatalogEdit<'_> {
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
         let row = self.bound_type(base.oid())?;
-        if !matches!(row.typtype.as_str(), "b" | "c" | "d") || row.typcollation != base.collation_oid() {
+        if !matches!(row.typtype.as_str(), "b" | "c" | "d" | "e") || row.typcollation != base.collation_oid() {
             return Err(Error::UnsupportedConstraint);
         }
         let mut domain = row.domain(w.oid()?, name.table, ns.oid, base.typmod().into());

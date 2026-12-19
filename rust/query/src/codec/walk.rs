@@ -303,6 +303,18 @@ impl<C: Catalog> Context<'_, C> {
             return Err(Error::InvalidDefinition);
         }
         let &[lhs, rhs] = routine.args else { return Err(Error::InvalidDefinition) };
+        if lhs == TypeOid::ANYENUM && rhs == TypeOid::ANYENUM {
+            let ty = left.sql_type().filter(SqlType::is_named_enum)
+                .ok_or(Error::InvalidDefinition)?;
+            return if comparison.cast.is_none() && !right.is_empty()
+                && right.iter().all(|value| value.sql_type().is_some_and(|input|
+                    input.is_named_enum() && input.oid() == ty.oid()))
+            {
+                Ok(())
+            } else {
+                Err(Error::InvalidDefinition)
+            };
+        }
         let valid_subject = if let Some(cast) = comparison.cast {
             self.catalog.check_cast(cast).map_err(Error::Catalog)?;
             cast.context == ::sql_types::postgres::routines::Coercion::Implicit
@@ -774,6 +786,19 @@ impl<C: Catalog> Context<'_, C> {
             // Query execution supplies transaction time, just as the writer
             // does for defaults. Store the clock expression, never its value.
             Expr::StatementTimestamp { .. } => return Ok(()),
+            Expr::Literal(literal) => {
+                if let crate::LiteralForm::EnumMember(member) = literal.form {
+                    let oid = literal.return_type.oid();
+                    let ty = self.catalog.enum_type(oid).map_err(Error::Catalog)?;
+                    if !literal.bytes.is_empty() || !literal.return_type.is_named_enum()
+                        || ty.enum_members().and_then(|m| m.label(member)).is_none()
+                    {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    literal.return_type = ty;
+                    self.references.row_types.insert(oid);
+                }
+            }
             Expr::Column(c) => return self.column(c, 0),
             Expr::OuterColumn { levels, value } if *levels > 0 => return self.column(value, *levels),
             Expr::Call { function: Function::Field(slot), operands, return_type, .. } => {
@@ -861,7 +886,6 @@ impl<C: Catalog> Context<'_, C> {
             | Expr::Quantified { .. } | Expr::ConvertCharset { .. } => {}
             Expr::Null
             | Expr::Boolean(_)
-            | Expr::Literal(_)
             | Expr::SignedInteger { .. }
             | Expr::UnsignedInteger { .. } => {}
             Expr::OutputRef { index, .. } if index.0 < self.scope(0)?.targets => {}

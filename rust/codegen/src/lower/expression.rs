@@ -372,6 +372,11 @@ impl<'a> Lowering<'a> {
                     .map_err(scalar::Error::from)?;
                 PhysicalExprKind::Constant(value)
             }
+            Expr::Literal(literal) if matches!(literal.form, LiteralForm::EnumMember(_)) => {
+                let LiteralForm::EnumMember(member) = literal.form else { unreachable!() };
+                PhysicalExprKind::Constant(ScalarValue::named_enum(&literal.return_type, member)
+                    .map_err(scalar::Error::from)?)
+            }
             Expr::Literal(literal) if literal.form == LiteralForm::Temporal => {
                 PhysicalExprKind::Constant(ScalarValue::bigint(i64::from_le_bytes(
                     literal.bytes.as_ref().try_into().map_err(|_| LoweringError::Unsupported)?,

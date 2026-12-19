@@ -1261,6 +1261,13 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             Expr::SignedInteger { value, .. } => value.to_string(),
             Expr::UnsignedInteger { value, .. } => value.to_string(),
             Expr::Literal(literal) if literal.form == LiteralForm::Temporal => temporal(literal)?,
+            Expr::Literal(literal) if matches!(literal.form, LiteralForm::EnumMember(_)) => {
+                let LiteralForm::EnumMember(member) = literal.form else { unreachable!() };
+                let ty = &literal.return_type;
+                let label = ty.enum_members().and_then(|m| m.label(member)).ok_or(Error::InvalidCatalog)?;
+                let name = self.resolver.format_type(ty.oid(), None)?;
+                format!("'{}'::{name}", label.replace("'", "''"))
+            }
             Expr::Literal(literal) => {
                 let raw = utf8(&literal.bytes)?;
                 match literal.form {

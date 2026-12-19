@@ -85,7 +85,7 @@ impl Expr {
             | Self::Aggregate(_)
             | Self::Window(_) => self.try_return_type().cloned(),
             Self::Literal(literal) => Some(match literal.form {
-                LiteralForm::Temporal=>literal.return_type.clone(),
+                LiteralForm::Temporal | LiteralForm::EnumMember(_) => literal.return_type.clone(),
                 LiteralForm::Text => Oid::TEXT.sql_type(),
                 LiteralForm::Hex => Oid::BYTEA.sql_type(),
                 LiteralForm::Bit => Oid::BIT.sql_type(),

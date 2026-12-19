@@ -194,7 +194,7 @@ impl SqlType {
     pub fn domain(oid: Oid, base: Self) -> Option<Self> {
         // A domain may name an array without a local value codec. Keep
         // its base identity for catalog lookup and dependency tracking.
-        let valid_base = base.builtin().is_some()
+        let valid_base = base.builtin().is_some() || base.is_named_enum()
             || matches!(base.type_info(), Some(
                 TypeInfo::Composite { .. } | TypeInfo::RecordArray { .. } | TypeInfo::Opaque { .. }
             ));

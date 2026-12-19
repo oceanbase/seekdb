@@ -40,6 +40,8 @@ pub enum LiteralForm {
     Hex,
     Decimal,
     Bit,
+    /// Member identity survives renames and sort position changes.
+    EnumMember(::sql_types::Oid),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

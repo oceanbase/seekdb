@@ -39,6 +39,10 @@ impl codec::Catalog for Resolver<'_, '_> {
         self.array_type_oid(element)
     }
 
+    fn enum_type(&self, oid: Oid) -> Result<sql_types::SqlType> {
+        self.resolve_type(oid, -1, Oid::INVALID)
+    }
+
     fn domain_type(&self, oid: Oid) -> Result<Option<sql_types::SqlType>> {
         (*self).domain_type(oid)
     }

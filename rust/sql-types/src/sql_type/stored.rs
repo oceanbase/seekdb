@@ -22,11 +22,12 @@ use std::fmt;
 
 // Domains have one concrete base. Keep it non-recursive on disk too.
 #[derive(Debug, Serialize, Deserialize)]
-enum DomainBase {
+enum DomainBase<Members> {
     Builtin(Oid, i32),
     Composite(Oid),
     RecordArray(Oid, Oid),
     Opaque(Oid, i32),
+    NamedEnum(Oid, Members),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -52,7 +53,7 @@ struct StoredType<Members> {
     #[serde(skip_serializing_if = "Option::is_none")]
     record_element: Option<Oid>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    domain_base: Option<DomainBase>,
+    domain_base: Option<DomainBase<Members>>,
 }
 
 impl SqlType {
@@ -70,7 +71,9 @@ impl SqlType {
             record_element: self.record_element(),
             domain_base: self.is_domain().then(|| {
                 let base = self.base_type();
-                if base.is_composite() {
+                if let Some(members) = base.enum_members() {
+                    DomainBase::NamedEnum(base.oid(), members)
+                } else if base.is_composite() {
                     DomainBase::Composite(base.oid())
                 } else if let Some(element) = base.record_element() {
                     DomainBase::RecordArray(base.oid(), element)
@@ -152,6 +155,9 @@ impl StoredType<EnumMembers> {
             let base = match base {
                 DomainBase::Builtin(id, modifier) => SqlType::from_catalog(id, modifier, collation)?,
                 DomainBase::Opaque(id, modifier) => SqlType::opaque(id, modifier, collation)?,
+                DomainBase::NamedEnum(id, members) if info::user_defined(id) && collation == Oid::INVALID => {
+                    SqlType::shared(TypeInfo::NamedEnum { oid: id, members })
+                }
                 DomainBase::Composite(id) if collation == Oid::INVALID => SqlType::composite(id)?,
                 DomainBase::RecordArray(id, elem) if collation == Oid::INVALID => SqlType::record_array(id, elem)?,
                 _ => return None,

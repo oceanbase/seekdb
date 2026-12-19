@@ -509,6 +509,15 @@ pub(crate) fn coerce(
         if value.sql_type().as_ref() == Some(&target) {
             return Ok(value);
         }
+        if let InputType::String(bytes) = InputType::of(&value) {
+            let label = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
+            let member = catalog.enum_input(&target, label)?;
+            return Ok(Expr::Literal(Box::new(query::Literal {
+                bytes: Box::default(),
+                form: LiteralForm::EnumMember(member),
+                return_type: target,
+            })));
+        }
         return call(Function::EnumCast(target.oid()), vec![value], target);
     }
     let Some(to) = target.builtin() else {
@@ -737,12 +746,17 @@ pub(crate) fn explicit(
             let result = catalog.enum_type(oid)?;
             if let InputType::String(bytes) = InputType::of(&value) {
                 let label = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
-                if let Err(error) = catalog.enum_input(&result, label) {
-                    return Err(match error.downcast::<Diagnostic>() {
-                        Ok(report) => report.at_offset(offset).into(),
+                let member = catalog.enum_input(&result, label).map_err(|error| {
+                    match error.downcast::<Diagnostic>() {
+                        Ok(report) => error::Error::from(report.at_offset(offset)),
                         Err(other) => other,
-                    });
-                }
+                    }
+                })?;
+                return Ok(Expr::Literal(Box::new(query::Literal {
+                    bytes: Box::default(),
+                    form: LiteralForm::EnumMember(member),
+                    return_type: result,
+                })));
             }
             return call(Function::EnumCast(oid), vec![value], result);
         }
