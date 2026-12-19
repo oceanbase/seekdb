@@ -27,7 +27,10 @@ use sql_types::{
 };
 use values::{Temporal, TimestampTimeZone};
 
+use super::extended::time_zone;
+
 enum Zone {
+    Dynamic(jiff::tz::TimeZone),
     Fixed(i32),
     Region(jiff::tz::TimeZone),
     Historic(String),
@@ -46,6 +49,9 @@ fn zone(token: &str, raw: &str) -> Result<Option<Zone>, Error> {
     };
     if token.eq_ignore_ascii_case("zulu") {
         return Ok(Some(Zone::Fixed(0)));
+    }
+    if time_zone::abbreviation_region(token).is_some() {
+        return Ok(Some(Zone::Dynamic(time_zone::named_zone(token)?)));
     }
     if token.contains('/')
         && token
@@ -306,6 +312,7 @@ fn parse(
         }
         _ if target == Oid::TIMESTAMP => 0,
         Some(Zone::Fixed(east)) => east,
+        Some(Zone::Dynamic(region)) => time_zone::abbreviation_offset(&region, seconds)?,
         Some(Zone::Region(region)) => region.offset_at_local(seconds)?,
         None => default
             .map(|tz| tz.offset_at_local(seconds))

@@ -200,6 +200,13 @@ macro_rules! builtin_procedures {
             TIMEZONE_TIMETZ = 6336: timezone(TIME_WITH_TIME_ZONE) -> TIME_WITH_TIME_ZONE, null Strict, Stable, Propagate, scalar(clock_zone);
             TIMEZONE_TEXT_TIMETZ = 2037: timezone(TEXT, TIME_WITH_TIME_ZONE) -> TIME_WITH_TIME_ZONE, null Strict, Stable, Propagate, scalar(clock_zone);
             TIMEZONE_INTERVAL_TIMETZ = 2038: timezone(INTERVAL, TIME_WITH_TIME_ZONE) -> TIME_WITH_TIME_ZONE, null Strict, Immutable, Propagate, scalar(clock_zone);
+            TO_TIMESTAMP_FLOAT8 = 1158: to_timestamp(FLOAT8) -> TIMESTAMPTZ, null Strict, Immutable, Propagate, scalar(epoch_timestamp);
+            TIMEZONE_TIMESTAMPTZ = 6334: timezone(TIMESTAMPTZ) -> TIMESTAMP, null Strict, Stable, Propagate, scalar(convert);
+            TIMEZONE_TIMESTAMP = 6335: timezone(TIMESTAMP) -> TIMESTAMPTZ, null Strict, Stable, Propagate, scalar(convert);
+            DATE_ADD = 6221: date_add(TIMESTAMPTZ, INTERVAL) -> TIMESTAMPTZ, null Strict, Stable, Always, scalar(timestamptz_pl_interval);
+            DATE_ADD_ZONE = 6222: date_add(TIMESTAMPTZ, INTERVAL, TEXT) -> TIMESTAMPTZ, null Strict, Immutable, Always, scalar(timestamptz_pl_interval);
+            DATE_SUBTRACT = 6223: date_subtract(TIMESTAMPTZ, INTERVAL) -> TIMESTAMPTZ, null Strict, Stable, Always, scalar(timestamptz_mi_interval);
+            DATE_SUBTRACT_ZONE = 6273: date_subtract(TIMESTAMPTZ, INTERVAL, TEXT) -> TIMESTAMPTZ, null Strict, Immutable, Always, scalar(timestamptz_mi_interval);
             TIMEZONE_TEXT_TIMESTAMPTZ = 1159: timezone(TEXT, TIMESTAMPTZ) -> TIMESTAMP, null Strict, Immutable, Propagate, scalar(timezone_local);
             TIMEZONE_TEXT_TIMESTAMP = 2069: timezone(TEXT, TIMESTAMP) -> TIMESTAMPTZ, null Strict, Immutable, Propagate, scalar(timezone_utc);
             TIME_EQ = 1145: time_eq(TIME, TIME) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 1108 Eq;

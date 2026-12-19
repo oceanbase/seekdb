@@ -41,6 +41,8 @@ pub fn fixed_offset(zone: &str) -> Result<i32, TimeError> {
 fn offset(zone: &str, stored: bool) -> Result<i32, TimeError> {
     let hours = match zone.to_ascii_uppercase().as_str() {
         "UTC" | "GMT" | "Z" => 0,
+        "IST" => 2,
+        "MSD" => 4,
         "EDT" => -4,
         "EST" | "CDT" => -5,
         "CST" | "MDT" => -6,

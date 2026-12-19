@@ -771,10 +771,10 @@ peg::parser! {
                 / enabled(parts.len()!=1 || parts[0].quoted || !(mode.postgres && matches!(parts[0].text.as_str(),
                     "substring" | "numeric" | "decimal" | "dec" | "varchar" | "bit" | "float" |
                     "int" | "integer" | "smallint" | "bigint" | "boolean" | "real" | "time" | "timestamp" | "interval"))
-                    && (mode.postgres || !["array_agg","group_concat","listagg","point"].iter().any(|name| parts[0].text.eq_ignore_ascii_case(name)))
+                    && (mode.postgres || !["array_agg","group_concat","listagg","point","date_add"].iter().any(|name| parts[0].text.eq_ignore_ascii_case(name)))
                     && !["row","match","score","json_query","json_value","trim","position","weight_string","char","character","array","map",
                     "array_map","array_filter","array_first","array_sortby","vector_distance","vector_similarity","get_format","cast","convert",
-                    "date_add","date_sub","adddate","subdate","timestampadd","timestampdiff","extract"]
+                    "date_sub","adddate","subdate","timestampadd","timestampdiff","extract"]
                     .iter().any(|name| parts[0].text.eq_ignore_ascii_case(name)))
                     &"(" valid_function(parts.as_slice(),start)
                     "(" _ modifier:(distinct_keyword() { Kind::Distinct } / kw("all") { Kind::All })?
@@ -1039,7 +1039,7 @@ peg::parser! {
             Node::new(Kind::DateUnit,vec![]).text(name.to_ascii_lowercase()).at(start,end)
         }
         rule date_function(level: usize) -> Node
-            = start:position!() function:(kw("date_add") { ("date_add",false) } / kw("date_sub") { ("date_sub",false) }
+            = start:position!() function:(enabled(!mode.postgres) kw("date_add") { ("date_add",false) } / kw("date_sub") { ("date_sub",false) }
                 / kw("adddate") { ("date_add",true) } / kw("subdate") { ("date_sub",true) }) "(" _ date:expr(level) "," _
                 interval:(kw("interval") value:expr(level) unit:date_unit() { (value,unit) }
                     / enabled(function.1) value:expr(level) { (value,Node::new(Kind::DateUnit,vec![]).text("day".into())) }) ")" end:position!() _ {?

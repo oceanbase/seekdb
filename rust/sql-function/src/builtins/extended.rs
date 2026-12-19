@@ -620,6 +620,25 @@ pub(crate) fn date_trunc_zoned(call: &FunctionCall<'_>) -> Result<ScalarValue, E
     )
 }
 
+pub(crate) fn epoch_timestamp(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    use sql_types::postgres::timestamp;
+    let seconds = call.view(0)?.to_double()?;
+    let overflow = |message: String| Error::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::DATETIME_FIELD_OVERFLOW, message,
+    )));
+    if seconds.is_nan() {
+        return Err(overflow("timestamp cannot be NaN".into()));
+    }
+    let value = if seconds.is_infinite() {
+        if seconds.is_sign_positive() { i64::MAX } else { i64::MIN }
+    } else {
+        let micros = (seconds - (timestamp::UNIX_OFFSET / 1_000_000) as f64) * 1_000_000.;
+        timestamp::finite(micros.round_ties_even() as i64)
+            .ok_or_else(|| overflow(format!(r#"timestamp out of range: "{seconds}""#)))?
+    };
+    Ok(ScalarValue::bigint(value))
+}
+
 pub(crate) fn timezone_local(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     time_zone::convert(call.value(0)?, call.value(1)?, true)
 }
@@ -844,21 +863,20 @@ pub(crate) fn interval_pl_timestamp(call: &FunctionCall<'_>) -> Result<ScalarVal
 }
 
 pub(crate) fn timestamptz_pl_interval(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    shift_timestamp(
-        call.value(0)?,
-        call.value(1)?,
-        false,
-        call.context().services.time_zone(),
-    )
+    shift_zoned(call, false)
 }
 
 pub(crate) fn timestamptz_mi_interval(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    shift_timestamp(
-        call.value(0)?,
-        call.value(1)?,
-        true,
-        call.context().services.time_zone(),
-    )
+    shift_zoned(call, true)
+}
+
+fn shift_zoned(call: &FunctionCall<'_>, subtract: bool) -> Result<ScalarValue, Error> {
+    if call.arguments().len() == 3 {
+        let zone = time_zone::named_zone(&call.text(2)?)?;
+        shift_timestamp(call.value(0)?, call.value(1)?, subtract, Some(&zone))
+    } else {
+        shift_timestamp(call.value(0)?, call.value(1)?, subtract, call.context().services.time_zone())
+    }
 }
 
 pub(crate) fn interval_pl_timestamptz(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {

@@ -23,14 +23,26 @@ fn invalid_zone(message: String) -> Error {
     )))
 }
 
+pub(crate) fn abbreviation_region(name: &str) -> Option<&'static str> {
+    match name.to_ascii_uppercase().as_str() {
+        "MSK" => Some("Europe/Moscow"),
+        "VET" => Some("America/Caracas"),
+        _ => None,
+    }
+}
+
+// Resolve a dynamic abbreviation at the instant implied by local time.
+// During a spring gap the region first selects the pre-transition offset,
+// but the abbreviation can already refer to the post-transition offset.
+pub(crate) fn abbreviation_offset(zone: &jiff::tz::TimeZone, seconds: i64) -> Result<i32, Error> {
+    let local = zone.offset_at_local(seconds)?;
+    Ok(zone.offset_at_utc(seconds - i64::from(local))?)
+}
+
 pub fn named_zone(name: &str) -> Result<jiff::tz::TimeZone, Error> {
     use jiff::tz::{Offset, TimeZone};
     let invalid = || invalid_zone(format!(r#"time zone "{name}" not recognized"#));
-    let region = match name.to_ascii_uppercase().as_str() {
-        "MSK" | "MSD" => "Europe/Moscow",
-        "VET" => "America/Caracas",
-        _ => name,
-    };
+    let region = abbreviation_region(name).unwrap_or(name);
     if !name.starts_with(['+', '-']) {
         if let Ok(east) = sql_types::postgres::time::fixed_offset(name) {
             return Offset::from_seconds(east)
@@ -91,11 +103,12 @@ pub(super) fn convert(
     }
     let seconds = timestamp::unix_seconds(micros);
     let offset = if to_local {
-        zone.offset_at_utc(seconds)
+        zone.offset_at_utc(seconds)?
+    } else if abbreviation_region(name).is_some() {
+        abbreviation_offset(&zone, seconds)?
     } else {
-        zone.offset_at_local(seconds)
-    }
-    .map_err(|_| Error::TemporalFieldOverflow)?;
+        zone.offset_at_local(seconds)?
+    };
     let delta = i64::from(offset) * 1_000_000;
     let shifted = if to_local {
         micros.checked_add(delta)
