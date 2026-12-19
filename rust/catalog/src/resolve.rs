@@ -22,6 +22,11 @@ use ::sql_types::postgres::{
     DateStyle,
 };
 
+/// Session-specific formatting for typed SQL constants in views and plans.
+pub trait ILiteralOutput {
+    fn literal_output(&self, ty: Oid, typmod: i32, input: &str) -> Option<String>;
+}
+
 /// Built-ins live in pg_catalog in each database. Compiled statements
 /// never own a snapshot or a cache reference.
 #[derive(Clone, Copy)]
@@ -29,7 +34,7 @@ pub struct Resolver<'s, 'p> {
     reader: Reader<'s>,
     path: SearchPath<'p>,
     date_style: DateStyle,
-    literal_output: Option<fn(Oid, &str) -> Option<String>>,
+    literal_output: Option<&'s dyn ILiteralOutput>,
     // Used only while checking stored programs against a proposed ALTER.
     projected: Option<(Oid, &'s query::codec::RecordFields)>,
 }

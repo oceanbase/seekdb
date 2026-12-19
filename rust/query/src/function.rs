@@ -307,7 +307,8 @@ impl TryFrom<(Oid, Option<Oid>, bool, bool)> for ProcedureRef {
         if variadic_array && (operator.is_some() || function.variadic != Oid::ANY) {
             return Err("invalid variadic procedure");
         }
-        if at_local && (operator.is_some() || oid != procedure::TIMEZONE_TIMETZ) {
+        if at_local && (operator.is_some() || !matches!(oid,
+                procedure::TIMEZONE_TIMETZ | procedure::TIMEZONE_TIMESTAMP | procedure::TIMEZONE_TIMESTAMPTZ)) {
             return Err("invalid AT LOCAL procedure");
         }
         Ok(Self { operator, variadic_array, at_local, ..function.into() })

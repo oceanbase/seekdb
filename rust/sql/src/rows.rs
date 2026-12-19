@@ -136,6 +136,24 @@ pub(crate) fn table_name<'a>(source: TableReference<'a>) -> error::Result<catalo
     Ok(catalog::TableName { schema, table })
 }
 
+impl catalog::ILiteralOutput for Access<'_> {
+    fn literal_output(&self, ty: Oid, typmod: i32, input: &str) -> Option<String> {
+        use sql_types::postgres::{DateOrder, DateStyle};
+        use variables::{Key, Value};
+        let (_, settings) = self.settings?;
+        if matches!(ty, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
+            let Value::Text(style) = settings.get(Key::DateStyle)? else { return None };
+            let Value::TimeZone(zone) = settings.get(Key::TimeZone)? else { return None };
+            return sql_function::conversion::timestamp_literal(
+                input, ty, typmod, DateOrder::from_style(style), DateStyle::parse(style),
+                &crate::StatementClock(zone.clone()),
+            );
+        }
+        let Value::Text(style) = settings.get(Key::IntervalStyle)? else { return None };
+        sql_function::literal_output(ty, input, style)
+    }
+}
+
 impl Access<'_> {
     /// Resolving a relation may wait on a DDL lock. An invalidation during
     /// that wait can also invalidate a negative routine lookup.
@@ -197,13 +215,8 @@ impl Access<'_> {
         if let Some(variables::Value::Text(style)) = self.settings.and_then(|(_, s)| s.get(variables::Key::DateStyle)) {
             resolver = resolver.with_date_style(style);
         }
-        if let Some(variables::Value::Text(style)) = self.settings.and_then(|(_, s)| s.get(variables::Key::IntervalStyle)) {
-            resolver = resolver.with_literal_output(match &style[..] {
-                "postgres_verbose" => |ty, s| sql_function::literal_output(ty, s, "postgres_verbose"),
-                "sql_standard" => |ty, s| sql_function::literal_output(ty, s, "sql_standard"),
-                "iso_8601" => |ty, s| sql_function::literal_output(ty, s, "iso_8601"),
-                _ => |ty, s| sql_function::literal_output(ty, s, "postgres"),
-            });
+        if self.settings.is_some() {
+            resolver = resolver.with_literal_output(self);
         }
         Ok(resolver)
     }

@@ -128,6 +128,7 @@ fn parse(
     raw: &str,
     target: Oid,
     order: DateOrder,
+    default: Option<&dyn TimestampTimeZone>,
     services: Option<&dyn ExecutionServices>,
 ) -> Result<i64, Error> {
     if let Some(value) = Temporal::parse_timestamp_infinity(raw.as_bytes()) {
@@ -159,7 +160,6 @@ fn parse(
             fields.pop();
         }
     }
-    let default = services.and_then(|s| s.time_zone());
     let wall = if fields.len() == 1
         && ["today", "tomorrow", "yesterday", "now"]
             .iter()
@@ -334,12 +334,35 @@ pub(super) fn read(
     services: Option<&dyn ExecutionServices>,
 ) -> Result<i64, Error> {
     let order = services.map_or(DateOrder::Mdy, |ctx| ctx.date_order());
-    let value = parse(raw, result.oid(), order, services)?;
+    let value = parse(raw, result.oid(), order, services.and_then(|s| s.time_zone()), services)?;
     super::clock::convert_calendar(value, result.oid(), result, None)
 }
 
+pub fn timestamp_literal(
+    raw: &str,
+    target: Oid,
+    typmod: i32,
+    order: DateOrder,
+    style: sql_types::postgres::DateStyle,
+    zone: &dyn TimestampTimeZone,
+) -> Option<String> {
+    let value = parse(super::cast::temporal_fields(raw), target, order, Some(zone), None).ok()?;
+    if let Some(label) = Temporal::timestamp_infinity(value) {
+        return Some(label.into());
+    }
+    let value = timestamp::round(value, typmod)?;
+    if target == Oid::TIMESTAMPTZ {
+        let instant = timestamp::unix_seconds(value);
+        let offset = zone.offset_at_utc(instant).ok()?;
+        let label = zone.abbreviation_at_utc(instant).unwrap_or_default();
+        style.timestamp(value, Some((offset, &label)))
+    } else {
+        style.timestamp(value, None)
+    }
+}
+
 pub fn validate_timestamp(raw: &str, target: Oid, order: DateOrder) -> Result<(), Error> {
-    match parse(super::cast::temporal_fields(raw), target, order, None) {
+    match parse(super::cast::temporal_fields(raw), target, order, None, None) {
         // The transaction clock is available only during evaluation.
         Ok(_) | Err(Error::MissingInput) => Ok(()),
         Err(e) => Err(e),

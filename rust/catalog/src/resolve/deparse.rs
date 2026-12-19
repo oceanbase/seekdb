@@ -32,7 +32,7 @@ impl<'s> Resolver<'s, '_> {
         Ok(collation.collname)
     }
 
-    pub fn with_literal_output(mut self, format: fn(Oid, &str) -> Option<String>) -> Self {
+    pub fn with_literal_output(mut self, format: &'s dyn super::ILiteralOutput) -> Self {
         self.literal_output = Some(format);
         self
     }
@@ -1477,8 +1477,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                 }
                 Function::DomainCast(_) | Function::EnumCast(_) | Function::RecordInput(_) | Function::Cast | Function::CatalogCast { .. } => {
-                    if let (true, Some(output), [Expr::Literal(l)]) = (self.pretty || self.plan_aliases.is_some(), self.resolver.literal_output, operands.as_ref()) {
-                        if let Some(s) = output(result.oid(), utf8(&l.bytes)?) {
+                    let render = self.pretty || self.plan_aliases.is_some()
+                        || (self.show_operators && matches!(result.oid(), Oid::TIMESTAMP | Oid::TIMESTAMPTZ));
+                    if let (true, Some(output), [Expr::Literal(l)]) = (render, self.resolver.literal_output, operands.as_ref()) {
+                        if let Some(s) = output.literal_output(result.oid(), result.typmod(), utf8(&l.bytes)?) {
                             let ty = self.resolver.format_type(result.oid(), Some(result.typmod()))?;
                             return Ok(format!("'{s}'::{ty}"));
                         }
@@ -1551,7 +1553,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                             let [value] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
                             return Ok(format!("({} AT LOCAL)", self.expr(value)?));
                         }
-                        if self.pretty {
+                        if self.pretty || (self.show_operators && proc.proname == "timezone") {
                             if let Some(syntax) = self.special_syntax(&proc.proname, operands)? {
                                 return Ok(syntax);
                             }

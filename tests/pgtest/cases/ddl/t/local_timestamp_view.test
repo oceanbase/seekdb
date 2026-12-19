@@ -1,0 +1,17 @@
+--disable_query_log
+SET timezone TO 'UTC';
+SET datestyle TO 'Postgres, MDY';
+CREATE VIEW local_instant AS SELECT timestamp '2020-01-01 18:10' AT LOCAL AS instant, timestamptz '2020-01-02 00:10 Asia/Tokyo' AT LOCAL AS wall;
+SELECT pg_get_viewdef('local_instant', true);
+TABLE local_instant;
+--kill
+--start
+SET datestyle TO 'Postgres, MDY';
+SET timezone TO 'Asia/Kathmandu';
+TABLE local_instant;
+DROP VIEW local_instant;
+SET timezone TO 'UTC';
+--error 22007
+SELECT '2024-02-01 14:00 LMT'::timestamptz;
+RESET timezone;
+RESET datestyle;
