@@ -114,6 +114,18 @@ pub fn query(block: &mut Query<'_>) {
         }
     }
     conditions(&mut block.filter);
+    // Simple integer equalities supply fixed grouping keys. As in the
+    // planner's equivalence-class pass, append these implied restrictions
+    // after the ordinary filters. Never move a call with observable effects.
+    if block.options.distinct && block.filter.len() > 1 && block.filter.iter().all(|p| {
+        let Predicate::Compare { left, right, operator, .. } = p else { return false };
+        operator.operation().is_some() && [left, right].iter().all(|e|
+            matches!(e, Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. })
+                && e.sql_type().is_some_and(|t| t.is_signed_integer()))
+    }) {
+        block.filter.sort_by_key(|p| matches!(p, Predicate::Compare { operator, .. }
+            if operator.operation() == Some(query::Comparison::Eq)));
+    }
     conditions(&mut block.having);
     for (_, source) in &mut block.sources.nodes {
         if let Source::Join { conditions: on, .. } = source {

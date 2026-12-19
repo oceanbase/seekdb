@@ -46,6 +46,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         return Err(Unsupported);
     }
     grouping::add_dependent_keys(&mut query);
+    let single_group = query.options.distinct && query.set.is_none() && fixed_distinct_keys(&query);
     let mut distinct = query.options.distinct;
     // The semi-join path has a single, flat inner scan. Nested and
     // sibling subqueries need independent probes on the current row.
@@ -141,11 +142,14 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     if !query.common_tables.is_empty() && !matches!(root, LogicalPlan::Inline { .. }) {
         return Err(Unsupported);
     }
-    // When every DISTINCT ON key is fixed by the filter, there is at
-    // most one group. Keep all tie breakers and page the single winner.
-    let single_group = distinct && fixed_distinct_keys(&query);
+    // Fixed distinct keys yield at most one group. Plain DISTINCT has
+    // no tie breakers. DISTINCT ON must still pick the requested winner.
     if single_group {
-        query.order.drain(..query.options.distinct_on);
+        if query.options.distinct_on == 0 {
+            query.order.clear();
+        } else {
+            query.order.drain(..query.options.distinct_on);
+        }
         distinct = false;
     }
     if !query.filter.is_empty() {
@@ -206,16 +210,15 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
 
 fn fixed_distinct_keys(query: &Query<'_>) -> bool {
     let prefix = query.options.distinct_on;
-    if prefix == 0 || query.order.len() < prefix || query.grouping.is_some() || !query.having.is_empty()
+    if query.order.len() < prefix || query.grouping.is_some() || !query.having.is_empty()
         || query.projection.iter().any(|c| c.expression.contains_set_returning_call() || c.expression.contains_aggregate())
     {
         return false;
     }
-    query.order[..prefix].iter().all(|key| {
-        let column = match &key.expression {
-            Expr::OutputRef { index, .. } => &query.projection[index.0].expression,
-            expr => expr,
-        };
+    let fixed = |column: &Expr| {
+        if matches!(column, Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. } | Expr::Null | Expr::Boolean(_)) {
+            return true;
+        }
         matches!(column, Expr::Column(_)) && column.sql_type().is_some_and(|ty| ty.is_signed_integer())
             && query.filter.iter().any(|predicate| {
                 let Predicate::Compare { left, operator, right, .. } = predicate else { return false };
@@ -224,7 +227,15 @@ fn fixed_distinct_keys(query: &Query<'_>) -> bool {
                 value.sql_type().is_some_and(|ty| ty.is_signed_integer())
                     && value.is_immutable() && !value.depends_on_row()
             })
-    })
+    };
+    if prefix == 0 {
+        !query.projection.is_empty() && query.projection.iter().all(|item| fixed(&item.expression))
+    } else {
+        query.order[..prefix].iter().all(|key| match &key.expression {
+            Expr::OutputRef { index, .. } => query.projection.get(index.0).is_some_and(|item| fixed(&item.expression)),
+            expr => fixed(expr),
+        })
+    }
 }
 
 /// An alias or ordinal names a specific output, even for a volatile call.
