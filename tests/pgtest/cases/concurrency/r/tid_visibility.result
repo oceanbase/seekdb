@@ -20,3 +20,5 @@ current_tid
 (0,4)
 first_id	second_id
 (0,1)	(0,2)
+changed	rolled_back
+(0,4)	(0,2)

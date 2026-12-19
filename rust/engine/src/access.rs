@@ -337,14 +337,8 @@ impl storage_row::StatementWrite for StatementWrites<'_> {
     fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8], same_index_keys: bool) -> error::Result<()> {
         self.storage.engine.record_heap_update(&self.tx.0, &self.statement.0, tablet, old, new, same_index_keys)
             .map_err(TransactionError::classify)?;
-        let mut payload = [0; 24];
-        payload[..8].copy_from_slice(&tablet.0.to_be_bytes());
-        payload[8..16].copy_from_slice(&old);
-        payload[16..].copy_from_slice(&new);
-        self.storage.engine.stage_storage_effect(&self.tx.0, transaction::StorageEffect {
-            kind: crate::tablet::effects::HEAP_LINK,
-            payload: &payload,
-        }).map_err(TransactionError::classify)?;
+        crate::tablet::heap::stage_link(&self.storage.engine, &self.tx.0, tablet, old, new)
+            .map_err(TransactionError::classify)?;
         Ok(())
     }
 

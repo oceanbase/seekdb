@@ -4828,6 +4828,54 @@ impl Engine {
         self.stage_effect(&mut state, tx.id, effect)
     }
 
+    /// Combine adjacent external records of the same size only when no
+    /// rollback boundary can separate the new operation from the last one.
+    pub fn stage_mergeable_effect<const N: usize>(
+        &self,
+        tx: &Transaction,
+        kind: log::EffectKind,
+        payload: &[u8; N],
+        merge: impl FnOnce(&[u8; N]) -> Option<[u8; N]>,
+    ) -> Result<()> {
+        self.reader.check_owner(&tx.owner)?;
+        if tx.read_only {
+            return Err(TxFailure::ReadOnly.into());
+        }
+        if !matches!(kind, log::EffectKind::External(_)) {
+            return Err(Error::InvalidBatch);
+        }
+        let _operation = self.lock_active_operation(tx)?;
+        let mut state = self.reader.state.write().unwrap();
+        state.running()?;
+        let entry = state.transactions.get_mut(&tx.id).ok_or(Error::Finished)?;
+        if entry.outcome() != Outcome::Active {
+            return Err(Error::Finished);
+        }
+        let floor = entry
+            .read_state()
+            .savepoints
+            .as_ref()
+            .and_then(|points| points.boundaries.last_key_value())
+            .map_or(0, |(_, point)| point.effect_count);
+        let previous = entry
+            .workspace_mut()
+            .effects
+            .as_mut()
+            .and_then(Arc::get_mut)
+            .filter(|batch| batch.len() > floor)
+            .and_then(|batch| batch.last_mut())
+            .filter(|op| op.kind == kind);
+        if let Some(previous) = previous {
+            if let Ok(old) = previous.payload.as_ref().try_into() {
+                if let Some(joined) = merge(old) {
+                    previous.payload.copy_from_slice(&joined);
+                    return Ok(());
+                }
+            }
+        }
+        self.stage_effect(&mut state, tx.id, StorageEffect { kind, payload })
+    }
+
     fn stage_effect(&self, state: &mut State, id: TxId, effect: StorageEffect<&[u8]>) -> Result<()> {
         state.running()?;
         if effect.kind == log::EffectKind::ObjectLocks && !effect.kind.accepts(effect.payload) {

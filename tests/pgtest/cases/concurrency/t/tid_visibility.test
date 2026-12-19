@@ -31,3 +31,15 @@ select currtid2('tv','(0,1)') as current_tid;
 delete from tv;
 select currtid2('tv','(0,1)') as first_id,currtid2('tv','(0,2)') as second_id;
 drop table tv;
+create table link_save(n int);
+insert into link_save values (1),(2),(3);
+begin;
+update link_save set n=10 where n=1;
+savepoint keep_first;
+update link_save set n=20 where n=2;
+rollback to keep_first;
+commit;
+--kill
+--start
+select currtid2('link_save','(0,1)') as changed, currtid2('link_save','(0,2)') as rolled_back;
+drop table link_save;

@@ -20,7 +20,7 @@ mod committed_scan;
 mod flush;
 mod fork;
 use backfill_log::BackfillAttempt;
-mod heap;
+pub(crate) mod heap;
 mod history;
 pub(crate) use history::HistoryPlan;
 mod space;
