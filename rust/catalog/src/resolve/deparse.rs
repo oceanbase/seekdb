@@ -37,6 +37,10 @@ impl<'s> Resolver<'s, '_> {
         self
     }
 
+    pub fn interval_style(&self) -> &str {
+        self.literal_output.map_or("postgres", |output| output.interval_style())
+    }
+
     pub fn with_date_style(mut self, style: &str) -> Self {
         self.date_style = super::DateStyle::parse(style);
         self

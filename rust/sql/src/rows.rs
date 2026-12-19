@@ -137,6 +137,13 @@ pub(crate) fn table_name<'a>(source: TableReference<'a>) -> error::Result<catalo
 }
 
 impl catalog::ILiteralOutput for Access<'_> {
+    fn interval_style(&self) -> &str {
+        match self.settings.and_then(|(_, s)| s.get(variables::Key::IntervalStyle)) {
+            Some(variables::Value::Text(style)) => style,
+            _ => "postgres",
+        }
+    }
+
     fn literal_output(&self, ty: Oid, typmod: i32, input: &str) -> Option<String> {
         use sql_types::postgres::{DateOrder, DateStyle};
         use variables::{Key, Value};
@@ -149,8 +156,7 @@ impl catalog::ILiteralOutput for Access<'_> {
                 &crate::StatementClock(zone.clone()),
             );
         }
-        let Value::Text(style) = settings.get(Key::IntervalStyle)? else { return None };
-        sql_function::literal_output(ty, input, style)
+        sql_function::literal_output(ty, input, self.interval_style())
     }
 }
 

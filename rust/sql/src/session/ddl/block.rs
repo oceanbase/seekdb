@@ -136,6 +136,9 @@ impl Datum {
         match self {
             Self::Null | Self::AbsentRow(_) | Self::UnassignedRow(_) => Ok("<NULL>".into()),
             Self::Text(s) => match output {
+                Some(Oid::INTERVAL) => Ok(crate::interval::format(
+                    crate::interval::parse(s)?, resolver.interval_style(),
+                )),
                 Some(ty @ (Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE
                     | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR)) => label(ty, s),
                 Some(Oid::REGCLASS_ARRAY) => {

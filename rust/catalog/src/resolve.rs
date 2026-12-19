@@ -24,6 +24,7 @@ use ::sql_types::postgres::{
 
 /// Session-specific formatting for typed SQL constants in views and plans.
 pub trait ILiteralOutput {
+    fn interval_style(&self) -> &str;
     fn literal_output(&self, ty: Oid, typmod: i32, input: &str) -> Option<String>;
 }
 
