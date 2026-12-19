@@ -960,7 +960,7 @@ mod tests {
         scalar::with_test_context(|context| {
             use query::{BoundParameter, Function};
             use sql_types::SqlType;
-            use values::decimal::{Decimal, DecimalError};
+            use values::decimal::Decimal;
 
             let parameter = Oid::NUMERIC.sql_type();
             let cast = |return_type| Expr::Call {
@@ -987,10 +987,16 @@ mod tests {
                 );
                 assert_eq!(eval(ScalarValue::NULL), Ok(ScalarValue::NULL));
                 let overflow = Decimal::from_sql_text(b"9999999.995").unwrap();
-                assert_eq!(
-                    eval(ScalarValue::decimal(overflow).unwrap()),
-                    Err(scalar::Error::Decimal(DecimalError::OutOfRange))
-                );
+                let error = eval(ScalarValue::decimal(overflow).unwrap()).unwrap_err();
+                let scalar::Error::Function(report) = error else {
+                    panic!("expected numeric overflow diagnostic, got {error:?}");
+                };
+                assert_eq!(report.state, sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE);
+                assert_eq!(report.message, "numeric field overflow");
+                assert_eq!(report.detail, Some(format!(
+                    "A field with precision 9, scale {scale} must round to an absolute value less than 10^{}.",
+                    9 - scale,
+                )));
             }
             assert_eq!(compiler.parameter_types().get(&0), Some(&parameter));
         })
