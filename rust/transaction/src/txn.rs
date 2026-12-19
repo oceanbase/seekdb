@@ -900,6 +900,20 @@ impl PrefetchedScan {
 }
 
 impl PhysicalReadLease {
+    /// Retain the same visibility and reservation, but never send borrowed
+    /// prefetch buffers across threads. Each worker fills its own cache.
+    pub fn worker_factory(&self) -> impl Fn() -> Result<Self> + Sync + use<> {
+        let snapshot = self.snapshot.clone();
+        let tablet = self.tablet;
+        let coverage = self.coverage;
+        let projection = self.projection.clone();
+        move || {
+            let mut lease = snapshot.pin_physical(tablet, coverage)?;
+            lease.projection.clone_from(&projection);
+            Ok(lease)
+        }
+    }
+
     /// Physical scans can be satisfied entirely from a persisted base.
     /// Record the requested bounds before looking for resident changes.
     pub fn observe_range(&self, range: &ScanRange<'_>) {

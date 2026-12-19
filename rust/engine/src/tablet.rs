@@ -339,6 +339,18 @@ impl BlockSampleScan {
 }
 
 impl TabletRead {
+    /// Pin the same physical generation and create independent scan state.
+    pub fn worker_factory(&self) -> impl Fn() -> Result<Self, Error> + Sync + use<> {
+        let physical = self.physical.clone();
+        let columns = self.columns.clone();
+        let version = self.version;
+        let overlay = self.overlay.worker_factory();
+        move || Ok(Self {
+            columns: columns.clone(), physical: physical.clone(), version,
+            overlay: Arc::new(overlay().map_err(Error::transaction)?),
+        })
+    }
+
     /// Encoded bytes in this pinned generation, including SSTable indexes
     /// and overflow blocks. Excludes the in-memory overlay and free space.
     pub fn sstable_bytes(&self) -> u64 {

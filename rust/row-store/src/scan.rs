@@ -23,6 +23,15 @@ pub fn scan<'a, R: RowRead>(
     first: Option<i64>,
     last: Option<i64>,
 ) -> Result<RowCursor<'a, R::Rows>, Error> {
+    scan_projected(codec, read, read.columns(), first, last)
+}
+
+/// A worker-local read may be dropped once it has opened its owned iterator.
+/// The pinned read's matching column list remains valid until the scan ends.
+pub fn scan_projected<'a, R: RowRead>(
+    codec: &'a RowCodec, read: &R, columns: Option<&'a [u32]>,
+    first: Option<i64>, last: Option<i64>,
+) -> Result<RowCursor<'a, R::Rows>, Error> {
     let first = first.map(key);
     let last = last.map(key);
     let lower = first
@@ -42,7 +51,7 @@ pub fn scan<'a, R: RowRead>(
     Ok(RowCursor {
         codec,
         rows,
-        columns: read.columns(),
+        columns,
     })
 }
 

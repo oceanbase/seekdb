@@ -255,7 +255,7 @@ impl FulltextReader for PointReader {
 impl PartitionedReader for PointReader {
     fn worker_unavailable() -> StorageError { StorageError::Storage }
 
-    fn snapshot(&self, _: &RowLayout) -> Result<impl PartitionReader<Error = StorageError>, StorageError> {
+    fn snapshot<'a>(&'a self, _: &'a RowLayout, _: Option<(&'a Self::Probe, &'a executor::plan::TupleSearch)>) -> Result<impl PartitionReader<Error = StorageError> + 'a, StorageError> {
         Err::<Self, _>(StorageError::Storage)
     }
 }
@@ -267,6 +267,9 @@ impl CandidateLookup for PointReader {
 
 impl PartitionReader for PointReader {
     type Error = StorageError;
+    fn ordered(&self) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, StorageError>> + '_>, StorageError> {
+        Err(StorageError::Storage)
+    }
     fn open(&self, _: RangeInclusive<i64>) -> Result<impl Cursor<Error = StorageError> + '_, StorageError> {
         Err::<PointCursor<'_>, _>(StorageError::Storage)
     }

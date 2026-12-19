@@ -1077,7 +1077,7 @@ fn scan<R: StatementReader>(
         ScanAccess::Table(PrimaryScan::ParallelRanges(partitions)) => {
             let storage = reader.prepare(table)?;
             let layout = R::layout(&storage);
-            let snapshot = reader.snapshot(&storage)?;
+            let snapshot = reader.snapshot(&storage, None)?;
             with_partitions(
                 partitions.iter().cloned(),
                 |range, cancelled| {

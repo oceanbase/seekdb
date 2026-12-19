@@ -513,6 +513,15 @@ impl FulltextReader for Access<'_> {
     }
 }
 
+type OpenRead = Box<dyn Fn() -> Result<TabletRead, engine::TabletError> + Sync>;
+
+struct WorkerRead<'a> {
+    table: &'a Relation,
+    reads: Vec<(usize, OpenRead, Option<&'a [u32]>)>,
+    extended: Option<&'a RowLayout>,
+    index: Option<(Oid, OpenRead)>,
+}
+
 impl PartitionedReader for Access<'_> {
     fn worker_unavailable() -> error::Error {
         sql_error::unsupported()
@@ -520,19 +529,47 @@ impl PartitionedReader for Access<'_> {
 
     fn snapshot<'a>(
         &'a self,
-        _: &'a BaseRead,
+        base: &'a BaseRead,
+        index: Option<(&'a Probe, &'a executor::plan::TupleSearch)>,
     ) -> error::Result<impl PartitionReader<Error = error::Error> + 'a> {
-        Err::<NoIndex, _>(sql_error::unsupported())
+        let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::unsupported()) };
+        let open = |read: &TabletRead| Box::new(read.worker_factory()) as OpenRead;
+        let index = match index {
+            None => None,
+            Some((Probe::Secondary(read, IndexEncoding::Tuple, oid), key))
+                if key.bound.is_empty() && !key.bitmap && key.heap.is_none() && extended.is_none() =>
+                Some((*oid, open(read))),
+            _ => return Err(sql_error::unsupported()),
+        };
+        let reads = reads.iter().map(|(leaf, read)| (*leaf, open(read), read.columns())).collect();
+        Ok(WorkerRead { table, reads, extended: extended.as_ref(), index })
     }
 }
 
-impl PartitionReader for NoIndex {
+impl PartitionReader for WorkerRead<'_> {
     type Error = error::Error;
-    fn open(
-        &self,
-        _: RangeInclusive<i64>,
-    ) -> error::Result<impl Cursor<Error = error::Error> + '_> {
-        Err::<QueryCursor<'_>, _>(sql_error::unsupported())
+
+    fn open(&self, keys: RangeInclusive<i64>) -> error::Result<impl Cursor<Error = error::Error> + '_> {
+        let (first, last) = keys.into_inner();
+        let cursors = self.reads.iter()
+            .map(|(i, read, columns)| {
+                let table = &self.table.leaves()[*i];
+                let rows = row_store::scan_projected(table.codec(), &read()?, *columns, Some(first), Some(last))?;
+                Ok(LeafCursor { parent: self.table, table, rows })
+            })
+            .collect::<error::Result<Vec<_>>>()?;
+        Ok(QueryCursor::Stored(cursors.into_iter(), self.extended))
+    }
+
+    fn ordered(&self) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + '_>> {
+        let (id, open) = self.index.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let codec = self.table.codec();
+        let key = self.table.index_target(*id)?.projected_key(codec, &[]).ok_or_else(sql_error::invalid_row)?;
+        let rows = row_store::tuple_range(&open()?, None, None)?;
+        Ok(Box::new(rows.map(move |row| {
+            let (bytes, payload) = row?;
+            Ok(key.decode(codec, &bytes, &payload)?)
+        })))
     }
 }
 
