@@ -393,7 +393,7 @@ peg::parser! {
                 else { "invalid binary literal" }
             }
         pub rule object_name() -> (Option<String>, String)
-            = _ schema:(schema:qualified_ident() "." _ { schema.text })? name:qualified_ident()
+            = _ schema:(schema:object_component() "." _ { schema.text })? name:object_component()
                 { (schema, name.text) }
         // Keep PostgreSQL numeric error tokens intact, including the sign of
         // an incomplete exponent. Dollar parameters have decimal digits only.
@@ -457,8 +457,11 @@ peg::parser! {
                 start:position!() text:syntax_text(<$(word())>) end:position!() _
                 { Name { text: identifier(text,mode), quoted: false, start, end } }
         rule dotted_ident() -> Name = ident() / name_keyword()
-        rule qualified_ident() -> Name = ident()
-            / !(enabled(mode.postgres) [b'0'..=b'9']) start:position!() text:syntax_text(<$(cont()+)>) end:position!() _
+        rule qualified_ident() -> Name
+            = !(enabled(mode.postgres) [b'0'..=b'9']) name:object_component() { name }
+        // Catalog name input is already text, so digits can name an object.
+        rule object_component() -> Name = ident()
+            / start:position!() text:syntax_text(<$(cont()+)>) end:position!() _
             { Name { text: identifier(text,mode), quoted: false, start, end } }
         rule qualified_name() -> Vec<Name>
             = &quiet!{(cont()+ / ident()) _ "."} !([b'0'..=b'9']+ _ ".")
