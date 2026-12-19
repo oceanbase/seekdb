@@ -472,6 +472,9 @@ impl<C: Catalog> Context<'_, C> {
                 if (def.returns_set && !from_function) || def.result.oid() != result.oid()
                     || expected != operands.len()
                     || operands.iter().zip(&def.args).any(|(v, ty)| {
+                        if ty.oid() == Oid::ANYENUM {
+                            return v.sql_type().is_none_or(|arg| !arg.is_named_enum());
+                        }
                         ty.oid() != Oid::ANYELEMENT && v.sql_type().is_some_and(|arg| arg.base_type().oid() != ty.oid())
                     })
                 {

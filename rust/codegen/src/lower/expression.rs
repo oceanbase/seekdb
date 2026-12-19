@@ -417,9 +417,18 @@ impl<'a> Lowering<'a> {
                     );
                 };
                 let ids: Vec<_> = (1..=def.args.len() as u64).collect();
+                let mut body = std::borrow::Cow::Borrowed(expr.as_ref());
+                if def.args.iter().any(|ty| ty.oid() == Oid::ANYENUM) {
+                    body.to_mut().substitute_columns(&mut |mut var, _| {
+                        let i = usize::try_from(var.catalog_id()?.0.checked_sub(1)?).ok()?;
+                        if def.args.get(i)?.oid() != Oid::ANYENUM { return None; }
+                        var.column_type.sql_type = operands.get(i)?.sql_type()?;
+                        Some(Expr::Column(query::ColumnRef::Column(var)))
+                    });
+                }
                 PhysicalExprKind::SqlCall {
                     arguments,
-                    body: Lowering::new(&ids).expression(expr)?,
+                    body: Lowering::new(&ids).expression(&body)?,
                     returns_set: def.returns_set,
                     strict: def.strict,
                     notices: def

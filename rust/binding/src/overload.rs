@@ -371,11 +371,17 @@ fn sql_call(
             }
         }
     }
+    let enum_type = def.args.iter().zip(&values).filter(|(ty, _)| ty.oid() == Oid::ANYENUM)
+        .find_map(|(_, v)| v.sql_type().filter(SqlType::is_named_enum));
     let mut operands = values
         .into_iter()
         .zip(&def.args)
         .map(|(v, ty)| {
-            if ty.oid() == Oid::ANYELEMENT && v.sql_type().is_some() { Ok(v) }
+            if ty.oid() == Oid::ANYENUM {
+                let actual = enum_type.clone().ok_or_else(|| Diagnostic::error(
+                    SqlState::DATATYPE_MISMATCH, "could not determine polymorphic type because input has type unknown"))?;
+                coerce(catalog, v, actual, Coercion::Implicit)
+            } else if ty.oid() == Oid::ANYELEMENT && v.sql_type().is_some() { Ok(v) }
             else { coerce(catalog, v, ty.clone(), Coercion::Implicit) }
         })
         .collect::<error::Result<Vec<_>>>()?;
