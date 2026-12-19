@@ -26,6 +26,9 @@ pub(super) use crate::ddl::signature_type;
 fn read_only_return(program: &[parser::BlockStatement]) -> bool {
     match program {
         [parser::BlockStatement::Return { .. }] => true,
+        [parser::BlockStatement::Declare { .. } | parser::BlockStatement::OpenCursor { .. }
+         | parser::BlockStatement::FetchCursor { .. } | parser::BlockStatement::CloseCursor(_), rest @ ..] =>
+            read_only_return(rest),
         [parser::BlockStatement::If { yes, no, .. }] => read_only_return(yes) && read_only_return(no),
         _ => false,
     }

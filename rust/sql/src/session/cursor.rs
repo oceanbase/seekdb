@@ -99,6 +99,27 @@ impl Portals {
         }
     }
 
+    pub(super) fn unnamed(&self) -> String {
+        let mut n = self.serial + 1;
+        loop {
+            let name = format!("<unnamed portal {n}>");
+            if !self.entries.contains_key(&name) { return name; }
+            n += 1;
+        }
+    }
+
+    pub(super) fn finish_query(&mut self, name: &str, rows: error::Result<super::QueryRows>) -> error::Result<()> {
+        self.finish(name, rows.map(|(columns, rows)| Cursor {
+            columns, rows: rows.into_iter(), position: None, current: None,
+        }))
+    }
+
+    pub(super) fn fetch_one(&mut self, name: &str) -> error::Result<super::QueryRows> {
+        let cursor = self.entries.get_mut(name).and_then(|entry| entry.cursor.as_mut())
+            .ok_or_else(|| missing(name))?;
+        Ok((cursor.columns.clone(), cursor.rows.next().into_iter().collect()))
+    }
+
     pub(super) fn close(&mut self, name: &str) -> error::Result<()> {
         if name.is_empty() {
             self.entries.retain(|_, portal| portal.cursor.is_none());

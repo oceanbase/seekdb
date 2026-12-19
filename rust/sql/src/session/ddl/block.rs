@@ -169,6 +169,7 @@ impl Datum {
 }
 
 struct FunctionSource<'a> {
+    read_only: bool,
     name: String,
     body: &'a [u8],
 }
@@ -190,6 +191,7 @@ enum SqlSite<'a> {
 
 #[derive(Default)]
 struct BlockFrame<'a> {
+    cursor_names: std::collections::BTreeSet<String>,
     relations: Vec<crate::rows::CommonRows>,
     function: Option<FunctionSource<'a>>,
     // Keep only changed transition fields. Untouched columns retain their
@@ -461,6 +463,21 @@ impl BlockFrame<'_> {
         }
     }
 
+    fn cursor_name(&self, name: &str) -> error::Result<Option<String>> {
+        if !self.cursor_names.contains(name) { return Err(sql_error::syntax()); }
+        match &self.variables.get(name).ok_or_else(sql_error::syntax)?.value {
+            Datum::Text(value) => Ok(Some(value.clone())),
+            Datum::Null => Ok(None),
+            _ => Err(sql_error::invalid_row()),
+        }
+    }
+
+    fn open_cursor_name(&self, name: &str) -> error::Result<String> {
+        self.cursor_name(name)?.ok_or_else(|| sql_error::Diagnostic::error(
+            sql_error::SqlState::NULL_VALUE_NOT_ALLOWED, format!(r#"cursor variable "{name}" is null"#),
+        ).into())
+    }
+
     fn assign_into(
         &mut self, resolver: Resolver<'_, '_>, names: &[BlockTarget], value: Datum,
     ) -> error::Result<()> {
@@ -600,16 +617,26 @@ impl Session {
         control: executor::ExecContext<'_>,
         frame: &BlockFrame,
     ) -> error::Result<BlockRows> {
+        BlockRows::from_query(self.block_select(access, source, row_limit, control, frame)?)
+    }
+
+    fn block_select(
+        &self, access: &Access<'_>, source: &[u8], row_limit: Option<usize>,
+        control: executor::ExecContext<'_>, frame: &BlockFrame,
+    ) -> error::Result<crate::session::QueryRows> {
         let (parsed, types, parameters) = self.bind_block_sql(access.resolver()?, source, &frame.variables)?;
         let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
             return Err(sql_error::unsupported());
         };
         let mode = if types.is_empty() { Parameters::Simple } else { Parameters::Prepared(&types) };
         let tx = access.owner.ok_or_else(sql_error::unsupported)?;
-        let (output, rows) = NestedSql::new(self, tx, control).with_relations(&frame.relations)
+        if query.node.contains_query_lock() && frame.function.as_ref().is_some_and(|f| f.read_only) {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                "SELECT FOR UPDATE is not allowed in a non-volatile function").into());
+        }
+        NestedSql::new(self, tx, control).with_relations(&frame.relations)
             .query(query, (mode, &parameters), row_limit, frame.checks.as_ref())
-            .map_err(|err| parsed.locate(err))?;
-        BlockRows::from_query((output, rows))
+            .map_err(|err| parsed.locate(err))
     }
 
     fn block_query(
@@ -824,9 +851,12 @@ impl Session {
             let snapshot = self.instance.engine().catalog_snapshot(ddl.storage().transaction())?;
             let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
             let name = resolver.object_name(Oid::REGPROCEDURE, oid)?;
-            Some(FunctionSource { name, body: source })
+            let (_, volatility) = resolver.routine_result_and_volatility(oid)?;
+            let read_only = volatility != sql_types::postgres::routines::Volatility::Volatile;
+            Some(FunctionSource { name, body: source, read_only })
         } else { None };
         let mut frame = BlockFrame {
+            cursor_names: Default::default(),
             function, relations,
             changes: BTreeMap::new(),
             variables,
@@ -966,7 +996,14 @@ impl Session {
                     }
                 }
                 BlockStatement::Declare { name, schema, ty, array, row_type, initial } => {
-                    let oid = resolver.type_oid(schema.as_deref(), ty)?.ok_or_else(|| {
+                    // A local refcursor carries a portal name, not its row data.
+                    let cursor = ty == "refcursor" && !*array && !*row_type
+                        && schema.as_deref().is_none_or(|s| s == "pg_catalog");
+                    let oid = if cursor {
+                        frame.cursor_names.insert(name.clone());
+                        Some(Oid::TEXT)
+                    } else { resolver.type_oid(schema.as_deref(), ty)? };
+                    let oid = oid.ok_or_else(|| {
                         sql_error::Diagnostic::error(
                             sql_error::SqlState::UNDEFINED_OBJECT,
                             format!("type \"{ty}\" does not exist"),
@@ -992,6 +1029,31 @@ impl Session {
                     if frame.variables.insert(name.clone(), variable).is_some() {
                         return Err(sql_error::syntax());
                     }
+                }
+                BlockStatement::OpenCursor { name, query } => {
+                    let portal = match frame.cursor_name(name)? {
+                        Some(value) => value,
+                        None => {
+                            let value = self.cursors.borrow().unnamed();
+                            frame.assign_variable(resolver, name, Oid::TEXT, Datum::Text(value.clone()))?;
+                            value
+                        }
+                    };
+                    self.cursors.borrow_mut().begin(&portal, query)?;
+                    let result = self.block_select(&access, query, None, control, frame);
+                    self.cursors.borrow_mut().finish_query(&portal, result)?;
+                }
+                BlockStatement::FetchCursor { name, targets } => {
+                    let portal = frame.open_cursor_name(name)?;
+                    let mut rows = BlockRows::from_query(self.cursors.borrow_mut().fetch_one(&portal)?)?;
+                    let first = rows.rows.next();
+                    frame.row_count = u64::from(first.is_some());
+                    frame.set_found(first.is_some());
+                    let value = rows.record(resolver, first)?;
+                    frame.assign_into(resolver, targets, value)?;
+                }
+                BlockStatement::CloseCursor(name) => {
+                    self.cursors.borrow_mut().close(&frame.open_cursor_name(name)?)?;
                 }
                 BlockStatement::RowCount(name) => {
                     let target = frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?;
@@ -1257,6 +1319,11 @@ impl Session {
                                 let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
                                 nested.utility(ddl, command, notices, settings, pending)
                                     .map_err(|err| parsed.locate(err))?;
+                                0
+                            }
+                            crate::Statement::Session(crate::SessionCommand::Cursor(node))
+                                if node.cursor_query().is_none() && node.fetch_count().is_none() => {
+                                self.cursors.borrow_mut().close(std::str::from_utf8(node.as_text())?)?;
                                 0
                             }
                             crate::Statement::Session(crate::SessionCommand::SetConstraints { names, deferred }) => {

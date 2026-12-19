@@ -36,6 +36,9 @@ pub struct BlockTarget {
 /// They are bound only when the block reaches them, after prior DDL.
 pub enum BlockStatement {
     Declare { name: String, schema: Option<String>, ty: String, array: bool, row_type: bool, initial: Option<Vec<u8>> },
+    OpenCursor { name: String, query: Vec<u8> },
+    FetchCursor { name: String, targets: Vec<BlockTarget> },
+    CloseCursor(String),
     RowCount(String),
     Exception { body: Vec<BlockStatement>, condition: Option<String>, handler: Vec<BlockStatement> },
     StackedConstraint(String),
@@ -3408,6 +3411,14 @@ peg::parser! {
             }
             / kw("null") &";" { BlockStatement::Noop }
             / kw("continue") &";" { BlockStatement::Continue }
+            / depth(level) kw("open") name:ident() kw("for") query:$(select(level+1)) {
+                BlockStatement::OpenCursor { name:name.text, query:query.to_vec() }
+            }
+            / kw("fetch") kw("next")? (kw("from") / kw("in"))? name:ident() kw("into")
+              targets:(block_target() ++ ("," _)) {
+                BlockStatement::FetchCursor { name:name.text, targets }
+            }
+            / kw("close") name:ident() { BlockStatement::CloseCursor(name.text) }
             / depth(level) kw("for") name:ident() kw("in") first:$(expr(level+1)) ".." _ last:$(expr(level+1)) kw("loop")
               body:block_body(level+1) kw("end") kw("loop") {
                 BlockStatement::IntegerLoop {
