@@ -22,7 +22,7 @@ pub enum TimeZone {
     Utc,
     Gmt,
     Fixed { east: i32, name: Cow<'static, str> },
-    Named(jiff::tz::TimeZone),
+    Named { zone: jiff::tz::TimeZone, name: String },
 }
 
 impl TimeZone {
@@ -43,7 +43,7 @@ impl TimeZone {
                     .map_or("", |(label, _)| label);
                 Some((*east, label.into()))
             }
-            Self::Named(zone) => {
+            Self::Named { zone, .. } => {
                 let info = zone.to_offset_info(jiff::Timestamp::from_second(unix_seconds).ok()?);
                 Some((info.offset().seconds(), info.abbreviation().into()))
             }
@@ -60,9 +60,12 @@ impl TimeZone {
         if let Some(fixed) = Self::fixed(text) {
             return Some(fixed);
         }
-        let zone = jiff::tz::TimeZone::get(text).ok()?;
-        zone.iana_name()?;
-        Some(Self::Named(zone))
+        // Region names have priority over POSIX strings. Preserve a rule
+        // string for SHOW and reload because it has no IANA identifier.
+        let zone = jiff::tz::TimeZone::get(text)
+            .or_else(|_| jiff::tz::TimeZone::posix(text)).ok()?;
+        let name = zone.iana_name().unwrap_or(text).to_owned();
+        Some(Self::Named { zone, name })
     }
 
     // PostgreSQL treats a number as hours east, while a clock string
@@ -148,7 +151,7 @@ impl fmt::Display for TimeZone {
             Self::Utc => f.write_str("UTC"),
             Self::Gmt => f.write_str("GMT"),
             Self::Fixed { name, .. } => f.write_str(name),
-            Self::Named(zone) => f.write_str(zone.iana_name().ok_or(fmt::Error)?),
+            Self::Named { name, .. } => f.write_str(name),
         }
     }
 }
