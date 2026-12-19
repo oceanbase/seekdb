@@ -59,27 +59,6 @@ fn apply_power(base: f64, exponent: f64) -> Result<ScalarValue, Error> {
     Ok(ScalarValue::double(result))
 }
 
-fn apply_timestamp_difference(
-    left: &ScalarValue,
-    right: &ScalarValue,
-) -> Result<ScalarValue, Error> {
-    let (Some(left), Some(right)) = (left.as_i64()?, right.as_i64()?) else {
-        return Ok(ScalarValue::NULL);
-    };
-    if Temporal::timestamp_infinity(left).is_some() || Temporal::timestamp_infinity(right).is_some()
-    {
-        return Err(Error::TemporalFieldOverflow);
-    }
-    let diff = left
-        .checked_sub(right)
-        .ok_or(Error::TemporalFieldOverflow)?;
-    const DAY: i64 = 86_400_000_000;
-    let days = i32::try_from(diff / DAY).map_err(|_| Error::TemporalFieldOverflow)?;
-    Ok(text(
-        pg_interval::Interval::new(0, days, diff % DAY).to_postgres(),
-    ))
-}
-
 const MICROS_PER_DAY: i64 = 86_400_000_000;
 
 fn shift_date(
@@ -886,10 +865,6 @@ pub(crate) fn date_mii(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
 
 pub(crate) fn integer_pl_date(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     shift_date(call.value(1)?, call.value(0)?, false)
-}
-
-pub(crate) fn timestamp_difference(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    apply_timestamp_difference(call.value(0)?, call.value(1)?)
 }
 
 fn date_midnight(value: &ScalarValue) -> Result<ScalarValue, Error> {

@@ -52,7 +52,7 @@ pub fn render(span: Interval) -> String {
     infinity(&span).map_or_else(|| span.to_postgres(), str::to_owned)
 }
 
-fn infinite_value(negative: bool) -> ScalarValue {
+pub(crate) fn infinite_value(negative: bool) -> ScalarValue {
     text(render(if negative { NEGATIVE } else { POSITIVE }))
 }
 

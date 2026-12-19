@@ -58,6 +58,23 @@ pub(crate) fn truncate(
     const DAY: i64 = 86_400 * SECOND;
     let unit = std::str::from_utf8(unit.as_bytes()?.ok_or(Error::TypeMismatch)?)
         .map_err(|_| Error::InvalidText)?;
+    // Validate the unit before infinity propagation, as with finite inputs.
+    let lower = unit.to_ascii_lowercase();
+    let name = lower.as_str();
+    if !matches!(name, "microsecond" | "microseconds" | "us" | "millisecond" | "milliseconds" | "ms"
+        | "second" | "seconds" | "sec" | "minute" | "minutes" | "min" | "hour" | "hours" | "hr"
+        | "day" | "days" | "week" | "weeks" | "month" | "months" | "quarter" | "quarters" | "year" | "years"
+        | "decade" | "decades" | "century" | "centuries" | "millennium" | "millennia") {
+        let ty = if zone.is_some() { "timestamp with time zone" } else { "timestamp without time zone" };
+        let (state, reason) = if matches!(name,"timezone"|"timezone_hour"|"timezone_minute"|"dow"|"doy"|"isodow"|"isoyear"|"julian") {
+            (sql_error::SqlState::FEATURE_NOT_SUPPORTED, "supported")
+        } else {
+            (sql_error::SqlState::INVALID_PARAMETER_VALUE, "recognized")
+        };
+        return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+            state, format!(r#"unit "{unit}" not {reason} for type {ty}"#),
+        ))));
+    }
     let micros = time.as_i64()?.ok_or(Error::TypeMismatch)?;
     if values::Temporal::timestamp_infinity(micros).is_some() {
         return Ok(ScalarValue::bigint(micros));
@@ -73,7 +90,7 @@ pub(crate) fn truncate(
         wall.checked_sub(wall.rem_euclid(width))
             .ok_or(Error::TemporalFieldOverflow)
     };
-    let (truncated, calendar) = match unit.to_ascii_lowercase().as_str() {
+    let (truncated, calendar) = match name {
         "microsecond" | "microseconds" | "us" => (wall, false),
         "millisecond" | "milliseconds" | "ms" => (floor(1_000)?, false),
         "second" | "seconds" | "sec" => (floor(SECOND)?, false),
@@ -103,12 +120,7 @@ pub(crate) fn truncate(
             let first = Date::from_calendar(year, month, 1).ok_or(Error::TemporalFieldOverflow)?;
             (timestamp::midnight(first).ok_or(Error::TemporalFieldOverflow)?, true)
         }
-        _ => {
-            return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
-                sql_error::SqlState::INVALID_PARAMETER_VALUE,
-                format!("unit \"{unit}\" not recognized for date_trunc"),
-            ))))
-        }
+        _ => unreachable!(),
     };
     // Keep the original side of a DST fold for sub-day units. A calendar
     // boundary may have a different offset from the input instant.

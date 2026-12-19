@@ -562,7 +562,7 @@ fn parse_interval(input: &str) -> Result<pg_interval::Interval, FunctionError> {
         None
     };
     let input = expanded.as_deref().unwrap_or(input);
-    if !input.contains(['m', 'M', 'u', 'U', 's', 'S', 'h', 'H']) {
+    if !input.contains(['m', 'M', 'u', 'U', 's', 'S', 'h', 'H', 'd', 'D']) {
         return super::extended::interval::parse(input);
     }
 
@@ -589,6 +589,7 @@ fn parse_interval(input: &str) -> Result<pg_interval::Interval, FunctionError> {
                         "m" | "min" | "mins" | "minute" | "minutes" => "minutes",
                         "h" | "hr" | "hrs" | "hour" | "hours" => "hours",
                         "month" => "mon",
+                        "d" | "day" | "days" => "days",
                         _ => {
                             fields.push(token);
                             continue;

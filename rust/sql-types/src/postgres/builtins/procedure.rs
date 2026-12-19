@@ -187,6 +187,14 @@ macro_rules! builtin_procedures {
             DECODE = 1947: decode(TEXT, TEXT) -> BYTEA, null Strict, Immutable, Propagate, scalar(decode);
             ENCODE = 1946: encode(BYTEA, TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(encode);
             CARDINALITY = 3179: cardinality(ANYARRAY) -> INT4, null Strict, Immutable, Propagate, scalar(cardinality);
+            DATE_BIN_TIMESTAMP = 6177: date_bin(INTERVAL, TIMESTAMP, TIMESTAMP) -> TIMESTAMP, null Strict, Immutable, Propagate, scalar(date_bin);
+            DATE_BIN_TIMESTAMPTZ = 6178: date_bin(INTERVAL, TIMESTAMPTZ, TIMESTAMPTZ) -> TIMESTAMPTZ, null Strict, Immutable, Propagate, scalar(date_bin);
+            ISFINITE_TIMESTAMP = 2048: isfinite(TIMESTAMP) -> BOOL, null Strict, Immutable, Propagate, scalar(isfinite_timestamp);
+            ISFINITE_TIMESTAMPTZ = 1389: isfinite(TIMESTAMPTZ) -> BOOL, null Strict, Immutable, Propagate, scalar(isfinite_timestamp);
+            AGE_TIMESTAMP = 2059: age(TIMESTAMP) -> INTERVAL, null Strict, Stable, Propagate, scalar(age);
+            AGE_TIMESTAMPTZ = 1386: age(TIMESTAMPTZ) -> INTERVAL, null Strict, Stable, Propagate, scalar(age);
+            AGE_TIMESTAMPS = 2058: age(TIMESTAMP, TIMESTAMP) -> INTERVAL, null Strict, Immutable, Propagate, scalar(age);
+            AGE_TIMESTAMPTZS = 1199: age(TIMESTAMPTZ, TIMESTAMPTZ) -> INTERVAL, null Strict, Immutable, Propagate, scalar(age);
             DATE_TRUNC_TEXT_TIMESTAMP = 2020: date_trunc(TEXT, TIMESTAMP) -> TIMESTAMP, null Strict, Immutable, Propagate, scalar(date_trunc);
             DATE_TRUNC_TEXT_TIMESTAMPTZ = 1217: date_trunc(TEXT, TIMESTAMPTZ) -> TIMESTAMPTZ, null Strict, Stable, Propagate, scalar(date_trunc_zoned);
             TIMEZONE_TIMETZ = 6336: timezone(TIME_WITH_TIME_ZONE) -> TIME_WITH_TIME_ZONE, null Strict, Stable, Propagate, scalar(clock_zone);
