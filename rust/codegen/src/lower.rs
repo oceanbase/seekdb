@@ -52,6 +52,7 @@ pub(super) struct ProjectionSpec<'sql> {
     pub group_sets: Vec<Vec<usize>>,
     pub order: Vec<SortKey>,
     pub distinct: bool,
+    pub hash_distinct: bool,
     pub distinct_on: usize,
     pub lock: Option<(Vec<executor::plan::RowMark>, executor::plan::LockPolicy)>,
 }
@@ -790,8 +791,20 @@ pub(super) fn project_with_probes<'sql, T, I>(
             } else {
                 query.distinct.then(|| keys.clone())
             };
+            // A single integer key can be deduplicated with a hash table before
+            // sorting. DISTINCT ON must keep the first row in the requested order.
+            let hash = query.hash_distinct && query.distinct && query.distinct_on == 0 && !query.order.is_empty()
+                && input_layout.len() == 1 && keys.len() == 1
+                && input_layout.column(0).is_some_and(|c| c.sql_type.is_signed_integer());
+            if hash {
+                root = PhysicalNode::Aggregate {
+                    input: Box::new(root), input_layout: input_layout.clone(), keys: keys.clone(),
+                    sets: vec![executor::plan::GroupingSet { order: keys.clone(), key_count: 1 }],
+                    expressions: vec![AggregateExpr::GroupKey(keys[0].slot)],
+                };
+            }
             root = PhysicalNode::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
-            if let Some(keys) = distinct_keys {
+            if let Some(keys) = distinct_keys.filter(|_| !hash) {
                 root = PhysicalNode::Distinct { input: Box::new(root), input_layout, keys };
             }
         }

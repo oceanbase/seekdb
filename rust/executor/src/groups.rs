@@ -523,9 +523,12 @@ fn distinct_sets<E: From<Error> + From<MemoryLimit>>(
             let key = sets[set].order[0];
             if pending.is_empty() {
                 pending.extend(std::mem::take(&mut groups[set]));
-                // Preserve the existing order within each set, sorting only distinct keys.
-                pending.sort_unstable_by_key(|(v, _)| (v.is_none() == key.nulls_first,
-                    if key.descending { *v } else { v.map(|n| !n) }));
+                // Independent grouping sets preserve their own order. A single
+                // hash grouping leaves any requested ordering to the parent sort.
+                if sets.len() > 1 {
+                    pending.sort_unstable_by_key(|(v, _)| (v.is_none() == key.nulls_first,
+                        if key.descending { *v } else { v.map(|n| !n) }));
+                }
             }
             while out.len() < max.get() {
                 let Some((_, value)) = pending.pop() else { break };

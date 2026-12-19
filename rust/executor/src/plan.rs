@@ -111,7 +111,7 @@ pub struct GroupingSet {
 /// Independent single-column integer grouping sets can deduplicate keys
 /// while consuming the input, without retaining or sorting the source rows.
 pub fn hash_group_keys(sets: &[GroupingSet], layout: &RowLayout, exprs: &[AggregateExpr]) -> bool {
-    sets.len() > 1
+    !sets.is_empty()
         && exprs.iter().all(|e| matches!(e, AggregateExpr::GroupKey(_) | AggregateExpr::Grouping(_)))
         && sets.iter().all(|set| set.key_count == 1 && set.order.len() == 1
             && layout.column(set.order[0].slot.0).is_some_and(|c| c.sql_type.is_signed_integer()))
@@ -421,6 +421,8 @@ pub enum PhysicalNode<T, I> {
     OneRow,
     BindOuter { input: Box<Self> },
     FunctionScan {
+        /// Original FROM position and the WHERE terms evaluated at this scan.
+        source: Option<(usize, Vec<usize>)>,
         /// A one-row projection for arguments containing subqueries.
         input: Option<Box<Self>>,
         function: Arc<PhysicalExpr>,

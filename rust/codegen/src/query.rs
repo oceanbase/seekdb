@@ -14,6 +14,8 @@
 
 //! Lower a logical query block against the statement's authorized storage handles.
 
+mod product;
+
 use query::{RelationRef, FulltextMatch, RelationIndex};
 use catalog_types::{FulltextIndex, name_matches};
 use optimizer::{LogicalPlan, Unsupported};
@@ -210,7 +212,7 @@ fn input<C: PlanCatalog>(
             Ok(Input {
                 slots: (0..output.len() as u64).collect(),
                 source: Inner::Query(Box::new(executor::plan::PhysicalPlan {
-                    root: PhysicalNode::FunctionScan { input, function, ordinality },
+                    root: PhysicalNode::FunctionScan { source: None, input, function, ordinality },
                     output: sql_types::RowLayout::new(output),
                 })),
                 origin: ColumnOrigin::default(),
@@ -763,7 +765,13 @@ fn generate_block<'sql, C: PlanCatalog>(
             if access::match_predicate(&spec.filter).is_some() {return Err(Unsupported.into());}
             let mut parameters = Default::default();
             let target = take_lock(&mut node);
-            let (root, slots, origins) = join_inputs(node, &[], &mut spec.filter, catalog, &mut parameters)?;
+            let (root, slots, origins) = if target.is_none() && product::eligible(&node, &spec) {
+                let (root, width) = product::build(node, &mut spec, catalog, &mut parameters)?;
+                spec.filter.clear();
+                (root, vec![vec![0]; width], vec![ColumnOrigin::default(); width])
+            } else {
+                join_inputs(node, &[], &mut spec.filter, catalog, &mut parameters)?
+            };
             bind_lock(&mut spec, target, &origins, &slots)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let mut plan = lower::project_query(spec, lowering, root, limit)?;
@@ -806,7 +814,7 @@ fn generate_block<'sql, C: PlanCatalog>(
             let mut lowering = Lowering::new(&[]);
             let expr = &spec.projection[0].expression;
             let output = vec![lower::output_column(expr)?];
-            let root = PhysicalNode::FunctionScan { input: None, function: lowering.expression(expr)?, ordinality: false };
+            let root = PhysicalNode::FunctionScan { source: None, input: None, function: lowering.expression(expr)?, ordinality: false };
             Ok((
                 lower::finish_set(spec, root, output, limit, lowering.parameter_types())?,
                 ColumnOrigins::Relations(Vec::new()),

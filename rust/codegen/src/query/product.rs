@@ -1,0 +1,254 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Cost independent, bounded integer series under ordered DISTINCT. Local
+//! filters run at their own scans and the smaller product can be reused.
+use super::{LogicalPlan, Lowering, PlanCatalog, ProjectionSpec, Unsupported, input};
+use executor::plan::{
+    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode, PhysicalPlan,
+    Projection, ProjectionItem,
+};
+use query::{ColumnRef, Expr, Function, JoinKind, Predicate};
+use sql_types::{RowLayout, SqlType, postgres::builtins::procedure::*};
+use std::collections::BTreeMap;
+
+fn cardinality(node: &LogicalPlan<'_>) -> Option<u64> {
+    let LogicalPlan::FunctionScan {
+        argument,
+        ordinality: false,
+        probes,
+    } = node
+    else {
+        return None;
+    };
+    let Expr::Call {
+        function: Function::Procedure(p),
+        operands,
+        ..
+    } = argument
+    else {
+        return None;
+    };
+    if !probes.is_empty()
+        || !matches!(
+            p.oid,
+            GENERATE_SERIES
+                | GENERATE_SERIES_STEP
+                | GENERATE_SERIES_BIGINT
+                | GENERATE_SERIES_BIGINT_STEP
+        )
+    {
+        return None;
+    }
+    let integer = |e: &Expr| match e {
+        Expr::SignedInteger { value, .. } => Some(i128::from(*value)),
+        _ => None,
+    };
+    let first = integer(operands.first()?)?;
+    let last = integer(operands.get(1)?)?;
+    let step = match operands.get(2) {
+        Some(e) => integer(e)?,
+        None => 1,
+    };
+    if step == 0 {
+        return None;
+    }
+    let size = if (last - first) * step.signum() < 0 {
+        0
+    } else {
+        (last - first) / step + 1
+    };
+    u64::try_from(size).ok()
+}
+
+fn local_filter(p: &Predicate) -> Option<usize> {
+    let Predicate::Compare { left, right, .. } = p else {
+        return None;
+    };
+    match (left, right) {
+        (Expr::Column(ColumnRef::Column(v)), Expr::SignedInteger { .. })
+        | (Expr::SignedInteger { .. }, Expr::Column(ColumnRef::Column(v)))
+            if p.is_immutable() =>
+        {
+            Some(v.relation.0)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn eligible(mut node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> bool {
+    if !spec.distinct
+        || spec.distinct_on != 0
+        || spec.order.is_empty()
+        || !spec.group_keys.is_empty()
+        || !spec.group_sets.is_empty()
+        || !spec.having.is_empty()
+        || spec.projection.iter().any(|t| {
+            t.expression
+                .exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
+                || t.expression.contains_aggregate()
+                || t.expression.contains_window()
+        })
+    {
+        return false;
+    }
+    let mut size = 1u64;
+    let mut width = 1;
+    while let LogicalPlan::Join {
+        left,
+        right,
+        kind: JoinKind::Inner,
+        conditions,
+        exists,
+        lock: None,
+    } = node
+    {
+        if !conditions.is_empty() || !exists.is_empty() {
+            return false;
+        }
+        let Some(rows) = cardinality(right) else {
+            return false;
+        };
+        size = size.saturating_mul(rows.max(1));
+        width += 1;
+        node = left;
+    }
+    // Inner query plans are buffered. Bound their worst case independently
+    // of predicate estimates, which are used only to pick the join order.
+    width > 1
+        && cardinality(node).is_some_and(|rows| size.saturating_mul(rows.max(1)) <= 4096)
+        && spec
+            .filter
+            .iter()
+            .all(|p| local_filter(p).is_some_and(|pos| pos < width))
+}
+
+pub(super) fn build<C: PlanCatalog>(
+    mut node: LogicalPlan<'_>,
+    spec: &mut ProjectionSpec<'_>,
+    catalog: &mut C,
+    parameters: &mut BTreeMap<usize, SqlType>,
+) -> Result<(PhysicalNode<C::Table, C::Index>, usize), C::Error> {
+    let mut scans = Vec::new();
+    while let LogicalPlan::Join { left, right, .. } = node {
+        scans.push(*right);
+        node = *left;
+    }
+    scans.push(node);
+    let width = scans.len();
+    let mut inputs = Vec::with_capacity(width);
+    for (pos, scan) in scans.into_iter().rev().enumerate() {
+        let mut rows = cardinality(&scan).ok_or(Unsupported)? as f64;
+        let mut slots = vec![&[][..]; width];
+        slots[pos] = &[0];
+        let mut lower = Lowering::join(slots);
+        let mut indices = Vec::new();
+        let mut predicates = Vec::new();
+        for (i, p) in spec
+            .filter
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| local_filter(p) == Some(pos))
+        {
+            indices.push(i);
+            predicates.push(lower.predicate(p)?);
+            rows = (rows / 3.0).max(1.0);
+        }
+        let Inner::Query(plan) = input(scan, &[], &[], catalog, parameters)?.source else {
+            return Err(Unsupported.into());
+        };
+        let PhysicalPlan { mut root, output } = *plan;
+        let PhysicalNode::FunctionScan { source, .. } = &mut root else {
+            return Err(Unsupported.into());
+        };
+        *source = Some((pos, indices));
+        if !predicates.is_empty() {
+            root = PhysicalNode::Filter {
+                input: Box::new(root),
+                predicates,
+            };
+        }
+        inputs.push((rows, pos, PhysicalPlan { root, output }));
+    }
+    // A factor absent from the key only repeats existing values. Without
+    // estimated fan-out, one sort followed by Unique is cheaper.
+    fn uses(expr: &Expr, pos: usize) -> bool {
+        matches!(expr, Expr::Column(ColumnRef::Column(v)) if v.relation.0 == pos)
+            || expr.any_child(|child| uses(child, pos))
+    }
+    spec.hash_distinct = inputs.iter().any(|(rows, pos, _)| {
+        *rows > 1.0 && !spec.projection.iter().any(|t| uses(&t.expression, *pos))
+    });
+    inputs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut iter = inputs.into_iter();
+    let (mut estimate, first, mut plan) = iter.next().ok_or(Unsupported)?;
+    let mut order = vec![first];
+    for (rows, next, other) in iter {
+        // Replaying a compound inner avoids reopening the join for every
+        // match. A singleton prefix can just drive the next function.
+        let materialize = order.len() > 1 && estimate > 1.0;
+        estimate *= rows;
+        let (outer, inner) = if materialize {
+            order.insert(0, next);
+            (other, plan)
+        } else {
+            order.push(next);
+            (plan, other)
+        };
+        let output = RowLayout::new(
+            outer
+                .output
+                .columns()
+                .iter()
+                .chain(inner.output.columns())
+                .cloned()
+                .collect(),
+        );
+        let root = PhysicalNode::Join {
+            outer: Box::new(outer.root),
+            inner: Inner::Query(Box::new(inner)),
+            method: JoinMethod::NestedLoop { probe: None },
+            condition: JoinCondition {
+                reuse: if materialize {
+                    InnerReuse::Materialize
+                } else {
+                    InnerReuse::Scan
+                },
+                exists: Vec::new(),
+                predicates: Vec::new(),
+                output: JoinOutput::Matches,
+                left_nulls: None,
+                lateral: false,
+                parent_width: 0,
+            },
+        };
+        plan = PhysicalPlan { root, output };
+    }
+    // Restore the original range slots for expressions above the join.
+    let mut items = vec![scalar::InputSlot(0); width];
+    for (slot, pos) in order.into_iter().enumerate() {
+        items[pos] = scalar::InputSlot(slot);
+    }
+    let expressions = Projection::Expressions {
+        items: items.into_iter().map(ProjectionItem::Forward).collect(),
+        memo_slots: 0,
+    };
+    Ok((
+        PhysicalNode::Projection {
+            input: Box::new(plan.root),
+            expressions,
+        },
+        width,
+    ))
+}

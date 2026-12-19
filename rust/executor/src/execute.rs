@@ -432,7 +432,7 @@ fn instantiate_node<R: StatementReader>(
                 })
             })
         }
-        PhysicalNode::FunctionScan { input, function, ordinality } => {
+        PhysicalNode::FunctionScan { input, function, ordinality, .. } => {
             let mut rows = if let Some(input) = input {
                 let mut result = None;
                 instantiate(input, inputs, reader, control, eval, memory, &mut |child| {

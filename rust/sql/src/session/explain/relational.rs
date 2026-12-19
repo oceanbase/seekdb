@@ -81,7 +81,10 @@ fn integer(expr: &Expr) -> Option<String> {
     Some(select::constant_value(expr)?.as_i64().ok()??.to_string())
 }
 
+mod functions;
+
 pub(super) enum Terms {
+    Functions(functions::Labels),
     Records(super::records::Records),
     FunctionScan { name: String, alias: String, output: String, call: String },
     Append(Vec<Range>),
@@ -151,6 +154,9 @@ impl Terms {
             if let Some(r) = super::records::Records::capture(resolver, q) { return Some(Self::Records(r)); }
         }
         if !verbose {
+            if let Some(labels) = functions::Labels::capture(resolver, q) {
+                return Some(Self::Functions(labels));
+            }
             let mut source = q;
             while let [RangeTableEntry::View { query, .. }] = source.relations.as_slice() {
                 source = query;
@@ -417,6 +423,7 @@ impl Terms {
             node = input
         }
         match self {
+            Self::Functions(labels) => return labels.render(node),
             Self::Records(records) => return records.render(node),
             Self::FunctionScan { name, alias, output, call } => {
                 if !matches!(node, Node::FunctionScan { .. }) { return None; }

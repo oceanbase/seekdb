@@ -1464,6 +1464,22 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         let op = self.resolver.reader.require::<Operator>(oid)?.oprname;
                         match operands.as_ref() {
                             [a] => format!("({op}{})", self.expr(a)?),
+                            [a, b] if self.show_operators && matches!(p.oid,
+                                procedure::ANYTEXTCAT | procedure::TEXTANYCAT | procedure::TEXTCAT) => {
+                                // The polymorphic concatenation functions convert their
+                                // non-text operand before calling the text operator.
+                                let left = if p.oid == procedure::ANYTEXTCAT {
+                                    format!("({})::text", self.expr(a)?)
+                                } else {
+                                    self.sql_argument(a)?
+                                };
+                                let right = if p.oid == procedure::TEXTANYCAT {
+                                    format!("({})::text", self.expr(b)?)
+                                } else {
+                                    self.sql_argument(b)?
+                                };
+                                format!("({left} {op} {right})")
+                            }
                             [a, b] => format!("({} {op} {})", self.infix_operand(a, &op, false)?, self.infix_operand(b, &op, true)?),
                             _ => return Err(Error::InvalidCatalog),
                         }
