@@ -16,6 +16,8 @@
 //! Raw tokens retain numeric precision even for values beyond f64 and u64.
 
 mod containment;
+mod escape;
+pub use escape::EscapeError;
 mod ordering;
 pub use ordering::compare;
 mod mutation;
@@ -29,6 +31,7 @@ use std::collections::BTreeMap;
 #[derive(Debug)]
 pub enum Error {
     Syntax,
+    Escape { kind: EscapeError, end: usize },
     NullCharacter,
     NumberRange,
     Depth,
@@ -53,13 +56,17 @@ pub fn extract(
     text: bool,
     jsonb: bool,
 ) -> Result<Option<String>, Error> {
+    if !jsonb {
+        escape::check(input, true)?;
+    }
     let root: &RawValue = serde_json::from_str(input)?;
     extract_value(child(root, key, jsonb)?, text)
 }
 
-/// Traverse raw slices to preserve JSONB numeric precision. An empty path
+/// Traverse raw slices to preserve JSON spelling and JSONB numeric precision. An empty path
 /// selects the root, while a missing or SQL NULL step yields SQL NULL.
 pub fn extract_path(input: &str, path: &[Option<String>], text: bool) -> Result<Option<String>, Error> {
+    escape::check(input, true)?;
     let mut current: &RawValue = serde_json::from_str(input)?;
     for step in path {
         let Some(key) = step.as_deref() else { return Ok(None) };
@@ -187,12 +194,18 @@ pub fn exists(input: &str, key: &str) -> Result<bool, Error> {
 /// A PostgreSQL json datum is validated text. In particular, an exponent
 /// outside the machine floating-point range is still syntactically valid.
 pub fn validate(input: &str) -> Result<(), Error> {
-    serde_json::from_str::<&RawValue>(input)?;
+    if serde_json::from_str::<&RawValue>(input).is_err() {
+        escape::check(input, false)?;
+        return Err(Error::Syntax);
+    }
     Ok(())
 }
 
 pub fn normalize(input: &str) -> Result<String, Error> {
-    render(input, StripNulls::None)
+    render(input, StripNulls::None).or_else(|error| {
+        escape::check(input, true)?;
+        Err(error)
+    })
 }
 
 /// Concatenation merges only the top level. Keep the raw numeric tokens

@@ -156,6 +156,37 @@ pub(super) fn geometry_input_error(error: sql_types::postgres::PointError<'_>) -
     }
 }
 
+pub(super) fn json_error(input: &str, error: json::postgres::Error) -> FunctionError {
+    use json::postgres::{Error, EscapeError};
+    use sql_error::{Diagnostic, SqlState};
+    let (state, reason) = match error {
+        Error::Syntax | Error::Escape { kind: EscapeError::HexDigits | EscapeError::HighSurrogate | EscapeError::LowSurrogate, .. } =>
+            (SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type json"),
+        Error::NullCharacter | Error::Escape { kind: EscapeError::Null, .. } =>
+            (SqlState::UNTRANSLATABLE_CHARACTER, "unsupported Unicode escape sequence"),
+        Error::NumberRange => (SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "value overflows numeric format"),
+        Error::Depth => (SqlState::PROGRAM_LIMIT_EXCEEDED, "jsonb nesting limit exceeded"),
+    };
+    let mut report = Diagnostic::error(state, reason);
+    if let Error::Escape { kind, end } = error {
+        report.detail = Some(match kind {
+            EscapeError::HexDigits => r#""\u" must be followed by four hexadecimal digits."#,
+            EscapeError::HighSurrogate => "Unicode high surrogate must not follow a high surrogate.",
+            EscapeError::LowSurrogate => "Unicode low surrogate must follow a high surrogate.",
+            EscapeError::Null => r"\u0000 cannot be converted to text.",
+        }.into());
+        let prefix = &input[..end];
+        let line = prefix.bytes().filter(|&c| c == b'\n').count() + 1;
+        let start = prefix.rfind('\n').map_or(0, |i| i + 1);
+        // PostgreSQL keeps a 49-byte tail without splitting UTF-8 characters.
+        let cut = input.ceil_char_boundary(end.saturating_sub(49));
+        let (left, start) = if cut > start + 3 { ("...", cut) } else { ("", start) };
+        let right = if end < input.len() && !input[end..].starts_with(['\n', '\r']) { "..." } else { "" };
+        report.context = Some(format!("JSON data, line {line}: {left}{}{right}", &input[start..end]));
+    }
+    FunctionError::Function(Box::new(report))
+}
+
 fn input_failure(ty: Oid, value: &str, reason: IntegerError) -> FunctionError {
     use sql_error::{Diagnostic, SqlState};
     let name = ty.display_name();
@@ -852,30 +883,8 @@ fn convert_representation(
             .map_err(FunctionError::InvalidAclItem),
         Oid::JSONB if source == Oid::JSONB => Ok(value),
         Oid::JSONB => {
-            use json::postgres::Error as JsonError;
-            use sql_error::SqlState;
             let raw = render(context, view, source)?;
-            let normalized = json::postgres::normalize(&raw).map_err(|err| {
-                let (state, reason) = match err {
-                    JsonError::Syntax => (
-                        SqlState::INVALID_TEXT_REPRESENTATION,
-                        "invalid input syntax for type json",
-                    ),
-                    JsonError::NumberRange => (
-                        SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
-                        "value overflows numeric format",
-                    ),
-                    JsonError::NullCharacter => (
-                        SqlState::UNTRANSLATABLE_CHARACTER,
-                        "unsupported Unicode escape sequence",
-                    ),
-                    JsonError::Depth => (
-                        SqlState::PROGRAM_LIMIT_EXCEEDED,
-                        "jsonb nesting limit exceeded",
-                    ),
-                };
-                FunctionError::Function(Box::new(sql_error::Diagnostic::error(state, reason)))
-            })?;
+            let normalized = json::postgres::normalize(&raw).map_err(|err| json_error(&raw, err))?;
             Ok(text(normalized))
         }
         Oid::XML => {
@@ -885,7 +894,7 @@ fn convert_representation(
         }
         Oid::JSON => {
             let raw = render(context, view, source)?;
-            json::postgres::validate(&raw).map_err(|_| FunctionError::InvalidText)?;
+            json::postgres::validate(&raw).map_err(|e| json_error(&raw, e))?;
             // PostgreSQL json retains the original whitespace and duplicate keys.
             Ok(text(raw))
         }

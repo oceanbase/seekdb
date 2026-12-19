@@ -328,7 +328,7 @@ fn json_field(
             .map_err(|_| Error::InvalidText)?;
         let path = Array::parse(path, subscript).ok_or(Error::InvalidText)?;
         return Ok(json::postgres::extract_path(raw, &path.elements, as_text)
-            .map_err(|_| Error::InvalidText)?
+            .map_err(|err| super::cast::json_error(raw, err))?
             .map_or(ScalarValue::NULL, text));
     }
     let selector = match subscript {
@@ -340,7 +340,7 @@ fn json_field(
         _ => return Err(Error::InvalidProgram),
     };
     Ok(json::postgres::extract(raw, selector, as_text, jsonb)
-        .map_err(|_| Error::InvalidText)?
+        .map_err(|err| super::cast::json_error(raw, err))?
         .map_or(ScalarValue::NULL, text))
 }
 
@@ -746,7 +746,7 @@ pub(crate) fn int8shl(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     ))
 }
 
-fn jsonb_path(call: &FunctionCall<'_>, as_text: bool) -> Result<ScalarValue, Error> {
+fn json_path(call: &FunctionCall<'_>, as_text: bool) -> Result<ScalarValue, Error> {
     // Operators pass a single text[] key. A named variadic call supplies
     // the already coerced text arguments individually.
     if call.argument_type(1)?.oid() == Oid::TEXT_ARRAY {
@@ -757,16 +757,16 @@ fn jsonb_path(call: &FunctionCall<'_>, as_text: bool) -> Result<ScalarValue, Err
         .map(|i| call.text(i).map(|key| Some(key.into_owned())))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(json::postgres::extract_path(&document, &path, as_text)
-        .map_err(|_| Error::InvalidText)?
+        .map_err(|err| super::cast::json_error(&document, err))?
         .map_or(ScalarValue::NULL, text))
 }
 
-pub(crate) fn jsonb_extract_path(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    jsonb_path(call, false)
+pub(crate) fn json_extract_path(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    json_path(call, false)
 }
 
-pub(crate) fn jsonb_extract_path_text(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
-    jsonb_path(call, true)
+pub(crate) fn json_extract_path_text(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    json_path(call, true)
 }
 
 pub(crate) fn json_object_field(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {

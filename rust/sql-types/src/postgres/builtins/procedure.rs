@@ -269,8 +269,10 @@ macro_rules! builtin_procedures {
             INT2SHL = 1896: int2shl(INT2, INT4) -> INT2, null Strict, Immutable, Propagate, scalar(int2shl), operator 1878 "<<";
             INT4SHL = 1902: int4shl(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(int4shl), operator 1884 "<<";
             INT8SHL = 1908: int8shl(INT8, INT4) -> INT8, null Strict, Immutable, Propagate, scalar(int8shl), operator 1890 "<<";
-            JSONB_EXTRACT_PATH = 3217: jsonb_extract_path(JSONB, TEXT_ARRAY) -> JSONB, variadic TEXT, null Strict, Immutable, Always, scalar(jsonb_extract_path), operator 3213 "#>";
-            JSONB_EXTRACT_PATH_TEXT = 3940: jsonb_extract_path_text(JSONB, TEXT_ARRAY) -> TEXT, variadic TEXT, null Strict, Immutable, Always, scalar(jsonb_extract_path_text), operator 3206 "#>>";
+            JSON_EXTRACT_PATH = 3951: json_extract_path(JSON, TEXT_ARRAY) -> JSON, variadic TEXT, null Strict, Immutable, Always, scalar(json_extract_path), operator 3966 "#>";
+            JSON_EXTRACT_PATH_TEXT = 3953: json_extract_path_text(JSON, TEXT_ARRAY) -> TEXT, variadic TEXT, null Strict, Immutable, Always, scalar(json_extract_path_text), operator 3967 "#>>";
+            JSONB_EXTRACT_PATH = 3217: jsonb_extract_path(JSONB, TEXT_ARRAY) -> JSONB, variadic TEXT, null Strict, Immutable, Always, scalar(json_extract_path), operator 3213 "#>";
+            JSONB_EXTRACT_PATH_TEXT = 3940: jsonb_extract_path_text(JSONB, TEXT_ARRAY) -> TEXT, variadic TEXT, null Strict, Immutable, Always, scalar(json_extract_path_text), operator 3206 "#>>";
             JSON_OBJECT_FIELD = 3947: json_object_field(JSON, TEXT) -> JSON, null Strict, Immutable, Always, scalar(json_object_field), operator 3962 "->";
             JSON_OBJECT_FIELD_TEXT = 3948: json_object_field_text(JSON, TEXT) -> TEXT, null Strict, Immutable, Always, scalar(json_object_field_text), operator 3963 "->>";
             JSON_ARRAY_ELEMENT = 3949: json_array_element(JSON, INT4) -> JSON, null Strict, Immutable, Always, scalar(json_array_element), operator 3964 "->";
