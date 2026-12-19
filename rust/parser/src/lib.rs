@@ -32,6 +32,7 @@ mod grammar;
 mod inspect;
 pub use inspect::embedded_sql_references;
 mod lex;
+mod unicode;
 mod node;
 pub mod numeric;
 mod parser;

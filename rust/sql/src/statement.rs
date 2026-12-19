@@ -132,6 +132,10 @@ fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, m
                     None
                 };
                 let description = match failure.diagnostic.detail.as_str() {
+                    "invalid Unicode escape" => "invalid Unicode escape",
+                    "invalid Unicode escape value" => "invalid Unicode escape value",
+                    "invalid Unicode surrogate pair" => "invalid Unicode surrogate pair",
+                    "invalid Unicode escape character" => "invalid Unicode escape character",
                     "invalid binary integer" => "invalid binary integer",
                     "invalid octal integer" => "invalid octal integer",
                     "invalid hexadecimal integer" => "invalid hexadecimal integer",

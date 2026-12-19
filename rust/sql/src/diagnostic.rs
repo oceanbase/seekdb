@@ -30,11 +30,16 @@ impl From<crate::statement::SyntaxError> for error::Error {
             parser::ParseErrorKind::Syntax => {
                 let description = error.description;
                 let message = match error.token.as_deref() {
+                    Some("") if description.starts_with("invalid Unicode ") => description.to_owned(),
                     Some("") => format!("{description} at end of input"),
                     Some(token) => format!(r#"{description} at or near "{token}""#),
                     None => description.to_owned(),
                 };
-                Diagnostic::error(SqlState::SYNTAX_ERROR, message)
+                let mut report = Diagnostic::error(SqlState::SYNTAX_ERROR, message);
+                if description == "invalid Unicode escape" {
+                    report.hint = Some(r"Unicode escapes must be \XXXX or \+XXXXXX.".into());
+                }
+                report
             }
             parser::ParseErrorKind::StackLimit => Diagnostic::error(
                 SqlState::PROGRAM_LIMIT_EXCEEDED,
