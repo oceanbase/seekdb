@@ -106,7 +106,7 @@ impl values::TimestampTimeZone for StatementClock {
     fn offset_at_utc(&self, seconds: i64) -> Result<i32, values::Error> {
         match &self.0 {
             variables::TimeZone::Named(zone) => zone.offset_at_utc(seconds),
-            variables::TimeZone::Fixed(offset) => Ok(offset.local_minus_utc()),
+            variables::TimeZone::Fixed { east, .. } => Ok(*east),
             variables::TimeZone::Utc | variables::TimeZone::Gmt => Ok(0),
         }
     }

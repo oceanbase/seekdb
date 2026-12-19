@@ -910,7 +910,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 let Some(super::Setting::TimeZone(zone)) = settings.get(Key::TimeZone) else { unreachable!() };
                 let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
                 let (offset, abbreviation) = zone.wall_clock_zone(now.timestamp()).ok_or_else(sql_error::invalid_row)?;
-                let local = now.with_timezone(&offset);
+                let local = now + chrono::Duration::seconds(i64::from(offset));
                 Ok(text(format!("{} {}", local.format("%a %b %d %T%.6f %Y"), abbreviation)))
             }
             (TriggerDepth, []) => Ok(ScalarValue::integer(self.session.trigger_depth.get())),

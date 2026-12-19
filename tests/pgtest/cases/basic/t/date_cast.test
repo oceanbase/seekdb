@@ -3,7 +3,7 @@ SET TIME ZONE 'UTC';
 CREATE TABLE cast_days (id int PRIMARY KEY, instant timestamptz, local_time timestamp);
 INSERT INTO cast_days VALUES (1,'1969-12-31 23:59:59.999999+00','1969-12-31 23:59:59.999999'),(2,'2024-02-29 16:00:00+00','2024-02-29 16:00:00'),(3,NULL,NULL);
 SELECT id,DATE(instant) AS bucket,local_time::date AS local_day FROM cast_days ORDER BY id;
-SET TIME ZONE '+08:00';
+SET TIME ZONE '-08:00';
 SELECT id,instant::date AS bucket,DATE(local_time) AS local_day FROM cast_days ORDER BY id;
 CREATE TABLE cast_dates(id int PRIMARY KEY, d date);
 INSERT INTO cast_dates SELECT id,instant FROM cast_days;

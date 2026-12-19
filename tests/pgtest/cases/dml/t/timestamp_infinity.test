@@ -1,5 +1,5 @@
 --disable_query_log
-SET TIME ZONE '+08:00';
+SET TIME ZONE '-08:00';
 SELECT 'infinity'::timestamptz AS upper_bound, '-Infinity'::timestamp AS lower_bound;
 SELECT '+infinity'::timestamp(2)::text AS high, '-infinity'::timestamptz::text AS low;
 SELECT TIMESTAMP 'infinity' AS literal;

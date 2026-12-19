@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use chrono::FixedOffset;
+use std::borrow::Cow;
 use std::fmt;
 
 /// Fixed offsets are east-positive. Named settings retain the zone rules
@@ -21,22 +21,31 @@ use std::fmt;
 pub enum TimeZone {
     Utc,
     Gmt,
-    Fixed(FixedOffset),
+    Fixed { east: i32, name: Cow<'static, str> },
     Named(jiff::tz::TimeZone),
 }
 
 impl TimeZone {
-    pub(crate) const DEFAULT: Self = Self::Fixed(FixedOffset::east_opt(8 * 3600).unwrap());
+    pub(crate) const DEFAULT: Self = Self::Fixed {
+        east: 8 * 3600,
+        name: Cow::Borrowed("-08:00"),
+    };
 
     /// Numeric offsets have no zone abbreviation in PostgreSQL wall clock output.
-    pub fn wall_clock_zone(&self, unix_seconds: i64) -> Option<(FixedOffset, String)> {
+    pub fn wall_clock_zone(&self, unix_seconds: i64) -> Option<(i32, String)> {
         match self {
-            Self::Utc => Some((FixedOffset::east_opt(0)?, "UTC".into())),
-            Self::Gmt => Some((FixedOffset::east_opt(0)?, "GMT".into())),
-            Self::Fixed(offset) => Some((*offset, String::new())),
+            Self::Utc => Some((0, "UTC".into())),
+            Self::Gmt => Some((0, "GMT".into())),
+            Self::Fixed { east, name } => {
+                let label = name
+                    .strip_prefix('<')
+                    .and_then(|s| s.split_once('>'))
+                    .map_or("", |(label, _)| label);
+                Some((*east, label.into()))
+            }
             Self::Named(zone) => {
                 let info = zone.to_offset_info(jiff::Timestamp::from_second(unix_seconds).ok()?);
-                Some((FixedOffset::east_opt(info.offset().seconds())?, info.abbreviation().into()))
+                Some((info.offset().seconds(), info.abbreviation().into()))
             }
         }
     }
@@ -48,51 +57,77 @@ impl TimeZone {
         if text.eq_ignore_ascii_case("GMT") {
             return Some(Self::Gmt);
         }
-        if let Some(offset) = Self::fixed(text) {
-            return Some(Self::Fixed(offset));
+        if let Some(fixed) = Self::fixed(text) {
+            return Some(fixed);
         }
         let zone = jiff::tz::TimeZone::get(text).ok()?;
         zone.iana_name()?;
         Some(Self::Named(zone))
     }
 
-    fn fixed(text: &str) -> Option<FixedOffset> {
-        // Accept the fixed names sent to zoneinfo-based PostgreSQL clients.
-        // Etc/GMT signs follow POSIX, the reverse of a numeric SQL offset.
-        let (text, etc) = match text.split_at_checked("Etc/GMT".len()) {
-            Some((prefix, rest)) if prefix.eq_ignore_ascii_case("Etc/GMT") => (rest, true),
-            _ => (text, false),
-        };
-        let (sign, clock) = match text.as_bytes().first()? {
-            b'+' => (1, &text[1..]),
-            b'-' => (-1, &text[1..]),
-            _ => return None,
-        };
-        let minutes = if etc {
-            -sign * digits(clock)? * 60
-        } else {
-            let (hours, minutes) = clock.split_once(':')?;
-            let minutes = digits(minutes)?;
-            if minutes >= 60 {
+    // PostgreSQL treats a number as hours east, while a clock string
+    // follows POSIX (hours west). Preserve a reloadable name for SHOW,
+    // set_config and ALTER SYSTEM.
+    fn fixed(text: &str) -> Option<Self> {
+        if let Ok(hours) = text.parse::<f64>() {
+            if !hours.is_finite() || hours.abs() >= 168.0 {
                 return None;
             }
-            sign * (digits(hours)? * 60 + minutes)
+            let east = (hours * 3600.).trunc() as i32;
+            if east % 60 != 0 {
+                return None;
+            }
+            let (sign, reverse) = if east < 0 { ('-', '+') } else { ('+', '-') };
+            let mut clock = format!("{:02}", east.abs() / 3600);
+            if east % 3600 != 0 {
+                clock.push_str(&format!(":{:02}", east.abs() / 60 % 60));
+            }
+            return Some(Self::Fixed {
+                east,
+                name: format!("<{sign}{clock}>{reverse}{clock}").into(),
+            });
+        }
+        let (label, offset) = match text.strip_prefix('<') {
+            Some(s) => {
+                let (label, offset) = s.split_once('>')?;
+                if label.len() < 3
+                    || !label
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b':'))
+                {
+                    return None;
+                }
+                (Some(label), offset)
+            }
+            None => (None, text),
         };
-        if !(-(12 * 60 + 59)..=13 * 60).contains(&minutes) {
+        let mut parts = offset.strip_prefix(['+', '-']).unwrap_or(offset).split(':');
+        let hours = digits(parts.next()?)?;
+        let minutes = match parts.next() {
+            Some(n) => digits(n)?,
+            None if label.is_some() => 0,
+            None => return None,
+        };
+        let seconds = parts.next().map_or(Some(0), digits)?;
+        if hours >= 168 || minutes >= 60 || !matches!(seconds, 0 | 60) || parts.next().is_some() {
             return None;
         }
-        FixedOffset::east_opt(minutes * 60)
+        let sign = if offset.starts_with('-') { 1 } else { -1 };
+        Some(Self::Fixed {
+            east: sign * (hours * 3600 + minutes * 60 + seconds),
+            name: text.to_owned().into(),
+        })
     }
 
     /// Drivers such as psycopg use ParameterStatus to decode binary timestamptz.
     /// A bare "+08:00" is not a zoneinfo key and would make them fall back to UTC.
     pub(crate) fn parameter_status(&self) -> String {
-        if let Self::Fixed(offset) = self {
-            let seconds = offset.local_minus_utc();
+        if let Self::Fixed { east, .. } = self {
+            let seconds = *east;
             if seconds == 0 {
                 return "UTC".into();
             }
-            if seconds % 3600 == 0 {
+            if seconds % 3600 == 0 && (-12 * 3600..=14 * 3600).contains(&seconds) {
                 return format!("Etc/GMT{:+}", -seconds / 3600);
             }
         }
@@ -101,7 +136,7 @@ impl TimeZone {
 }
 
 fn digits(text: &str) -> Option<i32> {
-    if text.len() > 2 || !text.bytes().all(|b| b.is_ascii_digit()) {
+    if text.len() > 3 || !text.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     text.parse().ok()
@@ -112,7 +147,7 @@ impl fmt::Display for TimeZone {
         match self {
             Self::Utc => f.write_str("UTC"),
             Self::Gmt => f.write_str("GMT"),
-            Self::Fixed(offset) => offset.fmt(f),
+            Self::Fixed { name, .. } => f.write_str(name),
             Self::Named(zone) => f.write_str(zone.iana_name().ok_or(fmt::Error)?),
         }
     }
