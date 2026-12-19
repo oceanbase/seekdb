@@ -351,7 +351,9 @@ impl Session {
                     .map_err(crate::ddl::column_error)?;
                 crate::ddl::resolve_column_type(resolver, body.result, &mut output)?;
                 let result = output.sql_type.ok_or_else(sql_error::unsupported)?;
-                if result.builtin().is_some_and(|t| t.pseudo()) || result.is_domain() {
+                if result.builtin().is_some_and(|t| t.pseudo())
+                    || (result.is_domain() && (!body.plpgsql || body.returns_set || result.base_type().builtin().is_none()))
+                {
                     return Err(sql_error::unsupported());
                 }
                 result
@@ -419,8 +421,12 @@ impl Session {
             high: usize::MAX,
         };
         let block = body.plpgsql
-            && (result.builtin().is_some() || (body.returns_set && result.is_composite()))
+            && (result.builtin().is_some() || result.is_domain() || (body.returns_set && result.is_composite()))
             && parser::anonymous_block(body.source, stack()).is_some_and(|program| {
+                if result.is_domain() {
+                    // Domain casts and local assignments need the caller's catalog snapshot.
+                    return true;
+                }
                 if result.oid() == Oid::VOID {
                     return !program.iter().any(|s| matches!(s,
                         parser::BlockStatement::Return { .. } | parser::BlockStatement::ReturnQuery(_) | parser::BlockStatement::ReturnNext(_)));

@@ -149,7 +149,7 @@ impl Resolver<'_, '_> {
                 let oid = Oid(s.parse().map_err(|_| Error::InvalidCatalog)?);
                 if let Some(ty) = Oid::as_builtin(oid) { return Ok(ty.sql_type()); }
                 let ty = self.reader.require::<TypeDefinition>(oid)?;
-                if !matches!(ty.typtype.as_str(), "c" | "e") && !ty.is_base_definition() { return Err(Error::InvalidCatalog); }
+                if !matches!(ty.typtype.as_str(), "c" | "e" | "d") && !ty.is_base_definition() { return Err(Error::InvalidCatalog); }
                 self.resolve_type(oid, -1, ty.typcollation)
             })
             .collect::<Result<Vec<_>>>()?;
@@ -173,8 +173,8 @@ impl Resolver<'_, '_> {
         }
         // Named result types follow the relation's current live attributes.
         if let query::FunctionBody::Block { result, outputs } = &mut body {
-            if result.as_builtin().is_none() {
-                if !outputs.is_empty() || p.proretset == 0 { return Err(Error::InvalidCatalog); }
+            if result.as_builtin().is_none() && p.proretset != 0 {
+                if !outputs.is_empty() { return Err(Error::InvalidCatalog); }
                 *outputs = self.composite_fields(*result)?.into_iter().map(|(name, ty)| (name, ty.oid())).collect();
                 if outputs.iter().any(|(_, ty)| ty.as_builtin().is_none()) { return Err(Error::UnsupportedConstraint); }
             }
@@ -191,7 +191,12 @@ impl Resolver<'_, '_> {
         {
             return Err(Error::InvalidCatalog);
         }
-        let result = body.sql_type().ok_or(Error::InvalidCatalog)?;
+        let result = match &body {
+            query::FunctionBody::Block { result, .. } if p.proretset == 0 && !result.is_builtin() => {
+                self.domain_type(*result)?.ok_or(Error::InvalidCatalog)?
+            }
+            _ => body.sql_type().ok_or(Error::InvalidCatalog)?,
+        };
         Ok((Arc::new(SqlFunction {
             notices, defaults, atomic, cost: cost.unwrap_or(100.0), leakproof: p.proleakproof != 0,
             strict: p.proisstrict != 0,

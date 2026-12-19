@@ -542,7 +542,7 @@ impl<C: Catalog> Context<'_, C> {
                             return v.try_return_type().is_none();
                         }
                         if *ty == sql_types::postgres::Oid::ANYARRAY {
-                            let Some(actual) = v.try_return_type().and_then(|t| t.builtin()) else {
+                            let Some(actual) = actual() else {
                                 return true;
                             };
                             return actual.category() != "A"

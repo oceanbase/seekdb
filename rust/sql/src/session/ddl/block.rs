@@ -46,7 +46,7 @@ impl Datum {
         }
         // Keep regtype (including built-ins) numeric until a caller requests
         // its display name. PL can reuse the same datum as a SQL parameter.
-        let output = match ty.builtin() {
+        let output = match ty.base_type().builtin() {
             Some(Oid::REGTYPE) => Oid::OID,
             other => other.unwrap_or(Oid::TEXT),
         };
@@ -55,7 +55,7 @@ impl Datum {
     }
 
     fn decode(resolver: Resolver<'_, '_>, ty: SqlType, text: String, depth: usize) -> error::Result<Self> {
-        if ty.builtin().is_some() {
+        if ty.base_type().builtin().is_some() {
             return Ok(Self::Text(text));
         }
         if depth >= 64 {
@@ -303,22 +303,22 @@ struct Variable {
 }
 
 impl Datum {
-    fn bind(&self, oid: Oid) -> error::Result<(SqlType, ScalarValue)> {
-        let ty = Oid::as_builtin(oid).ok_or_else(sql_error::unsupported)?;
+    fn bind(&self, resolver: Resolver<'_, '_>, oid: Oid) -> error::Result<(SqlType, ScalarValue)> {
+        let ty = match oid.as_builtin() {
+            Some(id) => id.sql_type(),
+            None => resolver.domain_type(oid)?.ok_or_else(sql_error::unsupported)?,
+        };
+        let base = ty.base_type();
         let value = match self {
             Datum::Null => ScalarValue::NULL,
-            Datum::Text(text) => scalar::postgres_input(text.clone(), ty, -1)?,
+            Datum::Text(text) => scalar::postgres_input(text.clone(), base.builtin().ok_or_else(sql_error::unsupported)?, base.typmod())?,
             _ => return Err(sql_error::unsupported()),
         };
-        Ok((ty.sql_type(), value))
+        Ok((ty, value))
     }
 }
 
 impl Variable {
-    fn bind(&self) -> error::Result<(SqlType, ScalarValue)> {
-        self.value.bind(self.ty)
-    }
-
     fn accepts_row(&self) -> bool {
         self.tableoid.is_some() || self.ty == Oid::RECORD || matches!(self.value, Datum::Row(_) | Datum::Named(..))
     }
@@ -337,7 +337,7 @@ impl Variable {
         Ok(())
     }
 
-    fn assign(&mut self, value: Datum) -> error::Result<()> {
+    fn assign(&mut self, resolver: Resolver<'_, '_>, value: Datum) -> error::Result<()> {
         if matches!(&value, Datum::Named(oid, _) if *oid == self.ty) {
             self.value = value;
             return Ok(());
@@ -356,13 +356,23 @@ impl Variable {
                 for (name, ty, _) in fields.iter() {
                     let value = input.next().unwrap_or(Datum::Null);
                     if !matches!(value, Datum::Null) && !matches!(&value, Datum::Named(id, _) if *id == ty.oid()) {
-                        value.bind(ty.oid())?;
+                        value.bind(resolver, ty.oid())?;
                     }
                     next.push((name.clone(), ty.clone(), value));
                 }
                 *fields = next;
                 return Ok(());
             }
+        }
+        if !self.ty.is_builtin() && matches!(value, Datum::Text(_) | Datum::Null)
+            && resolver.domain_type(self.ty)?.is_some()
+        {
+            let (_, scalar) = value.bind(resolver, self.ty)?;
+            for check in resolver.domain_input_checks(self.ty)? {
+                check.verify("", std::slice::from_ref(&scalar), None)?;
+            }
+            self.value = value;
+            return Ok(());
         }
         let valid = match &value {
             Datum::Void | Datum::AbsentRow(_) | Datum::UnassignedRow(_) | Datum::ReturnedRow { .. } => false,
@@ -447,7 +457,7 @@ impl BlockFrame<'_> {
             Ok(())
         } else {
             let variable = self.variables.get_mut(name).ok_or_else(sql_error::syntax)?;
-            variable.assign(value.for_assignment(resolver, source, variable.ty)?)
+            variable.assign(resolver, value.for_assignment(resolver, source, variable.ty)?)
         }
     }
 
@@ -545,7 +555,9 @@ impl Session {
                         Local::Unassigned(name)
                     } else { Local::Datum(ty.oid(), value) });
                 }
-            } else if var.ty.as_builtin().is_some_and(|ty| !ty.pseudo()) {
+            } else if var.ty.as_builtin().is_some_and(|ty| !ty.pseudo())
+                || (!var.ty.is_builtin() && resolver.domain_type(var.ty)?.is_some())
+            {
                 names.push(LocalName::Value(name));
                 locals.push(Local::Datum(var.ty, &var.value));
             }
@@ -572,7 +584,7 @@ impl Session {
                     };
                     (ty, raw)
                 }
-                _ => value.bind(oid)?,
+                _ => value.bind(resolver, oid)?,
             };
             types.push(Some(ty));
             parameters.push(value);
@@ -720,8 +732,8 @@ impl Session {
             tableoid: None, ty: def.result.oid(),
             value: Datum::Null,
         };
-        output.assign(result?.ok_or_else(sql_error::unsupported)?)?;
-        Ok(output.bind()?.1)
+        output.assign(resolver, result?.ok_or_else(sql_error::unsupported)?)?;
+        Ok(output.value.bind(resolver, output.ty)?.1)
     }
 
     pub(in crate::session) fn block_rows(
@@ -896,7 +908,7 @@ impl Session {
                         sql_error::SqlState::STACKED_DIAGNOSTICS_ACCESSED_WITHOUT_ACTIVE_HANDLER,
                         "GET STACKED DIAGNOSTICS cannot be used outside an exception handler"))?;
                     frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?
-                        .assign(Datum::Text(report.constraint.clone().unwrap_or_default()))?;
+                        .assign(resolver, Datum::Text(report.constraint.clone().unwrap_or_default()))?;
                 }
                 BlockStatement::Exception { body, condition, handler } => {
                     let expected = condition.as_deref().map(exception_state).transpose()?;
@@ -972,8 +984,10 @@ impl Session {
                     let mut variable = Variable { tableoid: None, ty: oid, value };
                     if let Some(query) = initial {
                         let (source, value) = self.block_scalar(&access, query, frame, control)?;
-                        variable.assign(value.for_assignment(resolver, source, oid)?)?;
-                        if !typed_row { variable.bind()?; }
+                        variable.assign(resolver, value.for_assignment(resolver, source, oid)?)?;
+                        if !typed_row { variable.value.bind(resolver, oid)?; }
+                    } else if !typed_row && !oid.is_builtin() && resolver.domain_type(oid)?.is_some() {
+                        variable.assign(resolver, Datum::Null)?;
                     }
                     if frame.variables.insert(name.clone(), variable).is_some() {
                         return Err(sql_error::syntax());
@@ -981,8 +995,8 @@ impl Session {
                 }
                 BlockStatement::RowCount(name) => {
                     let target = frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?;
-                    target.assign(Datum::Text(frame.row_count.to_string()))?;
-                    target.bind()?;
+                    target.assign(resolver, Datum::Text(frame.row_count.to_string()))?;
+                    target.value.bind(resolver, target.ty)?;
                 }
                 BlockStatement::Perform { offset, query } => {
                     let rows = self.read_block_rows(&access, query, None, control, frame)
