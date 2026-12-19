@@ -86,6 +86,7 @@ pub(crate) fn except<T, I>(
     let distinct = keys[..output.len()].to_vec();
     let input_layout = Arc::new(RowLayout::new(layout));
     let sorted = PhysicalNode::Sort {
+        presorted: 0,
         input: Box::new(PhysicalNode::Append { children }),
         input_layout: input_layout.clone(),
         keys,
@@ -127,7 +128,7 @@ pub(crate) fn finish_set<T, I>(
     if !keys.is_empty() {
         let distinct_keys = distinct.then(|| keys.clone());
         let input_layout = Arc::new(output.clone());
-        root = PhysicalNode::Sort { input: Box::new(root), input_layout: input_layout.clone(), keys };
+        root = PhysicalNode::Sort { presorted: 0, input: Box::new(root), input_layout: input_layout.clone(), keys };
         if let Some(keys) = distinct_keys {
             root = PhysicalNode::Distinct { input: Box::new(root), input_layout, keys };
         }

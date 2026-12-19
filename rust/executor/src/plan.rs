@@ -454,7 +454,7 @@ pub enum PhysicalNode<T, I> {
     Filter { input: Box<Self>, predicates: Vec<Arc<PhysicalExpr>> },
     Projection { input: Box<Self>, expressions: Projection },
     ProjectSet { input: Box<Self>, targets: Vec<Arc<PhysicalExpr>> },
-    Sort { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey> },
+    Sort { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey>, presorted: usize },
     Distinct { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey> },
     Aggregate {
         input: Box<Self>,

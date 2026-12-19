@@ -20,6 +20,7 @@ use executor::plan::{IndexSearch, PrimaryKeySelection, PrimaryScan, ScanAccess, 
 pub(in super::super) struct Labels {
     range: Range,
     targets: Vec<String>,
+    derived: Option<(String, Vec<String>)>,
     conditions: Vec<String>,
 }
 
@@ -27,24 +28,35 @@ impl Labels {
     pub(super) fn capture(resolver: catalog::Resolver<'_, '_>, query: &Query<'_>) -> Option<Self> {
         if !query.options.distinct { return None; }
         let [entry] = query.relations.as_slice() else { return None };
-        let range = Range::new(entry)?;
+        let (range, derived) = match entry {
+            query::RangeTableEntry::Derived { query: child, alias, .. }
+                if query.filter.is_empty() && child.filter.is_empty() => {
+                let [source] = child.relations.as_slice() else { return None };
+                let inner = child.projection.iter().map(|item|
+                    resolver.plan_term(None, child, &item.expression, true).ok()
+                ).collect::<Option<_>>()?;
+                let name = quote(String::from_utf8(alias.to_vec()).ok()?);
+                (Range::new(source)?, Some((name, inner)))
+            }
+            _ => (Range::new(entry)?, None),
+        };
         let mut expressions = query.projection.iter().map(|item| &item.expression).collect::<Vec<_>>();
         for key in &query.order {
             if !matches!(key.expression, Expr::OutputRef { .. }) && !expressions.contains(&&key.expression) {
                 expressions.push(&key.expression);
             }
         }
-        let targets = expressions.into_iter().map(|expr| resolver.plan_term(None, query, expr, false).ok())
+        let targets = expressions.into_iter().map(|expr| resolver.plan_term(None, query, expr, derived.is_some()).ok())
             .collect::<Option<_>>()?;
         let conditions = query.filter.iter().map(|predicate|
             super::super::filter(resolver, query, &range.alias, predicate).ok()
         ).collect::<Option<_>>()?;
-        Some(Self { range, targets, conditions })
+        Some(Self { range, targets, derived, conditions })
     }
 
-    fn keys(&self, keys: &[SortKey]) -> Option<String> {
+    fn keys(targets: &[String], keys: &[SortKey]) -> Option<String> {
         keys.iter().map(|key| {
-            let mut name = self.targets.get(key.slot.0)?.clone();
+            let mut name = targets.get(key.slot.0)?.clone();
             if key.descending { name.push_str(" DESC"); }
             if key.nulls_first != key.descending {
                 name.push_str(if key.nulls_first { " NULLS FIRST" } else { " NULLS LAST" });
@@ -56,23 +68,39 @@ impl Labels {
     pub(super) fn render(&self, access: &Access<'_>, mut node: &Node) -> Option<Vec<String>> {
         let mut lines = Vec::new();
         let mut indent = String::new();
+        let mut targets = &self.targets;
+        let mut derived = self.derived.as_ref();
+        let mut after_unique = false;
         loop {
             let prefix = if lines.is_empty() { String::new() } else { format!("{indent}->  ") };
             match node {
+                Node::Projection { .. } if after_unique && derived.is_some() => {
+                    let (alias, inner) = derived.take()?;
+                    lines.push(format!("{prefix}Subquery Scan on {alias}"));
+                    targets = inner;
+                }
                 Node::Projection { input, .. } | Node::Filter { input, .. } => {
                     node = input;
                     continue;
                 }
                 Node::Limit { .. } => lines.push(format!("{prefix}Limit")),
-                Node::Distinct { .. } => lines.push(format!("{prefix}Unique")),
-                Node::Sort { keys, .. } => {
-                    lines.push(format!("{prefix}Sort"));
-                    lines.push(format!("{}  Sort Key: {}", " ".repeat(prefix.len()), self.keys(keys)?));
+                Node::Distinct { .. } => {
+                    lines.push(format!("{prefix}Unique"));
+                    after_unique = true;
+                }
+                Node::Sort { keys, presorted, .. } => {
+                    let method = if *presorted == 0 { "Sort" } else { "Incremental Sort" };
+                    lines.push(format!("{prefix}{method}"));
+                    let pad = " ".repeat(prefix.len() + 2);
+                    lines.push(format!("{pad}Sort Key: {}", Self::keys(targets, keys)?));
+                    if *presorted > 0 {
+                        lines.push(format!("{pad}Presorted Key: {}", Self::keys(targets, keys.get(..*presorted)?)?));
+                    }
                 }
                 Node::Scan { table, access: path } => {
-                    let scan = self.range.scan(access, table, false)?;
+                    let relation = self.range.relation(access, table, false)?;
                     let name = match path {
-                        ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => scan,
+                        ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => format!("Seq Scan on {relation}"),
                         ScanAccess::Secondary { index, key: IndexSearch::Tuple(key) }
                             if key.bound.is_empty() && !key.bitmap => {
                             let binding = access.binding(table).ok()?;
@@ -80,7 +108,7 @@ impl Labels {
                             let index = leaf.indexes().iter().find(|i| i.oid == *index)?;
                             let name = quote(String::from_utf8(index.name.clone()).ok()?);
                             let method = if key.heap.is_some() { "Index Scan" } else { "Index Only Scan" };
-                            format!("{method} using {name} on {}", scan.strip_prefix("Seq Scan on ")?)
+                            format!("{method} using {name} on {relation}")
                         }
                         _ => return None,
                     };

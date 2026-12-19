@@ -822,6 +822,7 @@ fn generate_block<'sql, C: PlanCatalog>(
             ColumnOrigins::Relations(vec![]),
         )),
         LogicalPlan::Inline { .. } => {
+            ordered_subquery(&mut node, &mut spec);
             let mut parameters = Default::default();
             let child = input(node, &[], &[], catalog, &mut parameters)?;
             let mut plan = lower::project_query(spec, Lowering::new(&child.slots), outer_node(child.source), limit)?;
@@ -836,6 +837,47 @@ fn generate_block<'sql, C: PlanCatalog>(
             ))
         }
         _ => Err(Unsupported.into()),
+    }
+}
+
+/// Map a subquery's leading order to DISTINCT ON positions. A tie breaker
+/// cannot be moved in front of any remaining group key.
+fn ordered_subquery(node: &mut LogicalPlan<'_>, spec: &mut ProjectionSpec<'_>) {
+    use query::{ColumnRef, Expr};
+    if spec.distinct_on == 0 || !spec.filter.is_empty() || !spec.group_keys.is_empty()
+        || !spec.group_sets.is_empty() || !spec.having.is_empty() { return; }
+    let LogicalPlan::Inline { input, lateral: false, .. } = node else { return };
+    let LogicalPlan::Order { input, keys } = input.as_mut() else { return };
+    let LogicalPlan::Project { columns, final_outputs, .. } = input.as_mut() else { return };
+    let slot = |expr: &Expr| {
+        let Expr::Column(ColumnRef::Column(var)) = expr else { return None };
+        match var.identity {
+            query::ColumnIdentity::Output(index) => Some(index.0),
+            _ => usize::try_from(var.catalog_id()?.0).ok()?.checked_sub(1),
+        }
+    };
+    let Some(projected) = spec.projection.iter().map(|item| slot(&item.expression))
+        .collect::<Option<Vec<_>>>() else { return };
+    let Some(order) = spec.order.iter().map(|key| match &key.expression {
+        Expr::OutputRef { index, .. } => projected.get(index.0).copied(),
+        expr => slot(expr),
+    }).collect::<Option<Vec<_>>>() else { return };
+    let Some(inner) = keys.iter().map(|key| optimizer::key_output(columns, &key.expression))
+        .collect::<Option<Vec<_>>>() else { return };
+    for (key, &slot) in keys.iter().zip(&inner) {
+        let Some(i) = order[..spec.distinct_on].iter().position(|&n| n == slot) else { break };
+        let outer = &spec.order[i];
+        if outer.descending != key.descending || outer.nulls_first != key.nulls_first
+            || spec.input_order.contains(&i) { break; }
+        spec.input_order.push(i);
+    }
+    // A simple projection can discard an unused suffix without renumbering
+    // Vars. Retain every column required by either ordering.
+    if !spec.input_order.is_empty() && columns.iter().all(|c| matches!(c.expression, Expr::Column(_))) {
+        if let Some(&last) = projected.iter().chain(&order).chain(&inner).max() {
+            columns.truncate(last + 1);
+            final_outputs.retain(|&i| i <= last);
+        }
     }
 }
 
@@ -878,7 +920,7 @@ fn scan<C: PlanCatalog>(
     }
     catalog.require_base(&input.handle)?;
     if hint.is_none() && !parallel && spec.filter.is_empty() && spec.lock.is_none()
-        && spec.distinct_on > 0 && spec.distinct_on == spec.order.len()
+        && !spec.order.is_empty() && (!spec.distinct || spec.distinct_on == spec.order.len())
         && spec.group_keys.is_empty() && spec.group_sets.is_empty() && spec.having.is_empty()
         && catalog.index_scans_enabled()
     {
@@ -896,7 +938,9 @@ fn scan<C: PlanCatalog>(
             }
         }).collect::<Option<Vec<_>>>();
         if let (Some(keys), Some(projected)) = (keys, projected) {
-            if let Some((storage, permutation)) = catalog.distinct_index(&input.handle, &keys, &projected)? {
+            if let Some((storage, permutation)) = catalog.distinct_index(&input.handle, &keys, &projected)?
+                .filter(|(_, order)| spec.distinct || order.iter().copied().eq(0..keys.len()))
+            {
                 spec.input_order = permutation;
                 let key = executor::plan::TupleSearch {
                     heap: None, bound: Vec::new(), comparison: query::Comparison::Eq, bitmap: false,

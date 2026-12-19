@@ -41,6 +41,10 @@ impl Range {
     }
 
     fn scan(&self, access: &Access<'_>, binding: &BindingId, verbose: bool) -> Option<String> {
+        Some(format!("Seq Scan on {}", self.relation(access, binding, verbose)?))
+    }
+
+    fn relation(&self, access: &Access<'_>, binding: &BindingId, verbose: bool) -> Option<String> {
         let binding = access.binding(binding).ok()?;
         let mut leaves = binding.leaves();
         let (_, leaf) = leaves.next()?;
@@ -55,7 +59,7 @@ impl Range {
             name.push(' ');
             name.push_str(&quote(self.alias.clone()));
         }
-        Some(format!("Seq Scan on {name}"))
+        Some(name)
     }
 }
 

@@ -380,7 +380,7 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
         ScalarSubquery { .. } => "Subquery Scan",
         ProjectSet { .. } => "ProjectSet",
         Filter { .. } => "Filter",
-        Sort { .. } => "Sort",
+        Sort { presorted, .. } => if *presorted > 0 { "Incremental Sort" } else { "Sort" },
         Distinct { .. } => "Unique",
         Aggregate { .. } => "Aggregate",
         WindowAggregates { .. } | WindowRows { .. } => "WindowAgg",

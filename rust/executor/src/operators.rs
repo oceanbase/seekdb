@@ -123,6 +123,8 @@ pub(super) fn sort<E: From<Error>>(
 
 pub(super) struct Sort<'a, E> {
     loaded: bool,
+    prefix: usize,
+    pending: Option<SortRow>,
     keys: Vec<BoundSortKey<'a>>,
     layout: &'a RowLayout,
     signed: bool,
@@ -142,6 +144,8 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
     ) -> Result<Self, Error> {
         Ok(Self {
             loaded: false,
+            prefix: 0,
+            pending: None,
             keys: SortKey::bind_all(keys, layout)?,
             layout,
             signed: layout.columns().iter().all(|column| column.sql_type.is_signed_integer()),
@@ -151,6 +155,12 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             spill_budget: memory.spill.as_ref(),
             spill: None,
         })
+    }
+
+    pub(super) fn with_prefix(mut self, prefix: usize) -> Result<Self, Error> {
+        if prefix > self.keys.len() { return Err(Error::InvalidRow); }
+        self.prefix = prefix;
+        Ok(self)
     }
 
     fn retain(&mut self, rows: &mut Vec<SortRow>, mut row: SortRow) -> Result<(), E> {
@@ -210,17 +220,33 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         if !self.loaded {
             self.loaded = true;
             let mut rows = Vec::new();
-            while let Some(batch) = input(max_rows)? {
+            if let Some(first) = self.pending.take() {
+                self.memory.release(first.retained_bytes());
+                self.retain(&mut rows, first)?;
+            }
+            // Pull at most one row across a group boundary. The next group
+            // stays unread if a parent LIMIT has seen enough rows.
+            let demand = if self.prefix == 0 { max_rows } else { NonZeroUsize::MIN };
+            'group: while let Some(batch) = input(demand)? {
+                if batch.len() > demand.get() { return Err(Error::InvalidRow.into()); }
                 for row in batch {
                     (self.check)()?;
                     if row.len() != self.layout.len() {
                         return Err(Error::InvalidRow.into());
                     }
-                    let next = SortRow::new(row, rows.len(), self.signed)?;
+                    let mut next = SortRow::new(row, rows.len(), self.signed)?;
+                    if self.prefix > 0 && !rows.is_empty()
+                        && compare(&rows[0], &next, &self.keys[..self.prefix])? != Ordering::Equal
+                    {
+                        next.ordinal = 0;
+                        self.memory.grow(next.retained_bytes())?;
+                        self.pending = Some(next);
+                        break 'group;
+                    }
                     self.retain(&mut rows, next)?;
                 }
             }
-            sort(&mut rows, &self.keys, self.check)?;
+            sort(&mut rows, &self.keys[self.prefix..], self.check)?;
             self.sorted = rows.into_iter();
         }
         (self.check)()?;
@@ -236,7 +262,8 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         }
         if self.sorted.len() == 0 {
             self.sorted = Vec::new().into_iter();
-            self.memory.resize(0)?;
+            self.memory.resize(self.pending.as_ref().map_or(0, SortRow::retained_bytes))?;
+            self.loaded = self.pending.is_none();
             self.spill = None;
         }
         Ok(Some(out))

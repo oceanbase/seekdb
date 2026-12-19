@@ -798,9 +798,9 @@ fn instantiate_node<R: StatementReader>(
         PhysicalNode::IndexNestedLoopJoin(join) => {
             join_rows(join, inputs, reader, control, eval, memory, run)
         }
-        PhysicalNode::Sort { input, input_layout, keys } => {
+        PhysicalNode::Sort { input, input_layout, keys, presorted } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                let mut sort = Sort::new(keys, input_layout, &check, memory)?;
+                let mut sort = Sort::new(keys, input_layout, &check, memory)?.with_prefix(*presorted)?;
                 run(&mut |max| sort.next_batch(child, max))
             })
         }
