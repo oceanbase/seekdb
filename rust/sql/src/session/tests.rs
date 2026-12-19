@@ -659,11 +659,16 @@ fn temporal_inputs_preserve_registered_types_and_reject_invalid_values() {
     }
     let invalid = query(&mut session, "SELECT CAST('2026-02-30' AS DATE)").unwrap_err();
     assert_eq!(crate::into_diagnostic(invalid).unwrap().state, sql_error::SqlState::DATETIME_FIELD_OVERFLOW);
+    let clock = "SELECT TIME '12:34:56'";
+    let metadata = session.describe_prepared(clock.as_bytes(), &[]).unwrap().unwrap();
+    assert_eq!(metadata.columns[0].descriptor.sql_type.oid(), Oid::TIME);
+    assert_eq!(query(&mut session, clock).unwrap()[0][0].as_bytes().unwrap(), Some(&b"12:34:56"[..]));
+    assert!(query(&mut session, "SELECT CAST('00:00:00' AS TIME) LIMIT 0").unwrap().is_empty());
+    let invalid = query(&mut session, "SELECT TIME '25:00:00'").unwrap_err();
+    assert_eq!(crate::into_diagnostic(invalid).unwrap().state, sql_error::SqlState::DATETIME_FIELD_OVERFLOW);
     for sql in [
-        "SELECT TIME '12:34:56'",
         "SELECT CAST(NULL AS DATETIME(3))",
         "SELECT CAST('oops' AS DATETIME)",
-        "SELECT CAST('00:00:00' AS TIME) LIMIT 0",
     ] {
         let error = query(&mut session, sql).unwrap_err();
         assert_eq!(
