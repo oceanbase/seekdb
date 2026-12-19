@@ -17,6 +17,7 @@ pub(crate) mod cast;
 mod calendar;
 pub(crate) use calendar::{date_difference, date_isfinite, extract_date, make_date, make_time};
 mod clock;
+pub(crate) mod timestamp_input;
 mod float;
 mod float_math;
 pub(crate) use clock::{clock_zone, extract_clock};

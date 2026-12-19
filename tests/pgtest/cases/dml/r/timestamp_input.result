@@ -1,0 +1,18 @@
+wall	instant
+t	t
+local_day	apart
+t	05:00:00
+down	up
+1999-01-01 00:00:00.99	2000-01-01 00:00:01
+wall	instant	named
+1997-02-10 17:32:01	1997-02-10 17:32:01-08	1999-07-10 14:32:01-07
+midnight	first	rollover
+0055-01-03 00:00:00 BC	4714-11-24 00:00:00 BC	1997-01-02 00:00:00
+last	first
+294276-12-31 23:59:59.999999	4714-11-24 00:00:00 BC
+message	sql_error_code
+time zone displacement out of range: "Feb 16 17:32:01 -0097"	22009
+compact	ordinal	month
+1997-02-10 17:32:01	1997-02-10 17:32:01	1997-02-10 17:32:00
+earliest_local	earliest_utc
+4714-11-23 16:07:02-07:52:58 BC	4714-11-23 16:07:02-07:52:58 BC

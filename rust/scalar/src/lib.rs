@@ -1380,9 +1380,9 @@ impl PhysicalExpr {
                 let timestamp = context.statement_timestamp.ok_or(Error::MissingInput)?;
                 let offset=if *utc {0} else {context.functions.services.time_zone().map(|zone|zone.offset_at_utc(timestamp.div_euclid(1_000_000))).transpose()?.unwrap_or(0)};
                 let micros=timestamp.checked_add(i64::from(offset)*1_000_000).ok_or(Error::TemporalFieldOverflow)?;
-                let unit=10_i64.pow(6-u32::from(precision.digits()));
-                let micros = sql_types::postgres::timestamp::from_unix(micros).ok_or(Error::TemporalFieldOverflow)?;
-                Ok(ScalarValue::bigint(micros.div_euclid(unit)*unit))
+                sql_types::postgres::timestamp::from_unix(micros)
+                    .and_then(|n| sql_types::postgres::timestamp::round(n, i32::from(precision.digits())))
+                    .map(ScalarValue::bigint).ok_or(Error::TemporalFieldOverflow)
             }
             PhysicalExprKind::MinMax { inputs, greatest, collation } => {
                 let prefer = if *greatest { Ordering::Greater } else { Ordering::Less };

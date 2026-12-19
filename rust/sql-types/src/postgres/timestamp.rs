@@ -35,9 +35,20 @@ pub fn unix_seconds(micros: i64) -> i64 {
 }
 
 pub fn date(micros: i64) -> Option<Date> {
-    Date::from_days(micros.div_euclid(DAY) as i32 + Date::WIRE_EPOCH)
+    Date::wall_day(micros.div_euclid(DAY) as i32 + Date::WIRE_EPOCH)
 }
 
 pub fn midnight(day: Date) -> Option<i64> {
     finite(i64::from(day.wire_days()).checked_mul(DAY)?)
+}
+
+/// Round ties away from the PostgreSQL epoch, including pre-2000 values.
+pub fn round(micros: i64, precision: i32) -> Option<i64> {
+    if !(0..6).contains(&precision) {
+        return finite(micros);
+    }
+    let unit = 10_i128.pow(6 - precision as u32);
+    let value = i128::from(micros);
+    let rounded = (value + value.signum() * (unit / 2)) / unit * unit;
+    finite(rounded.try_into().ok()?)
 }

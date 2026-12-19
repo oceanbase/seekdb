@@ -645,7 +645,7 @@ pub(crate) fn cast_type_oid(catalog: &dyn Builtins, schema: Option<&str>, name: 
 pub(crate) fn validate_literal(
     expr: &Expr, target: Oid, position: Option<usize>, temporal: Option<&dyn crate::TemporalConverter>,
 ) -> error::Result<()> {
-    if target != Oid::DATE && !matches!(target, Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8
+    if !matches!(target, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) && !matches!(target, Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8
         | Oid::XID | Oid::XID8 | Oid::OID8 | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT
         | Oid::OID | Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
         | Oid::FLOAT4 | Oid::FLOAT8 | Oid::MONEY | Oid::PG_LSN | Oid::UUID | Oid::TID | Oid::JSON | Oid::JSONB
@@ -655,9 +655,13 @@ pub(crate) fn validate_literal(
     }
     let InputType::String(bytes) = InputType::of(expr) else { return Ok(()) };
     let text = std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())?;
-    let result = if target == Oid::DATE {
+    let result = if matches!(target, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
         let Some(converter) = temporal else { return Ok(()) };
-        sql_function::conversion::validate_date(text, converter.date_order())
+        if target == Oid::DATE {
+            sql_function::conversion::validate_date(text, converter.date_order())
+        } else {
+            sql_function::conversion::validate_timestamp(text, target, converter.date_order())
+        }
     } else {
         sql_function::conversion::postgres_input(text.to_owned(), target, -1).map(|_| ())
     };

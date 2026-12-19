@@ -30,6 +30,16 @@ impl Date {
             .then_some(Self(days))
     }
 
+    // The first UTC instant can be the previous calendar day to the
+    // west of Greenwich. Validate the absolute instant after conversion.
+    pub(super) fn wall_day(days: i32) -> Option<Self> {
+        if days == -Self::JULIAN_EPOCH - 1 {
+            Some(Self(days))
+        } else {
+            Self::from_days(days)
+        }
+    }
+
     pub fn from_julian(day: i32) -> Option<Self> {
         Self::from_days(day.checked_sub(Self::JULIAN_EPOCH)?)
     }
@@ -49,6 +59,10 @@ impl Date {
     /// Astronomical year zero is 1 BC. Move Jan and Feb to the end of
     /// the previous year so leap days terminate a 400-year cycle.
     pub fn from_calendar(year: i32, month: i32, day: i32) -> Option<Self> {
+        Self::wall_calendar(year, month, day).filter(|d| d.julian() >= 0)
+    }
+
+    pub(super) fn wall_calendar(year: i32, month: i32, day: i32) -> Option<Self> {
         let last = match month {
             2 => 28 + i32::from(Self::leap(year)),
             4 | 6 | 9 | 11 => 30,
@@ -64,7 +78,7 @@ impl Date {
             + y.div_euclid(400)
             + i64::from((153 * m + 2) / 5 + day - 1)
             - 719_468;
-        Self::from_days(days.try_into().ok()?)
+        Self::wall_day(days.try_into().ok()?)
     }
 
     /// Add calendar months and clamp to the last valid day of the target month.

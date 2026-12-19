@@ -21,7 +21,7 @@ use sql_types::{
     postgres::{integer::{self, IntegerError}, routines::SessionFunction, Array},
     IntegerWidth, Oid, SqlType,
 };
-use values::{DateRepresentation, FractionalSecondsMode, Temporal};
+use values::Temporal;
 use values::{Decimal, DecimalError, OverflowPolicy, ScalarValue, ScalarValueView};
 
 pub fn cast_integer(
@@ -192,7 +192,7 @@ pub fn validate_date(value: &str, order: sql_types::postgres::DateOrder) -> Resu
     super::clock::date_input(literal, order).map(|_| ())
 }
 
-fn temporal_fields(input: &str) -> &str {
+pub(super) fn temporal_fields(input: &str) -> &str {
     input.trim_matches(|c: char| c.is_ascii_whitespace()
         || (c.is_ascii_punctuation() && !matches!(c, '+' | '-' | '.')))
 }
@@ -1065,111 +1065,19 @@ fn convert_representation(
                     value.as_i64()?.ok_or(FunctionError::InvalidTemporal)?, source, result, zone,
                 ).map(ScalarValue::bigint);
             }
-            let mut literal = render(context, view, source)?;
-            // PostgreSQL treats punctuation between date/time fields as
-            // separators. Signs and decimal points start their own fields.
-            let trimmed = temporal_fields(&literal);
-            if trimmed.len() != literal.len() {
-                literal = trimmed.to_owned();
+            let literal = render(context, view, source)?;
+            let literal = temporal_fields(&literal);
+            if target != Oid::DATE {
+                return super::timestamp_input::read(literal, result, context.map(|ctx| ctx.services))
+                    .map(ScalarValue::bigint);
             }
             if let Some(ctx) = context {
-                if let Some(n) = super::clock::relative_time(&literal, target, ctx.services)? {
+                if let Some(n) = super::clock::relative_time(literal, target, ctx.services)? {
                     return Ok(ScalarValue::bigint(n));
                 }
             }
-            let mut named_zone = None;
-            if target == Oid::DATE {
-                let order = context.map_or(sql_types::postgres::DateOrder::Mdy, |ctx| ctx.services.date_order());
-                return super::clock::date_input(&literal, order).map(ScalarValue::bigint);
-            } else {
-                if let Some((wall, zone)) = super::clock::geographic_zone(&literal)? {
-                    named_zone = Some(zone);
-                    literal.truncate(wall.len());
-                }
-                if let Some(n) = Temporal::parse_timestamp_infinity(literal.as_bytes()) {
-                    return Ok(ScalarValue::bigint(n));
-                }
-            }
-            if literal.trim().eq_ignore_ascii_case("epoch") {
-                return Ok(ScalarValue::bigint(-sql_types::postgres::timestamp::UNIX_OFFSET));
-            }
-            if target == Oid::TIMESTAMPTZ && literal.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
-                if let Some(iso) = super::clock::english_timestamp(&literal) {
-                    literal = iso;
-                }
-            }
-            // The traditional PostgreSQL date style has a textual month
-            // and the year after the clock. A timestamp without time zone
-            // retains the wall fields, even when a zone is present.
-            if target == Oid::TIMESTAMP && literal.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
-                let wall = literal.trim_end();
-                let wall = wall.rsplit_once(' ').and_then(|(prefix, zone)| {
-                    (zone.eq_ignore_ascii_case("UTC") || zone.eq_ignore_ascii_case("GMT"))
-                        .then_some(prefix)
-                }).unwrap_or(wall);
-                if let Ok(dt) = jiff::civil::DateTime::strptime("%a %b %d %T%.f %Y", wall) {
-                    literal = dt.strftime("%Y-%m-%d %T%.6f").to_string();
-                }
-            }
-            // PG accepts single-digit month/day fields. Normalize at the
-            // SQL boundary so storage still consumes canonical literals.
-            if (8..10).contains(&literal.len()) {
-                let mut fields = literal.split('-');
-                if let (Some(y), Some(m), Some(d), None) =
-                    (fields.next(), fields.next(), fields.next(), fields.next())
-                {
-                    if y.len() == 4
-                        && (1..=2).contains(&m.len())
-                        && (1..=2).contains(&d.len())
-                        && [y, m, d]
-                            .iter()
-                            .all(|v| v.bytes().all(|b| b.is_ascii_digit()))
-                    {
-                        literal = format!("{y}-{m:0>2}-{d:0>2}");
-                    }
-                }
-            }
-            let ty = {
-                if literal.len() == 10 {
-                    literal.push_str(" 00:00:00");
-                } else if target == Oid::TIMESTAMP && literal.len() == 16 {
-                    literal.push_str(":00");
-                }
-                let precision = sql_types::FractionalSecondsPrecision::new(
-                    result.typmod().try_into().unwrap_or(6),
-                )
-                .ok_or(FunctionError::InvalidTemporal)?;
-                if target == Oid::TIMESTAMPTZ {
-                    let zone = if source == Oid::TIMESTAMPTZ {
-                        None
-                    } else if let Some(ref explicit) = named_zone {
-                        Some(explicit as &dyn values::TimestampTimeZone)
-                    } else {
-                        zone
-                    };
-                    return Temporal::parse_timestamptz(literal.as_bytes(), precision, zone)
-                        .and_then(sql_types::postgres::timestamp::from_unix)
-                        .map(ScalarValue::bigint)
-                        .ok_or(FunctionError::InvalidTemporal);
-                }
-                sql_types::TemporalType::DateTime(precision)
-            };
-            match Temporal::parse_canonical_literal(
-                literal.as_bytes(),
-                ty,
-                DateRepresentation::Epoch,
-                FractionalSecondsMode::Truncate,
-            ) {
-                Some(Temporal::Date(Some(n))) => Ok(ScalarValue::bigint(n.into())),
-                Some(Temporal::DateTime(Some(n))) => sql_types::postgres::timestamp::from_unix(n)
-                    .map(ScalarValue::bigint).ok_or(FunctionError::TemporalFieldOverflow),
-                _ if literal.as_bytes().get(4) == Some(&b'-')
-                    && literal.as_bytes().get(7) == Some(&b'-') =>
-                {
-                    Err(FunctionError::TemporalFieldOverflow)
-                }
-                _ => Err(FunctionError::InvalidTemporal),
-            }
+            let order = context.map_or(sql_types::postgres::DateOrder::Mdy, |ctx| ctx.services.date_order());
+            super::clock::date_input(literal, order).map(ScalarValue::bigint)
         }
         Oid::BOOL => boolean(view),
         Oid::XID8 | Oid::OID8 => {

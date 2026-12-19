@@ -91,6 +91,13 @@ impl DateValue {
     }
 
     pub fn parse(raw: &str, order: DateOrder) -> Result<Self, DateError> {
+        match Self::parse_wall(raw, order)? {
+            Self::Finite(day) if day.julian() < 0 => Err(DateError::Range),
+            other => Ok(other),
+        }
+    }
+
+    pub fn parse_wall(raw: &str, order: DateOrder) -> Result<Self, DateError> {
         let lower = raw.trim().to_ascii_lowercase();
         match lower.as_str() {
             "-infinity" => return Ok(Self::Past),
@@ -225,7 +232,7 @@ fn calendar(y: &str, m: i32, d: i32, bc: bool) -> Result<DateValue, DateError> {
     if Date::from_calendar(2000 + y.rem_euclid(400), m, d).is_none() {
         return Err(DateError::Field);
     }
-    Date::from_calendar(y, m, d)
+    Date::wall_calendar(y, m, d)
         .map(DateValue::Finite)
         .ok_or(DateError::Range)
 }

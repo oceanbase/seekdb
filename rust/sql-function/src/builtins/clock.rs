@@ -191,57 +191,6 @@ pub(crate) fn clock_zone(call: &FunctionCall<'_>) -> Result<ScalarValue, Functio
     call.text_result(&shifted.to_string())
 }
 
-/// Convert English month names and a clock with optional meridiem to
-/// canonical input. GMT/UTC-prefixed offsets use the POSIX sign convention.
-pub(super) fn english_timestamp(input: &str) -> Option<String> {
-    let (wall, suffix) = input.trim().rsplit_once(char::is_whitespace)?;
-    let (wall, offset) = if let Some(prefix) = suffix
-        .get(..3)
-        .filter(|s| s.eq_ignore_ascii_case("GMT") || s.eq_ignore_ascii_case("UTC"))
-    {
-        let zone = &suffix[prefix.len()..];
-        let east = if zone.is_empty() {
-            0
-        } else if zone.starts_with(['+', '-']) {
-            -sql_types::postgres::time::fixed_offset(zone).ok()?
-        } else {
-            return None;
-        };
-        (wall, Some(east))
-    } else if suffix.eq_ignore_ascii_case("AM") || suffix.eq_ignore_ascii_case("PM") {
-        (input.trim(), None)
-    } else if let Ok(east) = sql_types::postgres::time::fixed_offset(suffix) {
-        (wall, Some(east))
-    } else {
-        (input.trim(), None)
-    };
-    let fields = wall
-        .replace(',', " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let formats = [
-        "%A %B %d %Y %I:%M:%S%.f %p",
-        "%B %d %Y %I:%M:%S%.f %p",
-        "%A %B %d %Y %T%.f",
-        "%B %d %Y %T%.f",
-        "%a %b %d %T%.f %Y",
-    ];
-    let dt = formats
-        .into_iter()
-        .find_map(|f| jiff::civil::DateTime::strptime(f, &fields).ok())?;
-    let mut iso = dt.strftime("%Y-%m-%d %T%.6f").to_string();
-    if let Some(east) = offset {
-        let offset = Time {
-            micros: 0,
-            east: Some(east),
-        }
-        .to_string();
-        iso.push_str(&offset[8..]);
-    }
-    Some(iso)
-}
-
 pub(super) fn relative_time(
     raw: &str, target: Oid, services: &dyn crate::ExecutionServices,
 ) -> Result<Option<i64>, FunctionError> {
@@ -302,17 +251,6 @@ pub(super) fn date_input(raw: &str, order: sql_types::postgres::DateOrder) -> Re
     Ok(i64::from(date.days()))
 }
 
-pub(super) fn geographic_zone(raw: &str) -> Result<Option<(&str, jiff::tz::TimeZone)>, FunctionError> {
-    let Some((wall, name)) = raw.rsplit_once(char::is_whitespace) else { return Ok(None) };
-    if !name.contains('/') || !name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
-        return Ok(None);
-    }
-    let zone = jiff::tz::TimeZone::get(name).map_err(|_| {
-        zone_error(format!(r#"time zone "{}" not recognized"#, name.to_ascii_lowercase()))
-    })?;
-    Ok(Some((wall.trim_end(), zone)))
-}
-
 /// Cast dates and timestamps without a round trip through the session's
 /// display format. Only the transition between local and absolute time
 /// applies a time zone.
@@ -351,14 +289,9 @@ pub(super) fn convert_calendar(
             .ok_or(FunctionError::TemporalFieldOverflow)?;
     }
     if target == Oid::DATE {
-        let date = timestamp::date(micros).ok_or(FunctionError::TemporalFieldOverflow)?;
+        let date = timestamp::date(micros).filter(|day| day.julian() >= 0)
+            .ok_or(FunctionError::TemporalFieldOverflow)?;
         return Ok(i64::from(date.days()));
     }
-    if (0..6).contains(&result.typmod()) {
-        let unit = 10_i128.pow(6 - result.typmod() as u32);
-        let relative = i128::from(micros);
-        let rounded = (relative + relative.signum() * (unit / 2)) / unit * unit;
-        micros = i64::try_from(rounded).map_err(|_| FunctionError::TemporalFieldOverflow)?;
-    }
-    timestamp::finite(micros).ok_or(FunctionError::TemporalFieldOverflow)
+    timestamp::round(micros, result.typmod()).ok_or(FunctionError::TemporalFieldOverflow)
 }

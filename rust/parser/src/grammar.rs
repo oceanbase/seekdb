@@ -615,7 +615,7 @@ peg::parser! {
             = start:position!() op:syntax_text(<$([b'+' | b'-'])>) _ value:number() {? Node::unary(op,value,start) }
             / temporal_literal() / binary_literal() / number() / string_expression() / bool_null()
         rule temporal_kind() -> Kind = enabled(!mode.postgres) keyword("date") { Kind::DateLiteral }
-            / enabled(!mode.postgres) keyword("time") { Kind::TimeLiteral } / keyword("timestamp") { Kind::TimestampLiteral }
+            / enabled(!mode.postgres) keyword("time") { Kind::TimeLiteral } / enabled(!mode.postgres) keyword("timestamp") { Kind::TimestampLiteral }
         rule temporal_literal() -> Node = start:position!() kind:temporal_kind() _
             text:("'" text:$([^b'\'']*) "'" { text } / "\"" text:$([^b'"']*) "\"" { text }) end:position!() _ {?
                 Node::new(kind,vec![]).bytes(text.to_vec()).expression(start,end)
@@ -671,7 +671,7 @@ peg::parser! {
         }} / expected!("user variable")
         rule atom(level: usize) -> Node
             = temporal_literal() / binary_literal() / number() / string_expression() / bool_null() / parameter()
-            / enabled(mode.postgres) start:position!() &(kw("time") / kw("timetz") / ident() [b'\'']) target:pg_cast_type() value:string() {?
+            / enabled(mode.postgres) start:position!() &(kw("time") / kw("timetz") / kw("timestamp") / kw("timestamptz") / ident() [b'\'']) target:pg_cast_type() value:string() {?
                 let end=value.end;
                 let name=Node::new(Kind::Ident,vec![]).text("cast".into()).at(start,start);
                 Node::named_call(Kind::Cast,name,vec![value,target]).expression(start,end)
