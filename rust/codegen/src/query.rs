@@ -90,7 +90,7 @@ pub trait PlanCatalog {
     fn require_base(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
     fn fulltext(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
     fn tuple_index(
-        &mut self, table: &Self::Table, filter: &[query::Predicate],
+        &mut self, table: &Self::Table, filter: &[query::Predicate], order: &[u64],
     ) -> Result<Option<(Self::Index, executor::plan::TupleSearch)>, Self::Error>;
     fn index<V>(
         &mut self,
@@ -870,8 +870,33 @@ fn scan<C: PlanCatalog>(
         return Err(Unsupported.into());
     }
     catalog.require_base(&input.handle)?;
+    if hint.is_none() && !parallel && spec.filter.is_empty() && spec.lock.is_none()
+        && !spec.distinct && spec.group_keys.is_empty() && spec.group_sets.is_empty()
+        && spec.having.is_empty() && !spec.order.is_empty() && catalog.index_scans_enabled()
+        && spec.projection.iter().all(|item| matches!(
+            &item.expression, query::Expr::Column(query::ColumnRef::Column(var))
+                if var.column_type.sql_type.oid() != sql_types::Oid::XID
+        ))
+    {
+        use query::{ColumnRef, Expr};
+        let order = spec.order.iter().map(|key| {
+            if key.descending || key.nulls_first { return None; }
+            let expression = match &key.expression {
+                Expr::OutputRef { index, .. } => &spec.projection.get(index.0)?.expression,
+                expr => expr,
+            };
+            let Expr::Column(ColumnRef::Column(var)) = expression else { return None };
+            Some(var.catalog_id()?.0)
+        }).collect::<Option<Vec<_>>>();
+        if let Some(order) = order {
+            if let Some((storage, key)) = catalog.tuple_index(&input.handle, &[], &order)? {
+                spec.order.clear();
+                return Ok(AccessStrategy::Index { storage, value: executor::plan::IndexSearch::Tuple(key) });
+            }
+        }
+    }
     if hint.is_none() && !spec.filter.is_empty() {
-        if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter)? {
+        if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter, &[])? {
             return Ok(AccessStrategy::Index { storage, value: executor::plan::IndexSearch::Tuple(key) });
         }
     }

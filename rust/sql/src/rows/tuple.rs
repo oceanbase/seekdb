@@ -23,6 +23,7 @@ pub(super) fn choose(
     access: &Access<'_>,
     table: &BindingId,
     filter: &[Predicate],
+    order: &[u64],
 ) -> error::Result<Option<(Oid, TupleSearch)>> {
     if table.is_virtual() || access.resolve(table)?.has_row_security() {
         return Ok(None);
@@ -30,6 +31,25 @@ pub(super) fn choose(
     let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
     let bitmap = enabled(variables::Key::EnableBitmapscan);
     let covering = enabled(variables::Key::EnableIndexscan) && enabled(variables::Key::EnableIndexonlyscan);
+    if !order.is_empty() {
+        let relation = access.resolve(table)?;
+        if !covering || enabled(variables::Key::EnableSeqscan)
+            || relation.has_descendants() || relation.is_partitioned()
+        {
+            return Ok(None);
+        }
+        let codec = relation.codec();
+        for index in relation.indexes().iter().filter(|index| !index.partial) {
+            let target = relation.index_target(index.oid)?;
+            let Some(key) = target.covering_key(codec) else { continue };
+            if key.slots().iter().map(|&slot| codec.columns()[slot].id).take(order.len()).eq(order.iter().copied()) {
+                return Ok(Some((index.oid, TupleSearch {
+                    heap_key: None, bound: Vec::new(), comparison: Comparison::Eq, bitmap: false,
+                })));
+            }
+        }
+        return Ok(None);
+    }
     if !enabled(variables::Key::EnableSeqscan) && enabled(variables::Key::EnableIndexscan) {
         let relation = access.resolve(table)?;
         if !relation.has_descendants() && !relation.is_partitioned() {

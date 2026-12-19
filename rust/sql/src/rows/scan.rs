@@ -372,8 +372,8 @@ impl<'tx> IndexReader for Access<'tx> {
         let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::invalid_row()) };
         let leaf = index_leaf(table, reads)?;
         let Probe::Secondary(index, encoding, id) = probe else { return Err(sql_error::invalid_row()) };
-        let lower = (key.comparison != Comparison::Le).then_some(key.bound.as_slice());
-        let upper = (key.comparison != Comparison::Ge).then_some(key.bound.as_slice());
+        let lower = (!key.bound.is_empty() && key.comparison != Comparison::Le).then_some(key.bound.as_slice());
+        let upper = (!key.bound.is_empty() && key.comparison != Comparison::Ge).then_some(key.bound.as_slice());
         let need_xid = extended.as_ref().is_some_and(|layout| {
             layout.column(layout.len() - 1).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::XID)
         });
@@ -413,7 +413,9 @@ impl<'tx> IndexReader for Access<'tx> {
             | IndexEncoding::IntArray | IndexEncoding::TextPrefix => row_store::tuple_range(index, lower, upper)?,
             _ => return Err(sql_error::invalid_row()),
         };
-        if key.heap_key.is_some() {
+        // A subplan can request all system columns. Fetch its writers in
+        // index order because a locator bitmap destroys the requested order.
+        if key.heap_key.is_some() || (need_xid && key.bound.is_empty()) {
             let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
             return Ok(Box::new(rows.map(move |row| {
                 let id = row_store::LocatorBitmap::locator(&row?.1)?;

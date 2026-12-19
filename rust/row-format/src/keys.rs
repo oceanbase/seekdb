@@ -267,7 +267,17 @@ impl IndexTarget {
             };
             has_null |= field.is_null();
             let start = key.len();
-            append(&mut key, field)?;
+            match part {
+                KeyPart::Column(slot, _) if codec.columns()[*slot].column_type.sql_type.base_type().builtin()
+                    == Some(sql_types::Oid::INTERVAL) =>
+                {
+                    // Equal durations may have different month/day/time fields.
+                    // Store the original value separately from the comparable key.
+                    included.push(codec.columns()[*slot].id);
+                    append_interval(&mut key, field)?;
+                }
+                _ => append(&mut key, field)?,
+            }
             order.apply(&mut key[start..]);
         }
         if checking && has_null && !self.nulls_not_distinct {
@@ -285,6 +295,18 @@ impl IndexTarget {
         };
         Ok(storage_row::IndexRows::from_buf([storage_row::IndexRow { key, value }]))
     }
+}
+
+fn append_interval(key: &mut Vec<u8>, field: &ScalarValue) -> Result<(), Error> {
+    let Some(bytes) = field.as_bytes().map_err(|_| Error::InvalidRow)? else {
+        key.push(1);
+        return Ok(());
+    };
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRow)?;
+    let value = sql_types::postgres::interval::Interval::from_storage(text).ok_or(Error::InvalidRow)?;
+    key.push(0);
+    key.extend_from_slice(&(value.key() ^ i128::MIN).to_be_bytes());
+    Ok(())
 }
 
 fn append_bytes(key: &mut Vec<u8>, bytes: &[u8]) {
@@ -482,6 +504,7 @@ impl UniqueProbe {
                         key.push(0);
                         decimal_key(&mut key, &values::Decimal::from_integer(n.into()));
                     }
+                    _ if ty == Some(sql_types::Oid::INTERVAL) => append_interval(&mut key, &values[slot])?,
                     _ => append(&mut key, &values[slot])?,
                 }
                 direction.apply(&mut key[start..]);
@@ -514,7 +537,9 @@ impl IndexTarget {
                         return None;
                     }
                     let ty = &codec.layout().column(*slot)?.sql_type;
-                    if !ty.is_signed_integer() && ty.builtin() != Some(sql_types::Oid::NAME) {
+                    if ty.builtin() == Some(sql_types::Oid::INTERVAL) {
+                        included.push(u32::try_from(codec.columns()[*slot].id).ok()?);
+                    } else if !ty.is_signed_integer() && ty.builtin() != Some(sql_types::Oid::NAME) {
                         return None;
                     }
                     keys.push(*slot);
@@ -544,6 +569,10 @@ impl CoveringKey {
             let ty = &codec.layout().column(slot).ok_or(Error::InvalidRow)?.sql_type;
             values[slot] = match key.split_off_first().ok_or(Error::InvalidRow)? {
                 1 => ScalarValue::NULL,
+                0 if ty.builtin() == Some(sql_types::Oid::INTERVAL) => {
+                    key.split_off(..16).ok_or(Error::InvalidRow)?;
+                    continue; // Decoded from the projection above.
+                }
                 0 if ty.is_signed_integer() => {
                     let bytes = key.split_off(..8).ok_or(Error::InvalidRow)?;
                     let encoded = u64::from_be_bytes(bytes.try_into().map_err(|_| Error::InvalidRow)?);

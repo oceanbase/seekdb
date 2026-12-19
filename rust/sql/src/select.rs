@@ -106,7 +106,7 @@ pub(crate) trait ReadCatalog {
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
     fn tuple_index(
-        &mut self, _table: &Self::Table, _filter: &[query::Predicate],
+        &mut self, _table: &Self::Table, _filter: &[query::Predicate], _order: &[u64],
     ) -> error::Result<Option<(Self::Index, executor::plan::TupleSearch)>> { Ok(None) }
     fn find_index<V>(
         &mut self, table: &Self::Table, primary: u64,
@@ -871,9 +871,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     }
 
     fn tuple_index(
-        &mut self, table: &C::Table, filter: &[query::Predicate],
+        &mut self, table: &C::Table, filter: &[query::Predicate], order: &[u64],
     ) -> error::Result<Option<(C::Index, executor::plan::TupleSearch)>> {
-        self.catalog.tuple_index(table, filter)
+        self.catalog.tuple_index(table, filter, order)
     }
 
     fn index<V>(&mut self, table: &C::Table, primary: u64, allowed: impl Fn(&[u8]) -> bool,

@@ -98,7 +98,7 @@ pub(super) fn describe(
         let mut leaves = binding.leaves();
         let (Some((_, leaf)), None) = (leaves.next(), leaves.next()) else { return Err(sql_error::invalid_row()) };
         let mut relation = sql_types::postgres::identifier::quote(leaf.name.clone());
-        if leaf.oid() != root.oid() {
+        if leaf.oid() != root.oid() || alias.as_ref().is_some_and(|name| *name != root.name) {
             relation.push(' ');
             relation.push_str(&sql_types::postgres::identifier::quote(alias.clone().unwrap_or_else(|| root.name.clone())));
         }
@@ -171,7 +171,9 @@ pub(super) fn describe(
             lines.push(format!("{indent}      Index Cond: {condition}"));
         } else {
             lines.push(format!("{prefix}Index Only Scan using {name} on {relation}"));
-            lines.push(format!("{indent}Index Cond: {condition}"));
+            if !key.bound.is_empty() {
+                lines.push(format!("{indent}Index Cond: {condition}"));
+            }
             if let Some(term) = residual { lines.push(format!("{indent}Filter: {term}")); }
         }
     } else if let Some(scan) = plan.sequential_scan().filter(|s| access.binding(s).is_ok()) {

@@ -52,6 +52,7 @@ pub struct TupleSearch {
     /// An exact non-covering probe fetches the heap row for each locator.
     pub heap_key: Option<usize>,
     pub comparison: scalar::Comparison,
+    /// An empty prefix scans the complete index in key order.
     pub bound: Vec<scalar::ScalarValue>,
     pub bitmap: bool,
 }
