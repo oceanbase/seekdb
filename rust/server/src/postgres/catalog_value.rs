@@ -84,16 +84,10 @@ impl ToSql for IntervalField {
 }
 
 impl ToSqlText for IntervalField {
-    fn to_sql_text(&self, ty: &Type, out: &mut BytesMut, options: &FormatOptions) -> Encoded {
-        if let Some(value) = sql::interval::infinity(&self.0) {
-            out.extend_from_slice(value.as_bytes());
-            return Ok(IsNull::No);
-        }
-        if options.interval_style.eq_ignore_ascii_case("postgres") {
-            out.extend_from_slice(sql::interval::render(self.0).as_bytes());
-            return Ok(IsNull::No);
-        }
-        self.0.to_sql_text(ty, out, options)
+    fn to_sql_text(&self, _ty: &Type, out: &mut BytesMut, options: &FormatOptions) -> Encoded {
+        let text = sql::interval::format(self.0, &options.interval_style);
+        out.extend_from_slice(text.as_bytes());
+        Ok(IsNull::No)
     }
 }
 

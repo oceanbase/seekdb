@@ -242,14 +242,26 @@ impl Parts {
     }
 }
 
-fn postgres(text: &str) -> Result<Interval> {
+fn postgres(text: &str, style: &str) -> Result<Interval> {
     let mut parts = Parts::default();
     let mut tokens = text
         .strip_prefix('@')
         .unwrap_or(text)
         .split_ascii_whitespace()
         .peekable();
+    // SQL standard applies a single leading minus to the whole interval.
+    // If later fields carry signs each field keeps its own.
+    let negative = style == "sql_standard"
+        && tokens.peek().is_some_and(|t| t.starts_with('-'))
+        && !tokens.clone().skip(1).any(|s| s.starts_with(['+', '-']));
     while let Some(token) = tokens.next() {
+        let signed;
+        let token = if negative && token.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+            signed = format!("-{token}");
+            signed.as_str()
+        } else {
+            token
+        };
         if token.eq_ignore_ascii_case("ago") && tokens.peek().is_none() {
             return parts.finish(true);
         }
@@ -290,7 +302,7 @@ fn postgres(text: &str) -> Result<Interval> {
     parts.finish(false)
 }
 
-pub(super) fn read(raw: &str) -> std::result::Result<Interval, FunctionError> {
+pub(super) fn read(raw: &str, style: &str) -> std::result::Result<Interval, FunctionError> {
     let input = raw.trim();
     if input
         .trim_start_matches(['+', '-'])
@@ -301,7 +313,7 @@ pub(super) fn read(raw: &str) -> std::result::Result<Interval, FunctionError> {
     let parsed = if input.starts_with('P') {
         iso(input)
     } else {
-        postgres(input)
+        postgres(input, style)
     };
     parsed.map_err(|err| {
         let (state, message) = match err {

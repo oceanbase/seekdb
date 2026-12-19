@@ -1251,6 +1251,18 @@ impl ExecutionServices for Calls<'_> {
         sql_types::postgres::DateOrder::from_style(style)
     }
 
+    fn interval_style(&self) -> &'static str {
+        let pending = self.pending().borrow();
+        let settings = pending.as_deref().unwrap_or(&self.session.settings);
+        let Some(variables::Value::Text(style)) = settings.get(Key::IntervalStyle) else { unreachable!() };
+        match &style[..] {
+            "postgres_verbose" => "postgres_verbose",
+            "sql_standard" => "sql_standard",
+            "iso_8601" => "iso_8601",
+            _ => "postgres",
+        }
+    }
+
     fn date_style(&self) -> sql_types::postgres::DateStyle {
         let pending = self.pending().borrow();
         let settings = pending.as_deref().unwrap_or(&self.session.settings);

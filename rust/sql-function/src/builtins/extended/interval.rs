@@ -17,6 +17,9 @@ use super::{text, Error, ScalarValue, ScalarValueView};
 use pg_interval::Interval;
 use sql_types::postgres::interval::Interval as Fields;
 
+mod output;
+pub use output::format;
+
 const POSITIVE: Interval = Interval {
     months: i32::MAX,
     days: i32::MAX,

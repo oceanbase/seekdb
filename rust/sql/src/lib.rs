@@ -100,6 +100,10 @@ pub mod interval {
         scalar::interval::render(span)
     }
 
+    pub fn format(span: Interval, style: &str) -> String {
+        scalar::interval::format(span, style)
+    }
+
     pub fn infinity(span: &Interval) -> Option<&'static str> {
         scalar::interval::infinity(span)
     }

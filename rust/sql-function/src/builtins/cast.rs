@@ -404,6 +404,12 @@ fn render(
         } => {
             let mut result = String::new();
             append_text(&mut result, bytes, collation, source)?;
+            if source == Oid::INTERVAL {
+                if let Some(ctx) = context {
+                    let span = super::extended::interval::parse(&result)?;
+                    return Ok(super::extended::interval::format(span, ctx.services.interval_style()));
+                }
+            }
             result
         }
         ScalarValueView::Binary { bytes, .. } if matches!(source, Oid::BIT | Oid::VARBIT) => {
@@ -479,14 +485,8 @@ pub fn literal_output(ty: Oid, input: &str, interval_style: &str) -> Option<Stri
     match ty {
         Oid::UUID => Some(sql_types::postgres::parse_uuid(input.as_bytes())?.to_string()),
         Oid::INTERVAL => {
-            let value = super::interval_input::read(input).ok()?;
-            if let Some(s) = super::extended::interval::infinity(&value) { return Some(s.into()); }
-            Some(match interval_style {
-                "postgres_verbose" => value.to_postgres_verbose(),
-                "sql_standard" => value.to_sql(),
-                "iso_8601" => value.to_iso_8601(),
-                _ => value.to_postgres(),
-            })
+            let value = super::interval_input::read(input, interval_style).ok()?;
+            Some(super::extended::interval::format(value, interval_style))
         }
         Oid::BYTEA => {
             use std::fmt::Write;
@@ -718,7 +718,8 @@ fn convert_representation(
         }
         Oid::INTERVAL => {
             let input = render(context, view, source)?;
-            let interval = super::interval_input::read(&input)?;
+            let style = context.map_or("postgres", |ctx| ctx.services.interval_style());
+            let interval = super::interval_input::read(&input, style)?;
             Ok(text(super::extended::interval::render(interval)))
         }
         Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES if source == target => Ok(value),

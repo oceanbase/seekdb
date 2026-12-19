@@ -70,6 +70,9 @@ pub trait ExecutionServices {
     fn date_order(&self) -> sql_types::postgres::DateOrder {
         sql_types::postgres::DateOrder::Mdy
     }
+    fn interval_style(&self) -> &'static str {
+        "postgres"
+    }
     fn date_style(&self) -> sql_types::postgres::DateStyle {
         sql_types::postgres::DateStyle::Iso
     }
