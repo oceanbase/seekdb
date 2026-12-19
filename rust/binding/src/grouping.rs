@@ -337,7 +337,8 @@ pub(crate) fn bind_column_reference(
         Ok(value) => {
             let table = Expr::Column(value);
             if let Some(alias) = &alias {
-                if location != ColumnScope::HavingAggregate
+                // PostgreSQL GROUP BY silently prefers the input column.
+                if !context.catalog_types && location != ColumnScope::HavingAggregate
                     && !rejects_alias(alias)
                     && scope.target(alias) != &table
                 {

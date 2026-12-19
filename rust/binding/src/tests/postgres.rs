@@ -756,6 +756,9 @@ fn aggregate_and_window_modifiers_follow_the_resolved_kind() {
 fn binds_group_conflicts_and_having_in_clause_order() {
     let sql = r#"SELECT secret AS "Id", count(*) AS n FROM db.tab
                  GROUP BY "Id" HAVING "Id" > 0 AND n >= $1"#;
+    assert_eq!(diagnostic(&declarations(sql).unwrap_err()).state, SqlState::UNDEFINED_COLUMN);
+    let sql = r#"SELECT "Id" + 1 AS "Id", count(*) AS n FROM db.tab
+                 GROUP BY "Id" HAVING "Id" > 0 AND count(*) >= $1"#;
     inspect_query(sql, |query| {
         let grouping = query.grouping.unwrap();
         assert!(matches!(
@@ -776,15 +779,12 @@ fn binds_group_conflicts_and_having_in_clause_order() {
         assert!(matches!(
             &query.having[1],
             Predicate::Compare {
-                left: Expr::OutputRef { index: OutputOrdinal(1), .. },
+                left: Expr::Aggregate(aggregate),
                 right: Expr::Parameter(BoundParameter::Prepare { sql_type: Some(ty), index: 0 }),
                 ..
-            } if ty.oid() == Oid::INT8
+            } if ty.oid() == Oid::INT8 && aggregate.function == Some(routine(procedure::COUNT_STAR).unwrap().into())
         ));
-        assert_eq!(query.warnings.len(), 2);
-        assert_eq!(query.warnings[0].location, ColumnScope::Group);
-        assert_eq!(query.warnings[1].location, ColumnScope::Having);
-        assert_eq!(query.warnings[0].column, b"Id");
+        assert!(query.warnings.is_empty());
         let Expr::Aggregate(aggregate) = &query.projection[1].expression else {
             panic!("expected an aggregate call");
         };
@@ -798,6 +798,9 @@ fn binds_group_conflicts_and_having_in_clause_order() {
 fn having_uses_the_resolved_aggregate_and_comparison() {
     let sql = r#"SELECT "Id" AS bucket, sum(secret) AS total FROM db.tab
                  GROUP BY bucket HAVING total > 1"#;
+    assert_eq!(diagnostic(&declarations(sql).unwrap_err()).state, SqlState::UNDEFINED_COLUMN);
+    let sql = r#"SELECT "Id" AS bucket, sum(secret) AS total FROM db.tab
+                 GROUP BY bucket HAVING sum(secret) > 1"#;
     inspect_query(sql, |query| {
         let Expr::Aggregate(aggregate) = &query.projection[1].expression else {
             panic!("expected an aggregate call");
@@ -808,13 +811,13 @@ fn having_uses_the_resolved_aggregate_and_comparison() {
         };
         assert!(matches!(operator, query::ComparisonOperator::Catalog(_)));
         assert_eq!(operator.operation(), Some(Comparison::Gt));
-        assert!(matches!(left, Expr::OutputRef { index: OutputOrdinal(1), nullable: true, .. }));
+        assert!(matches!(left, Expr::Aggregate(call) if call.function == aggregate.function));
         assert_eq!(left.sql_type(), Some(Oid::NUMERIC.sql_type()));
     })
     .unwrap();
     let error = declarations(r#"SELECT count(*) FROM db.tab GROUP BY "Id" HAVING secret > 0"#)
         .unwrap_err();
-    assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_COLUMN);
+    assert_eq!(diagnostic(&error).state, SqlState::GROUPING_ERROR);
 }
 
 #[test]
