@@ -226,6 +226,11 @@ impl<'a> Lowering<'a> {
                 let comparison = prepare_comparison(operator, ComparisonType::Value, &left, &right)?;
                 return Ok(PhysicalExprKind::NullIf(comparison, left, right));
             }
+            (CatalogCast { cast, .. }, [value])
+                if cast.method == sql_types::postgres::routines::CastMethod::Binary && cast.oid >= Oid::FIRST_USER =>
+            {
+                return Ok(PhysicalExprKind::BinaryCast { input: self.expression(value)? });
+            }
             (CatalogCast { cast, context }, [value]) if cast.method == sql_types::postgres::routines::CastMethod::Function => {
                 let signature = routine(cast.function).ok_or(LoweringError::Unsupported)?;
                 let mut arguments = vec![self.expression(value)?];

@@ -40,8 +40,14 @@ pub(crate) enum CastMethod {
 
 impl CastMethod {
     pub(crate) fn builtin(cast: &sql_types::postgres::routines::Cast) -> Self {
+        cast.method.into()
+    }
+}
+
+impl From<sql_types::postgres::routines::CastMethod> for CastMethod {
+    fn from(method: sql_types::postgres::routines::CastMethod) -> Self {
         use sql_types::postgres::routines::CastMethod as Method;
-        match cast.method {
+        match method {
             Method::Function => Self::Function,
             Method::Binary => Self::Binary,
             Method::InputOutput => Self::InputOutput,

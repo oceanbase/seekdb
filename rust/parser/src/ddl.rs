@@ -2516,7 +2516,7 @@ pub struct CastSyntax<'a> {
 }
 
 pub enum CastAction<'a> {
-    InputOutput(sql_types::postgres::routines::Coercion),
+    WithoutRoutine { binary: bool, context: sql_types::postgres::routines::Coercion },
     Create {
         function: TableNameSyntax<'a>,
         signature: Option<&'a [Node]>,
@@ -2793,12 +2793,12 @@ impl Node {
 
     pub fn cast_ddl(&self) -> Option<CastSyntax<'_>> {
         let action = match self.kind {
-            Kind::CreateCast if self.children.len() == 2 => CastAction::InputOutput(match self.value {
+            Kind::CreateCast if self.children.len() == 2 => CastAction::WithoutRoutine { binary: self.value & 4 != 0, context: match self.value & 3 {
                 0 => sql_types::postgres::routines::Coercion::Explicit,
                 1 => sql_types::postgres::routines::Coercion::Assignment,
                 2 => sql_types::postgres::routines::Coercion::Implicit,
                 _ => return None,
-            }),
+            }},
             Kind::CreateCast => CastAction::Create {
                 function: TableNameSyntax::from_relation(&self.children[2]),
                 signature: self.children.get(3).map(|args| args.children.as_slice()),

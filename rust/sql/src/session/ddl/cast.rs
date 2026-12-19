@@ -15,6 +15,7 @@
 use super::{opclass::object_name, routine, type_drop, Ddl, Notices};
 use catalog::{Oid, Resolver, TableName};
 use ddl::DropBehavior;
+use sql_types::postgres::routines::CastMethod;
 use parser::{CastAction, CastSyntax, Node};
 use sql_error::{Diagnostic, SqlState};
 
@@ -49,8 +50,9 @@ pub(super) fn execute(
         return Ok("DROP CAST");
     };
     match syntax.action {
-        CastAction::InputOutput(context) => {
-            ddl.create_cast(source, target, Oid::INVALID, context)?;
+        CastAction::WithoutRoutine { binary, context } => {
+            let method = if binary { CastMethod::Binary } else { CastMethod::InputOutput };
+            ddl.create_cast(source, target, Oid::INVALID, context, method)?;
             Ok("CREATE CAST")
         }
         CastAction::Create {
@@ -72,7 +74,7 @@ pub(super) fn execute(
                 notices,
             )?
             .ok_or_else(sql_error::unsupported)?;
-            ddl.create_cast(source, target, function, context)?;
+            ddl.create_cast(source, target, function, context, CastMethod::Function)?;
             Ok("CREATE CAST")
         }
         CastAction::Drop { if_exists } => {

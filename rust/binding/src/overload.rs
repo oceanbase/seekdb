@@ -708,6 +708,14 @@ pub(crate) fn explicit(
             return coerce(catalog, value, ty, Coercion::Explicit);
         }
         if let Some(domain) = catalog.domain_type(oid)? {
+            if let Some(resolve::ConversionPath::Catalog(cast)) =
+                conversion_path(catalog, &value, oid, Coercion::Explicit)?
+            {
+                if cast.method == sql_types::postgres::routines::CastMethod::Binary {
+                    let function = Function::CatalogCast { cast, context: Coercion::Explicit };
+                    return checked_call(catalog, function, value, domain);
+                }
+            }
             let input = coerce(catalog, value, domain.base_type().clone(), Coercion::Explicit)?;
             return call(Function::DomainCast(oid), vec![input], domain);
         }

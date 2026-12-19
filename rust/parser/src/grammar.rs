@@ -1118,8 +1118,8 @@ peg::parser! {
                     .text(symbol.into()).expression(start,end)
             }
             --
-            enabled(mode.postgres) start:position!() "~" _ value:@ {
-                Node::unary("~", value?, start)
+            enabled(mode.postgres) start:position!() op:syntax_text(<$("~" / "@" / "|/" / "||/")>) _ value:@ {
+                Node::unary(op, value?, start)
             }
             --
             left:(@) enabled(!mode.postgres) "|" !"|" _ right:@ { Node::binary("|".into(),left?,right?) }
@@ -3706,9 +3706,10 @@ peg::parser! {
                 Ok(Node::new(Kind::CommentRelation,nodes).value(target.0))
             }
             / enabled(mode.postgres) kw("create") kw("cast")
-                "(" _ source:data_type() kw("as") target:data_type() ")" _ kw("with") kw("inout")
+                "(" _ source:data_type() kw("as") target:data_type() ")" _
+                binary:(kw("with") kw("inout") { false } / kw("without") kw("function") { true })
                 context:(kw("as") kw("assignment") {1} / kw("as") kw("implicit") {2} / {0}) {
-                Node::new(Kind::CreateCast, vec![source,target]).value(context)
+                Node::new(Kind::CreateCast, vec![source,target]).value(context | (u64::from(binary) << 2))
             }
             / enabled(mode.postgres) kw("create") kw("cast")
                 "(" _ source:data_type() kw("as") target:data_type() ")" _

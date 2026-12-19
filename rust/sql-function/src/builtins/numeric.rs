@@ -233,6 +233,13 @@ pub(crate) fn cosine(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionErr
     trigonometric(call, f64::cos)
 }
 
+pub(crate) fn cube_root(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let ScalarValueView::Float64 { value, .. } = call.view(0)? else {
+        return Err(FunctionError::TypeMismatch);
+    };
+    Ok(ScalarValue::double(value.cbrt()))
+}
+
 pub(crate) fn square_root(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     match call.view(0)? {
         ScalarValueView::Float64 { value, .. } if value < 0.0 => {

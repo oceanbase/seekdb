@@ -701,7 +701,7 @@ impl<C: Catalog> Context<'_, C> {
             }) => return Err(Error::InvalidDefinition),
             Function::CatalogCast { cast, context } => {
                 if cast.context > context || operands.len() != 1
-                    || operands[0].sql_type().map(|ty| ty.base_type().oid()) != Some(cast.source)
+                    || operands[0].sql_type().is_none_or(|ty| ty.oid() != cast.source && ty.base_type().oid() != cast.source)
                     || result.oid() != cast.target
                 {
                     return Err(Error::InvalidDefinition);

@@ -1086,6 +1086,9 @@ impl Node {
             "-" => ast::UnaryOperator::Minus,
             "!" | "not" => ast::UnaryOperator::LogicalNot,
             "~" => ast::UnaryOperator::BitwiseNot,
+            "@" => ast::UnaryOperator::Absolute,
+            "|/" => ast::UnaryOperator::SquareRoot,
+            "||/" => ast::UnaryOperator::CubeRoot,
             _ => unreachable!(),
         };
         let mut node = Self::new(Kind::Unary, vec![value]).text(op.into());

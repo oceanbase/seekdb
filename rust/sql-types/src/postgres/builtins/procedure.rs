@@ -773,6 +773,15 @@ macro_rules! builtin_procedures {
             TRUNC_FLOAT8 = 1343: trunc(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(trunc);
             SIN_FLOAT8 = 1604: sin(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(sine);
             COS_FLOAT8 = 1605: cos(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(cosine);
+            INT2ABS = 1253: int2abs(INT2) -> INT2, null Strict, Immutable, Propagate, scalar(abs), operator 682 "@";
+            INT4ABS = 1251: int4abs(INT4) -> INT4, null Strict, Immutable, Propagate, scalar(abs), operator 773 "@";
+            INT8ABS = 1230: int8abs(INT8) -> INT8, null Strict, Immutable, Propagate, scalar(abs), operator 473 "@";
+            FLOAT4ABS = 207: float4abs(FLOAT4) -> FLOAT4, null Strict, Immutable, Propagate, scalar(abs), operator 590 "@";
+            FLOAT8ABS = 221: float8abs(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(abs), operator 595 "@";
+            NUMERIC_ABS = 1704: numeric_abs(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(abs), operator 1763 "@";
+            DSQRT = 230: dsqrt(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(square_root), operator 596 "|/";
+            DCBRT = 231: dcbrt(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(cube_root), operator 597 "||/";
+            CBRT_FLOAT8 = 1345: cbrt(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(cube_root);
             SQRT_FLOAT8 = 1344: sqrt(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(square_root);
             SIGN_NUMERIC = 1706: sign(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(sign);
             ROUND_NUMERIC_INT4 = 1707: round(NUMERIC, INT4) -> NUMERIC, null Strict, Immutable, Propagate, scalar(round_scale);

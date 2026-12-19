@@ -50,6 +50,9 @@ pub enum UnaryOperator {
     Minus,
     LogicalNot,
     BitwiseNot,
+    Absolute,
+    SquareRoot,
+    CubeRoot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

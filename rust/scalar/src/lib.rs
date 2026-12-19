@@ -629,6 +629,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     },
     /// Literal input, I/O conversion, or an approved binary layout adaptation.
     Convert { input: T },
+    BinaryCast { input: T },
     /// COLLATE preserves the source type and typmod, changing only its collation.
     Collate { input: T, target: SqlType },
     AssignFloating {
@@ -772,6 +773,7 @@ impl<T> PhysicalExprKind<T> {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 text_type,
             },
+            Self::BinaryCast { input } => PhysicalExprKind::BinaryCast { input: map(input)? },
             Self::Convert { input } => PhysicalExprKind::Convert { input: map(input)? },
             Self::Collate { input, target } => PhysicalExprKind::Collate { input: map(input)?, target },
             Self::AssignFloating { input, target, overflow } => PhysicalExprKind::AssignFloating {
@@ -854,6 +856,7 @@ impl<T> PhysicalExprKind<T> {
             Self::IsTruth { input, .. }
             | Self::RecordNull { input, .. }
             | Self::Field { input, .. }
+            | Self::BinaryCast { input }
             | Self::Convert { input }
             | Self::Collate { input, .. }
             | Self::AssignFloating { input, .. }
@@ -1540,6 +1543,26 @@ impl PhysicalExpr {
                     }
                 }
                 Ok(ScalarValue::NULL)
+            }
+            PhysicalExprKind::BinaryCast { input } => {
+                let value = child(input)?;
+                let source = input.result_type().base_type();
+                let target = self.result_type.base_type().oid();
+                if value.is_null() || source.oid() == target {
+                    return Ok(value);
+                }
+                use sql_types::Oid;
+                match (value.view(source)?, target) {
+                    (ScalarValueView::Signed { value, .. }, Oid::FLOAT4) if source.oid() == Oid::INT4 =>
+                        Ok(ScalarValue::float(f32::from_bits(value as u32))),
+                    (ScalarValueView::Signed { value, .. }, Oid::FLOAT8) if source.oid() == Oid::INT8 =>
+                        Ok(ScalarValue::double(f64::from_bits(value as u64))),
+                    (ScalarValueView::Float32 { value, .. }, Oid::INT4) =>
+                        Ok(ScalarValue::integer(value.to_bits() as i32)),
+                    (ScalarValueView::Float64 { value, .. }, Oid::INT8) =>
+                        Ok(ScalarValue::bigint(value.to_bits() as i64)),
+                    _ => Err(Error::TypeMismatch),
+                }
             }
             PhysicalExprKind::Convert { input } => Ok(conversion::convert_value(
                 &context.functions, child(input)?, input.result_type(), &self.result_type,

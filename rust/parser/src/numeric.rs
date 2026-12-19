@@ -84,6 +84,9 @@ impl Node {
         let symbol = match unary.operator() {
             UnaryOperator::Plus => "+",
             UnaryOperator::Minus => "-",
+            UnaryOperator::Absolute => "@",
+            UnaryOperator::SquareRoot => "|/",
+            UnaryOperator::CubeRoot => "||/",
             _ => return None,
         };
         Some((symbol, unary.operand()))

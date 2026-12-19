@@ -198,7 +198,7 @@ impl Reader<'_> {
         for cast in self.all::<Cast>()?.into_iter().filter(|c| c.oid >= Oid(FIRST)) {
             self.require::<TypeDefinition>(cast.castsource)?;
             self.require::<TypeDefinition>(cast.casttarget)?;
-            ensure(cast.compatible_io(self)? || cast.validate_function(&self.require::<Proc>(cast.castfunc)?).is_ok())?;
+            ensure(cast.compatible_io(self)? || cast.compatible_binary(self)? || cast.validate_function(&self.require::<Proc>(cast.castfunc)?).is_ok())?;
             for referenced in cast.references() {
                 ensure(edges.remove(&DependencyEdge {
                     dependent: cast.address(), referenced, kind: DependencyKind::Normal,

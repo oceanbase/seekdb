@@ -1,0 +1,14 @@
+Warnings:
+NOTICE	00000	return type intbits is only a shell
+Warnings:
+NOTICE	00000	argument type intbits is only a shell
+negative	one
+-1077936128	1
+negative_zero
+\x80000000
+positive	root	cube
+2	9	-2
+v	bits
+1	1048576000
+Warnings:
+NOTICE	00000	drop cascades to 6 other objects

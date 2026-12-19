@@ -38,6 +38,8 @@ impl Proc {
             "textout" => (Oid::TEXT, false),
             "int4in" => (Oid::INT4, true),
             "int4out" => (Oid::INT4, false),
+            "int8in" => (Oid::INT8, true),
+            "int8out" => (Oid::INT8, false),
             _ => return None,
         };
         let arg = Oid(self.proargtypes.parse().ok()?);
@@ -48,6 +50,12 @@ impl Proc {
         };
         (other == Oid::CSTRING && defined >= Oid(FIRST)).then_some((defined, storage, input))
     }
+}
+
+pub(super) fn compatible_layout(a: Oid, b: Oid) -> bool {
+    a == b || matches!((a, b),
+        (Oid::INT4, Oid::FLOAT4) | (Oid::FLOAT4, Oid::INT4)
+        | (Oid::INT8, Oid::FLOAT8) | (Oid::FLOAT8, Oid::INT8))
 }
 
 impl Reader<'_> {
@@ -171,7 +179,10 @@ impl CatalogEdit<'_> {
         let mut next = old.clone();
         next.typinput = input;
         next.typoutput = output;
-        if w.read.base_storage(&next)? != storage || (collatable && storage != Oid::TEXT) {
+        // LIKE copies the physical layout. The input and output routines
+        // still determine the representation exposed to the executor.
+        let io = w.read.base_storage(&next)?;
+        if !compatible_layout(io, storage) || (collatable && storage != Oid::TEXT) {
             return Err(Error::UnsupportedConstraint);
         }
         next.typisdefined = 1;

@@ -206,7 +206,7 @@ impl Session {
         }
         if let Some(body) = syntax.body.as_ref().filter(|body| body.internal && body.strict && !body.returns_set
             && !body.replace && matches!(body.volatility, parser::FunctionVolatility::Immutable)
-            && matches!(body.source,b"textin" | b"textout" | b"int4in" | b"int4out")) {
+            && matches!(body.source,b"textin" | b"textout" | b"int4in" | b"int4out" | b"int8in" | b"int8out")) {
             let [(_,arg)] = syntax.args.as_slice() else { return Err(sql_error::unsupported()) };
             let input = crate::ddl::declared_type_oid(resolver,arg)?.ok_or_else(sql_error::unsupported)?;
             let result = crate::ddl::declared_type_oid(resolver,body.result)?.ok_or_else(sql_error::unsupported)?;

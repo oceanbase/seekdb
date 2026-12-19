@@ -40,6 +40,27 @@ impl Cast {
         Ok(source.is_base_definition() && source.typisdefined == 1 && reader.base_storage(&source)? == self.casttarget)
     }
 
+    pub(crate) fn compatible_binary(&self, reader: Reader<'_>) -> Result<bool, Error> {
+        if self.castmethod != CastMethod::Binary || self.castfunc != Oid::INVALID
+            || self.castsource == self.casttarget {
+            return Ok(false);
+        }
+        let layout = |id| -> Result<Option<Oid>, Error> {
+            if id < Oid(FIRST) {
+                return Ok(Some(id));
+            }
+            let ty = reader.require::<TypeDefinition>(id)?;
+            if ty.is_base_definition() && ty.typisdefined == 1 {
+                return reader.base_storage(&ty).map(Some);
+            }
+            Ok(None)
+        };
+        match (layout(self.castsource)?, layout(self.casttarget)?) {
+            (Some(a), Some(b)) => Ok(super::base_type::compatible_layout(a, b)),
+            _ => Ok(false),
+        }
+    }
+
     pub(crate) fn validate_function(&self, p: &Proc) -> Result<(), Error> {
         use Error::InvalidCast;
         if !(1..=3).contains(&p.pronargs) {
@@ -103,7 +124,11 @@ impl CatalogEdit<'_> {
         target: Oid,
         function: Oid,
         context: Coercion,
+        method: sql_types::postgres::routines::CastMethod,
     ) -> Result<(), Error> {
+        if method == sql_types::postgres::routines::CastMethod::Binary && !self.superuser()? {
+            return Err(Error::PermissionDenied("create a cast WITHOUT FUNCTION"));
+        }
         let w = self.writer();
         self.require_cast_owner(source, target)?;
         self.lock_column_types(None, [source, target].into_iter().collect())?;
@@ -123,9 +148,13 @@ impl CatalogEdit<'_> {
             casttarget: target,
             castfunc: function,
             castcontext: context,
-            castmethod: if function == Oid::INVALID { CastMethod::InputOutput } else { CastMethod::Function },
+            castmethod: method.into(),
         };
-        if function == Oid::INVALID {
+        if cast.castmethod == CastMethod::Binary {
+            if !cast.compatible_binary(w.read)? {
+                return Err(Error::InvalidCast("source and target data types are not physically compatible"));
+            }
+        } else if function == Oid::INVALID {
             if !cast.compatible_io(w.read)? { return Err(Error::UnsupportedConstraint); }
         } else {
             cast.validate_function(&w.read.require::<Proc>(function)?)?;
