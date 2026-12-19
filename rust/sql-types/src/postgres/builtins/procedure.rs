@@ -366,6 +366,9 @@ macro_rules! builtin_procedures {
             INT8GCD = 5045: gcd(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(gcd);
             INT4LCM = 5046: lcm(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(lcm);
             INT8LCM = 5047: lcm(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, scalar(lcm);
+            TO_CHAR_TIMESTAMP = 2049: to_char(TIMESTAMP, TEXT) -> TEXT, null Strict, Stable, Always, scalar(format_temporal);
+            TO_CHAR_TIMESTAMPTZ = 1770: to_char(TIMESTAMPTZ, TEXT) -> TEXT, null Strict, Stable, Always, scalar(format_temporal);
+            TO_CHAR_INTERVAL = 1768: to_char(INTERVAL, TEXT) -> TEXT, null Strict, Stable, Always, scalar(format_temporal);
             TO_CHAR_INT4_TEXT = 1773: to_char(INT4, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(format_integer);
             TO_CHAR_INT8_TEXT = 1774: to_char(INT8, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(format_integer);
             PG_GET_VIEWDEF_TEXT = 1640: pg_get_viewdef(TEXT) -> TEXT, null Strict, Stable, Always, scalar(view_definition), implementation Implementation::ViewDefinition;

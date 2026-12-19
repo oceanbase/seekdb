@@ -24,6 +24,8 @@ mod float;
 mod float_math;
 pub(crate) use clock::{clock_zone, extract_clock};
 mod comparison;
+mod temporal_format;
+pub(crate) use temporal_format::format_temporal;
 mod date_mask;
 pub(crate) use date_mask::to_date;
 pub(crate) mod encoding;

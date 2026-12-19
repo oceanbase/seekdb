@@ -161,7 +161,10 @@ impl Fields {
     }
 }
 
-fn token(mask: &str) -> Option<&'static str> {
+pub(super) const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+pub(super) const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+pub(super) fn token(mask: &str) -> Option<&'static str> {
     [
         "IYYY", "IDDD", "YYYY", "MONTH", "HH24", "HH12", "IYY", "YYY", "DDD", "MON", "DAY", "CC", "YY", "MM",
         "DD", "BC", "AD", "WW", "IW", "ID", "IY", "DY", "HH", "MI", "SS", "FM", "FX", "I", "Y", "J", "W",
@@ -286,20 +289,7 @@ fn parse(raw: &str, format: &str) -> Result<Date, Diagnostic> {
                 let m = take_name(
                     &mut input,
                     name,
-                    &[
-                        "January",
-                        "February",
-                        "March",
-                        "April",
-                        "May",
-                        "June",
-                        "July",
-                        "August",
-                        "September",
-                        "October",
-                        "November",
-                        "December",
-                    ],
+                    &MONTHS,
                     field == "MON",
                 )?;
                 set(&mut fields.month, m, name)?;
@@ -309,15 +299,7 @@ fn parse(raw: &str, format: &str) -> Result<Date, Diagnostic> {
                 take_name(
                     &mut input,
                     name,
-                    &[
-                        "Sunday",
-                        "Monday",
-                        "Tuesday",
-                        "Wednesday",
-                        "Thursday",
-                        "Friday",
-                        "Saturday",
-                    ],
+                    &DAYS,
                     field == "DY",
                 )?;
                 continue;
