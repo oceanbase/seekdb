@@ -1,0 +1,16 @@
+leap_bc	carry	fractional
+0001-02-29 BC	24:00:00	09:08:07.000001
+days	span
+1	2147483493
+future	past	finite
+infinity	-infinity	t
+c	d	m
+-2	-2	-1
+w	y	ordinal
+53	2020	366
+w	y
+48	5874898
+jd	seconds	hr
+0	-86400	0
+y	dow	finite
+-Infinity	NULL	f

@@ -14,6 +14,8 @@
 
 pub(crate) mod aggregate;
 pub(crate) mod cast;
+mod calendar;
+pub(crate) use calendar::{date_difference, date_isfinite, extract_date, make_date, make_time};
 mod clock;
 mod float;
 mod float_math;

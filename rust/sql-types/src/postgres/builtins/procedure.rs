@@ -211,11 +211,15 @@ macro_rules! builtin_procedures {
             TIME_TIMETZ = 2046: time(TIME_WITH_TIME_ZONE) -> TIME, null Strict, Immutable, Propagate, scalar(convert);
             TIME_SCALE = 1968: time(TIME, INT4) -> TIME, null Strict, Immutable, Propagate, scalar(convert);
             TIMETZ_SCALE = 1969: timetz(TIME_WITH_TIME_ZONE, INT4) -> TIME_WITH_TIME_ZONE, null Strict, Immutable, Propagate, scalar(convert);
+            MAKE_DATE = 3846: make_date(INT4, INT4, INT4) -> DATE, null Strict, Immutable, Propagate, scalar(make_date);
+            MAKE_TIME = 3847: make_time(INT4, INT4, FLOAT8) -> TIME, null Strict, Immutable, Propagate, scalar(make_time);
+            ISFINITE_DATE = 1373: isfinite(DATE) -> BOOL, null Strict, Immutable, Propagate, scalar(date_isfinite);
+            DATE_PART_DATE = 1384: date_part(TEXT, DATE) -> FLOAT8, null Strict, Immutable, Always, scalar(extract_date);
             DATE_PART_TIME = 1385: date_part(TEXT, TIME) -> FLOAT8, null Strict, Immutable, Propagate, scalar(extract_clock);
             DATE_PART_TIMETZ = 1273: date_part(TEXT, TIME_WITH_TIME_ZONE) -> FLOAT8, null Strict, Immutable, Propagate, scalar(extract_clock);
             EXTRACT_TEXT_TIME = 6200: extract(TEXT, TIME) -> NUMERIC, null Strict, Immutable, Propagate, scalar(extract_clock);
             EXTRACT_TEXT_TIMETZ = 6201: extract(TEXT, TIME_WITH_TIME_ZONE) -> NUMERIC, null Strict, Immutable, Propagate, scalar(extract_clock);
-            EXTRACT_TEXT_DATE = 6199: extract(TEXT, DATE) -> NUMERIC, null Strict, Immutable, Always, scalar(extract);
+            EXTRACT_TEXT_DATE = 6199: extract(TEXT, DATE) -> NUMERIC, null Strict, Immutable, Always, scalar(extract_date);
             EXTRACT_TEXT_TIMESTAMP = 6202: extract(TEXT, TIMESTAMP) -> NUMERIC, null Strict, Immutable, Always, scalar(extract);
             EXTRACT_TEXT_TIMESTAMPTZ = 6203: extract(TEXT, TIMESTAMPTZ) -> NUMERIC, null Strict, Stable, Always, scalar(extract_zoned);
             EXTRACT_TEXT_INTERVAL = 6204: extract(TEXT, INTERVAL) -> NUMERIC, null Strict, Immutable, Always, scalar(extract);
@@ -1275,7 +1279,7 @@ macro_rules! builtin_procedures {
             ACLREMOVE = 1036: aclremove(ACLITEM_ARRAY, ACLITEM) -> ACLITEM_ARRAY, null Strict, Immutable, Always, declaration_only, operator 967 "-";
             DATE_PL_INTERVAL = 2071: date_pl_interval(DATE, INTERVAL) -> TIMESTAMP, null Strict, Immutable, Always, scalar(date_pl_interval), operator 1076 "+";
             DATE_MI_INTERVAL = 2072: date_mi_interval(DATE, INTERVAL) -> TIMESTAMP, null Strict, Immutable, Always, scalar(date_mi_interval), operator 1077 "-";
-            DATE_MI = 1140: date_mi(DATE, DATE) -> INT4, null Strict, Immutable, Always, declaration_only, operator 1099 "-";
+            DATE_MI = 1140: date_mi(DATE, DATE) -> INT4, null Strict, Immutable, Always, scalar(date_difference), operator 1099 "-";
             DATE_PLI = 1141: date_pli(DATE, INT4) -> DATE, null Strict, Immutable, Always, scalar(date_pli), operator 1100 "+";
             DATE_MII = 1142: date_mii(DATE, INT4) -> DATE, null Strict, Immutable, Always, scalar(date_mii), operator 1101 "-";
             TIMESTAMPTZ_PL_INTERVAL = 1189: timestamptz_pl_interval(TIMESTAMPTZ, INTERVAL) -> TIMESTAMPTZ, null Strict, Stable, Always, scalar(timestamptz_pl_interval), operator 1327 "+";

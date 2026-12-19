@@ -88,17 +88,16 @@ fn shift_date(
     subtract: bool,
 ) -> Result<ScalarValue, Error> {
     let start = date.as_i64()?.ok_or(Error::TypeMismatch)?;
-    let n = days.as_i64()?.ok_or(Error::TypeMismatch)?;
-    let shifted = if subtract {
-        start.checked_sub(n)
-    } else {
-        start.checked_add(n)
+    if start == i64::from(i32::MIN) || start == i64::from(i32::MAX) {
+        return Ok(ScalarValue::bigint(start));
     }
-    .ok_or(Error::TemporalFieldOverflow)?;
-    let micros = shifted
-        .checked_mul(MICROS_PER_DAY)
-        .ok_or(Error::TemporalFieldOverflow)?;
-    values::CalendarDateTime::from_epoch(Some(micros)).ok_or(Error::TemporalFieldOverflow)?;
+    let n = days.as_i64()?.ok_or(Error::TypeMismatch)?;
+    let shifted = if subtract { start - n } else { start + n };
+    if i32::try_from(shifted).ok().and_then(sql_types::postgres::Date::from_days).is_none() {
+        return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::DATETIME_FIELD_OVERFLOW, "date out of range",
+        ))));
+    }
     Ok(ScalarValue::bigint(shifted))
 }
 
@@ -137,12 +136,6 @@ fn apply_extract(
         ((months / 12 * 31_557_600 + days * 86_400) * 1_000_000) + i128::from(interval.microseconds)
     } else {
         let raw = value.as_i64()?.ok_or(Error::TypeMismatch)?;
-        if source == Oid::DATE && field == b"epoch" {
-            return integer(
-                raw.checked_mul(86_400)
-                    .ok_or(Error::TemporalFieldOverflow)?,
-            );
-        }
         if field != b"epoch" {
             let local = if source == Oid::TIMESTAMPTZ {
                 let offset = zone
@@ -154,14 +147,10 @@ fn apply_extract(
             } else {
                 raw
             };
-            let days = if source == Oid::DATE {
-                raw
-            } else {
-                local.div_euclid(MICROS_PER_DAY)
-            };
+            let days = local.div_euclid(MICROS_PER_DAY);
             // Unix day zero was Thursday. ISO weeks start on Monday.
             return match field.as_slice() {
-                b"hour" if source != Oid::DATE => {
+                b"hour" => {
                     integer(local.rem_euclid(MICROS_PER_DAY) / 3_600_000_000)
                 }
                 b"year" | b"month" | b"day" => {

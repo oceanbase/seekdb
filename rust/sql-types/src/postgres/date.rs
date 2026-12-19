@@ -88,6 +88,31 @@ impl Date {
         (400 * cycle + year + i32::from(month <= 2), month, day)
     }
 
+    pub fn julian(self) -> i32 {
+        self.0 + Self::JULIAN_EPOCH
+    }
+
+    pub fn ordinal(self) -> i32 {
+        let (year, month, day) = self.calendar();
+        let prior = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+        prior[(month - 1) as usize] + day + i32::from(month > 2 && Self::leap(year))
+    }
+
+    /// The Thursday of an ISO week identifies its year. Work in ordinal
+    /// days so an adjacent year need not itself fit in the storage range.
+    pub fn iso_week(self) -> (i32, i32) {
+        let year = self.calendar().0;
+        let thursday = self.ordinal() + 3 - (self.0 + 3).rem_euclid(7);
+        let length = |y| 365 + i32::from(Self::leap(y));
+        if thursday < 1 {
+            (year - 1, (thursday + length(year - 1) - 1) / 7 + 1)
+        } else if thursday > length(year) {
+            (year + 1, 1)
+        } else {
+            (year, (thursday - 1) / 7 + 1)
+        }
+    }
+
     pub fn text(self, style: DateStyle) -> String {
         let (year, month, day) = self.calendar();
         let display = if year <= 0 { 1 - year } else { year };
