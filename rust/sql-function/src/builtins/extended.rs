@@ -255,7 +255,9 @@ fn apply_encode(data: &ScalarValue, format: &ScalarValue) -> Result<ScalarValue,
     let format = std::str::from_utf8(format.as_bytes()?.ok_or(Error::TypeMismatch)?)
         .map_err(|_| Error::InvalidText)?;
     let mut output = String::new();
-    if format.eq_ignore_ascii_case("base64") {
+    if format.eq_ignore_ascii_case("base32hex") {
+        output = bytea::encode_base32hex(bytes);
+    } else if format.eq_ignore_ascii_case("base64") {
         // PG wraps every 19 complete groups, including a final full line.
         // Padding on a short final group never introduces a newline.
         for line in bytes.chunks(57) {

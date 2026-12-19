@@ -32,6 +32,8 @@ macro_rules! casts {
 }
 
 casts! {
+    10161: BYTEA => UUID, Explicit, procedure::BYTEA_TO_UUID;
+    10162: UUID => BYTEA, Explicit, procedure::UUID_TO_BYTEA;
     10174: TIME => INTERVAL, Implicit, procedure::INTERVAL_TIME;
     10175: TIME => TIME_WITH_TIME_ZONE, Implicit, procedure::TIMETZ_TIME;
     10184: TIME_WITH_TIME_ZONE => TIME, Assignment, procedure::TIME_TIMETZ;

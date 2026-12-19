@@ -48,7 +48,7 @@ pub enum IndexAccess {
 
 impl IndexAccess {
     pub fn scalar_hash(ty: Oid) -> Option<Self> {
-        matches!(ty, Oid::INT4 | Oid::OID8 | Oid::XID8 | Oid::MACADDR | Oid::MACADDR8).then_some(Self::HashScalar(ty))
+        matches!(ty, Oid::INT4 | Oid::OID8 | Oid::XID8 | Oid::MACADDR | Oid::MACADDR8 | Oid::UUID).then_some(Self::HashScalar(ty))
     }
 
     pub fn projected_encoding(self) -> Option<row_store::IndexEncoding> {
@@ -115,6 +115,8 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
     (5067, BTREE, "xid8_ops"),
     (6459, HASH, "oid8_ops"),
     (6460, BTREE, "oid8_ops"),
+    (2968, BTREE, "uuid_ops"),
+    (2969, HASH, "uuid_ops"),
     (1984, BTREE, "macaddr_ops"),
     (1985, HASH, "macaddr_ops"),
     (3371, BTREE, "macaddr8_ops"),
@@ -154,6 +156,7 @@ const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
     (3124, BTREE, "int8_ops", 1976, Oid::INT8, true),
     (3125, BTREE, "numeric_ops", 1988, Oid::NUMERIC, true),
     (10067, BTREE, "uuid_ops", 2968, Oid::UUID, true),
+    (10068, HASH, "uuid_ops", 2969, Oid::UUID, true),
     (10052, HASH, "xid8_ops", 5032, Oid::XID8, true),
     (10053, BTREE, "xid8_ops", 5067, Oid::XID8, true),
     (10054, HASH, "oid8_ops", 6459, Oid::OID8, true),

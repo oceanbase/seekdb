@@ -756,6 +756,18 @@ fn convert_representation(
             }
         }
         Oid::UUID if source == Oid::UUID => Ok(value),
+        Oid::UUID if source == Oid::BYTEA => {
+            let bytes = view.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+            if bytes.len() != 16 {
+                let mut error = sql_error::Diagnostic::error(
+                    sql_error::SqlState::INVALID_BINARY_REPRESENTATION,
+                    "invalid input length for type uuid",
+                );
+                error.detail = Some(format!("Expected 16 bytes, got {}.", bytes.len()));
+                return Err(FunctionError::Function(Box::new(error)));
+            }
+            Ok(ScalarValue::from_bytes(result, bytes)?)
+        }
         Oid::UUID => {
             let id = sql_types::postgres::parse_uuid(
                 view.as_bytes()?.ok_or(FunctionError::InvalidText)?,
