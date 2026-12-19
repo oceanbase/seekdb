@@ -1602,6 +1602,7 @@ dependencies = [
  "fastrand",
  "jiff",
  "json",
+ "math",
  "md5",
  "pg_interval",
  "regex",

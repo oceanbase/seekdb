@@ -389,7 +389,17 @@ fn assign_floating(
     } else {
         f64::MAX
     };
-    let number = checked_floating_range(number, -max, max, overflow)?;
+    // An infinite source already has a valid IEEE representation. Only a
+    // finite input that exceeds the destination range is an overflow.
+    let nonfinite = match value {
+        ScalarValueView::Float32 { value, .. } => !value.is_finite(),
+        ScalarValueView::Float64 { value, .. } => !value.is_finite(),
+        ScalarValueView::Decimal { value, .. } => !value.is_finite(),
+        _ => false,
+    };
+    let number = if nonfinite { number } else {
+        checked_floating_range(number, -max, max, overflow)?
+    };
     let result = if single {
         ScalarValue::float(number as f32)
     } else {

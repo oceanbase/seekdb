@@ -16,6 +16,7 @@ pub(crate) mod aggregate;
 pub(crate) mod cast;
 mod clock;
 mod float;
+mod float_math;
 pub(crate) use clock::{clock_zone, extract_clock};
 mod comparison;
 mod date_mask;
@@ -47,6 +48,7 @@ pub(crate) use postgres::*;
 
 pub(crate) use cast::convert;
 pub(crate) use comparison::*;
+pub(crate) use float_math::float_math;
 pub(crate) use numeric::*;
 pub(crate) use string::*;
 pub(crate) use system::*;

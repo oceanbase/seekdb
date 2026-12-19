@@ -8,6 +8,7 @@ publish = false
 sql-error = { workspace = true }
 base64 = "0.22.1"
 encoding_rs = "0.8.34"
+math = { path = "../math" }
 md5 = "0.8.1"
 sha2 = "0.11.3"
 jiff = { workspace = true }
