@@ -369,7 +369,10 @@ oprright	0	0	26	4	0	-1	0
 oprresult	0	0	26	4	0	-1	0
 oprcode	0	0	24	4	0	-1	0
 oprkind	0	0	18	1	0	-1	0
-oid	oprname	oprnamespace	oprleft	oprright	oprresult	oprcode	oprkind
+oprcom	0	0	26	4	0	-1	0
+oprnegate	0	0	26	4	0	-1	0
+oprcanmerge	0	0	16	1	0	-1	0
+oid	oprname	oprnamespace	oprleft	oprright	oprresult	oprcode	oprkind	oprcom	oprnegate	oprcanmerge
 pg_opfamily
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
