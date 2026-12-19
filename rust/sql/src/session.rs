@@ -854,7 +854,7 @@ impl Session {
             }
             Statement::Session(SessionCommand::DeallocateAll) => {
                 self.point_reads = PointReads::default();
-                Ok(Reply::DeallocateAll(self.statements.drain().map(|(name, _)| name).collect()))
+                Ok(Reply::DeallocateAll(std::mem::take(&mut self.statements).into_keys().collect()))
             }
             Statement::Session(SessionCommand::UseDatabase(_)) => Err(sql_error::unsupported()),
             Statement::Session(SessionCommand::SetNames { charset, collation: None })

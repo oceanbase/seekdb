@@ -126,6 +126,7 @@ system_views! {
     ];
     PreparedStatements 12095 "pg_prepared_statements" 12097 11 [
         ("name", Oid::TEXT, false), ("statement", Oid::TEXT, false),
+        ("parameter_types", Oid::REGTYPE_ARRAY, false), ("result_types", Oid::REGTYPE_ARRAY, true),
         ("from_sql", Oid::BOOL, false), ("generic_plans", Oid::INT8, false),
         ("custom_plans", Oid::INT8, false),
     ];

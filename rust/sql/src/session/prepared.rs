@@ -31,7 +31,7 @@ impl PlanUsage {
     }
 }
 
-pub(crate) type Statements = std::collections::HashMap<String, Option<Arc<PreparedStatement>>>;
+pub(crate) type Statements = std::collections::BTreeMap<String, Option<Arc<PreparedStatement>>>;
 
 pub(crate) fn rows(statements: &Statements) -> Vec<Vec<values::ScalarValue>> {
     use crate::system_view::text;
@@ -41,8 +41,17 @@ pub(crate) fn rows(statements: &Statements) -> Vec<Vec<values::ScalarValue>> {
         let statement = statement.as_ref()?;
         let usage = &statement.metadata.usage;
         let source = statement.declaration.as_deref().unwrap_or(&statement.sql);
+        let types = |items| text(sql_types::postgres::Array::vector(1, items).to_string());
+        let parameters = types(statement.metadata.parameters.iter()
+            .map(|ty| ty.as_ref().map(|ty| ty.oid().0.to_string())).collect());
+        let columns = &statement.metadata.columns;
+        let result = if columns.is_empty() {
+            ScalarValue::NULL
+        } else {
+            types(columns.iter().map(|c| Some(c.descriptor.sql_type.oid().0.to_string())).collect())
+        };
         Some(vec![
-            text(name), text(source), ScalarValue::bigint(statement.declaration.is_some().into()),
+            text(name), text(source), parameters, result, ScalarValue::bigint(statement.declaration.is_some().into()),
             ScalarValue::bigint(usage.generic.load(Ordering::Relaxed)),
             ScalarValue::bigint(usage.custom.load(Ordering::Relaxed)),
         ])
@@ -104,7 +113,13 @@ impl Session {
             let resolver = access.resolver()?;
             types
                 .iter()
-                .map(|ty| crate::ddl::signature_type(resolver, ty).map(Some))
+                .map(|ty| {
+                    if crate::ddl::declared_type_oid(resolver, ty)? == Some(catalog::Oid::UNKNOWN) {
+                        Ok(None)
+                    } else {
+                        crate::ddl::signature_type(resolver, ty).map(Some)
+                    }
+                })
                 .collect::<error::Result<Vec<_>>>()?
         };
         let mut metadata = self.describe_prepared(query, &declared)?.ok_or_else(sql_error::syntax)?;
