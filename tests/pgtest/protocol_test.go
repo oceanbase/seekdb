@@ -921,3 +921,25 @@ func TestOperatorPositions(t *testing.T) {
 		}
 	}
 }
+
+func TestHiddenRelation(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "CREATE TEMP TABLE probe_alias(id int)").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	for _, sql := range []string{
+		"DELETE FROM probe_alias AS p WHERE probe_alias.id = 0",
+		"UPDATE probe_alias p SET id = 1 WHERE probe_alias.id = 0",
+		"SELECT probe_alias.id FROM probe_alias p",
+	} {
+		var report *pgconn.PgError
+		_, err := c.Exec(ctx, sql).ReadAll()
+		if !errors.As(err, &report) || report.Code != "42P01" || report.Position != int32(strings.Index(sql, "probe_alias.id")+1) ||
+			report.Hint != `Perhaps you meant to reference the table alias "p".` {
+			t.Fatalf("%s returned %#v", sql, report)
+		}
+	}
+	if _, err := c.Exec(ctx, "SELECT id FROM probe_alias WHERE EXISTS (SELECT 1 FROM probe_alias p WHERE p.id = probe_alias.id)").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+}

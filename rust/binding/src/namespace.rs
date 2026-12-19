@@ -334,6 +334,54 @@ fn qualified_table<'a, 'sql>(
     Ok(first)
 }
 
+// Only diagnose hidden names after normal lookup has exhausted all
+// enclosing scopes. A visible outer relation can still satisfy the reference.
+fn missing_from_entry(
+    qualifier: &[Node],
+    scope: &Namespace<'_, '_>,
+    context: BindingContext<'_>,
+) -> error::Error {
+    use sql_error::{Diagnostic, SqlState};
+    let (name, schema) = qualifier.split_last().expect("qualified column reference");
+    let matches = |a, b| crate::table_name_matches(a, b, context);
+    let label = String::from_utf8_lossy(name.as_text());
+    let offset = qualifier[0].span().start;
+    let mut namespace = Some(scope);
+    while let Some(current) = namespace {
+        for source in current.tables {
+            let relation = &source.relation;
+            let table = relation.named_table();
+            let hidden = table.filter(|table| {
+                matches(&table.name, name.as_text())
+                    && schema.first().is_none_or(|s| matches(&table.schema, s.as_text()))
+            });
+            if hidden.is_none() && !matches(relation.visible_name(), name.as_text()) {
+                continue;
+            }
+            let mut report = Diagnostic::error(
+                SqlState::UNDEFINED_TABLE,
+                format!(r#"invalid reference to FROM-clause entry for table "{label}""#),
+            );
+            let visible = current.hidden_tables.is_none_or(|(start, end)| !(start..end).contains(&source.id.0));
+            if let Some(alias) = hidden.and_then(|t| t.alias.as_deref()).filter(|_| visible) {
+                report.hint = Some(format!(
+                    r#"Perhaps you meant to reference the table alias "{}"."#, String::from_utf8_lossy(alias),
+                ));
+            } else {
+                report.detail = Some(format!(
+                    r#"There is an entry for table "{label}", but it cannot be referenced from this part of the query."#,
+                ));
+            }
+            return report.at_offset(offset).into();
+        }
+        namespace = current.query.and_then(|q| q.parent).map(|parent| parent.namespace);
+    }
+    Diagnostic::error(
+        SqlState::UNDEFINED_TABLE,
+        format!(r#"missing FROM-clause entry for table "{label}""#),
+    ).at_offset(offset).into()
+}
+
 pub(crate) fn bind_outer_column(
     path: &[Node],
     scope: &Namespace<'_, '_>,
@@ -403,7 +451,7 @@ pub(crate) fn bind_outer_column(
         levels += 1;
     }
     if qualified {
-        return Err(LookupError::MissingTable(qualified_name(qualifier, 0, context), None).into());
+        return Err(missing_from_entry(qualifier, scope, context));
     }
     let missing = missing.into();
     if context.catalog_types && !context.view_definition && scope.query.is_some() && levels == 1 {
