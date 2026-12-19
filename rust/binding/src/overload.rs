@@ -94,6 +94,9 @@ fn apply_conversion(
             Ok(value)
         }
         ArgumentConversion::Exact => Ok(value),
+        ArgumentConversion::Unknown(target) if !target.is_builtin() && catalog.is_enum(target)? => {
+            coerce(catalog, value, catalog.enum_type(target)?, Coercion::Implicit)
+        }
         ArgumentConversion::Derived(target) | ArgumentConversion::Unknown(target) => {
             let ty = result_collation(target.sql_type(), std::iter::once(&value))?;
             coerce(catalog, value, ty, Coercion::Implicit)
@@ -115,6 +118,7 @@ enum NoMatch {
 }
 
 fn resolution_error(
+    catalog: &dyn Builtins,
     error: ResolutionError<error::Error>,
     name: CallName<'_>,
     inputs: &[Option<Oid>],
@@ -126,8 +130,14 @@ fn resolution_error(
         ResolutionError::Undefined => (SqlState::UNDEFINED_FUNCTION, "does not exist"),
         ResolutionError::Ambiguous => (SqlState::AMBIGUOUS_FUNCTION, "is not unique"),
     };
+    let label = |ty: &Option<Oid>| match ty {
+        Some(oid) if !oid.is_builtin() => catalog.type_label(*oid)
+            .unwrap_or_else(|_| oid.display_name().into()),
+        Some(oid) => oid.display_name().to_owned(),
+        None => "unknown".into(),
+    };
     if let (CallName::Operator(symbol), [left, right]) = (name, inputs) {
-        let label = |ty: &Option<Oid>| ty.map_or("unknown", Oid::display_name);
+
         let mut report = Diagnostic::error(
             state,
             format!("operator {reason}: {} {symbol} {}", label(left), label(right)),
@@ -146,7 +156,7 @@ fn resolution_error(
     };
     let types = inputs
         .iter()
-        .map(|input| input.map_or("unknown", Oid::display_name))
+        .map(label)
         .collect::<Vec<_>>()
         .join(", ");
     let mut report = Diagnostic::error(state, format!("{kind} {name}({types}) {reason}"));
@@ -169,7 +179,7 @@ fn resolve_operator(
     inputs: &[Option<Oid>],
 ) -> error::Result<ResolvedFunction> {
     let selected = resolve::operator(catalog, symbol, inputs)
-        .map_err(|error| resolution_error(error, CallName::Operator(symbol), inputs, NoMatch::Types))?;
+        .map_err(|error| resolution_error(catalog, error, CallName::Operator(symbol), inputs, NoMatch::Types))?;
     catalog.require_execute(selected.routine.oid)?;
     Ok(selected)
 }
@@ -1308,7 +1318,7 @@ pub(super) fn bind_function(
             } else {
                 NoMatch::Types
             };
-            return Err(resolution_error(error, CallName::Function(name), &inputs, miss));
+            return Err(resolution_error(catalog, error, CallName::Function(name), &inputs, miss));
         }
     };
     let selected = match resolved {

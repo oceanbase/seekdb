@@ -566,6 +566,14 @@ macro_rules! builtin_procedures {
             QUOTE_IDENT = 1282: quote_ident(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(quote_ident);
 
             // Minimum and maximum aggregates and state functions
+            ENUM_EQ = 3508: enum_eq(ANYENUM, ANYENUM) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 3516 Eq;
+            ENUM_NE = 3509: enum_ne(ANYENUM, ANYENUM) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 3517 Ne;
+            ENUM_LT = 3510: enum_lt(ANYENUM, ANYENUM) -> BOOL, null Strict, Immutable, Propagate, scalar(lt), operator 3518 Lt;
+            ENUM_GT = 3511: enum_gt(ANYENUM, ANYENUM) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 3519 Gt;
+            ENUM_LE = 3512: enum_le(ANYENUM, ANYENUM) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 3520 Le;
+            ENUM_GE = 3513: enum_ge(ANYENUM, ANYENUM) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 3521 Ge;
+            ENUM_FIRST = 3528: enum_first(ANYENUM) -> ANYENUM, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::EnumEndpoint { ty: Oid::ANYENUM, last: false });
+            ENUM_LAST = 3529: enum_last(ANYENUM) -> ANYENUM, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::EnumEndpoint { ty: Oid::ANYENUM, last: true });
             MIN_ANYENUM = 3527: min(ANYENUM) -> ANYENUM, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             ENUM_SMALLER = 3524: enum_smaller(ANYENUM, ANYENUM) -> ANYENUM, null Strict, Immutable, Propagate, support;
             MIN_INT2 = 2133: min(INT2) -> INT2, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;

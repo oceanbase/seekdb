@@ -249,6 +249,17 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                 continue;
             }
         }
+        let mut enum_type = None;
+        for (index, ty) in inputs.iter().copied().enumerate() {
+            if routine.input_type(index) != Oid::ANYENUM { continue; }
+            if let Some(ty) = ty {
+                if ty.is_builtin() || catalog.preference(ty)?.0 != b'E'
+                    || enum_type.replace(ty).is_some_and(|other| other != ty)
+                {
+                    continue 'candidate;
+                }
+            }
+        }
         let mut array = None;
         let mut score = (0, 0);
         let mut conversions = Vec::with_capacity(inputs.len());
@@ -279,7 +290,11 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                     }
                     ArgumentConversion::Any
                 }
-                Some(ty) if matches!(target, Oid::RECORD | Oid::ANYENUM) && !ty.is_builtin() => {
+                _ if target == Oid::ANYENUM => {
+                    let Some(ty) = enum_type else { continue 'candidate };
+                    if source.is_some() { ArgumentConversion::Exact } else { ArgumentConversion::Unknown(ty) }
+                }
+                Some(ty) if target == Oid::RECORD && !ty.is_builtin() => {
                     ArgumentConversion::Any
                 }
                 None => ArgumentConversion::Unknown(target),

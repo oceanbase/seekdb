@@ -620,7 +620,7 @@ fn procedure(p: &ProcedureSignature) -> Proc {
         proparallel: match sql_types::postgres::builtins::procedure::implementation(p.oid) {
             _ if p.oid == sql_types::postgres::builtins::procedure::PG_SLEEP => "s",
             Implementation::Session(SessionFunction::BlockingPids | SessionFunction::Repeat | SessionFunction::Lpad
-                | SessionFunction::Rpad | SessionFunction::ArrayPosition(_)) => "s",
+                | SessionFunction::Rpad | SessionFunction::EnumEndpoint { .. } | SessionFunction::ArrayPosition(_)) => "s",
             _ => "u",
         }.into(),
         prosecdef: 0, proleakproof: 0, proacl: None,

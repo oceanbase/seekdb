@@ -243,6 +243,10 @@ impl<C: Catalog> Context<'_, C> {
         kind: ProcedureKind,
     ) -> Result<(), Error<C::Error>> {
         let routine = self.catalog.resolve_procedure(procedure).map_err(Error::Catalog)?;
+        let enum_type = routine.args.iter().zip(arguments)
+            .find(|(ty, _)| **ty == TypeOid::ANYENUM)
+            .and_then(|(_, arg)| arg.sql_type()).filter(SqlType::is_named_enum)
+            .map(|ty| ty.oid());
         let expected = if routine.result == TypeOid::ANYENUM {
             arguments.first().and_then(Expr::sql_type).filter(SqlType::is_named_enum)
                 .map(|ty| ty.oid()).ok_or(Error::InvalidDefinition)?
@@ -263,7 +267,7 @@ impl<C: Catalog> Context<'_, C> {
                 match ty {
                     TypeOid::ANY => false,
                     TypeOid::ANYELEMENT => arg.sql_type().is_none_or(|ty| ty.oid() != expected),
-                    TypeOid::ANYENUM => arg.sql_type().is_none_or(|input| !input.is_named_enum() || input.oid() != expected),
+                    TypeOid::ANYENUM => arg.sql_type().is_none_or(|input| !input.is_named_enum() || Some(input.oid()) != enum_type),
                     TypeOid::ANYNONARRAY => arg.sql_type().is_none_or(|input| input.oid().category() == "A"),
                     _ => arg.sql_type().is_some_and(|input| input.base_type().oid() != ty),
                 }

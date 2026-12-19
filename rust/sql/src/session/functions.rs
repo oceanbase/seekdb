@@ -749,6 +749,19 @@ Ok(self.access.resolver()?.constraint_definition(
                 };
                 Ok(scalar::record::normalize(value, fields)?)
             }
+            (EnumEndpoint { ty: oid, last }, [_]) => {
+                let resolver = self.access.resolver()?;
+                let ty = resolver.resolve_type(oid, -1, Oid::INVALID)?;
+                let members = ty.enum_members().ok_or_else(sql_error::invalid_row)?.entries();
+                let endpoint = if last { members.last() } else { members.first() };
+                let Some((_, label)) = endpoint else {
+                    let name = resolver.format_type(oid, None)?;
+                    return Err(Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+                        format!("enum {name} contains no values")).into());
+                };
+                let member = binding::catalog::enum_input(resolver, &ty, label)?;
+                Ok(ScalarValue::named_enum(&ty, member).map_err(scalar::Error::from)?)
+            }
             (EnumInput(oid), [raw]) => {
                 let resolver = self.access.resolver()?;
                 let ty = resolver.resolve_type(oid, -1, Oid::INVALID)?;

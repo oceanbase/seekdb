@@ -77,7 +77,14 @@ impl ScalarEntry {
                         && cast.target == result
                 })
         });
-        if !shared_cast && !matches_type(result, signature.result) {
+        let enum_type = signature.args.iter().zip(arguments.iter())
+            .find(|(arg, _)| **arg == Oid::ANYENUM)
+            .map(|(_, ty)| ty.base_type()).filter(|ty| ty.is_named_enum());
+        if signature.result == Oid::ANYENUM {
+            if !description.return_type.is_named_enum() || enum_type.map(SqlType::oid) != Some(result) {
+                return Err(PrepareError::ReturnType);
+            }
+        } else if !shared_cast && !matches_type(result, signature.result) {
             return Err(PrepareError::ReturnType);
         }
         for (index, argument) in arguments.iter().enumerate() {
@@ -89,6 +96,14 @@ impl ScalarEntry {
             } else {
                 signature.args[index]
             };
+            if expected == Oid::ANYENUM {
+                if !argument.base_type().is_named_enum()
+                    || enum_type.map(SqlType::oid) != Some(argument.base_type().oid())
+                {
+                    return Err(PrepareError::ArgumentType(index));
+                }
+                continue;
+            }
             if !matches_type(argument.base_type().oid(), expected)
                 && !(signature.comparison.is_some()
                     && comparison_layout(argument.base_type(), expected))
