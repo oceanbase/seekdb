@@ -230,10 +230,12 @@ impl Function {
 /// An operator and a direct call can refer to the same function. Keep both
 /// identities but never persist a Rust implementation tag as catalog data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(into = "(Oid, Option<Oid>, bool)", try_from = "(Oid, Option<Oid>, bool)")]
+#[serde(into = "(Oid, Option<Oid>, bool, bool)", try_from = "(Oid, Option<Oid>, bool, bool)")]
 pub struct ProcedureRef {
     /// The final argument is one array to expand at execution.
     pub variadic_array: bool,
+    /// Preserve the SQL spelling of a one-argument timezone call in views.
+    pub at_local: bool,
     pub oid: Oid,
     pub operator: Option<Oid>,
     pub null_behavior: NullBehavior,
@@ -279,6 +281,7 @@ impl From<Routine> for ProcedureRef {
         Self {
             oid: routine.oid,
             variadic_array: false,
+            at_local: false,
             operator: routine.operator,
             null_behavior: routine.null_behavior,
             volatility: routine.volatility,
@@ -286,16 +289,16 @@ impl From<Routine> for ProcedureRef {
     }
 }
 
-impl From<ProcedureRef> for (Oid, Option<Oid>, bool) {
+impl From<ProcedureRef> for (Oid, Option<Oid>, bool, bool) {
     fn from(p: ProcedureRef) -> Self {
-        (p.oid, p.operator, p.variadic_array)
+        (p.oid, p.operator, p.variadic_array, p.at_local)
     }
 }
 
-impl TryFrom<(Oid, Option<Oid>, bool)> for ProcedureRef {
+impl TryFrom<(Oid, Option<Oid>, bool, bool)> for ProcedureRef {
     type Error = &'static str;
 
-    fn try_from((oid, operator, variadic_array): (Oid, Option<Oid>, bool)) -> Result<Self, Self::Error> {
+    fn try_from((oid, operator, variadic_array, at_local): (Oid, Option<Oid>, bool, bool)) -> Result<Self, Self::Error> {
         // Only identities are serialized. The codec additionally validates
         // the declaration and operator link against the caller's snapshot.
         let function = routine(oid)
@@ -304,7 +307,10 @@ impl TryFrom<(Oid, Option<Oid>, bool)> for ProcedureRef {
         if variadic_array && (operator.is_some() || function.variadic != Oid::ANY) {
             return Err("invalid variadic procedure");
         }
-        Ok(Self { operator, variadic_array, ..function.into() })
+        if at_local && (operator.is_some() || oid != procedure::TIMEZONE_TIMETZ) {
+            return Err("invalid AT LOCAL procedure");
+        }
+        Ok(Self { operator, variadic_array, at_local, ..function.into() })
     }
 }
 

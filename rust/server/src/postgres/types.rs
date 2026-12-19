@@ -304,7 +304,7 @@ fn encode_value(
                     encoder.encode_field(&super::catalog_value::GeometryField(geometry))
                 }
                 TextOutput::Clock => {
-                    let clock = sql_types::postgres::time::Time::parse(text, (oid == Oid::TIME_WITH_TIME_ZONE).then_some(0))
+                    let clock = sql_types::postgres::time::Time::from_storage(text, oid == Oid::TIME_WITH_TIME_ZONE)
                         .map_err(|_| sql_error::invalid_row())?;
                     encoder.encode_field(&super::catalog_value::ClockField(clock))
                 }

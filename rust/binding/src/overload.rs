@@ -1155,7 +1155,7 @@ fn bind_operator(catalog: &dyn Builtins, symbol: &str, values: Vec<Expr>) -> err
     if selected.routine.kind != ProcedureKind::Function {
         return Err(sql_error::unsupported());
     }
-    let BoundCall::Scalar(value) = apply_signature(catalog, selected, values, &inputs, &[])? else {
+    let BoundCall::Scalar(value) = apply_signature(catalog, selected, values, &inputs, None)? else {
         return Err(sql_error::unsupported());
     };
     Ok(value)
@@ -1311,7 +1311,7 @@ pub(super) fn bind_function(
         return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, format!("{name} is a procedure")).into());
     }
     catalog.require_execute(routine.oid)?;
-    apply_signature(catalog, ResolvedFunction { routine, conversions: selected.conversions }, values, &inputs, syntax.source)
+    apply_signature(catalog, ResolvedFunction { routine, conversions: selected.conversions }, values, &inputs, Some(syntax))
 }
 
 fn apply_signature(
@@ -1319,8 +1319,9 @@ fn apply_signature(
     selected: ResolvedFunction,
     values: Vec<Expr>,
     inputs: &[Option<Oid>],
-    source: &[parser::Node],
+    syntax: Option<&crate::function::CallInput<'_>>,
 ) -> error::Result<BoundCall> {
+    let source = syntax.map_or(&[][..], |call| call.source);
     let proc = selected.routine;
     let array_arg = source.last().and_then(parser::Node::variadic_argument);
     if let Some(arg) = array_arg {
@@ -1427,6 +1428,7 @@ fn apply_signature(
         ProcedureKind::Function => BoundCall::Scalar(Expr::Call {
             function: Function::Procedure(query::ProcedureRef {
                 variadic_array: array_arg.is_some(),
+                at_local: syntax.is_some_and(|call| call.at_local),
                 ..proc.into()
             }),
             sql: None,

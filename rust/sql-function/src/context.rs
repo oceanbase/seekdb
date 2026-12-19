@@ -77,6 +77,9 @@ pub trait ExecutionServices {
     fn current_time_offset(&self) -> Result<i32, FunctionError> {
         Ok(0)
     }
+    fn transaction_zone_offset(&self, _zone: &dyn values::TimestampTimeZone) -> Result<i32, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
     fn creation_namespace(&self) -> Result<Option<&str>, FunctionError>;
     fn client_is_blocked_by(&self, client_id: u32, owners: &[u32]) -> Result<bool, FunctionError>;
     fn procedure_label(&self, function_oid: Oid) -> Result<Cow<'_, str>, FunctionError>;

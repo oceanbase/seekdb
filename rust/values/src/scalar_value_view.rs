@@ -254,7 +254,7 @@ impl<'a> ScalarValueView<'a> {
         if ty == Oid::TIME_WITH_TIME_ZONE && ty == right_type.oid() {
             let key = |bytes: &[u8]| {
                 let value = std::str::from_utf8(bytes).map_err(|_| Error::InvalidTemporal)?;
-                sql_types::postgres::time::Time::parse(value, Some(0))
+                sql_types::postgres::time::Time::from_storage(value, true)
                     .map(|clock| clock.order_key())
                     .map_err(|_| Error::InvalidTemporal)
             };

@@ -1147,6 +1147,12 @@ peg::parser! {
             --
             left:(@) "^" _ right:@ { Node::caret(mode.postgres, left?, right?) }
             --
+            left:(@) enabled(mode.postgres) kw("at") keyword("local") end:position!() _ {
+                let value = left?;
+                let start = value.start;
+                Node::named_call(Kind::Function, Node::new(Kind::Ident,vec![]).text("timezone".into()),
+                    vec![value]).value(1).expression(start, end)
+            }
             left:(@) enabled(mode.postgres) kw("at") kw("time") kw("zone") right:@ {
                 let (value, zone): (Node, Node) = (left?, right?);
                 let (start, end) = (value.start, zone.end);

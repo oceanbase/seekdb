@@ -1495,6 +1495,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         }
                     } else {
                         let proc = self.resolver.reader.require::<Proc>(p.oid)?;
+                        if p.at_local {
+                            let [value] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
+                            return Ok(format!("({} AT LOCAL)", self.expr(value)?));
+                        }
                         if self.pretty {
                             if let Some(syntax) = self.special_syntax(&proc.proname, operands)? {
                                 return Ok(syntax);
@@ -1523,6 +1527,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                                     args.push_str("VARIADIC ");
                                     args.push_str(&self.expr(last)?);
                                     args
+                                } else if self.pretty {
+                                    operands.iter().map(|arg| self.sql_argument(arg))
+                                        .collect::<Result<Vec<_>>>()?.join(", ")
                                 } else {
                                     self.args(operands)?
                                 };

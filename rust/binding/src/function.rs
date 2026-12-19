@@ -33,6 +33,7 @@ pub(crate) struct CallInput<'sql> {
     filter: Option<Box<OperandInput<'sql>>>,
     filter_offset: usize,
     grouping: bool,
+    pub(super) at_local: bool,
     order: Vec<SortInput<OperandInput<'sql>>>,
     star: bool,
     distinct: bool,
@@ -50,6 +51,7 @@ impl<'sql> CallInput<'sql> {
             filter: None,
             filter_offset: 0,
             grouping: false,
+            at_local: false,
             order: vec![],
             star: false,
             distinct: false,
@@ -67,6 +69,7 @@ impl<'sql> CallInput<'sql> {
             return None;
         }
         let schema = match syntax.qualifiers {
+            [] if syntax.at_local => Some("pg_catalog"),
             [] => None,
             [schema] => Some(std::str::from_utf8(schema.as_text()).ok()?),
             _ => return None,
@@ -115,6 +118,7 @@ impl<'sql> CallInput<'sql> {
             schema,
             offset: Some(offset),
             source: syntax.arguments,
+            at_local: syntax.at_local,
             grouping: plain && syntax.name == "grouping",
             filter_offset: syntax.filter.map_or(0, crate::boolean::offset),
             filter: match syntax.filter {

@@ -184,6 +184,9 @@ macro_rules! builtin_procedures {
             CARDINALITY = 3179: cardinality(ANYARRAY) -> INT4, null Strict, Immutable, Propagate, scalar(cardinality);
             DATE_TRUNC_TEXT_TIMESTAMP = 2020: date_trunc(TEXT, TIMESTAMP) -> TIMESTAMP, null Strict, Immutable, Propagate, scalar(date_trunc);
             DATE_TRUNC_TEXT_TIMESTAMPTZ = 1217: date_trunc(TEXT, TIMESTAMPTZ) -> TIMESTAMPTZ, null Strict, Stable, Propagate, scalar(date_trunc_zoned);
+            TIMEZONE_TIMETZ = 6336: timezone(TIME_WITH_TIME_ZONE) -> TIME_WITH_TIME_ZONE, null Strict, Stable, Propagate, scalar(clock_zone);
+            TIMEZONE_TEXT_TIMETZ = 2037: timezone(TEXT, TIME_WITH_TIME_ZONE) -> TIME_WITH_TIME_ZONE, null Strict, Stable, Propagate, scalar(clock_zone);
+            TIMEZONE_INTERVAL_TIMETZ = 2038: timezone(INTERVAL, TIME_WITH_TIME_ZONE) -> TIME_WITH_TIME_ZONE, null Strict, Immutable, Propagate, scalar(clock_zone);
             TIMEZONE_TEXT_TIMESTAMPTZ = 1159: timezone(TEXT, TIMESTAMPTZ) -> TIMESTAMP, null Strict, Immutable, Propagate, scalar(timezone_local);
             TIMEZONE_TEXT_TIMESTAMP = 2069: timezone(TEXT, TIMESTAMP) -> TIMESTAMPTZ, null Strict, Immutable, Propagate, scalar(timezone_utc);
             TIME_EQ = 1145: time_eq(TIME, TIME) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 1108 Eq;

@@ -34,7 +34,11 @@ fn number(field: &str) -> Result<i64, TimeError> {
     field.parse().map_err(|_| TimeError::Range)
 }
 
-fn offset(zone: &str) -> Result<i32, TimeError> {
+pub fn fixed_offset(zone: &str) -> Result<i32, TimeError> {
+    offset(zone, false)
+}
+
+fn offset(zone: &str, stored: bool) -> Result<i32, TimeError> {
     let hours = match zone.to_ascii_uppercase().as_str() {
         "UTC" | "GMT" | "Z" => 0,
         "EDT" => -4,
@@ -50,7 +54,7 @@ fn offset(zone: &str) -> Result<i32, TimeError> {
                     let (m, s) = rest.split_once(':').unwrap_or((rest, "0"));
                     (number(h)?, number(m)?, number(s)?)
                 }
-                None if parts.len() == 4 && parts.is_ascii() => {
+                None if !stored && parts.len() == 4 && parts.is_ascii() => {
                     (number(&parts[..2])?, number(&parts[2..])?, 0)
                 }
                 None => (number(parts)?, 0, 0),
@@ -58,10 +62,12 @@ fn offset(zone: &str) -> Result<i32, TimeError> {
             if seconds > 59 {
                 return Err(TimeError::Range);
             }
-            if hours > 15 || minutes > 59 {
+            if (!stored && hours > 15) || hours > i64::from(i32::MAX) / 3600 || minutes > 59 {
                 return Err(TimeError::Range);
             }
-            return Ok(sign * (hours * 3600 + minutes * 60 + seconds) as i32);
+            let magnitude = i32::try_from(hours * 3600 + minutes * 60 + seconds)
+                .map_err(|_| TimeError::Range)?;
+            return Ok(sign * magnitude);
         }
         _ => return Err(TimeError::Syntax),
     };
@@ -86,6 +92,15 @@ impl Time {
     }
 
     pub fn parse(input: &str, default_east: Option<i32>) -> Result<Self, TimeError> {
+        Self::decode(input, default_east, false)
+    }
+
+    // AT TIME ZONE accepts interval offsets outside the text input range.
+    pub fn from_storage(input: &str, with_zone: bool) -> Result<Self, TimeError> {
+        Self::decode(input, with_zone.then_some(0), true)
+    }
+
+    fn decode(input: &str, default_east: Option<i32>, stored: bool) -> Result<Self, TimeError> {
         let input = input.trim();
         let end = input
             .find(|c: char| !c.is_ascii_digit() && c != ':' && c != '.')
@@ -132,7 +147,9 @@ impl Time {
         if micros > 86_400_000_000 {
             return Err(TimeError::Range);
         }
-        let explicit = (!zone.is_empty()).then(|| offset(zone)).transpose()?;
+        let explicit = (!zone.is_empty())
+            .then(|| offset(zone, stored))
+            .transpose()?;
         Ok(Self {
             micros,
             east: default_east.map(|east| explicit.unwrap_or(east)),

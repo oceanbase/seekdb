@@ -674,6 +674,7 @@ pub(crate) fn cast_array(cast: &Node) -> bool {
 
 /// Syntax only. A name, an asterisk or OVER alone cannot determine prokind.
 pub struct FunctionSyntax<'a> {
+    pub at_local: bool,
     pub qualifiers: &'a [Node],
     pub name: &'a str,
     pub quoted: bool,
@@ -701,6 +702,7 @@ impl Node {
         }
         let (name, qualifiers) = child(call, Kind::CallName)?.children.split_last()?;
         Some(FunctionSyntax {
+            at_local: call.value == 1 && name.text.as_str() == "timezone",
             qualifiers,
             name: name.text.as_str(),
             quoted: name.value != 0,

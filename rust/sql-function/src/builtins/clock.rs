@@ -60,11 +60,8 @@ pub(super) fn parse(input: &str, default_east: Option<i32>) -> Result<Time, Time
 pub(crate) fn extract_clock(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let ty = call.argument_type(1)?.oid();
     let field = call.text(0)?.to_ascii_lowercase();
-    let clock = Time::parse(
-        &call.text(1)?,
-        (ty == Oid::TIME_WITH_TIME_ZONE).then_some(0),
-    )
-    .map_err(|_| FunctionError::InvalidTemporal)?;
+    let clock = Time::from_storage(&call.text(1)?, ty == Oid::TIME_WITH_TIME_ZONE)
+        .map_err(|_| FunctionError::InvalidTemporal)?;
     let east = i64::from(clock.east.unwrap_or(0));
     let seconds = clock.micros % (60 * SECOND);
     let (coefficient, scale) = match field.as_str() {
@@ -132,4 +129,63 @@ pub(crate) fn extract_clock(call: &FunctionCall<'_>) -> Result<ScalarValue, Func
     let value = Decimal::from_signed_bytes(&coefficient.to_be_bytes(), scale)
         .map_err(FunctionError::Decimal)?;
     ScalarValue::decimal(value).map_err(FunctionError::from)
+}
+
+fn zone_error(message: String) -> FunctionError {
+    FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::INVALID_PARAMETER_VALUE,
+        message,
+    )))
+}
+
+fn zone_offset(call: &FunctionCall<'_>) -> Result<i32, FunctionError> {
+    use super::extended::interval;
+    use jiff::tz::TimeZone;
+    use sql_types::postgres::time::fixed_offset;
+    if call.arguments().len() == 1 {
+        return call.context().services.current_time_offset();
+    }
+    let raw = call.text(0)?;
+    if call.argument_type(0)?.oid() == Oid::INTERVAL {
+        let span = interval::parse(&raw)?;
+        if let Some(infinite) = interval::infinity(&span) {
+            return Err(zone_error(format!(
+                "interval time zone \"{infinite}\" must be finite"
+            )));
+        }
+        if span.months != 0 || span.days != 0 {
+            return Err(zone_error(format!(
+                "interval time zone \"{raw}\" must not include months or days"
+            )));
+        }
+        let east = i32::try_from(span.microseconds / SECOND)
+            .map_err(|_| FunctionError::TemporalFieldOverflow)?;
+        east.checked_neg()
+            .ok_or(FunctionError::TemporalFieldOverflow)?;
+        return Ok(east);
+    }
+    let name = raw.trim();
+    if let Ok(east) = fixed_offset(name) {
+        // POSIX zone specifications count hours west of UTC.
+        return Ok(if name.starts_with(['+', '-']) {
+            -east
+        } else {
+            east
+        });
+    }
+    let zone = TimeZone::get(name)
+        .or_else(|_| TimeZone::posix(name))
+        .map_err(|_| zone_error(format!("time zone \"{raw}\" not recognized")))?;
+    call.context().services.transaction_zone_offset(&zone)
+}
+
+pub(crate) fn clock_zone(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let east = zone_offset(call)?;
+    let original = Time::from_storage(&call.text(call.arguments().len() - 1)?, true)
+        .map_err(|_| FunctionError::InvalidTemporal)?;
+    let shifted = Time {
+        micros: (original.utc_micros() + i64::from(east) * SECOND).rem_euclid(86400 * SECOND),
+        east: Some(east),
+    };
+    call.text_result(&shifted.to_string())
 }

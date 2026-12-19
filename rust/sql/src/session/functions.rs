@@ -1191,8 +1191,11 @@ impl ExecutionServices for Calls<'_> {
     }
 
     fn current_time_offset(&self) -> Result<i32, FunctionError> {
-        use values::TimestampTimeZone;
-        Ok(self.clock.offset_at_utc(self.session.transaction_timestamp.div_euclid(1_000_000))?)
+        self.transaction_zone_offset(&self.clock)
+    }
+
+    fn transaction_zone_offset(&self, zone: &dyn values::TimestampTimeZone) -> Result<i32, FunctionError> {
+        Ok(zone.offset_at_utc(self.session.transaction_timestamp.div_euclid(1_000_000))?)
     }
 
     fn date_style(&self) -> sql_types::postgres::DateStyle {
