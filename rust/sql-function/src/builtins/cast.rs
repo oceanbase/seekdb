@@ -320,8 +320,8 @@ fn render(
             .map_or_else(|| n.to_string(), |ty| ty.display_name().into()),
         ScalarValueView::Signed { value: n, .. } if source == Oid::BOOL => (n != 0).to_string(),
         ScalarValueView::Signed { value: n, .. } => n.to_string(),
-        ScalarValueView::Float32 { value: n, .. } => n.to_string(),
-        ScalarValueView::Float64 { value: n, .. } => n.to_string(),
+        ScalarValueView::Float32 { value: n, .. } => sql_types::postgres::FloatText(n).to_string(),
+        ScalarValueView::Float64 { value: n, .. } => sql_types::postgres::FloatText(n).to_string(),
         ScalarValueView::Decimal { value: n, .. } => n.to_sql_text(),
         ScalarValueView::Text {
             bytes, collation, ..

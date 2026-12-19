@@ -2,6 +2,11 @@ id	float4send	float8send
 1	\x3f800001	\x8000000000000000
 2	\x00000001	\x0000000000000001
 3	\x3f400000	\xffefffffffffffff
+x	rendered	bits
+305404.12	305404.12	\x48951f84
+8.999999e+09	8.999999e+09	\x50061c46
+nearest	rendered
+9.999999999999999e+22	9.999999999999999e+22
 zero	nonzero
 t	f
 message	detail	hint	sql_error_code
