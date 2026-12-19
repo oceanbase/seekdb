@@ -277,7 +277,9 @@ impl RowCodec {
         match value {
             // Full non-unique index walks must see nulls last. All signed
             // bounds end at a 16-byte key, even for MAX with the last ID.
-            None if !unique => {
+            // Constraint checks request a logical key without a locator.
+            // A NULL is absent from that key, even for a deferred index.
+            None if !unique && !primary.is_empty() => {
                 let mut encoded = vec![u8::MAX; 16];
                 encoded.extend_from_slice(primary);
                 Ok(Some(encoded))
