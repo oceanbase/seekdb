@@ -21,7 +21,7 @@ pub(crate) use clock::{clock_zone, extract_clock};
 mod comparison;
 mod date_mask;
 pub(crate) use date_mask::to_date;
-mod encoding;
+pub(crate) mod encoding;
 pub(crate) use encoding::{convert_from, convert_to};
 mod uuid;
 pub(crate) use uuid::{uuid_timestamp, uuid_v7, uuid_version};

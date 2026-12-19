@@ -195,6 +195,16 @@ pub(crate) fn overlay(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionEr
     call.text_result(&out)
 }
 
+pub(crate) fn bytea_position(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let bytes = call.value(0)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+    let needle = call.value(1)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+    size_result(if needle.is_empty() {
+        1
+    } else {
+        bytes.windows(needle.len()).position(|v| v == needle).map_or(0, |i| i + 1)
+    })
+}
+
 pub(crate) fn text_position(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let (s, needle) = (call.text(0)?, call.text(1)?);
     size_result(s.find(needle.as_ref()).map_or(0, |i| s[..i].chars().count() + 1))

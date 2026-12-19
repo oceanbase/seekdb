@@ -775,6 +775,7 @@ macro_rules! builtin_procedures {
             IS_NORMALIZED_TEXT_TEXT = 4351: is_normalized(TEXT, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(is_normalized);
             OVERLAY_TEXT_TEXT_INT4_INT4 = 1404: overlay(TEXT, TEXT, INT4, INT4) -> TEXT, null Strict, Immutable, Propagate, scalar(overlay);
             OVERLAY_TEXT_TEXT_INT4 = 1405: overlay(TEXT, TEXT, INT4) -> TEXT, null Strict, Immutable, Propagate, scalar(overlay);
+            POSITION_BYTEA_BYTEA = 2014: position(BYTEA, BYTEA) -> INT4, null Strict, Immutable, Always, scalar(bytea_position);
             POSITION_TEXT_TEXT = 849: position(TEXT, TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(text_position);
             SUBSTRING_TEXT_TEXT = 2073: substring(TEXT, TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(regex_substring);
             SUBSTRING_TEXT_TEXT_TEXT = 2074: substring(TEXT, TEXT, TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(similar_substring);

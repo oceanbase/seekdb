@@ -14,7 +14,7 @@
 
 //! Conversion between the UTF-8 database encoding and external byte strings.
 use crate::{FunctionCall, FunctionError as Error};
-use encoding_rs::EUC_KR;
+use encoding_rs::{EUC_JP, EUC_KR, GB18030};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::postgres::Encoding;
 use values::ScalarValue;
@@ -112,15 +112,52 @@ fn korean(bytes: &[u8]) -> Result<String, Error> {
 pub(crate) fn convert_from(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let src = encoding(call, "source")?;
     let bytes = call.value(0)?.as_bytes()?.ok_or(Error::TypeMismatch)?;
+    call.text_result(&decode_bytes(src, bytes)?)
+}
+
+fn multibyte(src: Encoding, mut bytes: &[u8]) -> Result<String, Error> {
+    let codec = if src == Encoding::EucJp { EUC_JP } else { GB18030 };
+    let mut output = String::with_capacity(bytes.len());
+    while let Some(&first) = bytes.first() {
+        if first.is_ascii() {
+            output.push(char::from(first));
+            bytes = &bytes[1..];
+            continue;
+        }
+        let width = match src {
+            Encoding::EucJp if first == 0x8f => 3,
+            Encoding::Gb18030 if bytes.get(1).is_some_and(u8::is_ascii_digit) => 4,
+            _ => 2,
+        };
+        let code = &bytes[..bytes.len().min(width)];
+        let valid = match (src, code) {
+            (Encoding::EucJp, [0x8e, 0xa1..=0xdf]) => true,
+            (Encoding::EucJp, [0x8f, 0xa1..=0xfe, 0xa1..=0xfe]) => true,
+            (Encoding::EucJp, [0xa1..=0xfe, 0xa1..=0xfe]) => true,
+            (Encoding::Gb18030, [0x81..=0xfe, 0x40..=0x7e | 0x80..=0xfe]) => true,
+            (Encoding::Gb18030, [0x81..=0xfe, b'0'..=b'9', 0x81..=0xfe, b'0'..=b'9']) => true,
+            _ => false,
+        };
+        if !valid { return Err(invalid(src, code)); }
+        let decoded = codec.decode_without_bom_handling_and_without_replacement(code)
+            .ok_or_else(|| unmapped(src, Encoding::Utf8, code))?;
+        output.push_str(&decoded);
+        bytes = &bytes[width..];
+    }
+    Ok(output)
+}
+
+pub fn decode_bytes(src: Encoding, bytes: &[u8]) -> Result<String, Error> {
     if bytes.contains(&0) {
         return Err(invalid(src, &[0]));
     }
     let decoded = match src {
-        Encoding::Utf8 | Encoding::SqlAscii => return call.text_result(utf8(bytes)?),
+        Encoding::Utf8 | Encoding::SqlAscii => utf8(bytes)?.to_owned(),
+        Encoding::EucJp | Encoding::Gb18030 => multibyte(src, bytes)?,
         Encoding::Latin1 => bytes.iter().copied().map(char::from).collect(),
         Encoding::EucKr => korean(bytes)?,
     };
-    call.text_result(&decoded)
+    Ok(decoded)
 }
 
 pub(crate) fn convert_to(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
@@ -128,7 +165,13 @@ pub(crate) fn convert_to(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> 
     if matches!(dst, Encoding::Utf8 | Encoding::SqlAscii) {
         return Ok(call.value(0)?.clone());
     }
-    let input = call.text(0)?;
+    Ok(ScalarValue::binary(encode_text(dst, &call.text(0)?)?.into()))
+}
+
+pub fn encode_text(dst: Encoding, input: &str) -> Result<Vec<u8>, Error> {
+    if matches!(dst, Encoding::Utf8 | Encoding::SqlAscii) {
+        return Ok(input.as_bytes().to_vec());
+    }
     let mut bytes = Vec::with_capacity(input.len());
     for ch in input.chars() {
         if ch.is_ascii() {
@@ -140,6 +183,14 @@ pub(crate) fn convert_to(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> 
         } else {
             let mut raw = [0; 4];
             let s = ch.encode_utf8(&mut raw);
+            if matches!(dst, Encoding::EucJp | Encoding::Gb18030) {
+                let codec = if dst == Encoding::EucJp { EUC_JP } else { GB18030 };
+                let (encoded, _, errors) = codec.encode(s);
+                if !errors {
+                    bytes.extend_from_slice(&encoded);
+                    continue;
+                }
+            }
             if dst == Encoding::EucKr {
                 let (pair, _, errors) = EUC_KR.encode(s);
                 if !errors && valid_pair(&pair) {
@@ -150,5 +201,5 @@ pub(crate) fn convert_to(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> 
             return Err(unmapped(Encoding::Utf8, dst, s.as_bytes()));
         }
     }
-    Ok(ScalarValue::binary(bytes.into()))
+    Ok(bytes)
 }

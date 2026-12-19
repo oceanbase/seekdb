@@ -75,9 +75,11 @@ pub use hash::hash_bytes_extended;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Encoding {
     SqlAscii = 0,
+    EucJp = 1,
     EucKr = 3,
     Utf8 = 6,
     Latin1 = 8,
+    Gb18030 = 39,
 }
 
 impl Encoding {
@@ -86,7 +88,9 @@ impl Encoding {
             .map(|byte| char::from(byte.to_ascii_lowercase())).collect();
         match normalized.as_str() {
             "sqlascii" => Some(Self::SqlAscii),
+            "eucjp" => Some(Self::EucJp),
             "euckr" => Some(Self::EucKr),
+            "gb18030" => Some(Self::Gb18030),
             "utf8" | "unicode" => Some(Self::Utf8),
             "latin1" | "iso88591" => Some(Self::Latin1),
             _ => None,
@@ -96,7 +100,9 @@ impl Encoding {
     pub fn name_of(id: i64) -> &'static str {
         match id {
             0 => "SQL_ASCII",
+            1 => "EUC_JP",
             3 => "EUC_KR",
+            39 => "GB18030",
             6 => "UTF8",
             8 => "LATIN1",
             _ => "",
