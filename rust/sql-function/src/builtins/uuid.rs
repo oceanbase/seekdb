@@ -44,13 +44,13 @@ pub(crate) fn uuid_v7(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionEr
         }
         let micros = i64::try_from(now.as_micros()).map_err(|_| timestamp_range())?;
         let shifted = shift_timestamp(
-            &ScalarValue::bigint(micros),
+            &ScalarValue::bigint(micros - sql_types::postgres::timestamp::UNIX_OFFSET),
             call.value(0)?,
             false,
             call.context().services.time_zone(),
         )?;
         let shifted = shifted.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
-        let micros = u64::try_from(shifted).map_err(|_| timestamp_range())?;
+        let micros = u64::try_from(shifted.checked_add(sql_types::postgres::timestamp::UNIX_OFFSET).ok_or_else(timestamp_range)?).map_err(|_| timestamp_range())?;
         Duration::from_micros(micros) + Duration::from_nanos(u64::from(now.subsec_nanos() % 1000))
     };
     let id = uuid_generator::generate_v7(timestamp).map_err(|e| match e {
@@ -87,5 +87,5 @@ pub(crate) fn uuid_timestamp(call: &FunctionCall<'_>) -> Result<ScalarValue, Fun
         Some(7) => i64::from_be_bytes([0, 0, b[0], b[1], b[2], b[3], b[4], b[5]]) * 1000,
         _ => return Ok(ScalarValue::NULL),
     };
-    Ok(ScalarValue::bigint(micros))
+    Ok(ScalarValue::bigint(micros - sql_types::postgres::timestamp::UNIX_OFFSET))
 }

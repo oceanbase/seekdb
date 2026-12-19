@@ -272,7 +272,7 @@ fn encode_value(
         ScalarValueView::Signed{value:micros,..} if matches!(oid,Oid::TIMESTAMP|Oid::TIMESTAMPTZ)=>{
             let offset = if oid == Oid::TIMESTAMPTZ && format == FieldFormat::Text
                 && values::Temporal::timestamp_infinity(micros).is_none() {
-                let seconds = micros.div_euclid(1_000_000);
+                let seconds = sql_types::postgres::timestamp::unix_seconds(micros);
                 let east = zone.offset_at_utc(seconds).map_err(|_| sql_error::invalid_row())?;
                 Some((east, zone.abbreviation_at_utc(seconds).unwrap_or_default()))
             } else {
@@ -635,7 +635,9 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                 }
                 Type::TIMESTAMPTZ if !binary => {
                     let precision = sql_types::FractionalSecondsPrecision::new(6).unwrap();
-                    let micros = values::Temporal::parse_timestamptz(bytes, precision, zone)
+                    let micros = values::Temporal::parse_timestamp_infinity(bytes).or_else(||
+                        values::Temporal::parse_timestamptz(bytes, precision, zone)
+                            .and_then(sql_types::postgres::timestamp::from_unix))
                         .ok_or_else(|| error(SqlState::INVALID_DATETIME_FORMAT, "invalid timestamptz parameter"))?;
                     Some(ScalarValue::bigint(micros))
                 }
@@ -897,13 +899,7 @@ impl postgres_types::ToSql for Timestamp {
         _: &Type,
         output: &mut bytes::BytesMut,
     ) -> Result<postgres_types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
-        // PostgreSQL counts microseconds from 2000-01-01.
-        let relative = if values::Temporal::timestamp_infinity(self.0).is_some() {
-            self.0
-        } else {
-            self.0.checked_sub(946_684_800_000_000).ok_or("timestamp out of range")?
-        };
-        output.extend_from_slice(&relative.to_be_bytes());
+        output.extend_from_slice(&self.0.to_be_bytes());
         Ok(postgres_types::IsNull::No)
     }
 
@@ -952,9 +948,7 @@ fn temporal_parameter(raw: &[u8], ty: &Type, binary: bool) -> PgWireResult<value
             let value = if Temporal::timestamp_infinity(micros).is_some() {
                 micros
             } else {
-                micros.checked_add(946_684_800_000_000)
-                    .filter(|n| Temporal::timestamp_infinity(*n).is_none())
-                    .ok_or_else(invalid)?
+                sql_types::postgres::timestamp::finite(micros).ok_or_else(invalid)?
             };
             Ok(Temporal::DateTime(Some(value)))
         };
@@ -975,6 +969,11 @@ fn temporal_parameter(raw: &[u8], ty: &Type, binary: bool) -> PgWireResult<value
         DateRepresentation::Epoch,
         FractionalSecondsMode::Round,
     )
+    .and_then(|value| match value {
+        Temporal::DateTime(Some(n)) => sql_types::postgres::timestamp::from_unix(n)
+            .map(|n| Temporal::DateTime(Some(n))),
+        other => Some(other),
+    })
     .ok_or_else(|| {
         error(
             if Temporal::field_overflow(raw) {

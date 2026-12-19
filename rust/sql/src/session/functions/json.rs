@@ -75,12 +75,12 @@ pub(in crate::session) fn json_value(
             return quote(infinity);
         }
         let mut text = if ty == Oid::TIMESTAMPTZ {
-            let offset = clock.offset_at_utc(micros.div_euclid(1_000_000)).map_err(scalar::Error::from)?;
-            let mut text = Temporal::timestamptz_text(micros, offset).ok_or_else(sql_error::invalid_row)?;
+            let offset = clock.offset_at_utc(sql_types::postgres::timestamp::unix_seconds(micros)).map_err(scalar::Error::from)?;
+            let mut text = sql_types::postgres::DateStyle::Iso.timestamp(micros, Some((offset, ""))).ok_or_else(sql_error::invalid_row)?;
             if offset % 3600 == 0 { text.push_str(":00"); }
             text
         } else {
-            Temporal::DateTime(Some(micros)).iso_text().ok_or_else(sql_error::invalid_row)?
+            sql_types::postgres::DateStyle::Iso.timestamp(micros, None).ok_or_else(sql_error::invalid_row)?
         };
         if let Some(at) = text.find(' ') { text.replace_range(at..at + 1, "T"); }
         return quote(&text);

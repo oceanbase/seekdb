@@ -1381,6 +1381,7 @@ impl PhysicalExpr {
                 let offset=if *utc {0} else {context.functions.services.time_zone().map(|zone|zone.offset_at_utc(timestamp.div_euclid(1_000_000))).transpose()?.unwrap_or(0)};
                 let micros=timestamp.checked_add(i64::from(offset)*1_000_000).ok_or(Error::TemporalFieldOverflow)?;
                 let unit=10_i64.pow(6-u32::from(precision.digits()));
+                let micros = sql_types::postgres::timestamp::from_unix(micros).ok_or(Error::TemporalFieldOverflow)?;
                 Ok(ScalarValue::bigint(micros.div_euclid(unit)*unit))
             }
             PhysicalExprKind::MinMax { inputs, greatest, collation } => {

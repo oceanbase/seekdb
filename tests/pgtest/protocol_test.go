@@ -1318,6 +1318,37 @@ func TestDateEpochs(t *testing.T) {
 	}
 }
 
+func TestTimestampEpochs(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "SET TIME ZONE 'UTC'; SET DateStyle TO ISO").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		micros int64
+		wall   string
+		zoned  string
+	}{
+		{-211813488000000000, "4714-11-24 00:00:00 BC", "4714-11-24 00:00:00+00 BC"},
+		{-946684800000000, "1970-01-01 00:00:00", "1970-01-01 00:00:00+00"},
+		{-1, "1999-12-31 23:59:59.999999", "1999-12-31 23:59:59.999999+00"},
+		{0, "2000-01-01 00:00:00", "2000-01-01 00:00:00+00"},
+		{9223371331199999999, "294276-12-31 23:59:59.999999", "294276-12-31 23:59:59.999999+00"},
+		{1<<63 - 1, "infinity", "infinity"},
+		{-1 << 63, "-infinity", "-infinity"},
+	} {
+		raw := binary.BigEndian.AppendUint64(nil, uint64(tc.micros))
+		got := c.ExecParams(ctx, "SELECT $1, $2, $1, $2", [][]byte{raw, raw}, []uint32{1114, 1184}, []int16{1}, []int16{1, 1, 0, 0}).Read()
+		if got.Err != nil || len(got.Rows) != 1 || len(got.Rows[0]) != 4 {
+			t.Fatalf("timestamp %d returned %x, error %v", tc.micros, got.Rows, got.Err)
+		}
+		for i, want := range [][]byte{raw, raw, []byte(tc.wall), []byte(tc.zoned)} {
+			if !bytes.Equal(got.Rows[0][i], want) {
+				t.Fatalf("timestamp %d column %d expected %q, got %q", tc.micros, i, want, got.Rows[0][i])
+			}
+		}
+	}
+}
+
 func TestLineBinary(t *testing.T) {
 	ctx, c := connect(t)
 	const lineOID = 628

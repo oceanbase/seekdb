@@ -307,8 +307,7 @@ fn literal(value: &Datum, ty: Oid, cast: Option<&str>, style: DateStyle) -> Resu
             Oid::DATE => style.format(Temporal::Date(Some((*n).try_into()?))
                 .iso_text()
                 .ok_or(Error::InvalidCatalog)?),
-            Oid::TIMESTAMP => Temporal::DateTime(Some(*n))
-                .iso_text()
+            Oid::TIMESTAMP => sql_types::postgres::DateStyle::Iso.timestamp(*n, None)
                 .ok_or(Error::InvalidCatalog)?,
             _ => n.to_string(),
         },

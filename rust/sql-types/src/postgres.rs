@@ -145,6 +145,7 @@ impl DateStyle {
 }
 
 mod date;
+pub mod timestamp;
 pub use date::Date;
 mod date_input;
 pub use date_input::{DateError, DateOrder, DateValue};

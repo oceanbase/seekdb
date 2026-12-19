@@ -1682,7 +1682,7 @@ fn temporal(literal: &query::Literal) -> Result<String> {
     let scale = literal.return_type.typmod().max(0) as usize;
     let micros = match literal.return_type.oid() {
         Oid::DATE => value.checked_mul(86_400_000_000).ok_or(Error::InvalidCatalog)?,
-        Oid::TIMESTAMP => value,
+        Oid::TIMESTAMP => value.checked_add(sql_types::postgres::timestamp::UNIX_OFFSET).ok_or(Error::InvalidCatalog)?,
         _ => return Err(Error::UnsupportedView),
     };
     let t = values::CalendarDateTime::from_epoch(Some(micros)).ok_or(Error::InvalidCatalog)?;

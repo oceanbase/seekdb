@@ -14,7 +14,7 @@
 
 use crate::builtins::cast::postgres_text as render;
 use crate::{FunctionCall, FunctionError as Error};
-use sql_types::{postgres::Array, Oid};
+use sql_types::{postgres::{timestamp, Array}, Oid};
 use values::{Decimal, ScalarValue, ScalarValueView, Temporal};
 
 pub(super) mod bytea;
@@ -139,7 +139,7 @@ fn apply_extract(
         if field != b"epoch" {
             let local = if source == Oid::TIMESTAMPTZ {
                 let offset = zone
-                    .map(|z| z.offset_at_utc(raw.div_euclid(1_000_000)))
+                    .map(|z| z.offset_at_utc(timestamp::unix_seconds(raw)))
                     .transpose()?
                     .unwrap_or(0);
                 raw.checked_add(i64::from(offset) * 1_000_000)
@@ -147,7 +147,7 @@ fn apply_extract(
             } else {
                 raw
             };
-            let days = local.div_euclid(MICROS_PER_DAY);
+            let days = i64::from(timestamp::date(local).ok_or(Error::TemporalFieldOverflow)?.days());
             // Unix day zero was Thursday. ISO weeks start on Monday.
             return match field.as_slice() {
                 b"hour" => {
@@ -168,7 +168,7 @@ fn apply_extract(
                 _ => Err(unsupported()),
             };
         }
-        i128::from(raw)
+        i128::from(raw) + i128::from(timestamp::UNIX_OFFSET)
     };
     let sign = if micros < 0 { "-" } else { "" };
     let magnitude = micros.unsigned_abs();
@@ -218,29 +218,28 @@ pub(super) fn shift_timestamp(
             continue;
         }
         let offset = zone
-            .map(|z| z.offset_at_utc(utc.div_euclid(1_000_000)))
+            .map(|z| z.offset_at_utc(timestamp::unix_seconds(utc)))
             .transpose()?
             .unwrap_or(0);
         let local = checked(utc.checked_add(i64::from(offset) * 1_000_000))?;
         let next = if months != 0 {
-            let date = sql_types::postgres::Date::from_days(local.div_euclid(DAY) as i32)
+            let date = timestamp::date(local)
                 .and_then(|d| d.add_months(sign * i64::from(months)))
                 .ok_or(Error::TemporalFieldOverflow)?;
-            let midnight = checked(i64::from(date.days()).checked_mul(DAY))?;
+            let midnight = checked(timestamp::midnight(date))?;
             checked(midnight.checked_add(local.rem_euclid(DAY)))?
         } else {
             let delta = checked((sign * i64::from(days)).checked_mul(86_400_000_000))?;
             checked(local.checked_add(delta))?
         };
         let offset = zone
-            .map(|z| z.offset_at_local(next.div_euclid(1_000_000)))
+            .map(|z| z.offset_at_local(timestamp::unix_seconds(next)))
             .transpose()?
             .unwrap_or(0);
         utc = checked(next.checked_sub(i64::from(offset) * 1_000_000))?;
     }
     let result = checked(utc.checked_add(checked(interval.microseconds.checked_mul(sign))?))?;
-    if Temporal::timestamp_infinity(result).is_some()
-        || sql_types::postgres::Date::from_days(result.div_euclid(DAY) as i32).is_none() {
+    if timestamp::finite(result).is_none() {
         return Err(Error::TemporalFieldOverflow);
     }
     Ok(ScalarValue::bigint(result))
@@ -519,7 +518,7 @@ pub(crate) fn clock_timestamp(_call: &FunctionCall<'_>) -> Result<ScalarValue, E
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| Error::TemporalFieldOverflow)?;
     let micros = i64::try_from(elapsed.as_micros()).map_err(|_| Error::TemporalFieldOverflow)?;
-    Ok(ScalarValue::bigint(micros))
+    Ok(ScalarValue::bigint(micros - timestamp::UNIX_OFFSET))
 }
 
 pub(crate) fn random_uuid(_call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
@@ -895,10 +894,8 @@ pub(crate) fn timestamp_difference(call: &FunctionCall<'_>) -> Result<ScalarValu
 
 fn date_midnight(value: &ScalarValue) -> Result<ScalarValue, Error> {
     let days = value.as_i64()?.ok_or(Error::InvalidTemporal)?;
-    Ok(ScalarValue::bigint(
-        days.checked_mul(86_400_000_000)
-            .ok_or(Error::TemporalFieldOverflow)?,
-    ))
+    super::clock::convert_calendar(days, Oid::DATE, &Oid::TIMESTAMP.sql_type(), None)
+        .map(ScalarValue::bigint)
 }
 
 pub(crate) fn date_pl_interval(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {

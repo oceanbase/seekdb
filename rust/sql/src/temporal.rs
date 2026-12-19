@@ -54,7 +54,8 @@ impl TemporalConverter for LiteralConverter {
         }
         let text = std::str::from_utf8(text).map_err(|_| TemporalConversionError::Invalid)?;
         if text.trim().eq_ignore_ascii_case("epoch") {
-            return Ok(TemporalValue::Valid { value: 0, scale: 0 });
+            let value = if kind == TemporalKind::DateTime { -sql_types::postgres::timestamp::UNIX_OFFSET } else { 0 };
+            return Ok(TemporalValue::Valid { value, scale: 0 });
         }
         let (date, clock) = text
             .split_once(' ')
@@ -76,7 +77,7 @@ impl TemporalConverter for LiteralConverter {
                     .split_once('.')
                     .map_or(0, |(_, fraction)| fraction.len().min(6));
                 (
-                    date.and_time(time).and_utc().timestamp_micros(),
+                    date.and_time(time).and_utc().timestamp_micros() - sql_types::postgres::timestamp::UNIX_OFFSET,
                     digits as i16,
                 )
             }

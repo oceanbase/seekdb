@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::{FunctionCall, FunctionError};
+use sql_types::postgres::timestamp;
 use sql_types::{
     postgres::time::{Time, TimeError},
     Oid,
@@ -255,11 +256,11 @@ pub(super) fn relative_time(
     let day = local.div_euclid(DAY) + offset.unwrap_or(0);
     if target == Oid::DATE { return Ok(Some(day)); }
     let wall = if offset.is_some() { day * DAY } else { local };
-    if target == Oid::TIMESTAMP { return Ok(Some(wall)); }
-    if offset.is_none() { return Ok(Some(now)); }
+    if target == Oid::TIMESTAMP { return Ok(timestamp::from_unix(wall)); }
+    if offset.is_none() { return Ok(timestamp::from_unix(now)); }
     let east = services.time_zone().map(|z| z.offset_at_local(wall.div_euclid(SECOND)))
         .transpose()?.unwrap_or(0);
-    Ok(Some(wall - i64::from(east) * SECOND))
+    Ok(timestamp::from_unix(wall - i64::from(east) * SECOND))
 }
 
 pub(super) fn datetime_error(ty: Oid, raw: &str, error: FunctionError) -> FunctionError {
@@ -321,13 +322,13 @@ pub(super) fn convert_calendar(
     result: &sql_types::SqlType,
     zone: Option<&dyn TimestampTimeZone>,
 ) -> Result<i64, FunctionError> {
-    const DAY: i64 = 86_400 * SECOND;
     let target = result.oid();
     let range = FunctionError::TemporalFieldOverflow;
     let mut micros = match (source, raw) {
         (Oid::DATE, n) if n == i64::from(i32::MIN) => i64::MIN,
         (Oid::DATE, n) if n == i64::from(i32::MAX) => i64::MAX,
-        (Oid::DATE, n) => n.checked_mul(DAY).ok_or(range)?,
+        (Oid::DATE, n) => sql_types::postgres::Date::from_days(n as i32)
+            .and_then(timestamp::midnight).ok_or(range)?,
         _ => raw,
     };
     if values::Temporal::timestamp_infinity(micros).is_some() {
@@ -340,7 +341,7 @@ pub(super) fn convert_calendar(
         });
     }
     if let Some(zone) = zone {
-        let seconds = micros.div_euclid(SECOND);
+        let seconds = timestamp::unix_seconds(micros);
         let adjustment = match (source == Oid::TIMESTAMPTZ, target == Oid::TIMESTAMPTZ) {
             (true, false) => zone.offset_at_utc(seconds)?,
             (false, true) => -zone.offset_at_local(seconds)?,
@@ -350,19 +351,14 @@ pub(super) fn convert_calendar(
             .ok_or(FunctionError::TemporalFieldOverflow)?;
     }
     if target == Oid::DATE {
-        let days = micros.div_euclid(DAY);
-        sql_types::postgres::Date::from_days(days as i32).ok_or(FunctionError::TemporalFieldOverflow)?;
-        return Ok(days);
+        let date = timestamp::date(micros).ok_or(FunctionError::TemporalFieldOverflow)?;
+        return Ok(i64::from(date.days()));
     }
     if (0..6).contains(&result.typmod()) {
         let unit = 10_i128.pow(6 - result.typmod() as u32);
-        let epoch = 10_957 * i128::from(DAY);
-        let relative = i128::from(micros) - epoch;
+        let relative = i128::from(micros);
         let rounded = (relative + relative.signum() * (unit / 2)) / unit * unit;
-        micros = i64::try_from(rounded + epoch).map_err(|_| FunctionError::TemporalFieldOverflow)?;
+        micros = i64::try_from(rounded).map_err(|_| FunctionError::TemporalFieldOverflow)?;
     }
-    sql_types::postgres::Date::from_days(micros.div_euclid(DAY) as i32)
-        .filter(|_| values::Temporal::timestamp_infinity(micros).is_none())
-        .ok_or(FunctionError::TemporalFieldOverflow)?;
-    Ok(micros)
+    timestamp::finite(micros).ok_or(FunctionError::TemporalFieldOverflow)
 }

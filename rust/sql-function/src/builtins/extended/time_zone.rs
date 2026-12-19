@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::Error;
+use sql_types::postgres::timestamp;
 use values::{ScalarValue, TimestampTimeZone};
 
 pub(super) fn convert(
@@ -34,7 +35,7 @@ pub(super) fn convert(
     if values::Temporal::timestamp_infinity(micros).is_some() {
         return Ok(ScalarValue::bigint(micros));
     }
-    let seconds = micros.div_euclid(1_000_000);
+    let seconds = timestamp::unix_seconds(micros);
     let offset = if to_local {
         zone.offset_at_utc(seconds)
     } else {
@@ -43,7 +44,7 @@ pub(super) fn convert(
     let delta = i64::from(offset) * 1_000_000;
     let shifted = if to_local { micros.checked_add(delta) } else { micros.checked_sub(delta) }
         .ok_or(Error::TemporalFieldOverflow)?;
-    sql_types::postgres::Date::from_days(shifted.div_euclid(86_400_000_000) as i32)
+    timestamp::finite(shifted)
         .ok_or(Error::TemporalFieldOverflow)?;
     Ok(ScalarValue::bigint(shifted))
 }
@@ -62,7 +63,7 @@ pub(crate) fn truncate(
         return Ok(ScalarValue::bigint(micros));
     }
     let offset = zone
-        .map(|z| z.offset_at_utc(micros.div_euclid(SECOND)))
+        .map(|z| z.offset_at_utc(timestamp::unix_seconds(micros)))
         .transpose()?
         .unwrap_or(0);
     let wall = micros
@@ -79,17 +80,17 @@ pub(crate) fn truncate(
         "minute" | "minutes" | "min" => (floor(60 * SECOND)?, false),
         "hour" | "hours" | "hr" => (floor(3600 * SECOND)?, false),
         "day" | "days" => (floor(DAY)?, true),
-        // 1970-01-01 was a Thursday, three days after the ISO week boundary.
+        // 2000-01-01 was a Saturday, five days after the ISO week boundary.
         "week" | "weeks" => (
             floor(DAY)?
-                .checked_sub((wall.div_euclid(DAY) + 3).rem_euclid(7) * DAY)
+                .checked_sub((wall.div_euclid(DAY) + 5).rem_euclid(7) * DAY)
                 .ok_or(Error::TemporalFieldOverflow)?,
             true,
         ),
         unit @ ("month" | "months" | "quarter" | "quarters" | "year" | "years"
               | "decade" | "decades" | "century" | "centuries" | "millennium" | "millennia") => {
             use sql_types::postgres::Date;
-            let day = Date::from_days(wall.div_euclid(DAY) as i32).ok_or(Error::TemporalFieldOverflow)?;
+            let day = timestamp::date(wall).ok_or(Error::TemporalFieldOverflow)?;
             let (y, m, _) = day.calendar();
             let (year, month) = match unit {
                 "month" | "months" => (y, m),
@@ -100,7 +101,7 @@ pub(crate) fn truncate(
                 _ => (y, 1),
             };
             let first = Date::from_calendar(year, month, 1).ok_or(Error::TemporalFieldOverflow)?;
-            (i64::from(first.days()).checked_mul(DAY).ok_or(Error::TemporalFieldOverflow)?, true)
+            (timestamp::midnight(first).ok_or(Error::TemporalFieldOverflow)?, true)
         }
         _ => {
             return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
@@ -112,7 +113,7 @@ pub(crate) fn truncate(
     // Keep the original side of a DST fold for sub-day units. A calendar
     // boundary may have a different offset from the input instant.
     let offset = if calendar {
-        zone.map(|z| z.offset_at_local(truncated.div_euclid(SECOND)))
+        zone.map(|z| z.offset_at_local(timestamp::unix_seconds(truncated)))
             .transpose()?
             .unwrap_or(0)
     } else {
@@ -121,7 +122,7 @@ pub(crate) fn truncate(
     let shifted = truncated
         .checked_sub(i64::from(offset) * SECOND)
         .ok_or(Error::TemporalFieldOverflow)?;
-    sql_types::postgres::Date::from_days(shifted.div_euclid(86_400_000_000) as i32)
+    timestamp::finite(shifted)
         .ok_or(Error::TemporalFieldOverflow)?;
     Ok(ScalarValue::bigint(shifted))
 }

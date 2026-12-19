@@ -61,7 +61,7 @@ impl PartitionMap {
                             .iso_text()
                             .unwrap_or_default(),
                         Oid::TIMESTAMP => {
-                            values::Temporal::DateTime(Some(*n)).iso_text().unwrap_or_default()
+                            sql_types::postgres::DateStyle::Iso.timestamp(*n, None).unwrap_or_default()
                         }
                         _ => n.to_string(),
                     },

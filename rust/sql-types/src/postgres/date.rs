@@ -131,7 +131,7 @@ impl DateStyle {
         use std::fmt::Write;
         const DAY: i64 = 86_400_000_000;
         let local = micros.checked_add(i64::from(zone.map_or(0, |z| z.0)) * 1_000_000)?;
-        let date = Date::from_days(local.div_euclid(DAY).try_into().ok()?)?;
+        let date = super::timestamp::date(local)?;
         let (year, month, day) = date.calendar();
         let display = if year <= 0 { 1 - year } else { year };
         let time = super::time::Time { micros: local.rem_euclid(DAY), east: None };

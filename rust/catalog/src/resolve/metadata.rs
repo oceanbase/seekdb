@@ -246,6 +246,7 @@ impl Resolver<'_, '_> {
         let wait_start = |since: Option<std::time::SystemTime>| {
             since.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .and_then(|d| i64::try_from(d.as_micros()).ok())
+                .and_then(sql_types::postgres::timestamp::from_unix)
                 .map(ScalarValue::bigint)
                 .unwrap_or(ScalarValue::NULL)
         };

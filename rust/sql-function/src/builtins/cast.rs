@@ -376,7 +376,7 @@ fn render(
             let style = context.map_or(DateStyle::Iso, |ctx| ctx.services.date_style());
             let zone = context.and_then(|ctx| ctx.services.time_zone())
                 .filter(|_| source == Oid::TIMESTAMPTZ);
-            let seconds = n.div_euclid(1_000_000);
+            let seconds = sql_types::postgres::timestamp::unix_seconds(n);
             let name = zone.and_then(|tz| tz.abbreviation_at_utc(seconds)).unwrap_or_default();
             let offset = zone.map(|tz| tz.offset_at_utc(seconds)).transpose()?;
             style.timestamp(n, offset.map(|east| (east, name.as_str())))
@@ -1091,7 +1091,7 @@ fn convert_representation(
                 }
             }
             if literal.trim().eq_ignore_ascii_case("epoch") {
-                return Ok(ScalarValue::bigint(0));
+                return Ok(ScalarValue::bigint(-sql_types::postgres::timestamp::UNIX_OFFSET));
             }
             if target == Oid::TIMESTAMPTZ && literal.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
                 if let Some(iso) = super::clock::english_timestamp(&literal) {
@@ -1148,6 +1148,7 @@ fn convert_representation(
                         zone
                     };
                     return Temporal::parse_timestamptz(literal.as_bytes(), precision, zone)
+                        .and_then(sql_types::postgres::timestamp::from_unix)
                         .map(ScalarValue::bigint)
                         .ok_or(FunctionError::InvalidTemporal);
                 }
@@ -1160,7 +1161,8 @@ fn convert_representation(
                 FractionalSecondsMode::Truncate,
             ) {
                 Some(Temporal::Date(Some(n))) => Ok(ScalarValue::bigint(n.into())),
-                Some(Temporal::DateTime(Some(n))) => Ok(ScalarValue::bigint(n)),
+                Some(Temporal::DateTime(Some(n))) => sql_types::postgres::timestamp::from_unix(n)
+                    .map(ScalarValue::bigint).ok_or(FunctionError::TemporalFieldOverflow),
                 _ if literal.as_bytes().get(4) == Some(&b'-')
                     && literal.as_bytes().get(7) == Some(&b'-') =>
                 {
