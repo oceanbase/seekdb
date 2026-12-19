@@ -618,6 +618,24 @@ fn convert_representation(
     let view = value.view(source_type)?;
     let zone = context.and_then(|ctx| ctx.services.time_zone());
     match target {
+        Oid::TIME | Oid::TIME_WITH_TIME_ZONE if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) => {
+            use sql_types::postgres::{time::Time, timestamp};
+            let value = value.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+            if Temporal::timestamp_infinity(value).is_some() {
+                return Ok(ScalarValue::NULL);
+            }
+            let offset = zone.filter(|_| source == Oid::TIMESTAMPTZ)
+                .map(|tz| tz.offset_at_utc(timestamp::unix_seconds(value)))
+                .transpose()?.unwrap_or(0);
+            // Apply the offset for this instant, including historical DST.
+            let mut time = Time {
+                micros: (value.rem_euclid(timestamp::DAY) + i64::from(offset) * 1_000_000)
+                    .rem_euclid(timestamp::DAY),
+                east: (target == Oid::TIME_WITH_TIME_ZONE).then_some(offset),
+            };
+            time.round_to(result.typmod());
+            Ok(text(time.to_string()))
+        }
         Oid::TIME if source == Oid::INTERVAL => {
             let raw = std::str::from_utf8(view.as_bytes()?.ok_or(FunctionError::TypeMismatch)?)
                 .map_err(|_| FunctionError::InvalidText)?;

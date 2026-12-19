@@ -166,8 +166,11 @@ casts! {
     10172: DATE => TIMESTAMP, Implicit, procedure::TIMESTAMP_DATE;
     10173: DATE => TIMESTAMPTZ, Implicit, procedure::TIMESTAMPTZ_DATE;
     10176: TIMESTAMP => DATE, Assignment, procedure::DATE_TIMESTAMP;
+    10177: TIMESTAMP => TIME, Assignment, procedure::TIME_TIMESTAMP;
     10178: TIMESTAMP => TIMESTAMPTZ, Implicit, procedure::TIMESTAMPTZ_TIMESTAMP;
     10179: TIMESTAMPTZ => DATE, Assignment, procedure::DATE_TIMESTAMPTZ;
+    10180: TIMESTAMPTZ => TIME, Assignment, procedure::TIME_TIMESTAMPTZ;
+    10182: TIMESTAMPTZ => TIME_WITH_TIME_ZONE, Assignment, procedure::TIMETZ_TIMESTAMPTZ;
     10234: JSON => JSONB, Assignment, Oid::INVALID;
     10235: JSONB => JSON, Assignment, Oid::INVALID;
     10181: TIMESTAMPTZ => TIMESTAMP, Assignment, procedure::TIMESTAMP_TIMESTAMPTZ;

@@ -227,6 +227,9 @@ macro_rules! builtin_procedures {
             TIMETZ_NE = 1353: timetz_ne(TIME_WITH_TIME_ZONE, TIME_WITH_TIME_ZONE) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 1551 Ne;
             INTERVAL_TIME = 1370: interval(TIME) -> INTERVAL, null Strict, Immutable, Propagate, scalar(convert);
             TIMETZ_TIME = 2047: timetz(TIME) -> TIME_WITH_TIME_ZONE, null Strict, Stable, Propagate, scalar(convert);
+            TIME_TIMESTAMP = 1316: time(TIMESTAMP) -> TIME, null Strict, Immutable, Always, scalar(convert);
+            TIME_TIMESTAMPTZ = 2019: time(TIMESTAMPTZ) -> TIME, null Strict, Stable, Always, scalar(convert);
+            TIMETZ_TIMESTAMPTZ = 1388: timetz(TIMESTAMPTZ) -> TIME_WITH_TIME_ZONE, null Strict, Stable, Always, scalar(convert);
             TIME_TIMETZ = 2046: time(TIME_WITH_TIME_ZONE) -> TIME, null Strict, Immutable, Propagate, scalar(convert);
             TIME_SCALE = 1968: time(TIME, INT4) -> TIME, null Strict, Immutable, Propagate, scalar(convert);
             TIMETZ_SCALE = 1969: timetz(TIME_WITH_TIME_ZONE, INT4) -> TIME_WITH_TIME_ZONE, null Strict, Immutable, Propagate, scalar(convert);

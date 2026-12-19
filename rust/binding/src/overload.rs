@@ -575,7 +575,7 @@ pub(crate) fn coerce(
             };
             return Err(Diagnostic::error(
                 state,
-                format!("cannot cast type {} to {}", from.name(), to.name()),
+                format!("cannot cast type {} to {}", from.display_name(), to.display_name()),
             )
             .into());
         }
