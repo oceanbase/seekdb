@@ -484,6 +484,11 @@ impl<C: Catalog> Context<'_, C> {
                 } else {
                     routine.result
                 };
+                if proc.variadic_array && (routine.args.len() != operands.len()
+                    || operands.last().and_then(Expr::sql_type).and_then(|ty| ty.base_type().oid().array_element()).is_none())
+                {
+                    return Err(Error::InvalidDefinition);
+                }
                 if !routine.accepts_arity(operands.len())
                     || expected != result.oid()
                     || operands.iter().enumerate().any(|(index, v)| {

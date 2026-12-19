@@ -33,6 +33,7 @@ fn description(oid: Oid) -> CallDescription {
     CallDescription {
         function_oid: oid,
         operator_oid: None,
+        variadic_array: false,
         argument_types: signature.args.iter().map(|oid| oid.sql_type()).collect(),
         return_type: signature.result.sql_type(),
         input_collation: None,
@@ -477,6 +478,7 @@ fn new_functions_use_the_same_interface_regardless_of_session_access() {
         FunctionManager::prepare(CallDescription {
             function_oid: signature.oid,
             operator_oid: None,
+            variadic_array: false,
             argument_types: signature
                 .args
                 .iter()

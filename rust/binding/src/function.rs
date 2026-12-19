@@ -86,11 +86,15 @@ impl<'sql> CallInput<'sql> {
             syntax
                 .arguments
                 .iter()
-                .map(|value| OperandInput::read_operand(value.named_argument().map_or(value, |(_, arg)| arg), context, depth + 1))
+                .map(|node| {
+                    let value = node.variadic_argument().or_else(|| node.named_argument().map(|(_, arg)| arg));
+                    OperandInput::read_operand(value.unwrap_or(node), context, depth + 1)
+                })
                 .collect::<Option<Vec<_>>>()?
         };
         // COALESCE and NULLIF are SQL syntax with special evaluation rules.
         let plain = schema.is_none()
+            && syntax.arguments.last().is_none_or(|arg| arg.variadic_argument().is_none())
             && syntax.filter.is_none()
             && !syntax.quoted
             && !star

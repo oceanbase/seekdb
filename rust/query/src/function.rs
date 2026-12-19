@@ -230,8 +230,10 @@ impl Function {
 /// An operator and a direct call can refer to the same function. Keep both
 /// identities but never persist a Rust implementation tag as catalog data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(into = "(Oid, Option<Oid>)", try_from = "(Oid, Option<Oid>)")]
+#[serde(into = "(Oid, Option<Oid>, bool)", try_from = "(Oid, Option<Oid>, bool)")]
 pub struct ProcedureRef {
+    /// The final argument is one array to expand at execution.
+    pub variadic_array: bool,
     pub oid: Oid,
     pub operator: Option<Oid>,
     pub null_behavior: NullBehavior,
@@ -276,6 +278,7 @@ impl From<Routine> for ProcedureRef {
     fn from(routine: Routine) -> Self {
         Self {
             oid: routine.oid,
+            variadic_array: false,
             operator: routine.operator,
             null_behavior: routine.null_behavior,
             volatility: routine.volatility,
@@ -283,22 +286,25 @@ impl From<Routine> for ProcedureRef {
     }
 }
 
-impl From<ProcedureRef> for (Oid, Option<Oid>) {
+impl From<ProcedureRef> for (Oid, Option<Oid>, bool) {
     fn from(p: ProcedureRef) -> Self {
-        (p.oid, p.operator)
+        (p.oid, p.operator, p.variadic_array)
     }
 }
 
-impl TryFrom<(Oid, Option<Oid>)> for ProcedureRef {
+impl TryFrom<(Oid, Option<Oid>, bool)> for ProcedureRef {
     type Error = &'static str;
 
-    fn try_from((oid, operator): (Oid, Option<Oid>)) -> Result<Self, Self::Error> {
+    fn try_from((oid, operator, variadic_array): (Oid, Option<Oid>, bool)) -> Result<Self, Self::Error> {
         // Only identities are serialized. The codec additionally validates
         // the declaration and operator link against the caller's snapshot.
         let function = routine(oid)
             .filter(|function| function.executable)
             .ok_or("unknown or unsupported procedure OID")?;
-        Ok(Self { operator, ..function.into() })
+        if variadic_array && (operator.is_some() || function.variadic != Oid::ANY) {
+            return Err("invalid variadic procedure");
+        }
+        Ok(Self { operator, variadic_array, ..function.into() })
     }
 }
 

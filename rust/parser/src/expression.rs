@@ -711,6 +711,10 @@ impl Node {
         })
     }
 
+    pub fn variadic_argument(&self) -> Option<&Node> {
+        (self.kind == Kind::VariadicArgument).then(|| &self.children[0])
+    }
+
     pub fn named_argument(&self) -> Option<(&[u8], &Node)> {
         (self.kind == Kind::NamedArgument).then(|| (self.children[0].as_text(), &self.children[1]))
     }

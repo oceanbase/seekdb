@@ -148,7 +148,9 @@ impl codec::Catalog for Resolver<'_, '_> {
             Some(operator) => self.operator_by_oid(operator)?,
             None => self.procedure_by_oid(procedure.oid)?,
         };
-        if ProcedureRef::from(function) != procedure || !function.executable {
+        let identity = ProcedureRef { variadic_array: false, ..procedure };
+        if ProcedureRef::from(function) != identity || !function.executable
+            || (procedure.variadic_array && (function.variadic != Oid::ANY || procedure.operator.is_some())) {
             return Err(Error::InvalidCatalog);
         }
         if function.kind == ProcedureKind::Aggregate {

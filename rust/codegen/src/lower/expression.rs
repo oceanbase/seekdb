@@ -779,6 +779,7 @@ fn prepare(
     let description = CallDescription {
         function_oid: procedure.oid,
         operator_oid: procedure.operator,
+        variadic_array: procedure.variadic_array,
         argument_types,
         return_type,
         input_collation,

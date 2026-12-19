@@ -69,6 +69,7 @@ pub fn test_call<T, const N: usize>(oid: Oid, arguments: [T; N]) -> PhysicalExpr
     let function = FunctionManager::prepare(CallDescription {
         function_oid: oid,
         operator_oid: None,
+        variadic_array: false,
         argument_types: signature.args.iter().map(|argument| argument.sql_type()).collect(),
         return_type: signature.result.sql_type(),
         input_collation: None,

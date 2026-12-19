@@ -1489,7 +1489,18 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                             n => {
                                 let prefix = if self.fields.is_some() || self.pretty || self.show_operators { "" } else { "pg_catalog." };
                                 let name = super::identifier::quote(n.into());
-                                format!("{prefix}{name}({})", self.args(operands)?)
+                                let args = if p.variadic_array {
+                                    let (last, fixed) = operands.split_last().ok_or(Error::InvalidCatalog)?;
+                                    let mut args = fixed.iter().map(|arg| self.sql_argument(arg))
+                                        .collect::<Result<Vec<_>>>()?.join(", ");
+                                    if !fixed.is_empty() { args.push_str(", "); }
+                                    args.push_str("VARIADIC ");
+                                    args.push_str(&self.expr(last)?);
+                                    args
+                                } else {
+                                    self.args(operands)?
+                                };
+                                format!("{prefix}{name}({args})")
                             }
                         }
                     }

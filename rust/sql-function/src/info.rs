@@ -23,6 +23,7 @@ use values::ScalarValue;
 pub struct CallDescription {
     pub function_oid: Oid,
     pub operator_oid: Option<Oid>,
+    pub variadic_array: bool,
     pub argument_types: Box<[SqlType]>,
     pub return_type: SqlType,
     pub input_collation: Option<Oid>,

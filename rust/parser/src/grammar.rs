@@ -770,7 +770,11 @@ peg::parser! {
         }
         rule star() -> Node = start:position!() "*" end:position!() _ {? Node::new(Kind::Star, vec![]).expression(start, end) }
         rule function_argument(level: usize) -> Node
-            = begin:position!() name:ident() ("=>" / ":=") _ value:expr(level) end:position!() {
+            = enabled(mode.postgres) begin:position!() kw("variadic") value:expr(level) !"," {
+                let end = value.end;
+                Node::new(Kind::VariadicArgument, vec![value]).at(begin, end)
+            }
+            / begin:position!() name:ident() ("=>" / ":=") _ value:expr(level) end:position!() {
                 Node::new(Kind::NamedArgument, vec![Node::name(name), value]).at(begin, end)
             }
             / value:expr(level)

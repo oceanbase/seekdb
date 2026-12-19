@@ -54,6 +54,12 @@ impl ScalarEntry {
         let signature = self.signature;
         let arguments = &description.argument_types;
         let variadic = description.operator_oid.is_none() && signature.variadic != Oid::INVALID;
+        if description.variadic_array && (!variadic || signature.variadic != Oid::ANY
+            || arguments.len() != signature.args.len()
+            || arguments.last().and_then(|ty| ty.base_type().oid().array_element()).is_none())
+        {
+            return Err(PrepareError::ArgumentCount);
+        }
         if arguments.len() < signature.args.len()
             || (!variadic && arguments.len() != signature.args.len())
         {

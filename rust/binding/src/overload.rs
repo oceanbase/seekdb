@@ -108,11 +108,17 @@ fn apply_conversion(
     }
 }
 
+enum NoMatch {
+    Name,
+    Arity,
+    Types,
+}
+
 fn resolution_error(
     error: ResolutionError<error::Error>,
     name: CallName<'_>,
     inputs: &[Option<Oid>],
-    name_exists: bool,
+    miss: NoMatch,
 ) -> error::Error {
     let (state, reason) = match error {
         ResolutionError::Catalog(error) => return error,
@@ -141,12 +147,14 @@ fn resolution_error(
         .join(", ");
     let mut report = Diagnostic::error(state, format!("{kind} {name}({types}) {reason}"));
     if state == SqlState::UNDEFINED_FUNCTION {
-        if name_exists {
-            report.detail = Some(format!("No {kind} of that name accepts the given argument types."));
-            report.hint = Some("You might need to add explicit type casts.".into());
-        } else {
-            report.detail = Some(format!("There is no {kind} of that name."));
-        }
+        report.detail = Some(match miss {
+            NoMatch::Name => format!("There is no {kind} of that name."),
+            NoMatch::Arity => format!("No {kind} of that name accepts the given number of arguments."),
+            NoMatch::Types => {
+                report.hint = Some("You might need to add explicit type casts.".into());
+                format!("No {kind} of that name accepts the given argument types.")
+            }
+        });
     }
     report.into()
 }
@@ -157,7 +165,7 @@ fn resolve_operator(
     inputs: &[Option<Oid>],
 ) -> error::Result<ResolvedFunction> {
     let selected = resolve::operator(catalog, symbol, inputs)
-        .map_err(|error| resolution_error(error, CallName::Operator(symbol), inputs, true))?;
+        .map_err(|error| resolution_error(error, CallName::Operator(symbol), inputs, NoMatch::Types))?;
     catalog.require_execute(selected.routine.oid)?;
     Ok(selected)
 }
@@ -1210,9 +1218,16 @@ pub(super) fn bind_function(
         }
     }
     let inputs = values.iter().map(input).collect::<Vec<_>>();
-    let candidates: Vec<_> = catalog.function_candidates(syntax.schema, name, &inputs)?
-        .into_iter().filter(|candidate| {
-            let Candidate::Builtin(routine) = candidate else { return true };
+    let array_arg = syntax.source.last().and_then(parser::Node::variadic_argument);
+    let available = catalog.function_candidates(syntax.schema, name, &inputs)?;
+    let wrong_arity = array_arg.is_some() && available.iter().any(|candidate| {
+        matches!(candidate, Candidate::Builtin(r) if r.variadic != Oid::INVALID && r.args.len() != inputs.len())
+    });
+    let candidates: Vec<_> = available.into_iter().filter(|candidate| {
+            let Candidate::Builtin(routine) = candidate else { return array_arg.is_none() };
+            if array_arg.is_some() && (routine.variadic == Oid::INVALID || routine.args.len() != inputs.len()) {
+                return false;
+            }
             routine.args.iter().zip(&values).all(|(&target, value)| {
                 target != Oid::ANYENUM || value.try_return_type().is_some_and(SqlType::is_named_enum)
             })
@@ -1239,15 +1254,22 @@ pub(super) fn bind_function(
             ).into());
         }
     }
-    let allow_type_name = syntax.scalar_arguments().is_some() && catalog.builtin_namespace(syntax.schema)?;
+    let allow_type_name = array_arg.is_none() && syntax.scalar_arguments().is_some() && catalog.builtin_namespace(syntax.schema)?;
     let has_candidates = !candidates.is_empty();
     let resolved = match resolve::function_candidates(catalog, name, &inputs, allow_type_name, candidates) {
         Ok(resolved) => resolved,
         Err(error) => {
             // The overload search is arity-filtered. Check all arities for the diagnostic.
-            let found = has_candidates || (matches!(error, ResolutionError::Undefined)
-                && !catalog.procedure_oids(syntax.schema, name)?.is_empty());
-            return Err(resolution_error(error, CallName::Function(name), &inputs, found));
+            let miss = if has_candidates || !matches!(error, ResolutionError::Undefined) {
+                NoMatch::Types
+            } else if wrong_arity {
+                NoMatch::Arity
+            } else if catalog.procedure_oids(syntax.schema, name)?.is_empty() {
+                NoMatch::Name
+            } else {
+                NoMatch::Types
+            };
+            return Err(resolution_error(error, CallName::Function(name), &inputs, miss));
         }
     };
     let selected = match resolved {
@@ -1278,6 +1300,13 @@ fn apply_signature(
     source: &[parser::Node],
 ) -> error::Result<BoundCall> {
     let proc = selected.routine;
+    let array_arg = source.last().and_then(parser::Node::variadic_argument);
+    if let Some(arg) = array_arg {
+        if values.last().and_then(Expr::sql_type).and_then(|ty| ty.base_type().oid().array_element()).is_none() {
+            return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH, "VARIADIC argument must be an array")
+                .at_offset(arg.span().start).into());
+        }
+    }
     crate::type_rules::explicit_collation(&values)?;
     let array_type =
         proc.args
@@ -1374,9 +1403,12 @@ fn apply_signature(
         ProcedureKind::Aggregate => BoundCall::Aggregate(proc, arguments, result_type),
         ProcedureKind::Window => BoundCall::Window(proc, arguments),
         ProcedureKind::Function => BoundCall::Scalar(Expr::Call {
-            function: proc.into(),
+            function: Function::Procedure(query::ProcedureRef {
+                variadic_array: array_arg.is_some(),
+                ..proc.into()
+            }),
             sql: None,
-            nullable: nullable(proc, &arguments),
+            nullable: array_arg.is_some() || nullable(proc, &arguments),
             operands: arguments.into(),
             return_type: result_type,
         }),
