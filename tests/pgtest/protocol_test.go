@@ -179,6 +179,18 @@ func TestPortalLifetime(t *testing.T) {
 	exchange("parse bind ROLLBACK T", &pgproto3.Parse{Query: "ROLLBACK TO SAVEPOINT a"}, &pgproto3.Bind{}, run, sync)
 	exchange("bind row=7 SELECT 1 T", bind, run, sync)
 	exchange("ROLLBACK I", rollback)
+	// Both the executing unnamed portal and a previously bound named portal
+	// are visible during the statement. Closing all removes the idle one.
+	count := &pgproto3.Parse{Name: "live", Query: "SELECT count(*) FROM pg_cursors"}
+	countBind := &pgproto3.Bind{PreparedStatement: "live"}
+	exchange("BEGIN T", begin)
+	exchange("parse bind T", count, named, sync)
+	exchange("bind row=2 SELECT 1 T", countBind, run, sync)
+	exchange("CLOSE CURSOR ALL T", &pgproto3.Query{String: "CLOSE ALL"})
+	exchange("bind row=1 SELECT 1 T", countBind, run, sync)
+	exchange("34000 E", runNamed, sync)
+	exchange("ROLLBACK I", rollback)
+	exchange("bind row=1 SELECT 1 I", countBind, run, sync)
 }
 
 // Multica's SetIssueMetadataKey uses an extended-protocol UPDATE RETURNING.
