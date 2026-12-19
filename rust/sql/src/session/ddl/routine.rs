@@ -697,7 +697,19 @@ impl Session {
                     ddl::ExpressionUse::Assignment(result.clone()),
                 )?
             };
-            query::FunctionBody::Expression(Box::new(expr))
+            // Stored scalar expressions have a closed builtin call graph.
+            // SQL bodies invoking another user routine must rebind its name
+            // at invocation, just like a SELECT with a FROM clause.
+            fn invokes_routine(expr: &query::Expr) -> bool {
+                matches!(expr, query::Expr::Call { sql: Some(_), .. }) || expr.any_child(invokes_routine)
+            }
+            if !body.plpgsql && !body.standard && !body.returns_set && result.builtin().is_some()
+                && invokes_routine(&expr)
+            {
+                query::FunctionBody::SqlQuery { result: result.oid() }
+            } else {
+                query::FunctionBody::Expression(Box::new(expr))
+            }
         };
         let volatility = match body.volatility {
             parser::FunctionVolatility::Immutable => Volatility::Immutable,
