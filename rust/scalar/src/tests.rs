@@ -733,6 +733,7 @@ fn membership_and_case_convert_only_the_floating_comparison_pairs() {
         signed(2),
         signed(0),
         Node::In {
+            index: None,
             input: 0,
             members: vec![1, 2],
             operator: PreparedComparison::Native(Comparison::Eq, None),
