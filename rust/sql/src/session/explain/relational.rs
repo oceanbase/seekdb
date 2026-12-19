@@ -99,6 +99,10 @@ pub(super) enum Terms {
         outer: Vec<String>,
         inner: Vec<String>,
     },
+    PlainAggregate {
+        source: Range,
+        filters: Vec<String>,
+    },
     Groups {
         source: Range,
         keys: Vec<String>,
@@ -296,6 +300,13 @@ impl Terms {
                     outer,
                     inner,
                 })
+            }
+            [entry] if !verbose && q.having.is_empty() && q.grouping.as_ref().is_none_or(|g| g.keys.is_empty()) => {
+                let source = Range::new(entry)?;
+                let filters = q.filter.iter()
+                    .map(|p| term(&Expr::Predicate(Box::new(p.clone())), false))
+                    .collect::<Option<_>>()?;
+                Some(Self::PlainAggregate { source, filters })
             }
             [l] if q.grouping.is_some() && verbose && q.filter.is_empty() => {
                 let g = q.grouping.as_ref()?;
@@ -538,6 +549,30 @@ impl Terms {
                         "{pad}      ->  {}",
                         right.scan(access, rhs, verbose)?
                     ));
+                }
+            }
+            Self::PlainAggregate { source, filters } => {
+                let Node::Aggregate { input, keys, sets, .. } = node else { return None };
+                if !keys.is_empty() || sets.len() > 1 {
+                    return None;
+                }
+                let mut child = input.as_ref();
+                while let Node::Projection { input, .. } = child {
+                    child = input;
+                }
+                if let Node::Filter { input, .. } = child {
+                    if filters.is_empty() { return None; }
+                    child = input;
+                } else if !filters.is_empty() {
+                    return None;
+                }
+                let scan = source.scan(access, base(child)?, false)?;
+                lines.push("Aggregate".into());
+                lines.push(format!("  ->  {scan}"));
+                match filters.as_slice() {
+                    [] => {}
+                    [term] => lines.push(format!("        Filter: {term}")),
+                    _ => lines.push(format!("        Filter: ({})", filters.join(" AND "))),
                 }
             }
             Self::Groups {

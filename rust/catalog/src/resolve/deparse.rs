@@ -1425,7 +1425,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                 }
                 Function::DomainCast(_) | Function::EnumCast(_) | Function::RecordInput(_) | Function::Cast | Function::CatalogCast { .. } => {
-                    if let (true, Some(output), [Expr::Literal(l)]) = (self.pretty, self.resolver.literal_output, operands.as_ref()) {
+                    if let (true, Some(output), [Expr::Literal(l)]) = (self.pretty || self.plan_aliases.is_some(), self.resolver.literal_output, operands.as_ref()) {
                         if let Some(s) = output(result.oid(), utf8(&l.bytes)?) {
                             let ty = self.resolver.format_type(result.oid(), Some(result.typmod()))?;
                             return Ok(format!("'{s}'::{ty}"));

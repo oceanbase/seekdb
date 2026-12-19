@@ -438,6 +438,7 @@ fn expand_interval_clock(input: &str) -> Result<String, FunctionError> {
 /// Use the same input routines for deparsed constants and executed casts.
 pub fn literal_output(ty: Oid, input: &str, interval_style: &str) -> Option<String> {
     match ty {
+        Oid::UUID => Some(sql_types::postgres::parse_uuid(input.as_bytes())?.to_string()),
         Oid::INTERVAL => {
             let value = parse_interval(input).ok()?;
             if let Some(s) = super::extended::interval::infinity(&value) { return Some(s.into()); }
