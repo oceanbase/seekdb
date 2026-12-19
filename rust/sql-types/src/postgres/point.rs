@@ -20,13 +20,13 @@ use std::fmt;
 pub struct Point(pub f64, pub f64);
 
 #[derive(Debug, Clone, Copy)]
-pub enum PointError {
+pub enum PointError<'a> {
     Syntax,
-    Range,
+    Range(&'a str),
 }
 
 impl Point {
-    pub fn parse(raw: &str) -> Result<Self, PointError> {
+    pub fn parse(raw: &str) -> Result<Self, PointError<'_>> {
         let raw = raw.trim();
         let pair = match raw.strip_prefix('(') {
             Some(s) => s.strip_suffix(')').ok_or(PointError::Syntax)?,
@@ -37,10 +37,10 @@ impl Point {
     }
 }
 
-fn coordinate(raw: &str) -> Result<f64, PointError> {
+fn coordinate(raw: &str) -> Result<f64, PointError<'_>> {
     let value = raw.parse::<f64>().map_err(|_| PointError::Syntax)?;
     if value.is_infinite() && !raw.trim_start_matches(['+', '-']).starts_with(['I', 'i']) {
-        return Err(PointError::Range);
+        return Err(PointError::Range(raw));
     }
     if value == 0.0
         && raw
@@ -48,7 +48,7 @@ fn coordinate(raw: &str) -> Result<f64, PointError> {
             .next()
             .is_some_and(|m| m.bytes().any(|d| matches!(d, b'1'..=b'9')))
     {
-        return Err(PointError::Range);
+        return Err(PointError::Range(raw));
     }
     Ok(value)
 }
@@ -66,7 +66,7 @@ pub struct Circle {
 }
 
 impl Circle {
-    pub fn parse(raw: &str) -> Result<Self, PointError> {
+    pub fn parse(raw: &str) -> Result<Self, PointError<'_>> {
         let input = raw.trim();
         let body = if let Some(rest) = input.strip_prefix('<') {
             rest.strip_suffix('>').ok_or(PointError::Syntax)?
@@ -110,7 +110,7 @@ pub enum Geometry {
 }
 
 impl Geometry {
-    pub fn parse(raw: &str, ty: super::Oid) -> Result<Self, PointError> {
+    pub fn parse(raw: &str, ty: super::Oid) -> Result<Self, PointError<'_>> {
         use super::Oid;
         let mut body = raw.trim();
         let open = body.starts_with('[');

@@ -693,8 +693,8 @@ peg::parser! {
                 / enabled(parts.len()!=1 || parts[0].quoted || !(mode.postgres && matches!(parts[0].text.as_str(),
                     "substring" | "numeric" | "decimal" | "dec" | "varchar" | "bit" | "float" |
                     "int" | "integer" | "smallint" | "bigint" | "boolean" | "real" | "time" | "timestamp" | "interval"))
-                    && (mode.postgres || !["array_agg","group_concat","listagg"].iter().any(|name| parts[0].text.eq_ignore_ascii_case(name)))
-                    && !["row","match","score","point","json_query","json_value","trim","position","weight_string","char","character","array","map",
+                    && (mode.postgres || !["array_agg","group_concat","listagg","point"].iter().any(|name| parts[0].text.eq_ignore_ascii_case(name)))
+                    && !["row","match","score","json_query","json_value","trim","position","weight_string","char","character","array","map",
                     "array_map","array_filter","array_first","array_sortby","vector_distance","vector_similarity","get_format","cast","convert",
                     "date_add","date_sub","adddate","subdate","timestampadd","timestampdiff","extract"]
                     .iter().any(|name| parts[0].text.eq_ignore_ascii_case(name)))
@@ -776,7 +776,7 @@ peg::parser! {
                     "(" _ left:expr(level) "," _ right:expr(level) metric:("," _ value:vector_metric() { value })? ")" {
                     let mut result=Node::callable(kind,vec![left,right]);result.children.extend(metric);result
                 }
-                / kw("point") "(" _ x:expr(level) "," _ y:expr(level) ")" { Node::callable(Kind::Point,vec![x,y]) }
+                / enabled(!mode.postgres) kw("point") "(" _ x:expr(level) "," _ y:expr(level) ")" { Node::callable(Kind::Point,vec![x,y]) }
             ) end:position!() _ {? value.expression(start,end) }
         rule charset_literal() -> Node = start:position!() charset:((kw("_utf8") / kw("_utf8mb4") / kw("_utf8mb3")) { "utf8mb4" } / kw("_binary") { "binary" })
             value:(string() / binary_literal()) {

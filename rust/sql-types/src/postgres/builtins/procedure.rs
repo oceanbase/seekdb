@@ -1005,6 +1005,9 @@ macro_rules! builtin_procedures {
             LOWER_MULTIRANGE = 4235: lower(ANY_MULTIRANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
             UPPER_MULTIRANGE = 4236: upper(ANY_MULTIRANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
 
+            CONSTRUCT_POINT = 1440: point(FLOAT8, FLOAT8) -> POINT, null Strict, Immutable, Propagate, scalar(construct_point);
+            LSEG_CONSTRUCT = 993: lseg(POINT, POINT) -> LSEG, null Strict, Immutable, Propagate, scalar(construct_segment);
+
             // Additional overloads used during operator resolution
             CIRCLE_CENTER = 1472: circle_center(CIRCLE) -> POINT, null Strict, Immutable, Propagate, scalar(circle_center);
             CIRCLE_OVERLAP = 1459: circle_overlap(CIRCLE, CIRCLE) -> BOOL, null Strict, Immutable, Propagate, scalar(circle_overlap), operator 1513 "&&";

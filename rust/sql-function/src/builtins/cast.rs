@@ -131,6 +131,17 @@ pub fn postgres_input(
     input_value(None, value, &result)
 }
 
+fn geometry_input_error(error: sql_types::postgres::PointError<'_>) -> FunctionError {
+    use sql_types::postgres::PointError;
+    match error {
+        PointError::Syntax => FunctionError::InvalidText,
+        PointError::Range(token) => FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+            format!(r#""{token}" is out of range for type double precision"#),
+        ))),
+    }
+}
+
 fn input_failure(ty: Oid, value: &str, reason: IntegerError) -> FunctionError {
     use sql_error::{Diagnostic, SqlState};
     let name = ty.display_name();
@@ -652,10 +663,7 @@ fn convert_representation(
         Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON => {
             let geometry =
                 sql_types::postgres::Geometry::parse(&render(context, view, source)?, target)
-                    .map_err(|err| match err {
-                        sql_types::postgres::PointError::Syntax => FunctionError::InvalidText,
-                        sql_types::postgres::PointError::Range => FunctionError::FloatOutOfRange,
-                    })?;
+                    .map_err(geometry_input_error)?;
             Ok(text(geometry.to_string()))
         }
         Oid::INTERVAL => {
@@ -679,18 +687,12 @@ fn convert_representation(
         }
         Oid::CIRCLE => {
             let circle = sql_types::postgres::Circle::parse(&render(context, view, source)?)
-                .map_err(|e| match e {
-                    sql_types::postgres::PointError::Syntax => FunctionError::InvalidText,
-                    sql_types::postgres::PointError::Range => FunctionError::FloatOutOfRange,
-                })?;
+                .map_err(geometry_input_error)?;
             Ok(text(circle.to_string()))
         }
         Oid::POINT => {
             let point = sql_types::postgres::Point::parse(&render(context, view, source)?)
-                .map_err(|e| match e {
-                    sql_types::postgres::PointError::Syntax => FunctionError::InvalidText,
-                    sql_types::postgres::PointError::Range => FunctionError::FloatOutOfRange,
-                })?;
+                .map_err(geometry_input_error)?;
             Ok(text(point.to_string()))
         }
         Oid::MONEY => {

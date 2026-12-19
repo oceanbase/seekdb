@@ -13,8 +13,22 @@
 // limitations under the License.
 
 use crate::{FunctionCall, FunctionError};
-use sql_types::postgres::{Circle, Point};
+use sql_types::postgres::{Circle, Geometry, Point};
 use values::ScalarValue;
+
+pub(crate) fn construct_point(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let coordinate = |index| call.value(index)?.as_float()?.ok_or(FunctionError::TypeMismatch);
+    Ok(super::cast::text(Point(coordinate(0)?, coordinate(1)?).to_string()))
+}
+
+fn point(call: &FunctionCall<'_>, index: usize) -> Result<Point, FunctionError> {
+    Point::parse(&call.text(index)?).map_err(|_| FunctionError::InvalidText)
+}
+
+pub(crate) fn construct_segment(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let segment = Geometry::Segment([point(call, 0)?, point(call, 1)?]);
+    Ok(super::cast::text(segment.to_string()))
+}
 
 fn circle(call: &FunctionCall<'_>, index: usize) -> Result<Circle, FunctionError> {
     Circle::parse(&call.text(index)?).map_err(|_| FunctionError::InvalidText)
@@ -29,8 +43,7 @@ pub(crate) fn circle_overlap(call: &FunctionCall<'_>) -> Result<ScalarValue, Fun
 }
 
 pub(crate) fn point_ne(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let point = |index| Point::parse(&call.text(index)?).map_err(|_| FunctionError::InvalidText);
-    let (a, b) = (point(0)?, point(1)?);
+    let (a, b) = (point(call, 0)?, point(call, 1)?);
     let equal = |x: f64, y: f64| x == y || (x - y).abs() <= 1e-6;
     Ok(ScalarValue::boolean(!equal(a.0, b.0) || !equal(a.1, b.1)))
 }
@@ -52,7 +65,7 @@ fn crossing(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
 }
 
 fn intersection(call: &FunctionCall<'_>, close: bool) -> Result<Option<Point>, FunctionError> {
-    use sql_types::{Oid, postgres::Geometry};
+    use sql_types::Oid;
     let path = |index| {
         let Geometry::Path { closed, mut points } = Geometry::parse(&call.text(index)?, Oid::PATH)
             .map_err(|_| FunctionError::InvalidText)? else {
