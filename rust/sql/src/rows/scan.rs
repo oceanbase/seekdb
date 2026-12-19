@@ -60,6 +60,7 @@ impl Access<'_> {
                 VirtualSource::System(SystemView::PreparedStatements) => {
                     crate::session::prepared::rows(self.prepared.ok_or_else(sql_error::invalid_row)?)
                 }
+                VirtualSource::System(SystemView::CopyProgress) => self.instance.backends.copy_rows(settings),
                 VirtualSource::System(SystemView::Activity) => {
                     let waiting = self.instance.engine().lock_waiting_clients();
                     self.instance.backends.rows(&waiting, settings)

@@ -456,6 +456,38 @@ func TestCopyPartitions(t *testing.T) {
 	}
 }
 
+func TestCopyErrors(t *testing.T) {
+	var notices []string
+	ctx, c := connectNotices(t, func(_ *pgconn.PgConn, n *pgconn.Notice) {
+		notices = append(notices, n.Message)
+	})
+	if _, err := c.Exec(ctx, "CREATE TEMP TABLE converted (i int, j int)").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	query := "COPY converted FROM STDIN (ON_ERROR ignore, REJECT_LIMIT 1)"
+	tag, err := c.CopyFrom(ctx, strings.NewReader("2\t3\n\n4\t5\n"), query)
+	if err != nil || tag.String() != "COPY 2" || !slices.Equal(notices, []string{"1 row was skipped due to data type incompatibility"}) {
+		t.Fatalf("ignore %s %v %v", tag, err, notices)
+	}
+	_, err = c.CopyFrom(ctx, strings.NewReader("6\t7\nx\t1\n8\ty\n"), query)
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.Code != "22P02" || pg.Message != "skipped more than REJECT_LIMIT (1) rows due to data type incompatibility" {
+		t.Fatalf("limit %#v", err)
+	}
+	_, err = c.CopyFrom(ctx, strings.NewReader("x\t1\textra\n"), query)
+	if !errors.As(err, &pg) || pg.Code != "22P04" {
+		t.Fatalf("excess fields %#v", err)
+	}
+	tag, err = c.CopyFrom(ctx, strings.NewReader("9\ty\n"), "COPY converted FROM STDIN (ON_ERROR set_null)")
+	if err != nil || tag.String() != "COPY 1" {
+		t.Fatalf("set null %v %v", tag, err)
+	}
+	results, err := c.Exec(ctx, "SELECT i,j FROM converted ORDER BY i; SELECT count(*) FROM pg_stat_progress_copy WHERE pid=pg_backend_pid()").ReadAll()
+	if err != nil || len(results) != 2 || len(results[0].Rows) != 3 || string(results[0].Rows[2][0]) != "9" || results[0].Rows[2][1] != nil || string(results[1].Rows[0][0]) != "0" {
+		t.Fatalf("import results %v %v", results, err)
+	}
+}
+
 func TestCopyQuery(t *testing.T) {
 	ctx, c := connect(t)
 	if _, err := c.Exec(ctx, "BEGIN; CREATE TABLE returning_copy (id int, label text)").ReadAll(); err != nil {

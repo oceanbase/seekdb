@@ -129,6 +129,13 @@ system_views! {
         ("from_sql", Oid::BOOL, false), ("generic_plans", Oid::INT8, false),
         ("custom_plans", Oid::INT8, false),
     ];
+    CopyProgress 12360 "pg_stat_progress_copy" 12362 11 [
+        ("pid", Oid::INT4, false), ("datid", Oid::OID, false), ("datname", Oid::NAME, false),
+        ("relid", Oid::OID, true), ("command", Oid::TEXT, true), ("type", Oid::TEXT, true),
+        ("bytes_processed", Oid::INT8, true), ("bytes_total", Oid::INT8, true),
+        ("tuples_processed", Oid::INT8, true), ("tuples_excluded", Oid::INT8, true),
+        ("tuples_skipped", Oid::INT8, true),
+    ];
     Activity 12083 "pg_stat_activity" 12085 11 [
         ("datid", Oid::OID, false), ("datname", Oid::NAME, false), ("pid", Oid::INT4, false),
         ("usesysid", Oid::OID, false), ("usename", Oid::NAME, false),

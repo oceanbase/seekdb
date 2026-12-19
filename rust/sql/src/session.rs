@@ -192,12 +192,13 @@ pub struct Notice {
     pub state: sql_error::SqlState,
     pub message: String,
     pub detail: Option<String>,
+    pub context: Option<String>,
     pub position: Option<usize>,
 }
 
 impl Notice {
     fn new(severity: &'static str, state: sql_error::SqlState, message: String) -> Self {
-        Self { severity, state, message, detail: None, position: None }
+        Self { severity, state, message, detail: None, context: None, position: None }
     }
 }
 

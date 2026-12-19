@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Options, TableCopy, csv};
+use super::{Options, TableCopy, csv, options::OnError};
+use super::super::{Session, Notice};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::postgres::Oid;
 use std::io::{BufRead, Write};
@@ -22,11 +23,14 @@ pub(super) fn read_rows(
     copy: &TableCopy,
     resolver: catalog::Resolver<'_, '_>,
     source: &mut impl BufRead,
+    session: &Session,
+    progress: &super::CopyActivity,
     mut insert: impl FnMut(&[ScalarValue]) -> error::Result<()>,
 ) -> error::Result<u64> {
     let mut line = Vec::new();
     let mut values = Vec::with_capacity(copy.fields.len());
     let mut count = 0;
+    let mut errors = 0u64;
     let options = &copy.options;
     let mut number = 0u64;
     loop {
@@ -37,6 +41,7 @@ pub(super) fn read_rows(
         if options.csv {
             csv::complete_record(options, source, &mut line)?;
         }
+        progress.advance(line.len(), 0, 0, 0);
         if line.last() == Some(&b'\n') {
             line.pop();
         }
@@ -76,9 +81,20 @@ pub(super) fn read_rows(
             if options.match_header { check_header(copy, &line)?; }
             continue;
         }
-        count += 1;
         values.clear();
-        if let Err(error) = parse(copy, resolver, &line, &mut values) {
+        let mut failed = false;
+        let mut soft_error = |name: &str, raw: &[u8]| {
+            failed = true;
+            if options.verbose {
+                let action = if options.on_error == OnError::Ignore { "skipping row" } else { "setting to null" };
+                let mut notice = Notice::new("NOTICE", SqlState::SUCCESSFUL_COMPLETION, format!(
+                    r#"{action} due to data type incompatibility at line {number} for column "{name}": "{}""#,
+                    String::from_utf8_lossy(raw)));
+                notice.context = Some(format!("COPY {}", copy.table.target().name()));
+                session.notices.borrow_mut().push(notice);
+            }
+        };
+        if let Err(error) = parse(copy, resolver, &line, &mut values, &mut soft_error) {
             let mut diagnostic = error.downcast::<Diagnostic>()?;
             let location = format!("COPY {}, line {}", copy.table.target().name(), number);
             let context = diagnostic
@@ -88,6 +104,20 @@ pub(super) fn read_rows(
             diagnostic.context = Some(format!("{location}{context}"));
             return Err(diagnostic.into());
         }
+        if failed {
+            errors += 1;
+            if options.on_error == OnError::Ignore {
+                progress.advance(0, 0, 0, 1);
+                if let Some(limit) = options.reject_limit.filter(|limit| errors > *limit) {
+                    let mut report = Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
+                        format!("skipped more than REJECT_LIMIT ({limit}) rows due to data type incompatibility"));
+                    report.context = Some(format!(r#"COPY {}, line {number}: """#, copy.table.target().name()));
+                    return Err(report.into());
+                }
+                continue;
+            }
+        }
+        count += 1;
         if let Err(error) = insert(&values) {
             // Preserve non-SQL failures for transaction retry and recovery.
             let mut diagnostic = error.downcast::<Diagnostic>()?;
@@ -101,6 +131,16 @@ pub(super) fn read_rows(
             });
             return Err(diagnostic.into());
         }
+    }
+    if errors > 0 && !options.silent {
+        let message = if options.on_error == OnError::Ignore {
+            let rows = if errors == 1 { "row was" } else { "rows were" };
+            format!("{errors} {rows} skipped due to data type incompatibility")
+        } else {
+            let rows = if errors == 1 { "row" } else { "rows" };
+            format!("in {errors} {rows}, columns were set to null due to data type incompatibility")
+        };
+        session.function_notice(message);
     }
     Ok(count)
 }
@@ -153,20 +193,30 @@ fn parse(
     resolver: catalog::Resolver<'_, '_>,
     line: &[u8],
     values: &mut Vec<ScalarValue>,
+    soft_error: &mut impl FnMut(&str, &[u8]),
 ) -> error::Result<()> {
     let mut rest = Some(line);
     if copy.fields.is_empty() && line.is_empty() {
         return Ok(());
     }
+    // Extra fields are detected by tokenization. A missing field only
+    // matters if conversion reaches it before an earlier input error.
+    let mut decoded = Vec::with_capacity(copy.fields.len());
+    for _ in &copy.fields {
+        let Some(input) = rest.take() else { break };
+        let (end, data) = read_field(&copy.options, input);
+        decoded.push((&input[..end], data));
+        rest = input.get(end + 1..);
+    }
+    if rest.is_some() {
+        return Err(Diagnostic::error(SqlState::BAD_COPY_FILE_FORMAT,
+            "extra data after last expected column").into());
+    }
+    let mut decoded = decoded.into_iter();
     for field in &copy.fields {
         let name = || String::from_utf8_lossy(&copy.table.target().columns()[field.slot].name);
-        let input = rest.take().ok_or_else(|| {
-            Diagnostic::error(
-                SqlState::BAD_COPY_FILE_FORMAT,
-                format!("missing data for column \"{}\"", name()),
-            )
-        })?;
-        let (end, mut data) = read_field(&copy.options, input);
+        let (raw, mut data) = decoded.next().ok_or_else(|| Diagnostic::error(
+            SqlState::BAD_COPY_FILE_FORMAT, format!(r#"missing data for column "{}""#, name())))?;
         if copy.options.csv {
             if data.is_none() && field.force_not_null {
                 data = Some(copy.options.null.clone());
@@ -174,8 +224,6 @@ fn parse(
                 data = None;
             }
         }
-        rest = input.get(end + 1..);
-        let raw = &input[..end];
         if let Some(data) = data {
             let text = String::from_utf8(data)
                 .ok()
@@ -195,33 +243,35 @@ fn parse(
                 ));
                 diagnostic
             };
-            if field.logical.is_named_enum() {
-                let member = match binding::catalog::enum_input(resolver, &field.logical, &text) {
-                    Ok(member) => member,
-                    Err(error) => return Err(annotate(error.downcast::<Diagnostic>()?).into()),
-                };
-                values.push(ScalarValue::named_enum(&field.logical, member).map_err(scalar::Error::from)?);
-                continue;
-            }
-            let value = scalar::postgres_input(text, field.ty, field.logical.typmod()).map_err(|error| {
-                annotate(match error {
-                    scalar::Error::Function(report) => *report,
-                    _ => Diagnostic::error(
-                        SqlState::INVALID_TEXT_REPRESENTATION,
-                        format!("invalid input syntax for type {ty}: \"{}\"", String::from_utf8_lossy(raw)),
-                    ),
+            let converted = if field.logical.is_named_enum() {
+                binding::catalog::enum_input(resolver, &field.logical, &text).and_then(|member| {
+                    Ok(ScalarValue::named_enum(&field.logical, member).map_err(scalar::Error::from)?)
                 })
-            })?;
+            } else {
+                scalar::postgres_input(text, field.ty, field.logical.typmod()).map_err(|error| {
+                    match error {
+                        scalar::Error::Function(report) => error::Error::from(*report),
+                        _ => Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
+                            format!("invalid input syntax for type {ty}: \"{}\"", String::from_utf8_lossy(raw))).into(),
+                    }
+                })
+            };
+            let value = match converted {
+                Ok(value) => value,
+                Err(error) => {
+                    let report = error.downcast::<Diagnostic>()?;
+                    if copy.options.on_error == OnError::Stop || !report.state.code().starts_with("22") {
+                        return Err(annotate(report).into());
+                    }
+                    soft_error(&name(), raw);
+                    if copy.options.on_error == OnError::Ignore { return Ok(()); }
+                    ScalarValue::NULL
+                }
+            };
             values.push(value);
         } else {
             values.push(ScalarValue::NULL);
         }
-    }
-    if rest.is_some() {
-        return Err(Diagnostic::error(
-            SqlState::BAD_COPY_FILE_FORMAT,
-            "extra data after last expected column",
-        ).into());
     }
     Ok(())
 }

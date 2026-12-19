@@ -15,6 +15,7 @@
 mod csv;
 mod options;
 use options::Options;
+use crate::system_view::CopyActivity;
 mod text;
 
 use super::{Reply, Session, TransactionCommand, trigger::Target, write::ViewRows};
@@ -99,17 +100,19 @@ impl TableCopy {
     fn consume<W: executor::StatementWriter<Error = error::Error>>(
         &self, resolver: catalog::Resolver<'_, '_>, source: &mut impl BufRead, writer: &mut W, target: &W::Storage,
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
+        session: &Session, progress: &CopyActivity,
     ) -> error::Result<u64> {
         let Some(WriteOperation::Insert { rows, .. }) = &self.insert else {
             return Err(sql_error::invalid_row());
         };
         let mut count = 0;
-        text::read_rows(self, resolver, source, |values| {
+        text::read_rows(self, resolver, source, session, progress, |values| {
             let (_, written) = executor::execute_insert(rows, values, writer, target, eval, control,
                 |writer, row| {
                     if let Some(predicate) = &self.predicate {
                         let test = predicate.evaluate_with_values(row, &[], eval)?;
                         if test.as_i64().map_err(scalar::Error::from)? != Some(1) {
+                            progress.advance(0, 0, 1, 0);
                             return Ok(false);
                         }
                     }
@@ -121,6 +124,7 @@ impl TableCopy {
                     let table = self.table.target();
                     crate::diagnostic::with_assignment_columns(e, table.name(), table.columns())
                 })?;
+            progress.advance(0, written, 0, 0);
             count += written;
             Ok(())
         })?;
@@ -195,13 +199,15 @@ fn bind_flags(options: &Options, fields: &mut [Field], names: &[&[u8]]) -> error
     Ok(())
 }
 
-fn emit_record(sink: &mut impl CopyOutput, encoding: Encoding, bytes: &[u8]) -> error::Result<()> {
+fn emit_record(sink: &mut impl CopyOutput, encoding: Encoding, bytes: &[u8], progress: &CopyActivity, data: bool) -> error::Result<()> {
     if matches!(encoding, Encoding::Utf8 | Encoding::SqlAscii) {
         sink.record(bytes)?;
+        progress.advance(bytes.len(), data.into(), 0, 0);
     } else {
         let encoded = sql_function::conversion::encode_text(encoding, std::str::from_utf8(bytes)?)
             .map_err(scalar::Error::from)?;
         sink.record(&encoded)?;
+        progress.advance(encoded.len(), data.into(), 0, 0);
     }
     Ok(())
 }
@@ -401,8 +407,10 @@ impl Session {
         let Operation::Table(copy) = copy.operation else { return Err(sql_error::invalid_row()) };
         let (count, changes) =
             self.with_statement(implicit, |session, access, writer, control, pending| {
+                let total = if copy.path.is_some() { source.seek(std::io::SeekFrom::End(0))? } else { 0 };
                 source.rewind()?;
                 let target = copy.table.target();
+                let progress = CopyActivity::start(&session.backend_activity, target.oid().0, true, copy.path.is_some(), total);
                 let _active = session.use_relation(target.oid());
                 writer.details.clone_from(&copy.details);
                 let functions = super::functions::Calls::new(session, access);
@@ -414,13 +422,13 @@ impl Session {
                 let mut after = super::trigger::AfterQueue::default();
                 after.begin(writer, target, &events, pending)?;
                 let count = functions.evaluate(|eval| match target {
-                    Target::Table(table) => copy.consume(access.resolver()?, source, &mut writer.direct(), table, eval, control),
+                    Target::Table(table) => copy.consume(access.resolver()?, source, &mut writer.direct(), table, eval, control, session, &progress),
                     Target::View(view) => {
                         let mut rows = ViewRows {
                             action: None,
                             writer, access, checks: &[], eval, control, old: None, captured: &[],
                         };
-                        copy.consume(access.resolver()?, source, &mut rows, view, eval, control)
+                        copy.consume(access.resolver()?, source, &mut rows, view, eval, control, session, &progress)
                     }
                 })?;
                 after.submit(writer, target, &events, pending)?;
@@ -438,14 +446,15 @@ impl Session {
                 Operation::Query(query) => return self.export_query(query, sink),
             };
             let table = copy.table.stored()?;
+            let progress = CopyActivity::start(&self.backend_activity, table.oid().0, false, copy.path.is_some(), 0);
             let access = self.read_access()?;
             let mut bytes = Vec::new();
             let output = &mut bytes;
             let mut count = 0;
-            if copy.options.force_array { sink.record(b"[\n")?; }
+            if copy.options.force_array { emit_record(sink, copy.options.encoding, b"[\n", &progress, false)?; }
             if copy.options.header != 0 {
                 text::write_header(&copy.options, copy.fields.iter().map(|f| table.codec().columns()[f.slot].name.as_slice()), output)?;
-                emit_record(sink, copy.options.encoding, output)?;
+                emit_record(sink, copy.options.encoding, output, &progress, false)?;
                 output.clear();
             }
             let functions = super::functions::Calls::new(self, &access);
@@ -473,12 +482,12 @@ impl Session {
                     } else {
                         text::write_row(&copy.fields, &copy.options, row.values(), output)?;
                     }
-                    emit_record(sink, copy.options.encoding, output)?;
+                    emit_record(sink, copy.options.encoding, output, &progress, true)?;
                     output.clear();
                     count += 1;
                 }
             }
-            if copy.options.force_array { sink.record(b"]\n")?; }
+            if copy.options.force_array { emit_record(sink, copy.options.encoding, b"]\n", &progress, false)?; }
             sink.flush()?;
             Ok(CopySummary { columns: copy.fields.len(), rows: count, leading_notices: Vec::new() })
         })();
@@ -493,11 +502,12 @@ impl Session {
     }
 
     fn export_query(&mut self, copy: QueryCopy, sink: &mut impl CopyOutput) -> error::Result<CopySummary> {
+        let progress = CopyActivity::start(&self.backend_activity, 0, false, copy.path.is_some(), 0);
         let clock = self.statement_clock();
         let mut fields = None;
         let mut count = 0;
         let mut bytes = Vec::new();
-        if copy.options.force_array { sink.record(b"[\n")?; }
+        if copy.options.force_array { emit_record(sink, copy.options.encoding, b"[\n", &progress, false)?; }
         let mut emit = |columns: &[crate::SelectColumn], rows: Vec<Vec<values::ScalarValue>>, names: super::ObjectNames<'_>| {
             let output = &mut bytes;
             if fields.is_none() {
@@ -515,7 +525,7 @@ impl Session {
                 bind_flags(&copy.options, &mut schema, &names)?;
                 if copy.options.header != 0 {
                     text::write_header(&copy.options, columns.iter().map(|c| c.name.as_slice()), output)?;
-                    emit_record(sink, copy.options.encoding, output)?;
+                    emit_record(sink, copy.options.encoding, output, &progress, false)?;
                     output.clear();
                 }
                 fields = Some(schema);
@@ -539,7 +549,7 @@ impl Session {
                 } else {
                     text::write_row(schema, &copy.options, &row, output)?;
                 }
-                emit_record(sink, copy.options.encoding, output)?;
+                emit_record(sink, copy.options.encoding, output, &progress, true)?;
                 output.clear();
                 count += 1;
             }
@@ -555,7 +565,7 @@ impl Session {
             let (_, notices) = self.write(crate::WriteSource { node, source, settings }, None, &mut emit)?;
             notices
         };
-        if copy.options.force_array { sink.record(b"]\n")?; }
+        if copy.options.force_array { emit_record(sink, copy.options.encoding, b"]\n", &progress, false)?; }
         sink.flush()?;
         Ok(CopySummary {
             columns: fields.ok_or_else(sql_error::invalid_row)?.len(),

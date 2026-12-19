@@ -33,7 +33,56 @@ struct StatementStatus {
 #[derive(Default)]
 pub(crate) struct BackendActivity {
     status: Mutex<StatementStatus>,
+    copy: Mutex<Option<CopyStatus>>,
     pub(crate) sleeping: AtomicBool,
+}
+
+#[derive(Default)]
+struct CopyStatus {
+    relation: u32,
+    input: bool,
+    file: bool,
+    total: u64,
+    bytes: u64,
+    processed: u64,
+    excluded: u64,
+    skipped: u64,
+}
+
+/// A new attempt starts with empty counters. The final values stay visible
+/// during AFTER triggers and are removed on every statement exit.
+pub(crate) struct CopyActivity(Option<Arc<BackendActivity>>);
+
+impl CopyActivity {
+    pub(crate) fn start(
+        backend: &Option<Arc<BackendActivity>>, relation: u32, input: bool, file: bool, total: u64,
+    ) -> Self {
+        if let Some(active) = backend {
+            *active.copy.lock().unwrap() = Some(CopyStatus {
+                relation, input, file, total, ..Default::default()
+            });
+        }
+        Self(backend.clone())
+    }
+
+    pub(crate) fn advance(&self, bytes: usize, processed: u64, excluded: u64, skipped: u64) {
+        if let Some(active) = &self.0 {
+            if let Some(status) = active.copy.lock().unwrap().as_mut() {
+                status.bytes += bytes as u64;
+                status.processed += processed;
+                status.excluded += excluded;
+                status.skipped += skipped;
+            }
+        }
+    }
+}
+
+impl Drop for CopyActivity {
+    fn drop(&mut self) {
+        if let Some(active) = &self.0 {
+            *active.copy.lock().unwrap() = None;
+        }
+    }
 }
 
 pub(crate) struct QueryActivity(Arc<BackendActivity>);
@@ -84,6 +133,25 @@ impl Backends {
 
     pub(crate) fn remove(&self, pid: i32) {
         self.0.lock().unwrap().remove(&pid);
+    }
+
+    pub(crate) fn copy_rows(&self, settings: &variables::SessionSettings) -> Vec<Vec<ScalarValue>> {
+        self.0.lock().unwrap().iter().filter_map(|(&pid, backend)| {
+            let activity = backend.activity.copy.lock().unwrap();
+            let status = activity.as_ref()?;
+            let mut row = vec![ScalarValue::bigint(pid.into()), ScalarValue::bigint(backend.database.0.into()),
+                text(&backend.database.1)];
+            if settings.superuser() || settings.current_role() == backend.user.0.0 {
+                row.push(ScalarValue::bigint(status.relation.into()));
+                row.push(text(if status.input { "COPY FROM" } else { "COPY TO" }));
+                row.push(text(if status.file { "FILE" } else { "PIPE" }));
+                row.extend([status.bytes, status.total, status.processed, status.excluded, status.skipped]
+                    .into_iter().map(|n| ScalarValue::bigint(n as i64)));
+            } else {
+                row.resize(11, ScalarValue::NULL);
+            }
+            Some(row)
+        }).collect()
     }
 
     pub(crate) fn rows(

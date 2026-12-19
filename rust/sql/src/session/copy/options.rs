@@ -53,7 +53,14 @@ impl Columns {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum OnError { Stop, Ignore, SetNull }
+
 pub(super) struct Options {
+    pub on_error: OnError,
+    pub reject_limit: Option<u64>,
+    pub verbose: bool,
+    pub silent: bool,
     pub csv: bool,
     pub json: bool,
     pub force_array: bool,
@@ -174,9 +181,11 @@ impl Options {
         let force_array = args.contains_key("force_array") && flag(&word("force_array", "true"))
             .ok_or_else(|| invalid("force_array requires a Boolean value"))?;
         if force_array && !json { return Err(invalid("COPY FORCE_ARRAY can only be used with JSON mode")); }
+        let mut reject_limit = None;
         if args.contains_key("reject_limit") {
             let limit = word("reject_limit", "").parse::<i64>().map_err(|_| invalid("invalid reject limit"))?;
             if limit <= 0 { return Err(invalid(format!("REJECT_LIMIT ({limit}) must be greater than zero"))); }
+            reject_limit = Some(limit as u64);
             if on_error != "ignore" { return Err(invalid("COPY REJECT_LIMIT requires ON_ERROR to be set to IGNORE")); }
         }
         let byte = |name: &str, default: u8| match raw(name) {
@@ -205,10 +214,16 @@ impl Options {
         }
         let freeze = args.contains_key("freeze") && flag(&word("freeze", "true"))
             .ok_or_else(|| invalid("freeze requires a Boolean value"))?;
-        if binary || on_error != "stop" || ["default", "convert_selectively"].iter().any(|name| args.contains_key(name)) {
+        if binary || ["default", "convert_selectively"].iter().any(|name| args.contains_key(name)) {
             return Err(sql_error::unsupported());
         }
         Ok(Self {
+            on_error: match on_error.as_str() {
+                "ignore" => OnError::Ignore, "set_null" => OnError::SetNull, _ => OnError::Stop,
+            },
+            reject_limit,
+            verbose: word("log_verbosity", "default") == "verbose",
+            silent: word("log_verbosity", "default") == "silent",
             csv, json, header, match_header, force_array, freeze, delimiter, quote, escape, null: null.to_vec(),
             force_quote: Columns::parse(args.get("force_quote"))?,
             force_null: Columns::parse(args.get("force_null"))?,
