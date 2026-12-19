@@ -197,6 +197,7 @@ Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 oid	0	0	26	4	0	-1	0
 datname	0	0	19	64	0	-1	0
 datdba	0	0	26	4	0	-1	0
+datistemplate	0	0	16	1	0	-1	0
 datallowconn	0	0	16	1	0	-1	0
 dattablespace	0	0	26	4	0	-1	0
 encoding	0	0	23	4	0	-1	0
@@ -206,7 +207,7 @@ datctype	0	0	25	-1	0	-1	0
 datlocale	0	0	25	-1	0	-1	0
 daticurules	0	0	25	-1	0	-1	0
 datacl	0	0	1034	-1	0	-1	0
-oid	datname	datdba	datallowconn	dattablespace	encoding	datlocprovider	datcollate	datctype	datlocale	daticurules	datacl
+oid	datname	datdba	datistemplate	datallowconn	dattablespace	encoding	datlocprovider	datcollate	datctype	datlocale	daticurules	datacl
 pg_db_role_setting
 Column	Table OID	Column ID	Type OID	Length	Max length	Type modifier	Format
 setdatabase	0	0	26	4	0	-1	0
