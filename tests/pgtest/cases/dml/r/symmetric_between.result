@@ -1,0 +1,21 @@
+?column?	?column?	?column?
+t	f	f
+?column?	?column?
+NULL	NULL
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on span_points
+        Filter: ((n < '2018-10-30'::date) OR (n > '2019-10-30'::date))
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on span_points
+        Filter: (((n >= '2019-10-30'::date) AND (n <= '2018-10-30'::date)) OR ((n >= '2018-10-30'::date) AND (n <= '2019-10-30'::date)))
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on span_points
+        Filter: (((n < '2019-10-30'::date) OR (n > '2018-10-30'::date)) AND ((n < '2018-10-30'::date) OR (n > '2019-10-30'::date)))
+n	?column?	?column?
+2018-10-30	t	f
+2019-10-30	t	f
+2020-10-30	f	t
+NULL	NULL	NULL

@@ -1175,9 +1175,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 let subject = self.expr(subject)?;
                 let low = format!("{subject} {} {}", self.comparison_symbol(operators[0].operator)?, self.expr(lower)?);
                 let high = format!("{subject} {} {}", self.comparison_symbol(operators[1].operator)?, self.expr(upper)?);
-                let bounds = if self.pretty { format!("({low} AND {high})") }
-                    else { format!("(({low}) AND ({high}))") };
-                format!("{}{bounds}", not(*negated))
+                // NOT BETWEEN already carries the strict < and > operators.
+                let join = if *negated { "OR" } else { "AND" };
+                if self.pretty { format!("({low} {join} {high})") }
+                    else { format!("(({low}) {join} ({high}))") }
             }
             Membership { subject, values, negated, .. } => {
                 format!("({} {}IN ({}))", self.expr(subject)?, not(*negated), self.args(values)?)

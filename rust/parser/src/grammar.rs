@@ -234,7 +234,7 @@ enum Tail {
     Compare(String, Node, usize),
     Like(bool, bool, Node, Option<Node>),
     SoundsLike(Node),
-    Between(bool, Node, Node),
+    Between(bool, bool, Node, Node),
     In(bool, Node, usize, usize),
     Member(Node, usize),
     ArrayMember(Node, usize),
@@ -300,7 +300,11 @@ impl Tail {
                 };
                 Node::binary_operands(op.into(),children).expression(start,end)
             },
-            Tail::Between(negated, low, high) => { let end=high.end; Node::new(Kind::Between, vec![value, low, high]).value(u64::from(negated)).expression(start, end) },
+            Tail::Between(negated, symmetric, low, high) => {
+                let end = high.end;
+                Node::new(Kind::Between, vec![value, low, high])
+                    .value(u64::from(negated) | (u64::from(symmetric) << 1)).expression(start, end)
+            },
             Tail::In(negated, right, pos, end) => {
                 let mut node = Node::new(Kind::In, vec![value, right]).value(u64::from(negated));
                 node.operator = Some(Operator::Membership(pos));
@@ -1219,7 +1223,9 @@ peg::parser! {
         rule predicate_tail(level: usize) -> Tail
             = kw("sounds") kw("like") right:simple_expr(level) { Tail::SoundsLike(right) }
             / kw("member") kw("of")? "(" _ value:simple_expr(level+1) ")" end:position!() _ { Tail::Member(value,end) }
-            / negated:kw("not")? tail:(kw("between") low:bit_or(level) kw("and") high:predicate(level+1) { Tail::Between(false, low, high) }
+            / negated:kw("not")? tail:(kw("between")
+                  symmetric:(enabled(mode.postgres) flag:(kw("symmetric") { true } / kw("asymmetric") { false }) { flag })?
+                  low:bit_or(level) kw("and") high:predicate(level+1) { Tail::Between(false, symmetric.unwrap_or(false), low, high) }
                 / insensitive:(kw("like") { false } / enabled(mode.postgres) kw("ilike") { true })
                   right:simple_expr(level) escape:(kw("escape") value:simple_expr(level) { value })? {
                     let mut escape = escape;
@@ -1231,7 +1237,7 @@ peg::parser! {
                 / pos:position!() (kw("regexp") / kw("rlike")) right:bit_or(level) { Tail::Compare("regexp".into(),right,pos) }
                 / pos:position!() kw("in") "(" _ values:(query:select(level+1) &")" { query } / values:expr_list(level+1) { Node::new(Kind::ExprList, values) }) ")" end:position!() _ { Tail::In(false, values, pos, end) })
                 { match tail {
-                    Tail::Between(_, low, high) => Tail::Between(negated.is_some(), low, high),
+                    Tail::Between(_, symmetric, low, high) => Tail::Between(negated.is_some(), symmetric, low, high),
                     Tail::In(_, values, pos, end) => Tail::In(negated.is_some(), values, pos, end),
                     Tail::Like(_, insensitive, right, escape) => Tail::Like(negated.is_some(), insensitive, right, escape),
                     Tail::Compare(op, right, pos) => Tail::Compare(if negated.is_some() { "not regexp".into() } else { op },right,pos),

@@ -289,7 +289,12 @@ impl Node {
 }
 
 pub fn predicate_negated(expression: &Node) -> bool {
-    expression.value != 0
+    if expression.kind == Kind::Between { expression.value & 1 != 0 } else { expression.value != 0 }
+}
+
+pub fn between_symmetric(expression: &Node) -> bool {
+    let node = expression.unparenthesized();
+    node.kind == Kind::Between && node.value & 2 != 0
 }
 pub fn predicate_subject(expression: &Node) -> &Node {
     &expression.children[0]

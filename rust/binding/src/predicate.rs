@@ -191,7 +191,7 @@ pub(crate) enum PredicateInput<'sql> {
     },
     Logical(LogicalOperator, Vec<(OperandInput<'sql>, usize)>),
     Not(OperandInput<'sql>, usize),
-    Between([OperandInput<'sql>; 3], bool),
+    Between([OperandInput<'sql>; 3], bool, bool),
     Membership(OperandInput<'sql>, Vec<OperandInput<'sql>>, bool),
     Exists(&'sql Node),
     QueryComparison(Comparison, OperandInput<'sql>, &'sql Node, bool, Option<usize>),
@@ -245,7 +245,7 @@ impl<'sql> PredicateInput<'sql> {
         if let Some((subject, lower, upper, negated)) = node.between_expression() {
             return Some(Self::Between(
                 [read(subject)?, read(lower)?, read(upper)?],
-                negated,
+                negated, parser::expression::between_symmetric(node),
             ));
         }
         if let Some((subject, values, negated)) = node.membership_list() {
@@ -279,7 +279,7 @@ impl<'sql> PredicateInput<'sql> {
             Self::Compare(_, operands, _) => operands.iter().any(test),
             Self::Like { operands, escape, .. } => operands.iter().any(&test) || escape.iter().any(test),
             Self::Logical(_, operands) => operands.iter().any(|(arg, _)| test(arg)),
-            Self::Between(operands, _) => operands.iter().any(test),
+            Self::Between(operands, ..) => operands.iter().any(test),
             Self::Membership(subject, values, _) => test(subject) || values.iter().any(test),
             Self::Exists(_) => false,
             Self::QueryComparison(_, subject, _, _, _) => test(subject),
@@ -491,7 +491,7 @@ impl<'sql> PredicateInput<'sql> {
                 };
                 return Ok(Predicate::like(operands, escape, *negated, *binary_pattern, *insensitive, context));
             }
-            Self::Between([subject, lower, upper_input], negated) => {
+            Self::Between([subject, lower, upper_input], negated, symmetric) => {
                 let mut subject = bind!(subject);
                 let mut lower = bind!(lower);
                 let [first, second] = if *negated {
@@ -500,6 +500,23 @@ impl<'sql> PredicateInput<'sql> {
                     [Comparison::Ge, Comparison::Le]
                 };
                 let (upper, operators, comparison_types) = if let Some(catalog) = parameters.builtins() {
+                    if *symmetric {
+                        let upper = bind!(upper_input);
+                        // Each direction resolves its own comparison operators. This
+                        // also preserves SQL three-valued logic with NULL bounds.
+                        let pair = |lo: Expr, hi: Expr| -> error::Result<Expr> {
+                            let a = catalog_comparison(catalog, first, subject.clone(), lo)?;
+                            let b = catalog_comparison(catalog, second, subject.clone(), hi)?;
+                            Ok(Expr::Predicate(Box::new(Predicate::Logical {
+                                operator: if *negated { LogicalOperator::Or } else { LogicalOperator::And },
+                                operands: vec![Expr::Predicate(Box::new(a)), Expr::Predicate(Box::new(b))],
+                            })))
+                        };
+                        return Ok(Some(Predicate::Logical {
+                            operator: if *negated { LogicalOperator::And } else { LogicalOperator::Or },
+                            operands: vec![pair(lower.clone(), upper.clone())?, pair(upper, lower)?],
+                        }));
+                    }
                     // Bare literals have no type until placed in a comparison.
                     // Each occurrence receives the type chosen for its bound.
                     if matches!(subject, Expr::Null)
