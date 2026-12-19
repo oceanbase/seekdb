@@ -1027,6 +1027,8 @@ macro_rules! builtin_procedures {
 
             // Additional overloads used during operator resolution
             ISCLOSED = 1430: isclosed(PATH) -> BOOL, null Strict, Immutable, Propagate, scalar(path_closure);
+            LINE_EQ = 1492: line_eq(LINE, LINE) -> BOOL, null Strict, Immutable, Propagate, scalar(line_eq), operator 1616 Eq;
+            LINE_CONSTRUCT_PP = 1493: line(POINT, POINT) -> LINE, null Strict, Immutable, Propagate, scalar(construct_line);
             ISOPEN = 1431: isopen(PATH) -> BOOL, null Strict, Immutable, Propagate, scalar(path_closure);
             PCLOSE = 1433: pclose(PATH) -> PATH, null Strict, Immutable, Propagate, scalar(path_closure);
             POPEN = 1434: popen(PATH) -> PATH, null Strict, Immutable, Propagate, scalar(path_closure);

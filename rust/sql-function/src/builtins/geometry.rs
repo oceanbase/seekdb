@@ -171,3 +171,21 @@ pub(crate) fn circle_compare(call: &FunctionCall<'_>) -> Result<ScalarValue, Fun
         _ => return Err(FunctionError::InvalidProgram),
     }))
 }
+
+pub(crate) fn construct_line(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    use sql_types::postgres::{Line, PointError};
+    let line = Line::through(point(call, 0)?, point(call, 1)?).map_err(|err| match err {
+        PointError::InvalidLine(message) => FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::INVALID_PARAMETER_VALUE, message,
+        ))),
+        _ => super::cast::geometry_input_error(err),
+    })?;
+    Ok(super::cast::text(line.to_string()))
+}
+
+pub(crate) fn line_eq(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    use sql_types::postgres::Line;
+    let line = |i| Line::parse(&call.text(i)?).map_err(super::cast::geometry_input_error);
+    let equal = line(0)?.equivalent(line(1)?).map_err(super::cast::geometry_input_error)?;
+    Ok(ScalarValue::boolean(equal))
+}

@@ -161,6 +161,7 @@ enum TextOutput {
     Json,
     Network,
     Geometry,
+    Line,
     Clock,
     Interval,
     Snapshot,
@@ -180,6 +181,7 @@ impl ColumnEncoding {
             Oid::INTERVAL => TextOutput::Interval,
             Oid::PG_SNAPSHOT => TextOutput::Snapshot,
             Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES => TextOutput::TextOnly,
+            Oid::LINE => TextOutput::Line,
             Oid::POINT => TextOutput::Point,
             _ if base.record_element().is_some() || base.record_fields().is_some() || base.is_composite() => TextOutput::TextOnly,
             oid if oid.array_element().is_some() => TextOutput::Array,
@@ -286,6 +288,10 @@ fn encode_value(
                     let value = sql_types::postgres::Network::parse(text, oid == Oid::CIDR)
                         .ok_or_else(sql_error::invalid_row)?;
                     encoder.encode_field(&super::catalog_value::NetworkField(value))
+                }
+                TextOutput::Line => {
+                    let line = sql_types::postgres::Line::parse(text).map_err(|_| sql_error::invalid_row())?;
+                    encoder.encode_field(&super::catalog_value::LineField(line))
                 }
                 TextOutput::Geometry => {
                     let geometry = sql_types::postgres::Geometry::parse(text, oid).map_err(|_| sql_error::invalid_row())?;
@@ -395,7 +401,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
             let value = match pg_type {
                 // Use the SQL input functions for text so range and syntax errors
                 // have the same SQLSTATE as casts and COPY.
-                Type::POINT | Type::MONEY | Type::PG_SNAPSHOT | Type::INTERVAL if !binary => {
+                Type::LINE | Type::POINT | Type::MONEY | Type::PG_SNAPSHOT | Type::INTERVAL if !binary => {
                     Some(text_parameter(ty.oid(), bytes)?)
                 }
                 Type::BOOL_ARRAY | Type::NUMERIC_ARRAY | Type::UUID_ARRAY | Type::TID_ARRAY | Type::INT8_ARRAY | Type::INT4_ARRAY | Type::INT2_ARRAY
@@ -453,6 +459,14 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                             .ok_or_else(|| error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type uuid"))?
                     };
                     Some(ScalarValue::binary(id.as_bytes().as_slice().into()))
+                }
+                Type::LINE => {
+                    let ([a, b, c], []) = bytes.as_chunks::<8>() else {
+                        return Err(error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid input for line"));
+                    };
+                    let line = sql_types::postgres::Line::new([*a, *b, *c].map(f64::from_be_bytes))
+                        .map_err(|message| error(SqlState::INVALID_BINARY_REPRESENTATION, message))?;
+                    Some(ScalarValue::binary(line.to_string().into_bytes().into()))
                 }
                 Type::POINT => {
                     let ([x, y], []) = bytes.as_chunks::<8>() else {

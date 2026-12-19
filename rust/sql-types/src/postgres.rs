@@ -139,7 +139,7 @@ mod money;
 mod point;
 mod float;
 pub use float::FloatText;
-pub use point::{Circle, Geometry, Point, PointError};
+pub use point::{Circle, Geometry, Line, Point, PointError};
 mod network;
 pub use network::Network;
 pub use money::Money;
@@ -232,6 +232,7 @@ types! {
     TABLE_AM_HANDLER = 269, "table_am_handler", 4, catalog_only;
     INDEX_AM_HANDLER = 325, "index_am_handler", 4, catalog_only;
     POINT = 600, "point", 16;
+    LINE = 628, "line", 24;
     LSEG = 601, "lseg", 32;
     PATH = 602, "path", -1;
     BOX = 603, "box", 32;
@@ -490,7 +491,7 @@ impl Oid {
         match self {
             Self::UNKNOWN => "X",
             _ if self.pseudo() => "P",
-            Self::CIRCLE | Self::POINT | Self::LSEG | Self::PATH | Self::BOX | Self::POLYGON => "G",
+            Self::CIRCLE | Self::POINT | Self::LINE | Self::LSEG | Self::PATH | Self::BOX | Self::POLYGON => "G",
             Self::INT4_RANGE | Self::INT4_MULTIRANGE => "R",
             Self::INT4_RANGE_ARRAY | Self::INT4_MULTIRANGE_ARRAY => "A",
             Self::INTERVAL => "T",

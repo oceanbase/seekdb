@@ -138,10 +138,17 @@ pub(super) fn range_error(name: &str) -> FunctionError {
     )))
 }
 
-fn geometry_input_error(error: sql_types::postgres::PointError<'_>) -> FunctionError {
+pub(super) fn geometry_input_error(error: sql_types::postgres::PointError<'_>) -> FunctionError {
     use sql_types::postgres::PointError;
     match error {
         PointError::Syntax => FunctionError::InvalidText,
+        PointError::InvalidLine(message) => FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::INVALID_TEXT_REPRESENTATION, message,
+        ))),
+        PointError::Overflow | PointError::Underflow => FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+            if matches!(error, PointError::Overflow) { "value out of range: overflow" } else { "value out of range: underflow" },
+        ))),
         PointError::Range(token) => FunctionError::Function(Box::new(sql_error::Diagnostic::error(
             sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
             format!(r#""{token}" is out of range for type double precision"#),
@@ -666,6 +673,11 @@ fn convert_representation(
             )
             .ok_or(FunctionError::InvalidText)?;
             Ok(text(network.to_string()))
+        }
+        Oid::LINE => {
+            let line = sql_types::postgres::Line::parse(&render(context, view, source)?)
+                .map_err(geometry_input_error)?;
+            Ok(text(line.to_string()))
         }
         Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON => {
             let geometry =

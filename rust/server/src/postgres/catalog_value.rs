@@ -375,3 +375,32 @@ impl ToSqlText for SnapshotField {
         Ok(IsNull::No)
     }
 }
+
+#[derive(Debug)]
+pub(super) struct LineField(pub sql_types::postgres::Line);
+
+impl ToSql for LineField {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        for coefficient in self.0.coefficients() {
+            out.put_f64(coefficient);
+        }
+        Ok(IsNull::No)
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::LINE
+    }
+    to_sql_checked!();
+}
+
+impl ToSqlText for LineField {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, options: &FormatOptions) -> Encoded {
+        out.put_u8(b'{');
+        for (i, coefficient) in self.0.coefficients().into_iter().enumerate() {
+            if i > 0 { out.put_u8(b','); }
+            super::numeric::Float(coefficient).to_sql_text(&Type::FLOAT8, out, options)?;
+        }
+        out.put_u8(b'}');
+        Ok(IsNull::No)
+    }
+}

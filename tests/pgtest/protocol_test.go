@@ -845,3 +845,24 @@ CREATE FUNCTION optional_add(int,int) RETURNS int LANGUAGE C AS ` + quoted)
 	}
 	exec("ROLLBACK")
 }
+
+func TestLineBinary(t *testing.T) {
+	ctx, c := connect(t)
+	const lineOID = 628
+	call := func(data []byte) *pgconn.Result {
+		return c.ExecParams(ctx, "SELECT $1::line", [][]byte{data}, []uint32{lineOID}, []int16{1}, []int16{1}).Read()
+	}
+	var data bytes.Buffer
+	if err := binary.Write(&data, binary.BigEndian, [3]float64{2.5, -3.25, 100}); err != nil {
+		t.Fatal(err)
+	}
+	got := call(data.Bytes())
+	if got.Err != nil || len(got.Rows) != 1 || !bytes.Equal(got.Rows[0][0], data.Bytes()) {
+		t.Fatalf("binary line result %x, error %v", got.Rows, got.Err)
+	}
+	bad := call(make([]byte, 24))
+	var report *pgconn.PgError
+	if !errors.As(bad.Err, &report) || report.Code != "22P03" {
+		t.Fatalf("zero coefficients returned %v", bad.Err)
+	}
+}

@@ -23,6 +23,9 @@ pub struct Point(pub f64, pub f64);
 pub enum PointError<'a> {
     Syntax,
     Range(&'a str),
+    InvalidLine(&'static str),
+    Overflow,
+    Underflow,
 }
 
 impl Point {
@@ -195,5 +198,122 @@ impl fmt::Display for Geometry {
             write!(f, "{point}")?;
         }
         f.write_str(right)
+    }
+}
+
+/// An infinite line is stored as the three coefficients of Ax + By + C = 0.
+/// Preserve the supplied scale in output, even when two lines are equal.
+#[derive(Debug, Clone, Copy)]
+pub struct Line([f64; 3]);
+
+const EPSILON: f64 = 1e-6;
+
+fn equal(a: f64, b: f64) -> bool {
+    a == b || (a - b).abs() <= EPSILON
+}
+
+impl Line {
+    pub fn coefficients(self) -> [f64; 3] {
+        self.0
+    }
+
+    pub fn new([a, b, c]: [f64; 3]) -> Result<Self, &'static str> {
+        if a.abs() <= EPSILON && b.abs() <= EPSILON {
+            Err("invalid line specification: A and B cannot both be zero")
+        } else {
+            Ok(Self([a, b, c]))
+        }
+    }
+
+    pub fn parse(input: &str) -> Result<Self, PointError<'_>> {
+        if let Some(s) = input.trim().strip_prefix('{') {
+            let mut parts = s.strip_suffix('}').ok_or(PointError::Syntax)?.split(',');
+            let mut values = [0.0; 3];
+            for v in &mut values {
+                *v = coordinate(parts.next().ok_or(PointError::Syntax)?.trim())?;
+            }
+            if parts.next().is_some() {
+                return Err(PointError::Syntax);
+            }
+            return Self::new(values).map_err(PointError::InvalidLine);
+        }
+        let Geometry::Segment([a, b]) = Geometry::parse(input, super::Oid::LSEG)? else {
+            return Err(PointError::Syntax);
+        };
+        Self::through(a, b)
+    }
+
+    pub fn through(a: Point, b: Point) -> Result<Self, PointError<'static>> {
+        if equal(a.0, b.0) {
+            if equal(a.1, b.1) {
+                return Err(PointError::InvalidLine(
+                    "invalid line specification: must be two distinct points",
+                ));
+            }
+            return Ok(Self([-1.0, 0.0, a.0]));
+        }
+        if equal(a.1, b.1) {
+            return Ok(Self([0.0, -1.0, a.1]));
+        }
+        let dy = checked(a.1 - b.1, a.1, b.1)?;
+        let dx = checked(a.0 - b.0, a.0, b.0)?;
+        let m = checked(dy / dx, dy, dx)?;
+        if m.is_infinite() {
+            return Ok(Self([-1.0, 0.0, a.0]));
+        }
+        if m == 0.0 {
+            if dy != 0.0 && dx.is_finite() {
+                return Err(PointError::Underflow);
+            }
+            return Ok(Self([0.0, -1.0, a.1]));
+        }
+        let offset = product(m, a.0)?;
+        let c = checked(a.1 - offset, a.1, offset)?;
+        Ok(Self([m, -1.0, if c == 0.0 { 0.0 } else { c }]))
+    }
+
+    pub fn equivalent(self, other: Self) -> Result<bool, PointError<'static>> {
+        if self.0.iter().chain(&other.0).any(|x| x.is_nan()) {
+            return Ok(self
+                .0
+                .into_iter()
+                .zip(other.0)
+                .all(|(x, y)| x == y || x.is_nan() && y.is_nan()));
+        }
+        let i = usize::from(other.0[0].abs() <= EPSILON);
+        let (a, b) = (self.0[i], other.0[i]);
+        let ratio = checked(a / b, a, b)?;
+        if ratio == 0.0 && a != 0.0 && b.is_finite() {
+            return Err(PointError::Underflow);
+        }
+        for (x, y) in self.0.into_iter().zip(other.0) {
+            if !equal(x, product(ratio, y)?) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+fn checked(result: f64, a: f64, b: f64) -> Result<f64, PointError<'static>> {
+    if result.is_infinite() && a.is_finite() && b.is_finite() {
+        Err(PointError::Overflow)
+    } else {
+        Ok(result)
+    }
+}
+
+fn product(a: f64, b: f64) -> Result<f64, PointError<'static>> {
+    let result = checked(a * b, a, b)?;
+    if result == 0.0 && a != 0.0 && b != 0.0 {
+        return Err(PointError::Underflow);
+    }
+    Ok(result)
+}
+
+impl fmt::Display for Line {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [a, b, c] = self.0.map(FloatText);
+        write!(f, "{{{a},{b},{c}}}")
     }
 }
