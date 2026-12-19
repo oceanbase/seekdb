@@ -85,13 +85,13 @@ pub(super) fn read_rows(
         values.clear();
         markers.clear();
         let mut failed = false;
-        let mut soft_error = |name: &str, raw: &[u8]| {
+        let mut soft_error = |name: &str, raw: Option<&[u8]>| {
             failed = true;
             if options.verbose {
                 let action = if options.on_error == OnError::Ignore { "skipping row" } else { "setting to null" };
                 let mut notice = Notice::new("NOTICE", SqlState::SUCCESSFUL_COMPLETION, format!(
-                    r#"{action} due to data type incompatibility at line {number} for column "{name}": "{}""#,
-                    String::from_utf8_lossy(raw)));
+                    r#"{action} due to data type incompatibility at line {number} for column "{name}": {}"#,
+                    input_description(raw)));
                 notice.context = Some(format!("COPY {}", copy.table.target().name()));
                 session.notices.borrow_mut().push(notice);
             }
@@ -190,13 +190,49 @@ fn check_header(copy: &TableCopy, line: &[u8]) -> error::Result<()> {
     Ok(())
 }
 
+fn input_description(raw: Option<&[u8]>) -> String {
+    raw.map_or_else(|| "null input".into(), |v| format!(r#""{}""#, String::from_utf8_lossy(v)))
+}
+
+fn check_input(field: &super::Field, value: &ScalarValue) -> error::Result<()> {
+    for check in &field.checks {
+        if let Err(err) = check.verify("", std::slice::from_ref(value), None) {
+            if matches!(err.downcast_ref::<catalog::Error>(), Some(catalog::Error::DomainNull { .. }
+                | catalog::Error::DomainCheckViolation { .. })) {
+                return Err(crate::diagnostic::into_diagnostic(err)?.into());
+            }
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+fn input_value(
+    field: &super::Field, resolver: catalog::Resolver<'_, '_>, data: Option<Vec<u8>>,
+) -> error::Result<ScalarValue> {
+    let Some(data) = data else { return Ok(ScalarValue::NULL) };
+    let text = String::from_utf8(data).ok().filter(|s| !s.contains('\0'))
+        .ok_or_else(|| Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid input encoding"))?;
+    let base = field.logical.base_type();
+    if base.is_named_enum() {
+        let member = binding::catalog::enum_input(resolver, base, &text)?;
+        return Ok(ScalarValue::named_enum(base, member).map_err(scalar::Error::from)?);
+    }
+    let ty = field.ty.display_name();
+    scalar::postgres_input(text.clone(), field.ty, base.typmod()).map_err(|error| match error {
+        scalar::Error::Function(report) => error::Error::from(*report),
+        _ => Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
+            format!(r#"invalid input syntax for type {ty}: "{text}""#)).into(),
+    })
+}
+
 fn parse(
     copy: &TableCopy,
     resolver: catalog::Resolver<'_, '_>,
     line: &[u8],
     values: &mut Vec<ScalarValue>,
     markers: &mut Vec<usize>,
-    soft_error: &mut impl FnMut(&str, &[u8]),
+    soft_error: &mut impl FnMut(&str, Option<&[u8]>),
 ) -> error::Result<()> {
     let mut rest = Some(line);
     if copy.fields.is_empty() && line.is_empty() {
@@ -239,54 +275,40 @@ fn parse(
                 data = None;
             }
         }
-        if let Some(data) = data {
-            let text = String::from_utf8(data)
-                .ok()
-                .filter(|s| !s.contains('\0'))
-                .ok_or_else(|| {
-                    Diagnostic::error(
-                        SqlState::INVALID_TEXT_REPRESENTATION,
-                        "invalid input encoding",
-                    )
-                })?;
-            let ty = field.ty.display_name();
-            let annotate = |mut diagnostic: Diagnostic| {
-                diagnostic.context = Some(format!(
-                    ", column {}: \"{}\"",
-                    name(),
-                    String::from_utf8_lossy(raw)
-                ));
-                diagnostic
-            };
-            let converted = if field.logical.is_named_enum() {
-                binding::catalog::enum_input(resolver, &field.logical, &text).and_then(|member| {
-                    Ok(ScalarValue::named_enum(&field.logical, member).map_err(scalar::Error::from)?)
-                })
-            } else {
-                scalar::postgres_input(text, field.ty, field.logical.typmod()).map_err(|error| {
-                    match error {
-                        scalar::Error::Function(report) => error::Error::from(*report),
-                        _ => Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
-                            format!("invalid input syntax for type {ty}: \"{}\"", String::from_utf8_lossy(raw))).into(),
-                    }
-                })
-            };
-            let value = match converted {
-                Ok(value) => value,
-                Err(error) => {
-                    let report = error.downcast::<Diagnostic>()?;
-                    if copy.options.on_error == OnError::Stop || !report.state.code().starts_with("22") {
+        let raw = data.as_ref().map(|_| raw);
+        let annotate = |mut diagnostic: Diagnostic| {
+            diagnostic.context = Some(format!(", column {}: {}", name(), input_description(raw)));
+            diagnostic
+        };
+        let converted = input_value(field, resolver, data).and_then(|value| {
+            check_input(field, &value)?;
+            Ok(value)
+        });
+        let value = match converted {
+            Ok(value) => value,
+            Err(error) => {
+                let report = error.downcast::<Diagnostic>()?;
+                let recoverable = report.state.code().starts_with("22")
+                    || matches!(report.state, SqlState::NOT_NULL_VIOLATION | SqlState::CHECK_VIOLATION);
+                if copy.options.on_error == OnError::Stop || !recoverable {
+                    return Err(annotate(report).into());
+                }
+                if copy.options.on_error == OnError::SetNull {
+                    if let Err(err) = check_input(field, &ScalarValue::NULL) {
+                        let mut report = err.downcast::<Diagnostic>()?;
+                        if let Some(domain) = &report.datatype {
+                            report.detail = Some(format!(
+                                r#"ON_ERROR SET_NULL cannot be applied because column "{}" (domain {domain}) does not accept null values."#, name()));
+                        }
                         return Err(annotate(report).into());
                     }
-                    soft_error(&name(), raw);
-                    if copy.options.on_error == OnError::Ignore { return Ok(()); }
-                    ScalarValue::NULL
                 }
-            };
-            values.push(value);
-        } else {
-            values.push(ScalarValue::NULL);
-        }
+                soft_error(&name(), raw);
+                if copy.options.on_error == OnError::Ignore { return Ok(()); }
+                ScalarValue::NULL
+            }
+        };
+        values.push(value);
     }
     Ok(())
 }
@@ -374,8 +396,8 @@ pub(super) fn write_row(
         }
         let text = if field.ty == Oid::BOOL {
             if value.as_i64().map_err(scalar::Error::from)? == Some(0) { "f".into() } else { "t".into() }
-        } else if field.logical.is_named_enum() {
-            value.view(&field.logical).and_then(|v| v.named_enum_label())
+        } else if field.logical.base_type().is_named_enum() {
+            value.view(field.logical.base_type()).and_then(|v| v.named_enum_label())
                 .map_err(scalar::Error::from)?.to_owned()
         } else {
             scalar::postgres_text(value, field.ty)?

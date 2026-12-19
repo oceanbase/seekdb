@@ -45,6 +45,7 @@ struct Field {
     slot: usize,
     ty: Oid,
     logical: SqlType,
+    checks: Vec<catalog::Check>,
     force_quote: bool,
     force_null: bool,
     force_not_null: bool,
@@ -145,6 +146,11 @@ impl TableCopy {
     }
 }
 
+fn field_type(logical: &SqlType) -> error::Result<Oid> {
+    let ty = logical.base_type();
+    if ty.is_named_enum() { Ok(ty.oid()) } else { ty.builtin().ok_or_else(sql_error::unsupported) }
+}
+
 fn fields(schema: &[catalog_types::Column], table: &str, columns: &[parser::Node]) -> error::Result<Vec<Field>> {
     let visible = schema
         .iter()
@@ -190,12 +196,8 @@ fn fields(schema: &[catalog_types::Column], table: &str, columns: &[parser::Node
         .into_iter()
         .map(|slot| {
             let logical = schema[slot].column_type.sql_type.clone();
-            let ty = if logical.is_named_enum() {
-                logical.oid()
-            } else {
-                logical.builtin().ok_or_else(sql_error::unsupported)?
-            };
-            Ok(Field { slot, ty, logical, force_quote: false, force_null: false, force_not_null: false })
+            let ty = field_type(&logical)?;
+            Ok(Field { slot, ty, logical, checks: Vec::new(), force_quote: false, force_null: false, force_not_null: false })
         })
         .collect()
 }
@@ -319,7 +321,12 @@ impl Session {
                     ModifyTarget::View(_) => None,
                 };
                 let schema = stored.as_ref().map_or(write.catalog.columns.as_slice(), |t| t.codec().columns());
-                let fields = fields(schema, std::str::from_utf8(source.name)?, syntax.columns)?;
+                let mut fields = fields(schema, std::str::from_utf8(source.name)?, syntax.columns)?;
+                for field in &mut fields {
+                    if field.logical.is_domain() {
+                        field.checks = access.resolver()?.domain_input_checks(field.logical.oid())?;
+                    }
+                }
                 let details = write.row_details(|| fields.iter().map(|field| write.columns[field.slot].id));
                 let table = match write.handle {
                     ModifyTarget::Table(_) => ModifyTarget::Table(stored.ok_or_else(sql_error::invalid_row)?),
@@ -553,12 +560,8 @@ impl Session {
                 let mut schema = Vec::with_capacity(columns.len());
                 for (slot, column) in columns.iter().enumerate() {
                     let logical = column.descriptor.sql_type.clone();
-                    let ty = if logical.is_named_enum() {
-                        logical.oid()
-                    } else {
-                        logical.builtin().ok_or_else(sql_error::unsupported)?
-                    };
-                    schema.push(Field { slot, ty, logical, force_quote: false, force_null: false, force_not_null: false });
+                    let ty = field_type(&logical)?;
+                    schema.push(Field { slot, ty, logical, checks: Vec::new(), force_quote: false, force_null: false, force_not_null: false });
                 }
                 let names: Vec<_> = columns.iter().map(|c| c.name.as_slice()).collect();
                 bind_flags(&copy.options, &mut schema, &names)?;

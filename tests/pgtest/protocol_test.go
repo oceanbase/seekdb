@@ -456,6 +456,32 @@ func TestCopyPartitions(t *testing.T) {
 	}
 }
 
+func TestCopyDomain(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "BEGIN; CREATE DOMAIN required_pos AS int NOT NULL CHECK (value > 0); CREATE DOMAIN optional_pos AS int CHECK (value > 0); CREATE TEMP TABLE checked_input(i required_pos, v optional_pos)").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { c.Exec(ctx, "ROLLBACK").ReadAll() }()
+	for _, input := range []struct{ mode, data, tag string }{
+		{"ignore", "1\t3\n\\N\t7\n4\t-1\n", "COPY 1"},
+		{"set_null", "5\t-5\n6\tbad\n7\t\\N\n", "COPY 3"},
+	} {
+		tag, err := c.CopyFrom(ctx, strings.NewReader(input.data), "COPY checked_input FROM STDIN (ON_ERROR "+input.mode+")")
+		if err != nil || tag.String() != input.tag {
+			t.Fatalf("%s %s %v", input.mode, tag, err)
+		}
+	}
+	var out bytes.Buffer
+	if _, err := c.CopyTo(ctx, &out, "COPY (SELECT * FROM checked_input ORDER BY i) TO STDOUT CSV"); err != nil || out.String() != "1,3\n5,\n6,\n7,\n" {
+		t.Fatalf("domain values %q %v", out.String(), err)
+	}
+	_, err := c.CopyFrom(ctx, strings.NewReader("0\t1\n"), "COPY checked_input FROM STDIN (ON_ERROR set_null)")
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.Code != "23502" || !strings.Contains(pg.Detail, "required_pos") || !strings.Contains(pg.Where, "column i") {
+		t.Fatalf("domain failure %#v", err)
+	}
+}
+
 func TestCopyDefaults(t *testing.T) {
 	ctx, c := connect(t)
 	if _, err := c.Exec(ctx, "CREATE TEMP TABLE markers (i int, v text default 'fallback', w int default 7); CREATE TEMP TABLE sized (v varchar(2) default 'long', i int)").ReadAll(); err != nil {
