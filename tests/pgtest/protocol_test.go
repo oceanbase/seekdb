@@ -306,6 +306,74 @@ CREATE TRIGGER after_copy AFTER INSERT ON copy_dispatch FOR EACH STATEMENT EXECU
 	exec("ROLLBACK")
 }
 
+func TestCopyBatch(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "CREATE TEMP TABLE copy_batch (v int)").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	f := c.Frontend()
+	exchange := func(sql, want string, input ...string) {
+		t.Helper()
+		f.Send(&pgproto3.Query{String: sql})
+		if err := f.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for {
+			msg, err := c.ReceiveMessage(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch m := msg.(type) {
+			case *pgproto3.CopyInResponse:
+				if len(input) == 0 {
+					t.Fatal("unexpected input request")
+				}
+				got = append(got, "in")
+				if input[0] == "" {
+					f.Send(&pgproto3.CopyFail{Message: "cancel"})
+				} else {
+					f.Send(&pgproto3.CopyData{Data: []byte(input[0])})
+					f.Send(&pgproto3.CopyDone{})
+				}
+				input = input[1:]
+				if err := f.Flush(); err != nil {
+					t.Fatal(err)
+				}
+			case *pgproto3.CopyOutResponse:
+				got = append(got, "out")
+			case *pgproto3.CopyData:
+				got = append(got, strings.TrimSpace(string(m.Data)))
+			case *pgproto3.CopyDone:
+				got = append(got, "done")
+			case *pgproto3.CommandComplete:
+				got = append(got, string(m.CommandTag))
+			case *pgproto3.RowDescription:
+			case *pgproto3.DataRow:
+				got = append(got, string(m.Values[0]))
+			case *pgproto3.ErrorResponse:
+				got = append(got, m.Code)
+			case *pgproto3.ReadyForQuery:
+				got = append(got, string(m.TxStatus))
+				if full := strings.Join(got, " "); full != want || len(input) != 0 {
+					t.Fatalf("%s expected %q, received %q", sql, want, full)
+				}
+				return
+			default:
+				t.Fatalf("unexpected message %T", m)
+			}
+		}
+	}
+	exchange("COPY copy_batch FROM STDIN; COPY copy_batch FROM STDIN; COPY (SELECT v FROM copy_batch ORDER BY v) TO STDOUT; SELECT 9",
+		"in COPY 1 in COPY 1 out 1 2 done COPY 2 9 SELECT 1 I", "2\n", "1\n")
+	exchange("COPY copy_batch FROM STDIN; SELECT 1/0", "in COPY 1 22012 I", "3\n")
+	exchange("INSERT INTO copy_batch VALUES(4); COPY copy_batch FROM STDIN", "INSERT 0 1 in 22P02 I", "bad\n")
+	exchange("INSERT INTO copy_batch VALUES(5); COPY copy_batch FROM STDIN", "INSERT 0 1 in 57014 I", "")
+	exchange("SELECT count(*) FROM copy_batch", "2 SELECT 1 I")
+	exchange("BEGIN; COPY copy_batch FROM STDIN; SELECT count(*) FROM copy_batch", "BEGIN in COPY 1 3 SELECT 1 T", "6\n")
+	exchange("ROLLBACK", "ROLLBACK I")
+}
+
 func TestCopyQuery(t *testing.T) {
 	ctx, c := connect(t)
 	if _, err := c.Exec(ctx, "BEGIN; CREATE TABLE returning_copy (id int, label text)").ReadAll(); err != nil {

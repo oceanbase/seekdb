@@ -476,9 +476,6 @@ impl Session {
     pub fn start_simple_statement(&mut self, sql: &str, implicit: bool) -> error::Result<()> {
         let parsed = parse(sql.as_bytes(), self.compile_settings())?;
         match parsed.classify().map_err(|e| parsed.locate(e))? {
-            Statement::Copy(copy) if matches!(copy.direction, parser::CopyDirection::FromStdin) => {
-                return Err(sql_error::unsupported());
-            }
             Statement::Session(SessionCommand::Savepoint(_)) if implicit => {
                 return Err(crate::diagnostic::no_transaction());
             }

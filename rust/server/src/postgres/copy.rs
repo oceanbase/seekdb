@@ -27,6 +27,7 @@ pub(super) struct Input {
     request: CopyRequest,
     spool: BufWriter<File>,
     failure: Option<io::Error>,
+    remainder: Option<Vec<String>>,
 }
 
 // Walk the opt-in import directory by descriptor. A concurrent rename or
@@ -123,6 +124,7 @@ impl QueryHandler {
             request,
             spool: BufWriter::new(file),
             failure: None,
+            remainder: None,
         });
         Ok(Response::CopyIn(CopyResponse::new(
             0,
@@ -131,11 +133,31 @@ impl QueryHandler {
         )))
     }
 
+    pub(super) fn suspend_batch(&self, statements: &[&str]) -> PgWireResult<()> {
+        let mut input = self.input.lock().unwrap();
+        let pending = input.as_mut().ok_or_else(unexpected)?;
+        pending.remainder = Some(statements.iter().map(|s| s.to_string()).collect());
+        Ok(())
+    }
+
+    pub(super) fn take_remainder(&self) -> Option<Vec<String>> {
+        self.input.lock().unwrap().as_mut()?.remainder.take()
+    }
+
+    pub(super) fn complete_input(&self) -> PgWireResult<Tag> {
+        let rows = self.finish_input();
+        let mut output = output::Rows::new(&self.output, &Format::UnifiedText, None);
+        for notice in self.session.lock().unwrap().drain_notices() {
+            output.notice(notice).map_err(errors::query_error)?;
+        }
+        Ok(Tag::new("COPY").with_rows(rows? as usize))
+    }
+
     fn finish_input(&self) -> PgWireResult<u64> {
         let Input {
             request,
             spool,
-            failure,
+            failure, ..
         } = self.input.lock().unwrap().take().ok_or_else(unexpected)?;
         let mut session = self.session.lock().unwrap();
         let file = match failure.map_or_else(|| spool.into_inner().map_err(|e| e.into_error()), Err)
@@ -179,30 +201,27 @@ impl CopyHandler for QueryHandler {
         C::Error: Debug,
         PgWireError: From<C::Error>,
     {
-        let rows = self.finish_input();
-        // Do not hold the session guard across socket writes. Send any
-        // notices before both CommandComplete and a possible ErrorResponse.
-        let notices = self.session.lock().unwrap().drain_notices().collect::<Vec<_>>();
-        for notice in notices {
-            client.feed(PgWireBackendMessage::NoticeResponse(output::notice_message(notice))).await?;
-        }
-        let tag = Tag::new("COPY").with_rows(rows? as usize);
+        let tag = self.complete_input()?;
         client
             .send(PgWireBackendMessage::CommandComplete(tag.into()))
             .await?;
         Ok(())
     }
 
-    async fn on_copy_fail<C>(&self, _: &mut C, fail: CopyFail) -> PgWireError
+    async fn on_copy_fail<C>(&self, client: &mut C, fail: CopyFail) -> PgWireError
     where
         C: ClientInfo + Sink<PgWireBackendMessage> + Unpin + Send + Sync,
         C::Error: Debug,
         PgWireError: From<C::Error>,
     {
         if let Some(input) = self.input.lock().unwrap().take() {
-            if let Err(error) = self.session.lock().unwrap().cancel_copy(input.request) {
-                return errors::query_error(error);
-            }
+            let mut session = self.session.lock().unwrap();
+            let cancel = if input.remainder.is_some() && client.transaction_status() == TransactionStatus::Idle {
+                session.finish_simple_block(false)
+            } else {
+                session.cancel_copy(input.request)
+            };
+            if let Err(error) = cancel { return errors::query_error(error); }
         }
         errors::error(
             SqlState::QUERY_CANCELED,

@@ -33,7 +33,7 @@ static CANCELLATIONS: LazyLock<Arc<ConnectionManager>> = LazyLock::new(Arc::defa
 type CancelSignal = Arc<Mutex<Option<oneshot::Receiver<()>>>>;
 
 use async_trait::async_trait;
-use futures_util::SinkExt;
+use futures_util::{SinkExt, StreamExt};
 use pgwire::api::auth::sasl::scram::{gen_salted_password, ScramAuth, SCRAM_ITERATIONS};
 use pgwire::api::auth::sasl::SASLAuthStartupHandler;
 use pgwire::api::auth::{
@@ -173,16 +173,13 @@ pub(crate) fn serve(
         .build()?;
     runtime.block_on(async {
         let stream = tokio::net::TcpStream::from_std(stream.try_clone()?)?;
-        pgwire::tokio::process_socket(
-            stream,
-            None,
-            Connection {
-                authentication,
-                query,
-            },
-        )
-        .await
+        Connection { authentication, query }.serve(stream).await
     })
+}
+
+enum Batch {
+    Complete(Tag),
+    Input(pgwire::api::results::CopyResponse),
 }
 
 struct Connection {
@@ -239,6 +236,63 @@ impl StartupHandler for Login {
                 handler.on_startup(client, message).await
             }
         }
+    }
+}
+
+impl Connection {
+    // pgwire normally ends a simple query on CopyDone. A COPY in a batch
+    // must resume its remaining statements before sending ReadyForQuery.
+    async fn serve(self, stream: tokio::net::TcpStream) -> io::Result<()> {
+        use pgwire::api::PgWireConnectionState as State;
+        use pgwire::tokio::server::{negotiate_tls, process_error, process_message};
+        use tokio::time::{Duration, Instant, timeout_at};
+
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let Ok(socket) = timeout_at(deadline, negotiate_tls::<Prepared>(stream, None)).await else {
+            return Ok(());
+        };
+        let Some(mut socket) = socket? else { return Ok(()) };
+        let startup = self.startup_handler();
+        let cancel = self.cancel_handler();
+        loop {
+            let next = match socket.state() {
+                State::AwaitingStartup | State::AuthenticationInProgress => {
+                    timeout_at(deadline, socket.next()).await.unwrap_or(None)
+                }
+                _ => socket.next().await,
+            };
+            let Some(Ok(message)) = next else { break };
+            if matches!(message, PgWireFrontendMessage::Terminate(_)) { break; }
+            let cancelling = matches!(message, PgWireFrontendMessage::CancelRequest(_));
+            let extended = match socket.state() {
+                State::CopyInProgress(extended) => extended,
+                _ => message.is_extended_query(),
+            };
+            let resume = if matches!(socket.state(), State::CopyInProgress(false))
+                && matches!(message, PgWireFrontendMessage::CopyDone(_))
+            {
+                self.query.take_remainder()
+            } else {
+                None
+            };
+            let result = if let Some(rest) = resume {
+                socket.set_state(State::QueryInProgress);
+                let pending = self.query.complete_input().map(Some);
+                let statements: Vec<_> = rest.iter().map(String::as_str).collect();
+                self.query.run_batch(&mut socket, &statements, pending).await
+            } else {
+                process_message(message, &mut socket, startup.clone(), self.query.clone(),
+                    self.query.clone(), self.query.clone(), cancel.clone()).await
+            };
+            if let Err(mut error) = result {
+                self.query.on_error(&socket, &mut error);
+                let fatal = error.is_fatal();
+                process_error(&mut socket, error, extended).await?;
+                if fatal { break; }
+            }
+            if cancelling { break; }
+        }
+        Ok(())
     }
 }
 
@@ -364,13 +418,12 @@ impl QueryHandler {
     // Rows are streamed directly to the socket. Complete each intermediate
     // command before emitting the next row description, and delay the final
     // completion until deferred constraints and the implicit commit succeed.
-    fn execute_batch<C>(&self, client: &mut C, statements: &[&str]) -> PgWireResult<Option<Tag>>
+    fn execute_batch<C>(&self, client: &mut C, statements: &[&str], mut pending: Option<Tag>) -> PgWireResult<Batch>
     where
         C: ClientInfo + ClientPortalStore,
         C::PortalStore: PortalStore,
     {
-        let mut pending: Option<Tag> = None;
-        for &sql in statements {
+        for (index, &sql) in statements.iter().enumerate() {
             if let Some(tag) = pending.take() {
                 let message = pgwire::messages::response::CommandComplete::from(tag);
                 output::Rows::new(&self.output, &Format::UnifiedText, None)
@@ -389,6 +442,10 @@ impl QueryHandler {
             );
             pending = Some(match self.finish_execution(client, sql, response)? {
                 Response::Execution(tag) => tag,
+                Response::CopyIn(response) => {
+                    self.suspend_batch(&statements[index + 1..])?;
+                    return Ok(Batch::Input(response));
+                }
                 Response::TransactionStart(tag) => {
                     client.set_transaction_status(TransactionStatus::Transaction);
                     tag
@@ -400,7 +457,34 @@ impl QueryHandler {
                 _ => return Err(errors::query_error(sql_error::unsupported())),
             });
         }
-        Ok(pending)
+        pending.map(Batch::Complete).ok_or_else(|| errors::query_error(sql_error::invalid_row()))
+    }
+
+    async fn run_batch<C>(
+        &self, client: &mut C, statements: &[&str], pending: PgWireResult<Option<Tag>>,
+    ) -> PgWireResult<()>
+    where
+        C: ClientInfo + ClientPortalStore + futures_util::Sink<PgWireBackendMessage> + Unpin + Send + Sync,
+        C::PortalStore: PortalStore,
+        C::Error: std::fmt::Debug,
+        PgWireError: From<C::Error>,
+    {
+        let result = pending.and_then(|tag| self.execute_batch(client, statements, tag));
+        if let Ok(Batch::Input(response)) = result {
+            client.set_state(pgwire::api::PgWireConnectionState::CopyInProgress(false));
+            return pgwire::api::copy::send_copy_in_response(client, response).await;
+        }
+        if client.transaction_status() == TransactionStatus::Idle {
+            let mut session = self.session.lock().unwrap();
+            session.finish_simple_block(result.is_ok()).map_err(errors::query_error)?;
+            output::Rows::new(&self.output, &Format::UnifiedText, None)
+                .report(&mut session).map_err(errors::query_error)?;
+        }
+        let Batch::Complete(tag) = result? else { unreachable!() };
+        pgwire::api::query::send_execution_response(client, tag).await?;
+        client.set_state(pgwire::api::PgWireConnectionState::ReadyForQuery);
+        let status = client.transaction_status();
+        pgwire::api::query::send_ready_for_query(client, status).await
     }
 
     fn execute(
@@ -507,18 +591,7 @@ impl SimpleQueryHandler for QueryHandler {
         }
         client.set_state(pgwire::api::PgWireConnectionState::QueryInProgress);
         client.flush().await?;
-        let result = self.execute_batch(client, &statements);
-        if client.transaction_status() == TransactionStatus::Idle {
-            let mut session = self.session.lock().unwrap();
-            session.finish_simple_block(result.is_ok()).map_err(errors::query_error)?;
-            output::Rows::new(&self.output, &Format::UnifiedText, None)
-                .report(&mut session).map_err(errors::query_error)?;
-        }
-        let tag = result?.expect("a nonempty batch has a final command tag");
-        pgwire::api::query::send_execution_response(client, tag).await?;
-        client.set_state(pgwire::api::PgWireConnectionState::ReadyForQuery);
-        let status = client.transaction_status();
-        pgwire::api::query::send_ready_for_query(client, status).await
+        self.run_batch(client, &statements, Ok(None)).await
     }
 
     async fn do_query<C>(&self, client: &mut C, query: &str) -> PgWireResult<Vec<Response>>
