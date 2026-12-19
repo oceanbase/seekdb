@@ -15,6 +15,15 @@
 //! Client diagnostics shared by binding rules.
 use sql_error::{Diagnostic, SqlState};
 
+/// Keep an existing location (for example an invalid literal in an operand).
+pub(crate) fn locate(error: error::Error, offset: Option<usize>) -> error::Error {
+    let Some(pos) = offset else { return error };
+    match error.downcast::<Diagnostic>() {
+        Ok(report) => report.at_offset(pos).into(),
+        Err(error) => error,
+    }
+}
+
 pub(crate) fn undefined_table(name: &[u8]) -> Diagnostic {
     Diagnostic::error(
         SqlState::UNDEFINED_TABLE,

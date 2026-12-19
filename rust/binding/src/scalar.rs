@@ -67,7 +67,7 @@ pub(crate) enum OperandInput<'sql> {
         options: Box<Self>,
     },
     MatchScore,
-    NamedCast(Box<Self>, Option<&'sql str>, &'sql str, &'sql [Node], usize),
+    NamedCast(Box<Self>, Option<&'sql str>, &'sql str, &'sql [Node], usize, Option<usize>),
     Call(Box<crate::function::CallInput<'sql>>),
     Collate {
         value: Box<Self>,
@@ -314,7 +314,7 @@ impl<'sql> OperandInput<'sql> {
         }
         if let Some((value, schema, name, params)) = node.named_cast() {
             let operand = Self::read_operand(value, context, depth + 1)?;
-            return Some(Self::NamedCast(Box::new(operand), schema, name, params, crate::boolean::offset(value)));
+            return Some(Self::NamedCast(Box::new(operand), schema, name, params, crate::boolean::offset(value), node.cast_offset()));
         }
         if let Some(case) = CaseInput::read(node, context, depth) {
             return Some(Self::Case(Box::new(case)));
@@ -578,7 +578,7 @@ impl<'sql> OperandInput<'sql> {
                 }
                 return crate::overload::anonymous_record(fields).map(Some);
             }
-            Self::NamedCast(value, schema, name, modifiers, offset) => {
+            Self::NamedCast(value, schema, name, modifiers, offset, cast_offset) => {
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
                 // An explicit target supplies the element type before unknown
                 // literals and parameters default to text, even for ARRAY[].
@@ -612,7 +612,8 @@ impl<'sql> OperandInput<'sql> {
                     }
                 }
                 let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
-                return crate::overload::explicit(catalog, value, *schema, name, modifiers, *offset).map(Some);
+                return crate::overload::explicit(catalog, value, *schema, name, modifiers, *offset)
+                    .map_err(|err| crate::diagnostic::locate(err, *cast_offset)).map(Some);
             }
             Self::BinaryOperator { schema, symbol, operands } => {
                 let [left, right] = &**operands;

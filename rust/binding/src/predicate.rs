@@ -181,7 +181,7 @@ fn row_membership(
 pub(crate) enum PredicateInput<'sql> {
     NullTest(OperandInput<'sql>, bool),
     BooleanTest(OperandInput<'sql>, Option<bool>, bool, usize),
-    Compare(Comparison, [OperandInput<'sql>; 2]),
+    Compare(Comparison, [OperandInput<'sql>; 2], Option<usize>),
     Like {
         operands: [OperandInput<'sql>; 2],
         escape: Option<OperandInput<'sql>>,
@@ -267,16 +267,16 @@ impl<'sql> PredicateInput<'sql> {
             ))
         } else if left.scalar_query().is_some() || right.scalar_query().is_some() {
             let operand = |node| OperandInput::read_membership_operand(node, context, depth + 1);
-            Some(Self::Compare(comparison, [operand(left)?, operand(right)?]))
+            Some(Self::Compare(comparison, [operand(left)?, operand(right)?], node.comparison_offset()))
         } else {
-            Some(Self::Compare(comparison, [read(left)?, read(right)?]))
+            Some(Self::Compare(comparison, [read(left)?, read(right)?], node.comparison_offset()))
         }
     }
 
     pub(crate) fn any_operand(&self, test: impl Fn(&OperandInput<'sql>) -> bool) -> bool {
         match self {
             Self::BooleanTest(operand, ..) | Self::NullTest(operand, _) | Self::Not(operand, _) | Self::Truth(operand, _) => test(operand),
-            Self::Compare(_, operands) => operands.iter().any(test),
+            Self::Compare(_, operands, _) => operands.iter().any(test),
             Self::Like { operands, escape, .. } => operands.iter().any(&test) || escape.iter().any(test),
             Self::Logical(_, operands) => operands.iter().any(|(arg, _)| test(arg)),
             Self::Between(operands, _) => operands.iter().any(test),
@@ -377,13 +377,7 @@ impl<'sql> PredicateInput<'sql> {
                 let operator = match parameters.builtins() {
                     Some(catalog) if left.value_width() == 1 && *operator != Comparison::NullSafeEq => {
                         crate::overload::comparison(catalog, *operator, &mut left, &mut query)
-                            .map_err(|err| match offset {
-                                Some(pos) => match err.downcast::<sql_error::Diagnostic>() {
-                                    Ok(report) => report.at_offset(*pos).into(),
-                                    Err(err) => err,
-                                },
-                                None => err,
-                            })?
+                            .map_err(|err| crate::diagnostic::locate(err, *offset))?
                     }
                     Some(catalog) if matches!(left, Expr::Row(_)) => {
                         // The current row comparison plan stores one operator.
@@ -413,7 +407,7 @@ impl<'sql> PredicateInput<'sql> {
                     right: Expr::Quantified { query: Box::new(query), any: *any },
                 }
             }
-            Self::Compare(operator, [left, right]) => {
+            Self::Compare(operator, [left, right], offset) => {
                 let row_comparison = matches!(left, OperandInput::Subquery(_) | OperandInput::Row(_))
                     && matches!(right, OperandInput::Subquery(_) | OperandInput::Row(_));
                 let (mut left, mut right) = if row_comparison {
@@ -431,7 +425,8 @@ impl<'sql> PredicateInput<'sql> {
                     (bind!(left), bind!(right))
                 };
                 if let Some(catalog) = parameters.builtins().filter(|_| !row_comparison && *operator != Comparison::NullSafeEq) {
-                    return catalog_comparison(catalog, *operator, left, right).map(Some);
+                    return catalog_comparison(catalog, *operator, left, right)
+                        .map_err(|err| crate::diagnostic::locate(err, *offset)).map(Some);
                 }
                 crate::type_rules::explicit_collation([&left, &right])?;
                 let Some(comparison_type) = bind_comparison(&mut left, &mut right) else { return Ok(None) };

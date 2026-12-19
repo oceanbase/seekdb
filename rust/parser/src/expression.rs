@@ -758,6 +758,20 @@ impl Node {
             .then(|| (node.children[0].unparenthesized(), node.children[1].text.as_str()))
     }
 
+    pub fn comparison_offset(&self) -> Option<usize> {
+        let node = self.unparenthesized();
+        // Synthetic comparisons have no operator token.
+        (node.kind == Kind::Binary && node.value != 0).then_some(node.value as usize)
+    }
+
+    pub fn cast_offset(&self) -> Option<usize> {
+        let node = self.unparenthesized();
+        if node.kind != Kind::Cast {
+            return None;
+        }
+        Some(child(node, Kind::CallName)?.children.last()?.start)
+    }
+
     pub fn named_cast(&self) -> Option<(&Node, Option<&str>, &str, &[Node])> {
         let node = self.unparenthesized();
         if node.kind != Kind::Cast || cast_ignore(node) || cast_array(node) {

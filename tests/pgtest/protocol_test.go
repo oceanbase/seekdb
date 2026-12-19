@@ -903,3 +903,21 @@ func TestUnsignedIdentifiers(t *testing.T) {
 		}
 	}
 }
+
+func TestOperatorPositions(t *testing.T) {
+	ctx, c := connect(t)
+	for _, tc := range []struct {
+		sql, token, state string
+	}{
+		{"SELECT '1'::xid /* gap */   >= '2'::xid", ">=", "42883"},
+		{"SELECT 1::oid8 /* gap */   ::oid", "::oid", "42846"},
+		{"SELECT 'x'::xid8", "'x'", "22P02"},
+	} {
+		var report *pgconn.PgError
+		_, err := c.Exec(ctx, tc.sql).ReadAll()
+		want := int32(strings.LastIndex(tc.sql, tc.token) + 1)
+		if !errors.As(err, &report) || report.Code != tc.state || report.Position != want {
+			t.Fatalf("%s expected %s at %d, got %#v", tc.sql, tc.state, want, report)
+		}
+	}
+}

@@ -230,7 +230,7 @@ fn boolean_chain(op: &str, first: Node, mut rest: Vec<Node>) -> Result<Node, &'s
 }
 
 enum Tail {
-    Compare(String, Node),
+    Compare(String, Node, usize),
     Like(bool, bool, Node, Option<Node>),
     SoundsLike(Node),
     Between(bool, Node, Node),
@@ -249,7 +249,7 @@ impl Tail {
     fn apply(self, value: Node) -> Result<Node, &'static str> {
         let start=value.start;
         match self {
-            Tail::Compare(op, right) => Node::binary(op, value, right),
+            Tail::Compare(op, right, pos) => Node::binary(op, value, right).map(|node| node.value(pos as u64)),
             Tail::Document(negated, end) => {
                 let test = Node::named_call(Kind::Function, Node::new(Kind::Ident, vec![]).text("xml_is_document".into()), vec![value])
                     .expression(start, end)?;
@@ -1001,10 +1001,10 @@ peg::parser! {
                     Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("element_at".into()),vec![value,key]).expression(start,end)
                 })
             }
-        rule typed_atom(level: usize) -> Node = value:subscripted(level) casts:("::" _ target:pg_cast_type() { target })* {?
-            casts.into_iter().try_fold(value, |value, target| {
+        rule typed_atom(level: usize) -> Node = value:subscripted(level) casts:(pos:position!() "::" _ target:pg_cast_type() { (pos,target) })* {?
+            casts.into_iter().try_fold(value, |value, (pos,target)| {
                 let (start,end) = (value.start,target.end);
-                let name = Node::new(Kind::Ident,vec![]).text("cast".into()).at(start,start);
+                let name = Node::new(Kind::Ident,vec![]).text("cast".into()).at(pos,pos+2);
                 Node::named_call(Kind::Cast,name,vec![value,target]).expression(start,end)
             })
         }
@@ -1086,16 +1086,16 @@ peg::parser! {
             = operator_start:position!() op:(enabled(pl) "==" { "=" } / value:syntax_text(<$("<=>" / "<=" / ">=" / "<>" / "!=" / "=" / "<" / ">")>) { value }) _
                 tail:(enabled(op!="<=>") start:position!() kind:(kw("all") { Kind::All } / (kw("any") / kw("some")) { Kind::Any })
                     "(" _ query:select(level+1) ")" end:position!() _ {?
-                        Node::new(kind,vec![query]).value(operator_start as u64).expression(start,end).map(|right| Tail::Compare(op.into(),right))
+                        Node::new(kind,vec![query]).value(operator_start as u64).expression(start,end).map(|right| Tail::Compare(op.into(),right,operator_start))
                     }
                     / enabled(mode.postgres && matches!(op, "<>" | "!=")) kw("all") "(" _ value:expr(level+1) ")" end:position!() _ {
                         Tail::ArrayComparison("<>".into(), true, value, end)
                     }
                     / enabled(op=="=") start:position!() kw("all") "(" _ value:expr(level+1) ")" end:position!() _ {?
-                        Node::new(Kind::All,vec![value]).expression(start,end).map(|right| Tail::Compare(op.into(),right))
+                        Node::new(Kind::All,vec![value]).expression(start,end).map(|right| Tail::Compare(op.into(),right,operator_start))
                     }
                     / enabled(op=="=") (kw("any") / kw("some")) "(" _ value:expr(level+1) ")" end:position!() _ { Tail::ArrayMember(value,end) }
-                    / right:predicate(level) { Tail::Compare(op.into(),right) }) { tail }
+                    / right:predicate(level) { Tail::Compare(op.into(),right,operator_start) }) { tail }
             / enabled(mode.postgres) op:syntax_text(<$("!~*" / "!~" / "~*" / "~")>) _
                 all:(kw("all") { true } / (kw("some") / kw("any")) { false })
                 "(" _ value:expr(level+1) ")" end:position!() _ { Tail::ArrayComparison(op.into(), all, value, end) }
@@ -1122,13 +1122,13 @@ peg::parser! {
                     }
                     Tail::Like(false,insensitive,right,escape)
                 }
-                / (kw("regexp") / kw("rlike")) right:bit_or(level) { Tail::Compare("regexp".into(),right) }
+                / pos:position!() (kw("regexp") / kw("rlike")) right:bit_or(level) { Tail::Compare("regexp".into(),right,pos) }
                 / kw("in") "(" _ values:(query:select(level+1) &")" { query } / values:expr_list(level+1) { Node::new(Kind::ExprList, values) }) ")" end:position!() _ { Tail::In(false, values, end) })
                 { match tail {
                     Tail::Between(_, low, high) => Tail::Between(negated.is_some(), low, high),
                     Tail::In(_, values, end) => Tail::In(negated.is_some(), values, end),
                     Tail::Like(_, insensitive, right, escape) => Tail::Like(negated.is_some(), insensitive, right, escape),
-                    Tail::Compare(op, right) => Tail::Compare(if negated.is_some() { "not regexp".into() } else { op },right),
+                    Tail::Compare(op, right, pos) => Tail::Compare(if negated.is_some() { "not regexp".into() } else { op },right,pos),
                     _ => unreachable!(),
                 } }
         rule predicate(level: usize) -> Node = depth(level) left:bit_or(level) tail:predicate_tail(level)? {?
