@@ -122,7 +122,7 @@ impl Session {
         let schema = VersionedColumns::initial(columns);
         let metrics = explain.as_ref().map(|_| executor::PlanMetrics::default());
         if let Some((false, lines)) = explain {
-            *lines = super::super::explain::creation(&access, &plan, None)?;
+            *lines = super::super::explain::physical_lines(&access, &plan, None)?;
             return Ok(0);
         }
         let result = engine.with_savepoint(tx, || -> error::Result<u64> {
@@ -141,7 +141,7 @@ impl Session {
                 self.populate_heap(name, &plan, &access, &values, materialized, settings, metrics.as_ref())?
             } else { 0 };
             if let Some((_, lines)) = explain {
-                *lines = super::super::explain::creation(&access, &plan, metrics.as_ref())?;
+                *lines = super::super::explain::physical_lines(&access, &plan, metrics.as_ref())?;
             }
             Ok(count)
         });

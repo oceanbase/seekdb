@@ -374,12 +374,6 @@ impl<'tx> IndexReader for Access<'tx> {
         let Probe::Secondary(index, encoding, id) = probe else { return Err(sql_error::invalid_row()) };
         let lower = (key.comparison != Comparison::Le).then_some(key.bound.as_slice());
         let upper = (key.comparison != Comparison::Ge).then_some(key.bound.as_slice());
-        let rows = match encoding {
-            IndexEncoding::TextRange => row_store::tuple_range(index, None, None)?,
-            IndexEncoding::Tuple | IndexEncoding::JsonbPath | IndexEncoding::Trigram
-            | IndexEncoding::IntArray | IndexEncoding::TextPrefix => row_store::tuple_range(index, lower, upper)?,
-            _ => return Err(sql_error::invalid_row()),
-        };
         let need_xid = extended.as_ref().is_some_and(|layout| {
             layout.column(layout.len() - 1).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::XID)
         });
@@ -394,6 +388,30 @@ impl<'tx> IndexReader for Access<'tx> {
                 values.push(ScalarValue::bigint(i64::from(writer.ok_or_else(sql_error::invalid_row)?)));
             }
             Ok(values)
+        };
+        if *encoding == IndexEncoding::Signed {
+            let [value] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
+            let codec = table.codec();
+            let target = table.index_target(*id)?;
+            if need_xid || key.comparison != Comparison::Eq || codec.columns().len() != 2
+                || codec.columns()[1 - codec.primary_slot()].id != target.column {
+                return Err(sql_error::invalid_row());
+            }
+            let primary = codec.primary_slot();
+            let value = value.clone();
+            let rows = row_store::lookup(index, *encoding, &value)?;
+            return Ok(Box::new(rows.map(move |id| {
+                let id = id?;
+                let mut values = vec![value.clone(); 2];
+                values[primary] = ScalarValue::bigint(id);
+                finish(values, None)
+            })));
+        }
+        let rows = match encoding {
+            IndexEncoding::TextRange => row_store::tuple_range(index, None, None)?,
+            IndexEncoding::Tuple | IndexEncoding::JsonbPath | IndexEncoding::Trigram
+            | IndexEncoding::IntArray | IndexEncoding::TextPrefix => row_store::tuple_range(index, lower, upper)?,
+            _ => return Err(sql_error::invalid_row()),
         };
         if key.heap_key.is_some() {
             let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };

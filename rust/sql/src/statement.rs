@@ -315,7 +315,7 @@ pub(crate) enum SessionCommand<'sql> {
     SetParameter(&'sql Node),
     AlterDefaults { database: Option<&'sql [u8]>, role: Option<&'sql [u8]>, action: &'sql Node },
     Prepare { name: &'sql [u8], query: &'sql [u8], offset: usize, types: &'sql [Node] },
-    Execute { name: &'sql [u8], args: &'sql [Node] },
+    Execute { name: &'sql [u8], args: &'sql [Node], explain: bool },
     Deallocate(&'sql [u8]),
     DeallocateAll,
     UseDatabase(&'sql [u8]),
@@ -387,8 +387,10 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
         let span = root.span();
         return Some(SessionCommand::Prepare { name: root.as_text(), query: sql.get(span.start..span.end)?, offset: span.start, types });
     }
-    if let Some(args) = root.execution_arguments() {
-        return Some(SessionCommand::Execute { name: root.as_text(), args });
+    let explained = root.explained_execution();
+    let execution = explained.unwrap_or(root);
+    if let Some(args) = execution.execution_arguments() {
+        return Some(SessionCommand::Execute { name: execution.as_text(), args, explain: explained.is_some() });
     }
     if root.kind() == NodeKind::Deallocate {
         return Some(if root.as_text().is_empty() {

@@ -545,7 +545,8 @@ impl Session {
                 let (columns, _) = self.show_variables(scope, like)?;
                 (Vec::new(), columns)
             }
-            Statement::Ddl(crate::DdlStatement::CreateAs { explain: Some(_), .. }) if count == 0 => {
+            Statement::Session(SessionCommand::Execute { explain: true, .. })
+            | Statement::Ddl(crate::DdlStatement::CreateAs { explain: Some(_), .. }) if count == 0 => {
                 (Vec::new(), explain::columns())
             }
             Statement::Copy(_) | Statement::CopyQuery(..) | Statement::Transaction(_) | Statement::Ddl(_) | Statement::Session(_) if count == 0 => {
@@ -820,7 +821,7 @@ impl Session {
                 self.prepare_named(name, query, body, types).map_err(|e| parsed.locate_body(offset, e))?;
                 Ok(Reply::Command("PREPARE", None))
             }
-            Statement::Session(SessionCommand::Execute { name, args }) => {
+            Statement::Session(SessionCommand::Execute { name, args, explain }) => {
                 let statement = self.require_statement(name, args.len())?;
                 let values = self.execute_arguments(&self.read_access()?, &statement.metadata, args)
                     .map_err(|err| parsed.locate(err))?;
@@ -828,11 +829,16 @@ impl Session {
                 match parsed.classify()? {
                     Statement::Select { query, explain: None } => {
                         let types = Parameters::Prepared(&statement.metadata.parameters);
-                        let generic = statement.metadata.parameters.is_empty() || self.force_generic_plan();
+                        if explain {
+                            let lines = self.with_read_access(
+                                |access, _| prepared::plan(access, query, &statement.metadata, &values, true),
+                                |_, _, (_, lines)| lines.ok_or_else(sql_error::invalid_row),
+                            )?;
+                            let rows = lines.into_iter().map(|line| vec![crate::system_view::text(line)]).collect();
+                            return self.emit_rows((explain::columns(), rows), &mut emit);
+                        }
                         self.execute_read(&mut emit, |access, _| {
-                            let plan = plan_read(access, query, types, ScanParameters::Execute(&values))?;
-                            statement.metadata.validate_result(plan.columns())?;
-                            statement.metadata.usage.record(generic);
+                            let (plan, _) = prepared::plan(access, query, &statement.metadata, &values, false)?;
                             let values = crate::relation_names::bind(access, types, &values)?.into_owned();
                             Ok(ReadExecution::Ordinary(plan, values))
                         }).map_err(|err| match err.downcast::<sql_error::LocatedDiagnostic>() {
@@ -842,6 +848,7 @@ impl Session {
                             Err(error) => error,
                         })
                     }
+                    _ if explain => Err(sql_error::unsupported()),
                     Statement::Ddl(command @ crate::ddl::DdlStatement::CreateAs { .. }) if values.is_empty() => {
                         self.ddl(command, &parsed)
                     }

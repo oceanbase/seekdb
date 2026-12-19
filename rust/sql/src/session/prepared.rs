@@ -14,6 +14,8 @@
 
 //! Named statements outlive transactions. Every execution
 //! binds against the current catalog snapshot and checks the result shape.
+mod scan;
+pub(super) use scan::plan;
 use super::{PreparedMetadata, Session, Statement};
 use sql_error::{Diagnostic, SqlState};
 use std::sync::{Arc, atomic::{AtomicI64, Ordering}};
@@ -22,6 +24,8 @@ use std::sync::{Arc, atomic::{AtomicI64, Ordering}};
 pub(super) struct PlanUsage {
     generic: AtomicI64,
     custom: AtomicI64,
+    custom_cost: AtomicI64,
+    cost_samples: AtomicI64,
 }
 
 impl PlanUsage {

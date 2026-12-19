@@ -5022,7 +5022,7 @@ peg::parser! {
                     Node::new(Kind::String,vec![]).bytes(text).at(value.start,value.end)
                 } else { value }
             })?
-            value:(select(0) / write_statement()) {
+            value:(select(0) / write_statement() / enabled(format == Some(Kind::ExplainCostsOff)) e:execute_named() { e }) {
                 let mut children=vec![];
                 children.extend(format.map(|kind| Node::new(kind,vec![])));
                 children.extend(display.map(|kind| Node::new(kind,vec![])));

@@ -163,6 +163,10 @@ pub(crate) struct SelectExplanation<'a, T> {
 }
 
 impl<T, I> CompiledQuery<T, I> {
+    pub(crate) fn root_mut(&mut self) -> &mut PhysicalNode<T, I> {
+        &mut self.plan.root
+    }
+
     pub(crate) fn root(&self) -> &PhysicalNode<T, I> {
         &self.plan.root
     }

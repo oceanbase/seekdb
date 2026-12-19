@@ -480,6 +480,10 @@ pub enum PhysicalNode<T, I> {
 }
 
 impl<T, I> PhysicalNode<T, I> {
+    pub fn scan_slots(&self) -> Option<Vec<usize>> {
+        crate::projection::scan_slots(self)
+    }
+
     pub fn unary_input(&self) -> Option<&Self> {
         match self {
             Self::BindOuter { input }

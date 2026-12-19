@@ -1,0 +1,47 @@
+QUERY PLAN
+Aggregate
+  ->  Index Only Scan using skew_by_k on skew_keys
+        Index Cond: (k = 27)
+count
+1
+count
+0
+count
+1500
+count
+0
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on skew_keys
+        Filter: (k = $1)
+count
+1500
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on skew_keys
+        Filter: (k = 19)
+count
+0
+count
+2
+generic_plans	custom_plans
+2	8
+k	has_writer
+27	t
+27	t
+count
+1500
+count
+1500
+count
+1500
+count
+1500
+count
+1500
+QUERY PLAN
+Aggregate
+  ->  Seq Scan on skew_keys
+        Filter: (k = $1)
+generic_plans	custom_plans
+1	5

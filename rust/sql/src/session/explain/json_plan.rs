@@ -321,7 +321,7 @@ fn combine_scan_filters(plan: &mut Value) {
 
 // Keep the physical tree in place until the executor's node counters have
 // been read. WITH NO DATA has a real plan and no executed nodes.
-pub(in crate::session) fn creation(
+pub(in crate::session) fn physical_lines(
     access: &Access<'_>, plan: &ReadPlan, metrics: Option<&PlanMetrics>,
 ) -> error::Result<Vec<String>> {
     fn describe_node(node: &Value, depth: usize, analyze: bool, lines: &mut Vec<String>) -> error::Result<()> {

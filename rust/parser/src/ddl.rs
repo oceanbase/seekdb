@@ -323,6 +323,14 @@ impl Node {
             Kind::Select | Kind::CreateTable | Kind::Insert | Kind::Update | Kind::Delete | Kind::Merge)).then_some(types)
     }
 
+    pub fn explained_execution(&self) -> Option<&Node> {
+        match self.children.as_slice() {
+            [format, query] if self.kind == Kind::Explain && format.kind == Kind::ExplainCostsOff
+                && query.kind == Kind::Execute => Some(query),
+            _ => None,
+        }
+    }
+
     pub fn execution_arguments(&self) -> Option<&[Node]> {
         (self.kind == Kind::Execute && (self.value == 1 || self.children.is_empty()))
             .then_some(&self.children)
