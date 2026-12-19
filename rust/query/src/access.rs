@@ -91,7 +91,7 @@ impl Expr {
         matches!(self, Self::Call { sql: Some(def), .. } if !matches!(def.body, crate::FunctionBody::Expression(_)))
             || matches!(self, Self::Call { function, .. }
             if matches!(function.implementation(), Some(Implementation::NextValue |
-                Implementation::Session(CurrentXactId | CurrentValue | SetValue | SequenceData | SequenceLastValue |
+                Implementation::Session(CurrentXactId(_) | CurrentValue | SetValue | SequenceData | SequenceLastValue |
                     LastValue | AdvisoryLock(_) | TryAdvisoryLock(_) | AdvisoryXactLock(_) |
                     TryAdvisoryXactLock(_)))))
             || self.any_child(Self::requires_transaction)

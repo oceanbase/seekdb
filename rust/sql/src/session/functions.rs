@@ -809,19 +809,19 @@ Ok(self.access.resolver()?.constraint_definition(
                 };
                 Ok(system_view::text(snapshot.to_string()))
             }
-            (SnapshotXmin | SnapshotXmax, [value]) => {
+            (SnapshotXmin(format) | SnapshotXmax(format), [value]) => {
                 let snap = sql_types::postgres::PgSnapshot::parse(text_arg(value)?).ok_or(scalar::Error::InvalidText)?;
-                let id = if function == SnapshotXmin { snap.xmin } else { snap.xmax };
-                Ok(ScalarValue::bigint(sql_types::postgres::integer::pack_unsigned(id)))
+                let id = if matches!(function, SnapshotXmin(_)) { snap.xmin } else { snap.xmax };
+                Ok(ScalarValue::bigint(format.encode(id)))
             }
-            (VisibleInSnapshot, [xid, value]) => {
+            (VisibleInSnapshot(format), [xid, value]) => {
                 let id = xid.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
                 let snap = sql_types::postgres::PgSnapshot::parse(text_arg(value)?).ok_or(scalar::Error::InvalidText)?;
-                Ok(ScalarValue::boolean(snap.visible(sql_types::postgres::integer::unpack_unsigned(id))))
+                Ok(ScalarValue::boolean(snap.visible(format.decode(id))))
             }
-            (CurrentXactId, []) => {
+            (CurrentXactId(format), []) => {
                 let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
-                Ok(ScalarValue::bigint(sql_types::postgres::integer::pack_unsigned(tx.exposed_id())))
+                Ok(ScalarValue::bigint(format.encode(tx.exposed_id())))
             }
             (AdvisoryUnlockAll, []) => {
                 self.access.instance.engine().advisory_unlock_all(self.session.client_id);
@@ -1126,6 +1126,11 @@ impl Calls<'_> {
                     rows.push(vec![value]);
                 }
                 Ok(Box::new(rows.into_iter()))
+            }
+            (SessionFunction::SnapshotXip(format), [value]) => {
+                let raw = text_arg(value).map_err(function_error)?;
+                let snap = sql_types::postgres::PgSnapshot::parse(raw).ok_or(scalar::Error::InvalidText)?;
+                Ok(Box::new(snap.xip.into_iter().map(move |id| vec![ScalarValue::bigint(format.encode(id))])))
             }
             (SessionFunction::GenerateSeries, [start, end, rest @ ..]) => {
                 let integer = |value: &ScalarValue| value.as_i64()?.ok_or(scalar::Error::TypeMismatch);

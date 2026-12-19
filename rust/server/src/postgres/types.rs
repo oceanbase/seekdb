@@ -184,7 +184,7 @@ impl ColumnEncoding {
             Oid::LSEG | Oid::BOX | Oid::PATH | Oid::POLYGON => TextOutput::Geometry,
             Oid::TIME | Oid::TIME_WITH_TIME_ZONE => TextOutput::Clock,
             Oid::INTERVAL => TextOutput::Interval,
-            Oid::PG_SNAPSHOT => TextOutput::Snapshot,
+            Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT => TextOutput::Snapshot,
             Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES => TextOutput::TextOnly,
             Oid::LINE => TextOutput::Line,
             Oid::POINT => TextOutput::Point,
@@ -409,7 +409,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
             let value = match pg_type {
                 // Use the SQL input functions for text so range and syntax errors
                 // have the same SQLSTATE as casts and COPY.
-                Type::MACADDR | Type::MACADDR8 | Type::LINE | Type::POINT | Type::MONEY | Type::PG_SNAPSHOT | Type::INTERVAL if !binary => {
+                Type::MACADDR | Type::MACADDR8 | Type::LINE | Type::POINT | Type::MONEY | Type::PG_SNAPSHOT | Type::TXID_SNAPSHOT | Type::INTERVAL if !binary => {
                     Some(text_parameter(ty.oid(), bytes)?)
                 }
                 Type::BOOL_ARRAY | Type::NUMERIC_ARRAY | Type::UUID_ARRAY | Type::TID_ARRAY | Type::INT8_ARRAY | Type::INT4_ARRAY | Type::INT2_ARRAY
@@ -498,7 +498,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                     })?;
                     Some(ScalarValue::bigint(i64::from_be_bytes(raw)))
                 }
-                Type::PG_SNAPSHOT => {
+                Type::PG_SNAPSHOT | Type::TXID_SNAPSHOT => {
                     let short = || error(SqlState::PROTOCOL_VIOLATION, "insufficient data left in message");
                     let count = u32::from_be_bytes(*bytes.first_chunk().ok_or_else(short)?) as usize;
                     // A snapshot must fit in one PostgreSQL varlena, including
@@ -507,7 +507,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
                         return Err(short());
                     }
                     let snapshot = sql_types::postgres::PgSnapshot::from_binary(bytes)
-                        .ok_or_else(|| error(SqlState::INVALID_BINARY_REPRESENTATION, "invalid binary pg_snapshot"))?;
+                        .ok_or_else(|| error(SqlState::INVALID_BINARY_REPRESENTATION, format!("invalid binary {pg_type}")))?;
                     Some(ScalarValue::binary(snapshot.to_string().into_bytes().into()))
                 }
                 _ if matches!(ty.oid(), Oid::XID | Oid::XID8 | Oid::OID8) && !binary => {

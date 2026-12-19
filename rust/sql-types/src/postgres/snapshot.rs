@@ -25,7 +25,9 @@ pub struct PgSnapshot {
 
 impl PgSnapshot {
     fn validated(xmin: u64, xmax: u64, mut xip: Vec<u64>) -> Option<Self> {
-        if xmin == 0
+        // Epoch bits do not turn InvalidTransactionId into a valid bound.
+        if xmin as u32 == 0
+            || xmax as u32 == 0
             || xmin > xmax
             || !xip.is_sorted()
             || xip.iter().any(|id| !(xmin..xmax).contains(id))

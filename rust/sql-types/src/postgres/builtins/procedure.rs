@@ -20,7 +20,7 @@ use super::{Comparison, Oid, OperatorName, OperatorSignature, ProcedureKind, Pro
 
 use crate::postgres::routines::{
     ArrayPredicate, Implementation, NullBehavior, ResultCollation,
-    ResultNullability, SessionFunction, Volatility,
+    ResultNullability, SessionFunction, TransactionIdFormat, Volatility,
 };
 
 macro_rules! procedures {
@@ -189,10 +189,17 @@ macro_rules! builtin_procedures {
             EXTRACT_TEXT_TIMESTAMP = 6202: extract(TEXT, TIMESTAMP) -> NUMERIC, null Strict, Immutable, Always, scalar(extract);
             EXTRACT_TEXT_TIMESTAMPTZ = 6203: extract(TEXT, TIMESTAMPTZ) -> NUMERIC, null Strict, Stable, Always, scalar(extract_zoned);
             EXTRACT_TEXT_INTERVAL = 6204: extract(TEXT, INTERVAL) -> NUMERIC, null Strict, Immutable, Always, scalar(extract);
+            TXID_CURRENT = 2943: txid_current() -> INT8, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentXactId(TransactionIdFormat::Bigint));
+            TXID_CURRENT_SNAPSHOT = 2944: txid_current_snapshot() -> TXID_SNAPSHOT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentSnapshot);
+            TXID_SNAPSHOT_XMIN = 2945: txid_snapshot_xmin(TXID_SNAPSHOT) -> INT8, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SnapshotXmin(TransactionIdFormat::Bigint));
+            TXID_SNAPSHOT_XMAX = 2946: txid_snapshot_xmax(TXID_SNAPSHOT) -> INT8, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SnapshotXmax(TransactionIdFormat::Bigint));
+            TXID_SNAPSHOT_XIP = 2947: txid_snapshot_xip(TXID_SNAPSHOT) -> INT8, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SnapshotXip(TransactionIdFormat::Bigint));
+            TXID_VISIBLE_IN_SNAPSHOT = 2948: txid_visible_in_snapshot(INT8, TXID_SNAPSHOT) -> BOOL, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::VisibleInSnapshot(TransactionIdFormat::Bigint));
+            PG_SNAPSHOT_XIP = 5064: pg_snapshot_xip(PG_SNAPSHOT) -> XID8, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SnapshotXip(TransactionIdFormat::Xid8));
             PG_CURRENT_SNAPSHOT = 5061: pg_current_snapshot() -> PG_SNAPSHOT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentSnapshot);
-            PG_SNAPSHOT_XMIN = 5062: pg_snapshot_xmin(PG_SNAPSHOT) -> XID8, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SnapshotXmin);
-            PG_SNAPSHOT_XMAX = 5063: pg_snapshot_xmax(PG_SNAPSHOT) -> XID8, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SnapshotXmax);
-            PG_VISIBLE_IN_SNAPSHOT = 5065: pg_visible_in_snapshot(XID8, PG_SNAPSHOT) -> BOOL, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::VisibleInSnapshot);
+            PG_SNAPSHOT_XMIN = 5062: pg_snapshot_xmin(PG_SNAPSHOT) -> XID8, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SnapshotXmin(TransactionIdFormat::Xid8));
+            PG_SNAPSHOT_XMAX = 5063: pg_snapshot_xmax(PG_SNAPSHOT) -> XID8, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SnapshotXmax(TransactionIdFormat::Xid8));
+            PG_VISIBLE_IN_SNAPSHOT = 5065: pg_visible_in_snapshot(XID8, PG_SNAPSHOT) -> BOOL, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::VisibleInSnapshot(TransactionIdFormat::Xid8));
             PG_ADVISORY_LOCK_INT8 = 2880: pg_advisory_lock(INT8) -> VOID, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::AdvisoryLock(false));
             PG_ADVISORY_LOCK_SHARED_INT8 = 2881: pg_advisory_lock_shared(INT8) -> VOID, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::AdvisoryLock(true));
             PG_TRY_ADVISORY_LOCK_INT8 = 2882: pg_try_advisory_lock(INT8) -> BOOL, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::TryAdvisoryLock(false));
@@ -484,7 +491,7 @@ macro_rules! builtin_procedures {
             PG_GET_CONSTRAINTDEF_OID_BOOL = 2508: pg_get_constraintdef(OID, BOOL) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ConstraintDef);
             PG_GET_EXPR_PG_NODE_TREE_OID = 1716: pg_get_expr(PG_NODE_TREE, OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ExpressionDef);
             PG_GET_EXPR_PG_NODE_TREE_OID_BOOL = 2509: pg_get_expr(PG_NODE_TREE, OID, BOOL) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ExpressionDef);
-            PG_CURRENT_XACT_ID = 5059: pg_current_xact_id() -> XID8, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentXactId);
+            PG_CURRENT_XACT_ID = 5059: pg_current_xact_id() -> XID8, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentXactId(TransactionIdFormat::Xid8));
             XID = 5071: xid(XID8) -> XID, null Strict, Immutable, Propagate, scalar(convert);
             TIMESTAMP_DATE = 2024: timestamp(DATE) -> TIMESTAMP, null Strict, Immutable, Propagate, scalar(convert);
             TIMESTAMPTZ_DATE = 1174: timestamptz(DATE) -> TIMESTAMPTZ, null Strict, Stable, Propagate, scalar(convert);

@@ -368,7 +368,7 @@ impl ToSql for SnapshotField {
     }
 
     fn accepts(ty: &Type) -> bool {
-        *ty == Type::PG_SNAPSHOT
+        matches!(*ty, Type::PG_SNAPSHOT | Type::TXID_SNAPSHOT)
     }
 
     to_sql_checked!();

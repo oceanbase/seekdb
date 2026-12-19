@@ -109,6 +109,29 @@ impl NullBehavior {
     }
 }
 
+/// The original txid functions expose bigint, while pg_* functions use xid8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransactionIdFormat {
+    Bigint,
+    Xid8,
+}
+
+impl TransactionIdFormat {
+    pub fn encode(self, id: u64) -> i64 {
+        match self {
+            Self::Bigint => id as i64,
+            Self::Xid8 => super::integer::pack_unsigned(id),
+        }
+    }
+
+    pub fn decode(self, value: i64) -> u64 {
+        match self {
+            Self::Bigint => value as u64,
+            Self::Xid8 => super::integer::unpack_unsigned(value),
+        }
+    }
+}
+
 /// Resolved at bind time, evaluated against the executing session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionFunction {
@@ -135,9 +158,10 @@ pub enum SessionFunction {
     RegexpReplace,
     TypeOutput(Oid),
     CurrentSnapshot,
-    SnapshotXmin,
-    SnapshotXmax,
-    VisibleInSnapshot,
+    SnapshotXmin(TransactionIdFormat),
+    SnapshotXmax(TransactionIdFormat),
+    SnapshotXip(TransactionIdFormat),
+    VisibleInSnapshot(TransactionIdFormat),
     // For keyed advisory functions the flag selects shared mode.
     AdvisoryLock(bool),
     TryAdvisoryLock(bool),
@@ -235,7 +259,7 @@ pub enum SessionFunction {
     TriggerDef,
     ExpressionDef,
     CurrentSchema,
-    CurrentXactId,
+    CurrentXactId(TransactionIdFormat),
     CurrentValue,
     SetValue,
     LastValue,
@@ -293,7 +317,7 @@ impl SessionFunction {
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::GenerateSeries | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::Keywords | Self::AvailableExtensions)
+        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::Keywords | Self::AvailableExtensions)
     }
 
     pub fn strict(self) -> bool {

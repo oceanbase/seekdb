@@ -226,6 +226,7 @@ types! {
     XID = 28, "xid", 4;
     PG_NDISTINCT = 3361, "pg_ndistinct", -1;
     PG_DEPENDENCIES = 3402, "pg_dependencies", -1;
+    TXID_SNAPSHOT = 2970, "txid_snapshot", -1;
     PG_SNAPSHOT = 5038, "pg_snapshot", -1;
     CID = 29, "cid", 4;
     OID_VECTOR = 30, "oidvector", -1;
@@ -506,7 +507,7 @@ impl Oid {
             Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::DATE | Self::TIMESTAMP | Self::TIMESTAMPTZ => "D",
             Self::BOOL => "B",
             Self::PG_NDISTINCT | Self::PG_DEPENDENCIES => "Z",
-            Self::PG_SNAPSHOT | Self::MACADDR | Self::MACADDR8 | Self::UUID | Self::JSONB | Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::PG_LSN | Self::CID => "U",
+            Self::TXID_SNAPSHOT | Self::PG_SNAPSHOT | Self::MACADDR | Self::MACADDR8 | Self::UUID | Self::JSONB | Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::PG_LSN | Self::CID => "U",
             Self::CHAR | Self::PG_NODE_TREE => "Z",
             Self::NAME | Self::TEXT | Self::BPCHAR | Self::VARCHAR => "S",
             Self::INT2_VECTOR

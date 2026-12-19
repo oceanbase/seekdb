@@ -64,6 +64,7 @@ oid	typname	typlen
 2211	_regtype	-1
 2950	uuid	16
 2951	_uuid	-1
+2970	txid_snapshot	-1
 3220	pg_lsn	8
 3361	pg_ndistinct	-1
 3402	pg_dependencies	-1

@@ -729,9 +729,10 @@ fn convert_representation(
             let raw = render(context, view, source)?;
             super::statistics::input(&raw, target).map(text)
         }
-        Oid::PG_SNAPSHOT => {
-            let snapshot = sql_types::postgres::PgSnapshot::parse(&render(context, view, source)?)
-                .ok_or(FunctionError::InvalidText)?;
+        Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT => {
+            let input = render(context, view, source)?;
+            let snapshot = sql_types::postgres::PgSnapshot::parse(&input)
+                .ok_or_else(|| input_failure(Oid::PG_SNAPSHOT, &input, IntegerError::Syntax))?;
             Ok(text(snapshot.to_string()))
         }
         Oid::CIRCLE => {
