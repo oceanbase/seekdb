@@ -51,7 +51,7 @@ fn array(keys: &[Attribute]) -> String {
     )
 }
 
-fn check_types(read: Reader<'_>, conname: &str, cols: &[Attribute], target: &[Attribute]) -> Result<(), Error> {
+fn check_types(read: Reader<'_>, path: crate::SearchPath<'_>, conname: &str, cols: &[Attribute], target: &[Attribute]) -> Result<(), Error> {
     if cols.is_empty() || cols.len() != target.len() {
         return Err(Error::ForeignKeyArity);
     }
@@ -75,6 +75,7 @@ fn check_types(read: Reader<'_>, conname: &str, cols: &[Attribute], target: &[At
         let base = |mut id: Oid| -> Result<Oid, Error> {
             while id.as_builtin().is_none() {
                 let ty = read.require::<TypeDefinition>(id)?;
+                if ty.typtype == "e" { break; }
                 if ty.typtype != "d" { return Err(Error::UnsupportedConstraint); }
                 id = ty.typbasetype;
             }
@@ -90,7 +91,11 @@ fn check_types(read: Reader<'_>, conname: &str, cols: &[Attribute], target: &[At
             | (Oid::INT4_ARRAY, Oid::INT8_ARRAY)) {
             return Err(Error::IncompatibleForeignKey {
                 constraint: conname.into(),
-                columns: Box::new((a.attname.clone(), b.attname.clone(), source, target)),
+                columns: Box::new((
+                    a.attname.clone(), b.attname.clone(),
+                    read.resolver().with_search_path(path).format_type(source, None)?,
+                    read.resolver().with_search_path(path).format_type(target, None)?,
+                )),
             });
         }
     }
@@ -151,7 +156,7 @@ impl CatalogEdit<'_> {
             let Some(row) = read.get::<Constraint>(*id)? else { continue };
             let cols = attributes(row.conrelid, &row.conkey)?;
             let target = attributes(row.confrelid, row.confkey.as_deref().ok_or(Error::InvalidCatalog)?)?;
-            check_types(read, &row.conname, &cols, &target)?;
+            check_types(read, self.path, &row.conname, &cols, &target)?;
             if row.convalidated != 0 {
                 checks.push(read.foreign_key(&row)?);
             }
@@ -261,7 +266,7 @@ impl CatalogEdit<'_> {
                 suffix = suffix.checked_add(1).ok_or(Error::IdExhausted)?;
             }
         };
-        check_types(w.read, &conname, &cols, &target)?;
+        check_types(w.read, self.path, &conname, &cols, &target)?;
         let (condeferrable, condeferred) = key.timing.flags();
         let c = Constraint {
             oid: w.oid()?,

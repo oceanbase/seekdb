@@ -329,7 +329,7 @@ pub enum Error {
     #[error("foreign key constraints on virtual generated columns are not supported")]
     VirtualForeignKey,
     #[error(r#"foreign key constraint "{constraint}" cannot be implemented"#)]
-    IncompatibleForeignKey { constraint: String, columns: Box<(String, String, Oid, Oid)> },
+    IncompatibleForeignKey { constraint: String, columns: Box<(String, String, String, String)> },
     #[error(r#"insert or update on table "{table}" violates foreign key constraint "{constraint}""#)]
     MissingReference {
         schema: std::sync::Arc<str>,

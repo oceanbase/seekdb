@@ -556,6 +556,20 @@ impl ForeignKey {
         Ok(nulls == 0)
     }
 
+    fn key_field(
+        column: &catalog_types::Column, value: ScalarValue,
+    ) -> (String, Option<Oid>, ScalarValue) {
+        let ty = column.column_type.sql_type.base_type();
+        let (kind, value) = if let Ok(label) = value.view(ty).and_then(|v| v.named_enum_label()) {
+            (Some(Oid::TEXT), ScalarValue::binary(label.as_bytes().into()))
+        } else if ty.is_composite() {
+            (Some(Oid::TEXT), value)
+        } else {
+            (ty.builtin(), value)
+        };
+        (String::from_utf8_lossy(&column.name).into_owned(), kind, value)
+    }
+
     pub fn removal_error(
         &self, child: &Relation, parent: &Relation, values: Vec<ScalarValue>, disclose: bool,
     ) -> Result<Error> {
@@ -563,7 +577,7 @@ impl ForeignKey {
         let key = disclose.then(|| {
             slots.iter().zip(values).map(|(&slot, value)| {
                 let column = &parent.codec().columns()[slot];
-                (String::from_utf8_lossy(&column.name).into_owned(), column.column_type.sql_type.base_type().builtin(), value)
+                Self::key_field(column, value)
             }).collect()
         });
         Ok(Error::MissingReference {
@@ -583,15 +597,7 @@ impl ForeignKey {
         let key = disclose.then(|| {
             slots.iter().zip(values).map(|(&slot, value)| {
                 let column = &child.codec().columns()[slot];
-                let ty = column.column_type.sql_type.base_type();
-                let (kind, value) = if let Ok(label) = value.view(ty).and_then(|v| v.named_enum_label()) {
-                    (Some(Oid::TEXT), ScalarValue::binary(label.as_bytes().into()))
-                } else if ty.is_composite() {
-                    (Some(Oid::TEXT), value)
-                } else {
-                    (ty.builtin(), value)
-                };
-                (String::from_utf8_lossy(&column.name).into_owned(), kind, value)
+                Self::key_field(column, value)
             }).collect()
         });
         Error::MissingReference {

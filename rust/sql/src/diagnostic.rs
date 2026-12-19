@@ -519,7 +519,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 let (source, target, left, right) = &**columns;
                 report.detail = Some(format!(
                     r#"Key columns "{source}" of the referencing table and "{target}" of the referenced table are of incompatible types: {} and {}."#,
-                    left.display_name(), right.display_name()
+                    left, right
                 ));
                 return Ok(report);
             }
@@ -784,7 +784,12 @@ pub(crate) fn key_description<'a>(
     for (slot, value) in fields {
         let col = table.codec().columns().get(slot)?;
         names.push(String::from_utf8_lossy(&col.name));
-        values.push(scalar::diagnostic_value(value, col.column_type.sql_type.base_type().builtin()?).ok()?);
+        let ty = col.column_type.sql_type.base_type();
+        values.push(if ty.is_named_enum() && !value.is_null() {
+            value.view(ty).ok()?.named_enum_label().ok()?.to_owned()
+        } else {
+            scalar::diagnostic_value(value, ty.builtin()?).ok()?
+        });
     }
     Some(format!("Key ({})=({})", names.join(", "), values.join(", ")))
 }
