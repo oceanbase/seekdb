@@ -777,21 +777,21 @@ impl Session {
         write: crate::WriteSource<'_>,
         prepared: Option<(&super::PreparedMetadata, &[ScalarValue])>,
         emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, super::ObjectNames<'_>) -> error::Result<()>,
-    ) -> error::Result<Reply> {
+    ) -> error::Result<(Reply, usize)> {
         let implicit = self.autocommit() && self.active.is_none();
-        let (result, labels) = self.with_statement(implicit, |session, access, writer, control, pending| {
-            let result = session.execute_write(access, writer, control, pending, write, super::execution_parameters(prepared))?;
+        let (result, labels, notices) = self.with_statement(implicit, |session, access, writer, control, pending| {
+            let (result, notices) = session.execute_write(access, writer, control, pending, write, super::execution_parameters(prepared))?;
             if let Some((metadata, _)) = prepared {
                 metadata.validate_result(result.returned.as_ref().map_or(&[], |(columns, _)| columns))?;
             }
             let labels = returning_labels(access, result.returned.as_ref())?;
-            Ok((result, labels))
+            Ok((result, labels, notices))
         })?;
         self.publish_settings(result.settings);
         if let Some((columns, rows)) = result.returned {
             emit(&columns, rows, super::ObjectNames(Some(super::Labels::Saved(&labels))))?;
         }
-        Ok(result.reply)
+        Ok((result.reply, notices))
     }
 
     fn write_deadlines(tx: &engine::Transaction) -> WriteDeadlines {
@@ -827,7 +827,7 @@ impl Session {
         write: crate::WriteSource<'_>,
         params: (binding::state::Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<(u64, Option<super::QueryRows>)> {
-        let result = self.execute_write(access, writer, control, pending, write, params)?;
+        let (result, _) = self.execute_write(access, writer, control, pending, write, params)?;
         let WriteResult { reply: Reply::Command(_, Some(changed)), settings: None, returned } = result else {
             return Err(sql_error::unsupported());
         };
@@ -879,11 +879,13 @@ impl Session {
         pending: &mut crate::rows::DeferredChecks,
         write: crate::WriteSource<'_>,
         params: (binding::state::Parameters<'_>, &[ScalarValue]),
-    ) -> error::Result<WriteResult> {
+    ) -> error::Result<(WriteResult, usize)> {
         let mut after = AfterQueue::default();
         let result = self.execute_mutation(access, writer, control, pending, &mut after, write, params, RuleScope::Statement)?;
+        // COPY streams RETURNING rows between the two sets of trigger notices.
+        let notices = self.notices.borrow().len();
         after.finish(access, writer, pending)?;
-        Ok(result)
+        Ok((result, notices))
     }
 
     fn run_merge_read(

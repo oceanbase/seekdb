@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::CopyRequest;
 use sql_error::{Diagnostic, SqlState};
 use std::io::{BufRead, Write};
 
@@ -64,18 +63,18 @@ pub(super) fn field(input: &[u8]) -> (usize, Option<Vec<u8>>) {
     (pos, (pos != 0).then_some(bytes))
 }
 
-pub(super) fn write_header(copy: &CopyRequest, output: &mut impl Write) -> std::io::Result<()> {
-    for (i, field) in copy.fields.iter().enumerate() {
+pub(super) fn write_header<'a>(names: impl Iterator<Item = &'a [u8]>, output: &mut impl Write) -> std::io::Result<()> {
+    for (i, name) in names.enumerate() {
         if i != 0 {
             output.write_all(b",")?;
         }
-        write_field(&copy.table.target().columns()[field.slot].name, output)?;
+        write_field(name, false, output)?;
     }
     output.write_all(b"\n")
 }
 
-pub(super) fn write_field(bytes: &[u8], output: &mut impl Write) -> std::io::Result<()> {
-    if !bytes.is_empty()
+pub(super) fn write_field(bytes: &[u8], force: bool, output: &mut impl Write) -> std::io::Result<()> {
+    if !force && !bytes.is_empty()
         && bytes != br"\."
         && !bytes
             .iter()

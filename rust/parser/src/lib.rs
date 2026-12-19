@@ -78,7 +78,7 @@ pub use ddl::{
     PartitionValueSyntax, ReferenceAction, ReferenceEvent,
 };
 pub use ddl::{
-    CommentTarget, RoleSpec, RoleDefinition, RoleMembership, FunctionTargets, FunctionReference, GrantTarget, RelationPrivileges, CopyDirection, CopySyntax, CreateIndexSyntax, DatabaseDefinitionSyntax, DatabaseOption,
+    CommentTarget, RoleSpec, RoleDefinition, RoleMembership, FunctionTargets, FunctionReference, GrantTarget, RelationPrivileges, CopyDirection, CopyQuerySyntax, CopySyntax, CreateIndexSyntax, DatabaseDefinitionSyntax, DatabaseOption,
     DatabaseRecycleSyntax, DropDatabaseSyntax, DropIndexSyntax, ForkDatabaseSyntax, IndexColumnSyntax,
     IndexKind, IndexMethod, RecycleObjectSyntax, TableComparisonKind, TableComparisonSyntax, TableCopyKind,
     TableCopySyntax, TableIndexSource, TableIndexSyntax, TableMergeStrategy, TableMutationSyntax,

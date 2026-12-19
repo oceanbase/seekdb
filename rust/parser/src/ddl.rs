@@ -357,6 +357,16 @@ impl Node {
         (self.kind == Kind::PgRelationOptions).then_some((self.value != 0, &self.children))
     }
 
+    pub fn pg_copy_query(&self) -> Option<CopyQuerySyntax<'_>> {
+        (self.kind == Kind::PgCopyQuery).then(|| CopyQuerySyntax {
+            query: &self.children[0],
+            csv: matches!(self.value, 1 | 2),
+            header: self.value == 2,
+            json: self.value == 3,
+            quote: &self.children[1..],
+        })
+    }
+
     pub fn pg_copy(&self) -> Option<CopySyntax<'_>> {
         let direction = match self.kind {
             Kind::PgCopyFrom if self.children[1].kind == Kind::Missing => CopyDirection::FromStdin,
@@ -3099,6 +3109,14 @@ pub enum CopyDirection<'a> {
     FromStdin,
     FromFile(&'a [u8]),
     ToStdout,
+}
+
+pub struct CopyQuerySyntax<'a> {
+    pub query: &'a Node,
+    pub csv: bool,
+    pub header: bool,
+    pub json: bool,
+    pub quote: &'a [Node],
 }
 
 pub struct CopySyntax<'a> {

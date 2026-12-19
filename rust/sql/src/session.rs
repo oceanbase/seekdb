@@ -47,7 +47,7 @@ pub(crate) mod trigger;
 mod explain;
 mod write;
 mod copy;
-pub use copy::CopyRequest;
+pub use copy::{CopyOutput, CopyRequest, CopySummary};
 #[cfg(test)]
 mod tests;
 
@@ -476,7 +476,9 @@ impl Session {
     pub fn start_simple_statement(&mut self, sql: &str, implicit: bool) -> error::Result<()> {
         let parsed = parse(sql.as_bytes(), self.compile_settings())?;
         match parsed.classify().map_err(|e| parsed.locate(e))? {
-            Statement::Copy(_) => return Err(sql_error::unsupported()),
+            Statement::Copy(copy) if matches!(copy.direction, parser::CopyDirection::FromStdin) => {
+                return Err(sql_error::unsupported());
+            }
             Statement::Session(SessionCommand::Savepoint(_)) if implicit => {
                 return Err(crate::diagnostic::no_transaction());
             }
@@ -526,7 +528,7 @@ impl Session {
                 let (columns, _) = self.show_variables(scope, like)?;
                 (Vec::new(), columns)
             }
-            Statement::Copy(_) | Statement::Transaction(_) | Statement::Ddl(_) | Statement::Session(_) if count == 0 => {
+            Statement::Copy(_) | Statement::CopyQuery(..) | Statement::Transaction(_) | Statement::Ddl(_) | Statement::Session(_) if count == 0 => {
                 (Vec::new(), Vec::new())
             }
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::Json { .. }) } => {
@@ -623,11 +625,15 @@ impl Session {
     }
 
     pub fn drain_notices(&mut self) -> impl Iterator<Item = Notice> + '_ {
+        self.take_notices(..)
+    }
+
+    fn take_notices(&mut self, range: impl std::ops::RangeBounds<usize>) -> impl Iterator<Item = Notice> + '_ {
         let minimum = match self.settings.get(Key::ClientMinMessages) {
             Some(Setting::Text(level)) => level.as_ref(),
             _ => "notice",
         };
-        self.notices.get_mut().drain(..).filter(move |Notice { severity, .. }| *severity == "INFO" || match minimum {
+        self.notices.get_mut().drain(range).filter(move |Notice { severity, .. }| *severity == "INFO" || match minimum {
             "error" => false,
             "warning" => *severity == "WARNING",
             _ => true,
@@ -815,6 +821,7 @@ impl Session {
                     Statement::Write(write) => {
                         self.mode_fixed = true;
                         self.write(write, Some((&statement.metadata, &values)), &mut emit)
+                            .map(|(reply, _)| reply)
                             .map_err(|err| parsed.locate(err))
                     }
                     _ => Err(sql_error::unsupported()),
@@ -894,6 +901,7 @@ impl Session {
                 self.savepoint(point).map(|()| Reply::Command(tag, None))
             }
             Statement::Copy(copy) => self.prepare_copy(copy),
+            Statement::CopyQuery(copy, source, settings) => self.prepare_copy_query(copy, source, settings),
             Statement::Ddl(command) => self.ddl(command, &parsed),
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::Json { analyze: true, buffers, verbose }) } => {
                 self.mode_fixed = true;
@@ -944,7 +952,7 @@ impl Session {
                 self.mode_fixed = true;
                 let positioned = self.positioned_write(write.node)?;
                 let write = crate::WriteSource { node: positioned.as_ref().unwrap_or(write.node), ..write };
-                self.write(write, prepared, &mut emit)
+                self.write(write, prepared, &mut emit).map(|(reply, _)| reply)
                     .map_err(|err| parsed.locate(err))
             }
             _ => Err(sql_error::unsupported()),

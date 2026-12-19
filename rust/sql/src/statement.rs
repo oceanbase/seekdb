@@ -64,6 +64,7 @@ pub(crate) struct WriteSource<'sql> {
 
 pub(crate) enum Statement<'sql> {
     Copy(parser::CopySyntax<'sql>),
+    CopyQuery(parser::CopyQuerySyntax<'sql>, &'sql [u8], CompileSettings),
     Transaction(TransactionCommand),
     Session(SessionCommand<'sql>),
     Select { query: QuerySource<'sql>, explain: Option<parser::query::ExplainFormat> },
@@ -253,6 +254,9 @@ impl ParsedStatement<'_> {
                 query: QuerySource { node, source: self.source, settings: self.settings },
                 explain,
             });
+        }
+        if let Some(copy) = node.pg_copy_query() {
+            return Ok(Statement::CopyQuery(copy, self.source, self.settings));
         }
         if let Some(copy) = node.pg_copy() {
             return Ok(Statement::Copy(copy));

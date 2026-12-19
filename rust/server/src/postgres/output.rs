@@ -175,7 +175,7 @@ impl<'a> Rows<'a> {
     }
 }
 
-fn write_frame(mut socket: &TcpStream, mut frame: &[u8]) -> io::Result<()> {
+pub(super) fn write_frame(mut socket: &TcpStream, mut frame: &[u8]) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !frame.is_empty() {
         if crate::shutdown::requested() {

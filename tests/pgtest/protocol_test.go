@@ -306,8 +306,39 @@ CREATE TRIGGER after_copy AFTER INSERT ON copy_dispatch FOR EACH STATEMENT EXECU
 	exec("ROLLBACK")
 }
 
-// Stored tables without a usable primary key keep a hidden heap locator.
-// Check the wire fields against their SQL columns for positional and named COPY.
+func TestCopyQuery(t *testing.T) {
+	ctx, c := connect(t)
+	if _, err := c.Exec(ctx, "BEGIN; CREATE TABLE returning_copy (id int, label text)").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []struct{ sql, data, tag string }{
+		{"COPY (SELECT E'a\\nb' AS value) TO STDOUT CSV HEADER", "value\n\"a\nb\"\n", "COPY 1"},
+		{"COPY (SELECT id, label FROM returning_copy) TO STDOUT CSV HEADER", "id,label\n", "COPY 0"},
+		{"COPY (INSERT INTO returning_copy VALUES (2,'b'),(1,'a') RETURNING label, id) TO STDOUT", "b\t2\na\t1\n", "COPY 2"},
+		{"COPY (SELECT label AS val, id FROM returning_copy ORDER BY id) TO STDOUT CSV HEADER FORCE QUOTE val", "val,id\n\"a\",1\n\"b\",2\n", "COPY 2"},
+		{"COPY (UPDATE returning_copy SET label = NULL WHERE id=2 RETURNING id,label) TO STDOUT", "2\t\\N\n", "COPY 1"},
+		{"COPY (DELETE FROM returning_copy WHERE id=1 RETURNING label) TO STDOUT", "a\n", "COPY 1"},
+	} {
+		var data bytes.Buffer
+		tag, err := c.CopyTo(ctx, &data, out.sql)
+		if err != nil || tag.String() != out.tag || data.String() != out.data {
+			t.Fatalf("%s returned %q %v %v", out.sql, data.String(), tag, err)
+		}
+	}
+	if _, err := c.Exec(ctx, "SAVEPOINT before_export").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.CopyTo(ctx, &bytes.Buffer{}, "COPY (DELETE FROM returning_copy) TO STDOUT")
+	var pg *pgconn.PgError
+	if !errors.As(err, &pg) || pg.Code != "0A000" {
+		t.Fatalf("missing RETURNING returned %v", err)
+	}
+	results, err := c.Exec(ctx, "ROLLBACK TO before_export; SELECT id FROM returning_copy; ROLLBACK").ReadAll()
+	if err != nil || len(results) != 3 || len(results[1].Rows) != 1 || string(results[1].Rows[0][0]) != "2" {
+		t.Fatalf("COPY mutation returned %v %v", results, err)
+	}
+}
+
 func TestCopyEnum(t *testing.T) {
 	ctx, c := connect(t)
 	if _, err := c.Exec(ctx, "BEGIN; CREATE TYPE phase AS ENUM ('initial','in,progress','complete'); CREATE TABLE jobs (stage phase)").ReadAll(); err != nil {
@@ -340,6 +371,8 @@ func TestCopyEnum(t *testing.T) {
 	}
 }
 
+// Stored tables without a usable primary key keep a hidden heap locator.
+// Check the wire fields against their SQL columns for positional and named COPY.
 func TestCopyHeapColumns(t *testing.T) {
 	ctx, c := connect(t)
 	_, err := c.Exec(ctx, "BEGIN; CREATE TABLE loads(id int, label text, present bool DEFAULT true)").ReadAll()

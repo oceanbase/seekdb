@@ -5004,17 +5004,27 @@ peg::parser! {
                     partitions:partitions.unwrap_or_default(),hints:hints.unwrap_or_default(),
                 }.into_node())
             }
-        rule pg_copy() -> Node = enabled(mode.postgres) kw("copy") table:relation_name()
-            columns:("(" _ names:((name:ident() { Node::name(name) }) ++ ("," _)) ")" _ { names })?
-            source:(kw("from") file:(kw("stdin") { None } / path:string() { Some(path) }) { (Kind::PgCopyFrom, file) }
-                / kw("to") kw("stdout") { (Kind::PgCopyTo, None) })
-            format:(kw("with")? header:(
+        rule pg_copy_format(to: bool) -> u64 = kw("with")? header:(
                 kw("csv") flag:kw("header")? { if flag.is_some() { 2 } else { 1 } }
-                / enabled(source.0 == Kind::PgCopyTo) "(" _ kw("format") kw("json") ")" _ { 3 }
+                / enabled(to) "(" _ kw("format") kw("json") ")" _ { 3 }
                 / "(" _ kw("format") kw("csv")
                     flag:("," _ kw("header") yes:(kw("false") { false } / kw("true") { true })? { yes.unwrap_or(true) })?
                     ")" _ { if flag.unwrap_or(false) { 2 } else { 1 } }
-            ) { header })?
+            ) { header }
+
+        rule pg_copy() -> Node
+            = enabled(mode.postgres) kw("copy") "(" _ query:(select_statement() / write_statement()) ")" _
+              kw("to") kw("stdout") format:pg_copy_format(true)?
+              quote:(kw("force") kw("quote") names:((name:ident() { Node::name(name) }) ++ ("," _)) { names })? {
+                let mut children = vec![query];
+                children.extend(quote.unwrap_or_default());
+                Node::new(Kind::PgCopyQuery, children).value(format.unwrap_or_default())
+            }
+            / enabled(mode.postgres) kw("copy") table:relation_name()
+            columns:("(" _ names:((name:ident() { Node::name(name) }) ++ ("," _)) ")" _ { names })?
+            source:(kw("from") file:(kw("stdin") { None } / path:string() { Some(path) }) { (Kind::PgCopyFrom, file) }
+                / kw("to") kw("stdout") { (Kind::PgCopyTo, None) })
+            format:pg_copy_format(source.0 == Kind::PgCopyTo)?
             filter:(enabled(source.0 == Kind::PgCopyFrom) kw("where") condition:expr(0) { condition })? {?
                 let mut children = vec![Node::relation(table)?, Node::optional(source.1), Node::optional(filter)];
                 children.extend(columns.unwrap_or_default());

@@ -392,6 +392,12 @@ impl Access<'_> {
     ) -> error::Result<(Relation, Option<catalog::ColumnAccess>)> {
         self.read_relation(table_name(source)?, |r| {
             let access = r.column_access(self.actor()?, None, Privileges::SELECT, false)?;
+            if r.is_view() {
+                let mut error = sql_error::Diagnostic::error(sql_error::SqlState::WRONG_OBJECT_TYPE,
+                    format!(r#"cannot copy from view "{}""#, r.name().table));
+                error.hint = Some("Try the COPY (SELECT ...) TO variant.".into());
+                return Err(error.into());
+            }
             require_populated(&r)?;
             Ok((self.resolver()?.secure_rows(r.open()?, r.policy_actor(self.actor()?, None)?)?, access))
         })

@@ -26,16 +26,48 @@ use sql_error::{Diagnostic, SqlState};
 use sql_types::{Oid, SqlType};
 use std::io::{BufRead, Seek, Write};
 
+/// A CSV record can span several lines. Preserve its boundary for CopyData.
+pub trait CopyOutput {
+    fn record(&mut self, bytes: &[u8]) -> std::io::Result<()>;
+    fn flush(&mut self) -> std::io::Result<()>;
+}
+
+pub struct CopySummary {
+    pub columns: usize,
+    pub rows: usize,
+    pub leading_notices: Vec<super::Notice>,
+}
+
 struct Field {
     slot: usize,
     ty: Oid,
     logical: SqlType,
+    force_quote: bool,
 }
 
 /// The session holds the relation lock from the protocol handshake until
 /// completion. A replayable input lets the normal statement retry loop handle
 /// row conflicts without asking the client to retransmit.
 pub struct CopyRequest {
+    implicit: bool,
+    operation: Operation,
+}
+
+enum Operation {
+    Table(TableCopy),
+    Query(QueryCopy),
+}
+
+struct QueryCopy {
+    node: parser::Node,
+    source: Vec<u8>,
+    settings: crate::CompileSettings,
+    csv: bool,
+    header: bool,
+    quote: Vec<Vec<u8>>,
+}
+
+struct TableCopy {
     table: ModifyTarget<Relation>,
     fields: Vec<Field>,
     json: bool,
@@ -45,20 +77,24 @@ pub struct CopyRequest {
     details: crate::diagnostic::RowDetails,
     insert: Option<WriteOperation>,
     path: Option<String>,
-    implicit: bool,
+}
+impl CopyRequest {
+    pub fn input_columns(&self) -> Option<usize> {
+        match &self.operation {
+            Operation::Table(copy) if copy.insert.is_some() => Some(copy.fields.len()),
+            _ => None,
+        }
+    }
+
+    pub fn path(&self) -> Option<&str> {
+        match &self.operation {
+            Operation::Table(copy) => copy.path.as_deref(),
+            Operation::Query(_) => None,
+        }
+    }
 }
 
-impl CopyRequest {
-    pub fn column_count(&self) -> usize {
-        self.fields.len()
-    }
-    pub fn path(&self) -> Option<&str> {
-        self.path.as_deref()
-    }
-    pub fn is_input(&self) -> bool {
-        self.insert.is_some()
-    }
-
+impl TableCopy {
     fn consume<W: executor::StatementWriter<Error = error::Error>>(
         &self, resolver: catalog::Resolver<'_, '_>, source: &mut impl BufRead, writer: &mut W, target: &W::Storage,
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
@@ -141,26 +177,53 @@ fn fields(schema: &[catalog_types::Column], table: &str, columns: &[parser::Node
             } else {
                 logical.builtin().ok_or_else(sql_error::unsupported)?
             };
-            Ok(Field { slot, ty, logical })
+            Ok(Field { slot, ty, logical, force_quote: false })
         })
         .collect()
 }
 
 impl Session {
+    pub(super) fn prepare_copy_query(
+        &mut self, copy: parser::CopyQuerySyntax<'_>, source: &[u8], settings: crate::CompileSettings,
+    ) -> error::Result<Reply> {
+        if copy.query.kind() == parser::NodeKind::CreateTable {
+            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "COPY (SELECT INTO) is not supported").into());
+        }
+        if copy.query.kind() != parser::NodeKind::Select && copy.query.returning_projection().is_none() {
+            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "COPY query must have a RETURNING clause").into());
+        }
+        if !copy.csv && !copy.quote.is_empty() {
+            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "COPY FORCE_QUOTE requires CSV mode").into());
+        }
+        if copy.json {
+            return Err(sql_error::unsupported());
+        }
+        let operation = Operation::Query(QueryCopy {
+            node: copy.query.copy_subtree(), source: source.to_vec(), settings,
+            csv: copy.csv, header: copy.header,
+            quote: copy.quote.iter().map(|n| n.as_text().to_vec()).collect(),
+        });
+        self.begin_copy(|_| Ok(operation))
+    }
+
     pub(super) fn prepare_copy(&mut self, syntax: CopySyntax<'_>) -> error::Result<Reply> {
+        self.begin_copy(|session| session.bind_copy(syntax).map(Operation::Table))
+    }
+
+    fn begin_copy(&mut self, bind: impl FnOnce(&Self) -> error::Result<Operation>) -> error::Result<Reply> {
         self.mode_fixed = true;
         let implicit = self.autocommit() && self.active.is_none();
         if self.active.is_none() {
             self.active = Some(self.begin_transaction(!implicit)?);
         }
-        let result = self.bind_copy(syntax, implicit);
+        let result = bind(self);
         if result.is_err() && implicit {
             self.transaction(TransactionCommand::Rollback)?;
         }
-        result.map(|request| Reply::Copy(Box::new(request)))
+        result.map(|operation| Reply::Copy(Box::new(CopyRequest { operation, implicit })))
     }
 
-    fn bind_copy(&self, syntax: CopySyntax<'_>, implicit: bool) -> error::Result<CopyRequest> {
+    fn bind_copy(&self, syntax: CopySyntax<'_>) -> error::Result<TableCopy> {
         let access = self.read_access()?;
         let source = crate::TableReference {
             name: syntax.table.table.as_text(),
@@ -277,7 +340,7 @@ impl Session {
             CopyDirection::FromFile(path) => Some(std::str::from_utf8(path)?.to_owned()),
             _ => None,
         };
-        Ok(CopyRequest {
+        Ok(TableCopy {
             details,
             json: syntax.json,
             predicate,
@@ -287,7 +350,6 @@ impl Session {
             fields,
             insert,
             path,
-            implicit,
         })
     }
 
@@ -303,8 +365,10 @@ impl Session {
         copy: CopyRequest,
         source: &mut (impl BufRead + Seek),
     ) -> error::Result<u64> {
+        let implicit = copy.implicit;
+        let Operation::Table(copy) = copy.operation else { return Err(sql_error::invalid_row()) };
         let (count, changes) =
-            self.with_statement(copy.implicit, |session, access, writer, control, pending| {
+            self.with_statement(implicit, |session, access, writer, control, pending| {
                 source.rewind()?;
                 let target = copy.table.target();
                 let _active = session.use_relation(target.oid());
@@ -335,8 +399,12 @@ impl Session {
         Ok(count)
     }
 
-    pub fn copy_to(&mut self, copy: CopyRequest, output: &mut impl Write) -> error::Result<()> {
+    pub fn copy_to(&mut self, copy: CopyRequest, sink: &mut impl CopyOutput) -> error::Result<CopySummary> {
         let result = (|| {
+            let copy = match copy.operation {
+                Operation::Table(table) => table,
+                Operation::Query(query) => return self.export_query(query, sink),
+            };
             let table = copy.table.stored()?;
             let access = self.read_access()?;
             let base = self.instance.engine().read(
@@ -345,8 +413,13 @@ impl Session {
                 None,
             )?;
             let mut rows = row_store::scan(table.codec(), &base, None, None)?;
+            let mut bytes = Vec::new();
+            let output = &mut bytes;
+            let mut count = 0;
             if copy.header {
-                csv::write_header(&copy, output)?;
+                csv::write_header(copy.fields.iter().map(|f| table.codec().columns()[f.slot].name.as_slice()), output)?;
+                sink.record(output)?;
+                output.clear();
             }
             let functions = super::functions::Calls::new(self, &access);
             while let Some(row) = rows.advance()? {
@@ -364,11 +437,14 @@ impl Session {
                     }
                     output.write_all(b"}\n")?;
                 } else {
-                    text::write_row(&copy, row.values(), output)?;
+                    text::write_row(&copy.fields, copy.csv, row.values(), output)?;
                 }
+                sink.record(output)?;
+                output.clear();
+                count += 1;
             }
-            output.flush()?;
-            Ok(())
+            sink.flush()?;
+            Ok(CopySummary { columns: copy.fields.len(), rows: count, leading_notices: Vec::new() })
         })();
         if copy.implicit {
             self.transaction(if result.is_ok() {
@@ -378,5 +454,67 @@ impl Session {
             })?;
         }
         result
+    }
+
+    fn export_query(&mut self, copy: QueryCopy, sink: &mut impl CopyOutput) -> error::Result<CopySummary> {
+        let mut fields = None;
+        let mut count = 0;
+        let mut bytes = Vec::new();
+        let mut emit = |columns: &[crate::SelectColumn], rows: Vec<Vec<values::ScalarValue>>, _: super::ObjectNames<'_>| {
+            let output = &mut bytes;
+            if fields.is_none() {
+                let mut schema = Vec::with_capacity(columns.len());
+                for (slot, column) in columns.iter().enumerate() {
+                    let logical = column.descriptor.sql_type.clone();
+                    let ty = if logical.is_named_enum() {
+                        logical.oid()
+                    } else {
+                        logical.builtin().ok_or_else(sql_error::unsupported)?
+                    };
+                    schema.push(Field { slot, ty, logical, force_quote: false });
+                }
+                for name in &copy.quote {
+                    let slot = columns.iter().position(|c| &c.name == name).ok_or_else(|| {
+                        Diagnostic::error(SqlState::UNDEFINED_COLUMN,
+                            format!(r#"column "{}" does not exist"#, String::from_utf8_lossy(name)))
+                    })?;
+                    if schema[slot].force_quote {
+                        return Err(Diagnostic::error(SqlState::DUPLICATE_COLUMN,
+                            format!(r#"column "{}" specified more than once"#, String::from_utf8_lossy(name))).into());
+                    }
+                    schema[slot].force_quote = true;
+                }
+                if copy.header {
+                    csv::write_header(columns.iter().map(|c| c.name.as_slice()), output)?;
+                    sink.record(output)?;
+                    output.clear();
+                }
+                fields = Some(schema);
+            }
+            let schema = fields.as_deref().ok_or_else(sql_error::invalid_row)?;
+            for row in rows {
+                text::write_row(schema, copy.csv, &row, output)?;
+                sink.record(output)?;
+                output.clear();
+                count += 1;
+            }
+            Ok(())
+        };
+        let node = &copy.node;
+        let source = &copy.source;
+        let settings = copy.settings;
+        let notices = if node.kind() == parser::NodeKind::Select {
+            self.read(crate::QuerySource { node, source, settings }, None, None, &mut emit)?;
+            self.notices.get_mut().len()
+        } else {
+            let (_, notices) = self.write(crate::WriteSource { node, source, settings }, None, &mut emit)?;
+            notices
+        };
+        sink.flush()?;
+        Ok(CopySummary {
+            columns: fields.ok_or_else(sql_error::invalid_row)?.len(),
+            rows: count,
+            leading_notices: self.take_notices(..notices).collect(),
+        })
     }
 }

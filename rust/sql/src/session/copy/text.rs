@@ -12,14 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{CopyRequest, csv};
+use super::{TableCopy, csv};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::postgres::Oid;
 use std::io::{BufRead, Write};
 use values::ScalarValue;
 
 pub(super) fn read_rows(
-    copy: &CopyRequest,
+    copy: &TableCopy,
     resolver: catalog::Resolver<'_, '_>,
     source: &mut impl BufRead,
     mut insert: impl FnMut(&[ScalarValue]) -> error::Result<()>,
@@ -77,7 +77,7 @@ pub(super) fn read_rows(
 }
 
 fn parse(
-    copy: &CopyRequest,
+    copy: &TableCopy,
     resolver: catalog::Resolver<'_, '_>,
     line: &[u8],
     values: &mut Vec<ScalarValue>,
@@ -199,16 +199,21 @@ fn unescape(raw: &[u8]) -> Vec<u8> {
     result
 }
 
-pub(super) fn write_row(copy: &CopyRequest, row: &[ScalarValue], output: &mut impl Write) -> error::Result<()> {
-    for (i, field) in copy.fields.iter().enumerate() {
+pub(super) fn write_row(fields: &[super::Field], csv: bool, row: &[ScalarValue], output: &mut impl Write) -> error::Result<()> {
+    for (i, field) in fields.iter().enumerate() {
         if i != 0 {
-            output.write_all(if copy.csv { b"," } else { b"\t" })?;
+            output.write_all(if csv { b"," } else { b"\t" })?;
         }
         match &row[field.slot] {
-            v if v.is_null() && copy.csv => {}
+            v if v.is_null() && csv => {}
             v if v.is_null() => output.write_all(br"\N")?,
             v if field.ty == Oid::BOOL => {
-                output.write_all(if v.as_i64().map_err(scalar::Error::from)?==Some(0) { b"f" } else { b"t" })?
+                let text = if v.as_i64().map_err(scalar::Error::from)? == Some(0) { b"f" } else { b"t" };
+                if csv {
+                    csv::write_field(text, field.force_quote, output)?;
+                } else {
+                    output.write_all(text)?;
+                }
             }
             value => {
                 let text = if field.logical.is_named_enum() {
@@ -217,8 +222,8 @@ pub(super) fn write_row(copy: &CopyRequest, row: &[ScalarValue], output: &mut im
                 } else {
                     scalar::postgres_text(value, field.ty)?
                 };
-                if copy.csv {
-                    csv::write_field(text.as_bytes(), output)?;
+                if csv {
+                    csv::write_field(text.as_bytes(), field.force_quote, output)?;
                     continue;
                 }
                 for byte in text.bytes() {
