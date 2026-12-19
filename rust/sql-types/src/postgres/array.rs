@@ -284,6 +284,7 @@ fn normalize(s: &str, element: Oid) -> Option<String> {
         Oid::TID => super::TupleId::parse(s)?.to_string(),
         Oid::UUID => super::parse_uuid(s.as_bytes())?.to_string(),
         Oid::OID | Oid::REGCLASS | Oid::REGTYPE => super::integer::oid(s).ok()?.to_string(),
+        Oid::NAME => s[..s.floor_char_boundary(63)].to_owned(),
         Oid::CHAR if s.len() > 1 => return None,
         _ => s.to_owned(),
     })

@@ -473,6 +473,21 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                     .find(|(_, item)| **item == needle);
                 Ok(found.map_or(ScalarValue::NULL, |(i, _)| ScalarValue::bigint(lower + i as i64)))
             }
+            (Ascii, [input]) => {
+                let code = text_arg(input)?.chars().next().map_or(0, |ch| ch as i64);
+                Ok(ScalarValue::bigint(code))
+            }
+            (ParseIdent, [input, strict]) => {
+                let input = text_arg(input)?;
+                let strict = strict.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)? != 0;
+                let names = sql_types::postgres::identifier::parse_qualified(input, strict).map_err(|detail| {
+                    let mut error = Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+                        format!(r#"string is not a valid identifier: "{input}""#));
+                    error.detail = detail.map(str::to_owned);
+                    error
+                })?;
+                Ok(scalar::text_array(names.into_iter().map(Some).collect()))
+            }
             (StringToArray, [input, delimiter, rest @ ..]) => {
                 if input.is_null() { return Ok(ScalarValue::NULL); }
                 let input = text_arg(input)?;

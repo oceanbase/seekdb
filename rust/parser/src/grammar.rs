@@ -34,7 +34,7 @@ pub struct BlockTarget {
 /// SQL fragments have already passed the corresponding grammar rule.
 /// They are bound only when the block reaches them, after prior DDL.
 pub enum BlockStatement {
-    Declare { name: String, schema: Option<String>, ty: String, row_type: bool, initial: Option<Vec<u8>> },
+    Declare { name: String, schema: Option<String>, ty: String, array: bool, row_type: bool, initial: Option<Vec<u8>> },
     RowCount(String),
     Exception { body: Vec<BlockStatement>, condition: Option<String>, handler: Vec<BlockStatement> },
     StackedConstraint(String),
@@ -68,7 +68,7 @@ pub fn block_row_query(program: &[BlockStatement]) -> Option<&[u8]> {
     use BlockStatement::*;
     match program {
         [ReturnQuery(sql)] => Some(sql),
-        [Declare { name, schema: None, ty, row_type: false, initial: None },
+        [Declare { name, schema: None, ty, array: false, row_type: false, initial: None },
          ForQuery { names, query, body }]
             if ty == "record" && matches!(names.as_slice(), [BlockTarget { name: var, field: None }] if var == name)
                 && matches!(body.as_slice(), [ReturnNext(row)] if row == name) => Some(query),
@@ -514,7 +514,7 @@ peg::parser! {
             }
             / enabled(mode.postgres) start:position!() [b'e'|b'E']
             text:$("'" ("''" / "\\" [_] / !"'" [_])* "'") end:position!() _ {?
-                Node::new(Kind::String,vec![]).bytes(decode(text,false)).expression(start,end)
+                Node::new(Kind::String,vec![]).bytes(crate::lex::decode_pg_escape(text)).expression(start,end)
             }
             / string_token(<"'">)
             / enabled(!mode.ansi_quotes) value:string_token(<"\"">) { value }} / expected!("string literal")
@@ -3215,9 +3215,9 @@ peg::parser! {
             = !kw("begin") name:ident()
               target:(s:ident() "." _ ty:qualified_ident() { (Some(s.text), ty.text) }
                     / ty:pg_type_alias() { (None, ty) })
-              row_type:("%" _ kw("rowtype"))?
+              array:("[" _ "]" _)* row_type:("%" _ kw("rowtype"))?
               initial:((":=" _ / "=" _ / kw("default")) value:$(expr(0)) { [b"SELECT ".as_slice(),value].concat() })? ";" _ {
-                BlockStatement::Declare { name:name.text, schema:target.0, ty:target.1, row_type:row_type.is_some(), initial }
+                BlockStatement::Declare { name:name.text, schema:target.0, ty:target.1, array:!array.is_empty(), row_type:row_type.is_some(), initial }
             }
         rule block_from() = kw("from") (table(0) ++ ("," _)) (kw("where") expr(0))? / kw("where") expr(0)
         rule block_body(level: usize) -> Vec<BlockStatement>

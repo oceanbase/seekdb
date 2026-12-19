@@ -914,13 +914,16 @@ impl Session {
                         }
                     }
                 }
-                BlockStatement::Declare { name, schema, ty, row_type, initial } => {
+                BlockStatement::Declare { name, schema, ty, array, row_type, initial } => {
                     let oid = resolver.type_oid(schema.as_deref(), ty)?.ok_or_else(|| {
                         sql_error::Diagnostic::error(
                             sql_error::SqlState::UNDEFINED_OBJECT,
                             format!("type \"{ty}\" does not exist"),
                         )
                     })?;
+                    let oid = if *array {
+                        resolver.array_type_oid(oid)?.ok_or_else(sql_error::unsupported)?
+                    } else { oid };
                     let typed_row = *row_type || (oid.as_builtin().is_none()
                         && resolver.resolve_type(oid, -1, Oid::INVALID)?.is_composite());
                     let value = if typed_row {

@@ -471,6 +471,9 @@ trait Seed: Copy {
             })?;
         }
         for mut function in builtin_procedures() {
+            if function.oid == procedure::PARSE_IDENT {
+                function.proargnames = Some("{str,strict}".into());
+            }
             if let Some(value) = sql_types::postgres::routines::trailing_boolean_default(function.oid) {
                 function.pronargdefaults = 1;
                 function.proargdefaults = Some(query::codec::encode_boolean_default(value));

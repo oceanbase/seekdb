@@ -116,3 +116,54 @@ pub fn keywords() -> impl Iterator<Item = (&'static str, &'static str, bool)> {
         (word, category, bare == "t")
     })
 }
+
+/// Split a qualified SQL identifier without the parser's name length limit.
+/// A dot always requires another component, even in non-strict mode.
+pub fn parse_qualified(input: &str, strict: bool) -> Result<Vec<String>, Option<&'static str>> {
+    fn space(c: char) -> bool {
+        matches!(c, ' ' | '\t' | '\r' | '\n' | '\x0b' | '\x0c')
+    }
+    fn start(c: char) -> bool {
+        c == '_' || c.is_ascii_alphabetic() || !c.is_ascii()
+    }
+    let mut names = Vec::new();
+    let mut rest = input.trim_start_matches(space);
+    loop {
+        if let Some(mut quoted) = rest.strip_prefix('"') {
+            let mut name = String::new();
+            loop {
+                let (part, tail) = quoted.split_once('"').ok_or(Some("String has unclosed double quotes."))?;
+                name.push_str(part);
+                if let Some(more) = tail.strip_prefix('"') {
+                    name.push('"');
+                    quoted = more;
+                } else {
+                    rest = tail;
+                    break;
+                }
+            }
+            if name.is_empty() {
+                return Err(Some("Quoted identifier must not be empty."));
+            }
+            names.push(name);
+        } else if rest.starts_with(start) {
+            let end = rest.find(|c: char| !start(c) && !c.is_ascii_digit() && c != '$').unwrap_or(rest.len());
+            names.push(rest[..end].to_ascii_lowercase());
+            rest = &rest[end..];
+        } else if rest.starts_with('.') {
+            return Err(Some(r#"No valid identifier before "."."#));
+        } else if !names.is_empty() {
+            return Err(Some(r#"No valid identifier after "."."#));
+        } else {
+            return Err(None);
+        }
+        rest = rest.trim_start_matches(space);
+        if let Some(next) = rest.strip_prefix('.') {
+            rest = next.trim_start_matches(space);
+        } else if rest.is_empty() || !strict {
+            return Ok(names);
+        } else {
+            return Err(None);
+        }
+    }
+}

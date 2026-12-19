@@ -263,6 +263,49 @@ pub(crate) fn quoted_end(input: &[u8], start: usize, backslash_escapes: bool) ->
     None
 }
 
+/// PostgreSQL escape strings use octal or hexadecimal bytes, independent
+/// of the session's ordinary string literal mode.
+pub(crate) fn decode_pg_escape(text: &[u8]) -> Vec<u8> {
+    let mut result = Vec::with_capacity(text.len() - 2);
+    let mut bytes = text[1..text.len() - 1].iter().copied().peekable();
+    while let Some(c) = bytes.next() {
+        if c == b'\'' {
+            bytes.next(); // doubled quote
+            result.push(c);
+        } else if c == b'\\' {
+            let Some(code) = bytes.next() else { break };
+            let byte = match code {
+                b'b' => 8,
+                b'f' => 12,
+                b'n' => b'\n',
+                b'r' => b'\r',
+                b't' => b'\t',
+                b'0'..=b'7' => {
+                    let mut value = code - b'0';
+                    for _ in 0..2 {
+                        let Some(d) = bytes.next_if(|b| matches!(b, b'0'..=b'7')) else { break };
+                        value = (value << 3) | (d - b'0');
+                    }
+                    value
+                }
+                b'x' if bytes.peek().is_some_and(u8::is_ascii_hexdigit) => {
+                    let mut value = 0;
+                    for _ in 0..2 {
+                        let Some(d) = bytes.next_if(u8::is_ascii_hexdigit) else { break };
+                        value = (value << 4) | (d as char).to_digit(16).unwrap() as u8;
+                    }
+                    value
+                }
+                byte => byte,
+            };
+            result.push(byte);
+        } else {
+            result.push(c);
+        }
+    }
+    result
+}
+
 pub(crate) fn decode_string(text: &[u8], no_backslash_escapes: bool) -> Vec<u8> {
     let mut result = Vec::with_capacity(text.len() - 2);
     decode_string_into(text, no_backslash_escapes, &mut result);

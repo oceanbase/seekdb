@@ -1128,14 +1128,13 @@ pub(crate) fn function(catalog: &dyn Builtins, name: &str, values: Vec<Expr>) ->
     Ok(value)
 }
 
-fn interval_arguments(values: Vec<Expr>, source: &[parser::Node]) -> error::Result<Vec<Expr>> {
-    const NAMES: [&str; 7] = ["years", "months", "weeks", "days", "hours", "mins", "secs"];
-    let mut slots = vec![None; NAMES.len()];
+fn argument_slots(function: &str, names: &[&str], values: Vec<Expr>, source: &[parser::Node]) -> error::Result<Vec<Option<Expr>>> {
+    let mut slots = vec![None; names.len()];
     let mut named = false;
     for (i, value) in values.into_iter().enumerate() {
         let slot = if let Some((name, _)) = source.get(i).and_then(parser::Node::named_argument) {
             named = true;
-            NAMES.iter().position(|n| n.as_bytes() == name)
+            names.iter().position(|n| n.as_bytes() == name)
         } else {
             if named {
                 return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
@@ -1143,15 +1142,21 @@ fn interval_arguments(values: Vec<Expr>, source: &[parser::Node]) -> error::Resu
             }
             Some(i)
         };
-        let Some(slot) = slot.filter(|i| *i < NAMES.len()) else {
+        let Some(slot) = slot.filter(|i| *i < names.len()) else {
             return Err(Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
-                "function make_interval with the given arguments does not exist").into());
+                format!("function {function} with the given arguments does not exist")).into());
         };
         if slots[slot].replace(value).is_some() {
             return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
-                format!(r#"argument name "{}" used more than once"#, NAMES[slot])).into());
+                format!(r#"argument name "{}" used more than once"#, names[slot])).into());
         }
     }
+    Ok(slots)
+}
+
+fn interval_arguments(values: Vec<Expr>, source: &[parser::Node]) -> error::Result<Vec<Expr>> {
+    const NAMES: [&str; 7] = ["years", "months", "weeks", "days", "hours", "mins", "secs"];
+    let slots = argument_slots("make_interval", &NAMES, values, source)?;
     Ok(slots.into_iter().map(|item| item.unwrap_or(Expr::SignedInteger {
         value: 0, length: 1, precision: 1,
     })).collect())
@@ -1165,6 +1170,14 @@ pub(super) fn bind_function(
     let name = syntax.name;
     let values = if matches!(syntax.schema, None | Some("pg_catalog")) && name == "make_interval" {
         interval_arguments(values, syntax.source)?
+    } else if matches!(syntax.schema, None | Some("pg_catalog")) && name == "parse_ident"
+        && syntax.source.iter().any(|node| node.named_argument().is_some()) {
+        let slots = argument_slots(name, &["str", "strict"], values, syntax.source)?;
+        if slots[0].is_none() {
+            return Err(Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
+                "function parse_ident with the given arguments does not exist").into());
+        }
+        slots.into_iter().flatten().collect()
     } else {
         if syntax.source.iter().any(|node| node.named_argument().is_some()) {
             return Err(sql_error::unsupported());

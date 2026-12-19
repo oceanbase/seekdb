@@ -124,6 +124,8 @@ pub enum SessionFunction {
     JsonBuildArray,
     Strpos,
     SplitPart,
+    Ascii,
+    ParseIdent,
     StringToArray,
     Left,
     Right,
@@ -383,7 +385,7 @@ pub struct Routine {
 /// Built-in defaults are attached to the selected procedure, not its SQL name.
 pub fn trailing_boolean_default(oid: Oid) -> Option<bool> {
     match oid {
-        procedure::JSONB_SET => Some(true),
+        procedure::PARSE_IDENT | procedure::JSONB_SET => Some(true),
         procedure::JSONB_STRIP_NULLS => Some(false),
         _ => None,
     }

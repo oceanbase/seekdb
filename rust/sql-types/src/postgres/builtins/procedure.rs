@@ -166,6 +166,8 @@ macro_rules! builtin_procedures {
             POWER = 1368: power(FLOAT8, FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(power);
             MAKE_INTERVAL = 3464: make_interval(INT4, INT4, INT4, INT4, INT4, INT4, FLOAT8) -> INTERVAL, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::MakeInterval);
             STRPOS = 868: strpos(TEXT, TEXT) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Strpos);
+            ASCII = 1620: ascii(TEXT) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Ascii);
+            PARSE_IDENT = 1268: parse_ident(TEXT, BOOL) -> TEXT_ARRAY, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ParseIdent);
             STRING_TO_ARRAY_TEXT_TEXT = 394: string_to_array(TEXT, TEXT) -> TEXT_ARRAY, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StringToArray);
             STRING_TO_ARRAY_TEXT_TEXT_TEXT = 376: string_to_array(TEXT, TEXT, TEXT) -> TEXT_ARRAY, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StringToArray);
             SPLIT_PART = 2088: split_part(TEXT, TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SplitPart);

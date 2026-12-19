@@ -778,6 +778,7 @@ fn convert_representation(
         | Oid::REGTYPE_ARRAY
         | Oid::NUMERIC_ARRAY
         | Oid::BOOL_ARRAY
+        | Oid::NAME_ARRAY
         | Oid::TEXT_ARRAY => {
             let input = render(context, view, source)?;
             let ty = if matches!((source, target), (Oid::INT2_VECTOR, Oid::INT2_ARRAY)
@@ -1085,11 +1086,7 @@ fn convert_representation(
                 s.truncate(s.trim_end_matches(' ').len());
             }
             if target == Oid::NAME {
-                let mut end = s.len().min(63);
-                while !s.is_char_boundary(end) {
-                    end -= 1;
-                }
-                s.truncate(end);
+                s.truncate(s.floor_char_boundary(63));
             } else if let Some(width) = result.max_chars() {
                 let width = width as usize;
                 if let Some((i, _)) = s.char_indices().nth(width) {
