@@ -708,6 +708,9 @@ macro_rules! builtin_procedures {
             UPPER = 871: upper(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(upper);
             SUBSTR_TEXT_INT4_INT4 = 877: substr(TEXT, INT4, INT4) -> TEXT, null Strict, Immutable, Propagate, scalar(substr_length);
             SUBSTR_TEXT_INT4 = 883: substr(TEXT, INT4) -> TEXT, null Strict, Immutable, Propagate, scalar(substr_from);
+            CHR = 1621: chr(INT4) -> TEXT, null Strict, Immutable, Propagate, scalar(chr);
+            UNICODE_VERSION = 4549: unicode_version() -> TEXT, null Strict, Immutable, Never, scalar(unicode_version);
+            UNICODE_ASSIGNED = 6105: unicode_assigned(TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(unicode_assigned);
             NORMALIZE_TEXT = 16372: normalize(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(normalize);
             NORMALIZE_TEXT_TEXT = 4350: normalize(TEXT, TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(normalize);
             IS_NORMALIZED_TEXT = 16371: is_normalized(TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(is_normalized);

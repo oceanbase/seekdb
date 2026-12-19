@@ -131,6 +131,34 @@ pub(crate) fn concat_values(call: &FunctionCall<'_>) -> Result<ScalarValue, Func
     call.text_result(&result)
 }
 
+pub(crate) fn chr(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    use sql_error::{Diagnostic, SqlState};
+    let n = call.int4(0)?;
+    let (state, message) = match n {
+        ..0 => (SqlState::INVALID_PARAMETER_VALUE, "character number must be positive".into()),
+        0 => (SqlState::PROGRAM_LIMIT_EXCEEDED, "null character not permitted".into()),
+        0x110000.. => (SqlState::PROGRAM_LIMIT_EXCEEDED,
+            format!("requested character too large for encoding: {n}")),
+        _ => match char::from_u32(n as u32) {
+            Some(c) => return call.text_result(c.encode_utf8(&mut [0; 4])),
+            None => (SqlState::PROGRAM_LIMIT_EXCEEDED,
+                format!("requested character not valid for encoding: {n}")),
+        },
+    };
+    Err(FunctionError::Function(Box::new(Diagnostic::error(state, message))))
+}
+
+pub(crate) fn unicode_version(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let (major, minor, _) = unicode_properties::UNICODE_VERSION;
+    call.text_result(&format!("{major}.{minor}"))
+}
+
+pub(crate) fn unicode_assigned(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+    let assigned = call.text(0)?.chars().all(|c| c.general_category() != GeneralCategory::Unassigned);
+    Ok(ScalarValue::boolean(assigned))
+}
+
 fn normalized(call: &FunctionCall<'_>) -> Result<String, FunctionError> {
     use unicode_normalization::UnicodeNormalization;
     let form = if call.arguments().len() == 1 { "NFC".into() } else { call.text(1)? };
@@ -140,7 +168,10 @@ fn normalized(call: &FunctionCall<'_>) -> Result<String, FunctionError> {
         "NFD" => s.nfd().collect(),
         "NFKC" => s.nfkc().collect(),
         "NFKD" => s.nfkd().collect(),
-        _ => return Err(FunctionError::InvalidText),
+        _ => return Err(FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::INVALID_PARAMETER_VALUE,
+            format!("invalid normalization form: {form}"),
+        )))),
     })
 }
 
