@@ -109,13 +109,8 @@ impl WritePlan {
                 .map(|counts| self.target.affected(counts));
         };
         let mut changed = 0;
-        source.execute(parameters, access, control, eval, |mut batches| {
-            while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
-                for row in batch {
-                    let (_, n) = self.target.execute(writer, table, &row, eval, control)?;
-                    changed += n;
-                }
-            }
+        source.execute(parameters, access, control, eval, |batches| {
+            changed = self.target.insert_select(writer, table, batches, eval, control)?;
             Ok(())
         })?;
         Ok(changed)

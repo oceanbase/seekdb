@@ -17,6 +17,21 @@ use scalar::test_call;
 use super::*;
 use scalar::{ColumnDesc, InputSlot, SqlType};
 
+impl Project<'_> {
+    fn apply(
+        &self,
+        rows: Vec<Vec<ScalarValue>>,
+        params: &[ScalarValue],
+        eval: EvalContext<'_>,
+    ) -> Result<Vec<Vec<ScalarValue>>, Error> {
+        rows.iter().map(|row| {
+            let mut output = Vec::new();
+            self.project_into(row, params, eval, &mut output)?;
+            Ok(output)
+        }).collect()
+    }
+}
+
 fn double(reversed: bool) -> Projection {
     let bigint = Oid::INT8.sql_type();
     let number = PhysicalExpr::input(InputSlot(0), bigint.clone());
@@ -275,4 +290,78 @@ fn forwarding_checks_slot_types_when_binding() {
             [vec![ScalarValue::NULL]]
         );
     })
+}
+
+#[test]
+fn nested_calls_write_their_parent_slots_and_publish_only_complete_rows() {
+    scalar::with_test_context(|context| {
+        let bigint = Oid::INT8.sql_type();
+        let input = |index| PhysicalExpr::input(InputSlot(index), bigint.clone());
+        let product = PhysicalExpr::try_new(
+            test_call(procedure::INT8MUL, [input(1), input(2)]),
+            bigint.clone(),
+        ).unwrap();
+        let discount = PhysicalExpr::try_new(
+            PhysicalExprKind::Parameter { slot: 0 },
+            bigint.clone(),
+        ).unwrap();
+        let total = PhysicalExpr::try_new(
+            test_call(procedure::INT8PL, [product, discount]),
+            bigint.clone(),
+        ).unwrap();
+        let projection = Projection::bind(
+            vec![input(0), total],
+            &[false, true].map(|nullable| ColumnDesc::new(bigint.clone(), nullable)),
+            0,
+        ).unwrap();
+        let project = Project::new(&projection);
+        let mut output = Vec::new();
+        let evaluate = |row: &[ScalarValue], discount, out: &mut Vec<ScalarValue>| {
+            project.project_into(row, &[ScalarValue::bigint(discount)], context, out)
+        };
+        evaluate(&[7, 5, 3].map(ScalarValue::bigint), 2, &mut output).unwrap();
+        assert_eq!(output, [7, 17].map(ScalarValue::bigint));
+        evaluate(&[ScalarValue::bigint(8), ScalarValue::bigint(4), ScalarValue::NULL], 1, &mut output).unwrap();
+        assert_eq!(output, [ScalarValue::bigint(8), ScalarValue::NULL]);
+        assert_eq!(evaluate(&[9, 5].map(ScalarValue::bigint), 1, &mut output), Err(Error::MissingInput));
+        assert!(output.is_empty());
+        evaluate(&[10, 4, 2].map(ScalarValue::bigint), 1, &mut output).unwrap();
+        assert_eq!(output, [10, 9].map(ScalarValue::bigint));
+    });
+}
+
+#[test]
+fn a_nested_case_reads_only_its_selected_input() {
+    scalar::with_test_context(|context| {
+        let bigint = Oid::INT8.sql_type();
+        let branch = PhysicalExpr::try_new(
+            PhysicalExprKind::Case {
+                selector: None,
+                arms: vec![(
+                    PhysicalExpr::input(InputSlot(0), Oid::BOOL.sql_type()),
+                    PhysicalExpr::input(InputSlot(1), bigint.clone()),
+                )],
+                otherwise: Some(PhysicalExpr::input(InputSlot(2), bigint.clone())),
+                text_type: None,
+            },
+            bigint.clone(),
+        ).unwrap();
+        let sum = PhysicalExpr::try_new(
+            test_call(procedure::INT8PL, [
+                PhysicalExpr::constant(ScalarValue::bigint(1), bigint.clone()),
+                branch,
+            ]),
+            bigint.clone(),
+        ).unwrap();
+        let projection = Projection::bind(vec![sum], &[ColumnDesc::new(bigint, true)], 0).unwrap();
+        let project = Project::new(&projection);
+        for (flag, selected) in [(ScalarValue::boolean(true), 1), (ScalarValue::NULL, 2)] {
+            let values = [flag, ScalarValue::bigint(3), ScalarValue::bigint(9)];
+            let result = project.project_slots(|slot| {
+                assert!(slot == 0 || slot == selected);
+                Ok(&values[slot])
+            }, &[], context).unwrap();
+            assert_eq!(result, [ScalarValue::bigint(if selected == 1 { 4 } else { 10 })]);
+        }
+    });
 }

@@ -14,7 +14,7 @@
 
 use binding::StatementContext;
 use catalog_types::Table;
-use executor::plan::write::WriteOperation;
+use executor::plan::write::WriteOperator;
 use sql_types::SqlType;
 
 use crate::{catalog::Snapshot, TableReference, WriteSource};
@@ -56,7 +56,7 @@ pub(crate) struct CompiledWrite<T> {
     pub details: crate::diagnostic::RowDetails,
     pub table: T,
     pub kind: WriteKind,
-    operation: WriteOperation,
+    operation: WriteOperator,
     checks: Vec<ViewCheck>,
     parameter_types: std::collections::BTreeMap<usize, SqlType>,
 }
@@ -229,10 +229,10 @@ fn apply_identity_override<T>(
 
 impl<T> CompiledWrite<T> {
     /// PostgreSQL counts rows matched by UPDATE even when no value changed.
-    pub(crate) fn affected(&self, (matched, changed): (u64, u64)) -> u64 {
+    pub(crate) fn affected(&self, counts: executor::WriteCounts) -> u64 {
         match self.kind {
-            WriteKind::Update => matched,
-            WriteKind::Insert | WriteKind::Delete => changed,
+            WriteKind::Update => counts.matched,
+            WriteKind::Insert | WriteKind::Delete => counts.changed,
         }
     }
 
@@ -243,8 +243,19 @@ impl<T> CompiledWrite<T> {
     pub fn execute(
         &self, writer: &mut crate::rows::Writer<'_>, storage: &catalog::Relation, parameters: &[values::ScalarValue],
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
-    ) -> error::Result<(u64, u64)> {
+    ) -> error::Result<executor::WriteCounts> {
         let mut rows = writer.statement(&self.checks, eval);
-        executor::execute_write(&self.operation, parameters, &mut rows, storage, eval, control)
+        executor::WriteState { operation: &self.operation, writer: &mut rows, storage, eval, control }
+            .execute(parameters)
+    }
+
+    pub(crate) fn insert_select(
+        &self, writer: &mut crate::rows::Writer<'_>, storage: &catalog::Relation,
+        input: executor::QueryBatches<'_, error::Error>, eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
+    ) -> error::Result<u64> {
+        let mut rows = writer.statement(&self.checks, eval);
+        executor::WriteState { operation: &self.operation, writer: &mut rows, storage, eval, control }
+            .insert_select(input)
+            .map(|counts| counts.changed)
     }
 }

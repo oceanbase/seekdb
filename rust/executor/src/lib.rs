@@ -17,24 +17,25 @@ mod retrieval;
 pub use retrieval::{CandidateLookup, FulltextSource};
 
 mod access;
-mod projection;
 mod groups;
+mod projection;
+mod state;
+pub use state::{OperatorStatistics, RowBatch};
 mod execute;
-mod operators;
 mod memory;
+mod operators;
 mod spill;
-pub use memory::MemoryLimit;
-pub use execute::{execute, QueryBatches};
 pub use access::ScanBounds;
+pub use execute::{execute, execute_with_statistics, QueryBatches};
+pub use memory::MemoryLimit;
 
 mod reader;
 pub use reader::{
-    AnnReader, Cursor, FulltextReader, IndexReader, PartitionReader, PartitionedReader,
-    ExecContext, ReadInterruption, ReadTypes, ScanReader, StatementReader,
+    AnnReader, Cursor, ExecContext, FulltextReader, IndexReader, PartitionReader, PartitionedReader,
+    ReadInterruption, ReadTypes, ScanReader, StatementReader,
 };
 
 mod gather;
-use gather::with_partitions;
 
 use std::num::NonZeroUsize;
 
@@ -78,33 +79,5 @@ where
 
 mod nested_loop;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn selective_limit_stops_after_the_last_qualifying_row() {
-        use values::ScalarValue;
-        let mut reads = 0i64;
-        {
-            let mut filtered = |max| execute::collect_rows(max, |request| {
-                let mut rows = Vec::new();
-                for _ in 0..request.get() {
-                    reads += 1;
-                    if reads % 3 == 0 { rows.push(vec![ScalarValue::bigint(reads)]); }
-                }
-                Ok::<_, scalar::Error>(Some(rows))
-            });
-            let mut remaining = 2;
-            for expected in [3, 6] {
-                let rows = execute::limited(&mut filtered, &mut remaining, NonZeroUsize::MIN).unwrap().unwrap();
-                assert_eq!(rows, [vec![ScalarValue::bigint(expected)]]);
-            }
-            assert!(execute::limited(&mut filtered, &mut remaining, NonZeroUsize::new(64).unwrap()).unwrap().is_none());
-        }
-        assert_eq!(reads, 6);
-    }
-}
-
 mod write;
-pub use write::{execute_write, StatementWriter};
+pub use write::{StatementWriter, WriteCounts, WriteState};

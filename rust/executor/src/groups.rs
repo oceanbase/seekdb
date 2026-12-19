@@ -13,15 +13,18 @@
 // limitations under the License.
 
 //! Ordered grouping and window operators compare bound slots in the incoming rows.
-use sql_types::RowLayout;
-use sql_function::{AggregateState, WindowInfo};
-use crate::execute::{Pull, Run};
-use crate::memory::{row_bytes, MemoryBudget};
-use crate::plan::{AggregateExpr, BoundSortKey, SortKey};
-use crate::MemoryLimit;
-use values::{NullOrder, ScalarValue};
-use scalar::{Error, InputSlot};
 use std::cmp::Ordering;
+use std::num::NonZeroUsize;
+
+use scalar::{Error, InputSlot};
+use sql_function::WindowInfo;
+use sql_types::RowLayout;
+use values::{NullOrder, ScalarValue};
+
+use crate::memory::{row_bytes, MemoryBudget, Reservation};
+use crate::plan::{AggregateExpr, BoundSortKey, SortKey};
+use crate::state::{OperatorState, OuterBindings, RowBatch, State as InputState};
+use crate::{ExecContext, MemoryLimit, ReadInterruption};
 
 fn same_group(
     previous: &[ScalarValue],
@@ -44,76 +47,139 @@ fn group_keys(row: &[ScalarValue], keys: &[SortKey]) -> Result<Vec<ScalarValue>,
         .collect()
 }
 
-pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>,
-    keys: &[SortKey],
-    layout: &RowLayout,
-    budget: &MemoryBudget,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    let bound_keys = SortKey::bind_all(keys, layout)?;
-    let mut previous: Option<Vec<ScalarValue>> = None;
-    let mut memory = budget.reserve();
-    run(&mut |max| loop {
-        let Some(rows) = child(max)? else {
-            return Ok(None);
-        };
-        let mut keep = Vec::new();
-        for row in rows {
-            if let Some(prior) = &previous {
-                if same_group(prior, &row, &bound_keys)? {
-                    continue;
-                }
-            }
-            let key = group_keys(&row, keys)?;
-            memory.resize(row_bytes(&key))?;
-            previous = Some(key);
-            keep.push(row);
-        }
-        if !keep.is_empty() {
-            return Ok(Some(keep));
-        }
-    })
+// DISTINCT and ROW_NUMBER only retain the last key across batch boundaries.
+struct PreviousGroup<'a> {
+    bound_keys: Vec<BoundSortKey<'a>>,
+    previous: Option<Vec<ScalarValue>>,
+    memory: Reservation<'a>,
 }
 
-pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>,
-    keys: &[SortKey],
-    layout: &RowLayout,
+impl<'a> PreviousGroup<'a> {
+    fn new(keys: &[SortKey], layout: &'a RowLayout, budget: &'a MemoryBudget) -> Result<Self, Error> {
+        Ok(Self {
+            bound_keys: SortKey::bind_all(keys, layout)?,
+            previous: None,
+            memory: budget.reserve(),
+        })
+    }
+
+    fn starts_group<E: From<Error> + From<MemoryLimit>>(&mut self, row: &[ScalarValue]) -> Result<bool, E> {
+        if let Some(previous) = &self.previous {
+            if same_group(previous, row, &self.bound_keys)? {
+                return Ok(false);
+            }
+        }
+        let key = self.previous.get_or_insert_with(|| Vec::with_capacity(self.bound_keys.len()));
+        key.clear();
+        for bound in &self.bound_keys {
+            key.push(row.get(bound.key.slot.0).ok_or(Error::MissingInput)?.clone());
+        }
+        self.memory.resize(row_bytes(key))?;
+        Ok(true)
+    }
+
+    fn clear(&mut self) -> Result<(), MemoryLimit> {
+        self.previous = None;
+        self.memory.resize(0)
+    }
+}
+
+pub(super) struct DistinctState<'a, E> {
+    input: InputState<'a, E>,
+    group: PreviousGroup<'a>,
+}
+
+impl<'a, E: From<Error>> DistinctState<'a, E> {
+    pub(super) fn new(
+        input: InputState<'a, E>,
+        keys: &[SortKey],
+        layout: &'a RowLayout,
+        budget: &'a MemoryBudget,
+    ) -> Result<Self, E> {
+        Ok(Self { input, group: PreviousGroup::new(keys, layout, budget)? })
+    }
+}
+
+impl<E: From<Error> + From<MemoryLimit>> OperatorState<E> for DistinctState<'_, E> {
+    fn next_batch(&mut self, output: &mut RowBatch, outer: OuterBindings<'_>) -> Result<(), E> {
+        loop {
+            self.input.next_batch(output, outer)?;
+            if output.is_empty() {
+                self.group.clear()?;
+                return Ok(());
+            }
+            let rows = output.rows_mut();
+            let mut kept = 0;
+            for index in 0..rows.len() {
+                if self.group.starts_group::<E>(&rows[index])? {
+                    rows.swap(kept, index);
+                    kept += 1;
+                }
+            }
+            output.truncate(kept);
+            if kept > 0 {
+                return Ok(());
+            }
+        }
+    }
+
+    fn rescan(&mut self) -> Result<(), E> {
+        self.group.clear()?;
+        self.input.rescan()
+    }
+}
+
+pub(super) struct RowNumberState<'a, E> {
+    input: InputState<'a, E>,
+    partition: PreviousGroup<'a>,
     output: InputSlot,
     function: WindowInfo,
-    budget: &MemoryBudget,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    let bound_keys = SortKey::bind_all(keys, layout)?;
-    let mut number = 0_i64;
-    let mut previous: Option<Vec<ScalarValue>> = None;
-    let mut memory = budget.reserve();
-    run(&mut |max| {
-        let Some(mut rows) = child(max)? else {
-            return Ok(None);
-        };
-        for row in &mut rows {
-            if !keys.is_empty()
-                && !previous
-                    .as_deref()
-                    .map(|prior| same_group(prior, row, &bound_keys))
-                    .transpose()?
-                    .unwrap_or(false)
-            {
-                let key = group_keys(row, keys)?;
-                memory.resize(row_bytes(&key))?;
-                previous = Some(key);
-                number = 0;
+    number: i64,
+}
+
+impl<'a, E: From<Error>> RowNumberState<'a, E> {
+    pub(super) fn new(
+        input: InputState<'a, E>,
+        partition: &[SortKey],
+        layout: &'a RowLayout,
+        output: InputSlot,
+        function: WindowInfo,
+        budget: &'a MemoryBudget,
+    ) -> Result<Self, E> {
+        Ok(Self {
+            input,
+            partition: PreviousGroup::new(partition, layout, budget)?,
+            output,
+            function,
+            number: 0,
+        })
+    }
+}
+
+impl<E: From<Error> + From<MemoryLimit>> OperatorState<E> for RowNumberState<'_, E> {
+    fn next_batch(&mut self, output: &mut RowBatch, outer: OuterBindings<'_>) -> Result<(), E> {
+        self.input.next_batch(output, outer)?;
+        if output.is_empty() {
+            self.partition.clear()?;
+        }
+        for row in output.rows_mut() {
+            if !self.partition.bound_keys.is_empty() && self.partition.starts_group::<E>(row)? {
+                self.number = 0;
             }
-            number = number
+            self.number = self.number
                 .checked_add(1)
                 .ok_or(Error::IntegerDomainOutOfRange)?;
-            *row.get_mut(output.0).ok_or(Error::MissingInput)? =
-                function.invoke(number).map_err(Error::from)?;
+            *row.get_mut(self.output.0).ok_or(Error::MissingInput)? =
+                self.function.invoke(self.number).map_err(Error::from)?;
         }
-        Ok(Some(rows))
-    })
+        Ok(())
+    }
+
+    fn rescan(&mut self) -> Result<(), E> {
+        self.partition.clear()?;
+        self.number = 0;
+        self.input.rescan()
+    }
 }
 
 mod array;
@@ -122,7 +188,7 @@ mod array;
 enum State {
     #[default]
     Empty,
-    Call(AggregateState),
+    Call(sql_function::AggregateState),
     Extremum(ScalarValue),
     Array(array::ArrayState),
     Text(Vec<u8>),
@@ -158,7 +224,7 @@ impl Group {
         row: &[ScalarValue],
         expressions: &[AggregateExpr],
         layout: &RowLayout,
-        memory: &mut crate::memory::Reservation<'_>,
+        memory: &mut Reservation<'_>,
     ) -> Result<(), E> {
         for (expr, state) in expressions.iter().zip(&mut self.states) {
             match expr {
@@ -248,59 +314,100 @@ impl Group {
     }
 }
 
-pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>,
-    keys: &[SortKey],
-    layout: &RowLayout,
-    exprs: &[AggregateExpr],
-    check: &dyn Fn() -> Result<(), E>,
-    budget: &MemoryBudget,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    let bound_keys = SortKey::bind_all(keys, layout)?;
-    let mut pending = Vec::new().into_iter();
-    let mut group: Option<Group> = None;
-    let mut end = false;
-    let mut memory = budget.reserve();
-    run(&mut |max| {
-        if end {
-            return Ok(None);
+pub(super) struct AggregateState<'a, E> {
+    input: InputState<'a, E>,
+    keys: &'a [SortKey],
+    bound_keys: Vec<BoundSortKey<'a>>,
+    layout: &'a RowLayout,
+    expressions: &'a [AggregateExpr],
+    control: ExecContext<'a>,
+    memory: Reservation<'a>,
+    pending: RowBatch,
+    position: usize,
+    group: Option<Group>,
+    end: bool,
+}
+
+impl<'a, E: From<Error> + From<MemoryLimit> + From<ReadInterruption>> AggregateState<'a, E> {
+    pub(super) fn new(
+        input: InputState<'a, E>,
+        keys: &'a [SortKey],
+        layout: &'a RowLayout,
+        expressions: &'a [AggregateExpr],
+        control: ExecContext<'a>,
+        budget: &'a MemoryBudget,
+    ) -> Result<Self, E> {
+        Ok(Self {
+            input,
+            keys,
+            bound_keys: SortKey::bind_all(keys, layout)?,
+            layout,
+            expressions,
+            control,
+            memory: budget.reserve(),
+            pending: RowBatch::new(NonZeroUsize::MIN),
+            position: 0,
+            group: None,
+            end: false,
+        })
+    }
+
+    fn finish_group(&mut self, output: &mut RowBatch) -> Result<(), E> {
+        if let Some(group) = self.group.take() {
+            output.push(group.finish(self.keys, self.expressions, self.layout, &|| {
+                self.control.check().map_err(E::from)
+            })?);
+            self.memory.resize(0)?;
         }
-        let mut out = Vec::new();
-        while out.len() < max.get() {
-            let Some(row) = pending.next() else {
-                check()?;
-                if let Some(batch) = child(max)? {
-                    pending = batch.into_iter();
-                    continue;
+        Ok(())
+    }
+}
+
+impl<E: From<Error> + From<MemoryLimit> + From<ReadInterruption>> OperatorState<E> for AggregateState<'_, E> {
+    fn next_batch(&mut self, output: &mut RowBatch, outer: OuterBindings<'_>) -> Result<(), E> {
+        while !self.end && output.len() < output.required_rows().get() {
+            if self.position == self.pending.len() {
+                self.control.check()?;
+                self.pending.set_required_rows(output.required_rows());
+                self.input.next_batch(&mut self.pending, outer)?;
+                self.position = 0;
+                if self.pending.is_empty() {
+                    self.end = true;
+                    // A global aggregate produces its initial result even on empty input.
+                    if self.group.is_none() && self.keys.is_empty() {
+                        self.group = Some(Group::new(&[], self.keys, self.expressions)?);
+                    }
+                    return self.finish_group(output);
                 }
-                end = true;
-                if group.is_none() && keys.is_empty() {
-                    group = Some(Group::new(&[], keys, exprs)?);
-                }
-                if let Some(last) = group.take() {
-                    out.push(last.finish(keys, exprs, layout, check)?);
-                }
-                memory.resize(0)?;
-                break;
-            };
-            if !group
-                .as_ref()
-                .map(|g| same_group(&g.key, &row, &bound_keys))
-                .transpose()?
-                .unwrap_or(false)
-            {
-                let new = Group::new(&row, keys, exprs)?;
-                if let Some(old) = group.take() {
-                    out.push(old.finish(keys, exprs, layout, check)?);
-                }
-                memory.resize(new.bytes())?;
-                group = Some(new);
             }
-            group.as_mut().unwrap().accumulate::<E>(&row, exprs,layout,&mut memory)?;
+            let row = std::mem::take(&mut self.pending.rows_mut()[self.position]);
+            self.position += 1;
+            let same = match &self.group {
+                Some(group) => same_group(&group.key, &row, &self.bound_keys)?,
+                None => false,
+            };
+            if !same {
+                let next = Group::new(&row, self.keys, self.expressions)?;
+                self.finish_group(output)?;
+                self.memory.resize(next.bytes())?;
+                self.group = Some(next);
+            }
+            // The first row of the next group is already consumed even if output is full.
+            self.group.as_mut().unwrap().accumulate::<E>(
+                &row, self.expressions, self.layout, &mut self.memory,
+            )?;
         }
-        Ok((!out.is_empty()).then_some(out))
-    })
+        Ok(())
+    }
+
+    fn rescan(&mut self) -> Result<(), E> {
+        self.pending.truncate(0);
+        self.position = 0;
+        self.group = None;
+        self.end = false;
+        self.memory.resize(0)?;
+        self.input.rescan()
+    }
 }
 
 #[test]

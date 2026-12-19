@@ -33,6 +33,7 @@ use sql_types::{SqlType, postgres::builtins::procedure};
 use crate::{parse_statement, ReadCatalog, ReadTable, StackBounds, Statement,
     TableReference};
 
+mod execution;
 mod function_calls;
 
 impl crate::CompiledQuery<(), ()> {
@@ -827,25 +828,25 @@ fn hidden_sort_projection_keeps_the_earlier_batch_owned() {
 
 #[test]
 fn composed_projections_evaluate_the_child_output() {
-    use executor::plan::{PhysicalNode, Projection};
+    use executor::plan::{ProjectionOperator, Operator, Projection};
     use scalar::{InputSlot, PhysicalExpr};
 
     let layout = RowLayout::new(vec![ColumnDesc {
         sql_type: Oid::INT8.sql_type(),
         nullable: false,
     }]);
-    let project = |input, expression| PhysicalNode::Projection {
+    let project = |input, expression| Operator::Projection(ProjectionOperator {
         input: Box::new(input),
         expressions: Projection::bind(vec![expression], std::slice::from_ref(layout.column(0).unwrap()), 0).unwrap(),
-    };
+    });
     let int8 = Oid::INT8.sql_type();
-    let first = project(PhysicalNode::OneRow, PhysicalExpr::constant(ScalarValue::bigint(19), int8.clone()));
+    let first = project(Operator::OneRow, PhysicalExpr::constant(ScalarValue::bigint(19), int8.clone()));
     let second = project(first, PhysicalExpr::try_new(scalar::test_call(procedure::INT8PL, [
         PhysicalExpr::input(InputSlot(0), int8.clone()),
         PhysicalExpr::constant(ScalarValue::bigint(23), int8.clone()),
     ]), int8).unwrap());
 
-    let plan = executor::plan::PhysicalPlan { root: second, output: layout.clone() };
+    let plan = executor::plan::PhysicalPlan::new(second, layout.clone());
     scalar::with_test_context(|evaluation| executor::execute(&plan, &[], &PointReader::default(), ExecContext::default(), evaluation, |mut batches| {
         assert_eq!(batches.layout(), &layout);
         assert_eq!(batches.next_batch(NonZeroUsize::MIN)?, Some(vec![vec![ScalarValue::bigint(42)]]));
@@ -877,7 +878,7 @@ fn select_preserves_forwarded_and_computed_values_at_both_pull_sizes() {
 
 #[test]
 fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
-    use executor::plan::{PhysicalNode, PhysicalPlan, Projection};
+    use executor::plan::{ProjectionOperator, Operator, PhysicalPlan, Projection};
     use scalar::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind, TextCollation};
     let text = TextCollation::C;
     let int = ColumnDesc {
@@ -890,28 +891,28 @@ fn a_failed_projection_emits_only_warnings_from_reached_input_rows() {
     };
     let binary = Oid::BYTEA.sql_type();
     let rows = [0xff, 0xfe]
-        .map(|b| vec![PhysicalExpr::constant(ScalarValue::binary(vec![b].into()), binary.clone())])
+        .map(|b| scalar::ExpressionGroup::values(vec![PhysicalExpr::constant(ScalarValue::binary(vec![b].into()), binary.clone())]))
         .into();
     let convert = PhysicalExpr::try_new(Kind::ConvertCharset {
         input: PhysicalExpr::input(InputSlot(0), binary),
         target: text,
     }, string.sql_type.clone())
     .unwrap();
-    let warn = PhysicalNode::Projection {
-        input: Box::new(PhysicalNode::Values { rows }),
+    let warn = Operator::Projection(ProjectionOperator {
+        input: Box::new(Operator::Values { rows }),
         expressions: Projection::bind(vec![convert], &[string], 0).unwrap(),
-    };
+    });
     let overflow = PhysicalExpr::try_new(scalar::test_call(procedure::INT8MUL, [
         PhysicalExpr::constant(ScalarValue::bigint(i64::MAX), int.sql_type.clone()),
         PhysicalExpr::constant(ScalarValue::bigint(2), int.sql_type.clone()),
     ]), int.sql_type.clone()).unwrap();
-    let plan = PhysicalPlan {
-        root: PhysicalNode::Projection {
+    let plan = PhysicalPlan::new(
+        Operator::Projection(ProjectionOperator {
             input: Box::new(warn),
             expressions: Projection::bind(vec![overflow], std::slice::from_ref(&int), 0).unwrap(),
-        },
-        output: RowLayout::new(vec![int]),
-    };
+        }),
+        RowLayout::new(vec![int]),
+    );
     let seen = std::cell::RefCell::new(Vec::new());
     let warning = |w: scalar::Warning<'_>| if let scalar::Warning::InvalidEncoding { suffix: b, .. } = w { seen.borrow_mut().push(b.to_vec()); };
     let result = scalar::with_test_context(|evaluation| executor::execute(

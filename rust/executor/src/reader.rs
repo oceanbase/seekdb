@@ -148,7 +148,7 @@ pub trait FulltextReader: ReadTypes {
 }
 
 /// A worker opens, uses and drops its own cursor on the captured snapshot.
-pub trait PartitionReader: Sync {
+pub trait PartitionReader: Send + Sync {
     type Error;
     fn open(
         &self, keys: RangeInclusive<i64>,

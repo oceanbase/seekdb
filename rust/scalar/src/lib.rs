@@ -29,6 +29,9 @@ pub mod record;
 pub use postgres::{assign_array, diagnostic_value, input as postgres_input, render as postgres_text, text_array};
 mod state;
 pub use state::ExpressionState;
+mod workspace;
+use workspace::ResultTarget;
+pub use workspace::{ExpressionGroup, ExpressionRow, ExpressionWorkspace, WorkspaceLayout};
 mod diagnostic;
 mod assignment;
 mod diagnostics;
@@ -915,8 +918,9 @@ const MAX_DEPTH: usize = 64;
 const MAX_EVALUATION_NODES: usize = 65_536;
 
 /// An immutable executable expression. Each child is independently owned.
-#[derive(Debug)]
+#[derive(Clone)]
 pub struct PhysicalExpr {
+    target: ResultTarget,
     kind: PhysicalExprKind,
     result_type: SqlType,
     projection_slot: Option<usize>,
@@ -924,7 +928,18 @@ pub struct PhysicalExpr {
     size: usize,
 }
 
-type ProjectionMemo = std::cell::RefCell<Vec<Option<ScalarValue>>>;
+// EXPLAIN renders this description. Workspace positions belong to the consumer.
+impl std::fmt::Debug for PhysicalExpr {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("PhysicalExpr")
+            .field("kind", &self.kind)
+            .field("result_type", &self.result_type)
+            .field("projection_slot", &self.projection_slot)
+            .field("depth", &self.depth)
+            .field("size", &self.size)
+            .finish()
+    }
+}
 
 enum EvalValue<'a> {
     Borrowed(ScalarValueView<'a>),
@@ -973,15 +988,15 @@ impl PhysicalExpr {
         if depth > MAX_DEPTH || size > MAX_EVALUATION_NODES {
             return Err(Error::ProgramLimit);
         }
-        Ok(Arc::new(Self { kind, result_type, projection_slot, depth, size }))
+        Ok(Arc::new(Self { target: ResultTarget::Value, kind, result_type, projection_slot, depth, size }))
     }
 
     pub fn input(slot: InputSlot, result_type: SqlType) -> Arc<Self> {
-        Arc::new(Self { kind: PhysicalExprKind::Input(slot), result_type, projection_slot: None, depth: 1, size: 1 })
+        Arc::new(Self { target: ResultTarget::Value, kind: PhysicalExprKind::Input(slot), result_type, projection_slot: None, depth: 1, size: 1 })
     }
 
     pub fn constant(value: ScalarValue, result_type: SqlType) -> Arc<Self> {
-        Arc::new(Self { kind: PhysicalExprKind::Constant(value), result_type, projection_slot: None, depth: 1, size: 1 })
+        Arc::new(Self { target: ResultTarget::Value, kind: PhysicalExprKind::Constant(value), result_type, projection_slot: None, depth: 1, size: 1 })
     }
 
     pub fn result_type(&self) -> &SqlType {
@@ -1020,37 +1035,6 @@ impl PhysicalExpr {
 
     pub fn kind(&self) -> &PhysicalExprKind {
         &self.kind
-    }
-
-    pub fn evaluate_projection<'a>(
-        expressions: &'a [Arc<Self>],
-        slots: usize,
-        input: impl Fn(InputSlot, &'a SqlType) -> Result<ScalarValueView<'a>, Error>,
-        parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
-    ) -> Result<Vec<ScalarValue>, Error> {
-        let mut values = Vec::with_capacity(expressions.len());
-        Self::evaluate_projection_into(expressions.iter().enumerate().map(|(i, e)| (i, e.as_ref())),
-            slots, input, parameters, context, |_, value| { values.push(value); Ok(()) })?;
-        Ok(values)
-    }
-
-    /// Emit computed output slots in SQL order, sharing the memo only within this row.
-    pub fn evaluate_projection_into<'a>(
-        expressions: impl Iterator<Item = (usize, &'a Self)>,
-        slots: usize,
-        input: impl Fn(InputSlot, &'a SqlType) -> Result<ScalarValueView<'a>, Error>,
-        parameters: &'a [ScalarValue],
-        context: EvalContext<'_>,
-        mut write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        let memo = (slots != 0).then(|| std::cell::RefCell::new(vec![None; slots]));
-        let input = |slot, declaration| input(slot, declaration).map(EvalValue::Borrowed);
-        for (index, expression) in expressions {
-            context.check_iteration(index)?;
-            write(index, expression.eval(&input, parameters, context, memo.as_ref())?)?;
-        }
-        Ok(())
     }
 
     pub fn evaluate(&self, inputs: &[ScalarValue]) -> Result<ScalarValue, Error> {
@@ -1152,7 +1136,7 @@ impl PhysicalExpr {
         input: &impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
-        memo: Option<&ProjectionMemo>,
+        workspace: Option<&ExpressionWorkspace>,
     ) -> Result<EvalValue<'a>, Error> {
         match &self.kind {
             PhysicalExprKind::Input(slot) => input(*slot, &self.result_type),
@@ -1161,7 +1145,7 @@ impl PhysicalExpr {
                 Ok(EvalValue::Shared(value, &self.result_type))
             }
             PhysicalExprKind::Constant(value) => Ok(EvalValue::Shared(value, &self.result_type)),
-            _ => Ok(EvalValue::Owned(self.eval(input, parameters, context, memo)?, &self.result_type)),
+            _ => Ok(EvalValue::Owned(self.eval(input, parameters, context, workspace)?, &self.result_type)),
         }
     }
 
@@ -1170,16 +1154,16 @@ impl PhysicalExpr {
         input: &impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
-        memo: Option<&ProjectionMemo>,
+        workspace: Option<&ExpressionWorkspace>,
     ) -> Result<ScalarValue, Error> {
-        let Some((slot, memo)) = self.projection_slot.zip(memo) else {
-            return self.eval_kind(input, parameters, context, memo);
+        let Some((slot, workspace)) = self.projection_slot.zip(workspace) else {
+            return self.eval_kind(input, parameters, context, workspace);
         };
-        if let Some(value) = memo.borrow().get(slot).ok_or(Error::InvalidRow)?.as_ref() {
+        if let Some(value) = workspace.memo.borrow().get(slot).ok_or(Error::InvalidRow)?.as_ref() {
             return Ok(value.clone());
         }
-        let value = self.eval_kind(input, parameters, context, Some(memo))?;
-        memo.borrow_mut()[slot] = Some(value.clone());
+        let value = self.eval_kind(input, parameters, context, Some(workspace))?;
+        workspace.memo.borrow_mut()[slot] = Some(value.clone());
         Ok(value)
     }
 
@@ -1188,14 +1172,14 @@ impl PhysicalExpr {
         input: &impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
-        memo: Option<&ProjectionMemo>,
+        workspace: Option<&ExpressionWorkspace>,
     ) -> Result<ScalarValue, Error> {
-        let child = |expr: &'a Arc<Self>| expr.eval(input, parameters, context, memo);
-        let operand = |expr: &'a Arc<Self>| expr.operand(input, parameters, context, memo);
+        let child = |expr: &'a Arc<Self>| expr.eval(input, parameters, context, workspace);
+        let operand = |expr: &'a Arc<Self>| expr.operand(input, parameters, context, workspace);
         let kind = &self.kind;
         match kind {
             PhysicalExprKind::Input(_) | PhysicalExprKind::Parameter { .. } | PhysicalExprKind::Constant(_) =>
-                Ok(self.operand(input, parameters, context, memo)?.into_owned()),
+                Ok(self.operand(input, parameters, context, workspace)?.into_owned()),
             PhysicalExprKind::Like { input, pattern, escape, cache } => {
                 let (input, pattern, escape) = (child(input)?, child(pattern)?, child(escape)?);
                 if pattern.is_null() || escape.is_null() { return Ok(ScalarValue::NULL); }
@@ -1233,23 +1217,33 @@ impl PhysicalExpr {
                 Ok(result.into())
             }
             PhysicalExprKind::SqlCall { arguments, body, strict, notices, .. } => {
-                let inputs = arguments.iter().map(child).collect::<Result<Vec<_>, _>>()?;
-                if *strict && inputs.iter().any(|v| v.is_null()) {
-                    return Ok(ScalarValue::NULL);
-                }
-                if let Some(emit) = context.notice {
-                    for notice in notices {
-                        emit(notice.render(&inputs)?);
+                let invoke = |inputs: &[ScalarValue]| {
+                    if *strict && inputs.iter().any(ScalarValue::is_null) {
+                        return Ok(ScalarValue::NULL);
                     }
+                    if let Some(emit) = context.notice {
+                        for notice in notices {
+                            emit(notice.render(inputs)?);
+                        }
+                    }
+                    body.evaluate_with_context(inputs, context)
+                };
+                match workspace {
+                    Some(workspace) => workspace.invoke(arguments, child, context, invoke),
+                    None => invoke(&arguments.iter().map(child).collect::<Result<Vec<_>, _>>()?),
                 }
-                body.evaluate_with_context(&inputs, context)
             }
             PhysicalExprKind::SessionCall { function, arguments } => {
-                let values = arguments.iter().map(child).collect::<Result<Vec<_>, _>>()?;
-                if function.strict() && values.iter().any(ScalarValue::is_null) {
-                    return Ok(ScalarValue::NULL);
+                let invoke = |values: &[ScalarValue]| {
+                    if function.strict() && values.iter().any(ScalarValue::is_null) {
+                        return Ok(ScalarValue::NULL);
+                    }
+                    Ok(context.functions.services.call(*function, values)?)
+                };
+                match workspace {
+                    Some(workspace) => workspace.invoke(arguments, child, context, invoke),
+                    None => invoke(&arguments.iter().map(child).collect::<Result<Vec<_>, _>>()?),
                 }
-                Ok(context.functions.services.call(*function, &values)?)
             }
             PhysicalExprKind::ArrayAccess { array, key, ty, membership } => {
                 postgres::array_access(*ty, &child(array)?, &child(key)?, *membership)
@@ -1292,9 +1286,12 @@ impl PhysicalExpr {
                 inputs.iter().map(child).collect::<Result<Vec<_>, _>>()?,
                 types,
             ),
-            PhysicalExprKind::Call { function, arguments, site, .. } => {
-                context.state.invoke(*site, function, arguments, child, context)
-            }
+            PhysicalExprKind::Call { function, arguments, site, .. } => match workspace {
+                Some(workspace) => workspace.invoke(arguments, child, context, |values| {
+                    Ok(function.invoke(values, &context.functions)?)
+                }),
+                None => context.state.invoke(*site, function, arguments, child, context),
+            },
             PhysicalExprKind::NativeCompare(operation, collation, left, right) => {
                 if let (PhysicalExprKind::Record { inputs: a, .. }, PhysicalExprKind::Record { inputs: b, .. }) =
                     (left.kind(), right.kind())
@@ -1546,20 +1543,6 @@ impl PhysicalExpr {
             }
         }
     }
-}
-
-pub fn matches_filter(
-    filter: &[Arc<PhysicalExpr>],
-    row: &(impl RowAccess + ?Sized),
-    parameters: &[ScalarValue],
-    context: EvalContext<'_>,
-) -> Result<bool, Error> {
-    for expression in filter {
-        if expression.evaluate_row_with_parameters(row, parameters, context)?.truth()? != Truth::True {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 #[cfg(test)]

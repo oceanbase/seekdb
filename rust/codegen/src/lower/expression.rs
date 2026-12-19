@@ -131,7 +131,11 @@ impl<'a> Lowering<'a> {
                     self.compare(*operator, ComparisonType::Value, left, right)?,
                     Oid::BOOL.sql_type(),
                 )?;
-                SubqueryTest::Quantified { comparison, any: *any, membership }
+                SubqueryTest::Quantified {
+                    comparison: scalar::ExpressionGroup::predicates(vec![comparison]),
+                    any: *any,
+                    membership,
+                }
             }
         };
         self.inputs.pop();
@@ -791,15 +795,17 @@ fn postgres_concat_uses_type_output_and_stays_distinct_from_textcat() {
 
         let calls = [procedure::TEXTCAT, procedure::CONCAT, procedure::TEXTCAT, procedure::CONCAT].map(|oid| compile(oid, &[Oid::TEXT, Oid::TEXT]));
         let columns = vec![sql_types::ColumnDesc::new(Oid::TEXT.sql_type(), true); calls.len()];
-        let Projection::Expressions { items, memo_slots } = super::share_projection(calls.into(), &columns).unwrap()
+        let Projection::Expressions { items, memo_slots, layout } = super::share_projection(calls.into(), &columns).unwrap()
         else { panic!("expected expression projection") };
         let expressions = items.into_iter().map(|item| match item {
             ProjectionItem::Compute { expr, .. } => expr,
             _ => panic!("expected computed call"),
         }).collect::<Vec<_>>();
         for (value, expected) in [(text("A"), text("A")), (ScalarValue::NULL, text(""))] {
-            let results = PhysicalExpr::evaluate_projection(
-                &expressions, memo_slots, |_, _| unreachable!(), &[value, ScalarValue::NULL], context,
+            let mut results = Vec::new();
+            layout.workspace(memo_slots).evaluate_projection_into(
+                expressions.iter().map(AsRef::as_ref), |_, _| unreachable!(), &[value, ScalarValue::NULL], context,
+                |_, result| { results.push(result); Ok(()) },
             ).unwrap();
             assert_eq!(results, [ScalarValue::NULL, expected.clone(), ScalarValue::NULL, expected]);
         }

@@ -715,9 +715,10 @@ impl Session {
             let columns = plan.columns();
             functions.evaluate(|eval| {
                 plan.execute(parameters, access, control, eval, |mut batches| {
-                    while let Some(batch) = batches.next_batch(limit)? {
-                        let output = functions.output_columns(columns, &batch)?;
-                        emit(&output, batch, ObjectNames(Some(access)))?;
+                    let mut batch = executor::RowBatch::new(limit);
+                    while batches.read_into(&mut batch)? {
+                        let output = functions.output_columns(columns, batch.rows())?;
+                        emit(&output, batch.take_rows(), ObjectNames(Some(access)))?;
                     }
                     Ok(())
                 })
