@@ -319,12 +319,17 @@ pub fn append(key: &mut Vec<u8>, field: &ScalarValue) -> Result<(), Error> {
 /// prefix before a greater magnitude. Complement negative magnitudes so
 /// lexicographic order matches SQL comparison independently of display scale.
 fn decimal_key(key: &mut Vec<u8>, value: &values::Decimal) {
+    if !value.is_finite() {
+        // Prefixes 1..=3 are reserved for negative, zero and positive finite values.
+        key.push(if value.is_nan() { 5 } else if value.is_negative() { 0 } else { 4 });
+        return;
+    }
     if value.is_zero() {
-        key.push(1);
+        key.push(2);
         return;
     }
     let negative = value.is_negative();
-    key.push(if negative { 0 } else { 2 });
+    key.push(if negative { 1 } else { 3 });
     let start = key.len();
     let text = value.to_sql_text();
     let number = text.trim_start_matches('-');

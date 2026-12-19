@@ -989,3 +989,29 @@ func TestSortReferences(t *testing.T) {
 		}
 	}
 }
+
+func TestNumericSpecial(t *testing.T) {
+	ctx, c := connect(t)
+	const numericOID = 1700
+	for _, tc := range []struct {
+		text string
+		sign uint16
+	}{
+		{"NaN", 0xc000},
+		{"Infinity", 0xd000},
+		{"-Infinity", 0xf000},
+	} {
+		want := make([]byte, 8)
+		binary.BigEndian.PutUint16(want[4:], tc.sign)
+		if tc.text != "NaN" {
+			binary.BigEndian.PutUint16(want[6:], 32)
+		}
+		got := c.ExecParams(ctx, "SELECT $1::numeric, $2::text", [][]byte{[]byte(tc.text), want},
+			[]uint32{numericOID, numericOID}, []int16{0, 1}, []int16{1, 0}).Read()
+		if got.Err != nil || len(got.Rows) != 1 || len(got.Rows[0]) != 2 ||
+			got.FieldDescriptions[0].DataTypeOID != numericOID ||
+			!bytes.Equal(got.Rows[0][0], want) || string(got.Rows[0][1]) != tc.text {
+			t.Fatalf("numeric %q expected %x, got %x, error %v", tc.text, want, got.Rows, got.Err)
+		}
+	}
+}

@@ -47,6 +47,14 @@ pub fn cast_integer(
             exact_to_integer(target, i128::from(value), overflow)
         }
         ScalarValueView::Decimal { value, .. } => {
+            if !value.is_finite() {
+                let name = match target {
+                    IntegerWidth::I16 => "smallint",
+                    IntegerWidth::I32 => "integer",
+                    _ => "bigint",
+                };
+                return Err(nonfinite_conversion(value, name));
+            }
             exact_to_integer(target, value.round_to_i128_saturating(), overflow)
         }
         ScalarValueView::Float32 { value, .. } => {
@@ -129,6 +137,14 @@ pub fn postgres_input(
     let result = SqlType::from_catalog(target, modifier, target.default_collation())
         .ok_or(FunctionError::InvalidText)?;
     input_value(None, value, &result)
+}
+
+fn nonfinite_conversion(value: &Decimal, target: &str) -> FunctionError {
+    let kind = if value.is_nan() { "NaN" } else { "infinity" };
+    FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+        format!("cannot convert {kind} to {target}"),
+    )))
 }
 
 pub(super) fn range_error(name: &str) -> FunctionError {
@@ -788,6 +804,9 @@ fn convert_representation(
                 };
             }
             if let ScalarValueView::Decimal { value, .. } = view {
+                if !value.is_finite() {
+                    return Err(nonfinite_conversion(value, "bigint"));
+                }
                 let target = SqlType::decimal(19, 2).map_err(|_| FunctionError::InvalidProgram)?;
                 let cents = value.cast(&target).ok().and_then(|n| n.truncated_coefficient_i64(2))
                     .ok_or_else(|| range_error("bigint"))?;
@@ -1186,6 +1205,20 @@ fn convert_representation(
         Oid::NUMERIC => {
             // Same-OID casts may still round and check precision. A dynamic
             // result retains the input's scale, including trailing zeroes.
+            if let Some(spec) = result.numeric_spec() {
+                if let ScalarValueView::Decimal { value, .. } = view {
+                    if !value.is_finite() && !value.is_nan() {
+                        let mut diagnostic = sql_error::Diagnostic::error(
+                            sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "numeric field overflow",
+                        );
+                        diagnostic.detail = Some(format!(
+                            "A field with precision {}, scale {} cannot hold an infinite value.",
+                            spec.precision, spec.scale
+                        ));
+                        return Err(FunctionError::Function(Box::new(diagnostic)));
+                    }
+                }
+            }
             let number = match view {
                 ScalarValueView::Signed { value, .. } if source == Oid::MONEY => {
                     Decimal::from_signed_bytes(&value.to_be_bytes(), 2).and_then(|n| n.cast(result))

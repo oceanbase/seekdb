@@ -1,0 +1,18 @@
+v	nan	below
+-Infinity	f	t
+-1.5	f	t
+0	f	t
+2	f	t
+Infinity	f	f
+NaN	t	f
+min	max	sum
+-Infinity	NaN	NaN
+magnitude	negated	rounded
+Infinity	-Infinity	NaN
+plus	product	ratio	remainder
+NaN	NaN	0	1.23
+constrained
+NaN
+v
+Infinity
+NaN

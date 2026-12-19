@@ -188,11 +188,7 @@ pub(crate) fn negate(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionErr
         ScalarValueView::Float32 { value, .. } => Ok(ScalarValue::float(-value)),
         ScalarValueView::Float64 { value, .. } => Ok(ScalarValue::double(-value)),
         ScalarValueView::Decimal { value, .. } => {
-            let number = Decimal::from_coefficient(
-                -value.coefficient(),
-                &decimal_type(MAX_PRECISION, value.scale())?,
-            )
-            .map_err(FunctionError::Decimal)?;
+            let number = value.negated();
             Ok(ScalarValue::decimal_with_type(target, number)?)
         }
         _ => Err(FunctionError::TypeMismatch),
@@ -236,6 +232,13 @@ pub(crate) fn square_root(call: &FunctionCall<'_>) -> Result<ScalarValue, Functi
         }
         ScalarValueView::Float64 { value, .. } => Ok(ScalarValue::double(value.sqrt())),
         ScalarValueView::Decimal { value, .. } => {
+            if !value.is_finite() {
+                return if value.is_negative() {
+                    Err(FunctionError::NegativeSquareRoot)
+                } else {
+                    Ok(ScalarValue::decimal(value.clone())?)
+                };
+            }
             // PostgreSQL estimates the root's digits before the decimal
             // point from the base-10000 weight, retaining the input scale.
             let (weight, _) = leading_group(value);
@@ -284,6 +287,9 @@ fn quantize(
     places: i32,
     apply: fn(&Decimal, i64, &SqlType) -> Result<Decimal, DecimalError>,
 ) -> Result<ScalarValue, FunctionError> {
+    if !number.is_finite() {
+        return Ok(ScalarValue::decimal(number.clone())?);
+    }
     let scale = u8::try_from(places.max(0)).map_err(|_| FunctionError::IntegerDomainOutOfRange)?;
     let target = decimal_type(MAX_PRECISION, scale)?;
     let value = apply(number, i64::from(places), &target).map_err(FunctionError::Decimal)?;
@@ -298,6 +304,9 @@ pub(crate) fn sign(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError
             value.signum()
         })),
         ScalarValueView::Decimal { value, .. } => {
+            if value.is_nan() {
+                return Ok(ScalarValue::decimal(value.clone())?);
+            }
             let sign = if value.is_zero() {
                 0
             } else if value.is_negative() {
@@ -329,6 +338,9 @@ pub(crate) fn floor(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionErro
 
 fn integer_bound(value: &Decimal, direction: i128) -> Result<ScalarValue, FunctionError> {
     let target = decimal_type(MAX_PRECISION, 0)?;
+    if !value.is_finite() {
+        return Ok(ScalarValue::decimal(value.clone())?);
+    }
     let mut whole = value.truncate(0, &target).map_err(FunctionError::Decimal)?;
     if value.compare(&whole).is_ne() && value.is_negative() == (direction < 0) {
         whole = whole
@@ -374,11 +386,15 @@ fn numeric(
     else {
         return Err(FunctionError::TypeMismatch);
     };
+    if l.is_nan() || r.is_nan() {
+        return Ok(ScalarValue::decimal(Decimal::nan())?);
+    }
     if matches!(op, Divide | Modulo) && r.is_zero() {
         return Err(FunctionError::DivisionByZero);
     }
     let target = match op {
         Add | Subtract | Multiply => Oid::NUMERIC.sql_type(),
+        Divide | Modulo if !l.is_finite() || !r.is_finite() => Oid::NUMERIC.sql_type(),
         Modulo => decimal_type(MAX_PRECISION, l.scale().max(r.scale()))?,
         Divide => {
             // PG estimates the quotient using the first nonzero group of
@@ -398,6 +414,8 @@ fn numeric(
         Subtract => l.sub(r, ty),
         Multiply => l.mul(r, ty),
         Divide => l.div(r, ty),
+        Modulo if !l.is_finite() => Ok(Decimal::nan()),
+        Modulo if !r.is_finite() => Ok(l.clone()),
         Modulo => {
             let lhs = l.cast(ty).map_err(FunctionError::Decimal)?;
             let rhs = r.cast(ty).map_err(FunctionError::Decimal)?;

@@ -34,11 +34,31 @@ pub(crate) fn lsn_arithmetic(call: &FunctionCall<'_>) -> Result<ScalarValue, Fun
         _ => return Err(FunctionError::InvalidProgram),
     };
     let offset = delta.as_decimal()?.ok_or(FunctionError::TypeMismatch)?;
+    let report = |state, message: &str| {
+        let mut error = sql_error::Diagnostic::error(state, message);
+        if oid == NUMERIC_PL_PG_LSN {
+            error.context = Some(r#"SQL function "numeric_pl_pg_lsn" statement 1"#.into());
+        }
+        FunctionError::Function(Box::new(error))
+    };
+    if !offset.is_finite() {
+        let message = match (offset.is_nan(), oid) {
+            (true, PG_LSN_MII) => "cannot subtract NaN from pg_lsn",
+            (true, _) => "cannot add NaN to pg_lsn",
+            _ => "cannot convert infinity to pg_lsn",
+        };
+        return Err(report(sql_error::SqlState::FEATURE_NOT_SUPPORTED, message));
+    }
     // Round the resulting location. Rounding a negative fractional offset
     // before adding it would move half-byte ties to the wrong side.
     let value = offset
         .round_shifted(base, oid == PG_LSN_MII)
         .and_then(|value| u64::try_from(value).ok())
-        .ok_or_else(|| super::cast::range_error("pg_lsn"))?;
+        .ok_or_else(|| {
+            report(
+                sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+                "pg_lsn out of range",
+            )
+        })?;
     Ok(ScalarValue::bigint(Lsn(value).packed()))
 }

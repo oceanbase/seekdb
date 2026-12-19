@@ -76,6 +76,7 @@ impl<T: ToSql + std::fmt::LowerExp + std::fmt::Display + Copy + Into<f64>> ToSql
 
 const POSITIVE: u16 = 0;
 const NEGATIVE: u16 = 0x4000;
+const SPECIAL: [(u16, &str); 3] = [(0xc000, "NaN"), (0xd000, "Infinity"), (0xf000, "-Infinity")];
 const GROUP_DIGITS: usize = 4;
 const MAX_GROUPS: usize = 17;
 
@@ -93,6 +94,9 @@ impl Numeric {
         let weight = i32::from(input.get_i16());
         let sign = input.get_u16();
         let scale = usize::from(input.get_u16());
+        if let Some((_, text)) = SPECIAL.iter().find(|(code, _)| *code == sign) {
+            return (count == 0 && input.is_empty()).then(|| (*text).to_owned());
+        }
         if count > MAX_GROUPS
             || input.len() != count * 2
             || !matches!(sign, POSITIVE | NEGATIVE)
@@ -139,6 +143,13 @@ impl ToSql for Numeric {
         _: &Type,
         output: &mut BytesMut,
     ) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        if let Some((code, _)) = SPECIAL.iter().find(|(_, text)| *text == self.0) {
+            output.put_u32(0);
+            output.put_u16(*code);
+            // PG19 numeric_send exposes the short-header dscale bits for infinities.
+            output.put_u16(if *code == 0xc000 { 0 } else { 32 });
+            return Ok(IsNull::No);
+        }
         let (sign, digits) = self
             .0
             .strip_prefix('-')

@@ -88,7 +88,9 @@ impl ScalarValue {
     }
 
     fn validate_decimal(declaration: &SqlType, value: &Decimal) -> Result<(), Error> {
-        let fits = if declaration.is_dynamic_numeric() {
+        let fits = if !value.is_finite() {
+            declaration.is_dynamic_numeric() || (declaration.is_decimal() && value.is_nan())
+        } else if declaration.is_dynamic_numeric() {
             value.scale() <= crate::decimal::MAX_SCALE
                 && value.required_precision() <= SqlType::MAX_DECIMAL_PRECISION
         } else {
