@@ -199,6 +199,11 @@ pub enum AggregateExpr {
     },
     ArrayAgg { slot: InputSlot, element: sql_types::Oid, order: Vec<SortKey>, filter: Option<InputSlot>, distinct: bool },
     StringAgg { slot: InputSlot, delimiter: InputSlot },
+    // Worker states are private binary tuples, never SQL-visible values.
+    PartialString { slot: InputSlot, delimiter: InputSlot },
+    PartialArray { slot: InputSlot, element: sql_types::Oid },
+    CombineString(InputSlot),
+    CombineArray { slot: InputSlot, element: sql_types::Oid },
     Count(InputSlot),
     /// Input is ordered by the group keys followed by this slot.
     CountDistinct(InputSlot),
@@ -545,7 +550,7 @@ pub enum PhysicalNode<T, I> {
     OneRow,
     /// An optional inclusive split point divides the full signed key space.
     /// Empty keys concatenate streams, otherwise the worker runs are merged.
-    Gather { input: Box<Self>, split: Option<i64>, keys: Vec<SortKey> },
+    Gather { input: Box<Self>, leader_end: Option<i64>, split: Option<i64>, keys: Vec<SortKey> },
     BindOuter { input: Box<Self> },
     FunctionScan {
         /// Original FROM position and the WHERE terms evaluated at this scan.

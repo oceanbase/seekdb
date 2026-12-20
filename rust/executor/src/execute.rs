@@ -822,8 +822,8 @@ fn instantiate_node<R: StatementReader>(
                 })
             })
         }
-        PhysicalNode::Gather { input, split, keys } =>
-            crate::parallel::gather(input, *split, keys, params, reader, control, run),
+        PhysicalNode::Gather { input, split, leader_end, keys } =>
+            crate::parallel::gather(input, *split, *leader_end, keys, params, reader, control, run),
         PhysicalNode::Scan { table, access } => scan(table, access, inputs, reader, control, eval.outer, run),
         PhysicalNode::IndexNestedLoopJoin(join) => {
             join_rows(join, inputs, reader, control, eval, memory, run)

@@ -909,7 +909,13 @@ impl ReadCatalog for &Access<'_> {
         let split = (workers > 1 && !index).then(|| {
             if has_heap_locator(&relation) { (rows * 0.5) as i64 } else { -1 }
         });
-        Ok(Some(codegen::ParallelScan { split }))
+        // The leader can process the low end of an unordered heap scan
+        // while the workers aggregate their own disjoint locator ranges.
+        let leader_end = (!index && has_heap_locator(&relation)
+            && settings.boolean(Key::ParallelLeaderParticipation))
+            .then(|| (rows / if split.is_some() { 3. } else { 2. }) as i64)
+            .filter(|&end| end < split.unwrap_or(i64::MAX));
+        Ok(Some(codegen::ParallelScan { split, leader_end }))
     }
 
     fn sort_enabled(&self) -> bool {

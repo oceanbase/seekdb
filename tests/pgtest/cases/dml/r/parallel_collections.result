@@ -1,0 +1,34 @@
+k	length	octet_length	array_dims	cardinality
+0	1349	1799	[1:600][1:2]	600
+1	1349	1799	[1:600][1:2]	600
+2	1349	1799	[1:600][1:2]	600
+cardinality	length	array_dims
+1800	2700	[1:1800][1:1]
+k	length
+0	1349
+1	1349
+2	1349
+k	length	octet_length	array_dims	cardinality
+0	1349	1799	[1:600][1:2]	600
+1	1349	1799	[1:600][1:2]	600
+2	1349	1799	[1:600][1:2]	600
+cardinality	length	array_dims
+1800	2700	[1:1800][1:1]
+k	length
+0	1349
+1	1349
+2	1349
+k	length	octet_length	array_dims	cardinality
+0	1349	1799	[1:600][1:2]	600
+1	1349	1799	[1:600][1:2]	600
+2	1349	1799	[1:600][1:2]	600
+cardinality	length	array_dims
+1800	2700	[1:1800][1:1]
+k	length
+0	1349
+1	1349
+2	1349
+length	cardinality	?column?
+3598	1800	t
+array_agg	string_agg
+NULL	NULL

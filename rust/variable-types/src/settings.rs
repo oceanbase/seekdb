@@ -152,6 +152,7 @@ settings! {
     QueryTimeout => ob_query_timeout: SessionDefault, Integer(10_000_000) { min: 1, max: i64::MAX as u64, bytes: false }, "query timeout in microseconds";
     TransactionLockTimeout => ob_trx_lock_timeout: SessionDefault, Signed(-1), "transaction lock timeout in microseconds";
     TransactionTimeout => ob_trx_timeout: SessionDefault, Signed(86_400_000_000), "transaction timeout in microseconds";
+    ParallelLeaderParticipation => parallel_leader_participation: SessionDefault, Bool(true), "allow the gather leader to participate in parallel scans";
     ParallelSetupCost => parallel_setup_cost: SessionDefault, Text(Cow::Borrowed("1000")), "cost of starting a parallel query";
     ParallelTupleCost => parallel_tuple_cost: SessionDefault, Text(Cow::Borrowed("0.1")), "cost of transferring a tuple from a worker";
     PlanCacheMode => plan_cache_mode: SessionDefault, Text(Cow::Borrowed("auto")), "select generic or custom plans for prepared statements";

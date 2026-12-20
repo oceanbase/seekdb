@@ -87,6 +87,7 @@ impl Default for JoinMethods {
 }
 
 pub struct ParallelScan {
+    pub leader_end: Option<i64>,
     pub split: Option<i64>,
 }
 
@@ -700,7 +701,11 @@ pub fn generate<'sql, C: PlanCatalog>(
     catalog: &mut C,
     parallel: bool,
 ) -> Result<GeneratedQuery<'sql, C::Table, C::Index>, C::Error> {
-    generate_block(node, catalog, parallel, &[])
+    let mut result = generate_block(node, catalog, parallel, &[])?;
+    if !parallel {
+        parallel::collections(&mut result.0.plan.root, catalog)?;
+    }
+    Ok(result)
 }
 
 fn take_lock(node: &mut LogicalPlan<'_>) -> Option<(Vec<RelationIndex>, query::QueryLock)> {

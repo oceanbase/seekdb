@@ -72,7 +72,7 @@ fn partial<T, I, E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
 }
 
 pub(super) fn gather<R: StatementReader>(
-    input: &Node<R::Table, R::Index>, split: Option<i64>, keys: &[SortKey],
+    input: &Node<R::Table, R::Index>, split: Option<i64>, leader_end: Option<i64>, keys: &[SortKey],
     params: &[ScalarValue], reader: &R, control: ExecContext<'_>, run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
     let mut scan = input;
@@ -92,9 +92,14 @@ pub(super) fn gather<R: StatementReader>(
     };
     let ordered = index.is_some();
     let snapshot = reader.snapshot(&storage, index)?;
+    let start = match leader_end {
+        None => i64::MIN,
+        Some(end) if !ordered && keys.is_empty() && end < split.unwrap_or(i64::MAX) => end + 1,
+        _ => return Err(Error::InvalidProgram.into()),
+    };
     let ranges = match split {
-        Some(middle) if middle < i64::MAX => vec![i64::MIN..=middle, middle + 1..=i64::MAX],
-        _ => vec![i64::MIN..=i64::MAX],
+        Some(middle) if middle < i64::MAX => vec![start..=middle, middle + 1..=i64::MAX],
+        _ => vec![start..=i64::MAX],
     };
     let count = ranges.len();
     let stop = AtomicBool::new(false);
@@ -138,7 +143,7 @@ pub(super) fn gather<R: StatementReader>(
 
         // Retain only the current batch per worker. Closing the receivers
         // releases blocked sends when the parent reaches LIMIT or errors out.
-        let result = send_rows(Scan(|| {
+        let mut next = || {
             control.check()?;
             let mut best = None;
             for (i, stream) in streams.iter_mut().enumerate() {
@@ -152,7 +157,40 @@ pub(super) fn gather<R: StatementReader>(
             }
             let Some((slot, _)) = best else { return Ok(None); };
             Ok(streams[slot].batch.next())
-        }), run);
+        };
+        let result = if let Some(end) = leader_end {
+            let mut cursor = snapshot.open(i64::MIN..=end)?;
+            let mut source = || {
+                control.check()?;
+                let Some(row) = cursor.advance()? else { return Ok(None) };
+                Ok(Some(row.into_row_values(layout).map_err(Error::from)?))
+            };
+            scalar::with_standalone_context(|eval| {
+                let eval = EvalContext { control: control.execution(), ..eval };
+                let mut memory = MemoryBudget::new(
+                    control.memory_budget_bytes() / (count + 1),
+                    control.spill_limit().map(|n| n / (count as u64 + 1)),
+                );
+                memory.sort_target = control.sort_target;
+                partial(input, &mut source, params, eval, &memory, control, &mut |local| {
+                    let mut done = false;
+                    run(&mut |max| {
+                        if !done {
+                            if let Some(batch) = local(max)? { return Ok(Some(batch)); }
+                            done = true;
+                        }
+                        let mut batch = Vec::new();
+                        while batch.len() < max.get() {
+                            let Some(row) = next()? else { break };
+                            batch.push(row);
+                        }
+                        Ok((!batch.is_empty()).then_some(batch))
+                    })
+                })
+            })
+        } else {
+            send_rows(Scan(next), run)
+        };
         stop.store(true, Ordering::Release);
         result
     })

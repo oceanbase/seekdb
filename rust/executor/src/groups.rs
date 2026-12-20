@@ -14,6 +14,7 @@
 
 //! Ordered grouping and window operators compare bound slots in the incoming rows.
 mod tuple_hash;
+mod partial;
 pub(super) mod run_condition;
 
 use sql_types::{Oid, RowLayout};
@@ -492,6 +493,11 @@ impl Group {
                     array.push::<E>(item, row, order, memory)?;
                     continue;
                 }
+                AggregateExpr::PartialString { .. } | AggregateExpr::PartialArray { .. }
+                | AggregateExpr::CombineString(_) | AggregateExpr::CombineArray { .. } => {
+                    partial::advance::<E>(expr, state, row, memory)?;
+                    continue;
+                }
                 AggregateExpr::StringAgg{slot,delimiter}=>{
                     let Some(bytes)=row.get(slot.0).ok_or(Error::InvalidRow)?.as_bytes().map_err(Error::from)? else{continue};
                     memory.grow(bytes.len())?;
@@ -682,7 +688,8 @@ impl Group {
                     continue;
                 }
                 State::Array { array, .. } => {
-                    let AggregateExpr::ArrayAgg { element, .. } = expr else { return Err(Error::InvalidProgram) };
+                    let (AggregateExpr::ArrayAgg { element, .. } | AggregateExpr::CombineArray { element, .. }) = expr
+                        else { return Err(Error::InvalidProgram) };
                     row.push(scalar::collect_array(array.items, *element)?);
                     continue;
                 }
@@ -690,7 +697,9 @@ impl Group {
             };
             let value = match expr {
                 AggregateExpr::Call(_) | AggregateExpr::User {..} => return Err(Error::InvalidProgram),
-                AggregateExpr::NumericSum(_) | AggregateExpr::JsonAgg { .. }|AggregateExpr::ArrayAgg{..}|AggregateExpr::StringAgg{..}|AggregateExpr::Extremum{..}=>ScalarValue::NULL,
+                AggregateExpr::PartialString { .. } | AggregateExpr::PartialArray { .. }
+                | AggregateExpr::CombineString(_) | AggregateExpr::CombineArray { .. }
+                | AggregateExpr::NumericSum(_) | AggregateExpr::JsonAgg { .. }|AggregateExpr::ArrayAgg{..}|AggregateExpr::StringAgg{..}|AggregateExpr::Extremum{..}=>ScalarValue::NULL,
                 // Reuse the comparison key, including repeated or reordered projections.
                 AggregateExpr::GroupKey(input) => {
                     keys.iter().position(|key| key.slot == *input)

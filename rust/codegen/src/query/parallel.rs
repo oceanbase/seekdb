@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Choose partial DISTINCT paths only for worker-local integer expressions.
+//! Choose worker-local DISTINCT and aggregate paths over a shared snapshot.
+mod collections;
+pub(super) use collections::rewrite as collections;
 use super::{AccessStrategy, ParallelScan, PlanCatalog, ProjectionSpec};
 use executor::plan::{AggregateExpr, GroupingSet, IndexSearch, PhysicalNode as Node, PrimaryKeySelection};
 use query::{Expr, Predicate};
@@ -92,7 +94,7 @@ impl Gather {
                 let local = Node::Limit {
                     input: std::mem::replace(input, Box::new(Node::OneRow)), count: 1, offset: 0,
                 };
-                **input = Node::Gather { input: Box::new(local), split, keys: Vec::new() };
+                **input = Node::Gather { input: Box::new(local), leader_end: None, split, keys: Vec::new() };
             }
             Node::Distinct { input, input_layout, keys } => {
                 if keys.len() != input_layout.len() || keys.iter().any(|key| key.descending || key.nulls_first)
@@ -124,7 +126,7 @@ impl Gather {
                         input: local, input_layout: input_layout.clone(), keys: keys.clone(),
                     });
                 }
-                **input = Node::Gather { input: local, split, keys: merge };
+                **input = Node::Gather { input: local, leader_end: None, split, keys: merge };
             }
             _ => (),
         }
