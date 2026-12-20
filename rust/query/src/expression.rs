@@ -170,6 +170,9 @@ impl TargetEntry<'_> {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Aggregate {
+    /// User aggregate owning the ordered-set implementation, when distinct
+    /// from the built-in function that implements its transition and final.
+    pub ordered_alias: Option<sql_types::Oid>,
     pub filter: Option<Expr>,
     /// GROUPING is SQL syntax and has no pg_proc entry.
     #[serde(deserialize_with = "crate::function::decode_aggregate")]

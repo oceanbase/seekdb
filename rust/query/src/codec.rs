@@ -55,6 +55,7 @@ pub trait Catalog {
     fn check_cast(&self, cast: ::sql_types::postgres::routines::Cast) -> Result<(), Self::Error>;
     /// Return the validated signature on the same snapshot as the stored definition.
     fn resolve_procedure(&self, procedure: ProcedureRef) -> Result<Routine, Self::Error>;
+    fn ordered_aggregate_kernel(&self, oid: Oid) -> Result<Option<Oid>, Self::Error>;
     fn aggregate_candidate(&self, oid: Oid) -> Result<Candidate, Self::Error>;
     fn user_procedure(&self, oid: Oid) -> Result<bool, Self::Error>;
     fn sql_function(&self, oid: Oid) -> Result<std::sync::Arc<SqlFunction>, Self::Error>;

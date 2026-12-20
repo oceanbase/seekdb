@@ -146,6 +146,10 @@ impl crate::catalog::Builtins for Binder<'_> {
         Ok(self.resolver.function_oid(schema, name, args)?)
     }
 
+    fn ordered_aggregate_kernel(&self, oid: Oid) -> error::Result<Option<Oid>> {
+        Ok(self.resolver.ordered_aggregate_kernel(oid)?)
+    }
+
     fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<Oid>> {
         Ok(self.resolver
             .procedure_oids(schema, name)?)

@@ -325,6 +325,14 @@ impl Resolver<'_, '_> {
     }
 
     pub fn function_arguments(self, oid: Oid) -> Result<Option<String>> {
+        self.describe_arguments(oid, true)
+    }
+
+    pub fn function_identity_arguments(self, oid: Oid) -> Result<Option<String>> {
+        self.describe_arguments(oid, false)
+    }
+
+    fn describe_arguments(self, oid: Oid, include_defaults: bool) -> Result<Option<String>> {
         let Some(p) = self.reader.get::<Proc>(oid)? else { return Ok(None) };
         let names = p.argument_names()?;
         let fields = match sql_types::postgres::routines::routine(oid).map(|r| r.implementation) {
@@ -343,10 +351,28 @@ impl Resolver<'_, '_> {
         if p.provariadic != Oid::INVALID {
             args.last_mut().ok_or(Error::InvalidCatalog)?.insert_str(0, "VARIADIC ");
         }
-        let (defaults, _) = self.parameter_defaults(&p)?;
-        for (arg, value) in args.iter_mut().rev().zip(defaults.iter().rev()) {
-            arg.push_str(" DEFAULT ");
-            arg.push_str(&self.render_function_expression(value, &[], 0)?);
+        if p.prokind == ProcedureKind::Aggregate {
+            let agg = self.reader.require::<Aggregate>(oid)?;
+            if agg.aggkind != AggregateKind::Normal {
+                let direct = usize::try_from(agg.aggnumdirectargs).map_err(|_| Error::InvalidCatalog)?;
+                if direct == args.len() && p.provariadic != Oid::INVALID {
+                    // A merged variadic declaration appears on both sides.
+                    args.push(args.last().ok_or(Error::InvalidCatalog)?.clone());
+                }
+                if direct >= args.len() { return Err(Error::InvalidCatalog); }
+                let mut label = args[..direct].join(", ");
+                if !label.is_empty() { label.push(' '); }
+                label.push_str("ORDER BY ");
+                label.push_str(&args[direct..].join(", "));
+                return Ok(Some(label));
+            }
+        }
+        if include_defaults {
+            let (defaults, _) = self.parameter_defaults(&p)?;
+            for (arg, value) in args.iter_mut().rev().zip(defaults.iter().rev()) {
+                arg.push_str(" DEFAULT ");
+                arg.push_str(&self.render_function_expression(value, &[], 0)?);
+            }
         }
         for (name, ty) in fields {
             args.push(format!("OUT {name} {}", ty.display_name()));

@@ -752,8 +752,15 @@ Ok(self.access.resolver()?.table_size(Oid(id as u32))?
             (ColumnDescription, [id, n]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;let n=n.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(self.access.resolver()?.description(Oid(id as u32), Some("pg_class"), n)?.map_or(ScalarValue::NULL, text))
             }
-            (FunctionArguments, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(self.access.resolver()?.function_arguments(Oid(id as u32))?.map_or(ScalarValue::NULL, text))
+            (FunctionArguments | FunctionIdentityArguments, [id]) => {
+                let oid = Oid(id.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)? as u32);
+                let resolver = self.access.resolver()?;
+                let args = if matches!(function, FunctionIdentityArguments) {
+                    resolver.function_identity_arguments(oid)?
+                } else {
+                    resolver.function_arguments(oid)?
+                };
+                Ok(args.map_or(ScalarValue::NULL, text))
             }
             (FunctionResult, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(self.access.resolver()?.function_result(Oid(id as u32))?.map_or(ScalarValue::NULL, text))

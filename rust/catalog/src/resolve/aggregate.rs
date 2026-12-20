@@ -23,6 +23,32 @@ impl Resolver<'_, '_> {
         self.resolve_type(oid, -1, ty.typcollation)
     }
 
+    /// Bind an ordered-set implementation only after checking the aggregate's
+    /// own input signature, transition state and final routine in this snapshot.
+    pub fn ordered_aggregate_kernel(self, oid: Oid) -> Result<Option<Oid>> {
+        use ::sql_types::postgres::builtins::procedure;
+        if oid < Oid::FIRST_USER {
+            return Ok(procedure::ordered_set(oid).map(|_| oid));
+        }
+        let p = self.reader.require::<Proc>(oid)?;
+        if p.prokind != ProcedureKind::Aggregate { return Ok(None); }
+        let row = self.reader.require::<Aggregate>(oid)?;
+        if row.aggkind == AggregateKind::Normal { return Ok(None); }
+        let kernel = procedure::ordered_kernel(row.aggfinalfn).ok_or(Error::InvalidCatalog)?;
+        let signature = procedure::signature(kernel).ok_or(Error::InvalidCatalog)?;
+        let base = self.reader.require::<Aggregate>(kernel)?;
+        if row.aggkind != base.aggkind || row.aggnumdirectargs != base.aggnumdirectargs
+            || row.aggtransfn != base.aggtransfn || row.aggtranstype != base.aggtranstype
+            || row.aggfinalextra != base.aggfinalextra || row.agginitval.is_some()
+            || p.proargtypes != crate::records::argument_vector(signature.args)
+            || p.prorettype != signature.result || p.provariadic != signature.variadic
+        {
+            return Err(Error::InvalidCatalog);
+        }
+        self.aggregate(kernel)?;
+        Ok(Some(kernel))
+    }
+
     /// Resolve all support entries in the same snapshot as the call.
     pub fn user_aggregate(self, oid: Oid, moving: bool) -> Result<crate::TransitionSpec> {
         let p = self.reader.require::<Proc>(oid)?;

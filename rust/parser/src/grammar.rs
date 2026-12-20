@@ -3813,6 +3813,27 @@ peg::parser! {
               / kw("dictionary") { "dictionary" }) { name.into() }
         rule support_kind() -> String
             = text_search_kind() / kw("conversion") { "conversion".into() }
+        rule aggregate_signature() -> Vec<Node>
+            = "(" _ "*" _ ")" _ {
+                vec![Node::new(Kind::PgRelationOption, vec![Node::new(Kind::Star, vec![])]).text("star".into())]
+            }
+            / "(" _ direct:(aggregate_parameter(false) ** ("," _))
+                sorted:(kw("order") kw("by") args:(aggregate_parameter(true) ++ ("," _)) { args })? ")" _ {?
+                    if direct.is_empty() && sorted.is_none() { return Err("aggregate argument"); }
+                    let mut args = direct;
+                    args.extend(sorted.into_iter().flatten());
+                    Ok(args)
+                }
+        rule aggregate_parameter(ordered: bool) -> Node
+            = variadic:kw("variadic")? ty:data_type() {
+                let key = match (ordered, variadic.is_some()) {
+                    (false, false) => "argument",
+                    (false, true) => "variadic",
+                    (true, false) => "ordered",
+                    (true, true) => "ordered_variadic",
+                };
+                Node::new(Kind::PgRelationOption, vec![ty]).text(key.into())
+            }
         rule aggregate_option() -> Node
             = kw("basetype") "=" _ value:string() {?
                 if !value.as_text().eq_ignore_ascii_case(b"any") { return Err("ANY"); }
@@ -3823,6 +3844,14 @@ peg::parser! {
             }
             / key:(kw("sspace") { "sspace" } / kw("msspace") { "msspace" }) "=" _ n:number() {
                 Node::new(Kind::PgRelationOption, vec![n]).text(key.into())
+            }
+            / key:(kw("finalfunc_modify") { "finalfunc_modify" } / kw("finalfunc_extra") { "finalfunc_extra" }
+                / kw("hypothetical") { "hypothetical" }) value:("=" _ v:(
+                    kw("true") { Node::new(Kind::Bool, vec![]).text("true".into()) }
+                    / kw("false") { Node::new(Kind::Bool, vec![]).text("false".into()) }
+                    / name:ident() { Node::name(name) }) { v })? {
+                let value = value.unwrap_or_else(|| Node::new(Kind::Bool, vec![]).text("true".into()));
+                Node::new(Kind::PgRelationOption, vec![value]).text(key.into())
             }
             / kw("parallel") "=" _ mode:ident() {
                 Node::new(Kind::PgRelationOption, vec![Node::name(mode)]).text("parallel".into())
@@ -3864,17 +3893,18 @@ peg::parser! {
             / kw("values") "(" _ kw("new") "." _ "*" _ ")" _
         rule ddl() -> Node
             = enabled(mode.postgres) kw("create") kw("aggregate") name:expression_name()
-              input:("(" _ types:(
-                  "*" _ { vec![Node::new(Kind::PgRelationOption, vec![Node::new(Kind::Star, vec![])]).text("star".into())] }
-                  / args:(data_type() ++ ("," _)) {
-                      args.into_iter().map(|ty| Node::new(Kind::PgRelationOption, vec![ty]).text("argument".into())).collect()
-                  }
-              ) ")" _ {types})?
+              input:aggregate_signature()?
               "(" _ options:(aggregate_option() ++ ("," _)) ")" _ {?
                 let mut args = vec![Node::relation(name)?];
                 args.extend(input.into_iter().flatten());
                 args.extend(options);
                 Ok(Node::new(Kind::PgSupportCreate, args).text("aggregate".into()))
+            }
+            / enabled(mode.postgres) kw("alter") kw("aggregate") name:expression_name()
+              input:aggregate_signature() kw("rename") kw("to") dest:ident() {?
+                let mut args = vec![Node::relation(name)?, Node::name(dest)];
+                args.extend(input);
+                Ok(Node::new(Kind::PgSupportMove, args).text("aggregate".into()))
             }
             / enabled(mode.postgres) kw("create") kind:text_search_kind() name:relation_name()
               "(" _ opts:(support_option() ++ ("," _)) ")" _ {?
@@ -4312,8 +4342,16 @@ peg::parser! {
             / enabled(mode.postgres) kw("drop") kind:(kw("function") { "function" }
                 / kw("procedure") { "procedure" } / kw("routine") { "routine" }
                 / kw("aggregate") { "aggregate" }) exists:if_exists()?
-              targets:((enabled(kind == "aggregate") name:expression_name() "(" _ "*" _ ")" _ {?
-                    Ok(Node::new(Kind::DropSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,vec![])]))
+              targets:((enabled(kind == "aggregate") name:expression_name() input:aggregate_signature() {?
+                    let mut args = Vec::new();
+                    let mut variadic = false;
+                    for arg in input {
+                        if arg.as_text() == b"star" { continue; }
+                        if variadic && arg.as_text() == b"ordered_variadic" { continue; }
+                        variadic = arg.as_text() == b"variadic";
+                        args.push(Node::new(Kind::FunctionArgument, vec![arg.children[0].copy_subtree()]));
+                    }
+                    Ok(Node::new(Kind::DropSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args)]))
                 } / enabled(kind == "aggregate") name:expression_name() "(" _ args:(sql_argument() ++ ("," _)) ")" _ {?
                     Ok(Node::new(Kind::DropSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args)]))
                 } / enabled(kind != "aggregate") routine:pg_function_reference(Kind::DropSqlFunction) {routine}) ++ ("," _)) behavior:drop_behavior() {

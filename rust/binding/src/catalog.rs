@@ -71,6 +71,9 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
     }
     fn procedure_by_signature(&self, schema: Option<&str>, name: &str, args: &[Oid])
         -> error::Result<Option<Oid>>;
+    fn ordered_aggregate_kernel(&self, oid: Oid) -> error::Result<Option<Oid>> {
+        Ok(sql_types::postgres::builtins::procedure::ordered_set(oid).map(|_| oid))
+    }
     fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<Oid>>;
     fn cast_function(&self, oid: Oid) -> error::Result<std::sync::Arc<query::SqlFunction>>;
     fn type_label(&self, oid: Oid) -> error::Result<String>;

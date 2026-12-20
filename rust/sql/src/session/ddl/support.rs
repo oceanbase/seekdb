@@ -93,6 +93,14 @@ pub(super) fn execute(
     notices: &mut Notices,
 ) -> error::Result<&'static str> {
     let name = object(syntax.name)?;
+    if let SupportCommand::RenameAggregate(options, dest) = &syntax.command {
+        let args = aggregate::signature(resolver, options)?;
+        let oid = resolver.function_oid((!name.schema.is_empty()).then_some(name.schema), name.table, &args.inputs)?
+            .ok_or_else(|| sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_FUNCTION,
+                format!("aggregate {} does not exist", name.table)))?;
+        ddl.alter_function(oid, catalog::FunctionChange::RenameAggregate(std::str::from_utf8(dest)?))?;
+        return Ok("ALTER AGGREGATE");
+    }
     if let SupportCommand::Aggregate(options) = &syntax.command {
         let target = resolver.creation_target(name)?;
         ddl.create_aggregate(target, aggregate::bind(resolver, options)?)?;
@@ -155,7 +163,7 @@ pub(super) fn execute(
         _ => return Err(sql_error::syntax()),
     };
     let definition = match syntax.command {
-        SupportCommand::Aggregate(_) => unreachable!("aggregate options handled before support objects"),
+        SupportCommand::Aggregate(_) | SupportCommand::RenameAggregate(..) => unreachable!("aggregate options handled before support objects"),
         SupportCommand::Move(schema) => {
             let oid = resolver.support_oid(kind, name)?;
             ddl.transfer(

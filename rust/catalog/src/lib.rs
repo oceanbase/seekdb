@@ -40,7 +40,7 @@ mod descriptor;
 pub use descriptor::{is_system_column, CMIN_COLUMN, CMAX_COLUMN, CTID_COLUMN, CTID_NAME, TABLE_OID_COLUMN, TABLE_OID_NAME, XMAX_COLUMN, XMIN_COLUMN, XMIN_NAME};
 mod edit;
 mod records;
-pub use records::TypeDefinition;
+pub use records::{AggregateFinalModify, TypeDefinition};
 pub const RELATION_CATALOG: Oid = <records::Class as records::Record>::DEF.oid;
 mod opclass;
 pub use opclass::{IndexAccess, IndexMethod, TEXT_PATTERN_OPS};

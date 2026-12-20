@@ -740,6 +740,7 @@ macro_rules! builtin_procedures {
             ARRAY_LENGTH = 2176: array_length(ANYARRAY, INT4) -> INT4, null Strict, Immutable, Always, scalar(array), implementation Implementation::ArrayLength;
             PG_FUNCTION_IS_VISIBLE = 2081: pg_function_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionVisible);
             PG_GET_FUNCTION_ARGUMENTS = 2162: pg_get_function_arguments(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionArguments);
+            PG_GET_FUNCTION_IDENTITY_ARGUMENTS = 2232: pg_get_function_identity_arguments(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionIdentityArguments);
             PG_GET_FUNCTION_RESULT = 2165: pg_get_function_result(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FunctionResult);
             PG_GET_RULEDEF_OID = 1573: pg_get_ruledef(OID) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RuleDefinition);
             PG_GET_RULEDEF_OID_BOOL = 2504: pg_get_ruledef(OID, BOOL) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::RuleDefinition);
@@ -1854,21 +1855,27 @@ impl OrderedSet {
     }
 }
 
+const ORDERED_FINALS: &[(Oid, Oid)] = &[
+    (PERCENTILE_DISC, PERCENTILE_DISC_FINAL),
+    (PERCENTILE_CONT_FLOAT8, PERCENTILE_CONT_FLOAT8_FINAL),
+    (PERCENTILE_CONT_INTERVAL, PERCENTILE_CONT_INTERVAL_FINAL),
+    (PERCENTILE_DISC_MULTI, PERCENTILE_DISC_MULTI_FINAL),
+    (PERCENTILE_CONT_FLOAT8_MULTI, PERCENTILE_CONT_FLOAT8_MULTI_FINAL),
+    (PERCENTILE_CONT_INTERVAL_MULTI, PERCENTILE_CONT_INTERVAL_MULTI_FINAL),
+    (MODE, MODE_FINAL),
+    (HYPOTHETICAL_RANK, RANK_FINAL),
+    (HYPOTHETICAL_PERCENT_RANK, PERCENT_RANK_FINAL),
+    (HYPOTHETICAL_CUME_DIST, CUME_DIST_FINAL),
+    (HYPOTHETICAL_DENSE_RANK, DENSE_RANK_FINAL),
+];
+
 pub fn ordered_final(oid: Oid) -> Option<Oid> {
-    Some(match oid {
-        PERCENTILE_DISC => PERCENTILE_DISC_FINAL,
-        PERCENTILE_CONT_FLOAT8 => PERCENTILE_CONT_FLOAT8_FINAL,
-        PERCENTILE_CONT_INTERVAL => PERCENTILE_CONT_INTERVAL_FINAL,
-        PERCENTILE_DISC_MULTI => PERCENTILE_DISC_MULTI_FINAL,
-        PERCENTILE_CONT_FLOAT8_MULTI => PERCENTILE_CONT_FLOAT8_MULTI_FINAL,
-        PERCENTILE_CONT_INTERVAL_MULTI => PERCENTILE_CONT_INTERVAL_MULTI_FINAL,
-        MODE => MODE_FINAL,
-        HYPOTHETICAL_RANK => RANK_FINAL,
-        HYPOTHETICAL_PERCENT_RANK => PERCENT_RANK_FINAL,
-        HYPOTHETICAL_CUME_DIST => CUME_DIST_FINAL,
-        HYPOTHETICAL_DENSE_RANK => DENSE_RANK_FINAL,
-        _ => return None,
-    })
+    ORDERED_FINALS.iter().find(|(agg, _)| *agg == oid).map(|(_, f)| *f)
+}
+
+/// The final function identifies the layout of the INTERNAL transition state.
+pub fn ordered_kernel(final_fn: Oid) -> Option<Oid> {
+    ORDERED_FINALS.iter().find(|(_, f)| *f == final_fn).map(|(agg, _)| *agg)
 }
 
 pub fn ordered_set(oid: Oid) -> Option<OrderedSet> {

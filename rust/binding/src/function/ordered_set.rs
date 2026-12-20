@@ -94,9 +94,15 @@ impl<'sql> CallInput<'sql> {
                     "outer-level aggregate cannot contain a lower-level variable in its direct arguments").into(), position(i)));
             }
         }
-        let candidates = builtins.procedure_oids(self.schema, self.name)?;
-        let Some(kind) = candidates.iter().find_map(|id| proc::ordered_set(*id)) else {
-            if candidates.is_empty() {
+        let routines = builtins.procedure_oids(self.schema, self.name)?;
+        let mut candidates = Vec::new();
+        for &id in &routines {
+            if let Some(kernel) = builtins.ordered_aggregate_kernel(id)? {
+                candidates.push((id, kernel));
+            }
+        }
+        let Some(kind) = candidates.iter().find_map(|&(_, id)| proc::ordered_set(id)) else {
+            if routines.is_empty() {
                 return Err(at(Diagnostic::error(
                     SqlState::UNDEFINED_FUNCTION,
                     format!("function {} does not exist", self.name),
@@ -173,7 +179,7 @@ impl<'sql> CallInput<'sql> {
             }
             let oid = candidates
                 .iter()
-                .copied()
+                .map(|&(_, kernel)| kernel)
                 .find(|&oid| proc::ordered_set(oid) == Some(kind))
                 .ok_or_else(sql_error::unsupported)?;
             (
@@ -233,9 +239,16 @@ impl<'sql> CallInput<'sql> {
                 (oid, result)
             }
         };
-        if !candidates.contains(&oid) {
-            return Err(sql_error::unsupported());
-        }
+        let &(owner, _) = candidates
+            .iter()
+            .find(|&&(_, kernel)| kernel == oid)
+            .ok_or_else(|| {
+                at(Diagnostic::error(
+                    SqlState::UNDEFINED_FUNCTION,
+                    format!("function {} does not exist", self.name),
+                ))
+            })?;
+        builtins.require_execute(owner)?;
         let filter = if let Some(test) = &self.filter {
             let Some(test) = test.bind(scope, context, location, catalog)? else {
                 return Ok(None);
@@ -253,6 +266,7 @@ impl<'sql> CallInput<'sql> {
             None
         };
         Ok(Some(Expr::Aggregate(Box::new(query::Aggregate {
+            ordered_alias: (owner != oid).then_some(owner),
             function: Some(query::ProcedureRef::aggregate(
                 oid,
                 sql_types::postgres::routines::Volatility::Immutable,

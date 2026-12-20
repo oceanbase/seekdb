@@ -192,6 +192,7 @@ impl<'sql> CallInput<'sql> {
                 return Err(crate::diagnostic::grouping());
             }
             return Ok(Some(Expr::Aggregate(Box::new(query::Aggregate {
+                ordered_alias: None,
                 function: None, filter: None, arguments, order: Vec::new(), distinct: false,
                 nullable: false, return_type: Some(sql_types::Oid::INT4.sql_type()),
                 display_width: ColumnWidth::Default,
@@ -271,7 +272,7 @@ impl<'sql> CallInput<'sql> {
                 Ok(Some(value))
             }
             BoundCall::Aggregate(function, mut arguments, result_type, nullable) => {
-                if sql_types::postgres::builtins::procedure::ordered_set(function.oid).is_some() {
+                if builtins.ordered_aggregate_kernel(function.oid)?.is_some() {
                     return Err(crate::diagnostic::locate(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
                         format!("WITHIN GROUP is required for ordered-set aggregate {}", self.name)).into(), self.offset));
                 }
@@ -412,6 +413,7 @@ impl<'sql> CallInput<'sql> {
                     Some(crate::boolean::coerce(builtins, test, "FILTER", self.filter_offset)?)
                 } else { None };
                 Ok(Some(Expr::Aggregate(Box::new(query::Aggregate {
+                    ordered_alias: None,
                     function: Some(function), filter, nullable,
                     arguments,
                     distinct: self.distinct,

@@ -25,7 +25,7 @@ pub(crate) enum AggregateKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AggregateFinalModify {
+pub enum AggregateFinalModify {
     ReadOnly,
     Shareable,
     ReadWrite,

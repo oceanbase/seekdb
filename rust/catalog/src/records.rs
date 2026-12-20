@@ -329,6 +329,7 @@ macro_rules! key_parts {
 }
 
 mod codes;
+pub use codes::AggregateFinalModify;
 pub(crate) use codes::*;
 
 // The DDL model uses an empty string for an unset flag. Its PostgreSQL

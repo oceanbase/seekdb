@@ -1019,6 +1019,13 @@ impl<C: Catalog> Context<'_, C> {
             }
             Expr::Predicate(p) => return self.predicate(p),
             Expr::Aggregate(a) => {
+                if let Some(owner) = a.ordered_alias {
+                    let kernel = self.catalog.ordered_aggregate_kernel(owner).map_err(Error::Catalog)?;
+                    if owner < TypeOid::FIRST_USER || kernel.is_none() || kernel != a.function.map(|p| p.oid) {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    self.references.procedures.insert(owner);
+                }
                 if let Some(proc) = a.function {
                     if let Some(kind) = ::sql_types::postgres::builtins::procedure::ordered_set(proc.oid) {
                         self.ordered_call(proc, a, kind)?;

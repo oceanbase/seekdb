@@ -28,6 +28,8 @@ pub struct TransitionSpec {
 }
 
 pub struct AggregateSpec {
+    /// Built-in state implementation selected by the support signatures.
+    pub ordered: Option<(Oid, AggregateFinalModify)>,
     pub inputs: Vec<Oid>,
     pub support: Oid,
     pub space: i32,
@@ -84,6 +86,21 @@ impl CatalogEdit<'_> {
             return Err(Error::FunctionExists(name.table.into()));
         }
         let oid = w.oid()?;
+        let ordered = spec.ordered.map(|(oid, modify)| {
+            use sql_types::postgres::builtins::procedure;
+            let kind = procedure::ordered_set(oid).ok_or(Error::InvalidCatalog)?;
+            let signature = procedure::signature(oid).ok_or(Error::InvalidCatalog)?;
+            if signature.args != spec.inputs || signature.result != spec.result
+                || Some(spec.normal.finish) != procedure::ordered_final(oid)
+                || spec.normal.state != Oid::INTERNAL || spec.normal.initial.is_some() || spec.moving.is_some()
+                || spec.normal.step != if kind.hypothetical() { procedure::ORDERED_SET_TRANSITION_MULTI }
+                    else { procedure::ORDERED_SET_TRANSITION }
+            {
+                return Err(Error::InvalidCatalog);
+            }
+            Ok((kind, modify, signature.variadic))
+        }).transpose()?;
+        let variadic = ordered.map_or(Oid::INVALID, |(_, _, v)| v);
         let proc = Proc {
             oid,
             proname: name.table.into(),
@@ -97,10 +114,12 @@ impl CatalogEdit<'_> {
             prolang: Oid(12),
             prorettype: spec.result,
             pronargs: spec.inputs.len().try_into()?,
-            provariadic: Oid::INVALID,
+            provariadic: variadic,
             proargtypes: signature,
-            proallargtypes: None,
-            proargmodes: None,
+            proallargtypes: (variadic != Oid::INVALID).then(|| sql_types::postgres::encode_text_array(
+                spec.inputs.iter().map(|t| t.0.to_string()))),
+            proargmodes: (variadic != Oid::INVALID).then(|| sql_types::postgres::encode_text_array(
+                (1..=spec.inputs.len()).map(|i| if i == spec.inputs.len() { "v".into() } else { "i".into() }))),
             proargnames: None,
             proisstrict: 0,
             proretset: 0,
@@ -114,7 +133,7 @@ impl CatalogEdit<'_> {
             _body: Vec::new(),
         };
         let moving = spec.moving.as_ref();
-        let agg = Aggregate {
+        let mut agg = Aggregate {
             aggfnoid: oid,
             aggkind: AggregateKind::Normal,
             aggnumdirectargs: 0,
@@ -138,6 +157,14 @@ impl CatalogEdit<'_> {
             agginitval: spec.normal.initial,
             aggminitval: spec.moving.and_then(|m| m.initial),
         };
+        if let Some((kind, modify, _)) = ordered {
+            use sql_types::postgres::builtins::procedure::OrderedSet;
+            agg.aggkind = if kind.hypothetical() { AggregateKind::Hypothetical } else { AggregateKind::OrderedSet };
+            agg.aggnumdirectargs = i64::from(kind != OrderedSet::Mode);
+            agg.aggfinalextra = i64::from(kind != OrderedSet::PercentileCont);
+            agg.aggfinalmodify = modify;
+            agg.aggmfinalmodify = modify;
+        }
         let refs = agg.references(&proc)?;
         self.lock_references(&refs)?;
         w.insert_with_defaults(&proc, ns.oid)?;

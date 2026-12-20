@@ -219,6 +219,7 @@ mod tests {
         };
         let mut tree = Expr::Row(vec![
             Expr::Aggregate(Box::new(Aggregate {
+                ordered_alias: None,
                 function: Some(routine(procedure::SUM_INT4).unwrap().into()), filter: None,
                 distinct: false,
                 arguments: vec![parameter(0)],

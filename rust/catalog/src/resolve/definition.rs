@@ -123,6 +123,10 @@ impl codec::Catalog for Resolver<'_, '_> {
         })
     }
 
+    fn ordered_aggregate_kernel(&self, oid: Oid) -> Result<Option<Oid>> {
+        (*self).ordered_aggregate_kernel(oid)
+    }
+
     fn aggregate_candidate(&self, oid: Oid) -> Result<query::Candidate> {
         let proc = self.reader.require::<Proc>(oid)?;
         if proc.prokind != sql_types::postgres::routines::ProcedureKind::Aggregate {

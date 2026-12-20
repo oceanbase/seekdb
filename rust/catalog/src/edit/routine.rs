@@ -18,6 +18,7 @@ use catalog_storage::ObjectLockMode;
 use sql_types::{postgres::routines::Volatility, SqlType};
 
 pub enum FunctionChange<'a> {
+    RenameAggregate(&'a str),
     Strict(bool),
     Volatility(Volatility),
     Owner(&'a str),
@@ -224,6 +225,18 @@ impl CatalogEdit<'_> {
         }
         let mut next = old.clone();
         match change {
+            FunctionChange::RenameAggregate(name) => {
+                if old.prokind != sql_types::postgres::routines::ProcedureKind::Aggregate || !old.user_defined() {
+                    return Err(Error::WrongObjectType);
+                }
+                check_name(name)?;
+                let key = procedure_key(name, &old.proargtypes, old.pronamespace);
+                if w.read.lookup::<Proc>(Oid(2691), &key)?.is_some() {
+                    return Err(Error::FunctionExists(name.into()));
+                }
+                next.proname = name.into();
+                w.change(Some(&old), Some(&next))?;
+            }
             FunctionChange::Owner(name) => {
                 let owner = w.read.role_id(name)?;
                 if owner == old.proowner { return Ok(()); }

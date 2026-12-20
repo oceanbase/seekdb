@@ -240,6 +240,7 @@ pub enum SessionFunction {
     FunctionVisible,
     FunctionResult,
     FunctionArguments,
+    FunctionIdentityArguments,
     RuleDefinition,
     ObjectDescription,
     ColumnDescription,
