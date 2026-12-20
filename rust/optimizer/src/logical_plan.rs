@@ -59,6 +59,12 @@ pub enum LogicalPlan<'sql> {
         ordinality: bool,
         probes: Vec<(usize, ScalarProbe<'sql>)>,
     },
+    Sample {
+        table: RelationRef<'sql>,
+        block: bool,
+        percent: Expr,
+        seed: Option<Expr>,
+    },
     Scan {
         lock: Option<query::QueryLock>,
         relation: RelationIndex,

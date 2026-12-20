@@ -20,7 +20,7 @@ use sql_types::SqlType;
 /// Heap attributes have positive storage IDs. System attributes use
 /// sign-extended negative attribute numbers only in bound read queries.
 pub const CTID_NAME: &str = "ctid";
-pub const CTID_COLUMN: u64 = (-1_i16) as u64;
+pub use catalog_types::CTID_COLUMN;
 pub const XMIN_NAME: &str = "xmin";
 pub const XMIN_COLUMN: u64 = (-2_i16) as u64;
 pub const CMIN_COLUMN: u64 = (-3_i16) as u64;

@@ -1405,6 +1405,10 @@ pub(crate) fn table_has_snapshot(table: &Node) -> bool {
 pub(crate) fn table_snapshot(table: &Node) -> &Node {
     &required(table, Kind::Snapshot).children[0]
 }
+pub fn is_table_sample(sample: &Node) -> bool {
+    sample.kind == Kind::Sample && sample.value == 1
+}
+
 pub fn sampling_clause(sample: &Node) -> SamplingClause<'_> {
     let method = match sample.children[0].value {
         1 => SampleMethod::Row,

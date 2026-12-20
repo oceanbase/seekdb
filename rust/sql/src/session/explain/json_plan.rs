@@ -381,6 +381,7 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
     }
     let kind = match node {
         OneRow | Images { .. } | Projection { .. } | BindOuter { .. } => "Result",
+        Sample { .. } => "Sample Scan",
         Values { .. } => "Values Scan",
         FunctionScan { .. } => "Function Scan",
         ScalarSubquery { .. } => "Subquery Scan",

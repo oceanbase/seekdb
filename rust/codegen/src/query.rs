@@ -261,6 +261,28 @@ fn input<C: PlanCatalog>(
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
 ) -> Result<Input<C::Table, C::Index>, C::Error> {
     match node {
+        LogicalPlan::Sample { table, block, percent, seed } => {
+            let mut lower = Lowering::correlated(parents, &[]);
+            let percent = lower.expression(&percent)?;
+            let seed = seed.as_ref().map(|e| lower.expression(e)).transpose()?;
+            parameters.extend(lower.parameter_types());
+            // Sample the complete relation before applying WHERE or LIMIT.
+            let table = catalog.take_table(&table, &[])?;
+            if !table.ordinary { return Err(Unsupported.into()); }
+            catalog.require_base(&table.handle)?;
+            let tid = table.slots.iter().position(|&id| id == catalog_types::CTID_COLUMN)
+                .map(InputSlot).ok_or(Unsupported)?;
+            let output = table.slots.iter().map(|id| table.columns.iter().find(|c| c.id == *id)
+                .map(|c|c.column_type.clone()).ok_or(Unsupported)).collect::<Result<Vec<_>,_>>()?;
+            let root = PhysicalNode::Sample {
+                input: Box::new(outer_node(Inner::Table(table.handle))), tid, block, percent, seed,
+            };
+            Ok(Input { columns: table.columns, slots: table.slots, origin: table.origin,
+                source: Inner::Query(Box::new(executor::plan::PhysicalPlan {
+                    root, output: sql_types::RowLayout::new(output),
+                })),
+            })
+        }
         LogicalPlan::Scan { table, .. } if table.index_hints.is_none() => {
             let table = catalog.take_table(&table, restrictions)?;
             if !table.ordinary { return Err(Unsupported.into()); }
@@ -1337,7 +1359,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
-        LogicalPlan::Join { .. } | LogicalPlan::FunctionScan { .. } => {
+        LogicalPlan::Join { .. } | LogicalPlan::FunctionScan { .. } | LogicalPlan::Sample { .. } => {
             if access::match_predicate(&spec.filter).is_some() {return Err(Unsupported.into());}
             let mut parameters = Default::default();
             let target = take_lock(&mut node);

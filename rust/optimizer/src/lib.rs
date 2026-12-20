@@ -145,6 +145,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         let simple_exists = !lateral && query.relations.len() == 1
             && query.subqueries.len() == 1 && query.subqueries[0].relations.len() == 1
             && simple_subquery(&query.subqueries[0])
+            && !matches!(&query.subqueries[0].relations[0], RangeTableEntry::Table(t) if t.sampling.is_some())
             && query.filter.iter().any(|p| matches!(p, Predicate::Exists { .. }));
         if targets.iter().all(Option::is_some) && !simple_exists {
             let mut outer = source(&mut query)?;
@@ -590,7 +591,11 @@ fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
             Source::Join { conditions, .. } => !conditions.iter().any(|p| p.any_child(outside)),
         })
         && query.relations.iter().all(|relation| match relation {
-            RangeTableEntry::Table(_) => true,
+            RangeTableEntry::Table(t) => match &t.sampling {
+                Some(query::SampleClause::Table { percent, seed, .. }) => !outside(percent)
+                    && seed.as_deref().is_none_or(|expr| !outside(expr)),
+                _ => true,
+            },
             RangeTableEntry::CommonTable { reference, .. } => query.common_tables.get(reference.index)
                 .is_some_and(|table| independent_probe(&table.query, depth)),
             RangeTableEntry::Generator { argument, .. } => !outside(argument),
@@ -967,8 +972,13 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
         }
         _ => return Err(Unsupported),
     };
-    if table.snapshot.is_some() || table.sampling.is_some() || table.partitions.is_some() {
+    if table.snapshot.is_some() || table.partitions.is_some() {
         return Err(Unsupported);
+    }
+    let mut table = table;
+    if let Some(sampling) = table.sampling.take() {
+        let query::SampleClause::Table { block, percent, seed } = sampling else {return Err(Unsupported)};
+        return Ok(LogicalPlan::Sample { table, block, percent: *percent, seed: seed.map(|s| *s) });
     }
     Ok(LogicalPlan::Scan { relation: id, table, lock: None })
 }

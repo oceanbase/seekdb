@@ -504,6 +504,21 @@ fn instantiate_node<R: StatementReader>(
     }
     match node {
         PhysicalNode::ScalarApply { .. } => unreachable!(),
+        PhysicalNode::Sample { input, tid, block, percent, seed } => {
+            let sample = sample::Sample::new(*block,percent,seed.as_deref(),params,eval)?;
+            if sample.empty() {return run(&mut |_| Ok(None));}
+            instantiate(input, Inputs::new(params), reader, control, eval, memory, &mut |child| {
+                run(&mut |max| collect_rows(max, |request| {
+                    let Some(batch) = child(request)? else {return Ok(None)};
+                    let mut kept = Vec::new();
+                    for row in batch {
+                        check()?;
+                        if sample.keep(row.get(tid.0).ok_or(Error::MissingInput)?)? {kept.push(row);}
+                    }
+                    Ok(Some(kept))
+                }))
+            })
+        }
         PhysicalNode::BindOuter { input } => {
             let outer = eval.outer.ok_or(Error::MissingInput)?;
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
@@ -1420,6 +1435,7 @@ fn join_rows<R: StatementReader>(
 }
 mod inner;
 mod pair_keys;
+mod sample;
 mod project_set;
 
 fn compare_probe_row(

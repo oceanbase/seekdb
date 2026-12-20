@@ -500,12 +500,12 @@ impl<'sql> SourceInput<'sql> {
             } else {
                 None
             };
-            Some((source, name, cte, table.snapshot, table.partitions))
+            Some((source, name, cte, table.snapshot, table.partitions, table.sampling.filter(|s|parser::query::is_table_sample(s))))
         }).collect() else {
             return Ok(None);
         };
         let mut lookups = read_catalog_tables(
-            named.iter().filter_map(|(source, _, cte, _, _)| cte.is_none().then_some(source)),
+            named.iter().filter_map(|(source, _, cte, _, _, _)| cte.is_none().then_some(source)),
             catalog,
             frame.view.inside_definition(),
             context.hidden_rowid_visible,
@@ -520,9 +520,9 @@ impl<'sql> SourceInput<'sql> {
         for (id, node) in self.nodes {
             let source = match node {
                 SourceInputNode::Table { image, aliases } => {
-                    let (source, name, cte, snapshot, partitions) = named.next().expect("named FROM source");
+                    let (source, name, cte, snapshot, partitions, sampling) = named.next().expect("named FROM source");
                     let relation = if let Some((reference, columns)) = cte {
-                        if source.index_hints.is_some() || snapshot.is_some() || !partitions.is_empty() {
+                        if sampling.is_some() || source.index_hints.is_some() || snapshot.is_some() || !partitions.is_empty() {
                             return Ok(None);
                         }
                         let relation = match reference {
@@ -566,6 +566,12 @@ impl<'sql> SourceInput<'sql> {
                         }
                         relation
                     };
+                    if let Some(syntax) = sampling {
+                        let RangeTableEntry::Table(table) = &mut scope[relation.0].relation else {
+                            return Err(sql_error::unsupported());
+                        };
+                        table.sampling = Some(bind_table_sample(syntax,frame,context,catalog)?);
+                    }
                     if !aliases.is_empty() {
                         let table = &mut scope[relation.0];
                         // Rename the visible prefix in this scope only. Keep the
@@ -1559,4 +1565,27 @@ fn bind_function_columns(
     }
     *return_type = SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?;
     Ok(())
+}
+
+fn bind_table_sample<'sql>(
+    syntax: &'sql Node, frame: QueryScope<'_, 'sql>, context: BindingContext<'_>,
+    catalog: &impl crate::BindingCatalog,
+) -> error::Result<query::SampleClause> {
+    use sql_types::postgres::{Oid, routines::Coercion};
+    let sample = parser::query::sampling_clause(syntax);
+    let namespace = Namespace { query: Some(frame), ..Namespace::from_tables(&[]) };
+    let bind = |node, ty: Oid| {
+        let value = OperandInput::read(node,context).ok_or_else(sql_error::unsupported)?
+            .bind(&namespace,context,ColumnScope::From,catalog)?.ok_or_else(sql_error::unsupported)?;
+        if value.contains_aggregate() || value.contains_window() || value.contains_set_returning_call() {
+            return Err(sql_error::unsupported());
+        }
+        let catalog = catalog.builtins().ok_or_else(sql_error::unsupported)?;
+        crate::overload::coerce(catalog,value,ty.sql_type(),Coercion::Implicit).map(Box::new)
+    };
+    Ok(query::SampleClause::Table {
+        block: sample.method == parser::SampleMethod::Block,
+        percent: bind(sample.percent,Oid::FLOAT4)?,
+        seed: sample.seed.map(|arg| bind(arg,Oid::FLOAT8)).transpose()?,
+    })
 }

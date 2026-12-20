@@ -179,7 +179,7 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
         alias: source.alias.map(std::borrow::Cow::Borrowed),
         schema_explicit: source.schema_explicit,
         index_hints: source.index_hints,
-        sampling: source.sampling,
+        sampling: source.sampling.map(query::SampleClause::Fixed),
         snapshot: None,
         partitions: None,
     };

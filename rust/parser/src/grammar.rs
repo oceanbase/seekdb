@@ -559,7 +559,7 @@ peg::parser! {
                 { vec![Name { text: name.into(), quoted: false, start, end: start + name.len() }] }
         rule implicit_alias_keyword() = enabled(mode.postgres) (kw("returning") / kw("fetch")) / enabled(mode.plpgsql) kw("loop") / kw("except") / kw("intersect") / kw("minus") / kw("window") / enabled(mode.postgres) kw("offset")
         rule alias() -> Name = (kw("as") / !implicit_alias_keyword()) value:ident() { value }
-        rule table_alias() -> Name = !(kw("set") / kw("full") kw("outer")? kw("join") / (kw("use") / kw("force") / kw("ignore"))) value:alias() { value }
+        rule table_alias() -> Name = !(enabled(mode.postgres) kw("tablesample") / kw("set") / kw("full") kw("outer")? kw("join") / (kw("use") / kw("force") / kw("ignore"))) value:alias() { value }
         rule pg_digits() = [b'0'..=b'9'] ("_"? [b'0'..=b'9'])*
         rule pg_coefficient() = pg_digits() ("." !"." pg_digits()?)? / "." pg_digits()
         rule pg_exponent() = [b'e'|b'E'] [b'+'|b'-']? pg_digits()
@@ -1462,7 +1462,10 @@ peg::parser! {
         rule relation(level: usize) -> Node = json_table(level) / table_collection(level) / unnest_table(level) / hybrid_search_table() / only:(enabled(mode.postgres) kw("only"))? lateral:(kw("lateral") &"(")? source:("(" _ query:select(level+1) ")" _ { query }
             / name:relation_name() (enabled(mode.postgres && only.is_none()) "*" _)? {? Node::relation(name) }) partition:use_partition()? sample:sample()? snapshot:snapshot(level)?
             alias:table_alias()?
-            columns:(enabled(source.kind==Kind::Select || (mode.postgres && alias.is_some())) "(" _ names:(ident() ++ ("," _)) ")" _ { names })? indexes:table_index_hint()* {?
+            columns:(enabled(source.kind==Kind::Select || (mode.postgres && alias.is_some())) "(" _ names:(ident() ++ ("," _)) ")" _ { names })?
+            pg_sample:(enabled(mode.postgres) clause:pg_sample(level) { clause })? indexes:table_index_hint()* {?
+                if pg_sample.is_some() && sample.is_some() {return Err("one sampling method");}
+                let sample = sample.or(pg_sample);
                 if lateral.is_some() && source.kind!=Kind::Select { return Err("derived table"); }
                 if (partition.is_some() || sample.is_some() || !indexes.is_empty()) && source.kind==Kind::Select { return Err("base table"); }
                 let mut table=Node::table(source,alias)?.value(only.is_some().into());
@@ -1507,6 +1510,12 @@ peg::parser! {
                     kind => kind,
                 };
                 value.with_kind(kind)
+            }
+        rule pg_sample(level:usize) -> Node = kw("tablesample")
+            method:(kw("system") {2} / kw("bernoulli") {1}) "(" _ percent:expr(level+1) ")" _
+            seed:(kw("repeatable") "(" _ value:expr(level+1) ")" _ {value})? {
+                Node::new(Kind::Sample,vec![Node::new(Kind::DefaultInt,vec![]).value(method),percent,
+                    Node::optional(seed),Node::new(Kind::All,vec![])]).value(1)
             }
         rule sample() -> Node = kw("sample") method:(kw("block") { 2 } / kw("hybrid") { 3 })?
             scope:(kw("all") { Kind::All } / kw("base") { Kind::SampleBase } / kw("incr") { Kind::SampleIncremental })?

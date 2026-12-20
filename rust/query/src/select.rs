@@ -110,7 +110,7 @@ pub struct RelationRef<'sql> {
     #[serde(skip)]
     pub index_hints: Option<TableIndexHints<'sql>>,
     #[serde(skip)]
-    pub sampling: Option<Sampling>,
+    pub sampling: Option<SampleClause>,
     #[serde(skip)]
     pub snapshot: Option<Box<Expr>>,
     #[serde(skip)]
@@ -180,6 +180,11 @@ pub enum SetBranchExecution {
     Empty,
     /// Remove the input and simplify the parent operation.
     Pruned,
+}
+
+pub enum SampleClause {
+    Fixed(Sampling),
+    Table { block: bool, percent: Box<Expr>, seed: Option<Box<Expr>> },
 }
 
 pub struct Sampling {

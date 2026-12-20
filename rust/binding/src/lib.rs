@@ -1328,7 +1328,7 @@ fn append_relation<'sql>(
             alias: alias.map(Cow::Borrowed),
             schema_explicit,
             index_hints,
-            sampling,
+            sampling: sampling.map(query::SampleClause::Fixed),
             snapshot: None,
             partitions: None,
         }),
@@ -1364,7 +1364,8 @@ fn source_names<'sql>(
         alias,
         schema_explicit: source.schema.is_some(),
         index_hints: options::bind_table_index_hints(source.index_hints),
-        sampling: source.sampling.map(options::bind_sampling).transpose().ok()?,
+        sampling: source.sampling.filter(|s| !parser::query::is_table_sample(s))
+            .map(options::bind_sampling).transpose().ok()?,
     })
 }
 
