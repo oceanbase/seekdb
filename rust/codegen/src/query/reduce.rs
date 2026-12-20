@@ -76,6 +76,12 @@ pub(super) fn outer<C: PlanCatalog>(
     if first_row || !catalog.join_methods().merge || !catalog.sort_enabled() {
         return Ok(false);
     }
+    prefer_merge(catalog, l, key.0, r, inner)
+}
+
+pub(super) fn prefer_merge<C: PlanCatalog>(
+    catalog: &C, l: &query::RelationRef<'_>, lhs: u64, r: &query::RelationRef<'_>, rhs: u64,
+) -> Result<bool, C::Error> {
     // A merge walks duplicate ranges sequentially. Prefer it when a
     // hash lookup would revisit many entries in a bucket for both sides.
     let duplicates = |table, column| -> Result<f32, C::Error> {
@@ -83,5 +89,5 @@ pub(super) fn outer<C: PlanCatalog>(
         let distinct = catalog.estimated_groups(table, column)?.unwrap_or(200.);
         Ok(rows / distinct.max(1.))
     };
-    Ok(duplicates(l, key.0)? > 4. && duplicates(r, inner)? > 4.)
+    Ok(duplicates(l, lhs)? > 4. && duplicates(r, rhs)? > 4.)
 }

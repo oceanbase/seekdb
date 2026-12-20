@@ -306,6 +306,7 @@ pub(super) fn projected<C: super::PlanCatalog>(
     inner: &mut Input<C::Table, C::Index>,
     test: &SubqueryTest,
     lower: &mut super::Lowering<'_>,
+    merge: bool,
 ) -> Result<Option<(JoinMethod, std::sync::Arc<scalar::PhysicalExpr>)>, C::Error> {
     use executor::plan::{PhysicalNode as Node, Projection, ProjectionItem};
     use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
@@ -332,6 +333,7 @@ pub(super) fn projected<C: super::PlanCatalog>(
     if !lty.is_signed_integer() || !rty.is_signed_integer() {
         return Ok(None);
     }
+    let mut ordered = false;
     let rhs = match &mut inner.source {
         Inner::Table(_) => {
             let Some(slot) = key(right, &inner.columns, &inner.slots, &[]) else {
@@ -342,11 +344,16 @@ pub(super) fn projected<C: super::PlanCatalog>(
         Inner::Query(plan) if plan.output.len() == 1 => {
             let required = match &mut plan.root {
                 Node::Projection {
-                    expressions: Projection::Expressions { items, .. },
-                    ..
-                } => {
-                    matches!(items.as_slice(),[ProjectionItem::Compute{expr,..}] if coalesced(expr))
-                }
+                    expressions: Projection::Expressions { items, .. }, input,
+                } => match items.as_slice() {
+                    [ProjectionItem::Compute { expr, .. }] => coalesced(expr),
+                    [ProjectionItem::Forward(slot)] if merge => {
+                        let proof = super::joined_membership::required(catalog, input, *slot)?;
+                        ordered = proof.ordered;
+                        proof.required
+                    }
+                    _ => false,
+                },
                 root => grouped_key(catalog, root)?,
             };
             if !required
@@ -396,9 +403,10 @@ pub(super) fn projected<C: super::PlanCatalog>(
     )
     .map_err(|_| optimizer::Unsupported)?;
     Ok(Some((
-        JoinMethod::Hash {
-            outer: vec![lhs],
-            inner: rhs,
+        if ordered {
+            JoinMethod::Merge { keys: vec![(lhs, rhs)] }
+        } else {
+            JoinMethod::Hash { outer: vec![lhs], inner: rhs }
         },
         comparison,
     )))

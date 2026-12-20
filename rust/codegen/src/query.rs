@@ -22,6 +22,7 @@ mod window;
 mod window_join;
 mod extrema;
 mod anti;
+mod joined_membership;
 mod computed_semi;
 mod parameterized;
 mod parallel;
@@ -1223,6 +1224,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
         LogicalPlan::SubqueryFilter { outer, inner, predicates, test, negated } => {
+            let merge = joined_membership::prefer_merge(catalog, &inner)?;
             let mut parameters = Default::default();
             let mut outer = *outer;
             let target = take_lock(&mut outer);
@@ -1241,7 +1243,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             let mut test = *test;
             let mut anti = anti::method(catalog.join_methods(), &columns, &slots, &inner, &predicates, &mut test, negated);
             let computed = if anti.is_none() && !negated && predicates.is_empty() {
-                anti::projected(catalog, &columns, &slots, &mut outer, &mut inner, &test, &mut lowering)?
+                anti::projected(catalog, &columns, &slots, &mut outer, &mut inner, &test, &mut lowering, merge)?
             } else { None };
             let (mut predicates, mut physical) = lowering.subquery(&inner.slots, &predicates, &test)?;
             if let Some((method, equality)) = computed {

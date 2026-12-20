@@ -131,6 +131,7 @@ mod quantified;
 mod derived;
 mod membership;
 mod computed_semi;
+mod joined_membership;
 mod window;
 
 pub(super) enum Terms {
@@ -191,6 +192,7 @@ pub(super) enum Terms {
         filters: String,
     },
     RowFilter(quantified::RowFilter),
+    JoinedMembership(joined_membership::Labels),
     ComputedSemi(computed_semi::Labels),
     Membership(membership::Labels),
 }
@@ -245,6 +247,9 @@ impl Terms {
         }
         if let Some(labels) = quantified::RowFilter::capture(resolver, q, verbose) {
             return Some(Self::RowFilter(labels));
+        }
+        if let Some(labels) = joined_membership::Labels::capture(resolver, q, verbose) {
+            return Some(Self::JoinedMembership(labels));
         }
         if let Some(labels) = computed_semi::Labels::capture(q, verbose) {
             return Some(Self::ComputedSemi(labels));
@@ -961,6 +966,7 @@ impl Terms {
                 }
             }
             Self::RowFilter(labels) => return labels.render(access,node),
+            Self::JoinedMembership(labels) => return labels.render(access, node),
             Self::ComputedSemi(labels) => return labels.render(access,root,node),
             Self::Membership(labels) => return labels.render(access,node),
         }

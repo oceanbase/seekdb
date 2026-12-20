@@ -1,0 +1,85 @@
+k
+3
+4
+QUERY PLAN
+Hash Anti Join
+  Hash Cond: (parent.k = a.id)
+  ->  Seq Scan on parent
+  ->  Hash
+        ->  Merge Left Join
+              Merge Cond: (a.id = b.v)
+              ->  Sort
+                    Sort Key: a.id
+                    ->  Seq Scan on items a
+              ->  Sort
+                    Sort Key: b.v
+                    ->  Seq Scan on items b
+k
+3
+4
+QUERY PLAN
+Seq Scan on parent
+  Filter: (NOT (ANY (k = (hashed SubPlan any_1).col1)))
+  SubPlan any_1
+    ->  Merge Left Join
+          Merge Cond: (a.id = b.v)
+          ->  Sort
+                Sort Key: a.id
+                ->  Seq Scan on items a
+          ->  Sort
+                Sort Key: b.v
+                ->  Seq Scan on items b
+k
+QUERY PLAN
+Hash Anti Join
+  Hash Cond: (parent.k = b.v)
+  ->  Seq Scan on parent
+  ->  Hash
+        ->  Merge Join
+              Merge Cond: (a.id = b.v)
+              ->  Sort
+                    Sort Key: a.id
+                    ->  Seq Scan on items a
+              ->  Sort
+                    Sort Key: b.v
+                    ->  Seq Scan on items b
+k
+1
+3
+4
+QUERY PLAN
+Hash Anti Join
+  Hash Cond: (parent.k = a.id)
+  ->  Seq Scan on parent
+  ->  Hash
+        ->  Merge Left Join
+              Merge Cond: (a.id = b.v)
+              ->  Sort
+                    Sort Key: a.id
+                    ->  Seq Scan on optional a
+                          Filter: (id IS NOT NULL)
+              ->  Sort
+                    Sort Key: b.v
+                    ->  Seq Scan on optional b
+k
+4
+QUERY PLAN
+Merge Anti Join
+  Merge Cond: (parent.k = a.id)
+  ->  Sort
+        Sort Key: parent.k
+        ->  Seq Scan on parent
+  ->  Nested Loop Left Join
+        ->  Merge Join
+              Merge Cond: (a.id = b.v)
+              ->  Sort
+                    Sort Key: a.id
+                    ->  Seq Scan on optional a
+              ->  Sort
+                    Sort Key: b.v
+                    ->  Seq Scan on optional b
+        ->  Materialize
+              ->  Seq Scan on optional c
+k
+4
+k
