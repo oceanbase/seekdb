@@ -292,7 +292,41 @@ pub struct ProcedureRef {
     pub volatility: Volatility,
 }
 
+// Only an aggregate or window expression can name a catalog aggregate.
+// Its identity and signature are checked by the stored-query walker on
+// the reading snapshot. Scalar calls still require a known entry point.
+type StoredCall = (Oid, Option<Oid>, bool, bool);
+
+fn aggregate_identity(identity: StoredCall) -> Result<ProcedureRef, &'static str> {
+    if let (oid, None, false, false) = identity {
+        if oid >= Oid::FIRST_USER {
+            return Ok(ProcedureRef::aggregate(oid, Volatility::Immutable));
+        }
+    }
+    identity.try_into()
+}
+
+pub(super) fn decode_aggregate<'de, D: serde::Deserializer<'de>>(d: D)
+    -> Result<Option<ProcedureRef>, D::Error> {
+    use serde::Deserialize;
+    Option::<StoredCall>::deserialize(d)?.map(aggregate_identity)
+        .transpose().map_err(serde::de::Error::custom)
+}
+
+pub(super) fn decode_window<'de, D: serde::Deserializer<'de>>(d: D)
+    -> Result<ProcedureRef, D::Error> {
+    use serde::Deserialize;
+    aggregate_identity(StoredCall::deserialize(d)?).map_err(serde::de::Error::custom)
+}
+
 impl ProcedureRef {
+    pub fn aggregate(oid: Oid, volatility: Volatility) -> Self {
+        Self {
+            oid, operator: None, variadic_array: false, at_local: false,
+            null_behavior: NullBehavior::CalledOnNullInput, volatility,
+        }
+    }
+
     /// Called on the validated tree, before replacing expressions with slots.
     /// ANY needs the actual input identity, including an unresolved literal.
     pub fn argument_types(self, operands: &[Expr]) -> Box<[SqlType]> {

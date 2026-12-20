@@ -281,7 +281,7 @@ impl<'sql> CallInput<'sql> {
                         let condition = crate::boolean::coerce(builtins, test, "FILTER", self.filter_offset)?;
                         if sql_types::postgres::builtins::procedure::signature(function.oid).is_none() {
                             // A non-strict transition must distinguish an excluded row from NULL.
-                            return window.bind_call(function, None, arguments, result_type, nullable, Some(Box::new(condition)), false,
+                            return window.bind_call(function, true, None, arguments, result_type, nullable, Some(Box::new(condition)), false,
                                 self.offset, scope, context, location, catalog);
                         }
                         // COUNT and SUM skip NULL inputs. Guard the argument so
@@ -301,7 +301,7 @@ impl<'sql> CallInput<'sql> {
                     }
                     // Resolve the arguments and frame for privilege checks
                     // before planning decides which windows can execute.
-                    return window.bind_call(function, None, arguments, result_type, nullable, None, false,
+                    return window.bind_call(function, true, None, arguments, result_type, nullable, None, false,
                         self.offset, scope, context, location, catalog);
                 }
                 let mut order = Vec::with_capacity(self.order.len());
@@ -392,7 +392,7 @@ impl<'sql> CallInput<'sql> {
                     arguments.first().and_then(Expr::sql_type).ok_or_else(sql_error::unsupported)?
                 } else { function.result.sql_type() };
                 let nullable = overload::nullable(function, &arguments);
-                window.bind_call(function.into(), alias, arguments, result, nullable, None, self.ignore_nulls.unwrap_or(false),
+                window.bind_call(function.into(), false, alias, arguments, result, nullable, None, self.ignore_nulls.unwrap_or(false),
                     self.offset, scope, context, location, catalog)
             }
         }

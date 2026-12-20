@@ -347,11 +347,7 @@ impl Resolver<'_, '_> {
                     self.aggregate_type(Oid(s.parse().map_err(|_| Error::InvalidCatalog)?))
                 }).collect::<Result<Vec<_>>>()?;
                 return Ok(Candidate::Aggregate {
-                    function: query::ProcedureRef {
-                        oid: p.oid, operator: None, variadic_array: false, at_local: false,
-                        null_behavior: sql_types::postgres::routines::NullBehavior::CalledOnNullInput,
-                        volatility: p.provolatile,
-                    },
+                    function: query::ProcedureRef::aggregate(p.oid, p.provolatile),
                     inputs,
                     result: self.aggregate_type(p.prorettype)?,
                 });

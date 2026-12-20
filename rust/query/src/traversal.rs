@@ -227,6 +227,7 @@ mod tests {
                 display_width: catalog_types::ColumnWidth::Default,
             })),
             Expr::Window(Box::new(Window {
+                aggregate: false,
                 alias: None,
                 filter: None,
                 function: routine(procedure::ROW_NUMBER).unwrap().into(),

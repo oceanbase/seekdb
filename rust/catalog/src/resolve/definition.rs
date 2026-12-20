@@ -123,6 +123,14 @@ impl codec::Catalog for Resolver<'_, '_> {
         })
     }
 
+    fn aggregate_candidate(&self, oid: Oid) -> Result<query::Candidate> {
+        let proc = self.reader.require::<Proc>(oid)?;
+        if proc.prokind != sql_types::postgres::routines::ProcedureKind::Aggregate {
+            return Err(Error::WrongObjectType);
+        }
+        self.candidate(proc)
+    }
+
     fn user_procedure(&self, oid: Oid) -> Result<bool> {
         Ok(self.reader.require::<Proc>(oid)?.user_defined())
     }

@@ -172,6 +172,7 @@ impl TargetEntry<'_> {
 pub struct Aggregate {
     pub filter: Option<Expr>,
     /// GROUPING is SQL syntax and has no pg_proc entry.
+    #[serde(deserialize_with = "crate::function::decode_aggregate")]
     pub function: Option<super::ProcedureRef>,
     pub distinct: bool,
     pub arguments: Vec<Expr>,
@@ -310,11 +311,14 @@ pub struct LimitValue {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Window {
+    /// OVER can invoke either an aggregate or a dedicated window function.
+    pub aggregate: bool,
     /// An internal WINDOW alias retains its own catalog dependencies.
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub alias: Option<sql_types::Oid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<Box<Expr>>,
+    #[serde(deserialize_with = "crate::function::decode_window")]
     pub function: super::ProcedureRef,
     pub arguments: Vec<Expr>,
     pub return_type: Option<SqlType>,

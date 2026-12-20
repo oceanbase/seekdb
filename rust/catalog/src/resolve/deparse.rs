@@ -342,7 +342,8 @@ impl<'s> Resolver<'s, '_> {
         // retaining redundant predicate parentheses in the default mode.
         let plain = matches!(query.relations.as_slice(), [RangeTableEntry::Table(_)])
             && query.projection.iter().all(|t| matches!(t.expression, Expr::Column(_)));
-        if !pretty && (plain || query.projection.iter().any(|t| t.expression.contains_window()))
+        if !pretty && (plain || query.projection.iter().any(|t|
+            t.expression.contains_window() || t.expression.contains_aggregate()))
         {
             let mut out = Definition::new(self, None);
             out.pretty = true;
@@ -713,7 +714,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 _ => return Err(Error::UnsupportedView),
             }
         } else if self.pretty && q.options.values_list {
-            let cells = q.projection.iter().map(|t| self.values_field(&t.expression)).collect::<Result<Vec<_>>>()?;
+            let cells = q.projection.iter().map(|t| self.values_field(&t.expression, true)).collect::<Result<Vec<_>>>()?;
             sql.push_str(&format!("VALUES ({})", cells.join(",")));
         } else {
             sql.push_str(if q.options.distinct { "SELECT DISTINCT " } else { "SELECT " });
@@ -724,7 +725,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             let mut columns = Vec::new();
             for (i, target) in q.projection.iter().enumerate() {
                 let mut text = if self.pretty && labels.is_some() {
-                    self.values_field(&target.expression)?
+                    self.values_field(&target.expression, false)?
                 } else {
                     self.expr(&target.expression)?
                 };
@@ -829,7 +830,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         let mut tuples = Vec::new();
         for cells in rows.chunks(width) {
             let tuple = if self.pretty {
-                cells.iter().map(|cell| self.values_field(cell)).collect::<Result<Vec<_>>>()?.join(",")
+                cells.iter().map(|cell| self.values_field(cell, true)).collect::<Result<Vec<_>>>()?.join(",")
             } else {
                 self.args(cells)?
             };
@@ -838,7 +839,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         Ok(format!("VALUES {}", tuples.join(", ")))
     }
 
-    fn values_field(&mut self, mut cell: &'a Expr) -> Result<String> {
+    fn values_field(&mut self, mut cell: &'a Expr, typed: bool) -> Result<String> {
         // VALUES resolves a common result type. Retain typmods on the
         // original inputs even when the common type has no modifier.
         while let Expr::Call { function: Function::Cast | Function::CatalogCast { .. },
@@ -854,7 +855,13 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 break;
             }
         }
-        self.row_field(cell)
+        let mut field = self.row_field(cell)?;
+        if typed && matches!(cell, Expr::Literal(literal)
+            if literal.form == query::LiteralForm::Text)
+        {
+            field.push_str("::text");
+        }
+        Ok(field)
     }
 
     fn row_field(&mut self, cell: &'a Expr) -> Result<String> {

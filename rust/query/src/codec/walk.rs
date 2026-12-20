@@ -236,12 +236,44 @@ impl<C: Catalog> Context<'_, C> {
     }
 
     fn call(
-        &self,
+        &mut self,
         procedure: ProcedureRef,
         arguments: &[Expr],
         result: Option<&SqlType>,
         kind: ProcedureKind,
     ) -> Result<(), Error<C::Error>> {
+        // Stored aggregates, including window invocations, retain the
+        // pg_proc identity. Only builtins have static Routine signatures.
+        if procedure.oid >= TypeOid::FIRST_USER {
+            if kind != ProcedureKind::Aggregate { return Err(Error::InvalidDefinition); }
+            let Candidate::Aggregate { function, inputs, result: declared } =
+                self.catalog.aggregate_candidate(procedure.oid).map_err(Error::Catalog)?
+            else { return Err(Error::InvalidDefinition) };
+            if function != procedure || inputs.len() != arguments.len() {
+                return Err(Error::InvalidDefinition);
+            }
+            let mut expected = declared.oid();
+            for (input, arg) in inputs.iter().zip(arguments) {
+                if input.oid() == TypeOid::ANY { continue; }
+                let actual = arg.sql_type().ok_or(Error::InvalidDefinition)?.oid();
+                match input.oid() {
+                    TypeOid::ANYELEMENT | TypeOid::ANYARRAY => {
+                        if input.oid() == TypeOid::ANYARRAY && !actual.is_true_array() {
+                            return Err(Error::InvalidDefinition);
+                        }
+                        if expected == input.oid() { expected = actual; }
+                        else if declared.oid() == input.oid() && expected != actual {
+                            return Err(Error::InvalidDefinition);
+                        }
+                    }
+                    oid if oid != actual => return Err(Error::InvalidDefinition),
+                    _ => {}
+                }
+            }
+            if result.map(SqlType::oid) != Some(expected) { return Err(Error::InvalidDefinition); }
+            self.references.procedures.insert(procedure.oid);
+            return Ok(());
+        }
         let routine = self.catalog.resolve_procedure(procedure).map_err(Error::Catalog)?;
         let enum_type = routine.args.iter().zip(arguments)
             .find(|(ty, _)| **ty == TypeOid::ANYENUM)
@@ -265,9 +297,7 @@ impl<C: Catalog> Context<'_, C> {
         } else {
             routine.result
         };
-        // An aggregate used with OVER keeps its aggregate pg_proc kind.
-        let window_aggregate = kind == ProcedureKind::Window && routine.kind == ProcedureKind::Aggregate;
-        if (routine.kind != kind && !window_aggregate)
+        if routine.kind != kind
             || result.map(|ty| ty.oid()) != Some(expected)
             || !routine.accepts_arity(arguments.len())
             || arguments.iter().enumerate().any(|(index, arg)| {
@@ -948,7 +978,8 @@ impl<C: Catalog> Context<'_, C> {
             }
             Expr::Window(w) => {
                 if let Some(oid)=w.alias {self.references.procedures.insert(oid);}
-                self.call(w.function, &w.arguments, w.return_type.as_ref(), ProcedureKind::Window)?;
+                let kind = if w.aggregate { ProcedureKind::Aggregate } else { ProcedureKind::Window };
+                self.call(w.function, &w.arguments, w.return_type.as_ref(), kind)?;
             }
             Expr::Case(case) => {
                 if case.arms.is_empty() {
