@@ -1,0 +1,32 @@
+QUERY PLAN
+Hash Semi Join
+  Hash Cond: (numbers.x = "*VALUES*".column1)
+  ->  Seq Scan on numbers
+  ->  Hash
+        ->  Values Scan on "*VALUES*"
+id
+1
+2
+3
+id
+5
+6
+id
+4
+id
+id
+1
+2
+id
+1
+2
+3
+id
+2
+id
+3
+4
+id
+1
+6
+id

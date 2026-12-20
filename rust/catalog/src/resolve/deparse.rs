@@ -1658,7 +1658,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 if self.pretty && !explicit_precision { keyword.into() } else { format!("{keyword}({})", precision.digits()) }
             }
             Expr::Parameter(query::BoundParameter::Prepare { index, .. } | query::BoundParameter::Value { index, .. })
-                if self.write_params.is_some() => self.write_params.and_then(|p| p.get(*index)).cloned()
+                if self.write_params.is_some() || self.plan_aliases.is_some() =>
+                    self.write_params.and_then(|p| p.get(*index)).cloned()
                     .unwrap_or_else(|| format!("${}", index + 1)),
             Expr::Column(c) => self.column(c, 0)?,
             Expr::OuterColumn { value, levels } => self.column(value, *levels)?,

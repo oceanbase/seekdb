@@ -1,0 +1,28 @@
+--disable_query_log
+create temp table numbers(id int,x float8);
+insert into numbers values(1,0.0),(2,'-0'::float8),(3,'NaN'),(4,'Infinity'),(5,'-Infinity'),(6,3.25),(7,null);
+set plan_cache_mode=force_generic_plan;
+prepare lookup(float8,float8) as select id from numbers where x in (values ($1),($2),(null),($2));
+explain (costs off) execute lookup('NaN',0);
+execute lookup('NaN',0);
+execute lookup('-Infinity',3.25);
+execute lookup('Infinity',null);
+execute lookup(null,null);
+execute lookup('-0'::float8,0);
+set enable_hashjoin=off;
+execute lookup('NaN',0);
+reset enable_hashjoin;
+deallocate lookup;
+reset plan_cache_mode;
+create temp table readings(id int, x real);
+insert into readings values (1,0),(2,1),(3,1.2),(4,'NaN'),(5,null),(6,'-Infinity');
+set plan_cache_mode=force_generic_plan;
+prepare test(float8,float8) as select id from readings where x in (values ($1),($2),(NULL));
+execute test(1.2,1);
+execute test(1.2::real,'NaN');
+execute test('-0'::float8,'-Infinity');
+deallocate test;
+prepare n(float8,float8) as select id from readings where x not in (values ($1),($2),(NULL));
+execute n(1,2);
+deallocate n;
+reset plan_cache_mode;

@@ -25,6 +25,68 @@ use std::sync::atomic::Ordering;
 use values::ScalarValue;
 use variables::{Key, Value};
 
+
+struct ValuesJoin {
+    range: String,
+    subject: String,
+}
+
+impl ValuesJoin {
+    fn capture(resolver: catalog::Resolver<'_, '_>, q: &query::Query<'_>) -> Option<Self> {
+        let [child] = q.subqueries.as_slice() else { return None };
+        let [source @ query::RangeTableEntry::Table(_)] = q.relations.as_slice() else { return None };
+        let [Predicate::Compare { left, operator, right: Expr::Quantified { any: true, .. }, .. }]
+            = q.filter.as_slice() else { return None };
+        if !child.options.values_list || child.projection.len() != 1
+            || codegen::key_comparison(*operator) != Some(Comparison::Eq)
+        {
+            return None;
+        }
+        Some(Self {
+            range: std::str::from_utf8(source.visible_name()).ok()?.to_owned(),
+            subject: resolver.plan_term(None, q, left, true).ok()?,
+        })
+    }
+
+    fn render(self, access: &Access<'_>, plan: &ReadPlan) -> Option<Vec<String>> {
+        use executor::plan::{Inner, SubqueryTest};
+        let mut root = plan.root();
+        while let PhysicalNode::Projection { input, .. } = root {
+            root = input;
+        }
+        let PhysicalNode::SubqueryFilter {
+            outer, inner: Inner::Query(rhs), predicates,
+            test: SubqueryTest::Quantified { any: true, floating, membership, .. },
+        } = root else { return None };
+        if !predicates.is_empty() || (floating.is_none() && membership.is_none()) {
+            return None;
+        }
+        let PhysicalNode::Scan {
+            table, access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+        } = outer.as_ref() else { return None };
+        if !matches!(rhs.root, PhysicalNode::ValueRows { .. } | PhysicalNode::Values { .. }) {
+            return None;
+        }
+        let relation = access.resolve(table).ok()?;
+        let binding = access.binding(table).ok()?;
+        if binding.leaves().count() != 1 || relation.has_descendants() || relation.is_partitioned() {
+            return None;
+        }
+        let mut name = quote(relation.name.clone());
+        if self.range != relation.name {
+            name.push(' ');
+            name.push_str(&quote(self.range));
+        }
+        Some(vec![
+            "Hash Semi Join".into(),
+            format!(r#"  Hash Cond: ({} = "*VALUES*".column1)"#, self.subject),
+            format!("  ->  Seq Scan on {name}"),
+            "  ->  Hash".into(),
+            r#"        ->  Values Scan on "*VALUES*""#.into(),
+        ])
+    }
+}
+
 struct Equality {
     column: u64,
     parameter: usize,
@@ -109,13 +171,14 @@ pub(in crate::session) fn plan(
             }
         }
     }
+    let join = if explain { ValuesJoin::capture(resolver, &analyzed.query) } else { None };
     let mut equality = None;
     let mut plan = select::plan_observing_rewrite(resolver, analyzed, select::ScanParameters::Execute(values), |q| {
         equality = Equality::capture(q);
         Ok(())
     })?;
     metadata.validate_result(plan.columns())?;
-    let mut lines = None;
+    let mut lines = join.and_then(|labels| labels.render(access, &plan));
     if let (Some((range, term)), Some(table)) = (array_filter, plan.sequential_scan()) {
         if !table.is_virtual() {
             let relation = access.resolve(table)?;

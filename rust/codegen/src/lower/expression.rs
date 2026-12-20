@@ -177,7 +177,7 @@ impl<'a> Lowering<'a> {
                     }
                     _ => return Err(LoweringError::Unsupported),
                 };
-                SubqueryTest::Quantified { comparison, any: *any, text: None, pair, membership: None }
+                SubqueryTest::Quantified { comparison, any: *any, text: None, floating: None, pair, membership: None }
             }
             optimizer::SubqueryTest::Quantified { operator, right, left: lhs, any } => {
                 let integer = |expr: &Expr| {
@@ -211,7 +211,7 @@ impl<'a> Lowering<'a> {
                     self.compare(*operator, ComparisonType::Value, left, right)?,
                     Oid::BOOL.sql_type(),
                 )?;
-                SubqueryTest::Quantified { comparison, any: *any, text: None, pair: None, membership }
+                SubqueryTest::Quantified { comparison, any: *any, text: None, floating: None, pair: None, membership }
             }
         };
         self.inputs.pop();

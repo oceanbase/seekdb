@@ -136,7 +136,7 @@ pub(super) fn right_semi_join<R: StatementReader>(
 }
 
 pub(super) fn exists<'a, R: StatementReader>(
-    cache: &std::cell::OnceCell<Option<IntegerKeys<'a>>>,
+    cache: &std::cell::OnceCell<Option<NumericKeys<'a>>>,
     reader: &R,
     table: &R::Table,
     key: Option<&ScalarValue>,
@@ -259,13 +259,21 @@ pub(super) struct TextKeys<'a> {
     _memory: Reservation<'a>,
 }
 
-pub(super) struct IntegerKeys<'a> {
+// PostgreSQL equality merges both signed zeros and all NaN payloads.
+// Widen real values before comparison with double precision.
+pub(super) fn float_key(value: f64) -> i64 {
+    if value == 0.0 { 0 }
+    else if value.is_nan() { f64::NAN.to_bits() as i64 }
+    else { value.to_bits() as i64 }
+}
+
+pub(super) struct NumericKeys<'a> {
     keys: std::collections::HashSet<i64>,
     has_null: bool,
     _memory: Reservation<'a>,
 }
 
-impl IntegerKeys<'_> {
+impl NumericKeys<'_> {
     pub(super) fn contains(&self, value: i64) -> bool {
         self.keys.contains(&value)
     }
@@ -435,17 +443,26 @@ impl<'m, S> Prepared<'m, S> {
         slot: scalar::InputSlot,
         control: ExecContext<'_>,
         memory: &'a MemoryBudget,
-    ) -> Result<Option<IntegerKeys<'a>>, R::Error> {
+    ) -> Result<Option<NumericKeys<'a>>, R::Error> {
+        self.numeric_keys(reader, slot, &sql_types::Oid::INT8.sql_type(), control, memory)
+    }
+
+    pub(super) fn numeric_keys<'a, R: StatementReader<Storage = S>>(
+        &self, reader: &R, slot: scalar::InputSlot, ty: &sql_types::SqlType,
+        control: ExecContext<'_>, memory: &'a MemoryBudget,
+    ) -> Result<Option<NumericKeys<'a>>, R::Error> {
         let mut rows = self.scan(reader, ScanBounds::Full, None)?;
         let mut keys = std::collections::HashSet::new();
         let mut has_null = false;
         let mut reservation = memory.reserve();
         while let Some(row) = rows.advance()? {
             control.check()?;
-            let Some(value) = row.value(slot.0, &sql_types::Oid::INT8.sql_type())
-                .and_then(|v| v.as_i64()).map_err(scalar::Error::from)? else {
-                has_null = true;
-                continue;
+            use values::ScalarValueView;
+            let value = match row.value(slot.0, ty).map_err(scalar::Error::from)? {
+                ScalarValueView::Null(_) => { has_null = true; continue; }
+                ScalarValueView::Float32 { value, .. } => float_key(f64::from(value)),
+                ScalarValueView::Float64 { value, .. } => float_key(value),
+                v => v.as_i64().map_err(scalar::Error::from)?.ok_or_else(R::invalid_row)?,
             };
             if keys.len() == keys.capacity() {
                 let target = keys.len().saturating_mul(2).max(16);
@@ -457,7 +474,7 @@ impl<'m, S> Prepared<'m, S> {
             }
             keys.insert(value);
         }
-        Ok(Some(IntegerKeys {
+        Ok(Some(NumericKeys {
             keys,
             has_null,
             _memory: reservation,

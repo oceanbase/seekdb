@@ -508,6 +508,9 @@ pub enum SubqueryTest {
         comparison: Arc<PhysicalExpr>,
         any: bool,
         text: Option<TextProbe>,
+        /// Independent floating-point equality ANY. The outer expression
+        /// is evaluated once per input row against normalized hash keys.
+        floating: Option<(Arc<PhysicalExpr>, InputSlot)>,
         /// Direct integer pairs for row equality. Each tuple holds an
         /// outer slot and a local inner slot.
         pair: Option<[(InputSlot, InputSlot); 2]>,

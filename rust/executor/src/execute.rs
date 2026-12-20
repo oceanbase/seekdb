@@ -804,6 +804,11 @@ fn instantiate_node<R: StatementReader>(
                     _ => None,
                 };
                 let mut pair_keys = None;
+                let mut floating = match test {
+                    SubqueryTest::Quantified { floating, .. } => floating.as_ref(),
+                    _ => None,
+                };
+                let mut float_keys = None;
                 let mut text = match test {
                     SubqueryTest::Quantified { text: Some(probe), .. } if probe.hashed() => Some(probe),
                     _ => None,
@@ -836,6 +841,20 @@ fn instantiate_node<R: StatementReader>(
                         let Some(batch) = child(request)? else { return Ok(None) };
                         let mut selected = Vec::new();
                         for left in batch {
+                            if let Some((expr, slot)) = floating.take() {
+                                let layout = storage.layout::<R>();
+                                let ty = &layout.column(slot.0).ok_or_else(R::invalid_row)?.sql_type;
+                                float_keys = storage.numeric_keys(reader, *slot, ty, control, memory)?
+                                    .map(|set| (expr, set));
+                            }
+                            if let Some((expr, set)) = &float_keys {
+                                let value = expr.evaluate_with_values(&left, params, eval)?;
+                                if value.as_float().map_err(Error::from)?
+                                    .is_some_and(|v| set.contains(inner::float_key(v))) {
+                                    selected.push(left);
+                                }
+                                continue;
+                            }
                             if let Some(probe) = text.take() {
                                 text_keys = storage.text_keys(reader, probe.inner, control, memory)?.map(|set| (probe, set));
                             }

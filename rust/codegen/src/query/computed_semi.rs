@@ -231,6 +231,7 @@ pub(super) fn prepare<C: PlanCatalog>(
         comparison,
         any: true,
         text: None,
+        floating: None,
         pair: None,
         membership,
     };

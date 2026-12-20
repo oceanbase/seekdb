@@ -1412,10 +1412,28 @@ fn generate_input<'sql, C: PlanCatalog>(
                 anti::projected(catalog, &columns, &slots, &mut outer, &mut inner, &test, &mut lowering, merge)?
             } else { None };
             let (mut predicates, mut physical) = lowering.subquery(&inner.slots, &predicates, &test)?;
+            if catalog.join_methods().hash && !negated && predicates.is_empty() {
+                if let (optimizer::SubqueryTest::Quantified { left, operator, right, any: true },
+                    executor::plan::SubqueryTest::Quantified { floating, .. }, Inner::Query(plan))
+                    = (&test, &mut physical, &inner.source)
+                {
+                    let floating_type = |e: &query::Expr| matches!(e.sql_type().and_then(|t| t.builtin()),
+                        Some(sql_types::Oid::FLOAT4 | sql_types::Oid::FLOAT8));
+                    if access::key_comparison(*operator) == Some(query::Comparison::Eq)
+                        && floating_type(left) && floating_type(right)
+                        && !left.is_volatile() && !left.references_outer()
+                        && matches!(right, query::Expr::Column(query::ColumnRef::Column(v))
+                            if v.identity == query::ColumnIdentity::Output(query::OutputOrdinal(0)))
+                        && plan.output.len() == 1
+                    {
+                        *floating = Some((lowering.expression(left)?, scalar::InputSlot(0)));
+                    }
+                }
+            }
             if let Some((method, equality)) = computed {
                 anti = Some(method);
                 physical = executor::plan::SubqueryTest::Quantified {
-                    comparison: equality, any: true, text: None, pair: None, membership: None,
+                    comparison: equality, any: true, text: None, floating: None, pair: None, membership: None,
                 };
             }
             if let (optimizer::SubqueryTest::Quantified {
