@@ -18,6 +18,7 @@ use sql_types::{postgres::{timestamp, Array}, Oid};
 use values::{ScalarValue, ScalarValueView, Temporal};
 
 pub(super) mod bytea;
+pub(crate) use bytea::{bytea_bit, bytea_bit_count, bytea_overlay, bytea_substr, crc32, crc32c, set_byte};
 pub mod interval;
 pub(crate) use interval::{
     extract_interval, interval_hash, truncate_interval, interval_cmp, interval_mi, interval_pl, interval_um, isfinite_interval, justify_days,
@@ -168,6 +169,8 @@ fn apply_encode(data: &ScalarValue, format: &ScalarValue) -> Result<ScalarValue,
                 output.push('\n');
             }
         }
+    } else if format.eq_ignore_ascii_case("base64url") {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode_string(bytes, &mut output);
     } else if format.eq_ignore_ascii_case("hex") {
         output.reserve(bytes.len() * 2);
         for byte in bytes {
@@ -182,10 +185,7 @@ fn apply_encode(data: &ScalarValue, format: &ScalarValue) -> Result<ScalarValue,
             }
         }
     } else {
-        return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
-            sql_error::SqlState::INVALID_PARAMETER_VALUE,
-            format!(r#"unrecognized encoding: "{format}""#),
-        ))));
+        return Err(bytea::unknown_encoding(format));
     }
     Ok(text(output))
 }

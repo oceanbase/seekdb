@@ -685,7 +685,7 @@ pub(crate) fn cast_type_oid(catalog: &dyn Builtins, schema: Option<&str>, name: 
 pub(crate) fn validate_literal(
     expr: &Expr, target: Oid, modifier: i32, position: Option<usize>, temporal: Option<&dyn crate::TemporalConverter>,
 ) -> error::Result<()> {
-    if !matches!(target, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) && !matches!(target, Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8
+    if !matches!(target, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) && !matches!(target, Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::BYTEA
         | Oid::XID | Oid::XID8 | Oid::OID8 | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT
         | Oid::OID | Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
         | Oid::FLOAT4 | Oid::FLOAT8 | Oid::MONEY | Oid::PG_LSN | Oid::UUID | Oid::TID | Oid::JSON | Oid::JSONB

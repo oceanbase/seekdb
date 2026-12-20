@@ -13,8 +13,19 @@
 // limitations under the License.
 
 //! PostgreSQL binary string access and external byte encodings.
-use super::{Error, ScalarValue};
+use super::{Error, FunctionCall, ScalarValue};
 use sql_error::{Diagnostic, SqlState};
+
+pub(super) fn unknown_encoding(format: &str) -> Error {
+    let mut report = Diagnostic::error(
+        SqlState::INVALID_PARAMETER_VALUE,
+        format!(r#"unrecognized encoding: "{format}""#),
+    );
+    report.hint = Some(
+        r#"Valid encodings are "base32hex", "base64", "base64url", "escape", and "hex"."#.into(),
+    );
+    Error::Function(Box::new(report))
+}
 
 fn invalid(message: impl Into<String>) -> Error {
     Error::Function(Box::new(Diagnostic::error(
@@ -23,22 +34,112 @@ fn invalid(message: impl Into<String>) -> Error {
     )))
 }
 
-pub(crate) fn get_byte(value: &ScalarValue, index: &ScalarValue) -> Result<ScalarValue, Error> {
-    let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
-    let index = index.as_i64()?.ok_or(Error::TypeMismatch)?;
-    let byte = usize::try_from(index)
+fn bytes(value: &ScalarValue) -> Result<&[u8], Error> {
+    value.as_bytes()?.ok_or(Error::TypeMismatch)
+}
+
+fn checked_index(value: &ScalarValue, count: usize) -> Result<usize, Error> {
+    let index = value.as_i64()?.ok_or(Error::TypeMismatch)?;
+    usize::try_from(index)
         .ok()
-        .and_then(|i| bytes.get(i))
+        .filter(|&i| i < count)
         .ok_or_else(|| {
             Error::Function(Box::new(Diagnostic::error(
                 SqlState::ARRAY_SUBSCRIPT_ERROR,
-                format!(
-                    "index {index} out of valid range, 0..{}",
-                    bytes.len() as i64 - 1
-                ),
+                format!("index {index} out of valid range, 0..{}", count as i64 - 1),
             )))
-        })?;
-    Ok(ScalarValue::bigint(i64::from(*byte)))
+        })
+}
+
+pub(crate) fn get_byte(value: &ScalarValue, index: &ScalarValue) -> Result<ScalarValue, Error> {
+    let data = bytes(value)?;
+    Ok(ScalarValue::bigint(i64::from(
+        data[checked_index(index, data.len())?],
+    )))
+}
+
+pub(crate) fn set_byte(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let data = bytes(call.value(0)?)?;
+    let index = checked_index(call.value(1)?, data.len())?;
+    let mut result = data.to_vec();
+    result[index] = call.int4(2)? as u8;
+    Ok(ScalarValue::binary(result.into()))
+}
+
+// bytea numbers bits from the low end of each byte, unlike bit strings.
+pub(crate) fn bytea_bit(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let data = bytes(call.value(0)?)?;
+    let index = checked_index(call.value(1)?, data.len() * 8)?;
+    let mask = 1 << (index % 8);
+    let byte = data[index / 8];
+    if call.arguments().len() == 2 {
+        return Ok(ScalarValue::integer(i32::from(byte & mask != 0)));
+    }
+    let changed = match call.int4(2)? {
+        0 => byte & !mask,
+        1 => byte | mask,
+        _ => return Err(invalid("new bit must be 0 or 1")),
+    };
+    let mut result = data.to_vec();
+    result[index / 8] = changed;
+    Ok(ScalarValue::binary(result.into()))
+}
+
+pub(crate) fn bytea_bit_count(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let bits = bytes(call.value(0)?)?
+        .iter()
+        .map(|b| i64::from(b.count_ones()))
+        .sum();
+    Ok(ScalarValue::bigint(bits))
+}
+
+pub(crate) fn bytea_substr(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let data = bytes(call.value(0)?)?;
+    let start = i64::from(call.int4(1)?) - 1;
+    let end = if call.arguments().len() == 3 {
+        let len = call.int4(2)?;
+        if len < 0 {
+            return Err(Error::NegativeSubstringLength);
+        }
+        start + i64::from(len)
+    } else {
+        data.len() as i64
+    };
+    let clip = |i: i64| i.clamp(0, data.len() as i64) as usize;
+    Ok(ScalarValue::binary(data[clip(start)..clip(end)].into()))
+}
+
+pub(crate) fn bytea_overlay(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let data = bytes(call.value(0)?)?;
+    let replacement = bytes(call.value(1)?)?;
+    let pos = call.int4(2)?;
+    if pos < 1 {
+        return Err(Error::NegativeSubstringLength);
+    }
+    let length = if call.arguments().len() == 4 {
+        call.int4(3)?
+    } else {
+        replacement.len() as i32
+    };
+    let end = pos
+        .checked_add(length)
+        .ok_or_else(|| crate::builtins::cast::range_error("integer"))?;
+    let left = &data[..data.len().min((pos - 1) as usize)];
+    let right = &data[data.len().min((end.max(1) - 1) as usize)..];
+    Ok(ScalarValue::binary(
+        [left, replacement, right].concat().into(),
+    ))
+}
+
+pub(crate) fn crc32(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    Ok(ScalarValue::bigint(i64::from(compression::zlib::crc32(
+        bytes(call.value(0)?)?,
+    ))))
+}
+
+pub(crate) fn crc32c(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let state = checksum::crc32c(u64::from(u32::MAX), bytes(call.value(0)?)?);
+    Ok(ScalarValue::bigint(i64::from(!(state as u32))))
 }
 
 pub(crate) fn decode(value: &ScalarValue, format: &ScalarValue) -> Result<ScalarValue, Error> {
@@ -61,7 +162,9 @@ fn decode_text(input: &str, format: &str) -> Result<ScalarValue, Error> {
     if format.eq_ignore_ascii_case("base32hex") {
         decode_base32hex(input, &mut bytes)?;
     } else if format.eq_ignore_ascii_case("base64") {
-        decode_base64(input, &mut bytes)?;
+        decode_base64(input, &mut bytes, false)?;
+    } else if format.eq_ignore_ascii_case("base64url") {
+        decode_base64(input, &mut bytes, true)?;
     } else if format.eq_ignore_ascii_case("hex") {
         let digit = |c: char| {
             c.to_digit(16)
@@ -104,7 +207,7 @@ fn decode_text(input: &str, format: &str) -> Result<ScalarValue, Error> {
             }
         }
     } else {
-        return Err(invalid(format!(r#"unrecognized encoding: "{format}""#)));
+        return Err(unknown_encoding(format));
     }
     Ok(ScalarValue::binary(bytes.into()))
 }
@@ -134,17 +237,24 @@ fn decode_base32hex(input: &str, bytes: &mut Vec<u8>) -> Result<(), Error> {
     let mut bits = 0;
     let mut buffer = 0u16;
     let mut symbols = 0;
-    for c in input.chars().filter(|c| !matches!(c, ' ' | '\t' | '\n' | '\r')) {
+    for c in input
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '\t' | '\n' | '\r'))
+    {
         if c == '=' {
             if !matches!(symbols % 8, 2 | 4 | 5 | 7) {
-                return Err(invalid("unexpected \"=\" while decoding base32hex sequence"));
+                return Err(invalid(
+                    "unexpected \"=\" while decoding base32hex sequence",
+                ));
             }
             padded = true;
             continue;
         }
-        let digit = c.to_digit(32).filter(|_| !padded).ok_or_else(|| invalid(
-            format!(r#"invalid symbol "{c}" found while decoding base32hex sequence"#)
-        ))?;
+        let digit = c.to_digit(32).filter(|_| !padded).ok_or_else(|| {
+            invalid(format!(
+                r#"invalid symbol "{c}" found while decoding base32hex sequence"#
+            ))
+        })?;
         symbols += 1;
         buffer = (buffer << 5) | digit as u16;
         bits += 5;
@@ -156,22 +266,32 @@ fn decode_base32hex(input: &str, bytes: &mut Vec<u8>) -> Result<(), Error> {
     Ok(())
 }
 
-fn decode_base64(input: &str, bytes: &mut Vec<u8>) -> Result<(), Error> {
+fn decode_base64(input: &str, bytes: &mut Vec<u8>, url: bool) -> Result<(), Error> {
+    let format = if url { "base64url" } else { "base64" };
     let mut width = 3;
     let mut group = 0u32;
     let mut used = 0;
     for c in input.chars() {
         let digit = match c {
             ' ' | '\n' | '\r' | '\t' => continue,
+            _ if url && width != 3 && c != '=' => {
+                return Err(invalid(format!(
+                    r#"invalid symbol "{c}" found while decoding {format} sequence"#
+                )));
+            }
             'A'..='Z' => c as u8 - b'A',
             'a'..='z' => c as u8 - b'a' + 26,
             '0'..='9' => c as u8 - b'0' + 52,
+            '-' if url => 62,
+            '_' if url => 63,
             '+' => 62,
             '/' => 63,
             '=' => {
-                if width == 3 {
+                if width == 3 || (url && used != 3) {
                     if used < 2 {
-                        return Err(invalid("unexpected \"=\" while decoding base64 sequence"));
+                        return Err(invalid(format!(
+                            "unexpected \"=\" while decoding {format} sequence"
+                        )));
                     }
                     width = used - 1;
                 }
@@ -179,7 +299,7 @@ fn decode_base64(input: &str, bytes: &mut Vec<u8>) -> Result<(), Error> {
             }
             _ => {
                 return Err(invalid(format!(
-                    r#"invalid symbol "{c}" found while decoding base64 sequence"#
+                    r#"invalid symbol "{c}" found while decoding {format} sequence"#
                 )));
             }
         };
@@ -191,10 +311,13 @@ fn decode_base64(input: &str, bytes: &mut Vec<u8>) -> Result<(), Error> {
             group = 0;
         }
     }
-    if used != 0 {
+    if url && width == 3 && matches!(used, 2 | 3) {
+        group <<= 6 * (4 - used);
+        bytes.extend_from_slice(&group.to_be_bytes()[1..used]);
+    } else if used != 0 {
         let mut error = Diagnostic::error(
             SqlState::INVALID_PARAMETER_VALUE,
-            "invalid base64 end sequence",
+            format!("invalid {format} end sequence"),
         );
         error.hint =
             Some("Input data is missing padding, is truncated, or is otherwise corrupted.".into());

@@ -984,7 +984,7 @@ fn convert_representation(
                 }
                 ScalarValueView::Binary { bytes, .. } => {
                     if bytes.len() > target.len_bytes() as usize {
-                        return Err(FunctionError::IntegerDomainOutOfRange);
+                        return Err(range_error(target.display_name()));
                     }
                     let mut data = [0; 8];
                     data[8 - bytes.len()..].copy_from_slice(bytes);
