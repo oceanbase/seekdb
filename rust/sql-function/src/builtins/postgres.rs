@@ -176,18 +176,15 @@ pub(crate) fn regex(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let pattern = call.text(1)?;
     let cache = &call.info.pattern;
     let compiled;
-    let regex = if let Some(re) = cache.get().filter(|re| re.as_str() == pattern) {
+    let error = |e| Error::Function(Box::new(e));
+    let regex = if let Some(re) = cache.get().filter(|re| re.source == pattern) {
         re
     } else {
-        compiled = regex::RegexBuilder::new(&pattern)
-            .case_insensitive(insensitive)
-            .dot_matches_new_line(true)
-            .build()
-            .map_err(|_| Error::InvalidRegularExpression)?;
+        compiled = super::regexp::Pattern::compile(&pattern, if insensitive { "i" } else { "" }).map_err(error)?;
         cache.get_or_init(|| compiled.clone());
         &compiled
     };
-    Ok(ScalarValue::boolean(regex.is_match(&input) != negate))
+    Ok(ScalarValue::boolean(regex.is_match(&input).map_err(error)? != negate))
 }
 
 pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {

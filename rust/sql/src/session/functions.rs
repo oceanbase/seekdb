@@ -580,6 +580,11 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                     Diagnostic::error(SqlState::DATETIME_FIELD_OVERFLOW, "interval out of range").into()
                 })
             }
+            (RegexpMatch, [input, pattern, flags @ ..]) => {
+                let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
+                let groups = sql_function::regexp_matches(text_arg(input)?, text_arg(pattern)?, flags, false)?;
+                Ok(groups.into_iter().next().map_or(ScalarValue::NULL, scalar::text_array))
+            }
             (RegexpReplace, [input, pattern, replacement, flags @ ..]) => {
                 let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
                 scalar::regexp_replace(text_arg(input)?, text_arg(pattern)?, text_arg(replacement)?, flags)
@@ -1075,6 +1080,13 @@ impl Calls<'_> {
             (SessionFunction::Block { oid, returns_set: true, .. }, args) => {
                 let rows = self.session.block_rows(self.access, oid, args).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
+            }
+            (SessionFunction::RegexpMatches, [input, pattern, flags @ ..]) => {
+                let rows = (|| -> error::Result<_> {
+                    let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
+                    Ok(sql_function::regexp_matches(text_arg(input)?, text_arg(pattern)?, flags, true)?)
+                })().map_err(function_error)?;
+                Ok(Box::new(rows.into_iter().map(|group| vec![scalar::text_array(group)])))
             }
             (SessionFunction::Keywords, []) => {
                 use system_view::text;

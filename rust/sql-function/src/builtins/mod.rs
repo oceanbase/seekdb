@@ -49,6 +49,7 @@ pub(crate) use integer_format::format_integer;
 pub(crate) use geometry::*;
 pub(crate) mod numeric;
 mod postgres;
+pub(crate) mod regexp;
 mod statistics;
 mod string;
 mod system;

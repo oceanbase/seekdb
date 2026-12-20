@@ -41,7 +41,7 @@ pub struct FunctionInfo {
     pub(crate) entry: ScalarFunction,
     pub(crate) implementation: sql_types::postgres::routines::Implementation,
     pub(crate) stored_input: bool,
-    pub(crate) pattern: std::sync::OnceLock<regex::Regex>,
+    pub(crate) pattern: std::sync::OnceLock<crate::builtins::regexp::Pattern>,
 }
 
 #[cfg(any(test, feature = "test-support"))]

@@ -1,0 +1,17 @@
+--disable_query_log
+select 'abc abc' ~ '^(\w+) \1$' as repeated, 'xxy' !~ '^(.)\1$' as different;
+select regexp_match('Tea', '(t)(e)(x)?', 'i') as optional, regexp_match('abc','z') is null as absent;
+select regexp_matches('ä1 é2','([^ ]+?)(\d)','g') as captures;
+select regexp_matches('abc','(?<=a)b(?=c)','g') as surrounded;
+select regexp_matches('é日','(?=.)','g') as empty_match;
+select substring('zzxxx' from '(x)\1') as pair,regexp_replace('aabbcc','(.)\1','\1','g') as contracted;
+--error 22023
+select regexp_match('a','a','g');
+--error 2201B
+select 'ab' ~ '(a)(?=\1)';
+select 'x' ~ '\x110000';
+--error 2201B
+select 'x' ~ '\x80000000';
+select regexp_match('abcxyz','a|abc|ab') as longest,regexp_match('abcxyz','xyz|ab') as earliest;
+select regexp_match('aaaabbb', '^(a*){1,1}?(.*){1,1}?(b*)$') as short, regexp_match('aaab','^(a*?){1,1}(.*)$') as wide;
+select 'b' ~ '$()|^\1' as single, 'bc' ~ '$()|^\1' as pair, 'ab' ~ '$()|a\1' as rejected;
