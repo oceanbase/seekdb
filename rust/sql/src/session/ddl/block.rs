@@ -742,8 +742,10 @@ impl Session {
             } else {
                 access
             };
+            let utility = def.result.oid() == Oid::VOID && matches!(
+                parse(source.as_bytes(), self.compile_settings())?.classify()?, crate::Statement::Ddl(_));
             self.block_depth.set(depth + 1);
-            let result = if def.result.oid() == Oid::VOID {
+            let result = if utility {
                 self.sql_utility(owner, source.as_bytes(), def.volatility, control, pending).map(Some)
             } else {
                 self.function_query(access, source.as_bytes(), &names, &def.args, &def.result, Some((args, control)))

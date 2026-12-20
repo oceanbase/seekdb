@@ -171,22 +171,28 @@ impl Session {
         let resolver = access.resolver()?;
         let mut analyzed = crate::select::analyze_select(resolver, b"", query,
             crate::select::SelectPurpose::Execute(Parameters::Prepared(&params)), || Ok(access))?;
-        let [column] = analyzed.query.projection.as_mut_slice() else {
-            return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
-                "return type mismatch in function declared to return a scalar").into());
-        };
-        let lookup = Binder::simple(resolver);
-        column.expression = binding::assignment_expression(&lookup, column.expression.clone(), result.clone())?;
-        // Same-OID assignments can forward a stored column unchanged. The
-        // inner projection must retain its layout, including LOB metadata.
-        column.sql_type = Some(column.expression.try_return_type().unwrap_or(result).clone());
+        let discard = result.oid() == Oid::VOID;
+        if !discard {
+            let [column] = analyzed.query.projection.as_mut_slice() else {
+                return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
+                    "return type mismatch in function declared to return a scalar").into());
+            };
+            let lookup = Binder::simple(resolver);
+            column.expression = binding::assignment_expression(&lookup, column.expression.clone(), result.clone())?;
+            // Same-OID assignments can forward a stored column unchanged. The
+            // inner projection must retain its layout, including LOB metadata.
+            column.sql_type = Some(column.expression.try_return_type().unwrap_or(result).clone());
+        }
         let plan = analyzed.plan(resolver)?;
         let Some((parameters, control)) = execution else { return Ok(None) };
         let functions = crate::session::functions::Calls::new(self, access);
         let mut value = values::ScalarValue::NULL;
         functions.evaluate(|eval| {
             plan.execute(parameters, access, control, eval, |mut batches| {
-                if let Some(rows) = batches.next_batch(std::num::NonZeroUsize::MIN)? {
+                if discard {
+                    // Even unused outputs can have effects on each input row.
+                    while batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())?.is_some() {}
+                } else if let Some(rows) = batches.next_batch(std::num::NonZeroUsize::MIN)? {
                     value = rows.into_iter().next().and_then(|mut row| row.pop()).ok_or_else(sql_error::invalid_row)?;
                 }
                 Ok(())
@@ -605,7 +611,7 @@ impl Session {
             && parser::parse(body.source, crate::statement::postgres_mode(self.compile_settings()),
                 parser::ParseMode::Sql, parser::StackBounds { low: 0, high: usize::MAX }).ok().is_some_and(|p| {
                     (result.oid() == Oid::VOID && p.root().kind() == parser::NodeKind::CreateTable)
-                        || p.root().as_query().is_some_and(|query| !query.sources().is_empty()
+                        || p.root().as_query().is_some_and(|query| result.oid() == Oid::VOID || !query.sources().is_empty()
                         || query.projections().any(|item| item.node().contains_subquery()))
                 });
         let value = if let Some(native) = native { native } else if query_body {
@@ -625,12 +631,17 @@ impl Session {
             };
             if result.oid() == Oid::VOID {
                 let parsed = crate::session::parse(body.source, self.compile_settings())?;
-                let crate::Statement::Ddl(crate::DdlStatement::CreateAs { query, .. }) = parsed.classify()? else {
-                    return Err(sql_error::unsupported());
-                };
-                // Validate the source without creating the target or running it.
-                crate::session::plan_read(&access, query, binding::state::Parameters::Simple,
-                    crate::select::ScanParameters::Describe)?;
+                match parsed.classify()? {
+                    crate::Statement::Ddl(crate::DdlStatement::CreateAs { query, .. }) => {
+                        // Validate without creating the target or running the source.
+                        crate::session::plan_read(&access, query, binding::state::Parameters::Simple,
+                            crate::select::ScanParameters::Describe)?;
+                    }
+                    crate::Statement::Select { .. } => {
+                        self.function_query(&access, body.source, &names, &args, &result, None)?;
+                    }
+                    _ => return Err(sql_error::unsupported()),
+                }
             } else {
                 self.function_query(&access, body.source, &names, &args, &result, None)?;
             }
