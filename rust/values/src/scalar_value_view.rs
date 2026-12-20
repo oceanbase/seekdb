@@ -63,15 +63,29 @@ pub enum ScalarValueView<'a> {
     },
     #[non_exhaustive]
     Binary {
+        storage: ByteStorage,
         bytes: &'a [u8],
         declaration: &'a SqlType,
     },
     #[non_exhaustive]
     Text {
+        storage: ByteStorage,
         bytes: &'a [u8],
         collation: TextCollation,
         declaration: &'a SqlType,
     },
+}
+
+/// Keep the physical width in the spare bytes of a borrowed scalar.
+/// A negative width denotes pglz, and zero denotes newly formed bytes.
+/// Representation metadata is never part of SQL value equality.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ByteStorage(pub(crate) i32);
+
+impl PartialEq for ByteStorage {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,7 +97,7 @@ pub enum NullOrder {
 impl<'a> ScalarValueView<'a> {
     pub fn try_bytes(declaration: &'a SqlType, bytes: &'a [u8]) -> Result<Self, Error> {
         ScalarValue::validate_bytes(declaration, bytes)?;
-        Self::from_bytes(declaration, bytes)
+        Self::from_bytes(declaration, bytes, ByteStorage::default())
     }
 
     pub const fn float32(value: f32) -> Self {
@@ -169,15 +183,20 @@ impl<'a> ScalarValueView<'a> {
     }
 
     #[inline]
-    pub(crate) fn from_bytes(declaration: &'a SqlType, bytes: &'a [u8]) -> Result<Self, Error> {
+    pub(crate) fn from_bytes(
+        declaration: &'a SqlType,
+        bytes: &'a [u8],
+        storage: ByteStorage,
+    ) -> Result<Self, Error> {
         if let Some(collation) = declaration.text_collation() {
             Ok(Self::Text {
+                storage,
                 bytes,
                 collation,
                 declaration,
             })
         } else if declaration.is_binary_string() {
-            Ok(Self::Binary { bytes, declaration })
+            Ok(Self::Binary { storage, bytes, declaration })
         } else {
             Err(Error::TypeMismatch)
         }
@@ -237,11 +256,13 @@ impl<'a> ScalarValueView<'a> {
                 bytes: a,
                 collation: left_rule,
                 declaration: left_type,
+                ..
             },
             ScalarValueView::Text {
                 bytes: b,
                 collation: right_rule,
                 declaration: right_type,
+                ..
             },
         ) = (self, right)
         else {

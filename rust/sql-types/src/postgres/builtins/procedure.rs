@@ -150,6 +150,7 @@ macro_rules! builtin_procedures {
             ARRAY_POSITION_ANYCOMPATIBLEARRAY_ANYCOMPATIBLE_INT4 = 3278: array_position(ANYCOMPATIBLEARRAY, ANYCOMPATIBLE, INT4) -> INT4, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ArrayPosition(Oid::ANYCOMPATIBLEARRAY));
             JSON_TYPEOF = 3968: json_typeof(JSON) -> TEXT, null Strict, Immutable, Propagate, scalar(json_type_of);
             JSONB_TYPEOF = 3210: jsonb_typeof(JSONB) -> TEXT, null Strict, Immutable, Propagate, scalar(json_type_of);
+            PG_COLUMN_COMPRESSION = 2121: pg_column_compression(ANY) -> TEXT, null Strict, Stable, Always, scalar(column_compression);
             PG_COLUMN_SIZE = 1269: pg_column_size(ANY) -> INT4, null Strict, Stable, Propagate, scalar(column_size);
             JSONB_SET = 3305: jsonb_set(JSONB, TEXT_ARRAY, JSONB, BOOL) -> JSONB, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbSet);
             JSONB_STRIP_NULLS = 3262: jsonb_strip_nulls(JSONB, BOOL) -> JSONB, null Strict, Immutable, Propagate, scalar(jsonb_strip_nulls);

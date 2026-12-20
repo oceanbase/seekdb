@@ -220,8 +220,17 @@ impl Table {
             Some(reader) => Defaults::load(self.oid, &self.schema, reader)?,
             None => Default::default(),
         };
-        let codec = RowCodec::new(self.schema)
+        let mut codec = RowCodec::new(self.schema)
             .map_err(|_| Error::InvalidCatalog)?;
+        if let Some(reader) = reader.filter(|_| self.oid >= Oid(crate::FIRST)) {
+            if let Some(options) = reader.require::<Class>(self.oid)?.reloptions {
+                if let Some(target) = options.trim_matches(['{', '}']).split(',')
+                    .find_map(|option| option.strip_prefix("toast_tuple_target="))
+                {
+                    codec.set_toast_target(target.parse().map_err(|_| Error::InvalidCatalog)?);
+                }
+            }
+        }
         let mut checks = Vec::new();
         let mut records = Vec::new();
         if let Some(reader) = reader.filter(|_| self.oid >= Oid(crate::FIRST)) {

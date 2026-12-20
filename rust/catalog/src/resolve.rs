@@ -48,6 +48,7 @@ mod definition;
 mod deparse;
 mod describe;
 mod metadata;
+mod toast;
 mod namespace;
 mod operator;
 mod partition_def;

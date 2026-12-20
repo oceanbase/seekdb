@@ -77,6 +77,7 @@ impl Access<'_> {
                     let role = Oid(settings.current_role());
                     let resolver = self.resolver()?;
                     match source {
+                        VirtualSource::Toast => resolver.toast_rows(version.version.oid, role)?,
                         VirtualSource::Sequence => vec![resolver.sequence_row(version.version.oid, role, tx)?],
                         VirtualSource::System(view) => resolver.metadata(view, role, tx)?,
                     }

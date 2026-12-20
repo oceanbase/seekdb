@@ -69,12 +69,15 @@ enum ScanSource {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VirtualSource {
     System(catalog::SystemView),
+    Toast,
     Sequence,
 }
 
 impl VirtualSource {
     fn resolve(relation: &catalog::ResolvedRelation<'_, '_>) -> Option<Self> {
-        if relation.is_sequence() {
+        if relation.is_toast() {
+            Some(Self::Toast)
+        } else if relation.is_sequence() {
             Some(Self::Sequence)
         } else {
             catalog::SystemView::from_oid(relation.oid()).map(Self::System)
@@ -83,6 +86,7 @@ impl VirtualSource {
 
     fn fields(self) -> &'static [(&'static str, Oid, bool)] {
         match self {
+            Self::Toast => &[("chunk_id", Oid::OID, false), ("chunk_seq", Oid::INT4, false), ("chunk_data", Oid::BYTEA, false)],
             Self::Sequence => catalog::SEQUENCE_FIELDS,
             Self::System(view) => view.fields(),
         }

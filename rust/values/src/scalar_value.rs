@@ -15,6 +15,7 @@
 //! Owned scalar payloads. SQL declarations belong to the surrounding layout
 //! or expression and are borrowed only when an operation needs them.
 
+use crate::scalar_value_view::ByteStorage;
 use crate::{Decimal, Error, ScalarValueView, Truth};
 use charset::TextCollation;
 use sql_types::{IntegerWidth, Oid, SqlType};
@@ -22,8 +23,17 @@ use std::sync::Arc;
 
 const INLINE_BYTE_CAPACITY: usize = 14;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ScalarValue(Repr);
+
+impl PartialEq for ScalarValue {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Repr::StoredBytes(..), _) | (_, Repr::StoredBytes(..)) => self.as_bytes() == other.as_bytes(),
+            _ => self.0 == other.0,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 #[repr(u8)]
@@ -39,6 +49,7 @@ enum Repr {
         bytes: [u8; INLINE_BYTE_CAPACITY],
     },
     SharedBytes(Arc<[u8]>),
+    StoredBytes(ByteStorage, Arc<[u8]>),
 }
 
 impl ScalarValue {
@@ -188,9 +199,27 @@ impl ScalarValue {
         })
     }
 
+    pub fn stored_bytes(declaration: &SqlType, data: Arc<[u8]>, size: usize, pglz: bool) -> Result<Self, Error> {
+        Self::validate_bytes(declaration, &data)?;
+        let size = i32::try_from(size).map_err(|_| Error::InvalidRow)?;
+        let storage = ByteStorage(if pglz { -size } else { size });
+        Ok(Self(Repr::StoredBytes(storage, data)))
+    }
+
+    pub fn stored_size(&self) -> Option<usize> {
+        match &self.0 {
+            Repr::StoredBytes(storage, _) => Some(storage.0.unsigned_abs() as usize),
+            _ => None,
+        }
+    }
+
+    pub fn is_pglz(&self) -> bool {
+        matches!(&self.0, Repr::StoredBytes(storage, _) if storage.0 < 0)
+    }
+
     pub fn into_bytes(self) -> Result<Arc<[u8]>, Error> {
         match self.0 {
-            Repr::SharedBytes(bytes) => Ok(bytes),
+            Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => Ok(bytes),
             Repr::InlineBytes { len, bytes } => Ok(bytes[..len as usize].into()),
             _ => Err(Error::TypeMismatch),
         }
@@ -201,7 +230,7 @@ impl ScalarValue {
     pub fn retained_payload_bytes(&self) -> usize {
         const HEADER: usize = 2 * size_of::<usize>();
         match &self.0 {
-            Repr::SharedBytes(bytes) => HEADER.saturating_add(bytes.len()),
+            Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => HEADER.saturating_add(bytes.len()),
             // The magnitude allocation represents at most 65 SQL digits.
             Repr::Decimal(_) => HEADER + size_of::<Decimal>() + 64,
             _ => 0,
@@ -235,7 +264,7 @@ impl ScalarValue {
         match &self.0 {
             Repr::Null => Ok(None),
             Repr::InlineBytes { len, bytes } => Ok(Some(&bytes[..*len as usize])),
-            Repr::SharedBytes(bytes) => Ok(Some(bytes)),
+            Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => Ok(Some(bytes)),
             _ => Err(Error::TypeMismatch),
         }
     }
@@ -278,8 +307,9 @@ impl ScalarValue {
             Repr::Decimal(value) if declaration.is_decimal() => {
                 Ok(V::Decimal { value, declaration })
             }
-            Repr::InlineBytes { len, bytes } => V::from_bytes(declaration, &bytes[..*len as usize]),
-            Repr::SharedBytes(bytes) => V::from_bytes(declaration, bytes),
+            Repr::InlineBytes { len, bytes } => V::from_bytes(declaration, &bytes[..*len as usize], ByteStorage::default()),
+            Repr::StoredBytes(storage, data) => V::from_bytes(declaration, data, *storage),
+            Repr::SharedBytes(bytes) => V::from_bytes(declaration, bytes, ByteStorage::default()),
             _ => Err(Error::TypeMismatch),
         }
     }
@@ -320,7 +350,13 @@ impl ScalarValueView<'_> {
             Self::Float64 { value } => ScalarValue::double(value),
             Self::NamedEnum { member, .. } => ScalarValue(Repr::NamedEnum(member)),
             Self::Decimal { value, .. } => ScalarValue(Repr::Decimal(Arc::new(value.clone()))),
-            Self::Text { bytes, .. } | Self::Binary { bytes, .. } => ScalarValue::copy_bytes(bytes),
+            Self::Text { storage, bytes, .. } | Self::Binary { storage, bytes, .. } => {
+                if storage.0 == 0 {
+                    ScalarValue::copy_bytes(bytes)
+                } else {
+                    ScalarValue(Repr::StoredBytes(storage, bytes.into()))
+                }
+            }
         }
     }
 }

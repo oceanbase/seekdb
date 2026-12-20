@@ -37,10 +37,12 @@ pub struct RowCodec {
     columns: Vec<Column>,
     defaults: Vec<Option<ScalarValue>>,
     physical: Layout,
+    toast: crate::toast::Policy,
 }
 
 impl RowCodec {
     pub fn new(schema: VersionedColumns) -> Result<Self, Error> {
+        let toast = crate::toast::Policy::new(&schema);
         let virtual_slots = schema.columns.iter()
             .filter(|c| c.lifetime.contains(schema.generation))
             .enumerate()
@@ -67,7 +69,12 @@ impl RowCodec {
             columns,
             defaults,
             physical,
+            toast,
         })
+    }
+
+    pub fn set_toast_target(&mut self, target: usize) {
+        self.toast.target = target;
     }
 
     pub fn is_virtual(&self, slot: usize) -> bool {
@@ -79,7 +86,7 @@ impl RowCodec {
     }
 
     pub fn heap_bytes(&self) -> usize {
-        self.layout.heap_bytes()
+        self.layout.heap_bytes() + self.toast.heap_bytes()
             + self.virtual_slots.capacity() * size_of::<usize>()
             + self.columns.capacity() * size_of::<Column>()
             + self
@@ -357,6 +364,7 @@ impl RowCodec {
         {
             return Err(Error::InvalidRow);
         }
+        let packed = self.toast.pack(values, &self.layout)?;
         let mut encoded =
             Encoder::with_capacity(32 + assigned.map_or(values.len(), <[u64]>::len) * 16);
         let mut size = storage_row::IMAGE_HEADER_BYTES + storage_row::field_size(Some(&[0; 4]));
@@ -421,6 +429,7 @@ impl RowCodec {
             if slot == self.primary_slot {
                 continue;
             }
+            let bytes = packed.get(slot).and_then(Option::as_deref).or(bytes);
             size += storage_row::field_size(bytes);
             if size > storage_row::MAX_ROW_BYTES {
                 return Err(Error::RowTooLarge);
@@ -461,10 +470,26 @@ impl RowCodec {
         let mut values = vec![ScalarValue::NULL; self.layout.len()];
         values[self.primary_slot] = primary;
         let writer = self.visit_values(row, selected, |slot, column, bytes| {
-            values[slot] = decode_value(bytes, column)?;
+            values[slot] = match bytes.filter(|_| self.toast.applies(slot)) {
+                Some(raw) => crate::toast::decode(column.sql_type.base_type(), raw)?,
+                None => decode_value(bytes, column)?,
+            };
             Some(())
         })?;
         Ok((Row::from_values(values), writer))
+    }
+
+    /// Inspect the persisted bytes without decompressing the column.
+    pub fn visit_external(&self, row: &[u8], mut visit: impl FnMut(u64, &[u8])) -> Result<(), Error> {
+        self.visit_values(row, None, |slot, _, bytes| {
+            if self.toast.applies(slot) {
+                if let Some(payload) = bytes.and_then(crate::toast::external) {
+                    visit(self.columns[slot].id, payload);
+                }
+            }
+            Some(())
+        })?;
+        Ok(())
     }
 
     fn visit_values(
@@ -523,6 +548,11 @@ impl RowCodec {
                     )).to_le_bytes().to_vec(),
                     sql_type if sql_type.text_collation().is_some() => {
                         stored_text(sql_type, raw)?.to_vec()
+                    }
+                    _ if column.definition.storage_strategy.is_some()
+                        && descriptor.sql_type.base_type().oid() == sql_types::Oid::BYTEA =>
+                    {
+                        crate::toast::escape(raw).unwrap_or_else(|| raw.clone())
                     }
                     _ => raw.clone(),
                 })

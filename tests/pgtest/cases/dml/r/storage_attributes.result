@@ -1,0 +1,15 @@
+id	method	packed	chars	binary_method	bytes	octet
+1	pglz	60	4096	NULL	1000	255
+id	method	packed	chars	digest	prefix
+1	pglz	60	4096	51580c648a984a2029f1acc9d8155e58	\xff00ff00ff00ff
+2	pglz	480	40960	c9be8db2c804ad27df7822f0c9fd791d	\xff544f000301ff
+id	method	chars	prefix
+1	NULL	5	\xff00ff00ff00ff
+2	pglz	40960	\xff544f000301ff
+id	method	chars	prefix
+1	pglz	4096	\xff00ff00ff00ff
+2	pglz	40960	\xff544f000301ff
+toast_size
+8192
+empty_size
+0

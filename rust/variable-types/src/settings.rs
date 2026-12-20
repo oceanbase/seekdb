@@ -114,6 +114,7 @@ settings! {
     DebugParallelQuery => debug_parallel_query: SessionDefault, Text(Cow::Borrowed("off")), "parallel query testing mode";
     DefaultCollationForUtf8mb4 => default_collation_for_utf8mb4: SessionDefault, Collation(TextCollation::DEFAULT), "default collation for utf8mb4";
     DefaultStatisticsTarget => default_statistics_target: SessionDefault, Integer(100) { min: 1, max: 10000, bytes: false }, "default number of statistics entries per column";
+    DefaultToastCompression => default_toast_compression: SessionDefault, Text(Cow::Borrowed("pglz")), "compression method for new values";
     DefaultDeferrable => default_transaction_deferrable: SessionDefault, Bool(false), "defer snapshot acquisition in new serializable read-only transactions";
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
     DefaultReadOnly => default_transaction_read_only: SessionDefault, Bool(false), "read-only default for new transactions", report = true;
@@ -266,6 +267,7 @@ impl Key {
             Self::PlanCacheMode => Some(&["auto", "force_generic_plan", "force_custom_plan"]),
             Self::SessionReplicationRole => Some(&["origin", "replica", "local"]),
             Self::SynchronousCommit => Some(&["local", "remote_write", "remote_apply", "on", "off"]),
+            Self::DefaultToastCompression => Some(&["pglz"]),
             Self::ByteaOutput => Some(&["escape", "hex"]),
             Self::IntervalStyle => Some(&["postgres", "postgres_verbose", "sql_standard", "iso_8601"]),
             _ => None,

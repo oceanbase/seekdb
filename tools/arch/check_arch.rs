@@ -122,7 +122,7 @@ const CRATES: &[Crate] = &[
         .used_by(&["logger", "server", "sql", "wal"])
         .used_and_exposed_by(&["engine", "file_io", "kv", "storage"]),
     member("checksum").used_by(&["kv", "sql_function", "storage", "transaction", "wal"]),
-    member("compression").used_by(&["sql_function", "storage"]),
+    member("compression").used_by(&["row_format", "sql_function", "storage"]),
     member("file_io")
         .used_by(&["engine", "kv", "logger", "wal"])
         .used_and_exposed_by(&["storage"]),

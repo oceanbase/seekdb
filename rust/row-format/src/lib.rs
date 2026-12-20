@@ -64,6 +64,7 @@ pub use keys::{scalar_hash, append as append_key, CoveringKey, equality_key, not
 mod expression;
 pub use expression::{RowExpression, RowTransform};
 mod codec;
+mod toast;
 
 pub use codec::{decode_default, set_missing_value, key, row_key, RowCodec};
 

@@ -441,8 +441,15 @@ pub(crate) fn json_type_of(call: &FunctionCall<'_>) -> Result<ScalarValue, Error
     Ok(text(kind.to_string()))
 }
 
+pub(crate) fn column_compression(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    if call.value(0)?.is_pglz() { call.text_result("pglz") } else { Ok(ScalarValue::NULL) }
+}
+
 pub(crate) fn column_size(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let value = call.value(0)?;
+    if let Some(bytes) = value.stored_size() {
+        return Ok(ScalarValue::integer(bytes.try_into().map_err(|_| Error::IntegerDomainOutOfRange)?));
+    }
     let source = call.argument_type(0)?.base_type().oid();
 
     let width = match source {
