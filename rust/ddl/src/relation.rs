@@ -74,29 +74,53 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     ) -> error::Result<()> {
         use std::ops::Bound::Unbounded;
         self.execute(|catalog| {
-            let edit = catalog.lock_maintenance(name, columns)?;
-            let table = edit.table();
-            let sample = if analyze { catalog.statistics_sample(&edit, columns)? } else { None };
-            let read = self.storage.read(table.tablet)?;
-            if let Some(mut sample) = sample {
-                let relation = sample.relation().clone();
-                let mut rows = row_store::scan(relation.codec(), &read, None, None)?;
-                while let Some(row) = rows.advance()? {
-                    sample.observe(row.values());
+            let mut targets = catalog.lock_maintenance(name, columns, analyze)?;
+            for i in 0..targets.len() {
+                let (ancestors, rest) = targets.split_at_mut(i);
+                let target = &mut rest[0];
+                let Some(heap) = target.heap() else { continue };
+                let read = self.storage.read(heap.tablet)?;
+                if let Some(sample) = &mut target.sample {
+                    let relation = sample.relation().clone();
+                    let mut mappings = Vec::new();
+                    let mut next = target.parent;
+                    while let Some(index) = next {
+                        let parent = &ancestors[index];
+                        if let Some(sample) = &parent.sample {
+                            mappings.push((index, sample.leaf_mapping(&relation)?));
+                        }
+                        next = parent.parent;
+                    }
+                    let mut rows = row_store::scan(relation.codec(), &read, None, None)?;
+                    while let Some(row) = rows.advance()? {
+                        sample.observe(row.values());
+                        for (index, mapping) in &mappings {
+                            if let Some(parent) = &mut ancestors[*index].sample {
+                                parent.observe(&mapping.parent_values(row.values())?);
+                            }
+                        }
+                        target.count += 1;
+                    }
+                } else {
+                    let rows = read.scan(storage_row::ScanRange {
+                        lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
+                    })?;
+                    for row in rows {
+                        row?;
+                        target.count += 1;
+                    }
                 }
-                let count = catalog.publish_statistics(sample, self.notice)?;
-                return Ok(catalog.publish_cardinality(edit, count)?);
             }
-            let rows = read.scan(storage_row::ScanRange {
-                lower: Unbounded, upper: Unbounded, reverse: false, limit: usize::MAX,
-            })?;
-            let mut count = 0u64;
-            for row in rows {
-                row?;
-                count += 1;
+            while let Some(mut target) = targets.pop() {
+                if let Some(index) = target.parent {
+                    targets[index].count += target.count;
+                }
+                if let Some(sample) = target.sample.take() {
+                    catalog.publish_statistics(sample, self.notice)?;
+                }
+                catalog.publish_cardinality(target)?;
             }
-            drop(read);
-            Ok(catalog.publish_cardinality(edit, count)?)
+            Ok(())
         })
     }
 

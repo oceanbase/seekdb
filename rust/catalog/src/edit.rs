@@ -129,7 +129,7 @@ pub enum ValidationTarget {
     ForeignKey { id: Oid, parent: Oid },
 }
 pub use publication::{PersistenceChange, TableChange};
-pub use table::TableEdit;
+pub use table::{MaintenanceTarget, TableEdit};
 
 impl<'storage> DatabaseCatalog<'storage> {
     /// Stage catalog mutations in the caller's DDL transaction.

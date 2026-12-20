@@ -1,0 +1,23 @@
+relname	reltuples
+part_hi	2
+part_lo	1
+part_other	1
+part_stat	4
+part_sub	3
+tablename	attname	inherited	n_distinct
+part_hi	k	f	-0.5
+part_hi	v	f	-1
+part_lo	k	f	-1
+part_lo	v	f	-1
+part_other	k	f	-1
+part_other	v	f	-1
+part_stat	k	t	-0.5
+part_stat	v	t	-1
+part_sub	k	t	-0.33333334
+part_sub	v	t	-1
+staattnum	stainherit	stadistinct
+1	t	-0.5
+2	t	-1
+attname	histogram_bounds
+k	NULL
+v	{1,4,5,7}

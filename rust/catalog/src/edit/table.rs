@@ -131,14 +131,68 @@ impl TableEdit {
     }
 }
 
+/// Parents precede their children so scans can feed all ancestor samples
+/// and a reverse traversal can publish cardinalities bottom-up.
+pub struct MaintenanceTarget {
+    pub(super) class: Class,
+    pub(super) heap: Option<Table>,
+    pub parent: Option<usize>,
+    pub count: u64,
+    pub sample: Option<StatisticsSample>,
+}
+
+impl MaintenanceTarget {
+    pub fn heap(&self) -> Option<&Table> {
+        self.heap.as_ref()
+    }
+}
+
 impl CatalogEdit<'_> {
-    /// Resolve the requested columns before starting any physical maintenance.
     pub fn lock_maintenance(
         &self,
         name: TableName<'_>,
         columns: &[&str],
-    ) -> Result<TableEdit, Error> {
-        self.lock_for_maintenance(name, columns, catalog_storage::ObjectLockMode::ShareUpdateExclusive)
+        analyze: bool,
+    ) -> Result<Vec<MaintenanceTarget>, Error> {
+        let mode = catalog_storage::ObjectLockMode::ShareUpdateExclusive;
+        let root = self.lock_with_privilege(name, &["r", "m", "p"], mode, Privileges::MAINTAIN)?;
+        let read = self.writer().read;
+        if root.oid < Oid(crate::FIRST) {
+            return Err(Error::WrongObjectType);
+        }
+        if !columns.is_empty() {
+            let attrs = read.attributes(root.oid)?;
+            for column in columns {
+                if !attrs.iter().any(|a| a.attisdropped == 0 && a.attname == *column) {
+                    return Err(Error::UnknownAttribute((*column).into(), name.table.into()));
+                }
+            }
+        }
+        let mut targets = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut pending = vec![(root, None)];
+        while let Some((class, parent)) = pending.pop() {
+            if !seen.insert(class.oid) {
+                return Err(Error::InvalidCatalog);
+            }
+            let heap = if class.relkind == "p" {
+                for link in read.children::<Inheritance>(Oid(2187), class.oid)? {
+                    if link.inhdetachpending == 0 {
+                        let child = self.lock_child(link.inhrelid, mode)?;
+                        pending.push((child, Some(targets.len())));
+                    }
+                }
+                None
+            } else {
+                Some(read.open(&class)?)
+            };
+            let mut target = MaintenanceTarget { class, heap, parent, count: 0, sample: None };
+            if analyze {
+                target.sample = self.statistics_sample(&target, columns)?;
+            }
+            targets.push(target);
+        }
+        Ok(targets)
     }
 
     pub fn lock_for_maintenance(
@@ -163,8 +217,8 @@ impl CatalogEdit<'_> {
         Ok(edit)
     }
 
-    pub fn publish_cardinality(&self, edit: TableEdit, count: u64) -> Result<(), Error> {
-        self.set_cardinality(edit.before, count as f32)
+    pub fn publish_cardinality(&self, target: MaintenanceTarget) -> Result<(), Error> {
+        self.set_cardinality(target.class, target.count as f32)
     }
 
     /// A direct update of pg_class must follow the same invalidation path

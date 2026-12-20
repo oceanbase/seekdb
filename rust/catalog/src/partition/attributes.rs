@@ -298,7 +298,7 @@ impl Relation {
         Ok(self)
     }
 
-    pub(super) fn under_parent(mut self, parent: &RowCodec) -> Result<Self> {
+    pub(crate) fn under_parent(mut self, parent: &RowCodec) -> Result<Self> {
         self.mapping = AttributeMap::build(bound(parent), bound(self.codec()))
             .map_err(|_| Error::InvalidCatalog)?
             .map(Arc::new);
