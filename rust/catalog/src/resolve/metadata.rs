@@ -354,6 +354,12 @@ impl Resolver<'_, '_> {
                     continue;
                 }
                 let namespace = reader.require::<Namespace>(class.relnamespace)?;
+                // pg_stats exposes anyarray. Its actual element type is the
+                // analyzed attribute type for both MCVs and histogram bounds.
+                let array = |raw: String| match attr.atttypid.array_type() {
+                    Some(oid) => ScalarValue::polymorphic_array(raw.into_bytes().into(), oid),
+                    None => text(raw),
+                };
                 let (common, frequencies, histogram) = match stats.stakind1 {
                     1 => (stats.stavalues1, stats.stanumbers1, stats.stavalues2),
                     2 => (None, None, stats.stavalues1),
@@ -363,8 +369,8 @@ impl Resolver<'_, '_> {
                     text(namespace.nspname), text(class.relname), text(attr.attname),
                     ScalarValue::boolean(stats.stainherit != 0), ScalarValue::float(stats.stanullfrac.value()),
                     ScalarValue::bigint(stats.stawidth), ScalarValue::float(stats.stadistinct.value()),
-                    common.map_or(ScalarValue::NULL, text), frequencies.map_or(ScalarValue::NULL, text),
-                    histogram.map_or(ScalarValue::NULL, text), ScalarValue::NULL, ScalarValue::NULL,
+                    common.map_or(ScalarValue::NULL, array), frequencies.map_or(ScalarValue::NULL, text),
+                    histogram.map_or(ScalarValue::NULL, array), ScalarValue::NULL, ScalarValue::NULL,
                     ScalarValue::NULL, ScalarValue::NULL,
                 ]);
             }

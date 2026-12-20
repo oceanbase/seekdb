@@ -234,6 +234,23 @@ impl RowAccess for ScanRow<'_> {
         }
         self.data.value(slot, ty)
     }
+
+    fn into_row_values(self, layout: &RowLayout) -> Result<Vec<ScalarValue>, values::Error> {
+        // Preserve per-value metadata such as the element type of pg_stats
+        // arrays. Only synthesized system columns need materialization.
+        if self.origin.is_none() {
+            return self.data.into_row_values(layout);
+        }
+        if self.column_count() != layout.len() {
+            return Err(values::Error::InvalidRow);
+        }
+        let suffix = (self.data.column_count()..layout.len())
+            .map(|slot| self.value(slot, &layout.columns()[slot].sql_type).map(values::ScalarValueView::into_owned))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut row = self.data.into_values();
+        row.extend(suffix);
+        Ok(row)
+    }
 }
 
 fn has_command(layout: &RowLayout) -> bool {

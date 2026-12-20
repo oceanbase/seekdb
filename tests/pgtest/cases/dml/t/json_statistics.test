@@ -1,0 +1,7 @@
+--disable_query_log
+CREATE TEMP TABLE jstats AS SELECT x, ('0' || x) AS n FROM generate_series(1,3) x;
+ANALYZE jstats;
+SELECT pg_my_temp_schema()::regnamespace::text LIKE 'pg_temp_%' AS mine;
+SELECT attname,to_json(histogram_bounds) AS bounds FROM pg_stats
+ WHERE tablename='jstats' AND schemaname=pg_my_temp_schema()::regnamespace::text ORDER BY 1;
+DROP TABLE jstats;

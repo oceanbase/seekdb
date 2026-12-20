@@ -1590,7 +1590,12 @@ impl PhysicalExpr {
                     }
                     return Ok(postgres::text(elements.into_iter().flatten().collect::<Vec<_>>().join(" ")));
                 }
-                Ok(postgres::text(sql_types::postgres::Array::vector(1, elements).to_string()))
+                let text = sql_types::postgres::Array::vector(1, elements).to_string();
+                if target == Oid::RECORD_ARRAY {
+                    let layouts = inputs.iter().map(|expr| expr.result_type().clone()).collect();
+                    return Ok(ScalarValue::record_array(text.into_bytes().into(), layouts));
+                }
+                Ok(postgres::text(text))
             }
             PhysicalExprKind::Range { inputs } => {
                 let arguments = inputs.iter().map(child).collect::<Result<Vec<_>, _>>()?;

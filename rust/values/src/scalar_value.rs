@@ -49,8 +49,17 @@ enum Repr {
         bytes: [u8; INLINE_BYTE_CAPACITY],
     },
     SharedBytes(Arc<[u8]>),
-    Record(Arc<(SqlType, Arc<[u8]>)>),
+    TypedBytes(Arc<(ValueLayout, Arc<[u8]>)>),
     StoredBytes(ByteStorage, Arc<[u8]>),
+}
+
+/// Runtime type information for polymorphic values whose static column
+/// declaration cannot identify the individual fields or array elements.
+#[derive(Clone, Debug, PartialEq)]
+enum ValueLayout {
+    Record(SqlType),
+    Array(Oid),
+    RecordArray(Vec<SqlType>),
 }
 
 impl ScalarValue {
@@ -234,19 +243,46 @@ impl ScalarValue {
         if self.is_null() || ty.record_fields().is_none_or(|fields| fields.is_empty()) {
             return Ok(self);
         }
-        Ok(Self(Repr::Record(Arc::new((ty.clone(), self.into_bytes()?)))))
+        Ok(Self(Repr::TypedBytes(Arc::new((ValueLayout::Record(ty.clone()), self.into_bytes()?)))))
     }
 
     pub fn record_type(&self) -> Option<&SqlType> {
         match &self.0 {
-            Repr::Record(row) => Some(&row.0),
+            Repr::TypedBytes(row) => match &row.0 {
+                ValueLayout::Record(ty) => Some(ty),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn polymorphic_array(bytes: Arc<[u8]>, oid: Oid) -> Self {
+        Self(Repr::TypedBytes(Arc::new((ValueLayout::Array(oid), bytes))))
+    }
+
+    pub fn array_type(&self) -> Option<Oid> {
+        let Repr::TypedBytes(data) = &self.0 else { return None };
+        match data.0 {
+            ValueLayout::Array(oid) => Some(oid),
+            _ => None,
+        }
+    }
+
+    pub fn record_array(bytes: Arc<[u8]>, layouts: Vec<SqlType>) -> Self {
+        Self(Repr::TypedBytes(Arc::new((ValueLayout::RecordArray(layouts), bytes))))
+    }
+
+    pub fn record_array_types(&self) -> Option<&[SqlType]> {
+        let Repr::TypedBytes(data) = &self.0 else { return None };
+        match &data.0 {
+            ValueLayout::RecordArray(types) => Some(types),
             _ => None,
         }
     }
 
     pub fn into_bytes(self) -> Result<Arc<[u8]>, Error> {
         match self.0 {
-            Repr::Record(row) => Ok(row.1.clone()),
+            Repr::TypedBytes(row) => Ok(row.1.clone()),
             Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => Ok(bytes),
             Repr::InlineBytes { len, bytes } => Ok(bytes[..len as usize].into()),
             _ => Err(Error::TypeMismatch),
@@ -258,7 +294,13 @@ impl ScalarValue {
     pub fn retained_payload_bytes(&self) -> usize {
         const HEADER: usize = 2 * size_of::<usize>();
         match &self.0 {
-            Repr::Record(row) => (2 * HEADER + size_of_val(&**row)).saturating_add(row.1.len()),
+            Repr::TypedBytes(row) => {
+                let extra = match &row.0 {
+                    ValueLayout::RecordArray(types) => types.capacity().saturating_mul(size_of::<SqlType>()),
+                    _ => 0,
+                };
+                (2 * HEADER + size_of_val(&**row)).saturating_add(row.1.len()).saturating_add(extra)
+            }
             Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => HEADER.saturating_add(bytes.len()),
             // The magnitude allocation represents at most 65 SQL digits.
             Repr::Decimal(_) => HEADER + size_of::<Decimal>() + 64,
@@ -293,7 +335,7 @@ impl ScalarValue {
         match &self.0 {
             Repr::Null => Ok(None),
             Repr::InlineBytes { len, bytes } => Ok(Some(&bytes[..*len as usize])),
-            Repr::Record(row) => Ok(Some(&row.1)),
+            Repr::TypedBytes(row) => Ok(Some(&row.1)),
             Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => Ok(Some(bytes)),
             _ => Err(Error::TypeMismatch),
         }
@@ -339,7 +381,7 @@ impl ScalarValue {
             }
             Repr::InlineBytes { len, bytes } => V::from_bytes(declaration, &bytes[..*len as usize], ByteStorage::default()),
             Repr::StoredBytes(storage, data) => V::from_bytes(declaration, data, *storage),
-            Repr::Record(row) => V::from_bytes(declaration, &row.1, ByteStorage::default()),
+            Repr::TypedBytes(row) => V::from_bytes(declaration, &row.1, ByteStorage::default()),
             Repr::SharedBytes(bytes) => V::from_bytes(declaration, bytes, ByteStorage::default()),
             _ => Err(Error::TypeMismatch),
         }
@@ -360,7 +402,7 @@ impl ScalarValue {
                 Self::validate_bytes(declaration, &bytes[..*len as usize])
             }
             Repr::StoredBytes(_, _) if self.is_native_text() && declaration.oid() == Oid::TEXT => Ok(()),
-            Repr::Record(row) => Self::validate_bytes(declaration, &row.1),
+            Repr::TypedBytes(row) => Self::validate_bytes(declaration, &row.1),
             Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => Self::validate_bytes(declaration, bytes),
             _ => self.view(declaration).map(|_| ()),
         }

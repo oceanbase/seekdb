@@ -121,6 +121,12 @@ pub(in crate::session) fn json_value(
     if value.is_null() {
         return Ok("null".to_owned());
     }
+    let ty = if ty == Oid::ANYARRAY { value.array_type().unwrap_or(ty) } else { ty };
+    if ty == Oid::RECORD {
+        if let Some(layout) = value.record_type() {
+            return json_field(access, layout.clone(), text_arg(value)?);
+        }
+    }
     if matches!(ty, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) {
         use values::{Temporal, TimestampTimeZone};
         let micros = value.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
@@ -140,6 +146,17 @@ pub(in crate::session) fn json_value(
     }
     let text = scalar::postgres_text(value, ty.as_builtin().unwrap_or(Oid::TEXT))
         .map_err(|_| sql_error::invalid_row())?;
+    if let Some(layouts) = value.record_array_types().filter(|_| ty == Oid::RECORD_ARRAY) {
+        let array = Array::parse(&text, Oid::TEXT_ARRAY).ok_or_else(sql_error::invalid_row)?;
+        if array.elements.len() != layouts.len() { return Err(sql_error::invalid_row()); }
+        let fields = array.elements.iter().zip(layouts).map(|(item, layout)| {
+            match item {
+                Some(item) => json_field(access, layout.clone(), item),
+                None => Ok("null".to_owned()),
+            }
+        }).collect::<error::Result<Vec<_>>>()?;
+        return Ok(format!("[{}]", fields.join(",")));
+    }
     json_field(access,
         ty.as_builtin()
             .map(Oid::sql_type)
@@ -191,9 +208,11 @@ fn json_field(access: Option<&super::Access<'_>>, ty: SqlType, text: &str) -> er
         }
         Some(_) => quote(text),
         None => {
-            let columns = access.ok_or_else(sql_error::unsupported)?
-                .resolver()?
-                .composite_fields(ty.base_type().oid())?;
+            let columns = if let Some(fields) = ty.record_fields() {
+                fields.to_vec()
+            } else {
+                access.ok_or_else(sql_error::unsupported)?.resolver()?.composite_fields(ty.base_type().oid())?
+            };
             let mut values = values::record::parse(text.as_bytes())
                 .map_err(|_| sql_error::invalid_row())?;
             if columns.is_empty() && text == "()" {
