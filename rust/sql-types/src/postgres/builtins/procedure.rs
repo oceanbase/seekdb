@@ -137,6 +137,28 @@ macro_rules! builtin_procedures {
             BOOL_ANYTRUE = 3499: bool_anytrue(INTERNAL) -> BOOL, null Strict, Immutable, Always, support;
             BOOLAND_STATEFUNC = 2515: booland_statefunc(BOOL, BOOL) -> BOOL, null Strict, Immutable, Propagate, support;
             BOOLOR_STATEFUNC = 2516: boolor_statefunc(BOOL, BOOL) -> BOOL, null Strict, Immutable, Propagate, support;
+            JSON_AGG_TRANSFN = 3173: json_agg_transfn(INTERNAL, ANYELEMENT) -> INTERNAL, null CalledOnNullInput, Stable, Always, support;
+            JSON_AGG_FINALFN = 3174: json_agg_finalfn(INTERNAL) -> JSON, null CalledOnNullInput, Immutable, Always, support;
+            JSON_AGG = 3175: json_agg(ANYELEMENT) -> JSON, kind Aggregate, null CalledOnNullInput, Stable, Always, aggregate;
+            JSON_AGG_STRICT_TRANSFN = 6275: json_agg_strict_transfn(INTERNAL, ANYELEMENT) -> INTERNAL, null CalledOnNullInput, Stable, Always, support;
+            JSON_AGG_STRICT = 6276: json_agg_strict(ANYELEMENT) -> JSON, kind Aggregate, null CalledOnNullInput, Stable, Always, aggregate;
+            JSON_OBJECT_AGG_TRANSFN = 3180: json_object_agg_transfn(INTERNAL, ANY, ANY) -> INTERNAL, null CalledOnNullInput, Stable, Always, support;
+            JSON_OBJECT_AGG_FINALFN = 3196: json_object_agg_finalfn(INTERNAL) -> JSON, null CalledOnNullInput, Immutable, Always, support;
+            JSON_OBJECT_AGG = 3197: json_object_agg(ANY, ANY) -> JSON, kind Aggregate, null CalledOnNullInput, Stable, Always, aggregate;
+            JSON_OBJECT_AGG_STRICT_TRANSFN = 6277: json_object_agg_strict_transfn(INTERNAL, ANY, ANY) -> INTERNAL, null CalledOnNullInput, Stable, Always, support;
+            JSON_OBJECT_AGG_STRICT = 6280: json_object_agg_strict(ANY, ANY) -> JSON, kind Aggregate, null CalledOnNullInput, Stable, Always, aggregate;
+            JSON_OBJECT_AGG_UNIQUE_TRANSFN = 6278: json_object_agg_unique_transfn(INTERNAL, ANY, ANY) -> INTERNAL, null CalledOnNullInput, Stable, Always, support;
+            JSON_OBJECT_AGG_UNIQUE = 6281: json_object_agg_unique(ANY, ANY) -> JSON, kind Aggregate, null CalledOnNullInput, Stable, Always, aggregate;
+            JSON_OBJECT_AGG_UNIQUE_STRICT_TRANSFN = 6279: json_object_agg_unique_strict_transfn(INTERNAL, ANY, ANY) -> INTERNAL, null CalledOnNullInput, Stable, Always, support;
+            JSON_OBJECT_AGG_UNIQUE_STRICT = 6282: json_object_agg_unique_strict(ANY, ANY) -> JSON, kind Aggregate, null CalledOnNullInput, Stable, Always, aggregate;
+            JSONB_AGG_STRICT_TRANSFN = 6283: jsonb_agg_strict_transfn(INTERNAL, ANYELEMENT) -> INTERNAL, null CalledOnNullInput, Stable, Always, support;
+            JSONB_AGG_STRICT = 6284: jsonb_agg_strict(ANYELEMENT) -> JSONB, kind Aggregate, null CalledOnNullInput, Stable, Always, aggregate;
+            JSONB_OBJECT_AGG_STRICT_TRANSFN = 6285: jsonb_object_agg_strict_transfn(INTERNAL, ANY, ANY) -> INTERNAL, null CalledOnNullInput, Stable, Always, support;
+            JSONB_OBJECT_AGG_STRICT = 6288: jsonb_object_agg_strict(ANY, ANY) -> JSONB, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            JSONB_OBJECT_AGG_UNIQUE_TRANSFN = 6286: jsonb_object_agg_unique_transfn(INTERNAL, ANY, ANY) -> INTERNAL, null CalledOnNullInput, Stable, Always, support;
+            JSONB_OBJECT_AGG_UNIQUE = 6289: jsonb_object_agg_unique(ANY, ANY) -> JSONB, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            JSONB_OBJECT_AGG_UNIQUE_STRICT_TRANSFN = 6287: jsonb_object_agg_unique_strict_transfn(INTERNAL, ANY, ANY) -> INTERNAL, null CalledOnNullInput, Stable, Always, support;
+            JSONB_OBJECT_AGG_UNIQUE_STRICT = 6290: jsonb_object_agg_unique_strict(ANY, ANY) -> JSONB, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             JSONB_AGG_TRANSFN = 3265: jsonb_agg_transfn(INTERNAL, ANYELEMENT) -> INTERNAL, null CalledOnNullInput, Stable, Always, support;
             JSONB_AGG_FINALFN = 3266: jsonb_agg_finalfn(INTERNAL) -> JSONB, null CalledOnNullInput, Stable, Always, support;
             JSONB_OBJECT_AGG_TRANSFN = 3268: jsonb_object_agg_transfn(INTERNAL, ANY, ANY) -> INTERNAL, null CalledOnNullInput, Stable, Always, support;
@@ -1598,6 +1620,34 @@ macro_rules! builtin_procedures {
 
 builtin_procedures!(procedures);
 
+
+/// JSON aggregate variants share a transition state, with independent
+/// choices for SQL NULL suppression and duplicate object keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JsonAggregate {
+    pub binary: bool,
+    pub object: bool,
+    pub strict: bool,
+    pub unique: bool,
+}
+
+pub fn json_aggregate(oid: Oid) -> Option<JsonAggregate> {
+    Some(match oid {
+        JSON_AGG => JsonAggregate { binary: false, object: false, strict: false, unique: false },
+        JSON_AGG_STRICT => JsonAggregate { binary: false, object: false, strict: true, unique: false },
+        JSON_OBJECT_AGG => JsonAggregate { binary: false, object: true, strict: false, unique: false },
+        JSON_OBJECT_AGG_STRICT => JsonAggregate { binary: false, object: true, strict: true, unique: false },
+        JSON_OBJECT_AGG_UNIQUE => JsonAggregate { binary: false, object: true, strict: false, unique: true },
+        JSON_OBJECT_AGG_UNIQUE_STRICT => JsonAggregate { binary: false, object: true, strict: true, unique: true },
+        JSONB_AGG => JsonAggregate { binary: true, object: false, strict: false, unique: false },
+        JSONB_AGG_STRICT => JsonAggregate { binary: true, object: false, strict: true, unique: false },
+        JSONB_OBJECT_AGG => JsonAggregate { binary: true, object: true, strict: false, unique: false },
+        JSONB_OBJECT_AGG_STRICT => JsonAggregate { binary: true, object: true, strict: true, unique: false },
+        JSONB_OBJECT_AGG_UNIQUE => JsonAggregate { binary: true, object: true, strict: false, unique: true },
+        JSONB_OBJECT_AGG_UNIQUE_STRICT => JsonAggregate { binary: true, object: true, strict: true, unique: true },
+        _ => return None,
+    })
+}
 
 /// Return the order selected by a minimum or maximum transition function.
 pub const fn extremum(transition: Oid) -> Option<bool> {

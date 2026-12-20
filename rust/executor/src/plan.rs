@@ -151,7 +151,14 @@ pub enum AggregateExpr {
     CountAll,
     Extremum { slot: InputSlot, maximum: bool },
     /// With a key slot, aggregate object fields instead of array elements.
-    JsonbAgg { slot: InputSlot, key: Option<InputSlot>, filter: Option<InputSlot>, distinct: bool },
+    JsonAgg {
+        kind: sql_types::postgres::builtins::procedure::JsonAggregate,
+        slot: InputSlot,
+        key: Option<InputSlot>,
+        filter: Option<InputSlot>,
+        distinct: bool,
+        structured: bool,
+    },
     ArrayAgg { slot: InputSlot, element: sql_types::Oid, order: Vec<SortKey>, filter: Option<InputSlot>, distinct: bool },
     StringAgg { slot: InputSlot, delimiter: InputSlot },
     Count(InputSlot),

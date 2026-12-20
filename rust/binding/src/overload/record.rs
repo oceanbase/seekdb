@@ -212,11 +212,14 @@ pub(crate) fn bind_json_rows(
             Some(Implementation::Session(SessionFunction::JsonBuild { object: true, .. })) => (operands, true),
             _ => return Ok(()),
         },
-        Expr::Aggregate(agg) => match agg.function.map(|f| f.oid) {
-            Some(procedure::JSONB_AGG) => (&mut agg.arguments, false),
-            Some(procedure::JSONB_OBJECT_AGG) => (&mut agg.arguments, true),
-            _ => return Ok(()),
-        },
+        Expr::Aggregate(agg) => {
+            let Some(kind) = agg.function.and_then(|f| procedure::json_aggregate(f.oid)) else { return Ok(()) };
+            (&mut agg.arguments, kind.object)
+        }
+        Expr::Window(window) => {
+            let Some(kind) = procedure::json_aggregate(window.function.oid) else { return Ok(()) };
+            (&mut window.arguments, kind.object)
+        }
         _ => return Ok(()),
     };
     for (i, value) in values.iter_mut().enumerate() {

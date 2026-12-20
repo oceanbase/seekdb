@@ -1,0 +1,14 @@
+keep	skip
+[1, null, 3]	[1, 3]
+arr	obj	pair
+[]	{  }	{ "1" : null }
+arr	obj
+NULL	NULL
+raw	binary_result
+{ "0" : 0, "1" : 1, "0" : 2, "1" : 3, "0" : 4 }	{"0": 4, "1": 3}
+sparse
+{ "2" : 10 }
+sparse	obj
+[1]	{"10": 1}
+guarded
+{ "1" : 10, "2" : 5 }

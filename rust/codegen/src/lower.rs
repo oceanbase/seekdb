@@ -161,7 +161,12 @@ fn apply_limit<T, I>(node: PhysicalNode<T, I>, limit: optimizer::RowLimit) -> Ph
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AggregateFunction {
-    Grouping, Count, Sum, Average, Statistic, Min, Max, BoolAnd, BoolOr, Every, ArrayAgg, JsonbAgg, StringAgg, JsonbObjectAgg,
+    Grouping, Count, Sum, Average, Statistic, Min, Max, BoolAnd, BoolOr, Every, ArrayAgg, JsonAgg, StringAgg, JsonObjectAgg,
+}
+
+fn json_structured(argument: &Expr) -> bool {
+    matches!(argument, Expr::Call { function: query::Function::JsonRecord, .. })
+        || argument.sql_type().is_some_and(|ty| ty.is_composite() || ty.oid().is_true_array())
 }
 
 fn aggregate_kind(oid: Oid) -> Result<AggregateFunction, LoweringError> {
@@ -177,8 +182,8 @@ fn aggregate_kind(oid: Oid) -> Result<AggregateFunction, LoweringError> {
         BOOL_AND => BoolAnd,
         BOOL_OR => BoolOr,
         EVERY => Every,
-        JSONB_AGG => JsonbAgg,
-        JSONB_OBJECT_AGG => JsonbObjectAgg,
+        oid if json_aggregate(oid).is_some_and(|j| j.object) => JsonObjectAgg,
+        oid if json_aggregate(oid).is_some() => JsonAgg,
         _ => return Err(LoweringError::Unsupported),
     })
 }
@@ -398,7 +403,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         }
                     }
                 };
-                if aggregate.distinct && (!matches!(kind, AggregateFunction::Count | AggregateFunction::ArrayAgg | AggregateFunction::JsonbAgg
+                if aggregate.distinct && (!matches!(kind, AggregateFunction::Count | AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg
                     | AggregateFunction::BoolAnd | AggregateFunction::BoolOr | AggregateFunction::Every)
                     || aggregate.arguments.len() != 1) {
                     return Err(LoweringError::Unsupported);
@@ -416,7 +421,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     slot_expressions.push(test);
                     Some(slot)
                 } else { None };
-                if aggregate.distinct && matches!(kind, AggregateFunction::ArrayAgg | AggregateFunction::JsonbAgg | AggregateFunction::Count) {
+                if aggregate.distinct && matches!(kind, AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg | AggregateFunction::Count) {
                     let order = aggregate.order.first();
                     let key = PhysicalSortKey {
                         slot: scalar::InputSlot(slots.len()),
@@ -500,8 +505,13 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         });
                         argument
                     }
-                    (AggregateFunction::JsonbAgg, [argument]) => {
-                        aggregates.push(AggregateExpr::JsonbAgg { slot, key: None, filter: filter_slot, distinct: aggregate.distinct });
+                    (AggregateFunction::JsonAgg, [argument]) => {
+                        let kind = aggregate.function.and_then(|f| sql_types::postgres::builtins::procedure::json_aggregate(f.oid))
+                            .ok_or(LoweringError::Unsupported)?;
+                        aggregates.push(AggregateExpr::JsonAgg {
+                            kind, slot, key: None, filter: filter_slot, distinct: aggregate.distinct,
+                            structured: json_structured(argument),
+                        });
                         argument
                     }
                     (AggregateFunction::ArrayAgg, [argument]) => {
@@ -530,13 +540,15 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         });
                         argument
                     }
-                    (AggregateFunction::StringAgg | AggregateFunction::JsonbObjectAgg, [first, second]) => {
+                    (AggregateFunction::StringAgg | AggregateFunction::JsonObjectAgg, [first, second]) => {
                         let next = scalar::InputSlot(slot.0 + 1);
                         aggregates.push(if kind == AggregateFunction::StringAgg {
                             AggregateExpr::StringAgg { slot, delimiter: next }
                         } else {
-                            AggregateExpr::JsonbAgg {
-                                slot: next, key: Some(slot), filter: filter_slot, distinct: false,
+                            AggregateExpr::JsonAgg {
+                                kind: aggregate.function.and_then(|f| sql_types::postgres::builtins::procedure::json_aggregate(f.oid))
+                                    .ok_or(LoweringError::Unsupported)?,
+                                slot: next, key: Some(slot), filter: filter_slot, distinct: false, structured: false,
                             }
                         });
                         let mut column = output_column(first)?;

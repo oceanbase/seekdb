@@ -295,6 +295,7 @@ pub(super) fn window_rows<E: From<Error> + From<MemoryLimit>>(
 }
 
 mod array;
+mod json;
 
 #[derive(Default)]
 enum State {
@@ -306,7 +307,7 @@ enum State {
     Extremum(ScalarValue),
     NumericSum(ScalarValue),
     Array { array: array::ArrayState, last: Option<ScalarValue> },
-    Jsonb { out: String, last: Option<ScalarValue> },
+    Json { data: Box<json::Accumulator>, last: Option<ScalarValue> },
     Text(Vec<u8>),
 }
 
@@ -354,7 +355,7 @@ impl Group {
                     memory.grow(value.retained_payload_bytes())?;
                     *state=State::Extremum(value.clone());continue;
                 }
-                AggregateExpr::JsonbAgg { slot, filter, distinct, .. }
+                AggregateExpr::JsonAgg { slot, filter, distinct, .. }
                 | AggregateExpr::ArrayAgg { slot, filter, distinct, .. } => {
                     if let Some(test) = filter {
                         let accepted = row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)?;
@@ -364,7 +365,7 @@ impl Group {
                     let ty = &layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
                     if matches!(state, State::Empty) {
                         *state = match expr {
-                            AggregateExpr::JsonbAgg { .. } => State::Jsonb { out: String::new(), last: None },
+                            AggregateExpr::JsonAgg { .. } => State::Json { data: Box::default(), last: None },
                             _ => State::Array { array: Default::default(), last: None },
                         };
                     }
@@ -372,7 +373,7 @@ impl Group {
                         // Compare in the original SQL type, before converting SQL
                         // NULL and a JSON null into the same JSON representation.
                         let last = match state {
-                            State::Array { last, .. } | State::Jsonb { last, .. } => last,
+                            State::Array { last, .. } | State::Json { last, .. } => last,
                             _ => return Err(Error::InvalidProgram.into()),
                         };
                         if let Some(previous) = last {
@@ -387,34 +388,8 @@ impl Group {
                         memory.grow(value.retained_payload_bytes())?;
                         *last = Some(value.clone());
                     }
-                    if let State::Jsonb { out, .. } = state {
-                        use sql_types::postgres::routines::SessionFunction;
-                        let functions = eval.functions.services;
-                        if let AggregateExpr::JsonbAgg { key: Some(key), .. } = expr {
-                            let field = row.get(key.0).ok_or(Error::InvalidRow)?;
-                            if field.is_null() {
-                                return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
-                                    sql_error::SqlState::INVALID_PARAMETER_VALUE, "field name must not be null",
-                                ))).into());
-                            }
-                            let oid = layout.column(key.0).ok_or(Error::InvalidRow)?.sql_type.oid();
-                            let name = functions.call(SessionFunction::JsonKey(oid), std::slice::from_ref(field)).map_err(Error::from)?;
-                            let bytes = name.as_bytes().map_err(Error::from)?.ok_or(Error::InvalidRow)?;
-                            let quoted = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
-                            memory.grow(quoted.len() + 1)?;
-                            out.push(if out.is_empty() { '{' } else { ',' });
-                            out.push_str(quoted);
-                            out.push(':');
-                        } else {
-                            out.push(if out.is_empty() { '[' } else { ',' });
-                        }
-                        let rendered = functions.call(
-                            SessionFunction::ToJson(Some(ty.oid())), std::slice::from_ref(value),
-                        ).map_err(Error::from)?;
-                        let bytes = rendered.as_bytes().map_err(Error::from)?.unwrap_or(b"null");
-                        let item = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
-                        memory.grow(item.len() + 2)?;
-                        out.push_str(item);
+                    if let State::Json { data, .. } = state {
+                        data.push::<E>(expr, row, layout, eval, memory)?;
                         continue;
                     }
                     let State::Array { array, .. } = state else { return Err(Error::InvalidProgram.into()) };
@@ -544,9 +519,8 @@ impl Group {
                 State::DistinctCount { count, .. } => Some(i128::from(count)),
                 State::Number(n)=>Some(n),State::Empty=>None,
                 State::Extremum(value) | State::NumericSum(value) => { row.push(value); continue; },
-                State::Jsonb { mut out, .. } => {
-                    out.push(if matches!(expr, AggregateExpr::JsonbAgg { key: Some(_), .. }) { '}' } else { ']' });
-                    row.push(scalar::postgres_input(out, Oid::JSONB, -1)?);
+                State::Json { data, .. } => {
+                    row.push(data.finish(expr)?);
                     continue;
                 }
                 State::Array { array, .. } => {
@@ -558,7 +532,7 @@ impl Group {
             };
             let value = match expr {
                 AggregateExpr::Call(_) => return Err(Error::InvalidProgram),
-                AggregateExpr::NumericSum(_) | AggregateExpr::JsonbAgg { .. }|AggregateExpr::ArrayAgg{..}|AggregateExpr::StringAgg{..}|AggregateExpr::Extremum{..}=>ScalarValue::NULL,
+                AggregateExpr::NumericSum(_) | AggregateExpr::JsonAgg { .. }|AggregateExpr::ArrayAgg{..}|AggregateExpr::StringAgg{..}|AggregateExpr::Extremum{..}=>ScalarValue::NULL,
                 // Reuse the comparison key, including repeated or reordered projections.
                 AggregateExpr::GroupKey(input) => {
                     keys.iter().position(|key| key.slot == *input)

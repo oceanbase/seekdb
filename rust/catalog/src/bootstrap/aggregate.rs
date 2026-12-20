@@ -147,11 +147,51 @@ fn numeric_statistic(function: Oid, finalize: Oid) -> Aggregate {
     }
 }
 
-pub(super) fn entries() -> [Aggregate; 69] {
+pub(super) fn entries() -> [Aggregate; 79] {
     [
         boolean(BOOL_AND, BOOLAND_STATEFUNC, BOOL_ALLTRUE, Oid(58)),
         boolean(BOOL_OR, BOOLOR_STATEFUNC, BOOL_ANYTRUE, Oid(59)),
         boolean(EVERY, BOOLAND_STATEFUNC, BOOL_ALLTRUE, Oid(58)),
+        Aggregate {
+            aggfinalfn: JSON_AGG_FINALFN,
+            ..ordinary(JSON_AGG, JSON_AGG_TRANSFN, Oid::INVALID, Oid::INTERNAL)
+        },
+        Aggregate {
+            aggfinalfn: JSON_AGG_FINALFN,
+            ..ordinary(JSON_AGG_STRICT, JSON_AGG_STRICT_TRANSFN, Oid::INVALID, Oid::INTERNAL)
+        },
+        Aggregate {
+            aggfinalfn: JSON_OBJECT_AGG_FINALFN,
+            ..ordinary(JSON_OBJECT_AGG, JSON_OBJECT_AGG_TRANSFN, Oid::INVALID, Oid::INTERNAL)
+        },
+        Aggregate {
+            aggfinalfn: JSON_OBJECT_AGG_FINALFN,
+            ..ordinary(JSON_OBJECT_AGG_STRICT, JSON_OBJECT_AGG_STRICT_TRANSFN, Oid::INVALID, Oid::INTERNAL)
+        },
+        Aggregate {
+            aggfinalfn: JSON_OBJECT_AGG_FINALFN,
+            ..ordinary(JSON_OBJECT_AGG_UNIQUE, JSON_OBJECT_AGG_UNIQUE_TRANSFN, Oid::INVALID, Oid::INTERNAL)
+        },
+        Aggregate {
+            aggfinalfn: JSON_OBJECT_AGG_FINALFN,
+            ..ordinary(JSON_OBJECT_AGG_UNIQUE_STRICT, JSON_OBJECT_AGG_UNIQUE_STRICT_TRANSFN, Oid::INVALID, Oid::INTERNAL)
+        },
+        Aggregate {
+            aggfinalfn: JSONB_AGG_FINALFN,
+            ..ordinary(JSONB_AGG_STRICT, JSONB_AGG_STRICT_TRANSFN, Oid::INVALID, Oid::INTERNAL)
+        },
+        Aggregate {
+            aggfinalfn: JSONB_OBJECT_AGG_FINALFN,
+            ..ordinary(JSONB_OBJECT_AGG_STRICT, JSONB_OBJECT_AGG_STRICT_TRANSFN, Oid::INVALID, Oid::INTERNAL)
+        },
+        Aggregate {
+            aggfinalfn: JSONB_OBJECT_AGG_FINALFN,
+            ..ordinary(JSONB_OBJECT_AGG_UNIQUE, JSONB_OBJECT_AGG_UNIQUE_TRANSFN, Oid::INVALID, Oid::INTERNAL)
+        },
+        Aggregate {
+            aggfinalfn: JSONB_OBJECT_AGG_FINALFN,
+            ..ordinary(JSONB_OBJECT_AGG_UNIQUE_STRICT, JSONB_OBJECT_AGG_UNIQUE_STRICT_TRANSFN, Oid::INVALID, Oid::INTERNAL)
+        },
         Aggregate {
             aggfinalfn: JSONB_AGG_FINALFN,
             ..ordinary(JSONB_AGG, JSONB_AGG_TRANSFN, Oid::INVALID, Oid::INTERNAL)
