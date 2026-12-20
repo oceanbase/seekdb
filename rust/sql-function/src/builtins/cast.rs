@@ -242,8 +242,7 @@ pub(super) fn json_error(input: &str, error: json::postgres::Error) -> FunctionE
             EscapeError::LowSurrogate => "Unicode low surrogate must follow a high surrogate.",
             EscapeError::Null => r"\u0000 cannot be converted to text.",
         }.to_owned())),
-        Error::Syntax => json::postgres::invalid_token(input)
-            .map(|range| (range.end, format!(r#"Token "{}" is invalid."#, &input[range]))),
+        Error::Syntax => json::postgres::syntax_detail(input),
         _ => None,
     };
     if let Some((end, detail)) = location {

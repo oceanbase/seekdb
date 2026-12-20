@@ -17,6 +17,8 @@
 
 mod containment;
 mod escape;
+mod syntax;
+pub use syntax::syntax_detail;
 pub use escape::EscapeError;
 mod ordering;
 pub use ordering::compare;
@@ -189,32 +191,6 @@ pub fn exists(input: &str, key: &str) -> Result<bool, Error> {
         b'"' => Ok(serde_json::from_str::<String>(raw)? == key),
         _ => Ok(false),
     }
-}
-
-/// PostgreSQL treats an unquoted run of alphanumerics, underscores
-/// and non-ASCII bytes as a single token. Recover that range only on
-/// the syntax error path, using the parser's byte position on its line.
-pub fn invalid_token(input: &str) -> Option<std::ops::Range<usize>> {
-    let error = serde_json::from_str::<&RawValue>(input).err()?;
-    let line = error.line().checked_sub(1)?;
-    let start = if line == 0 {
-        0
-    } else {
-        input.match_indices('\n').nth(line - 1)?.0 + 1
-    };
-    let bytes = input.as_bytes();
-    let at = start.checked_add(error.column().checked_sub(1)?)?;
-    let word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_' || !b.is_ascii();
-    if !word(bytes.get(at)?) {
-        return None;
-    }
-    let left = bytes[..at].iter().rposition(|b| !word(b)).map_or(0, |i| i + 1);
-    let right = bytes[at..].iter().position(|b| !word(b)).map_or(bytes.len(), |i| at + i);
-    let token = &input[left..right];
-    if matches!(token, "true" | "false" | "null") || token.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    Some(left..right)
 }
 
 /// A PostgreSQL json datum is validated text. In particular, an exponent
