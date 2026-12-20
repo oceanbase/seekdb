@@ -14,6 +14,7 @@
 
 //! INSTEAD OF receives a view tuple. Only the SQL run by the
 //! trigger function can turn that tuple into stored rows.
+mod join;
 use super::{Access, Target, Writer};
 use crate::rows::write::ReturnedRow;
 use crate::write::ViewCheck;
@@ -23,6 +24,7 @@ use executor::{ExecContext, ScanBounds, StatementWriter};
 use values::{Row, ScalarValue};
 
 pub(in crate::session) struct ViewRows<'a, 'tx, 'read> {
+    pub joined: Option<join::ActionRows>,
     pub writer: &'a mut Writer<'tx>,
     pub action: Option<&'a crate::rows::UpdateAction>,
     pub access: &'a Access<'read>,
@@ -49,6 +51,11 @@ impl ViewRows<'_, '_, '_> {
                 old.ok_or_else(sql_error::invalid_row)?,
                 new.ok_or_else(sql_error::invalid_row)?,
             );
+        }
+        if let Some(rows) = &mut self.joined {
+            let join = view.join.as_deref().ok_or_else(sql_error::invalid_row)?;
+            return rows.apply(writer, join, old.ok_or_else(sql_error::invalid_row)?,
+                new.ok_or_else(sql_error::invalid_row)?, self.control);
         }
         let Some(row) = writer.session.trigger_row(
             writer.tx,
@@ -139,6 +146,9 @@ impl StatementWriter for ViewRows<'_, '_, '_> {
         if let Some(row) = self.old {
             return consume(Row::from_values(row.to_vec()));
         }
+        if let Some(join) = view.join.as_deref() {
+            return join::visit(self.writer, join, self.control, consume);
+        }
         let resolver = self.access.resolver()?;
         let oid = view.metadata.id;
         let plan =
@@ -207,8 +217,12 @@ impl super::WritePlan {
             .checked_sub(width)
             .ok_or_else(sql_error::invalid_row)?;
         let (mutation, captured) = input.split_at(split);
+        let joined = if let Some(join) = view.join.as_deref().filter(|j| j.action.is_some()) {
+            if self.source.is_some() || action.is_some() || !captured.is_empty() { return Err(sql_error::unsupported()); }
+            Some(join::ActionRows::bind(writer, join, control)?)
+        } else { None };
         let mut rows = ViewRows {
-            writer,
+            joined, writer,
             access,
             action,
             checks: &self.target.checks,
@@ -217,7 +231,7 @@ impl super::WritePlan {
             old,
             captured,
         };
-        executor::execute_write_batch(
+        let counts = executor::execute_write_batch(
             &self.target.operation,
             mutation,
             &mut rows,
@@ -226,6 +240,7 @@ impl super::WritePlan {
             control,
             input_batch,
             |_, _| Ok(true),
-        )
+        )?;
+        Ok(rows.joined.map_or(counts, |j| (j.updated, j.updated)))
     }
 }

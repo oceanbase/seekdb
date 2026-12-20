@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod join;
 use super::{Ddl, Session};
 use crate::{
     rows::table_name,
@@ -127,6 +128,7 @@ impl Session {
         })?;
         let owner = resolver.relation(view)?.ok_or(catalog::Error::TableNotFound)?;
         let action = rule.action;
+        if !action.write_sources().is_empty() { return self.create_join_rule(ddl, rule, view); }
         let target = binding::write_target(action).ok_or_else(sql_error::unsupported)?;
         let dest = self.lookup_name(tx, (&target.source).into())?;
         let table = resolver.relation(dest)?.ok_or(catalog::Error::TableNotFound)?;

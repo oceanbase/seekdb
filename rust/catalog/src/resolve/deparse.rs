@@ -55,7 +55,8 @@ impl<'s> Resolver<'s, '_> {
             self.relation_label(owner.oid)?.ok_or(Error::InvalidCatalog)?
         } else {
             let ns = self.reader.require::<Namespace>(owner.relnamespace)?;
-            format!("{}.{}", quote(ns.nspname), quote(owner.relname))
+            let schema = if crate::temporary_schema(&ns.nspname) { "pg_temp".into() } else { ns.nspname };
+            format!("{}.{}", quote(schema), quote(owner.relname))
         };
         if rule.ev_action.starts_with("STMT ") {
             use crate::StatementAction::*;
@@ -145,6 +146,34 @@ impl<'s> Resolver<'s, '_> {
                 }
                 TriggerEvent::Delete => sql.push_str(&format!("DELETE FROM {relation}")),
                 _ => return Err(Error::InvalidCatalog),
+            }
+            let target_fields = fields.as_slice();
+            if let RuleOutput::Joined { source: other, key, fields } = &action.output {
+                let (id, old) = action.key.ok_or(Error::InvalidCatalog)?;
+                let attr = source.iter().find(|a| a.attnum as u64 == old).ok_or(Error::InvalidCatalog)?;
+                let input = self.relation_label(*other)?.ok_or(Error::InvalidCatalog)?;
+                let input_fields = self.reader.attributes(*other)?;
+                let column = |oid: Oid, id: u64| -> Result<(String, String)> {
+                    let (range, attrs) = if oid == *other { (&input, input_fields.as_slice()) } else { (&relation, target_fields) };
+                    let attr = attrs.iter().find(|a| a._id as u64 == id).ok_or(Error::InvalidCatalog)?;
+                    Ok((format!("{range}.{}", quote(attr.attname.clone())), attr.attname.clone()))
+                };
+                let left = dest(id)?;
+                let right = column(*other, *key)?.0;
+                sql.push_str(&format!("
+   FROM {input}
+  WHERE (({relation}.{left} = {right}) AND ({relation}.{left} = old.{}))", quote(attr.attname.clone())));
+                let terms = fields.iter().zip(&source).map(|(&(oid, id), output)| {
+                    let (mut term, name) = column(oid, id)?;
+                    if name != output.attname {
+                        term.push_str(&format!(" AS {}", quote(output.attname.clone())));
+                    }
+                    Ok(term)
+                }).collect::<Result<Vec<_>>>()?;
+                sql.push_str(&format!("
+  RETURNING {};", terms.join(",
+    ")));
+                return Ok(Some(sql));
             }
             if let Some((id, old)) = action.key {
                 let attr = source.iter().find(|a| a.attnum as u64 == old).ok_or(Error::InvalidCatalog)?;

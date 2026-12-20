@@ -95,6 +95,12 @@ impl CatalogEdit<'_> {
         let condition = crate::expression::store_expressions(&w.read.resolver(), owner.oid,
             action.condition.into_iter().collect(), &mut refs)?;
         self.lock_references(&refs)?;
+        if let crate::RuleOutput::Joined { source, .. } = &action.output {
+            let input = self.lock_relation_path(w.read.require::<Class>(*source)?, catalog_storage::ObjectLockMode::AccessShare)?;
+            if input.relkind != "r" || owner.relpersistence != "t" && input.relpersistence == "t" {
+                return Err(Error::UnsupportedView);
+            }
+        }
         let expanded = if action.output == crate::RuleOutput::Row {
             dest_fields.iter().filter(|a| a.attnum > 0 && a.attisdropped == 0).map(|a| a.attnum).collect()
         } else { Vec::new() };

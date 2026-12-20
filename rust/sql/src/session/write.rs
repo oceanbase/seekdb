@@ -1319,18 +1319,37 @@ impl Session {
             plan.run_rules(access, writer, target, control, pending, input, &mut rules)?;
         }
         let replaced = statement.as_ref().is_some_and(|rule| rule.instead && rule.condition.is_none());
-        let events = match (&writer.update_rule, plan.event()) {
-            (Some(rule), catalog::TriggerEvent::Delete) => StatementEvents::rule_update(target, rule),
-            _ => plan.events(target),
+        let joined = match target {
+            Target::View(view) => view.join.as_ref().and_then(|join| join.action.as_ref().map(|action| {
+                let updated: Vec<u64> = action.assignments.iter().map(|(i, _)| join.left.codec().columns()[*i].id).collect();
+                (join.left.clone(), updated)
+            })),
+            Target::Table(_) => None,
         };
-        if !replaced { after.begin(writer, target, &events, pending)?; }
+        let events = if let Some((table, updated)) = &joined {
+            writer.prepare_references(self.instance.catalog()?, table)?;
+            writer.transitions.bind(table, table, catalog::TriggerEvent::Update)?;
+            StatementEvents::update_columns(updated.clone())
+        } else {
+            match (&writer.update_rule, plan.event()) {
+                (Some(rule), catalog::TriggerEvent::Delete) => StatementEvents::rule_update(target, rule),
+                _ => plan.events(target),
+            }
+        };
+        if !replaced {
+            after.begin(writer, joined.as_ref().map_or(target, |(table, _)| Target::Table(table)), &events, pending)?;
+        }
         writer.merge = merging;
         let mut result = if merging {
             self.execute_merge(access, writer, control, pending, after, plan, relation.as_ref(), input, &events)?
         } else {
             self.execute_action(access, writer, control, pending, after, plan, relation.as_ref(), input, ActionRows::Write)?
         };
-        if !replaced { after.submit(writer, plan.target.table.destination(relation.as_ref())?, &events, pending)?; }
+        if !replaced {
+            let target = plan.target.table.destination(relation.as_ref())?;
+            if joined.is_some() { after.collect(writer, pending); }
+            after.submit(writer, joined.as_ref().map_or(target, |(table, _)| Target::Table(table)), &events, pending)?;
+        }
         if insert && (!rules.is_empty() || !plan.target.also.is_empty()) {
             // Each product query owns its statement triggers. INSERT's
             // original query runs first; UPDATE and DELETE run last.

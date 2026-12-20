@@ -31,7 +31,7 @@ mod tuple;
 pub(crate) use tuple::{regex_probe, bitmap_probe, path_probe, trigram_probe};
 pub(crate) mod write;
 mod views;
-pub(crate) use views::{bind_view_action, UpdateAction};
+pub(crate) use views::{bind_view_action, JoinedView, UpdateAction};
 pub(crate) mod references;
 mod recheck;
 pub(crate) use recheck::IndexRecheck;

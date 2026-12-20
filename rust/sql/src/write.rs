@@ -34,6 +34,7 @@ pub(crate) enum ModifyTarget<T> {
 }
 
 pub(crate) struct TriggerView {
+    pub join: Option<Box<crate::rows::JoinedView>>,
     pub also: Option<Box<AlsoRule>>,
     pub metadata: Table,
     pub name: String,

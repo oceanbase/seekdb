@@ -61,7 +61,11 @@ pub struct InsertField {
 }
 
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum RuleOutput<T = u64> { None, Row, Old, New, Columns(Vec<T>) }
+pub enum RuleOutput<T = u64> {
+    None, Row, Old, New, Columns(Vec<T>),
+    // Physical column identifiers are scoped by their owning relation.
+    Joined { source: Oid, key: u64, fields: Vec<(Oid, u64)> },
+}
 
 impl<T> RuleOutput<T> {
     pub(crate) fn map_fields<U>(self, field: impl Fn(T) -> Result<U>) -> Result<RuleOutput<U>> {
@@ -70,6 +74,7 @@ impl<T> RuleOutput<T> {
             Self::Row => RuleOutput::Row,
             Self::Old => RuleOutput::Old,
             Self::New => RuleOutput::New,
+            Self::Joined { source, key, fields } => RuleOutput::Joined { source, key, fields },
             Self::Columns(ids) => RuleOutput::Columns(ids.into_iter().map(field).collect::<Result<_>>()?),
         })
     }
@@ -167,6 +172,25 @@ impl StoredViewRule {
             Some((field(num)?, old.try_into()?))
         } else { None };
         let mut deps = InsertAction { target: stored.target, attributes, values: None }.dependencies(rule, &refs)?;
+        if let RuleOutput::Joined { source, key, fields } = &output {
+            if table_update || *source == stored.target || event != TriggerEvent::Update
+                || rule.is_instead == 0 || condition.is_some() || fields.is_empty()
+            { return Err(Error::InvalidCatalog); }
+            let left = reader.attributes(stored.target)?;
+            let right = reader.attributes(*source)?;
+            for &(oid, id) in fields.iter().chain(std::iter::once(&(*source, *key))) {
+                if oid != *source && oid != stored.target { return Err(Error::InvalidCatalog); }
+                let attrs = if oid == stored.target { &left } else { &right };
+                let attr = attrs.iter().find(|a| a._id as u64 == id && a.attisdropped == 0 && a.attnum > 0)
+                    .ok_or(Error::InvalidCatalog)?;
+                let edge = DependencyEdge {
+                    dependent: ObjectAddress::rule(rule.oid),
+                    referenced: ObjectAddress::column(oid, attr.attnum)?,
+                    kind: DependencyKind::Normal,
+                };
+                if !deps.contains(&edge) { deps.push(edge); }
+            }
+        }
         if let Some((_, old)) = stored.key {
             let edge = DependencyEdge {
                 dependent: ObjectAddress::rule(rule.oid),

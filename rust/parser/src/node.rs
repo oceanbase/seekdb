@@ -565,6 +565,10 @@ impl Node {
             .map(|item| (crate::query::assignment_target(item), crate::query::assignment_value(item)))
     }
 
+    pub fn write_sources(&self) -> &[Self] {
+        self.children.iter().find(|n| n.kind == Kind::WriteSources).map_or(&[], |n| n.children.as_slice())
+    }
+
     pub fn joined_write_target(&self) -> Option<crate::query::NamedTable<'_>> {
         if !matches!(self.kind, Kind::Update | Kind::Delete) || !self.children.iter().any(|n|
             n.kind == Kind::WriteSources || matches!(n.kind, Kind::AssignList | Kind::Where) && n.contains_subquery())

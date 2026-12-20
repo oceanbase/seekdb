@@ -410,6 +410,11 @@ impl Node {
         }
     }
 
+    pub fn joined_update(&self) -> Option<Update<'_>> {
+        self.joined_write_target()?;
+        (self.kind == Kind::Update).then_some(Update { syntax: self })
+    }
+
     pub fn as_update(&self) -> Option<Update<'_>> {
         if self.kind != Kind::Update
             || !self.children.iter().all(|node| {

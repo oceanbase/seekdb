@@ -14,6 +14,8 @@
 
 //! A stored view still exposes the columns it was defined with. Resolve each
 //! view's output independently so a rule can consume columns hidden by callers.
+mod join;
+pub(crate) use join::JoinedView;
 use super::{Access, Privileges, Relation};
 use crate::{write::{ModifyTarget, TriggerView, ViewCommand, WriteView}, WriteKind};
 use catalog::ResolvedRelation;
@@ -95,14 +97,17 @@ impl Access<'_> {
             other => (other, None),
         };
         let mut partial_trigger_set = false;
-        if rule.is_none() {
+        let joined = rule.as_ref().is_some_and(|r| matches!(r.output, catalog::RuleOutput::Joined { .. }));
+        if rule.is_none() || joined {
             let metadata = super::view_metadata(&view)?;
-            let triggers = view.trigger_descriptors(self.path, &metadata.columns)?;
+            let triggers = if joined { Vec::new() } else { view.trigger_descriptors(self.path, &metadata.columns)? };
             let instead = |t: &catalog::TriggerDescriptor| t.timing() == catalog::TriggerTiming::InsteadOf;
-            if triggers.iter().any(|t| instead(t) && t.fires_on(event)) {
+            if joined || triggers.iter().any(|t| instead(t) && t.fires_on(event)) {
+                let join = if matches!(kind, WriteKind::Update) { self.joined_view(&view, rule.as_ref())? } else { None };
+                if joined && join.is_none() { return Err(sql_error::unsupported()); }
                 let layout = sql_types::RowLayout::new(metadata.columns.iter().map(|c| c.column_type.clone()).collect());
                 let target = TriggerView {
-                    metadata, layout, triggers, also, name: view.name().table.into(),
+                    metadata, layout, triggers, join, also, name: view.name().table.into(),
                     defaults: view.view_defaults()?.into_iter().map(|expr| expr.map(Into::into)).collect(),
                 };
                 let mut route = ViewWrite {
@@ -112,7 +117,7 @@ impl Access<'_> {
                     views: Vec::new(),
                     actions: Vec::new(),
                 };
-                if matches!(kind, WriteKind::Update) {
+                if !joined && matches!(kind, WriteKind::Update) {
                     self.bind_update_rule(&view, &mut route)?;
                 }
                 return Ok(route);
