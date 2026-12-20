@@ -629,7 +629,9 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
                 scalar::regexp_replace(text_arg(input)?, text_arg(pattern)?, text_arg(replacement)?, flags)
                     .map(text).map_err(Into::into)
             }
-            (QuoteLiteral | QuoteLiteralAny, [value]) => Ok(text(quote_value(text_arg(value)?))),
+            (QuoteNullable | QuoteNullableAny, [value]) if value.is_null() => Ok(text("NULL")),
+            (QuoteLiteral | QuoteLiteralAny | QuoteNullable | QuoteNullableAny, [value]) =>
+                Ok(text(quote_value(text_arg(value)?))),
             (TypeOutput(ty), [value]) => scalar::type_output(value, ty).map(text).map_err(Into::into),
             (ConcatWs | Format, [first, ..]) if first.is_null() => Ok(ScalarValue::NULL),
             (ConcatWs, [separator, values @ ..]) => {

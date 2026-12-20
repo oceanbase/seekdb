@@ -280,6 +280,8 @@ pub enum SessionFunction {
     FunctionDefinition,
     QuoteLiteral,
     QuoteLiteralAny,
+    QuoteNullable,
+    QuoteNullableAny,
     OptionsToTable,
     FormatType,
     BaseType,

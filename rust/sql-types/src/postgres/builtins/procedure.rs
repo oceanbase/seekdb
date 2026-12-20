@@ -684,6 +684,8 @@ macro_rules! builtin_procedures {
             CONCAT_WS = 3059: concat_ws(TEXT, ANY) -> TEXT, variadic ANY, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ConcatWs);
             FORMAT_TEXT_ANY = 3539: format(TEXT, ANY) -> TEXT, variadic ANY, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Format);
             FORMAT_TEXT = 3540: format(TEXT) -> TEXT, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Format);
+            QUOTE_NULLABLE_TEXT = 1289: quote_nullable(TEXT) -> TEXT, null CalledOnNullInput, Immutable, Never, scalar(session), implementation Implementation::Session(SessionFunction::QuoteNullable);
+            QUOTE_NULLABLE_ANYELEMENT = 1290: quote_nullable(ANYELEMENT) -> TEXT, null CalledOnNullInput, Stable, Never, scalar(session), implementation Implementation::Session(SessionFunction::QuoteNullableAny);
             QUOTE_LITERAL_ANYELEMENT = 1285: quote_literal(ANYELEMENT) -> TEXT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::QuoteLiteralAny);
             QUOTE_LITERAL_TEXT = 1283: quote_literal(TEXT) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::QuoteLiteral);
             PG_OPTIONS_TO_TABLE = 2289: pg_options_to_table(TEXT_ARRAY) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::OptionsToTable);

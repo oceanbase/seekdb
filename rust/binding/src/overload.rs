@@ -1760,6 +1760,7 @@ fn apply_signature(
                 }
                 if matches!(proc.implementation, Implementation::Session(
                     sql_types::postgres::routines::SessionFunction::QuoteLiteralAny
+                    | sql_types::postgres::routines::SessionFunction::QuoteNullableAny
                 )) {
                     return coerce(catalog, value, Oid::TEXT.sql_type(), Coercion::Assignment);
                 }
