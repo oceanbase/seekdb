@@ -340,6 +340,19 @@ fn partition_constant(key:&Expr, partition:&[Expr], filters:&[Predicate]) -> boo
     })
 }
 
+// Preserve input slots while projecting the dependent values from one
+// representative row. They never participate in comparisons or hashing.
+fn remove_dependent_keys(aggregates: &mut [AggregateExpr], keys: &mut Vec<PhysicalSortKey>, dependent: &[usize]) {
+    for expr in aggregates {
+        if let AggregateExpr::GroupKey(slot) = expr {
+            if dependent.contains(&slot.0) {
+                *expr = AggregateExpr::Dependent(*slot);
+            }
+        }
+    }
+    keys.retain(|key| !dependent.contains(&key.slot.0));
+}
+
 fn matching_order(available: &[PhysicalSortKey], requested: &[PhysicalSortKey]) -> usize {
     available.iter().zip(requested).take_while(|(a, b)|
         a.slot == b.slot && a.descending == b.descending && a.nulls_first == b.nulls_first
@@ -493,8 +506,10 @@ pub(super) fn project_with_probes<'sql, T, I>(
         None => query.projection.iter().map(|t| &t.expression).collect(),
     };
     let target_count = targets.len();
+    let retained = slot_expressions[..group_keys.len()].iter().enumerate()
+        .filter_map(|(i,e)| (!query.dependent_keys.contains(&i)).then_some(*e)).collect::<Vec<_>>();
     let chosen = if query.presort_aggregates && query.group_sets.is_empty() {
-        aggregate_order::choose(&targets, &slot_expressions[..group_keys.len()])
+        aggregate_order::choose(&targets, &retained)
     } else { Vec::new() };
     let mut aggregate_order = chosen.as_slice();
     // A shared sort key is needed if any consumer accepts the row. One
@@ -661,7 +676,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         }
                     }
                     let presorted = query.presort_aggregates && query.group_sets.is_empty()
-                        && aggregate_order::request(aggregate, &slot_expressions[..group_keys.len()])
+                        && aggregate_order::request(aggregate, &retained)
                             .is_some_and(|order| chosen.starts_with(&order));
                     if presorted && !aggregate.distinct {
                         order.clear();
@@ -704,7 +719,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     && distinct_order.is_none() && aggregate.order.iter()
                         .all(|key| key.comparison == sql_types::query::SortComparison::Default);
                 let presorted = query.presort_aggregates && query.group_sets.is_empty()
-                    && aggregate_order::request(aggregate, &slot_expressions[..group_keys.len()])
+                    && aggregate_order::request(aggregate, &retained)
                         .is_some_and(|order| chosen.starts_with(&order));
                 if (aggregate.distinct || (!aggregate.order.is_empty() && !presorted))
                     && !presorted_count && !matches!(kind,
@@ -880,7 +895,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                                 order.push(PhysicalSortKey { comparison: Default::default(), slot,
                                     descending: false, nulls_first: false });
                             }
-                        } else if !aggregate.distinct {
+                        } else if !aggregate.distinct && !presorted {
                             for key in &aggregate.order {
                                 let slot = scalar::InputSlot(slots.len());
                                 let expr = lowering.expression(&key.expression)?;
@@ -1225,6 +1240,11 @@ pub(super) fn project_with_probes<'sql, T, I>(
     } else if !path.is_empty() {
         group_keys.sort_by_key(|key| path.iter().position(|e| e == slot_expressions[key.slot.0]).unwrap_or(usize::MAX));
     }
+    if !query.hash_group && !query.dependent_keys.is_empty() && query.group_sets.is_empty()
+        && !aggregates.iter().any(|a| matches!(a, AggregateExpr::Grouping(_) | AggregateExpr::OrderedSet(_)))
+    {
+        remove_dependent_keys(&mut aggregates, &mut group_keys, &query.dependent_keys);
+    }
     let mut group_order = group_keys.clone();
     // Sort within each group so DISTINCT needs just the previous value,
     // leaving the full stream intact for ordinary aggregates.
@@ -1337,16 +1357,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             if hashed && !query.dependent_keys.is_empty()
                 && !aggregates.iter().any(|a| matches!(a, AggregateExpr::Grouping(_) | AggregateExpr::OrderedSet(_)))
             {
-                // Preserve input slots. Dependent values are projected from a
-                // representative row, never compared or hashed as group keys.
-                for expr in &mut aggregates {
-                    if let AggregateExpr::GroupKey(slot) = expr {
-                        if query.dependent_keys.contains(&slot.0) {
-                            *expr = AggregateExpr::Dependent(*slot);
-                        }
-                    }
-                }
-                group_keys.retain(|key| !query.dependent_keys.contains(&key.slot.0));
+                remove_dependent_keys(&mut aggregates, &mut group_keys, &query.dependent_keys);
             }
             let mut presorted = group_presorted;
             if !hashed && !ordered_groups && sets.is_empty() && !query.distinct && post_group.is_none()

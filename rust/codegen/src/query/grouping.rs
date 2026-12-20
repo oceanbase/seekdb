@@ -119,7 +119,7 @@ pub(super) fn reduce<C: PlanCatalog>(
         _ => return Ok(()),
     }
     if drop.len() < vars.len() {
-        spec.hash_group = true;
+        spec.hash_group = catalog.hash_aggregation_enabled();
         spec.dependent_keys = drop;
     }
     Ok(())
@@ -205,6 +205,25 @@ fn simple_keys(spec: &ProjectionSpec<'_>) -> Option<Vec<Expr>> {
             column(e).map(|_| e.clone())
         })
         .collect()
+}
+
+/// An inner merge emits equal values on both sides. Retain the first
+/// syntactic representative of a group, even if it is on the right.
+pub(super) fn merge_order(spec: &mut ProjectionSpec<'_>, pairs: Vec<(Expr, Expr)>) {
+    let Some(groups) = simple_keys(spec) else {
+        return;
+    };
+    for (lhs, rhs) in pairs {
+        let mut matching = groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| **g == lhs || **g == rhs);
+        let Some((_, key)) = matching.next() else {
+            break;
+        };
+        spec.group_path.push(key.clone());
+        spec.dependent_keys.extend(matching.map(|(i, _)| i));
+    }
 }
 
 pub(super) fn derived_path(node: &LogicalPlan<'_>, spec: &mut ProjectionSpec<'_>) {
@@ -334,7 +353,7 @@ pub(super) fn indexed_path<C: PlanCatalog>(
     }
     // A leading ORDER BY on plain group columns determines the order
     // of the group comparisons. Perform the sort once, below aggregation.
-    if !spec.order.is_empty() {
+    if !spec.order.is_empty() && spec.dependent_keys.is_empty() {
         let requested = spec
             .order
             .iter()

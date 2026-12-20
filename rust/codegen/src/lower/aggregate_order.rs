@@ -38,7 +38,7 @@ fn plain_input(expr: &Expr) -> Option<&Expr> {
 pub(super) fn request(agg: &Aggregate, groups: &[&Expr]) -> Option<Vec<SortKey>> {
     let oid = agg.function?.oid;
     if procedure::ordered_set(oid).is_some()
-        || matches!(oid, procedure::ARRAY_AGG | procedure::ARRAY_AGG_ARRAY)
+        || (agg.distinct && matches!(oid, procedure::ARRAY_AGG | procedure::ARRAY_AGG_ARRAY))
         || procedure::json_aggregate(oid).is_some()
     {
         return None;

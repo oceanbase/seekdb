@@ -71,7 +71,7 @@ impl Labels {
     ) -> Option<Self> {
         let group = q.grouping.as_ref()?;
         if group.keys.is_empty()
-            || (group.keys.len() < 2 && q.having.is_empty())
+            || (group.keys.len() < 2 && q.having.is_empty() && q.filter.is_empty())
             || !group.sets.is_empty()
             || (verbose && q.filter.is_empty())
             || (!q.filter.is_empty()
@@ -410,6 +410,25 @@ impl Labels {
             return None;
         }
         let mut source = &**input;
+        let sort = if let Node::Sort {
+            keys,
+            presorted,
+            input,
+            ..
+        } = source
+        {
+            source = input;
+            Some((keys, *presorted))
+        } else {
+            None
+        };
+        let projection = match source {
+            Node::Projection {
+                expressions: plan::Projection::Expressions { items, .. },
+                ..
+            } => Some(items),
+            _ => None,
+        };
         while let Node::Projection { input, .. } = source {
             source = input;
         }
@@ -433,6 +452,7 @@ impl Labels {
             .collect::<Option<Vec<_>>>()?;
         let mut inputs = Vec::new();
         let mut labels = Vec::new();
+        let mut fields = Vec::new();
         for (i, child) in [outer.as_ref(), &rhs.root].into_iter().enumerate() {
             let range = &self.ranges[i];
             let (scan, sort) = match child {
@@ -456,6 +476,16 @@ impl Labels {
                     quote(String::from_utf8(col.name.clone()).ok()?)
                 ))
             };
+            for slot in 0..relation.table.codec().columns().len() {
+                fields.push(name(scalar::InputSlot(slot))?);
+            }
+            // The left layout can include system columns after the stored
+            // fields. Count them before looking up a right-side projection.
+            if i == 0 {
+                if let Node::Sort { input_layout, .. } = child {
+                    fields.resize(input_layout.len(), String::new());
+                }
+            }
             labels.push(
                 pairs
                     .iter()
@@ -485,6 +515,18 @@ impl Labels {
                 "        "
             };
             inputs.push(format!("{pad}->  {}", range.path(access, scan, false)?));
+            if matches!(
+                scan,
+                Node::Scan {
+                    access: plan::ScanAccess::Table(_),
+                    ..
+                }
+            ) && access
+                .settings
+                .is_some_and(|(_, s)| !s.boolean(variables::Key::EnableSeqscan))
+            {
+                inputs.push(format!("{pad}      Disabled: true"));
+            }
         }
         let terms = labels[0]
             .iter()
@@ -499,10 +541,46 @@ impl Labels {
         let mut lines = vec![
             kind.to_owned(),
             format!("  Group Key: {}", groups.join(", ")),
-            "  ->  Merge Join".to_owned(),
-            format!("        Merge Cond: ({})", terms.join(" AND ")),
         ];
-        lines.extend(inputs);
+        let pad = if let Some((keys, prefix)) = sort {
+            let names = keys
+                .iter()
+                .map(|k| {
+                    let slot = match projection {
+                        Some(items) => match items.get(k.slot.0)? {
+                            plan::ProjectionItem::Forward(slot) => slot.0,
+                            _ => return None,
+                        },
+                        None => k.slot.0,
+                    };
+                    fields.get(slot).cloned()
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let kind = if prefix > 0 {
+                "Incremental Sort"
+            } else {
+                "Sort"
+            };
+            lines.push(format!("  ->  {kind}"));
+            lines.push(format!("        Sort Key: {}", names.join(", ")));
+            if prefix > 0 {
+                lines.push(format!(
+                    "        Presorted Key: {}",
+                    names.get(..prefix)?.join(", ")
+                ));
+            }
+            "      "
+        } else {
+            ""
+        };
+        let cond = if terms.len() == 1 {
+            terms[0].clone()
+        } else {
+            format!("({})", terms.join(" AND "))
+        };
+        lines.push(format!("{pad}  ->  Merge Join"));
+        lines.push(format!("{pad}        Merge Cond: {cond}"));
+        lines.extend(inputs.into_iter().map(|line| format!("{pad}{line}")));
         Some(lines)
     }
 
@@ -582,6 +660,15 @@ impl Labels {
                 } else {
                     "Sort"
                 };
+                // Functional dependencies and aggregate-local ordering can
+                // introduce additional physical keys after binding.
+                let physical;
+                let names = if keys.iter().any(|k| k.slot.0 >= names.len()) {
+                    physical = super::ordered::input_names(access, input, keys)?;
+                    &physical
+                } else {
+                    names
+                };
                 lines.push(format!("  ->  {kind}"));
                 lines.push(format!(
                     "        Sort Key: {}",
@@ -609,15 +696,46 @@ impl Labels {
             }
             scan = input;
         }
-        if self.index_condition.is_some()
-            && !matches!(scan, Node::Scan {
-            access: plan::ScanAccess::Secondary { key: plan::IndexSearch::Tuple(t), .. }, ..
-        } if t.comparison == query::Comparison::Lt)
-        {
-            return None;
-        }
-        let name =
-            self.ranges[0].scan_path(access, scan, self.verbose, self.index_condition.is_some())?;
+        let name = if self.index_condition.is_some() {
+            if let Node::Filter { input, predicates } = scan {
+                if predicates.len() != 1 {
+                    return None;
+                }
+                scan = input;
+            }
+            match scan {
+                Node::Scan {
+                    table,
+                    access:
+                        plan::ScanAccess::Secondary {
+                            index,
+                            key: plan::IndexSearch::SignedRange { .. },
+                        },
+                } => {
+                    let binding = access.binding(table).ok()?;
+                    let (_, leaf) = binding.leaves().next()?;
+                    let index = leaf.indexes().iter().find(|i| i.oid == *index)?;
+                    let name = quote(String::from_utf8(index.name.clone()).ok()?);
+                    format!(
+                        "Index Scan using {name} on {}",
+                        self.ranges[0].relation(access, table, self.verbose)?
+                    )
+                }
+                Node::Scan {
+                    access:
+                        plan::ScanAccess::Secondary {
+                            key: plan::IndexSearch::Tuple(t),
+                            ..
+                        },
+                    ..
+                } if t.comparison == query::Comparison::Lt => {
+                    self.ranges[0].scan_path(access, scan, self.verbose, true)?
+                }
+                _ => return None,
+            }
+        } else {
+            self.ranges[0].path(access, scan, self.verbose)?
+        };
         lines.push(format!("{pad}->  {name}"));
         if self.verbose {
             lines.push(format!("{pad}      Output: {}", self.outputs.join(", ")));

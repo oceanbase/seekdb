@@ -218,7 +218,9 @@ fn input_name(access: &Access<'_>, node: &Node, mut index: usize) -> Option<Stri
         }
         child = input;
     }
-    let binding = access.binding(super::base(child)?).ok()?;
+    while let Node::Filter { input, .. } = child { child = input; }
+    let Node::Scan { table, .. } = child else { return None };
+    let binding = access.binding(table).ok()?;
     let name = &binding.table.codec().columns().get(index)?.name;
     Some(quote(String::from_utf8(name.clone()).ok()?))
 }

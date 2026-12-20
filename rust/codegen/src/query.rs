@@ -342,7 +342,7 @@ fn join_tree<C: PlanCatalog>(
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
     base: usize, output_columns: &mut Vec<sql_types::ColumnDesc>, first_row: bool, grouped:bool, mut window: Option<&mut window_join::Request>,
-    mut merge_order: Option<&mut Vec<query::Expr>>,
+    mut merge_order: Option<&mut Vec<(query::Expr, query::Expr)>>,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
     if matches!(node, LogicalPlan::OneRow) {
         return Ok((PhysicalNode::OneRow, Vec::new(), Vec::new()));
@@ -558,7 +558,7 @@ fn join_tree<C: PlanCatalog>(
                 .map(|(outer, inner)| JoinMethod::RecordHash { outer, inner });
         }
         if let Some(order) = merge_order.take() {
-            if kind == query::JoinKind::Inner && exists.is_empty() && !lateral && conditions.len() > 1 {
+            if kind == query::JoinKind::Inner && exists.is_empty() && !lateral && !conditions.is_empty() {
                 if let Some(chosen) = merge_group::bind(catalog, &mut root, &slots[0], &projected,
                     &mut inner, &conditions, order)? {
                     method = Some(chosen);
@@ -985,6 +985,13 @@ fn generate_input<'sql, C: PlanCatalog>(
         spec.filter = predicates;
         node = *input;
     }
+    if !catalog.hash_aggregation_enabled() && matches!(node, LogicalPlan::Scan { .. })
+        && spec.group_keys.len() > 1 && spec.group_sets.is_empty() && !spec.order.is_empty()
+        && spec.group_parameters.is_empty() && spec.projection.iter().all(|t| matches!(
+            t.expression, query::Expr::Column(_) | query::Expr::Aggregate(_)))
+    {
+        grouping::reduce(&node, catalog, &mut spec)?;
+    }
     if matches!(node, LogicalPlan::Scan { .. }) && !spec.having.is_empty() {
         grouping::restrict(catalog, &mut spec)?;
     }
@@ -1199,10 +1206,12 @@ fn generate_input<'sql, C: PlanCatalog>(
                     && spec.filter.is_empty() && target.is_none();
                 let mut window = window_join::request(&node, &spec, limit, catalog)?;
                 let methods = catalog.join_methods();
+                let mut path = Vec::new();
                 let ordered = !spec.group_keys.is_empty() && spec.group_sets.is_empty() && !spec.hash_group
                     && methods.merge && !methods.hash && !methods.nested_loop && window.is_none();
                 let result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, 0, &mut Vec::new(), startup,
-                    !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut spec.group_path))?;
+                    !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path))?;
+                if !path.is_empty() { grouping::merge_order(&mut spec, path); }
                 spec.window_presorted = window.is_some_and(|request| request.ordered);
                 result
             };

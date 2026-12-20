@@ -68,7 +68,7 @@ pub(super) fn bind<C: PlanCatalog>(
     columns: &[ColumnDesc],
     inner: &mut Input<C::Table, C::Index>,
     conditions: &[Predicate],
-    order: &mut Vec<Expr>,
+    order: &mut Vec<(Expr, Expr)>,
 ) -> Result<Option<JoinMethod>, C::Error> {
     let Node::Scan {
         table: left,
@@ -104,7 +104,12 @@ pub(super) fn bind<C: PlanCatalog>(
         left_ids.push(l.0);
         right_ids.push(r);
         keys.push((InputSlot(a), InputSlot(b)));
-        terms.push(Expr::Column(ColumnRef::Column(var)));
+        let lhs = Expr::Column(ColumnRef::Column(var));
+        let Predicate::Compare { left, right, .. } = predicate else {
+            return Ok(None);
+        };
+        let rhs = if left == &lhs { right } else { left };
+        terms.push((lhs, rhs.clone()));
     }
     let mut prefix = 0;
     if catalog.index_scans_enabled() {
