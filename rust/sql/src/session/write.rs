@@ -129,17 +129,62 @@ pub(super) fn returning_labels(
     Ok(labels)
 }
 
-fn guard_image(expr: query::Expr, slot: usize) -> query::Expr {
+fn image_flag(slot: usize) -> query::Expr {
     let flag = query::Var {
         relation: query::RelationIndex(0),
         identity: query::ColumnIdentity::Output(query::OutputOrdinal(slot)),
         column_type: sql_types::ColumnDesc { sql_type: sql_types::Oid::INT4.sql_type(), nullable: true },
         generated: false, width: catalog_types::ColumnWidth::Default,
     };
+    query::Expr::Column(query::ColumnRef::Column(flag))
+}
+
+fn guard_image(expr: query::Expr, slot: usize) -> query::Expr {
     query::Expr::Call {
         function: query::Function::NullExtend, sql: None, return_type: expr.return_type().clone(),
-        operands: Box::new([query::Expr::Column(query::ColumnRef::Column(flag)), expr]), nullable: true,
+        operands: Box::new([image_flag(slot), expr]), nullable: true,
     }
+}
+
+// A row constructor with NULL fields is still a non-NULL composite.
+// Guard the whole version at its point of use, before casts or predicates.
+fn guard_records(
+    expr: &mut query::Expr, depth: usize,
+    presence: &impl Fn(query::RelationIndex) -> Option<query::Expr>,
+) {
+    use query::{Expr, Function};
+    if let Expr::Call { function: Function::WholeRow(relation, levels), .. } = expr {
+        if *levels == depth {
+            if let Some(flag) = presence(*relation) {
+                let row = std::mem::replace(expr, Expr::Null);
+                *expr = Expr::Call {
+                    function: Function::NullExtend, sql: None, return_type: row.return_type().clone(),
+                    operands: Box::new([flag, row]), nullable: true,
+                };
+            }
+        }
+    } else {
+        expr.for_each_child_mut(|child| guard_records(child, depth, presence));
+    }
+}
+
+fn guard_query_records(query: &mut query::Query<'_>, depth: usize, versions: &[usize]) {
+    let guard = |expr: &mut query::Expr| guard_records(expr, depth, &|relation| {
+        if !versions.contains(&relation.0) { return None; }
+        let value = query::ColumnRef::Column(query::Var {
+            relation, identity: query::ColumnIdentity::Catalog(query::CatalogColumnId(catalog::TABLE_OID_COLUMN)),
+            column_type: sql_types::ColumnDesc::new(sql_types::Oid::OID.sql_type(), true),
+            generated: false, width: catalog_types::ColumnWidth::Default,
+        });
+        Some(if depth == 0 { query::Expr::Column(value) }
+            else { query::Expr::OuterColumn { levels: depth, value } })
+    });
+    for item in &mut query.projection { guard(&mut item.expression); }
+    for key in &mut query.order { guard(&mut key.expression); }
+    for test in query.filter.iter_mut().chain(&mut query.having) {
+        test.for_each_child_mut(guard);
+    }
+    for child in &mut query.subqueries { guard_query_records(child, depth + 1, versions); }
 }
 
 /// Translate output fields of nested views to the final base-row image.
@@ -222,6 +267,12 @@ impl Returning {
             .filter_map(|table| table.returning_image()).collect::<Vec<_>>();
         let version = |alias: &[u8]| images.iter().find(|(name, _)| *name == alias).map(|(_, new)| usize::from(*new));
         let mut analyzed = crate::select::analyze_select(access.resolver()?, b"", query, purpose, || Ok(access))?;
+        if analyzed.query.projection.is_empty() {
+            let start = query.node.as_query().and_then(|q| q.projections().next())
+                .map(|p| p.expression().as_node().span().start).ok_or_else(sql_error::syntax)?;
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                "RETURNING must have at least one column").at_offset(start).into());
+        }
         // RETURNING expressions run on captured row images. Lift singleton
         // subqueries before planning so the scan planner never has to reopen
         // an outer image inside a nested VALUES relation.
@@ -233,6 +284,10 @@ impl Returning {
                     target.expression = expr;
                 }
                 analyzed.query.subqueries.clear();
+            } else {
+                let versions = analyzed.query.relations.iter().enumerate().filter_map(|(i, source)|
+                    version(source.visible_name()).map(|_| i)).collect::<Vec<_>>();
+                guard_query_records(&mut analyzed.query, 0, &versions);
             }
         }
         slots.extend([catalog::XMIN_COLUMN, catalog::TABLE_OID_COLUMN, catalog::CTID_COLUMN]);
@@ -333,8 +388,8 @@ impl Returning {
                     Some(capture_column(var, &mut captured, inputs, target_width))
                 });
                 slots.resize(target_width + captured.len(), 0);
-                if let Some(slot) = whole {
-                    expression = guard_image(expression, slot);
+                if !images.is_empty() {
+                    guard_records(&mut expression, 0, &|relation| Some(image_flag(presence(relation)?)));
                 }
                 expressions.push(codegen::row_expression(&expression, &slots)?);
             }

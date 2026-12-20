@@ -444,7 +444,16 @@ impl Query<'_> {
             if expr.contains_aggregate() || expr.contains_window() || expr.contains_set_returning_call() {
                 return None;
             }
+            // The composite itself carries a scope, independently of
+            // its field references (even a zero-column row has one).
+            fn rebase_records(expr: &mut Expr, local: &mut bool) {
+                if let Expr::Call { function: super::Function::WholeRow(_, levels), .. } = expr {
+                    if *levels == 0 { *local = true; } else { *levels -= 1; }
+                }
+                expr.for_each_child_mut(|child| rebase_records(child, local));
+            }
             let mut local = false;
+            rebase_records(&mut expr, &mut local);
             expr.substitute_columns(&mut |var, levels| {
                 local |= levels == 0;
                 let value = ColumnRef::Column(var);
