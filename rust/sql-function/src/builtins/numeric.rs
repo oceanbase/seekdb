@@ -529,3 +529,39 @@ pub(crate) fn numeric_math(call: &FunctionCall<'_>) -> Result<ScalarValue, Funct
     }
     numeric_result(result)
 }
+
+pub fn numeric_series(arguments: &[ScalarValue]) -> Result<crate::SetRows, FunctionError> {
+    let invalid = |message: String| {
+        FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::INVALID_PARAMETER_VALUE, message,
+        )))
+    };
+    let finite = |value: &ScalarValue, name: &str| {
+        let value = value.as_decimal()?.ok_or(FunctionError::TypeMismatch)?;
+        if !value.is_finite() {
+            let kind = if value.is_nan() { "NaN" } else { "infinity" };
+            return Err(invalid(format!("{name} cannot be {kind}")));
+        }
+        Ok(value.clone())
+    };
+    let [start, end, rest @ ..] = arguments else {
+        return Err(FunctionError::InvalidProgram);
+    };
+    let start = finite(start, "start value")?;
+    let end = finite(end, "stop value")?;
+    let step = match rest {
+        [] => Decimal::from_integer(1),
+        [value] => finite(value, "step size")?,
+        _ => return Err(FunctionError::InvalidProgram),
+    };
+    if step.is_zero() {
+        return Err(invalid("step size cannot equal zero".into()));
+    }
+    let descending = step.is_negative();
+    let ty = Oid::NUMERIC.sql_type();
+    // Overflow on the next step necessarily crosses the finite stop value.
+    let rows = std::iter::successors(Some(start), move |x| x.add(&step, &ty).ok())
+        .take_while(move |x| if descending { x.compare(&end).is_ge() } else { x.compare(&end).is_le() })
+        .map(|x| Ok(vec![ScalarValue::decimal(x)?]));
+    Ok(Box::new(rows))
+}

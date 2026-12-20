@@ -1335,6 +1335,9 @@ impl ExecutionServices for Calls<'_> {
 
     fn call_set(&self, function: SessionFunction, arguments: &[ScalarValue])
         -> Result<sql_function::SetRows, FunctionError> {
+        if let SessionFunction::NumericSeries = function {
+            return sql_function::numeric_series(arguments);
+        }
         if let SessionFunction::TimestampSeries { zoned } = function {
             let clock = zoned.then(|| Box::new(self.clock.clone()) as Box<dyn values::TimestampTimeZone>);
             return sql_function::timestamp_series(arguments, clock);
