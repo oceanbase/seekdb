@@ -220,6 +220,7 @@ pub enum SessionFunction {
     ObjectDescription,
     ColumnDescription,
     ReadBinaryFile,
+    RelationSize,
     TableSize,
     CurrentTid,
     RelationFilenode,

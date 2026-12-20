@@ -80,6 +80,27 @@ impl Policy {
         self.strategies.get(slot).is_some_and(Option::is_some)
     }
 
+    pub fn heap_field(&self, slot: usize, raw: &[u8]) -> Option<(usize, usize)> {
+        let mut bytes = raw;
+        if self.applies(slot) {
+            if let Some(encoded) = raw.strip_prefix(MAGIC) {
+                let (&flags, data) = encoded.split_first()?;
+                match flags {
+                    EXTERNAL | EXTERNAL_COMPRESSED => return Some((POINTER, 1)),
+                    COMPRESSED => return Some((data.len() + 4, 4)),
+                    RAW | NATIVE_TEXT => bytes = data,
+                    _ => return None,
+                }
+            }
+        }
+        let plain = self.strategies.get(slot) == Some(&Some(StorageStrategy::Plain));
+        Some(if bytes.len() <= 126 && !plain {
+            (bytes.len() + 1, 1)
+        } else {
+            (bytes.len() + 4, 4)
+        })
+    }
+
     pub fn pack(
         &self,
         values: &[ScalarValue],
@@ -112,7 +133,15 @@ impl Policy {
                 .ok_or(Error::InvalidRow)?;
             let width = data.len() + if data.len() <= 126 { 1 } else { 4 };
             size += width;
-            if value.is_native_text() && layout.column(slot).ok_or(Error::InvalidRow)?.sql_type.base_type().oid() == Oid::TEXT {
+            if value.is_native_text()
+                && layout
+                    .column(slot)
+                    .ok_or(Error::InvalidRow)?
+                    .sql_type
+                    .base_type()
+                    .oid()
+                    == Oid::TEXT
+            {
                 result.resize_with(values.len(), || None);
                 result[slot] = Some([MAGIC, &[NATIVE_TEXT], data].concat());
                 continue;

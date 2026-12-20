@@ -30,7 +30,19 @@ impl Resolver<'_, '_> {
             .into_iter()
             .find(|row| row.reltoastrelid == class.oid)
             .ok_or(Error::InvalidCatalog)?;
-        let schema = self.reader.column_schema(&owner)?;
+        self.visit_heap(&owner, |codec, key, image| {
+            codec
+                .visit_external(image, |field, data| visit(key, field, data))
+                .map_err(|_| Error::InvalidCatalog)
+        })
+    }
+
+    fn visit_heap(
+        self,
+        owner: &Class,
+        mut visit: impl FnMut(&row_store::RowCodec, &[u8], &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let schema = self.reader.column_schema(owner)?;
         let codec = row_store::RowCodec::new(schema).map_err(|_| Error::InvalidCatalog)?;
         let rows = self.reader.snapshot.scan(
             owner.root(self.reader.db)?,
@@ -43,11 +55,59 @@ impl Resolver<'_, '_> {
         )?;
         for row in rows {
             let (key, image) = row?;
-            codec
-                .visit_external(&image, |field, data| visit(&key, field, data))
-                .map_err(|_| Error::InvalidCatalog)?;
+            visit(&codec, &key, &image)?;
         }
         Ok(())
+    }
+
+    /// Size of the PostgreSQL main fork in the calling snapshot. Pack
+    /// the stored widths into 8 KiB pages with line pointers and the
+    /// relation's fillfactor. This counts the logical heap, not LSM
+    /// compaction files shared by multiple row versions.
+    pub fn relation_size(self, oid: Oid) -> Result<Option<u64>> {
+        let Some(class) = self.reader.get::<Class>(oid)? else {
+            return Ok(None);
+        };
+        if !matches!(class.relkind.as_str(), "r" | "m") || oid < Oid(crate::FIRST) {
+            return self.table_size(oid);
+        }
+        const BLOCK: usize = 8192;
+        const PAGE_HEADER: usize = 24;
+        const ITEM: usize = 4;
+        const MAX_TUPLE: usize = BLOCK - PAGE_HEADER - ITEM;
+        const NEAR_EMPTY: usize = MAX_TUPLE - ((BLOCK - PAGE_HEADER) / (24 + ITEM) / 8) * ITEM;
+        let factor = class
+            .reloptions
+            .as_deref()
+            .and_then(|options| {
+                options
+                    .trim_matches(['{', '}'])
+                    .split(',')
+                    .find_map(|s| s.strip_prefix("fillfactor="))
+            })
+            .map(str::parse::<usize>)
+            .transpose()
+            .map_err(|_| Error::InvalidCatalog)?
+            .unwrap_or(100);
+        let reserve = BLOCK * (100 - factor.min(100)) / 100;
+        let mut pages = 0u64;
+        let mut free = 0usize;
+        self.visit_heap(&class, |codec, _, image| {
+            let size = codec
+                .heap_tuple_bytes(image)
+                .map_err(|_| Error::InvalidCatalog)?;
+            // Retain room for updates except on nearly empty pages or
+            // when a large tuple could not otherwise fit on any page.
+            let needed = (size + reserve).min(NEAR_EMPTY).max(size);
+            if free < needed + ITEM {
+                let added = (size + ITEM).div_ceil(BLOCK - PAGE_HEADER);
+                pages += added as u64;
+                free = (BLOCK - PAGE_HEADER) * added;
+            }
+            free -= size + ITEM;
+            Ok(())
+        })?;
+        Ok(Some(pages * BLOCK as u64))
     }
 
     pub(super) fn toast_size(self, class: &Class) -> Result<Option<u64>> {

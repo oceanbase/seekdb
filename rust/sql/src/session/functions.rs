@@ -683,6 +683,25 @@ Ok(self.access.resolver()?
                 .map_or(ScalarValue::NULL, |relation| ScalarValue::bigint(relation.into())))
             }
             (CurrentTid, [name, tid]) => self.current_tid(text_arg(name)?, tid),
+            (RelationSize, [id, rest @ ..]) => {
+                let resolver = self.access.resolver()?;
+                let oid = oid_arg(id)?;
+                let fork = rest.first().map(text_arg).transpose()?.unwrap_or("main");
+                let bytes = if fork == "main" {
+                    resolver.relation_size(oid)?
+                } else if resolver.table_size(oid)?.is_none() {
+                    None
+                } else if matches!(fork, "vm" | "fsm" | "init") {
+                    // The tablet has no separately allocated free-space,
+                    // visibility map or unlogged initialization fork.
+                    Some(0)
+                } else {
+                    let mut error = Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "invalid fork name");
+                    error.hint = Some(r#"Valid fork names are "main", "fsm", "vm", and "init"."#.into());
+                    return Err(error.into());
+                };
+                Ok(bytes.map_or(ScalarValue::NULL, |n| ScalarValue::bigint(n as i64)))
+            }
             (TableSize, [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 Ok(self.access.resolver()?.table_size(Oid(id as u32))?
                 .map_or(ScalarValue::NULL, |bytes| ScalarValue::bigint(bytes as i64)))

@@ -483,6 +483,39 @@ impl RowCodec {
         Ok((Row::from_values(values), writer))
     }
 
+    /// PostgreSQL tuple width for the visible row image. The primary key
+    /// travels separately in storage but occupies its declared heap slot.
+    pub fn heap_tuple_bytes(&self, image: &[u8]) -> Result<usize, Error> {
+        let mut widths = vec![None; self.columns.len()];
+        self.visit_values(image, None, |slot, column, raw| {
+            if let Some(bytes) = raw {
+                let len = column.sql_type.base_type().oid().len_bytes();
+                widths[slot] = Some(if len > 0 {
+                    (len as usize, match len { 1 => 1, 2 => 2, 8 => 8, _ => 4 })
+                } else {
+                    self.toast.heap_field(slot, bytes)?
+                });
+            }
+            Some(())
+        })?;
+        let key = self.columns[self.primary_slot].column_type.sql_type.base_type().oid().len_bytes();
+        if key > 0 {
+            widths[self.primary_slot] = Some((key as usize, key as usize));
+        }
+        let visible = || self.columns.iter().zip(&widths)
+            .filter(|(column, _)| column.visibility == ColumnVisibility::Visible);
+        let bitmap = if visible().any(|(_, width)| width.is_none()) {
+            visible().count().div_ceil(8)
+        } else { 0 };
+        let mut size = (23 + bitmap).next_multiple_of(8);
+        for (_, width) in visible() {
+            if let Some((len, align)) = width {
+                size = size.next_multiple_of(*align) + len;
+            }
+        }
+        Ok(size.next_multiple_of(8))
+    }
+
     /// Inspect the persisted bytes without decompressing the column.
     pub fn visit_external(&self, row: &[u8], mut visit: impl FnMut(u64, &[u8])) -> Result<(), Error> {
         self.visit_values(row, None, |slot, _, bytes| {
