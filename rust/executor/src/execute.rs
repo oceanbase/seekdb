@@ -995,15 +995,17 @@ fn instantiate_node<R: StatementReader>(
             join_rows(join, inputs, reader, control, eval, memory, run)
         }
         PhysicalNode::WindowAggregates { input, input_layout, partition, peers, conditions, expressions, outputs } => {
+            let layout = crate::groups::comparison_layout(input_layout, partition.iter().chain(peers), eval)?;
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                crate::groups::window_aggregates(child, partition, peers, input_layout, expressions, outputs, eval, &check, memory,
-                    &mut |rows| crate::groups::run_condition::apply(rows, partition, input_layout, conditions, memory, run))
+                crate::groups::window_aggregates(child, partition, peers, &layout, expressions, outputs, eval, &check, memory,
+                    &mut |rows| crate::groups::run_condition::apply(rows, partition, &layout, conditions, memory, run))
             })
         }
         PhysicalNode::WindowRows { input, input_layout, partition, peers, conditions, outputs, frame } => {
+            let layout = crate::groups::comparison_layout(input_layout, partition.iter().chain(peers), eval)?;
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                crate::groups::window_rows(child, partition, peers, input_layout, outputs, frame.as_deref(), conditions, eval, &check, memory,
-                    &mut |rows| crate::groups::run_condition::apply(rows, partition, input_layout, conditions, memory, run))
+                crate::groups::window_rows(child, partition, peers, &layout, outputs, frame.as_deref(), conditions, eval, &check, memory,
+                    &mut |rows| crate::groups::run_condition::apply(rows, partition, &layout, conditions, memory, run))
             })
         }
         PhysicalNode::LockRows { input, marks, policy } => {

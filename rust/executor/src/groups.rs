@@ -30,9 +30,9 @@ use std::cmp::Ordering;
 /// Attach the live descriptor to named record keys once per execution.
 /// This comparison layout is private to the operator. The output still
 /// carries the original named type, including its catalog identity.
-pub(super) fn comparison_layout<'a>(
+pub(super) fn comparison_layout<'a, 'k>(
     layout: &'a RowLayout,
-    keys: &[SortKey],
+    keys: impl IntoIterator<Item = &'k SortKey>,
     eval: scalar::EvalContext<'_>,
 ) -> Result<std::borrow::Cow<'a, RowLayout>, Error> {
     let mut columns = None;

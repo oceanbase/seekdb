@@ -306,7 +306,13 @@ fn fixed_distinct_keys(query: &Query<'_>) -> bool {
         if matches!(column, Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. } | Expr::Null | Expr::Boolean(_)) {
             return true;
         }
-        matches!(column, Expr::Column(_)) && column.sql_type().is_some_and(|ty| ty.is_signed_integer())
+        if !matches!(column, Expr::Column(_)) {
+            return false;
+        }
+        if column.sql_type().is_some_and(|ty| ty.is_composite()) {
+            return query.filter.iter().any(|p| p.fixes_record_key(column));
+        }
+        column.sql_type().is_some_and(|ty| ty.is_signed_integer())
             && query.filter.iter().any(|predicate| {
                 let Predicate::Compare { left, operator, right, .. } = predicate else { return false };
                 if operator.operation() != Some(query::Comparison::Eq) { return false; }

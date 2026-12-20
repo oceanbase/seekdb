@@ -175,6 +175,19 @@ impl Expr {
 }
 
 impl Predicate {
+    /// Image equality can distinguish members of the same record group.
+    /// Only a direct value equality to a stable, same-type constant fixes it.
+    pub fn fixes_record_key(&self, key: &Expr) -> bool {
+        let Self::Compare {
+            operator: crate::ComparisonOperator::Native(crate::Comparison::Eq),
+            left, right, ..
+        } = self else { return false };
+        let Some(ty) = key.sql_type().filter(|t| t.is_composite()) else { return false };
+        let value = if left == key { right } else if right == key { left } else { return false };
+        value.sql_type().is_some_and(|other| other.oid() == ty.oid())
+            && value.is_immutable() && !value.depends_on_row() && !value.uses_parameter()
+    }
+
     pub fn is_immutable(&self) -> bool {
         let immutable = match self {
             Self::Compare { operator, .. } | Self::Membership { operator, .. } => operator.is_immutable(),

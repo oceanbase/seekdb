@@ -24,6 +24,13 @@ fn safe(expr: &Expr) -> bool {
         && !expr.references_outer()
 }
 
+// A type-changing cast can change the equality used by a CASE test.
+fn changes_type(expr: &Expr) -> bool {
+    matches!(expr, Expr::Call { function: query::Function::Cast, operands, .. }
+        if operands.first().is_some_and(|arg| arg.depends_on_row() && arg.sql_type() != expr.sql_type()))
+        || expr.any_child(changes_type)
+}
+
 fn substitute(child: &Query<'_>, filter: &Predicate) -> Option<Predicate> {
     match filter {
         Predicate::Truth(e) if safe(e) => {}
@@ -52,6 +59,25 @@ fn substitute(child: &Query<'_>, filter: &Predicate) -> Option<Predicate> {
             if !safe(expr) || child.projection.iter().any(|item| {
                 matches!(&item.expression, Expr::Window(w) if !w.specification.partition.contains(expr))
             }) {
+                return None;
+            }
+            if child.options.distinct {
+                let prefix = child.options.distinct_on;
+                if prefix > 0 && !child.order.get(..prefix)?.iter().any(|k| match &k.expression {
+                    Expr::OutputRef { index: key, .. } => *key == index,
+                    e => e == expr,
+                }) {
+                    return None;
+                }
+                if !expr.sql_type().is_some_and(|ty| ty.is_composite() || ty.is_signed_integer()) {
+                    return None;
+                }
+            }
+            if expr.sql_type().is_some_and(|ty| ty.is_composite())
+                && (child.options.distinct || child.grouping.is_some()
+                    || child.projection.iter().any(|t| t.expression.contains_window()))
+                && !filter.fixes_record_key(&Expr::Column(query::ColumnRef::Column(v)))
+            {
                 return None;
             }
             if let Some(group) = &child.grouping {
@@ -106,7 +132,10 @@ pub(super) fn push_filters(q: &mut Query<'_>) {
     }
     if child.limit.is_some()
         || child.set.is_some()
-        || child.options.distinct
+        || (child.options.distinct
+            && (windowed
+                || child.grouping.is_some()
+                || child.projection.iter().any(|t| !safe(&t.expression))))
         || child.lock.is_some()
         || !child.subqueries.is_empty()
         || !child.having.is_empty()
@@ -118,6 +147,7 @@ pub(super) fn push_filters(q: &mut Query<'_>) {
         return;
     }
     if !windowed
+        && !child.options.distinct
         && child.grouping.is_none()
         && (!child
             .projection
@@ -131,7 +161,9 @@ pub(super) fn push_filters(q: &mut Query<'_>) {
         return;
     }
     q.filter.retain(|filter| {
-        if windowed && !filter.is_immutable() {
+        if ((windowed || child.options.distinct) && !filter.is_immutable())
+            || (child.options.distinct && filter.any_child(changes_type))
+        {
             return true;
         }
         if let Some(value) = substitute(child, filter) {
