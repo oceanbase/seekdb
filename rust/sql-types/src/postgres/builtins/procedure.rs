@@ -146,6 +146,7 @@ macro_rules! builtin_procedures {
             EVERY = 2519: every(BOOL) -> BOOL, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             JSONB_OBJECT_AGG = 3270: jsonb_object_agg(ANY, ANY) -> JSONB, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             JSONB_AGG = 3267: jsonb_agg(ANYELEMENT) -> JSONB, kind Aggregate, null CalledOnNullInput, Stable, Always, aggregate;
+            ARRAY_POSITIONS = 3279: array_positions(ANYCOMPATIBLEARRAY, ANYCOMPATIBLE) -> INT4_ARRAY, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ArrayPositions(Oid::ANYCOMPATIBLEARRAY));
             ARRAY_POSITION_ANYCOMPATIBLEARRAY_ANYCOMPATIBLE = 3277: array_position(ANYCOMPATIBLEARRAY, ANYCOMPATIBLE) -> INT4, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ArrayPosition(Oid::ANYCOMPATIBLEARRAY));
             ARRAY_POSITION_ANYCOMPATIBLEARRAY_ANYCOMPATIBLE_INT4 = 3278: array_position(ANYCOMPATIBLEARRAY, ANYCOMPATIBLE, INT4) -> INT4, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ArrayPosition(Oid::ANYCOMPATIBLEARRAY));
             JSON_TYPEOF = 3968: json_typeof(JSON) -> TEXT, null Strict, Immutable, Propagate, scalar(json_type_of);
@@ -204,6 +205,8 @@ macro_rules! builtin_procedures {
             STRPOS = 868: strpos(TEXT, TEXT) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Strpos);
             ASCII = 1620: ascii(TEXT) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Ascii);
             PARSE_IDENT = 1268: parse_ident(TEXT, BOOL) -> TEXT_ARRAY, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ParseIdent);
+            STRING_TO_TABLE = 6160: string_to_table(TEXT, TEXT) -> TEXT, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StringToTable);
+            STRING_TO_TABLE_NULL = 6161: string_to_table(TEXT, TEXT, TEXT) -> TEXT, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StringToTable);
             STRING_TO_ARRAY_TEXT_TEXT = 394: string_to_array(TEXT, TEXT) -> TEXT_ARRAY, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StringToArray);
             STRING_TO_ARRAY_TEXT_TEXT_TEXT = 376: string_to_array(TEXT, TEXT, TEXT) -> TEXT_ARRAY, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::StringToArray);
             SPLIT_PART = 2088: split_part(TEXT, TEXT, INT4) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SplitPart);

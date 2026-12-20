@@ -34,6 +34,21 @@ mod privilege;
 mod sequence;
 mod tid;
 
+fn split_text(input: &ScalarValue, delimiter: &ScalarValue, rest: &[ScalarValue]) -> error::Result<Vec<Option<String>>> {
+    if input.is_null() { return Ok(Vec::new()); }
+    let input = text_arg(input)?;
+    let delimiter = (!delimiter.is_null()).then(|| text_arg(delimiter)).transpose()?;
+    let null = rest.first().filter(|arg| !arg.is_null()).map(text_arg).transpose()?;
+    let part = |s: &str| (Some(s) != null).then(|| s.to_owned());
+    let elements = match delimiter {
+        _ if input.is_empty() => Vec::new(),
+        None => input.char_indices().map(|(i, c)| part(&input[i..i+c.len_utf8()])).collect(),
+        Some("") => vec![part(input)],
+        Some(separator) => input.split(separator).map(part).collect(),
+    };
+    Ok(elements)
+}
+
 fn text_arg(value: &ScalarValue) -> error::Result<&str> {
     let bytes = value.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
     std::str::from_utf8(bytes).map_err(|_| sql_error::invalid_row())
@@ -453,12 +468,16 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 let index = input.find(text_arg(needle)?).map_or(0, |pos| input[..pos].chars().count() + 1);
                 Ok(ScalarValue::bigint(index as i64))
             }
-            (ArrayPosition(ty), [array, value, rest @ ..]) => {
+            (op @ (ArrayPosition(ty) | ArrayPositions(ty)), [array, value, rest @ ..]) => {
                 if array.is_null() {
                     return Ok(ScalarValue::NULL);
                 }
                 let array = sql_types::postgres::Array::parse(text_arg(array)?, ty)
                     .ok_or_else(sql_error::invalid_row)?;
+                if array.dimensions.len() > 1 {
+                    return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                        "searching for elements in multidimensional arrays is not supported").into());
+                }
                 let lower = i64::from(array.lower());
                 let start = match rest.first() {
                     None => lower,
@@ -470,9 +489,13 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 let needle = (!value.is_null()).then(|| scalar::postgres_text(value, element)).transpose()?;
                 let skip = (start - lower).max(0) as usize;
                 // Canonical array elements preserve NULL separately from the string "NULL".
-                let found = array.elements.iter().enumerate().skip(skip)
-                    .find(|(_, item)| **item == needle);
-                Ok(found.map_or(ScalarValue::NULL, |(i, _)| ScalarValue::bigint(lower + i as i64)))
+                let mut positions = array.elements.iter().enumerate().skip(skip)
+                    .filter(|(_, item)| **item == needle).map(|(i, _)| lower + i as i64);
+                if matches!(op, ArrayPositions(_)) {
+                    Ok(scalar::text_array(positions.map(|i| Some(i.to_string())).collect()))
+                } else {
+                    Ok(positions.next().map_or(ScalarValue::NULL, ScalarValue::bigint))
+                }
             }
             (Ascii, [input]) => {
                 let raw = input.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
@@ -499,17 +522,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
             }
             (StringToArray, [input, delimiter, rest @ ..]) => {
                 if input.is_null() { return Ok(ScalarValue::NULL); }
-                let input = text_arg(input)?;
-                let delimiter = (!delimiter.is_null()).then(|| text_arg(delimiter)).transpose()?;
-                let null = rest.first().filter(|arg| !arg.is_null()).map(text_arg).transpose()?;
-                let part = |s: &str| (Some(s) != null).then(|| s.to_owned());
-                let elements = match delimiter {
-                    _ if input.is_empty() => Vec::new(),
-                    None => input.char_indices().map(|(i, c)| part(&input[i..i+c.len_utf8()])).collect(),
-                    Some("") => vec![part(input)],
-                    Some(separator) => input.split(separator).map(part).collect(),
-                };
-                Ok(scalar::text_array(elements))
+                Ok(scalar::text_array(split_text(input, delimiter, rest)?))
             }
             (SplitPart, [input, delimiter, field]) => {
                 let input = text_arg(input)?;
@@ -1126,6 +1139,10 @@ impl Calls<'_> {
             (SessionFunction::Block { oid, returns_set: true, .. }, args) => {
                 let rows = self.session.block_rows(self.access, oid, args).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
+            }
+            (SessionFunction::StringToTable, [input, delimiter, rest @ ..]) => {
+                let rows = split_text(input, delimiter, rest).map_err(function_error)?;
+                Ok(Box::new(rows.into_iter().map(|part| vec![part.map_or(ScalarValue::NULL, system_view::text)])))
             }
             (SessionFunction::RegexpSplitTable, [input, pattern, flags @ ..]) => {
                 let rows = (|| -> error::Result<_> {

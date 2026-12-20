@@ -138,6 +138,7 @@ pub enum SessionFunction {
     ViewPredicate(Oid),
     UserComparison(Oid),
     ArrayPosition(Oid),
+    ArrayPositions(Oid),
     JsonbArrayElements,
     JsonbEach,
     JsonbEachText,
@@ -151,6 +152,7 @@ pub enum SessionFunction {
     Ascii,
     ParseIdent,
     StringToArray,
+    StringToTable,
     Left,
     Right,
     Repeat,
@@ -331,11 +333,11 @@ impl SessionFunction {
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::NumericSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::RegexpMatches | Self::RegexpSplitTable | Self::Keywords | Self::AvailableExtensions)
+        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::NumericSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::RegexpMatches | Self::StringToTable | Self::RegexpSplitTable | Self::Keywords | Self::AvailableExtensions)
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::ViewPredicate(_) | Self::UserComparison(_) | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::StringToArray | Self::JsonBuildObject | Self::JsonBuildArray | Self::DomainInput(_) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::Native { strict: false, .. })
+        !matches!(self, Self::ViewPredicate(_) | Self::UserComparison(_) | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuildObject | Self::JsonBuildArray | Self::DomainInput(_) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::Native { strict: false, .. })
     }
 }
 

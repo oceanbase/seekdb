@@ -37,6 +37,7 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         SessionFunction::EnumEndpoint { last, .. } => SessionFunction::EnumEndpoint {
             ty: call.argument_type(0)?.base_type().oid(), last,
         },
+        SessionFunction::ArrayPositions(_) => SessionFunction::ArrayPositions(call.argument_type(0)?.base_type().oid()),
         SessionFunction::ArrayPosition(_) => SessionFunction::ArrayPosition(call.argument_type(0)?.base_type().oid()),
         SessionFunction::JsonBuildObject | SessionFunction::JsonBuildArray => {
             let mut values = Vec::with_capacity(call.arguments().len());
