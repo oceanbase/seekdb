@@ -415,8 +415,8 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     else {
         return Ok(None);
     };
-    if set.operator != SetOperator::UnionAll {
-        return Err(crate::diagnostic::invalid_recursion("recursive query requires UNION ALL"));
+    if !matches!(set.operator, SetOperator::Union | SetOperator::UnionAll) {
+        return Err(crate::diagnostic::invalid_recursion("recursive query requires UNION"));
     }
     if direct != 1 {
         return Err(crate::diagnostic::invalid_recursion("recursive reference must appear exactly once"));

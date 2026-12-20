@@ -808,7 +808,7 @@ fn tuple_key(key: &mut Vec<u8>, keys: &[SortKey], row: &[ScalarValue]) -> Result
     Ok(())
 }
 
-fn append_field_key(key: &mut Vec<u8>, value: &ScalarValue) -> Result<(), Error> {
+pub(super) fn append_field_key(key: &mut Vec<u8>, value: &ScalarValue) -> Result<(), Error> {
     if value.is_null() {
         key.push(0);
     } else if let Ok(Some(n)) = value.as_i64() {

@@ -890,6 +890,20 @@ fn generate_input<'sql, C: PlanCatalog>(
     set_member: bool,
     first_row: bool,
 ) -> Result<GeneratedQuery<'sql, C::Table, C::Index>, C::Error> {
+    if let LogicalPlan::Recursive { anchor, distinct, filter, projection } = node {
+        let (mut seed, origins) = generate_block(*anchor, catalog, false, parents)?;
+        let local = [(1..=projection.len() as u64).collect()];
+        let mut lower = Lowering::correlated(parents, &local);
+        let predicates = filter.iter().map(|p| lower.predicate(p)).collect::<Result<_, _>>()?;
+        let expressions = projection.iter().map(|p| lower.expression(&p.expression))
+            .collect::<Result<_, _>>()?;
+        seed.parameter_types.extend(lower.parameter_types());
+        seed.plan.root = PhysicalNode::Recursive {
+            input: Box::new(seed.plan.root),
+            distinct, predicates, expressions,
+        };
+        return Ok((seed, origins));
+    }
     if let LogicalPlan::Page { input, limit } = node {
         use executor::plan::RowBound;
         use query::{BoundParameter, Expr};

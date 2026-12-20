@@ -54,6 +54,12 @@ pub struct RowProbe<'sql> {
 
 pub enum LogicalPlan<'sql> {
     OneRow,
+    Recursive {
+        anchor: Box<Self>,
+        distinct: bool,
+        filter: Vec<Predicate>,
+        projection: Vec<TargetEntry<'sql>>,
+    },
     FunctionScan {
         argument: Expr,
         ordinality: bool,

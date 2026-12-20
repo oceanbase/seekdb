@@ -504,6 +504,11 @@ fn instantiate_node<R: StatementReader>(
     }
     match node {
         PhysicalNode::ScalarApply { .. } => unreachable!(),
+        PhysicalNode::Recursive { input, distinct, predicates, expressions } => {
+            instantiate(input, Inputs::new(params), reader, control, eval, memory, &mut |child| {
+                recursive::iterate(child, *distinct, predicates, expressions, params, eval, memory, &check, run)
+            })
+        }
         PhysicalNode::Sample { input, tid, block, percent, seed } => {
             let sample = sample::Sample::new(*block,percent,seed.as_deref(),params,eval)?;
             if sample.empty() {return run(&mut |_| Ok(None));}
@@ -1436,6 +1441,7 @@ fn join_rows<R: StatementReader>(
 mod inner;
 mod pair_keys;
 mod sample;
+mod recursive;
 mod project_set;
 
 fn compare_probe_row(

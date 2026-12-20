@@ -449,6 +449,7 @@ fn describe_node<'a, T, I>(
     match node {
         PhysicalNode::Gather { keys, .. } =>
             write!(description, "{}", if keys.is_empty() { "Gather" } else { "Gather Merge" }),
+        PhysicalNode::Recursive { .. } => write!(description, "Recursive Union"),
         PhysicalNode::Sample { block, .. } => write!(description, "Sample Scan ({})", if *block { "system" } else { "bernoulli" }),
         PhysicalNode::OneRow => write!(description, "One row"),
         PhysicalNode::Images { .. } => write!(description, "Returning rows"),

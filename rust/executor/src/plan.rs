@@ -633,6 +633,12 @@ pub enum PhysicalNode<T, I> {
     /// An optional inclusive split point divides the full signed key space.
     /// Empty keys concatenate streams, otherwise the worker runs are merged.
     Gather { input: Box<Self>, leader_end: Option<i64>, splits: Vec<i64>, keys: Vec<SortKey> },
+    Recursive {
+        input: Box<Self>,
+        distinct: bool,
+        predicates: Vec<Arc<PhysicalExpr>>,
+        expressions: Vec<Arc<PhysicalExpr>>,
+    },
     Sample {
         input: Box<Self>,
         tid: InputSlot,
@@ -740,6 +746,7 @@ impl<T, I> PhysicalNode<T, I> {
     pub fn unary_input(&self) -> Option<&Self> {
         match self {
             Self::Gather { input, .. }
+            | Self::Recursive { input, .. }
             | Self::Sample { input, .. }
             | Self::BindOuter { input }
             | Self::Filter { input, .. }

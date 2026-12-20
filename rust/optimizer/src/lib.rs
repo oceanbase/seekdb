@@ -115,7 +115,25 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
                 operator: set.operator,
                 branches: branches.into_iter().map(|b| optimize_block(b.query, lateral).map(|p| (p, b.execution))).collect::<Result<_, _>>()?,
             },
-            _ => return Err(Unsupported),
+            SetInput::Recursive(terms) => {
+                let [anchor, step] = *terms;
+                // A single work-table scan can be evaluated lazily, one
+                // output row per qualifying input. Deduplicate *inside*
+                // the iteration, before expanding a row for the next pass.
+                if !matches!(step.relations.as_slice(), [RangeTableEntry::WorkingTable { .. }])
+                    || !step.subqueries.is_empty() || !step.common_tables.is_empty()
+                    || !query.order.is_empty() || query.limit.is_some()
+                    || step.projection.iter().zip(&anchor.projection).any(|(a,b)| a.sql_type != b.sql_type)
+                {
+                    return Err(Unsupported);
+                }
+                return Ok(LogicalPlan::Recursive {
+                    anchor: Box::new(optimize_block(anchor, lateral)?),
+                    distinct,
+                    filter: step.filter,
+                    projection: step.projection,
+                });
+            }
         }
     } else if !query.subqueries.is_empty() && (lateral || !query.sources.roots.is_empty() || !query.filter.is_empty()
         || query.subqueries.iter().any(|child| child.projection.len() > 1)
