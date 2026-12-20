@@ -207,6 +207,19 @@ impl Session {
         let bind = |old: bool, expr: &parser::Node, usage| self.bind_row_expression(
             catalog::TableName { schema: view.schema, table: if old { "old" } else { "new" } },
             resolver, schema.clone(), expr, usage);
+        if rule.table_update && rule.instead && !rule.replace && rule.condition.is_none()
+            && rule.output.is_empty() && event == Event::Update
+            && action.find_row_reference(b"old", |_| true).is_none()
+            && action.find_row_reference(b"new", |_| true).is_none()
+        {
+            let update = super::rule::update_action(resolver, &columns, action, |expr, usage| {
+                self.bind_row_expression(dest, resolver, columns.clone(), expr, usage)
+            })?;
+            return ddl.create_statement_rule(view, std::str::from_utf8(rule.name)?, catalog::StatementRule {
+                event: Event::Delete, condition: None, instead: true,
+                actions: vec![catalog::StatementAction::Update(dest, update)],
+            });
+        }
         let insert = rule.table_update && rule.condition.is_some();
         let (key, assignments) = crate::rows::bind_view_action(
             action, event, if insert { b"new" } else { b"old" }, &schema, &columns,

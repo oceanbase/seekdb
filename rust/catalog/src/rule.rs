@@ -483,7 +483,46 @@ impl StoredRowRule {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
+pub struct RuleUpdate {
+    pub(crate) columns: Vec<(u64, Vec<RuleStep>)>,
+    pub(crate) expressions: String,
+}
+
+impl Resolver<'_, '_> {
+    pub fn rule_update(
+        self, target: Oid, columns: Vec<(u64, Vec<RuleStep>)>, expressions: Vec<query::Expr>,
+    ) -> Result<RuleUpdate> {
+        let mut refs = query::codec::References::default();
+        let expressions = crate::expression::store_expressions(&self, target, expressions, &mut refs)?
+            .ok_or(Error::UnsupportedView)?;
+        Ok(RuleUpdate { columns, expressions })
+    }
+}
+
+impl RuleUpdate {
+    pub(crate) fn references(&self, reader: Reader<'_>, target: Oid) -> Result<query::codec::References> {
+        let resolver = reader.resolver();
+        let (values, mut refs) = crate::expression::load_expressions(&resolver, target, &self.expressions)?;
+        let width = self.columns.len();
+        if width == 0 || !(values.len() == width ||
+            (values.len() == width + 1 && values[width].sql_type() == Some(Oid::BOOL.sql_type())))
+        {
+            return Err(Error::InvalidCatalog);
+        }
+        let attributes = reader.attributes(target)?;
+        for (id, path) in &self.columns {
+            let field = attributes.iter().find(|a| a._id as u64 == *id && a.attisdropped == 0)
+                .ok_or(Error::InvalidCatalog)?;
+            resolver.resolve_rule_path(field.type_ref(reader)?, path)?;
+            refs.relations.entry(target).or_default().insert(field.attnum.try_into()?);
+        }
+        Ok(refs)
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum StatementAction<T> {
+    Update(T, RuleUpdate),
     DeleteAll(T),
     InsertDefault(T),
     Notify(String),
@@ -534,6 +573,11 @@ impl StoredStatementRule {
         for action in &stored.actions {
             let target = match action {
                 StatementAction::DeleteAll(oid) | StatementAction::InsertDefault(oid) => *oid,
+                StatementAction::Update(oid, update) => {
+                    let refs = update.references(reader, *oid)?;
+                    deps.extend(DependencyEdge::references(dependent, &refs, None)?);
+                    *oid
+                }
                 StatementAction::Notify(channel) => {
                     if channel.is_empty() || channel.len() > 63 { return Err(Error::InvalidCatalog); }
                     continue;

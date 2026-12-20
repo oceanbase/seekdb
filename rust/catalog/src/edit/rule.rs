@@ -36,15 +36,20 @@ impl CatalogEdit<'_> {
             Ok(dest.oid)
         };
         let mut actions = Vec::new();
+        let mut refs = query::codec::References::default();
         for item in action.actions {
             actions.push(match item {
+                Update(table, update) => {
+                    let oid = target(table)?;
+                    refs.merge(update.references(w.read, oid)?);
+                    Update(oid, update)
+                }
                 DeleteAll(table) => DeleteAll(target(table)?),
                 InsertDefault(table) => InsertDefault(target(table)?),
                 Notify(channel) => { check_name(&channel)?; Notify(channel) }
             });
         }
         let old = action.condition.as_ref().is_some_and(|(old, _)| *old);
-        let mut refs = query::codec::References::default();
         let condition = crate::expression::store_expressions(&w.read.resolver(), owner.oid,
             action.condition.into_iter().map(|(_, expr)| expr).collect(), &mut refs)?;
         self.lock_references(&refs)?;

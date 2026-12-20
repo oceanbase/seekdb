@@ -363,6 +363,7 @@ impl Session {
             let mut affected = 0;
             for action in &rule.actions {
                 let (sql, repeats) = match action {
+                    Update(id, update) => (resolver.rule_update_sql(*id, update, false)?, 1),
                     DeleteAll(id) => (format!("DELETE FROM {}", relation(*id)?), 1),
                     InsertDefault(id) => (format!("INSERT INTO {} DEFAULT VALUES", relation(*id)?), matches),
                     Notify(_) => return Err(sql_error::unsupported()),

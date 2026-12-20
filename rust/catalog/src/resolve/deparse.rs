@@ -47,6 +47,33 @@ impl<'s> Resolver<'s, '_> {
         self
     }
 
+    pub fn rule_update_sql(self, oid: Oid, update: &crate::RuleUpdate, pretty: bool) -> Result<String> {
+        use sql_types::postgres::identifier::quote;
+        let relation = self.relation_label(oid)?.ok_or(Error::InvalidCatalog)?;
+        let range = quote(self.reader.require::<Class>(oid)?.relname);
+        let attributes = self.reader.attributes(oid)?;
+        let names = attributes.iter().filter(|a| a.attisdropped == 0)
+            .map(|a| (a._id as u64, format!("{range}.{}", quote(a.attname.clone())))).collect();
+        let (values, _) = crate::expression::load_expressions(&self, oid, &update.expressions)?;
+        let mut definition = Definition::new(self, Some(&names));
+        definition.pretty = pretty;
+        definition.show_operators = true;
+        let mut assignments = Vec::new();
+        for ((id, path), value) in update.columns.iter().zip(&values) {
+            let field = attributes.iter().find(|a| a._id as u64 == *id && a.attisdropped == 0)
+                .ok_or(Error::InvalidCatalog)?;
+            let suffix = self.resolve_rule_path(field.type_ref(self.reader)?, path)?.suffix;
+            let rhs = Self::format_expression(value, definition.expr(value)?, pretty)?;
+            assignments.push(format!("{}{suffix} = {rhs}", quote(field.attname.clone())));
+        }
+        let mut sql = format!("UPDATE {relation} SET {}", assignments.join(", "));
+        if let Some(filter) = values.get(update.columns.len()) {
+            let predicate = Self::format_expression(filter, definition.expr(filter)?, pretty)?;
+            sql.push_str(&format!("\n  WHERE {predicate}"));
+        }
+        Ok(sql)
+    }
+
     pub fn rule_sql(self, oid: Oid, pretty: bool) -> Result<Option<String>> {
         use crate::records::{Namespace, Rewrite};
         use sql_types::postgres::identifier::quote;
@@ -83,12 +110,14 @@ impl<'s> Resolver<'s, '_> {
             sql.push_str(if action.instead { " DO INSTEAD" } else { " DO" });
             match action.actions.len() {
                 0 => sql.push_str(" NOTHING;"),
+                1 if matches!(action.actions[0], Update(..)) => sql.push(' '),
                 1 => sql.push('\n'),
                 _ => sql.push_str(" ("),
             }
             let relation = |oid| self.relation_label(oid)?.ok_or(Error::InvalidCatalog);
             for item in &action.actions {
                 match item {
+                    Update(oid, update) => sql.push_str(&format!(" {};", self.rule_update_sql(*oid, update, pretty)?)),
                     DeleteAll(oid) => sql.push_str(&format!(" DELETE FROM {};", relation(*oid)?)),
                     InsertDefault(oid) => sql.push_str(&format!(" INSERT INTO {} DEFAULT VALUES;", relation(*oid)?)),
                     Notify(channel) => sql.push_str(&format!(" NOTIFY {};", quote(channel.clone()))),

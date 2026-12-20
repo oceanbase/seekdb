@@ -61,31 +61,11 @@ pub(super) fn insert_action(
     let mut types = Vec::new();
     let mut seen = std::collections::HashMap::new();
     for node in targets {
-        let (column, tail) = node.array_assignment_target().unwrap_or((node, &[]));
-        let (name, fields) = column.column_path().and_then(|path| path.split_first())
-            .ok_or_else(sql_error::unsupported)?;
-        let col = dest.columns.iter().find(|c| c.name == name.as_text())
-            .ok_or_else(|| sql_error::undefined_column(name.as_text()))?;
-        let mut ty = col.column_type.sql_type.clone();
-        let mut path = Vec::new();
-        for part in fields.iter().chain(tail) {
-            let step = if part.kind() == parser::NodeKind::Ident {
-                let attr = resolver.composite_slots(ty.base_type().oid())?.iter()
-                    .position(|field| field.as_ref().is_some_and(|(n, _)| n.as_bytes() == part.as_text()))
-                    .ok_or_else(|| sql_error::undefined_column(part.as_text()))?;
-                catalog::RuleStep::Field(attr)
-            } else {
-                let literal = part.literal().filter(|l| l.kind == parser::LiteralKind::Integer)
-                    .ok_or_else(sql_error::unsupported)?;
-                catalog::RuleStep::Index(literal.integer.try_into()?)
-            };
-            ty = resolver.resolve_rule_path(ty, std::slice::from_ref(&step))?.assignment.target;
-            path.push(step);
-        }
-        if seen.insert(col.id, path.is_empty()).is_some_and(|whole| whole || path.is_empty()) {
+        let (id, path, ty) = assignment_target(resolver, dest, node)?;
+        if seen.insert(id, path.is_empty()).is_some_and(|whole| whole || path.is_empty()) {
             return Err(sql_error::syntax());
         }
-        columns.push((col.id, path));
+        columns.push((id, path));
         types.push(ty);
     }
     let mut fields = Vec::new();
@@ -96,4 +76,56 @@ pub(super) fn insert_action(
         }
     }
     Ok((catalog::RuleInsert { select: rule.select, columns }, fields))
+}
+
+fn assignment_target(
+    resolver: catalog::Resolver<'_, '_>, dest: &catalog_types::Table, node: &parser::Node,
+) -> error::Result<(u64, Vec<catalog::RuleStep>, sql_types::SqlType)> {
+    let (column, tail) = node.array_assignment_target().unwrap_or((node, &[]));
+    let (name, fields) = column.column_path().and_then(|path| path.split_first())
+        .ok_or_else(sql_error::unsupported)?;
+    let col = dest.columns.iter().find(|c| c.name == name.as_text())
+        .ok_or_else(|| sql_error::undefined_column(name.as_text()))?;
+    let mut ty = col.column_type.sql_type.clone();
+    let mut path = Vec::new();
+    for part in fields.iter().chain(tail) {
+        let step = if part.kind() == parser::NodeKind::Ident {
+            let attr = resolver.composite_slots(ty.base_type().oid())?.iter()
+                .position(|field| field.as_ref().is_some_and(|(n, _)| n.as_bytes() == part.as_text()))
+                .ok_or_else(|| sql_error::undefined_column(part.as_text()))?;
+            catalog::RuleStep::Field(attr)
+        } else {
+            let literal = part.literal().filter(|l| l.kind == parser::LiteralKind::Integer)
+                .ok_or_else(sql_error::unsupported)?;
+            catalog::RuleStep::Index(literal.integer.try_into()?)
+        };
+        ty = resolver.resolve_rule_path(ty, std::slice::from_ref(&step))?.assignment.target;
+        path.push(step);
+    }
+    if col.generated { return Err(sql_error::unsupported()); }
+    Ok((col.id, path, ty))
+}
+
+/// An independent UPDATE has its own target namespace. OLD and NEW
+/// references instead need the row-correlated rule machinery.
+pub(super) fn update_action(
+    resolver: catalog::Resolver<'_, '_>, dest: &catalog_types::Table, action: &parser::Node,
+    mut bind: impl FnMut(&parser::Node, ddl::ExpressionUse) -> error::Result<query::Expr>,
+) -> error::Result<catalog::RuleUpdate> {
+    let update = action.as_update().ok_or_else(sql_error::unsupported)?;
+    let mut seen = std::collections::HashMap::new();
+    let mut columns = Vec::new();
+    let mut expressions = Vec::new();
+    for (node, value) in update.assignments() {
+        let (id, path, ty) = assignment_target(resolver, dest, node)?;
+        if seen.insert(id, path.is_empty()).is_some_and(|whole| whole || path.is_empty()) {
+            return Err(sql_error::syntax());
+        }
+        columns.push((id, path));
+        expressions.push(bind(value, ddl::ExpressionUse::Assignment(ty))?);
+    }
+    if let Some(filter) = update.filter() {
+        expressions.push(bind(filter.as_node(), ddl::ExpressionUse::Filter)?);
+    }
+    Ok(resolver.rule_update(dest.id, columns, expressions)?)
 }

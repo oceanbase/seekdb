@@ -1285,7 +1285,12 @@ impl Session {
                             format!(r#"infinite recursion detected in rules for relation "{}""#, table.name)).into());
                     }
                     if rule.instead && plan.returning.is_some() { return Err(sql_error::unsupported()); }
-                    if rule.condition.is_some() || event == catalog::TriggerEvent::Insert && !rule.actions.is_empty() {
+                    // An independent UPDATE joins the source qualification.
+                    // Zero source rows suppress it; multiple matches must
+                    // still modify each destination tuple only once.
+                    if rule.condition.is_some() || event == catalog::TriggerEvent::Insert && !rule.actions.is_empty()
+                        || rule.actions.iter().any(|a| matches!(a, catalog::StatementAction::Update(..)))
+                    {
                         let mut filter = crate::rows::write::StatementFilter {
                             old: false, expr: None, instead: rule.instead, matched: 0,
                         };
