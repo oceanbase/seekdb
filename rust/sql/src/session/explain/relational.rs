@@ -87,10 +87,12 @@ fn integer(expr: &Expr) -> Option<String> {
 
 mod functions;
 mod ordered;
+mod sets;
 pub(super) mod page;
 
 pub(super) enum Terms {
     Ordered(ordered::Labels),
+    Sets(sets::Labels),
     ConstantLists(Vec<String>),
     Functions(functions::Labels),
     Records(super::records::Records),
@@ -185,6 +187,7 @@ impl Terms {
             if let Some(r) = super::records::Records::capture(resolver, q) { return Some(Self::Records(r)); }
         }
         if !verbose {
+            if let Some(labels) = sets::Labels::capture(resolver, q) { return Some(Self::Sets(labels)); }
             if let Some(labels) = ordered::Labels::capture(resolver, q) { return Some(Self::Ordered(labels)); }
             if let Some(labels) = functions::Labels::capture(resolver, q) {
                 return Some(Self::Functions(labels));
@@ -476,6 +479,7 @@ impl Terms {
             node = input
         }
         match self {
+            Self::Sets(labels) => return labels.render(access, root),
             Self::ConstantLists(subjects) => {
                 let Node::Projection { expressions: plan::Projection::Expressions { items, .. }, input } = root
                     else { return None };

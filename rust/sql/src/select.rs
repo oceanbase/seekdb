@@ -142,6 +142,10 @@ pub(crate) trait ReadCatalog {
         filters: &[query::Predicate], virtuals: query::VirtualColumns, parameters: ScanParameters<'_>) -> error::Result<Self::Table>;
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
+    fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
+        -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
+        self.distinct_index(table, keys, required)
+    }
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> { Ok(None) }
     fn parallel_scan(&self, _table: &Self::Table, _index: bool, _first: bool)
@@ -964,6 +968,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
             bytes += i32::from(width);
         }
         Ok(Some((10 * ((8192 - 24) / bytes).max(1)) as f32))
+    }
+
+    fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
+        -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
+        self.catalog.covering_index(table, keys, required)
     }
 
     fn distinct_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])

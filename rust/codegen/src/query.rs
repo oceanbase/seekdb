@@ -88,6 +88,10 @@ pub trait PlanCatalog {
     fn parallel_safe(&self, _oid: sql_types::Oid) -> Result<bool, Self::Error> { Ok(false) }
     fn join_methods(&self) -> JoinMethods { JoinMethods::default() }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
+    fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
+        -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
+        self.distinct_index(table, keys, required)
+    }
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
         -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> { Ok(None) }
     fn sort_enabled(&self) -> bool { true }
@@ -1124,7 +1128,12 @@ fn scan<C: PlanCatalog>(
             let mut required = keys.iter().copied().collect::<std::collections::BTreeSet<_>>();
             for term in &spec.filter { term.for_each_child(|expr| expr.read_columns(&mut required)); }
             let required = required.into_iter().collect::<Vec<_>>();
-            if let Some(path) = catalog.distinct_index(&input.handle, &keys, &required)?
+            let width: i32 = input.columns.iter().filter(|c| c.visibility != catalog_types::ColumnVisibility::Hidden)
+                .map(|c| i32::from(c.column_type.sql_type.oid().len_bytes())).filter(|w| *w > 0).sum();
+            // On a narrow heap a complete index walk saves no pages
+            // unless it also supplies the required ordering.
+            if let Some(path) = catalog.covering_index(&input.handle, &keys, &required)?
+                .filter(|_| !spec.order.is_empty() || width > 16)
                 .filter(|path| !path.fetch_heap && path.positions.iter().copied().eq(0..keys.len()))
             {
                 if !spec.order.is_empty() && spec.order.iter().zip(&spec.projection).all(|(key, col)|

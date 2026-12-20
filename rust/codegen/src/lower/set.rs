@@ -120,7 +120,7 @@ pub(crate) fn finish_set<T, I>(
     if distinct {
         for slot in 0..output.len() {
             if !keys.iter().any(|key| key.slot.0 == slot) {
-                keys.push(SortKey { slot: InputSlot(slot), descending: false, nulls_first: true });
+                keys.push(SortKey { slot: InputSlot(slot), descending: false, nulls_first: false });
             }
         }
     }

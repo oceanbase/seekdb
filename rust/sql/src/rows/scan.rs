@@ -480,12 +480,22 @@ impl<'tx> IndexReader for Access<'tx> {
             })));
         }
         let target = table.index_target(*id)?;
-        if *encoding == IndexEncoding::Signed && !target.unique && key.bound.is_empty() {
+        if *encoding == IndexEncoding::Signed && key.bound.is_empty() {
             let codec = table.codec();
+            let slot = codec.columns().iter().position(|c| c.id == target.column)
+                .ok_or_else(sql_error::invalid_row)?;
             return Ok(Box::new(rows.map(move |row| {
-                let id = row_store::LocatorBitmap::locator(&row?.1)?;
+                let (bytes, payload) = row?;
+                let id = row_store::LocatorBitmap::locator(&payload)?;
                 let mut values = vec![ScalarValue::NULL; codec.layout().len()];
                 values[codec.primary_slot()] = ScalarValue::bigint(id);
+                // Only non-unique nullable keys carry the sentinel followed
+                // by a locator. MAX with a MAX locator is still just 16 bytes.
+                values[slot] = match bytes.len() {
+                    8 | 16 => ScalarValue::bigint(row_store::LocatorBitmap::locator(&bytes)?),
+                    24 if bytes.starts_with(&[u8::MAX; 16]) => ScalarValue::NULL,
+                    _ => return Err(sql_error::invalid_row()),
+                };
                 finish(values, None)
             })));
         }

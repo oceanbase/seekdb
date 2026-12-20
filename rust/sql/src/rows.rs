@@ -812,9 +812,14 @@ impl ReadCatalog for &Access<'_> {
     fn fulltext_indexes(&mut self, _: &BindingId) -> error::Result<Vec<FulltextIndex>> {
         Ok(Vec::new())
     }
+    fn covering_index(&self, table: &BindingId, keys: &[u64], required: &[u64])
+        -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
+        tuple::ordered_index(self, table, keys, required, true)
+    }
+
     fn distinct_index(&self, table: &BindingId, keys: &[u64], required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
-        tuple::distinct_index(self, table, keys, required)
+        tuple::ordered_index(self, table, keys, required, false)
     }
 
     fn parallel_scan(&self, table: &BindingId, index: bool, first: bool)

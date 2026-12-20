@@ -407,7 +407,9 @@ fn instantiate_node<R: StatementReader>(
                 let Some(child) = children.next() else { return Ok(None) };
                 reservation.resize(0)?;
                 let mut buffer = Vec::new();
-                instantiate(child, inputs, reader, control, eval, memory, &mut |source| {
+                let selected = crate::projection::scan_slots(child);
+                let branch = Inputs { parameters: params, scan_slots: selected.as_deref() };
+                instantiate(child, branch, reader, control, eval, memory, &mut |source| {
                     while let Some(batch) = page(source, &mut skip, &mut remaining, NonZeroUsize::new(64).unwrap())? {
                         check()?;
                         for row in batch {
@@ -458,8 +460,12 @@ fn instantiate_node<R: StatementReader>(
         PhysicalNode::MergeAppend { children, keys, input_layout } => {
             let layout = crate::groups::comparison_layout(input_layout, keys, eval)?;
             let bound = crate::plan::SortKey::bind_all(keys, &layout)?;
-            instantiate(&children[0], inputs, reader, control, eval, memory, &mut |left| {
-                instantiate(&children[1], inputs, reader, control, eval, memory, &mut |right| {
+            let lhs = crate::projection::scan_slots(&children[0]);
+            let rhs = crate::projection::scan_slots(&children[1]);
+            let left_inputs = Inputs { parameters: params, scan_slots: lhs.as_deref() };
+            let right_inputs = Inputs { parameters: params, scan_slots: rhs.as_deref() };
+            instantiate(&children[0], left_inputs, reader, control, eval, memory, &mut |left| {
+                instantiate(&children[1], right_inputs, reader, control, eval, memory, &mut |right| {
                     crate::operators::merge(left, right, &bound, memory, &check, run)
                 })
             })
