@@ -223,3 +223,183 @@ pub(super) fn restrict_right<C: super::PlanCatalog>(
     conditions.clear();
     Ok((input, true))
 }
+
+fn coalesced(expr: &scalar::PhysicalExpr) -> bool {
+    use scalar::PhysicalExprKind as Kind;
+    let Kind::FirstNonNull { inputs, .. } = expr.kind() else {
+        return false;
+    };
+    expr.result_type().is_signed_integer()
+        && inputs
+            .iter()
+            .all(|v| matches!(v.kind(), Kind::Input(_) | Kind::Constant(_)))
+        && inputs
+            .iter()
+            .any(|v| matches!(v.kind(),Kind::Constant(c) if !c.is_null()))
+}
+
+/// A simple grouping key keeps its input nullability. Grouping sets,
+/// expressions and outer joins need separate proofs. Membership has no
+/// use for the ordering of a single grouping column.
+fn grouped_key<C: super::PlanCatalog>(
+    catalog: &C,
+    root: &mut executor::plan::PhysicalNode<C::Table, C::Index>,
+) -> Result<bool, C::Error> {
+    use executor::plan::{AggregateExpr, PhysicalNode as Node, Projection, ProjectionItem};
+    let Node::Aggregate {
+        hashed,
+        input,
+        input_layout,
+        keys,
+        sets,
+        expressions,
+    } = root
+    else {
+        return Ok(false);
+    };
+    let [AggregateExpr::GroupKey(output)] = expressions.as_slice() else {
+        return Ok(false);
+    };
+    let [group] = keys.as_slice() else {
+        return Ok(false);
+    };
+    if !sets.is_empty()
+        || group.slot != *output
+        || !input_layout
+            .column(output.0)
+            .is_some_and(|ty| ty.sql_type.is_signed_integer())
+    {
+        return Ok(false);
+    }
+    let Node::Sort { input: source, .. } = &mut **input else {
+        return Ok(false);
+    };
+    let Node::Projection {
+        input: scan,
+        expressions: Projection::Expressions { items, .. },
+    } = &**source
+    else {
+        return Ok(false);
+    };
+    let Some(ProjectionItem::Forward(slot)) = items.get(output.0) else {
+        return Ok(false);
+    };
+    let Node::Scan { table, .. } = &**scan else {
+        return Ok(false);
+    };
+    if !catalog.hash_aggregation_enabled() {
+        return Ok(false);
+    }
+    let required = catalog.required_input(table, slot.0)?;
+    *hashed = true;
+    *input = std::mem::replace(source, Box::new(Node::OneRow));
+    Ok(required)
+}
+
+/// When a nullable column has a non-null COALESCE fallback, hash the
+/// computed key, retaining all original slots for the outer projection.
+pub(super) fn projected<C: super::PlanCatalog>(
+    catalog: &C,
+    columns: &[Column],
+    slots: &[Vec<u64>],
+    outer: &mut executor::plan::PhysicalNode<C::Table, C::Index>,
+    inner: &mut Input<C::Table, C::Index>,
+    test: &SubqueryTest,
+    lower: &mut super::Lowering<'_>,
+) -> Result<Option<(JoinMethod, std::sync::Arc<scalar::PhysicalExpr>)>, C::Error> {
+    use executor::plan::{PhysicalNode as Node, Projection, ProjectionItem};
+    use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
+    let SubqueryTest::Quantified {
+        left,
+        operator,
+        right,
+        any: false,
+    } = test
+    else {
+        return Ok(None);
+    };
+    let [layout] = slots else { return Ok(None) };
+    if !catalog.join_methods().hash
+        || access::key_comparison(*operator) != Some(Comparison::Ne)
+        || columns.is_empty()
+        || !matches!(outer, Node::Scan { .. })
+    {
+        return Ok(None);
+    }
+    let (Some(lty), Some(rty)) = (left.sql_type(), right.sql_type()) else {
+        return Ok(None);
+    };
+    if !lty.is_signed_integer() || !rty.is_signed_integer() {
+        return Ok(None);
+    }
+    let rhs = match &mut inner.source {
+        Inner::Table(_) => {
+            let Some(slot) = key(right, &inner.columns, &inner.slots, &[]) else {
+                return Ok(None);
+            };
+            slot
+        }
+        Inner::Query(plan) if plan.output.len() == 1 => {
+            let required = match &mut plan.root {
+                Node::Projection {
+                    expressions: Projection::Expressions { items, .. },
+                    ..
+                } => {
+                    matches!(items.as_slice(),[ProjectionItem::Compute{expr,..}] if coalesced(expr))
+                }
+                root => grouped_key(catalog, root)?,
+            };
+            if !required
+                || !matches!(right,Expr::Column(ColumnRef::Column(v)) if v.identity==query::ColumnIdentity::Output(query::OutputOrdinal(0)))
+            {
+                return Ok(None);
+            }
+            InputSlot(0)
+        }
+        _ => return Ok(None),
+    };
+    let mut width = layout.len();
+    let lhs = if let Some(slot) = key(left, columns, layout, &[]) {
+        slot
+    } else if matches!(left, Expr::Coalesce { .. }) {
+        let expr = lower.expression(left)?;
+        if !coalesced(&expr) {
+            return Ok(None);
+        }
+        let mut items = (0..width)
+            .map(|i| ProjectionItem::Forward(InputSlot(i)))
+            .collect::<Vec<_>>();
+        items.push(ProjectionItem::Compute {
+            expr,
+            result_type: lty.clone(),
+        });
+        *outer = Node::Projection {
+            input: Box::new(std::mem::replace(outer, Node::OneRow)),
+            expressions: Projection::Expressions {
+                items,
+                memo_slots: 0,
+            },
+        };
+        width += 1;
+        InputSlot(width - 1)
+    } else {
+        return Ok(None);
+    };
+    let comparison = PhysicalExpr::try_new(
+        Kind::NativeCompare(
+            Comparison::Eq,
+            None,
+            PhysicalExpr::input(lhs, lty),
+            PhysicalExpr::input(InputSlot(width + rhs.0), rty),
+        ),
+        sql_types::Oid::BOOL.sql_type(),
+    )
+    .map_err(|_| optimizer::Unsupported)?;
+    Ok(Some((
+        JoinMethod::Hash {
+            outer: vec![lhs],
+            inner: rhs,
+        },
+        comparison,
+    )))
+}

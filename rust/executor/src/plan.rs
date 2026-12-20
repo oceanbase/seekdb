@@ -174,10 +174,14 @@ pub fn hashable_group_column(ty: &SqlType) -> bool {
 pub fn hash_group_keys(sets: &[GroupingSet], layout: &RowLayout, exprs: &[AggregateExpr]) -> bool {
     !sets.is_empty()
         && exprs.iter().all(|e| matches!(e, AggregateExpr::GroupKey(_) | AggregateExpr::Grouping(_)))
-        && sets.iter().all(|set| set.key_count > 0 && set.key_count == set.order.len()
-            && set.order.iter().all(|key| layout.column(key.slot.0).is_some_and(|c|
-                if sets.len() == 1 { hashable_group_column(&c.sql_type) }
-                else { set.key_count == 1 && c.sql_type.is_signed_integer() })))
+        && sets.iter().any(|set| set.key_count > 0)
+        && sets.iter().all(|set| {
+            if set.key_count == 0 { return true; }
+            set.key_count == set.order.len() && set.order.iter().all(|key|
+                layout.column(key.slot.0).is_some_and(|c|
+                    if sets.len() == 1 { hashable_group_column(&c.sql_type) }
+                    else { set.key_count == 1 && c.sql_type.is_signed_integer() }))
+        })
 }
 
 mod aggregate;

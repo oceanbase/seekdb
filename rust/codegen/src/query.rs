@@ -118,6 +118,9 @@ pub trait PlanCatalog {
     }
     fn estimated_groups(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
+    fn required_input(&self, _table: &Self::Table, _slot: usize) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
     /// Integer key scan for a positive test where an absent key and
     /// UNKNOWN have identical effects. NULL entries need not be present.
     fn positive_key_index(&self, _table: &Self::Table, _slot: usize)
@@ -1232,11 +1235,21 @@ fn generate_input<'sql, C: PlanCatalog>(
                 join_inputs(outer, &[], &mut spec.filter, catalog, &mut parameters)?
             };
             bind_lock(&mut spec, target, &origins, &slots)?;
-            let inner = input(*inner, &[], &[], &[], catalog, &mut parameters)?;
+            let mut outer = outer;
+            let mut inner = input(*inner, &[], &[], &[], catalog, &mut parameters)?;
             let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let mut test = *test;
-            let anti = anti::method(catalog.join_methods(), &columns, &slots, &inner, &predicates, &mut test, negated);
+            let mut anti = anti::method(catalog.join_methods(), &columns, &slots, &inner, &predicates, &mut test, negated);
+            let computed = if anti.is_none() && !negated && predicates.is_empty() {
+                anti::projected(catalog, &columns, &slots, &mut outer, &mut inner, &test, &mut lowering)?
+            } else { None };
             let (mut predicates, mut physical) = lowering.subquery(&inner.slots, &predicates, &test)?;
+            if let Some((method, equality)) = computed {
+                anti = Some(method);
+                physical = executor::plan::SubqueryTest::Quantified {
+                    comparison: equality, any: true, text: None, membership: None,
+                };
+            }
             if let (optimizer::SubqueryTest::Quantified {
                 left, right, operator: query::ComparisonOperator::UserComparison(oid), any: true,
             }, executor::plan::SubqueryTest::Quantified { text, .. }) = (&test, &mut physical) {

@@ -829,6 +829,12 @@ impl ReadCatalog for &Access<'_> {
         -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
         tuple::ordered_index(self, table, keys, required, true)
     }
+    fn required_input(&self, table: &BindingId, slot: usize) -> error::Result<bool> {
+        if table.is_virtual() { return Ok(false); }
+        let relation = self.resolve(table)?;
+        Ok(!relation.has_descendants() && !relation.is_partitioned() && !relation.codec().has_virtual_columns()
+            && relation.codec().columns().get(slot).is_some_and(|column| column.not_null_for_read))
+    }
     fn positive_key_index(&self, table: &BindingId, slot: usize) -> error::Result<Option<Oid>> {
         if table.is_virtual() || self.settings.is_some_and(|(_, s)|
             !s.boolean(variables::Key::EnableIndexscan) || !s.boolean(variables::Key::EnableIndexonlyscan))

@@ -1,0 +1,62 @@
+QUERY PLAN
+Hash Anti Join
+  Hash Cond: (COALESCE(opt.v, '-1'::integer) = req.k)
+  ->  Seq Scan on opt
+  ->  Hash
+        ->  Seq Scan on req
+v
+4
+4
+QUERY PLAN
+Hash Anti Join
+  Hash Cond: (req.k = COALESCE(opt.v, '-1'::integer))
+  ->  Seq Scan on req
+  ->  Hash
+        ->  Seq Scan on opt
+k
+2
+k
+v
+QUERY PLAN
+Hash Anti Join
+  Hash Cond: (req.k = req_1.k)
+  ->  Seq Scan on req
+  ->  Hash
+        ->  HashAggregate
+              Group Key: req_1.k
+              ->  Seq Scan on req req_1
+k
+QUERY PLAN
+Seq Scan on req
+  Filter: (NOT (ANY (k = (hashed SubPlan any_1).col1)))
+  SubPlan any_1
+    ->  HashAggregate
+          Group Key: opt.v
+          ->  Seq Scan on opt
+k
+QUERY PLAN
+Seq Scan on req
+  Filter: (NOT (ANY (k = (hashed SubPlan any_1).col1)))
+  SubPlan any_1
+    ->  MixedAggregate
+          Hash Key: req_1.k
+          Group Key: ()
+          ->  Seq Scan on req req_1
+k
+a	gone
+NULL	1
+k
+a	gone
+NULL	1
+1	0
+k
+QUERY PLAN
+Seq Scan on outer_keys
+  Filter: (NOT (ANY (k = (hashed SubPlan any_1).col1)))
+  SubPlan any_1
+    ->  HashAggregate
+          Hash Key: source.a
+          Hash Key: source.b
+          ->  Seq Scan on source
+k
+k

@@ -20,6 +20,7 @@ use query::Comparison;
 
 pub(in crate::session::explain) struct Labels {
     order: Option<Comparison>,
+    computed: [Option<String>; 2],
     sides: [Range; 2],
     keys: [Vec<String>; 2],
     filters: [Vec<String>; 2],
@@ -48,6 +49,7 @@ impl Labels {
                 .ok()
         };
         let mut order = None;
+        let mut computed = [None, None];
         for p in &q.filter {
             let p = if let Predicate::Not(Expr::Predicate(test)) = p {
                 let Predicate::Compare { operator, left: Expr::Row(_), right: Expr::Quantified {any:true,..}, .. } = &**test
@@ -79,6 +81,9 @@ impl Labels {
                 {
                     return None;
                 }
+                if matches!(left, Expr::Coalesce { .. }) {
+                    computed[0] = Some(resolver.plan_term(None, q, left, true).ok()?);
+                }
                 let items = match left {
                     Expr::Row(items) => items.as_slice(),
                     other => std::slice::from_ref(other),
@@ -94,6 +99,11 @@ impl Labels {
         }
         if keys.is_empty() || (!inlined && keys.len() != child.projection.len()) {
             return None;
+        }
+        if let [column] = child.projection.as_slice() {
+            if matches!(&column.expression, Expr::Coalesce { .. }) {
+                computed[1] = Some(resolver.plan_term(None, child, &column.expression, true).ok()?);
+            }
         }
         let columns = child
             .projection
@@ -111,6 +121,7 @@ impl Labels {
             .collect::<Option<_>>()?;
         Some(Self {
             order,
+            computed,
             sides: [left, right],
             keys: [keys, columns],
             filters: [outer, inner],
@@ -190,18 +201,15 @@ impl Labels {
                 let [value] = self.keys[0].as_slice() else {
                     return None;
                 };
-                let rhs = match inner {
-                    Inner::Table(t) => t,
-                    Inner::Query(p) => base(&p.root)?,
-                };
+                let rhs = inner_path(access, right, inner, "    ")?;
                 let test = format!("(ANY ({value} = (hashed SubPlan any_1).col1))");
                 self.filters[0].push(if *any { test } else { format!("(NOT {test})") });
                 let mut lines = vec![
                     left.scan(access, base(outer)?, false)?,
                     format!("  Filter: {}", and(&self.filters[0])),
                     "  SubPlan any_1".into(),
-                    format!("    ->  {}", right.scan(access, rhs, false)?),
                 ];
+                lines.extend(rhs);
                 if !self.filters[1].is_empty() {
                     lines.push(format!("          Filter: {}", and(&self.filters[1])));
                 }
@@ -209,13 +217,13 @@ impl Labels {
             }
             Node::Join {
                 outer,
-                inner: Inner::Table(rhs),
+                inner,
                 method,
                 condition,
             } if condition.output == JoinOutput::Anti => {
                 let scans = [
-                    left.scan(access, base(outer)?, false)?,
-                    right.scan(access, rhs, false)?,
+                    vec![format!("->  {}", left.scan(access, base(outer)?, false)?)],
+                    inner_path(access, right, inner, "")?,
                 ];
                 let keys = |i: usize| {
                     self.keys[i]
@@ -223,7 +231,10 @@ impl Labels {
                         .map(|name| format!("{}.{name}", quote(self.sides[i].alias.clone())))
                         .collect::<Vec<_>>()
                 };
-                let keys = [keys(0), keys(1)];
+                let mut keys = [keys(0), keys(1)];
+                for (names, expression) in keys.iter_mut().zip(self.computed) {
+                    if let (Some(term), [key]) = (expression, names.as_mut_slice()) { *key = term; }
+                }
                 let terms = keys[0]
                     .iter()
                     .zip(&keys[1])
@@ -231,7 +242,7 @@ impl Labels {
                     .collect::<Vec<_>>();
                 let mut lines = Vec::new();
                 let scan = |lines: &mut Vec<String>, i: usize, indent: &str| {
-                    lines.push(format!("{indent}->  {}", scans[i]));
+                    lines.extend(scans[i].iter().map(|line| format!("{indent}{line}")));
                     if !self.filters[i].is_empty() {
                         lines.push(format!("{indent}      Filter: {}", and(&self.filters[i])));
                     }
@@ -363,4 +374,43 @@ impl OnProbe {
         let predicate = format!("(ANY ({} = ({hash}SubPlan any_1).col1))", self.subject);
         Some(if self.negated { format!("(NOT {predicate})") } else { predicate })
     }
+}
+
+fn inner_path(
+    access: &Access<'_>, range: &Range, inner: &Inner<BindingId, catalog::Oid>, pad: &str,
+) -> Option<Vec<String>> {
+    let mut lines = Vec::new();
+    let mut indent = pad.to_string();
+    let table = match inner {
+        Inner::Table(table) => table,
+        Inner::Query(plan) => match &plan.root {
+            Node::Aggregate { input, input_layout, keys, sets, expressions, hashed } => {
+                let key_sets = plan::hash_group_keys(sets, input_layout, expressions);
+                if !hashed && !key_sets { return None; }
+                let mixed = sets.iter().any(|set| set.key_count == 0);
+                let name = if mixed { "MixedAggregate" } else { "HashAggregate" };
+                lines.push(format!("{indent}->  {name}"));
+                indent.push_str("      ");
+                let alias = quote(range.alias.clone());
+                let group = |order: &[plan::SortKey]| {
+                    let names = super::ordered::input_names(access, input, order)?;
+                    Some(order.iter().map(|key| format!("{alias}.{}", names[key.slot.0]))
+                        .collect::<Vec<_>>().join(", "))
+                };
+                if *hashed {
+                    lines.push(format!("{indent}Group Key: {}", group(keys)?));
+                } else {
+                    for set in sets.iter().filter(|s| s.key_count > 0) {
+                        lines.push(format!("{indent}Hash Key: {}", group(&set.order[..set.key_count])?));
+                    }
+                    lines.extend(sets.iter().filter(|s| s.key_count == 0)
+                        .map(|_| format!("{indent}Group Key: ()")));
+                }
+                base(input)?
+            }
+            node => base(node)?,
+        },
+    };
+    lines.push(format!("{indent}->  {}", range.scan(access, table, false)?));
+    Some(lines)
 }

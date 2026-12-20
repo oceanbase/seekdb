@@ -919,9 +919,11 @@ impl Terms {
                 if !plan::hash_group_keys(sets, input_layout, expressions) {
                     return None;
                 }
-                lines.push("HashAggregate".into());
+                let empty = sets.iter().filter(|set| set.key_count == 0).count();
+                lines.push(if empty == 0 { "HashAggregate" } else { "MixedAggregate" }.into());
                 lines.push(format!("  Output: {}", output.join(", ")));
                 lines.extend(keys.into_iter().map(|key| format!("  Hash Key: {key}")));
+                lines.extend((0..empty).map(|_| "  Group Key: ()".to_owned()));
                 if !having.is_empty() {
                     lines.push(format!("  Filter: {having}"))
                 }

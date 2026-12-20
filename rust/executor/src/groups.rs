@@ -918,6 +918,10 @@ fn distinct_sets<E: From<Error> + From<MemoryLimit>>(
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
+    // Mixed aggregation emits the unkeyed groups before draining the
+    // hash tables. Preserve the order (and multiplicity) within each part.
+    let sets: Vec<_> = sets.iter().filter(|s| s.key_count == 0)
+        .chain(sets.iter().filter(|s| s.key_count != 0)).collect();
     let mut groups: Vec<_> = sets.iter().map(|_| std::collections::HashMap::new()).collect();
     let mut retained = budget.reserve();
     let mut loaded = false;
@@ -928,7 +932,8 @@ fn distinct_sets<E: From<Error> + From<MemoryLimit>>(
             while let Some(batch) = child(max)? {
                 check()?;
                 for row in batch {
-                    for (map, set) in groups.iter_mut().zip(sets) {
+                    for (map, set) in groups.iter_mut().zip(&sets) {
+                        if set.key_count == 0 { continue; }
                         let value = row.get(set.order[0].slot.0).ok_or(Error::MissingInput)?;
                         if let std::collections::hash_map::Entry::Vacant(entry) =
                             map.entry(value.as_i64().map_err(Error::from)?)
@@ -944,6 +949,17 @@ fn distinct_sets<E: From<Error> + From<MemoryLimit>>(
         let mut out = Vec::new();
         while set < sets.len() && out.len() < max.get() {
             check()?;
+            if sets[set].key_count == 0 {
+                // An empty grouping set has exactly one group, even on
+                // empty input. No keys from another set can be forwarded.
+                let group = Group {
+                    key: Vec::new(),
+                    states: std::iter::repeat_with(State::default).take(exprs.len()).collect(),
+                };
+                out.push(group.emit(&[], exprs)?);
+                set += 1;
+                continue;
+            }
             let key = sets[set].order[0];
             if pending.is_empty() {
                 pending.extend(std::mem::take(&mut groups[set]));

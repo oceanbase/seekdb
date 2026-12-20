@@ -146,6 +146,9 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
         self.distinct_index(table, keys, required)
     }
+    fn required_input(&self, _table: &Self::Table, _slot: usize) -> error::Result<bool> {
+        Ok(false)
+    }
     fn positive_key_index(&self, _table: &Self::Table, _slot: usize)
         -> error::Result<Option<Self::Index>> { Ok(None) }
     fn aggregation_partitions(&self, _table: &Self::Table)
@@ -1148,6 +1151,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
         self.catalog.covering_index(table, keys, required)
+    }
+    fn required_input(&self, table: &Self::Table, slot: usize) -> error::Result<bool> {
+        self.catalog.required_input(table, slot)
     }
     fn positive_key_index(&self, table: &Self::Table, slot: usize)
         -> error::Result<Option<Self::Index>> {
