@@ -36,9 +36,14 @@ oid	typname	typlen
 1002	_char	-1
 1003	_name	-1
 1005	_int2	-1
+1006	_int2vector	-1
 1007	_int4	-1
 1009	_text	-1
 1010	_tid	-1
+1011	_xid	-1
+1013	_oidvector	-1
+1014	_bpchar	-1
+1015	_varchar	-1
 1016	_int8	-1
 1021	_float4	-1
 1022	_float8	-1
@@ -51,6 +56,7 @@ oid	typname	typlen
 1082	date	4
 1083	time	8
 1114	timestamp	8
+1115	_timestamp	-1
 1184	timestamptz	8
 1186	interval	16
 1231	_numeric	-1
