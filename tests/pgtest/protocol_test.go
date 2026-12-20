@@ -404,6 +404,8 @@ func TestCopyBatch(t *testing.T) {
 	exchange("SELECT count(*) FROM copy_batch", "2 SELECT 1 I")
 	exchange("BEGIN; COPY copy_batch FROM STDIN; SELECT count(*) FROM copy_batch", "BEGIN in COPY 1 3 SELECT 1 T", "6\n")
 	exchange("ROLLBACK", "ROLLBACK I")
+	exchange("COPY copy_batch FROM STDOUT; COPY (SELECT v FROM copy_batch ORDER BY v) TO STDIN",
+		"in COPY 1 out 1 2 7 done COPY 3 I", "7\n")
 }
 
 func TestCopyEncoding(t *testing.T) {

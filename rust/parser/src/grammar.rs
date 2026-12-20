@@ -5235,8 +5235,10 @@ peg::parser! {
                 Node::new(Kind::PgCopyOptions, options)
             }
 
+        // FROM or TO determines the protocol direction for either spelling.
+        rule pg_copy_stream() = kw("stdin") / kw("stdout")
         rule pg_copy_output() -> Option<Node>
-            = kw("to") target:(kw("stdout") { None } / path:string() { Some(path) }) { target }
+            = kw("to") target:(pg_copy_stream() { None } / path:string() { Some(path) }) { target }
 
         rule pg_copy() -> Node
             = enabled(mode.postgres) kw("copy") "(" _ query:(select_statement() / write_statement()) ")" _
@@ -5245,7 +5247,7 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("copy") table:relation_name()
             columns:("(" _ names:((name:ident() { Node::name(name) }) ++ ("," _)) ")" _ { names })?
-            source:(kw("from") file:(kw("stdin") { None } / path:string() { Some(path) }) { (Kind::PgCopyFrom, file) }
+            source:(kw("from") file:(pg_copy_stream() { None } / path:string() { Some(path) }) { (Kind::PgCopyFrom, file) }
                 / file:pg_copy_output() { (Kind::PgCopyTo, file) })
             options:pg_copy_options()
             filter:(start:position!() kw("where") condition:expr(0) end:position!() {
