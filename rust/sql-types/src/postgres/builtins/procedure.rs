@@ -986,6 +986,7 @@ macro_rules! builtin_procedures {
 
             // Scalar functions
             CONCAT = 3058: concat(ANY) -> TEXT, variadic ANY, null CalledOnNullInput, Stable, Never, scalar(concat_values);
+            PG_MY_TEMP_SCHEMA = 2854: pg_my_temp_schema() -> OID, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::MyTempSchema);
             CURRENT_SCHEMA = 1402: current_schema() -> NAME, null Strict, Stable, Always, scalar(current_schema), implementation Implementation::Session(SessionFunction::CurrentSchema);
             PG_TYPEOF = 1619: pg_typeof(ANY) -> REGTYPE, null CalledOnNullInput, Stable, Never, scalar(pg_typeof);
             OCTET_LENGTH_BYTEA = 720: octet_length(BYTEA) -> INT4, null Strict, Immutable, Propagate, scalar(octets);

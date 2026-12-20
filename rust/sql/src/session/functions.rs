@@ -821,6 +821,13 @@ Ok(self.access.resolver()?.constraint_definition(
                 Ok(text(self.access.resolver()?.format_type(Oid(oid as u32), typmod)?))
 
             }
+            (MyTempSchema, []) => {
+                let oid = match self.session.temporary.get() {
+                    Some(ns) => self.access.resolver()?.namespace_oid(ns.name())?,
+                    None => None,
+                };
+                Ok(ScalarValue::bigint(oid.map_or(0, Into::into)))
+            }
             (CurrentSchema, []) => {
                 if let Some(schema) = self.schema.borrow().as_ref() {
                     return Ok(schema.clone());

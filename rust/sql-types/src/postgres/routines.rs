@@ -285,6 +285,7 @@ pub enum SessionFunction {
     TriggerDef,
     ExpressionDef,
     CurrentSchema,
+    MyTempSchema,
     CurrentXactId(TransactionIdFormat),
     AssignedXactId(TransactionIdFormat),
     XactStatus(TransactionIdFormat),
