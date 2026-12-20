@@ -130,7 +130,12 @@ impl FunctionManager {
                 (INT8_AVG_ACCUM, NUMERIC_POLY_SUM | NUMERIC_POLY_AVG)
                     | (NUMERIC_AVG_ACCUM, NUMERIC_AVG | NUMERIC_SUM)
                     | (
-                        NUMERIC_ACCUM,
+                        INT2_ACCUM | INT4_ACCUM,
+                        NUMERIC_POLY_VAR_SAMP | NUMERIC_POLY_VAR_POP
+                            | NUMERIC_POLY_STDDEV_SAMP | NUMERIC_POLY_STDDEV_POP
+                    )
+                    | (
+                        NUMERIC_ACCUM | INT8_ACCUM,
                         NUMERIC_VAR_SAMP
                             | NUMERIC_VAR_POP
                             | NUMERIC_STDDEV_SAMP
@@ -497,6 +502,19 @@ fn finish_interval(state: AggregateState, average: bool) -> Result<ScalarValue, 
     }
 }
 
+pub(crate) fn integer_statistic(
+    state: AggregateState,
+    input: Option<&ScalarValue>,
+) -> Result<AggregateState, FunctionError> {
+    let Some(value) = input.ok_or(FunctionError::MissingInput)?.as_i64()? else {
+        return Ok(state);
+    };
+    // Retain both integer coefficients exactly. Even a pair of int8
+    // values can overflow a signed 128-bit sum of squares.
+    let value = Decimal::from_integer(i128::from(value));
+    add_numeric(state, &value, true)
+}
+
 fn accumulate_numeric(
     state: AggregateState,
     input: Option<&ScalarValue>,
@@ -505,6 +523,12 @@ fn accumulate_numeric(
     let Some(value) = input.ok_or(FunctionError::MissingInput)?.as_decimal()? else {
         return Ok(state);
     };
+    add_numeric(state, value, squares)
+}
+
+fn add_numeric(
+    state: AggregateState, value: &Decimal, squares: bool,
+) -> Result<AggregateState, FunctionError> {
     let mut accumulator = match state {
         AggregateState::Empty => Box::default(),
         AggregateState::Numeric(state) => state,

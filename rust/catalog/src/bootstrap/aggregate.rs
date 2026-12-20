@@ -174,6 +174,21 @@ fn numeric_statistic(function: Oid, finalize: Oid) -> Aggregate {
     }
 }
 
+fn integer_statistic(function: Oid, step: Oid, inverse: Oid, finalize: Oid) -> Aggregate {
+    let mut row = numeric_statistic(function, finalize);
+    row.aggtransfn = step;
+    row.aggmtransfn = step;
+    row.aggminvtransfn = inverse;
+    if step != INT8_ACCUM {
+        row.aggtransspace = 48;
+        row.aggmtransspace = 48;
+        row.aggcombinefn = NUMERIC_POLY_COMBINE;
+        row.aggserialfn = NUMERIC_POLY_SERIALIZE;
+        row.aggdeserialfn = NUMERIC_POLY_DESERIALIZE;
+    }
+    row
+}
+
 fn ordered(function: Oid) -> Aggregate {
     let final_fn = ordered_final(function).expect("ordered aggregate support");
     let kind = ordered_set(function).expect("ordered aggregate signature");
@@ -193,7 +208,7 @@ fn ordered(function: Oid) -> Aggregate {
     }
 }
 
-pub(super) fn entries() -> [Aggregate; 132] {
+pub(super) fn entries() -> [Aggregate; 150] {
     [
         ordered(PERCENTILE_DISC),
         ordered(PERCENTILE_CONT_FLOAT8),
@@ -388,6 +403,24 @@ pub(super) fn entries() -> [Aggregate; 132] {
         bigint_aggregate(AVG_INT8, NUMERIC_POLY_AVG),
         numeric_aggregate(SUM_NUMERIC, NUMERIC_SUM),
         numeric_aggregate(AVG_NUMERIC, NUMERIC_AVG),
+        integer_statistic(VAR_POP_INT8, INT8_ACCUM, INT8_ACCUM_INV, NUMERIC_VAR_POP),
+        integer_statistic(VAR_POP_INT4, INT4_ACCUM, INT4_ACCUM_INV, NUMERIC_POLY_VAR_POP),
+        integer_statistic(VAR_POP_INT2, INT2_ACCUM, INT2_ACCUM_INV, NUMERIC_POLY_VAR_POP),
+        integer_statistic(VAR_SAMP_INT8, INT8_ACCUM, INT8_ACCUM_INV, NUMERIC_VAR_SAMP),
+        integer_statistic(VAR_SAMP_INT4, INT4_ACCUM, INT4_ACCUM_INV, NUMERIC_POLY_VAR_SAMP),
+        integer_statistic(VAR_SAMP_INT2, INT2_ACCUM, INT2_ACCUM_INV, NUMERIC_POLY_VAR_SAMP),
+        integer_statistic(VARIANCE_INT8, INT8_ACCUM, INT8_ACCUM_INV, NUMERIC_VAR_SAMP),
+        integer_statistic(VARIANCE_INT4, INT4_ACCUM, INT4_ACCUM_INV, NUMERIC_POLY_VAR_SAMP),
+        integer_statistic(VARIANCE_INT2, INT2_ACCUM, INT2_ACCUM_INV, NUMERIC_POLY_VAR_SAMP),
+        integer_statistic(STDDEV_POP_INT8, INT8_ACCUM, INT8_ACCUM_INV, NUMERIC_STDDEV_POP),
+        integer_statistic(STDDEV_POP_INT4, INT4_ACCUM, INT4_ACCUM_INV, NUMERIC_POLY_STDDEV_POP),
+        integer_statistic(STDDEV_POP_INT2, INT2_ACCUM, INT2_ACCUM_INV, NUMERIC_POLY_STDDEV_POP),
+        integer_statistic(STDDEV_SAMP_INT8, INT8_ACCUM, INT8_ACCUM_INV, NUMERIC_STDDEV_SAMP),
+        integer_statistic(STDDEV_SAMP_INT4, INT4_ACCUM, INT4_ACCUM_INV, NUMERIC_POLY_STDDEV_SAMP),
+        integer_statistic(STDDEV_SAMP_INT2, INT2_ACCUM, INT2_ACCUM_INV, NUMERIC_POLY_STDDEV_SAMP),
+        integer_statistic(STDDEV_INT8, INT8_ACCUM, INT8_ACCUM_INV, NUMERIC_STDDEV_SAMP),
+        integer_statistic(STDDEV_INT4, INT4_ACCUM, INT4_ACCUM_INV, NUMERIC_POLY_STDDEV_SAMP),
+        integer_statistic(STDDEV_INT2, INT2_ACCUM, INT2_ACCUM_INV, NUMERIC_POLY_STDDEV_SAMP),
         numeric_statistic(VARIANCE_NUMERIC, NUMERIC_VAR_SAMP),
         numeric_statistic(STDDEV_NUMERIC, NUMERIC_STDDEV_SAMP),
         numeric_statistic(VAR_SAMP_NUMERIC, NUMERIC_VAR_SAMP),
