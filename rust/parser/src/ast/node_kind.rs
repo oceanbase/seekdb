@@ -405,6 +405,7 @@ pub enum NodeKind {
     PgViewRule,
     PgSupportCreate,
     PgSupportMove,
+    PgAggregateComment,
     PgSupportDrop,
     PgMaintenance,
     PgStorage,

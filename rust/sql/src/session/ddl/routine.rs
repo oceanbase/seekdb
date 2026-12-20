@@ -56,7 +56,7 @@ pub(super) fn resolve_function(
     resolve_routine(resolver, name, args, omitted_signature, if_exists, notices, RoutineTarget::Function, &[])
 }
 
-fn resolve_routine(
+pub(super) fn resolve_routine(
     resolver: Resolver<'_, '_>, name: catalog::TableName<'_>, args: &[SqlType],
     omitted_signature: bool, if_exists: bool, notices: &mut Notices,
     target: RoutineTarget, nodes: &[(Option<&[u8]>, &parser::Node)],

@@ -4120,6 +4120,13 @@ peg::parser! {
                 nodes.extend(options.unwrap_or_default());
                 Ok(Node::new(Kind::CreatePartition,nodes).value(u64::from(unlogged.is_some()) | (action.unwrap_or(0) << 1)))
             }
+            / enabled(mode.postgres) kw("comment") kw("on") kw("aggregate")
+                name:expression_name() input:aggregate_signature() kw("is")
+                comment:(value:string() {value} / kw("null") {Node::missing()}) {?
+                    let mut args = vec![Node::relation(name)?, comment];
+                    args.extend(input);
+                    Ok(Node::new(Kind::PgAggregateComment, args).text("aggregate".into()))
+                }
             / enabled(mode.postgres) kw("comment") kw("on")
                 target:(kw("constraint") constraint:ident() kw("on") domain:(kw("domain") &relation_name() !kw("is"))? {
                         (if domain.is_some() { 5 } else { 3 }, Some(Node::name(constraint)))

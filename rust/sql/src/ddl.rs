@@ -420,7 +420,7 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::CreateOperatorClass | NodeKind::DropOperatorClass | NodeKind::DropOperatorFamily => {
             DdlStatement::OperatorClass(node.operator_class().ok_or_else(sql_error::syntax)?, drop_behavior(node))
         }
-        NodeKind::PgSupportCreate | NodeKind::PgSupportMove | NodeKind::PgSupportDrop => {
+        NodeKind::PgSupportCreate | NodeKind::PgSupportMove | NodeKind::PgSupportDrop | NodeKind::PgAggregateComment => {
             DdlStatement::Support(node.support_object().ok_or_else(sql_error::syntax)?)
         }
         NodeKind::PgViewRule => DdlStatement::ViewRule(node.view_rule().ok_or_else(sql_error::syntax)?),

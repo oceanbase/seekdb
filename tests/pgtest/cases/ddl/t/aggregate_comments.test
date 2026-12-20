@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE AGGREGATE ac_count(*) (sfunc=int8inc, stype=int8, initcond='0');
+CREATE AGGREGATE ac_count("any") (sfunc=int8inc_any, stype=int8, initcond='0');
+COMMENT ON AGGREGATE ac_count(*) IS 'all rows';
+COMMENT ON AGGREGATE ac_count("any") IS 'non-null rows';
+SELECT pg_get_function_arguments(oid),obj_description(oid,'pg_proc') FROM pg_proc WHERE proname='ac_count' ORDER BY 1;
+COMMENT ON AGGREGATE ac_count(*) IS NULL;
+SELECT pg_get_function_arguments(oid),obj_description(oid,'pg_proc') FROM pg_proc WHERE proname='ac_count' ORDER BY 1;
+--error 42883
+COMMENT ON AGGREGATE ac_count(int4) IS 'unknown';
+DROP AGGREGATE ac_count("any"),ac_count(*);

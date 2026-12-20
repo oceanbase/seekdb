@@ -19,6 +19,7 @@ use sql_types::{postgres::routines::Volatility, SqlType};
 
 pub enum FunctionChange<'a> {
     RenameAggregate(&'a str),
+    CommentAggregate(Option<&'a str>),
     Strict(bool),
     Volatility(Volatility),
     Owner(&'a str),
@@ -225,6 +226,12 @@ impl CatalogEdit<'_> {
         }
         let mut next = old.clone();
         match change {
+            FunctionChange::CommentAggregate(text) => {
+                if old.prokind != sql_types::postgres::routines::ProcedureKind::Aggregate {
+                    return Err(Error::WrongObjectType);
+                }
+                return w.set_comment(ObjectAddress::procedure(oid), text);
+            }
             FunctionChange::RenameAggregate(name) => {
                 if old.prokind != sql_types::postgres::routines::ProcedureKind::Aggregate || !old.user_defined() {
                     return Err(Error::WrongObjectType);

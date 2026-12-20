@@ -2394,6 +2394,10 @@ impl Node {
             Kind::PgSupportCreate => SupportCommand::TextSearch(self.children[1..].iter().map(|n| {
                 (n.as_text(), TableNameSyntax::from_relation(&n.children[0]))
             }).collect()),
+            Kind::PgAggregateComment => SupportCommand::CommentAggregate(
+                self.children[2..].iter().map(|arg| (arg.as_text(), &arg.children[0])).collect(),
+                (self.children[1].kind != Kind::Missing).then(|| self.children[1].as_text()),
+            ),
             Kind::PgSupportMove if self.as_text() == b"aggregate" => SupportCommand::RenameAggregate(
                 self.children[2..].iter().map(|arg| (arg.as_text(), &arg.children[0])).collect(),
                 self.children[1].as_text(),
@@ -3230,6 +3234,7 @@ pub struct SupportSyntax<'a> {
 }
 
 pub enum SupportCommand<'a> {
+    CommentAggregate(Vec<(&'a [u8], &'a Node)>, Option<&'a [u8]>),
     RenameAggregate(Vec<(&'a [u8], &'a Node)>, &'a [u8]),
     Aggregate(Vec<(&'a [u8], &'a Node)>),
     Conversion { from: &'a [u8], to: &'a [u8], proc: TableNameSyntax<'a> },

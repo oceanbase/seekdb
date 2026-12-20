@@ -93,13 +93,22 @@ pub(super) fn execute(
     notices: &mut Notices,
 ) -> error::Result<&'static str> {
     let name = object(syntax.name)?;
-    if let SupportCommand::RenameAggregate(options, dest) = &syntax.command {
-        let args = aggregate::signature(resolver, options)?;
-        let oid = resolver.function_oid((!name.schema.is_empty()).then_some(name.schema), name.table, &args.inputs)?
-            .ok_or_else(|| sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_FUNCTION,
-                format!("aggregate {} does not exist", name.table)))?;
-        ddl.alter_function(oid, catalog::FunctionChange::RenameAggregate(std::str::from_utf8(dest)?))?;
-        return Ok("ALTER AGGREGATE");
+    if let SupportCommand::RenameAggregate(options, _) | SupportCommand::CommentAggregate(options, _) = &syntax.command {
+        use catalog::FunctionChange;
+        let types = aggregate::signature(resolver, options)?.inputs.into_iter()
+            .map(|ty| resolver.aggregate_type(ty)).collect::<Result<Vec<_>, _>>()?;
+        let oid = super::routine::resolve_routine(
+            resolver, name, &types, false, false, notices, parser::RoutineTarget::Aggregate, &[],
+        )?.ok_or_else(sql_error::invalid_row)?;
+        let (tag, change) = match syntax.command {
+            SupportCommand::RenameAggregate(_, dest) =>
+                ("ALTER AGGREGATE", FunctionChange::RenameAggregate(std::str::from_utf8(dest)?)),
+            SupportCommand::CommentAggregate(_, text) =>
+                ("COMMENT", FunctionChange::CommentAggregate(text.map(std::str::from_utf8).transpose()?)),
+            _ => unreachable!(),
+        };
+        ddl.alter_function(oid, change)?;
+        return Ok(tag);
     }
     if let SupportCommand::Aggregate(options) = &syntax.command {
         let target = resolver.creation_target(name)?;
@@ -163,7 +172,7 @@ pub(super) fn execute(
         _ => return Err(sql_error::syntax()),
     };
     let definition = match syntax.command {
-        SupportCommand::Aggregate(_) | SupportCommand::RenameAggregate(..) => unreachable!("aggregate options handled before support objects"),
+        SupportCommand::Aggregate(_) | SupportCommand::RenameAggregate(..) | SupportCommand::CommentAggregate(..) => unreachable!("aggregate options handled before support objects"),
         SupportCommand::Move(schema) => {
             let oid = resolver.support_oid(kind, name)?;
             ddl.transfer(
