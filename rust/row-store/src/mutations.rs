@@ -183,11 +183,13 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
     }
 
     pub fn insert(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
-        self.insert_row(table, row, false, None).map(drop)
+        self.insert_row(table, row, false, None, None).map(drop)
     }
 
-    pub fn insert_returning_key(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<[u8; 8], Error> {
-        self.insert_row(table, row, false, None)
+    pub fn insert_returning_key(
+        &self, table: &LeafStorage, row: &[ScalarValue], place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
+    ) -> Result<[u8; 8], Error> {
+        self.insert_row(table, row, false, None, place)
     }
 
     pub fn insert_rewritten(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
@@ -197,30 +199,41 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
     pub fn insert_rewritten_with_notice(
         &self, table: &LeafStorage, row: &[ScalarValue], notice: Option<&dyn Fn(String)>,
     ) -> Result<(), Error> {
-        self.insert_row(table, row, true, notice).map(drop)
+        self.insert_row(table, row, true, notice, None).map(drop)
     }
 
-    fn insert_row(&self, table: &LeafStorage, row: &[ScalarValue], rewrite: bool, notice: Option<&dyn Fn(String)>) -> Result<[u8; 8], Error> {
-        let mut physical;
-        let row =
+    fn insert_row(
+        &self, table: &LeafStorage, row: &[ScalarValue], rewrite: bool, notice: Option<&dyn Fn(String)>,
+        place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
+    ) -> Result<[u8; 8], Error> {
+        let input = row;
+        let mut physical =
             if table.codec.columns().first().is_some_and(|c| {
                 c.id == 1 && c.visibility == catalog_types::ColumnVisibility::Hidden
             }) {
                 let id = self.writes.reserve_row_id(table.base.tablet).map_err(Error::Engine)?;
-                physical = row.to_vec();
-                *physical.first_mut().ok_or(Error::InvalidRow)? =
+                let mut values = row.to_vec();
+                *values.first_mut().ok_or(Error::InvalidRow)? =
                     ScalarValue::bigint(id.try_into().map_err(|_| Error::InvalidRow)?);
-                &physical[..]
+                Some((id, values))
             } else {
-                row
+                None
             };
-        let key = row_key(&table.codec, row)?;
+        let row = physical.as_ref().map_or(row, |(_, values)| values.as_slice());
         let writer = self.writes.writer_xid();
         let value = if rewrite {
             table.codec.encode_rewrite(row, writer)?
         } else {
             table.codec.encode(row, None, writer)?
         };
+        // The primary key is separate from the encoded image. A page-aware
+        // allocator can therefore use the final tuple size before indexing it.
+        if let (Some((id, values)), Some(place)) = (&mut physical, place) {
+            let id = place(*id, table.codec.heap_tuple_bytes(&value)?).map_err(Error::Engine)?;
+            values[0] = ScalarValue::bigint(id.try_into().map_err(|_| Error::InvalidRow)?);
+        }
+        let row = physical.as_ref().map_or(input, |(_, values)| values.as_slice());
+        let key = row_key(&table.codec, row)?;
         self.write_row(
             table.base,
             RowWrite::Insert {
@@ -253,6 +266,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
         before: &[ScalarValue],
         after: &[ScalarValue],
         assigned: &[u64],
+        place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
     ) -> Result<[u8; 8], Error> {
         let key = row_key(&table.codec, before)?;
         if before.len() != after.len()
@@ -269,7 +283,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
         // removes every index posting that still points to the old version.
         if table.codec.columns()[table.codec.primary_slot()].visibility == catalog_types::ColumnVisibility::Hidden {
             self.delete(table, before)?;
-            let next = self.insert_row(table, after, false, None)?;
+            let next = self.insert_row(table, after, false, None, place)?;
             // A bitmap scan can retain the original posting position when
             // all indexed attributes are unchanged. Treat expression and
             // partial indexes conservatively without re-evaluating them.

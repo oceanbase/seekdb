@@ -71,11 +71,6 @@ impl Resolver<'_, '_> {
         if !matches!(class.relkind.as_str(), "r" | "m") || oid < Oid(crate::FIRST) {
             return self.table_size(oid);
         }
-        const BLOCK: usize = 8192;
-        const PAGE_HEADER: usize = 24;
-        const ITEM: usize = 4;
-        const MAX_TUPLE: usize = BLOCK - PAGE_HEADER - ITEM;
-        const NEAR_EMPTY: usize = MAX_TUPLE - ((BLOCK - PAGE_HEADER) / (24 + ITEM) / 8) * ITEM;
         let factor = class
             .reloptions
             .as_deref()
@@ -89,25 +84,12 @@ impl Resolver<'_, '_> {
             .transpose()
             .map_err(|_| Error::InvalidCatalog)?
             .unwrap_or(100);
-        let reserve = BLOCK * (100 - factor.min(100)) / 100;
-        let mut pages = 0u64;
-        let mut free = 0usize;
+        let mut heap = row_store::HeapPages::default();
         self.visit_heap(&class, |codec, _, image| {
-            let size = codec
-                .heap_tuple_bytes(image)
-                .map_err(|_| Error::InvalidCatalog)?;
-            // Retain room for updates except on nearly empty pages or
-            // when a large tuple could not otherwise fit on any page.
-            let needed = (size + reserve).min(NEAR_EMPTY).max(size);
-            if free < needed + ITEM {
-                let added = (size + ITEM).div_ceil(BLOCK - PAGE_HEADER);
-                pages += added as u64;
-                free = (BLOCK - PAGE_HEADER) * added;
-            }
-            free -= size + ITEM;
+            heap.place(codec.heap_tuple_bytes(image).map_err(|_| Error::InvalidCatalog)?, factor);
             Ok(())
         })?;
-        Ok(Some(pages * BLOCK as u64))
+        Ok(Some(heap.bytes()))
     }
 
     pub(super) fn toast_size(self, class: &Class) -> Result<Option<u64>> {

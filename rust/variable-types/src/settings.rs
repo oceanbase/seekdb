@@ -95,6 +95,7 @@ settings! {
     AllowSystemTableMods => allow_system_table_mods: ReadOnly, Bool(false), "allow direct system catalog modifications";
     ApplicationName => application_name: SessionDefault, Text(Cow::Borrowed("")), "application name", report = true;
     Autocommit => autocommit: SessionDefault, Bool(true), "commit each statement automatically";
+    BlockSize => block_size: ReadOnly, Integer(8192) { min: 8192, max: 8192, bytes: false }, "size of a PostgreSQL heap block";
     ByteaOutput => bytea_output: SessionDefault, Text(Cow::Borrowed("hex")), "format for bytea output";
     CharacterSetClient => character_set_client: SessionDefault, Charset(Some(CharacterSet::Utf8mb4)), "character set client";
     CharacterSetConnection => character_set_connection: SessionDefault, Charset(Some(CharacterSet::Utf8mb4)), "character set connection";
@@ -163,6 +164,7 @@ settings! {
     StatementTimeout => statement_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "statement execution deadline", unit = "ms";
     SynchronousCommit => synchronous_commit: SessionDefault, Text(Cow::Borrowed("on")), "allow deferred group submission when off";
     SyslogLevel => syslog_level: Dynamic, Text(Cow::Borrowed("INFO")), "server log level";
+    TempBuffers => temp_buffers: SessionDefault, Integer(1024) { min: 100, max: i32::MAX as u64, bytes: false }, "maximum number of local buffers for temporary tables", unit = "8kB";
     TimeZone => timezone: SessionDefault, TimeZone(TimeZone::DEFAULT), "session time zone (name, hours east or POSIX offset)", report = true;
     TransactionDeferrable => transaction_deferrable: SessionDefault, Bool(false), "whether the current transaction is deferrable";
     TransactionIsolation => transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "transaction isolation level";

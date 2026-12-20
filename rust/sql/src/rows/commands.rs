@@ -29,6 +29,7 @@ pub(crate) struct HeapCommands {
 
 #[derive(Default)]
 struct Commands {
+    heap: row_store::HeapPages,
     // Adjacent rows inserted or retired by one command share a run.
     runs: BTreeMap<i64, Word>,
 }
@@ -59,6 +60,29 @@ impl Commands {
                 self.runs.insert(next, after);
             }
         }
+    }
+}
+
+impl crate::Session {
+    // Only the owning session writes a temporary tablet. Skip the unused
+    // offsets at the end of each page in the same physical key sequence.
+    pub(crate) fn heap_placement<'a>(
+        &'a self, engine: &'a engine::StorageEngine, tx: &'a engine::Transaction, table: &Relation,
+    ) -> error::Result<Option<impl Fn(u64, usize) -> error::Result<u64> + 'a>> {
+        if !table.is_temporary() || !super::has_heap_locator(table) {
+            return Ok(None);
+        }
+        let tablet = table.leaf()?.base.tablet;
+        Ok(Some(move |id: u64, size| {
+            let block = self.commands.borrow_mut().tables.entry(tablet).or_default().heap.place(size, 100);
+            let first = block * u64::from(u16::MAX) + 1;
+            if let Some(count) = std::num::NonZeroU64::new(first.saturating_sub(id)) {
+                let ids = engine.reserve_row_ids(tx, tablet, count, tx.deadline())?;
+                Ok(ids.end - 1)
+            } else {
+                Ok(id)
+            }
+        }))
     }
 }
 

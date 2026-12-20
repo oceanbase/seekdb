@@ -15,6 +15,8 @@
 mod record;
 mod alteration;
 pub use alteration::visit_altered_rows;
+mod heap;
+pub use heap::HeapPages;
 mod mutations;
 mod scan;
 

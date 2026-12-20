@@ -356,7 +356,8 @@ impl StatementRows<'_, '_> {
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
         let leaf = storage.leaf()?;
         check_policy(self.writer, target, storage, row)?;
-        let insert = || self.writer.rows.insert_returning_key(leaf, row);
+        let place = self.writer.session.heap_placement(self.writer.engine, self.writer.tx, storage)?;
+        let insert = || self.writer.rows.insert_returning_key(leaf, row, place.as_ref().map(|f| f as &_));
         let diagnostic = |error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, storage, row);
         let physical_key = if let Some(targets) = arbiters {
             if targets.is_empty() {
@@ -646,12 +647,13 @@ impl StatementWriter for StatementRows<'_, '_> {
         // The destination key is final only after stored columns have been
         // generated. A new leaf allocates its own hidden locator on insert.
         let replaces_own = !moved && self.writer.references.replaces_own(self.writer.snapshot, source, before)?;
+        let place = self.writer.session.heap_placement(self.writer.engine, self.writer.tx, dest)?;
         let physical_key = if moved || before[source.codec().primary_slot()] != after[dest.codec().primary_slot()] {
             if !moved { self.writer.rows.delete(source.leaf()?, before)?; }
-            self.writer.rows.insert_returning_key(dest.leaf()?, after)
+            self.writer.rows.insert_returning_key(dest.leaf()?, after, place.as_ref().map(|f| f as &_))
                 .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, dest, after))?
         } else {
-            self.writer.rows.update(source.leaf()?, before, after, assigned)
+            self.writer.rows.update(source.leaf()?, before, after, assigned, place.as_ref().map(|f| f as &_))
                 .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?
         };
         {
