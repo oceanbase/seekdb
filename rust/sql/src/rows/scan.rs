@@ -240,7 +240,7 @@ fn has_command(layout: &RowLayout) -> bool {
     layout.columns().last().is_some_and(|column| column.sql_type.oid() == sql_types::Oid::CID)
 }
 
-fn command_word(
+pub(crate) fn command_word(
     commands: Option<&std::cell::RefCell<super::commands::HeapCommands>>,
     table: &Relation, row: &[ScalarValue],
 ) -> error::Result<u32> {

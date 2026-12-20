@@ -1329,6 +1329,10 @@ impl Session {
                     crate::rows::append_system_columns(table, &mut values)?;
                     values[slot] = ScalarValue::bigint(leaf.into());
                     values.push(xmin.clone());
+                    if table.is_temporary() && crate::rows::has_heap_locator(table) {
+                        let word = crate::rows::command_word(access.commands, table, &values)?;
+                        values.extend([ScalarValue::bigint(word.into()), ScalarValue::bigint(word.into())]);
+                    }
                 }
                 let xmax = match action {
                     catalog::TriggerEvent::Delete => writer.tx.exposed_id() as u32,

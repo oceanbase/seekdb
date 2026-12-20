@@ -55,6 +55,19 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     for predicate in &mut query.filter {
         nested_membership(predicate, probes);
     }
+    // Projected membership produces a three-valued result for every row.
+    // A semi-join would discard the false and unknown rows.
+    fn projected_membership(expr: &mut Expr) {
+        if let Expr::Predicate(predicate) = expr {
+            nested_membership(predicate, true);
+        }
+        expr.for_each_child_mut(projected_membership);
+    }
+    if !query.subqueries.is_empty() {
+        for item in &mut query.projection {
+            projected_membership(&mut item.expression);
+        }
+    }
     let mut targets = probe_kinds(&query);
     for (_, source) in &query.sources.nodes {
         if let Source::Join { conditions, .. } = source {
@@ -333,8 +346,9 @@ fn nested_membership(predicate: &mut Predicate, nested: bool) {
             // regclass and oid share the unsigned OID representation and
             // compare through oideq. Name resolution is only for display.
             let object_id = |ty| matches!(ty, Oid::OID | Oid::REGCLASS);
-            if !(object_id(element) && object_id(subject))
-                && !(subject == element && matches!(element, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::UUID | Oid::TEXT)) {
+            let integer = |ty| matches!(ty, Oid::INT2 | Oid::INT4 | Oid::INT8);
+            if !(object_id(element) && object_id(subject)) && !(integer(element) && integer(subject))
+                && !(subject == element && matches!(element, Oid::UUID | Oid::TEXT)) {
                 return;
             }
             let Some(array) = element.array_type() else { return };
