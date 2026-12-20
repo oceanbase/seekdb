@@ -1220,6 +1220,16 @@ impl PhysicalExpr {
         self.eval(&|slot, declaration| input(slot, declaration).map(EvalValue::Borrowed), parameters, context, None)
     }
 
+    pub fn contains_set(&self) -> bool {
+        self.returns_set() || self.has_set_argument()
+    }
+
+    pub fn has_set_argument(&self) -> bool {
+        let mut found = false;
+        self.kind.visit_children(|child| found = found || child.contains_set());
+        found
+    }
+
     pub fn returns_set(&self) -> bool {
         match self.kind() {
             PhysicalExprKind::SessionCall { function, .. } => function.returns_set(),

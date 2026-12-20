@@ -717,10 +717,10 @@ pub(super) fn project_with_probes<'sql, T, I>(
     });
     // Expand all set targets together. A set that provides a sort key
     // forces the expansion below Sort; otherwise sort the input rows first.
-    let expand = slots.iter().any(|expr| expr.returns_set());
+    let expand = slots.iter().any(|expr| expr.contains_set());
     let late_set = expand && query.input_order.len() < query.order.len()
         && window_plans.is_empty() && slots.iter().enumerate().all(|(i, expr)| {
-            !expr.returns_set() || query.final_outputs.contains(&i)
+            !expr.contains_set() || query.final_outputs.contains(&i)
         });
     let deferred = if !query.final_outputs.is_empty() && grouped.is_none() && lock.is_none()
         && (!expand || late_set) {
@@ -728,7 +728,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
         let targets = projection::defer_outputs(&mut slots, &mut columns, &layout, query.final_outputs)?;
         Some((targets, layout))
     } else { None };
-    root = if slots.iter().any(|expr| expr.returns_set()) {
+    root = if slots.iter().any(|expr| expr.contains_set()) {
         // A record-valued set needs a composite result slot of its own.
         if !aggregates.is_empty() || !window_plans.is_empty() || lock.is_some()
             || slots.iter().any(|expr| matches!(expr.kind(),
@@ -738,7 +738,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
         {
             return Err(LoweringError::Unsupported);
         }
-        PhysicalNode::ProjectSet { input: Box::new(root), targets: slots }
+        projection::expand_sets(root, slots, &columns)?
     } else {
         let expressions = if filter_count == 0 {
             share_projection(slots, &columns)?
@@ -864,7 +864,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
     }
     if let Some((targets, layout)) = deferred {
         root = if late_set {
-            PhysicalNode::ProjectSet { input: Box::new(root), targets }
+            projection::expand_sets(root, targets, &layout)?
         } else {
             let expressions = share_projection(targets, &layout)?;
             PhysicalNode::Projection { input: Box::new(root), expressions }

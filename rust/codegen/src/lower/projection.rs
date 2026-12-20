@@ -22,6 +22,44 @@ use scalar::{Error, InputSlot, PhysicalExpr, PhysicalExprKind};
 use sql_types::{ColumnDesc, SqlType};
 use values::ScalarValueView;
 
+/// ProjectSet evaluates sibling sets together. Pull innermost calls
+/// into a lower ProjectSet until only top-level set calls remain. Raw
+/// input references must survive each expansion for the outer expressions.
+pub(super) fn expand_sets<T, I>(
+    mut root: executor::plan::PhysicalNode<T, I>,
+    mut targets: Vec<Arc<PhysicalExpr>>,
+    output: &[ColumnDesc],
+) -> Result<executor::plan::PhysicalNode<T, I>, Error> {
+    use executor::plan::PhysicalNode;
+    fn extract(
+        expr: Arc<PhysicalExpr>,
+        lower: &mut Vec<Arc<PhysicalExpr>>,
+    ) -> Result<Arc<PhysicalExpr>, Error> {
+        let ty = expr.result_type().clone();
+        if let Some(input) = expr.input_slot() {
+            if let Some(slot) = lower.iter().position(|v| v.input_slot() == Some(input)) {
+                return Ok(PhysicalExpr::input(InputSlot(slot), ty));
+            }
+        } else if !expr.returns_set() || expr.has_set_argument() {
+            let kind = expr.kind().clone().try_map_children(|child| extract(child, lower))?;
+            return PhysicalExpr::try_new(kind, ty);
+        }
+        let slot = lower.len();
+        lower.push(expr);
+        Ok(PhysicalExpr::input(InputSlot(slot), ty))
+    }
+    while targets.iter().any(|e| e.has_set_argument()) {
+        let mut lower = Vec::new();
+        targets = targets.into_iter().map(|e| extract(e, &mut lower)).collect::<Result<_, _>>()?;
+        root = PhysicalNode::ProjectSet { input: Box::new(root), targets: lower };
+    }
+    Ok(if targets.iter().any(|e| e.returns_set()) {
+        PhysicalNode::ProjectSet { input: Box::new(root), targets }
+    } else {
+        PhysicalNode::Projection { input: Box::new(root), expressions: share_projection(targets, output)? }
+    })
+}
+
 /// Pass the raw input columns of a delayed output through the sort. Other
 /// targets and sort keys retain their original slot numbers.
 pub(super) fn defer_outputs(
