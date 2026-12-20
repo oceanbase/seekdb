@@ -579,7 +579,12 @@ impl<'a> Lowering<'a> {
                     _ => None,
                 }
                 .ok_or(LoweringError::Unsupported)?;
-                PhysicalExprKind::Input(scalar::InputSlot(offset + index))
+                let slot = scalar::InputSlot(offset + index);
+                if levels > 0 && self.grouped.is_some() {
+                    PhysicalExprKind::OuterInput(slot)
+                } else {
+                    PhysicalExprKind::Input(slot)
+                }
             }
             Expr::Call { function: query::Function::MinMax { greatest }, operands, return_type, .. } =>
                 PhysicalExprKind::MinMax {

@@ -429,23 +429,33 @@ impl<'sql> PredicateInput<'sql> {
                                 .map_err(|err| crate::diagnostic::locate(err, *offset))?
                         }
                         Some(catalog) if matches!(left, Expr::Row(_)) => {
-                            // The current row comparison plan stores one operator.
-                            // Resolve each pair and require the same implementation.
+                            // Keep a common catalog procedure when possible.
+                            // Different integer widths use different procedures
+                            // but have the same native signed comparison.
                             let Expr::Row(fields) = &left else { unreachable!() };
                             let Expr::Subquery { index, .. } = &query else { return Ok(None) };
                             let Some(frame) = scope.query else { return Ok(None) };
                             let children = frame.state.subqueries.borrow();
                             let output = &children[*index].projection;
                             let mut common = None;
+                            let mut uniform = true;
+                            let mut integers = true;
                             for (field, target) in fields.iter().zip(output) {
                                 let pair = [field.sql_type(), target.sql_type.clone()].map(|t| t.map(|t| t.oid()));
                                 let selected = crate::overload::comparison_routine(catalog, *op, pair)?;
                                 let procedure = query::ProcedureRef::from(selected);
-                                if common.replace(procedure).is_some_and(|prev| prev != procedure) {
-                                    return Ok(None);
-                                }
+                                integers &= pair.iter().all(|ty| matches!(ty, Some(sql_types::Oid::INT2 | sql_types::Oid::INT4 | sql_types::Oid::INT8)))
+                                    && procedure.operator.and_then(sql_types::postgres::builtins::operator)
+                                        .is_some_and(|o| o.procedure.oid == procedure.oid && o.procedure.comparison == Some(*op));
+                                uniform &= common.replace(procedure).is_none_or(|prev| prev == procedure);
                             }
-                            query::ComparisonOperator::Catalog(common.ok_or_else(sql_error::unsupported)?)
+                            if uniform {
+                                query::ComparisonOperator::Catalog(common.ok_or_else(sql_error::unsupported)?)
+                            } else if integers {
+                                query::ComparisonOperator::Native(*op)
+                            } else {
+                                return Ok(None);
+                            }
                         }
                         _ => crate::comparison::resolve(parameters, *op, &left, &query)?,
                     },

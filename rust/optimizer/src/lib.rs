@@ -79,6 +79,23 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             projected_row_test(&mut item.expression, &mut row_tests);
         }
         for predicate in &mut query.filter {
+            // A correlated aggregate must be evaluated separately for each
+            // parent row. The flat membership path cannot project its result.
+            if let Predicate::Compare { left: Expr::Row(_), right: Expr::Quantified { query: sub, .. }, .. } = predicate {
+                if let Expr::Subquery { index, .. } = **sub {
+                    let child = query.subqueries.get(index).ok_or(Unsupported)?;
+                    let grouped = child.grouping.is_some() || !child.having.is_empty()
+                        || child.projection.iter().any(|c| c.expression.contains_aggregate());
+                    if grouped && !independent_probe(child, 0) {
+                        let mut expr = Expr::Predicate(Box::new(predicate.clone()));
+                        projected_row_test(&mut expr, &mut row_tests);
+                        if matches!(expr, Expr::Subquery { .. }) {
+                            *predicate = Predicate::Truth(expr);
+                            continue;
+                        }
+                    }
+                }
+            }
             if let Predicate::Not(expr) | Predicate::Truth(expr) = predicate {
                 projected_row_test(expr, &mut row_tests);
             }

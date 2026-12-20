@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE TEMP TABLE numbers(n int);
+INSERT INTO numbers VALUES(1),(2),(3);
+SELECT 1 FROM ((SELECT (SELECT 1) AS x) t CROSS JOIN numbers n) j WHERE (1,1) IN (SELECT (j IS NULL)::int,count(*) FROM numbers);
+SELECT 1 FROM ((SELECT (SELECT 1) AS x) t CROSS JOIN numbers n) j WHERE (0,3) IN (SELECT (j IS NULL)::int,count(*) FROM numbers);
+SELECT * FROM numbers a WHERE (a.n,3) IN (SELECT a.n,count(*) FROM numbers b) ORDER BY 1;
+SELECT * FROM numbers a WHERE (a.n,1) IN (SELECT a.n,count(*) FROM numbers b WHERE a.n=b.n) ORDER BY 1;
+SELECT a.n, (a.n,3) IN (SELECT a.n,count(*) FROM numbers b) FROM numbers a ORDER BY 1;
+BEGIN;
+CREATE TEMP TABLE outer_keys(k int);
+INSERT INTO outer_keys VALUES (1),(2),(3),(NULL);
+CREATE TEMP TABLE inner_keys(k int);
+INSERT INTO inner_keys VALUES (1),(1),(3);
+SELECT o.k, (o.k, 0) IN (SELECT o.k, count(*) FROM inner_keys i WHERE i.k=o.k) FROM outer_keys o ORDER BY 1;
+SELECT o.k, (o.k, 0) NOT IN (SELECT o.k, count(*) FROM inner_keys i WHERE i.k=o.k) FROM outer_keys o ORDER BY 1;
+SELECT o.k FROM outer_keys o WHERE (o.k, 2) IN (SELECT o.k, count(*) FROM inner_keys i WHERE i.k=o.k) ORDER BY 1;
+SELECT o.k FROM outer_keys o WHERE (o.k, 2) NOT IN (SELECT o.k, count(*) FROM inner_keys i WHERE i.k=o.k) ORDER BY 1;
+SELECT o.k FROM outer_keys o WHERE (o.k, 1) IN (SELECT o.k, count(*) FROM inner_keys i GROUP BY i.k) ORDER BY 1;
+SELECT o.k, (SELECT coalesce(o.k, -1)+count(*) FROM inner_keys i WHERE i.k=o.k) FROM outer_keys o ORDER BY 1;
+ROLLBACK;

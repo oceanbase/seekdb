@@ -606,6 +606,8 @@ pub struct InputSlot(pub usize);
 #[derive(Clone, Debug)]
 pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Input(InputSlot),
+    /// A correlated value needed after grouping has replaced the input row.
+    OuterInput(InputSlot),
     InvalidAttribute { number: i16, current: Option<Oid> },
     Parameter {
         slot: usize,
@@ -753,6 +755,7 @@ impl<T> PhysicalExprKind<T> {
     ) -> Result<PhysicalExprKind<U>, E> {
         Ok(match self {
             Self::Input(value) => PhysicalExprKind::Input(value),
+            Self::OuterInput(value) => PhysicalExprKind::OuterInput(value),
             Self::InvalidAttribute { number, current } => PhysicalExprKind::InvalidAttribute { number, current },
             Self::Parameter { slot } => PhysicalExprKind::Parameter { slot },
             Self::Like { input, pattern, escape, cache, insensitive } => PhysicalExprKind::Like {
@@ -896,7 +899,7 @@ impl<T> PhysicalExprKind<T> {
 
     fn visit_children(&self, mut visit: impl FnMut(&T)) {
         match self {
-            Self::Input(_)
+            Self::Input(_) | Self::OuterInput(_)
             | Self::InvalidAttribute { .. }
             | Self::Parameter { .. }
             | Self::StatementTimestamp { .. }
@@ -1374,6 +1377,8 @@ impl PhysicalExpr {
         let operand = |expr: &'a Arc<Self>| expr.operand(input, parameters, context, memo);
         let kind = &self.kind;
         match kind {
+            PhysicalExprKind::OuterInput(slot) => context.outer.and_then(|row| row.get(slot.0))
+                .cloned().ok_or(Error::MissingInput),
             PhysicalExprKind::Input(_) | PhysicalExprKind::Parameter { .. } | PhysicalExprKind::Constant(_) =>
                 Ok(self.operand(input, parameters, context, memo)?.into_owned()),
             PhysicalExprKind::InvalidAttribute { number, current } => {
