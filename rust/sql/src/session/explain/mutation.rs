@@ -16,6 +16,8 @@
 //! target, its OLD scan and any rule actions distinct: they may name the
 //! same physical relation with different range aliases.
 mod membership;
+mod insert;
+pub(super) use insert::insert_json;
 pub(in crate::session) mod view;
 mod returning;
 pub(in crate::session) use returning::ReturningSubplan;
@@ -369,17 +371,24 @@ fn element_type(resolver: Resolver<'_, '_>, ty: &sql_types::SqlType) -> Result<s
     }
 }
 
+struct ConflictInfo {
+    action: &'static str,
+    arbiters: Vec<String>,
+    filter: Option<String>,
+}
+
 fn conflict(
     resolver: Resolver<'_, '_>,
-    guard: Option<&parser::Node>,
+    node: &parser::Node,
     plan: &WritePlan,
     table: &Relation,
-    root: &mut Tree,
-) -> Result<()> {
+) -> Result<Option<ConflictInfo>> {
     let Some((indexes, action, predicates)) = plan.conflict_terms() else {
-        return Ok(());
+        // Unqualified DO NOTHING is part of the insert operation itself.
+        return Ok(node.on_conflict_do_nothing().then(|| ConflictInfo {
+            action: "NOTHING", arbiters: Vec::new(), filter: None,
+        }));
     };
-    root.detail(format!("Conflict Resolution: {action}"));
     let arbiters = table
         .indexes()
         .iter()
@@ -388,13 +397,11 @@ fn conflict(
                 .index_target(i.oid)
                 .is_ok_and(|index| indexes.contains(&index.tablet))
         })
-        .map(|i| ident(&i.name))
+        .map(|i| Ok(std::str::from_utf8(&i.name)?.to_owned()))
         .collect::<Result<Vec<_>>>()?;
-    if !arbiters.is_empty() {
-        root.detail(format!("Conflict Arbiter Indexes: {}", arbiters.join(", ")));
-    }
+    let info = |filter| Ok(Some(ConflictInfo { action, arbiters, filter }));
     if predicates.is_empty() {
-        return Ok(());
+        return info(None);
     }
     let views = &plan.target.views;
     let params = if let Some(view) = views.last() {
@@ -417,21 +424,20 @@ fn conflict(
     };
     // The bound record has lost the distinction between a reference to
     // the entire input tuple and an explicit ROW of its fields.
-    let names = fields(table, &quote(table.name.clone()))?;
+    let alias = node.insert_target_alias().map(ident).transpose()?.unwrap_or_else(|| quote(table.name.clone()));
+    let names = fields(table, &alias)?;
     if let [Predicate::NullTest { operand: Expr::Call { function: query::Function::Record, operands, .. }, negated }] = predicates {
         let test = if *negated { "IS NOT NULL" } else { "IS NULL" };
-        if let Some((subject, _)) = guard.and_then(parser::Node::null_test) {
+        if let Some((subject, _)) = node.conflict_filter().and_then(parser::Node::null_test) {
             if matches!(subject.wildcard_path(), Some([row]) if row.as_text() == b"excluded") {
-                root.detail(format!("Conflict Filter: (excluded.* {test})"));
-                return Ok(());
+                return info(Some(format!("(excluded.* {test})")));
             }
             if subject.row_expression().is_some() && !operands.is_empty() {
                 let terms = operands.iter().map(|value| {
                     let term = resolver.write_term("", &names, &params, value)?;
                     Ok(format!("({term} {test})"))
                 }).collect::<Result<Vec<_>>>()?;
-                root.detail(format!("Conflict Filter: {}", and(&terms)));
-                return Ok(());
+                return info(Some(and(&terms)));
             }
         }
     }
@@ -439,8 +445,7 @@ fn conflict(
         .iter()
         .map(|p| render(resolver, &names, &params, p))
         .collect::<Result<Vec<_>>>()?;
-    root.detail(format!("Conflict Filter: {}", and(&filter)));
-    Ok(())
+    info(Some(and(&filter)))
 }
 
 fn delete_rule(
@@ -701,7 +706,16 @@ fn render_write(
             root.0.extend(update.0);
             return finish(root);
         }
-        conflict(resolver, query.node.conflict_filter(), plan, &table, &mut root)?;
+        if let Some(info) = conflict(resolver, query.node, plan, &table)? {
+            root.detail(format!("Conflict Resolution: {}", info.action));
+            if !info.arbiters.is_empty() {
+                let names = info.arbiters.into_iter().map(quote).collect::<Vec<_>>();
+                root.detail(format!("Conflict Arbiter Indexes: {}", names.join(", ")));
+            }
+            if let Some(filter) = info.filter {
+                root.detail(format!("Conflict Filter: {filter}"));
+            }
+        }
         let multiple = terms.input_rows > 1;
         let mut input = Tree::node(if multiple { r#"Values Scan on "*VALUES*""# } else { "Result" });
         if verbose && terms.input_rows != 0 {

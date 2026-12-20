@@ -639,6 +639,10 @@ impl Session {
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::Json { .. }) } => {
                 let inputs = if query.node.requires_cte_materialization() {
                     self.describe_writable_query(query, hints, count)?.0
+                } else if query.node.as_query().is_none() {
+                    write::WritePlan::compile(&self.read_access()?, crate::WriteSource {
+                        node: query.node, source: query.source, settings: query.settings,
+                    }, hints)?.parameter_types(count)
                 } else {
                     plan_read(&self.read_access()?, query, hints, ScanParameters::Describe)?.parameter_types(count)
                 };

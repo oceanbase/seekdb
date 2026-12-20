@@ -5309,6 +5309,8 @@ peg::parser! {
                     / kw("analyze") "," _ kw("format") kw("json") { Kind::ExplainPgAnalyzeJson }
                     / explain_verbose() "," _ kw("format") kw("json") { Kind::ExplainPgVerboseJson }
                     / kw("format") kw("json") "," _ explain_verbose() { Kind::ExplainPgVerboseJson }
+                    / explain_costs_off() "," _ kw("format") kw("json") { Kind::ExplainPgJsonCostsOff }
+                    / kw("format") kw("json") "," _ explain_costs_off() { Kind::ExplainPgJsonCostsOff }
                     / kw("format") kw("json") { Kind::ExplainPgJson }
                     / explain_verbose() "," _ explain_costs_off() { Kind::ExplainVerboseCostsOff }
                     / explain_costs_off() "," _ explain_verbose() { Kind::ExplainVerboseCostsOff }

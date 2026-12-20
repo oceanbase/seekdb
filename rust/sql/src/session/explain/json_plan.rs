@@ -80,6 +80,9 @@ pub(in crate::session) fn json_plan(
     verbose: bool,
     mut analysis: Option<&mut Analysis<'_>>,
 ) -> error::Result<QueryRows> {
+    if query.node.as_query().is_none() {
+        return super::mutation::insert_json(access, query, types);
+    }
     let mut definitions = Vec::new();
     let mut main = if query.node.requires_cte_materialization() {
         if query.node.materialized_with_clause().is_recursive() {
@@ -141,7 +144,10 @@ pub(in crate::session) fn json_plan(
     if let Some(run) = analysis.filter(|run| run.buffers) {
         main["Shared Read Blocks"] = json!(run.reads);
     }
-    let text = json!([{"Plan": main}]).to_string();
+    rows(&json!([{"Plan": main}]).to_string())
+}
+
+pub(super) fn rows(text: &str) -> error::Result<QueryRows> {
     let result = values::ScalarValue::from_bytes(&Oid::JSON.sql_type(), text.as_bytes())
         .map_err(|_| sql_error::invalid_row())?;
     Ok((json_columns(), vec![vec![result]]))

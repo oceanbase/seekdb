@@ -241,6 +241,8 @@ impl Node {
     pub fn explained_select(&self) -> Option<(&Node, ExplainFormat)> {
         match (self.kind, self.children.as_slice()) {
             (Kind::Explain, [query]) if query.kind == Kind::Select => Some((query, ExplainFormat::Access)),
+            (Kind::Explain, [format, query]) if query.kind == Kind::Insert && format.kind == Kind::ExplainPgJsonCostsOff =>
+                Some((query, ExplainFormat::Json { verbose: false, analyze: false, buffers: false })),
             (Kind::Explain, [format, query]) if matches!(query.kind, Kind::Delete | Kind::Insert | Kind::Update | Kind::Merge)
                 && matches!(format.kind, Kind::ExplainCostsOff | Kind::ExplainVerboseCostsOff) =>
                 Some((query, ExplainFormat::CostsOff { verbose: format.kind == Kind::ExplainVerboseCostsOff })),
