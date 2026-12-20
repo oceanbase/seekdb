@@ -663,6 +663,12 @@ impl<'n> ResolvedRelation<'_, 'n> {
         self.reader.column_access(&self.class, self.effective_actor(actor, via)?, required, check_reads)
     }
 
+    /// A RETURNING projection may have no references to the written
+    /// table. Defer the SELECT decision until the references are bound.
+    pub fn returning_grants(&self, actor: Oid) -> Result<Option<crate::ColumnAccess>> {
+        self.reader.column_grants(&self.class, actor, sql_types::postgres::acl::Privileges::SELECT, false)
+    }
+
     /// A view update checks each mapped assignment as it descends
     /// through the view chain, including when there are no grants.
     pub fn mapped_update_grants(&self, actor: Oid, via: Oid) -> Result<Option<crate::ColumnAccess>> {

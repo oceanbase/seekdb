@@ -74,6 +74,7 @@ pub(crate) enum ReadSource<T, V = Table> {
 #[derive(Default)]
 pub(crate) struct ColumnChecks {
     pub(crate) definition: bool,
+    returning: bool,
     permissions: BTreeMap<(Option<catalog_types::Oid>, catalog_types::Oid), ::catalog::ColumnAccess>,
 }
 
@@ -83,7 +84,12 @@ impl ColumnChecks {
         // A stored view may be defined before its owner receives SELECT.
         // The expanded query checks current grants each time the view runs.
         if self.definition { return Ok(()); }
-        if let Some(access) = relation.column_access(actor, via, sql_types::postgres::acl::Privileges::SELECT, false)? {
+        let grants = if self.returning && via.is_none() {
+            relation.returning_grants(actor)?
+        } else {
+            relation.column_access(actor, via, sql_types::postgres::acl::Privileges::SELECT, false)?
+        };
+        if let Some(access) = grants {
             self.permissions.insert((via, relation.oid()), access);
         }
         Ok(())
@@ -92,12 +98,17 @@ impl ColumnChecks {
     fn enforce(self, query: &query::Query<'_>) -> error::Result<()> {
         if self.permissions.is_empty() { return Ok(()); }
         let mut denied = None;
-        let stopped = query.visit_selected_columns(|via, oid, id| {
+        let visit = |via, oid, id| {
             if let Some(access) = self.permissions.get(&(via, oid)) {
                 denied = access.require_select(id).err();
             }
             denied.is_some()
-        });
+        };
+        let stopped = if self.returning {
+            query.visit_returning_columns(visit)
+        } else {
+            query.visit_selected_columns(visit)
+        };
         if let Some(error) = denied { return Err(error.into()); }
         if stopped { return Err(sql_error::invalid_row()); }
         Ok(())
@@ -590,6 +601,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
             views: BTreeSet::new(),
             checks: ColumnChecks {
                 definition: matches!(purpose, SelectPurpose::View),
+                returning: matches!(purpose, SelectPurpose::InsertReturning(_)),
                 ..ColumnChecks::default()
             },
         }),

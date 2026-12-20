@@ -186,18 +186,33 @@ impl<'sql> Query<'sql> {
         &self,
         mut visit: impl FnMut(Option<Oid>, Oid, Option<u64>) -> bool,
     ) -> bool {
-        self.visit_scope(None, &mut Vec::new(), &mut visit)
+        self.visit_scope(None, &mut Vec::new(), false, &mut visit)
+    }
+
+    /// The first range entry is the captured target image. It requires
+    /// SELECT on referenced columns only. Even a self-reference inside
+    /// a subquery is a separate scan with ordinary permission checks.
+    pub fn visit_returning_columns(
+        &self,
+        mut visit: impl FnMut(Option<Oid>, Oid, Option<u64>) -> bool,
+    ) -> bool {
+        self.visit_scope(None, &mut Vec::new(), true, &mut visit)
     }
 
     fn visit_scope<'q>(
         &'q self,
         via: Option<Oid>,
         levels: &mut Vec<(&'q Self, Vec<bool>)>,
+        returning: bool,
         visit: &mut impl FnMut(Option<Oid>, Oid, Option<u64>) -> bool,
     ) -> bool {
         // References in correlated subqueries can mark an outer alias.
         // An OID alone cannot distinguish the two inputs of a self join.
-        levels.push((self, vec![false; self.relations.len()]));
+        let mut used = vec![false; self.relations.len()];
+        if returning && !used.is_empty() {
+            used[0] = true;
+        }
+        levels.push((self, used));
         let mut column = |col: &ColumnRef, depth: usize| {
             let ColumnRef::Column(var) = col else {
                 return false;
@@ -224,8 +239,8 @@ impl<'sql> Query<'sql> {
             })
             || self.any_local(&mut |e| e.any_column(&mut column))
             || self.any_child(&mut |child, view| match view {
-                Some(id) => child.visit_scope(Some(id), &mut Vec::new(), visit),
-                None => child.visit_scope(via, levels, visit),
+                Some(id) => child.visit_scope(Some(id), &mut Vec::new(), false, visit),
+                None => child.visit_scope(via, levels, false, visit),
             });
         let (_, used) = levels.pop().expect("current query scope");
         stop || self.relations.iter().zip(used).any(|(entry, referenced)| {
