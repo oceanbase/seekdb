@@ -204,15 +204,26 @@ fn procedure_lookups_share_a_snapshot_but_distinguish_callable_entries() -> erro
     let changed = engine.catalog_snapshot(&transaction)?;
     let current = database.resolver(&changed);
 
-    assert_eq!(current.procedure_oids(None, "substr")?, [procedure::SUBSTR_TEXT_INT4_INT4]);
+    let binary = routine(procedure::SUBSTR_BYTEA_INT4).unwrap();
+    let mut remaining = current.procedure_oids(None, "substr")?;
+    remaining.sort_unstable();
+    assert_eq!(remaining, [procedure::SUBSTR_TEXT_INT4_INT4, procedure::SUBSTR_BYTEA_INT4_INT4, binary.oid]);
     assert_eq!(current.procedure_oids(None, "slice_text")?, [selected.oid]);
     for arguments in [inputs, [None, None]] {
-        assert!(current.candidates(name, &arguments)?.is_empty());
+        // Once the exact text signature moves, lookup falls back to
+        // same-arity candidates. Type coercion happens during binding.
+        assert_eq!(current.candidates(name, &arguments)?, [binary]);
         assert_eq!(
             current.candidates(CallName::Function("slice_text"), &arguments)?,
             [selected]
         );
-        assert_eq!(original.candidates(name, &arguments)?, [selected]);
+        let mut before = original.candidates(name, &arguments)?;
+        before.sort_by_key(|r| r.oid);
+        if arguments == inputs {
+            assert_eq!(before, [selected]);
+        } else {
+            assert_eq!(before, [selected, binary]);
+        }
     }
     assert_eq!(current.resolve_procedure(selected.into())?, selected);
     engine.abort(&transaction)?;
@@ -220,6 +231,7 @@ fn procedure_lookups_share_a_snapshot_but_distinguish_callable_entries() -> erro
     let restored = database.resolver(&after);
     assert!(restored.procedure_oids(None, "slice_text")?.is_empty());
     assert_eq!(restored.candidates(name, &inputs)?, [selected]);
+    assert_eq!(restored.candidates(name, &[Some(Oid::BYTEA), Some(Oid::INT4)])?, [binary]);
     Ok(())
 }
 
