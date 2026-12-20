@@ -62,6 +62,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| self.scan_domain(catalog.stage_domain_check(oid, check)?))
     }
 
+    pub fn rename_domain_constraint(&self, oid: Oid, from: &str, to: &str) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.rename_domain_constraint(oid, from, to)?))
+    }
+
     pub fn validate_domain_check(&self, oid: Oid, name: &str) -> error::Result<()> {
         self.execute(|catalog| self.scan_domain(catalog.stage_domain_validation(oid, name)?))
     }

@@ -197,6 +197,9 @@ impl Session {
                 let check = self.bind_domain_check(name, resolver, &ty, check)?;
                 ddl.add_domain_check(oid, check)
             }
+            Some(Rename(from, to)) => ddl.rename_domain_constraint(
+                oid, std::str::from_utf8(from)?, std::str::from_utf8(to)?,
+            ),
             Some(Validate(raw)) => ddl.validate_domain_check(oid, std::str::from_utf8(raw)?),
             Some(DropNamed {
                 name: raw,

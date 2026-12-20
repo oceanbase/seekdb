@@ -53,6 +53,19 @@ impl CatalogEdit<'_> {
         self.writer().change(Some(index), Some(&next))
     }
 
+    pub fn rename_domain_constraint(&self, oid: Oid, from: &str, to: &str) -> Result<(), Error> {
+        check_name(to)?;
+        let domain = self.owned_scalar_type(oid, true)?;
+        let w = self.writer();
+        let row = self.domain_constraint(&domain, from)?;
+        let siblings = w.read.children::<Constraint>(Oid(2666), oid)?;
+        w.rename_constraint_row(&row, &siblings, to).map_err(|e| match e {
+            Error::ConstraintExists => Error::DuplicateDomainConstraint(to.into(), domain.typname),
+            other => other,
+        })?;
+        w.invalidate_domain_users(oid)
+    }
+
     pub fn rename_constraint(
         &self,
         table: TableName<'_>,

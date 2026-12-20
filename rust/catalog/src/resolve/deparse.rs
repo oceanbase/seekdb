@@ -474,9 +474,11 @@ impl<'s> Resolver<'s, '_> {
         Definition::new(self, Some(&fields)).expr(expr)
     }
 
-    pub(super) fn render_domain_check(self, expr: &Expr) -> Result<String> {
+    pub(super) fn render_domain_check(self, expr: &Expr, pretty: bool) -> Result<String> {
         let fields = BTreeMap::from([(1, "VALUE".into())]);
-        Definition::new(self, Some(&fields)).expr(expr)
+        let mut definition = Definition::new(self, Some(&fields));
+        definition.pretty = pretty;
+        Self::format_expression(expr, definition.expr(expr)?, pretty)
     }
 
     /// A write expression can reference both the physical target and

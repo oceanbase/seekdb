@@ -4192,6 +4192,9 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("alter") kw("domain") name:relation_name()
                 change:(domain_add_check() / validate_constraint() / drop_constraint()
+                    / kw("rename") kw("constraint") src:ident() kw("to") dest:ident() {
+                        Node::new(Kind::RenameConstraint, vec![Node::name(src), Node::name(dest)])
+                    }
                     / kw("set") kw("default") start:position!() expr:expr(0) end:position!() {
                         Node::new(Kind::ColumnDefault,vec![expr.at(start,end)])
                     }

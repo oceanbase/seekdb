@@ -648,6 +648,7 @@ macro_rules! builtin_procedures {
             CURRENT_USER = 745: current_user() -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::User);
             SESSION_USER = 746: session_user() -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SessionUser);
             CURRENT_DATABASE = 861: current_database() -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Database);
+            PG_BASETYPE = 6315: pg_basetype(REGTYPE) -> REGTYPE, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::BaseType);
             FORMAT_TYPE = 1081: format_type(OID, INT4) -> TEXT, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::FormatType);
             PG_GET_USERBYID = 1642: pg_get_userbyid(OID) -> NAME, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::UserById);
             PG_TABLE_IS_VISIBLE = 2079: pg_table_is_visible(OID) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::TableVisible);

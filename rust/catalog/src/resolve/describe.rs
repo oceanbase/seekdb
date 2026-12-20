@@ -557,6 +557,10 @@ impl Resolver<'_, '_> {
     fn render_expression(self, owner: Oid, expr: &query::Expr, pretty: bool) -> Result<String> {
         let text = self.render_row(owner, std::slice::from_ref(expr), pretty)?
             .pop().ok_or(Error::InvalidCatalog)?;
+        Self::format_expression(expr, text, pretty)
+    }
+
+    pub(super) fn format_expression(expr: &query::Expr, text: String, pretty: bool) -> Result<String> {
         let operator = matches!(expr, query::Expr::Call {
             function: query::Function::Procedure(proc), ..
         } if proc.operator.is_some());
@@ -878,7 +882,7 @@ impl Resolver<'_, '_> {
             "c" if c.contypid != Oid::INVALID => {
                 let expr = self.reader.domain_check(&c)?;
                 let suffix = if c.convalidated == 0 { " NOT VALID" } else { "" };
-                format!("CHECK ({}){suffix}", self.render_domain_check(&expr)?)
+                format!("CHECK ({}){suffix}", self.render_domain_check(&expr, pretty)?)
             }
             "c" => {
                 let (expr, _) = self.reader.check_expression(&c)?;

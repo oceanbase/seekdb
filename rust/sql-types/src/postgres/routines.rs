@@ -261,6 +261,7 @@ pub enum SessionFunction {
     QuoteLiteralAny,
     OptionsToTable,
     FormatType,
+    BaseType,
     IndexDef,
     DescribeObject,
     ConstraintDef,

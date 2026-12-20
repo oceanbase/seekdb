@@ -786,6 +786,20 @@ Ok(self.access.resolver()?.constraint_definition(
                     .map_or(ScalarValue::NULL, text))
 
             }
+            (BaseType, [value]) => {
+                let id = value.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let resolver = self.access.resolver()?;
+                let mut oid = Oid(id as u32);
+                let mut seen = std::collections::BTreeSet::new();
+                loop {
+                    let Some(row) = resolver.type_definition(oid)? else { return Ok(ScalarValue::NULL) };
+                    if row.typtype != "d" {
+                        return Ok(ScalarValue::bigint(i64::from(oid)));
+                    }
+                    if !seen.insert(oid) { return Err(catalog::Error::InvalidCatalog.into()); }
+                    oid = row.typbasetype;
+                }
+            }
             (FormatType,[v,_]) if v.is_null()=> Ok(ScalarValue::NULL),
             (FormatType, [oid, m]) =>{let oid=oid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
