@@ -18,8 +18,19 @@ use super::{Oid, SqlType};
 
 #[derive(Clone)]
 pub enum AssignmentStep<E> {
-    Field { slot: usize, fields: Vec<SqlType> },
-    Element { array: Oid, index: E },
+    Field {
+        slot: usize,
+        fields: Vec<SqlType>,
+    },
+    Element {
+        array: Oid,
+        index: E,
+    },
+    Subscripts {
+        array: Oid,
+        spec: ArraySubscripts,
+        bounds: Vec<E>,
+    },
 }
 
 #[derive(Clone)]

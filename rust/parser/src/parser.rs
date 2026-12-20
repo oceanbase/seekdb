@@ -169,7 +169,9 @@ impl Parsed {
                     // Only an array subscript within a destination is SQL.
                     if node.kind == Kind::InsertColumns || (node.kind == Kind::Assignment && index == 0) {
                         if child.kind == Kind::ArrayTarget {
-                            bind(&mut child.children[1], names, used)?;
+                            for key in &mut child.children[1..] {
+                                if key.kind != Kind::Ident { bind(key, names, used)?; }
+                            }
                         }
                     } else {
                         bind(child, names, used)?;

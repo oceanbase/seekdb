@@ -54,7 +54,8 @@ impl<'sql> Subscript<'sql> {
         let builtins = catalog.builtins().ok_or_else(sql_error::unsupported)?;
         let mut target = declaration.clone();
         let mut path = Vec::new();
-        for part in self.fields.iter().chain(self.tail) {
+        let mut parts = self.fields.iter().chain(self.tail).peekable();
+        while let Some(part) = parts.next() {
             let base = target.base_type();
             if part.kind() == NodeKind::Ident {
                 if !base.is_composite() {
@@ -89,27 +90,25 @@ impl<'sql> Subscript<'sql> {
                     format!("cannot subscript type {label} because it does not support subscripting"),
                 ).at_offset(offset).into());
             };
-            let index = OperandInput::read(part, context)
-                .ok_or_else(sql_error::unsupported)?
-                .bind(scope, context, ColumnScope::FieldList, catalog)?
-                .ok_or_else(sql_error::unsupported)?;
-            let position = part.span().start;
-            let index = coerce(builtins, index, Oid::INT4, position).map_err(|e| {
-                if e.downcast_ref::<Diagnostic>()
-                    .is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH)
-                {
-                    Diagnostic::error(
-                        SqlState::DATATYPE_MISMATCH,
-                        "array subscript must have type integer",
-                    )
-                    .at_offset(position)
-                    .into()
-                } else {
-                    e
-                }
-            })?;
-            path.push(AssignmentStep::Element { array, index });
-            target = element;
+            let mut nodes = vec![part];
+            while let Some(next) = parts.next_if(|n| n.kind() != NodeKind::Ident) {
+                nodes.push(next);
+            }
+            let spec = axis_layout(nodes.iter().copied())?;
+            let mut indices = Vec::new();
+            for key in nodes.into_iter().flat_map(axis_bounds) {
+                let index = OperandInput::read(key, context)
+                    .ok_or_else(sql_error::unsupported)?
+                    .bind(scope, context, ColumnScope::FieldList, catalog)?
+                    .ok_or_else(sql_error::unsupported)?;
+                indices.push(coerce_index(builtins, index, key.span().start)?);
+            }
+            if !spec.is_slice() && indices.len() == 1 {
+                path.push(AssignmentStep::Element { array, index: indices.remove(0) });
+            } else {
+                path.push(AssignmentStep::Subscripts { array, spec, bounds: indices });
+            }
+            if !spec.is_slice() { target = element; }
         }
         let AssignmentValue::Scalar(value) = value else {
             let message = match path.last() {
@@ -118,7 +117,7 @@ impl<'sql> Subscript<'sql> {
             };
             return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, message).at_offset(offset).into());
         };
-        let value = if let (Some(AssignmentStep::Element { .. }), Some(element)) = (path.last(), target.builtin()) {
+        let value = if let (Some(AssignmentStep::Element { .. } | AssignmentStep::Subscripts { .. }), Some(element)) = (path.last(), target.builtin()) {
             let input = value.sql_type().and_then(|t| t.builtin());
             coerce(builtins, value, element, value_offset).map_err(|e| {
                 let Some(from) = input.filter(|_| e.downcast_ref::<Diagnostic>()
@@ -188,22 +187,31 @@ fn coerce(
     crate::type_rules::assignment_expression(catalog, value, target.sql_type())
 }
 
-fn layout(axes: &[Node]) -> error::Result<sql_types::postgres::ArraySubscripts> {
+fn axis_layout<'a>(axes: impl Iterator<Item = &'a Node>) -> error::Result<sql_types::postgres::ArraySubscripts> {
     use sql_types::postgres::{ArrayAxis, ArraySubscripts, Array};
-    let shape = axes.iter().map(|axis| match axis.slice_bounds() {
+    let shape = axes.map(|axis| match axis.slice_bounds() {
         Some((lo,hi)) => ArrayAxis::Slice {lower:lo.is_some(),upper:hi.is_some()},
         None => ArrayAxis::Index,
     }).collect::<Vec<_>>();
     ArraySubscripts::new(&shape).ok_or_else(|| Diagnostic::error(
         SqlState::PROGRAM_LIMIT_EXCEEDED,
-        format!("number of array dimensions ({}) exceeds the maximum allowed ({})", axes.len(), Array::MAX_DIMENSIONS),
+        format!("number of array dimensions ({}) exceeds the maximum allowed ({})", shape.len(), Array::MAX_DIMENSIONS),
     ).into())
 }
 
-fn bounds(axes: &[Node]) -> impl Iterator<Item = &Node> {
-    axes.iter().flat_map(|axis| {
-        let (lower, upper) = axis.slice_bounds().unwrap_or((None, Some(axis)));
-        lower.into_iter().chain(upper)
+fn axis_bounds(axis: &Node) -> impl Iterator<Item = &Node> {
+    let (lower, upper) = axis.slice_bounds().unwrap_or((None, Some(axis)));
+    lower.into_iter().chain(upper)
+}
+
+fn coerce_index(catalog: &dyn crate::catalog::Builtins, value: Expr, position: usize) -> error::Result<Expr> {
+    coerce(catalog, value, Oid::INT4, position).map_err(|e| {
+        if e.downcast_ref::<Diagnostic>().is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH) {
+            Diagnostic::error(SqlState::DATATYPE_MISMATCH, "array subscript must have type integer")
+                .at_offset(position).into()
+        } else {
+            e
+        }
     })
 }
 
@@ -213,14 +221,14 @@ pub(super) fn read(
     axes: &[Node],
     values: Vec<Expr>,
 ) -> error::Result<Expr> {
-    let spec = layout(axes)?;
+    let spec = axis_layout(axes.iter())?;
     let mut values = values.into_iter();
     let source = values.next().ok_or_else(sql_error::unsupported)?;
     let declaration = source.sql_type().ok_or_else(sql_error::unsupported)?;
     let array = declaration.base_type();
     let mut arguments = vec![source];
-    for (value,node) in values.zip(bounds(axes)) {
-        arguments.push(coerce(catalog,value,Oid::INT4,node.span().start)?);
+    for (value,node) in values.zip(axes.iter().flat_map(axis_bounds)) {
+        arguments.push(coerce_index(catalog,value,node.span().start)?);
     }
     if let Some(element) = array.enum_element().filter(|_| !spec.is_slice() && axes.len()==1) {
         return crate::overload::call(query::Function::ArrayElement, arguments, element.clone());

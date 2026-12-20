@@ -2070,8 +2070,8 @@ peg::parser! {
                 Node::new(Kind::Default, vec![]).at(start, end)
             } / expr(0)
         rule array_target() -> Node = enabled(mode.postgres) start:position!()
-            column:column() "[" _ key:expr(0) "]" _
-            tail:("." _ field:ident() { Node::name(field) } / "[" _ index:expr(0) "]" _ { index })*
+            column:column() "[" _ key:array_index(0) "]" _
+            tail:("." _ field:ident() { Node::name(field) } / "[" _ index:array_index(0) "]" _ { index })*
             end:position!() {
                 let mut parts = vec![column, key];
                 parts.extend(tail);

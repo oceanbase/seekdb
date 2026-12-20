@@ -972,7 +972,9 @@ impl Node {
         for column in columns {
             if column.kind == Kind::ArrayTarget {
                 for key in &mut column.children[1..] {
-                    if key.kind != Kind::Ident {
+                    if key.kind == Kind::ArraySlice {
+                        for bound in &mut key.children { project(bound); }
+                    } else if key.kind != Kind::Ident {
                         project(key);
                     }
                 }

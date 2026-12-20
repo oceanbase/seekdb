@@ -148,6 +148,11 @@ fn lower(
             let changes = edits.into_iter().map(|edit| {
                 let path = edit.path.into_iter().map(|step| Ok(match step {
                     AssignmentStep::Field { slot, fields } => AssignmentStep::Field { slot, fields },
+                    AssignmentStep::Subscripts { array, spec, bounds } => AssignmentStep::Subscripts {
+                        array, spec,
+                        bounds: bounds.iter().map(|key| lowering.assignment(key, sql_types::Oid::INT4.sql_type()))
+                            .collect::<Result<_, _>>()?,
+                    },
                     AssignmentStep::Element { array, index } => AssignmentStep::Element {
                         array,
                         index: lowering.assignment(&index, sql_types::Oid::INT4.sql_type())?,

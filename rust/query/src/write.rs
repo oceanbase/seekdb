@@ -29,9 +29,10 @@ impl AssignmentValue {
             Self::Default => Vec::new(),
             Self::Scalar(expr) => vec![expr],
             Self::Partial(changes) => changes.iter().flat_map(|change| {
-                change.path.iter().filter_map(|step| match step {
-                    AssignmentStep::Element { index, .. } => Some(index),
-                    AssignmentStep::Field { .. } => None,
+                change.path.iter().flat_map(|step| match step {
+                    AssignmentStep::Element { index, .. } => std::slice::from_ref(index),
+                    AssignmentStep::Subscripts { bounds, .. } => bounds.as_slice(),
+                    AssignmentStep::Field { .. } => &[],
                 }).chain(std::iter::once(&change.value))
             }).collect(),
         }
@@ -42,9 +43,10 @@ impl AssignmentValue {
             Self::Default => Vec::new(),
             Self::Scalar(expr) => vec![expr],
             Self::Partial(changes) => changes.iter_mut().flat_map(|change| {
-                change.path.iter_mut().filter_map(|step| match step {
-                    AssignmentStep::Element { index, .. } => Some(index),
-                    AssignmentStep::Field { .. } => None,
+                change.path.iter_mut().flat_map(|step| match step {
+                    AssignmentStep::Element { index, .. } => std::slice::from_mut(index),
+                    AssignmentStep::Subscripts { bounds, .. } => bounds.as_mut_slice(),
+                    AssignmentStep::Field { .. } => &mut [],
                 }).chain(std::iter::once(&mut change.value))
             }).collect(),
         }

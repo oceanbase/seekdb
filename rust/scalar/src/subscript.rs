@@ -166,3 +166,125 @@ pub(super) fn read(
         .to_string(),
     ))
 }
+
+fn bounds_error(message: &str) -> Error {
+    Error::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::ARRAY_SUBSCRIPT_ERROR,
+        message,
+    )))
+}
+
+pub(super) fn assign(
+    base: &ScalarValue,
+    ty: Oid,
+    spec: &ArraySubscripts,
+    keys: &[i64],
+    value: ScalarValue,
+    max_bytes: usize,
+) -> Result<ScalarValue, Error> {
+    let mut array = if base.is_null() {
+        Array::vector(1, Vec::new())
+    } else {
+        decode(base, ty)?
+    };
+    let slice = spec.is_slice();
+    if slice && value.is_null() {
+        return Ok(base.clone());
+    }
+    let empty = array.dimensions.is_empty();
+    if empty
+        && spec.axes().iter().any(|axis| {
+            matches!(
+                axis,
+                ArrayAxis::Slice { lower: false, .. } | ArrayAxis::Slice { upper: false, .. }
+            )
+        })
+    {
+        let mut diag = sql_error::Diagnostic::error(
+            sql_error::SqlState::ARRAY_SUBSCRIPT_ERROR,
+            "array slice subscript must provide both boundaries",
+        );
+        diag.detail=Some("When assigning to a slice of an empty array value, slice boundaries must be fully specified.".into());
+        return Err(Error::Function(Box::new(diag)));
+    }
+    let rank = array.dimensions.len();
+    if !empty && (spec.axes().len() > rank || !slice && spec.axes().len() != rank) {
+        return Err(bounds_error("wrong number of array subscripts"));
+    }
+    let spans = requested(spec, keys, &array.dimensions)?;
+    let source = if slice {
+        decode(&value, ty)?.elements
+    } else {
+        let element = ty.array_element().ok_or(Error::InvalidProgram)?;
+        vec![
+            (!value.is_null())
+                .then(|| postgres::render(&value, element))
+                .transpose()?,
+        ]
+    };
+    if spans.iter().any(|s| s.len() == 0) {
+        if empty {
+            return Ok(postgres::text("{}".into()));
+        }
+        return Err(bounds_error("upper bound cannot be less than lower bound"));
+    }
+    let count = spans
+        .iter()
+        .try_fold(1usize, |n, s| n.checked_mul(s.len()))
+        .filter(|&n| n < 1 << 27)
+        .ok_or_else(|| {
+            Error::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
+                "array size exceeds the maximum allowed (134217727)",
+            )))
+        })?;
+    if source.len() < count {
+        return Err(bounds_error("source array too small"));
+    }
+    if empty {
+        for span in &spans {
+            if span.last >= i64::from(i32::MAX) {
+                return Err(Error::ProgramLimit);
+            }
+            array.dimensions.push(ArrayDimension {
+                lower: span.first as i32,
+                len: span.len() as i32,
+            });
+        }
+        array.elements = source;
+        array.elements.truncate(count);
+        return Ok(postgres::text(array.to_string()));
+    }
+    if rank == 1 {
+        let old = Span::from(&array.dimensions[0]);
+        let expanded = Span {
+            first: old.first.min(spans[0].first),
+            last: old.last.max(spans[0].last),
+        };
+        if expanded.last >= i64::from(i32::MAX)
+            || expanded.len() >= 1 << 27
+            || expanded.len().saturating_sub(old.len() + count) > max_bytes / 4
+        {
+            return Err(Error::ProgramLimit);
+        }
+        array.elements.resize_with(expanded.len(), || None);
+        array
+            .elements
+            .rotate_right((old.first - expanded.first) as usize);
+        array.dimensions[0] = ArrayDimension {
+            lower: expanded.first as i32,
+            len: expanded.len() as i32,
+        };
+    } else {
+        for (dim, span) in array.dimensions.iter().zip(&spans) {
+            let full = Span::from(dim);
+            if span.first < full.first || span.last > full.last {
+                return Err(bounds_error("array subscript out of range"));
+            }
+        }
+    }
+    for (offset, item) in offsets(&array.dimensions, &spans).zip(source) {
+        array.elements[offset] = item;
+    }
+    Ok(postgres::text(array.to_string()))
+}

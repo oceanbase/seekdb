@@ -70,7 +70,7 @@ pub fn assign<E>(
     max_bytes: usize,
     evaluate: impl Fn(&E) -> Result<ScalarValue, Error>,
 ) -> Result<ScalarValue, Error> {
-    use sql_types::postgres::AssignmentStep::{Element, Field};
+    use sql_types::postgres::AssignmentStep::{Element, Field, Subscripts};
     if let Some([Element { array, .. }]) = changes.first().map(|c| c.path.as_slice()) {
         if changes.iter().all(|c| matches!(c.path.as_slice(), [Element { array: ty, .. }] if ty == array)) {
             let edits = changes.iter().map(|change| {
@@ -84,6 +84,7 @@ pub fn assign<E>(
     enum Parent<'a> {
         Record(Vec<ScalarValue>, &'a [SqlType], usize),
         Array(ScalarValue, Oid, ScalarValue),
+        Subscripts(ScalarValue, Oid, sql_types::postgres::ArraySubscripts, Vec<i64>),
     }
     let mut current = base.clone();
     let mut parents = Vec::new();
@@ -104,6 +105,25 @@ pub fn assign<E>(
                     current = std::mem::replace(field, ScalarValue::NULL);
                     parents.push(Parent::Record(values, fields, *slot));
                 }
+                Subscripts { array, spec, bounds } => {
+                    let mut keys = Vec::with_capacity(bounds.len());
+                    for bound in bounds {
+                        let key = evaluate(bound)?.as_i64()?.ok_or_else(|| {
+                            Error::Function(Box::new(sql_error::Diagnostic::error(
+                                sql_error::SqlState::NULL_VALUE_NOT_ALLOWED,
+                                "array subscript in assignment must not be null",
+                            )))
+                        })?;
+                        keys.push(key);
+                    }
+                    let child = if level + 1 == change.path.len() {
+                        ScalarValue::NULL
+                    } else {
+                        crate::subscript::read(&current,*array,spec,&keys)?
+                    };
+                    parents.push(Parent::Subscripts(current,*array,*spec,keys));
+                    current=child;
+                }
                 Element { array, index } => {
                     let key = evaluate(index)?;
                     let child = if level + 1 == change.path.len() {
@@ -123,6 +143,8 @@ pub fn assign<E>(
                     values[slot] = current;
                     construct(values, fields)?
                 }
+                Parent::Subscripts(base, array, spec, keys) =>
+                    crate::subscript::assign(&base, array, &spec, &keys, current, max_bytes)?,
                 Parent::Array(value, array, key) => postgres::assign_array(
                     &value, array, max_bytes, std::iter::once(Ok((key, current))),
                 )?,

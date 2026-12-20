@@ -116,7 +116,12 @@ pub fn assign_array(
         .ok_or(Error::InvalidText)?,
         None => Array::vector(1, Vec::new()),
     };
-    if array.dimensions.len() > 1 { return Err(Error::InvalidText); }
+    if array.dimensions.len() > 1 {
+        return Err(Error::Function(Box::new(Diagnostic::error(
+            SqlState::ARRAY_SUBSCRIPT_ERROR,
+            "wrong number of array subscripts",
+        ))));
+    }
     let mut lower = i64::from(array.lower());
     let mut upper = lower + array.elements.len() as i64 - 1;
     let mut edits = Vec::new();
