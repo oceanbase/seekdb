@@ -1040,7 +1040,7 @@ pub(crate) fn identity_type(resolver: catalog::Resolver<'_, '_>, node: &parser::
 
 pub(crate) fn signature_type(resolver: catalog::Resolver<'_, '_>, node: &parser::Node) -> error::Result<sql_types::SqlType> {
     if node.kind() == parser::NodeKind::Missing { return Err(sql_error::syntax()); }
-    if let Some(oid @ (catalog::Oid::ANYELEMENT | catalog::Oid::ANYARRAY | catalog::Oid::ANYENUM)) = declared_type_oid(resolver, node)? {
+    if let Some(oid @ (catalog::Oid::ANYELEMENT | catalog::Oid::ANYARRAY | catalog::Oid::ANYENUM | catalog::Oid::ANYCOMPATIBLE | catalog::Oid::ANYCOMPATIBLEARRAY)) = declared_type_oid(resolver, node)? {
         return Ok(oid.sql_type());
     }
     let mut column = binding::ddl::bind_column_type(1, b"arg", node, true, true)

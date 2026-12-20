@@ -47,20 +47,33 @@ fn support(
             }
         }
     }
+    let mut compatible_result = None;
+    if oid.is_none() && !args.is_empty() && args.iter().all(|&arg|arg == args[0] && !arg.pseudo()) {
+        oid = resolver.function_oid(schema, name.table, &vec![Oid::ANYCOMPATIBLE; args.len()])?;
+        if oid.is_some() { compatible_result = Some(args[0]); }
+    }
     let Some(oid) = oid else {
         // Support calls cannot insert run-time casts into the state loop.
         // Distinguish a uniquely coercible declaration from a missing one.
         use sql_types::postgres::routines::{CastMethod, Coercion};
         let mut match_types = None;
         for id in resolver.procedure_oids(schema, name.table)? {
-            let Some(signature) = sql_types::postgres::builtins::procedure::signature(id)
-                .filter(|s| s.args.len() == args.len())
-            else {
-                continue;
-            };
+            let signature = if let Some(signature) = sql_types::postgres::builtins::procedure::signature(id) {
+                signature.args.to_vec()
+            } else if id >= Oid::FIRST_USER && resolver.routine_kind(id)? == ProcedureKind::Function {
+                let query::Candidate::Sql(function) = resolver.aggregate_callback(id)? else { continue };
+                function.args.iter().map(|ty| ty.oid()).collect()
+            } else { continue };
+            if signature.len() != args.len() { continue; }
+            let mut targets = signature;
+            // If the transition uses the compatible family, its state
+            // must already accept every argument without a runtime cast.
+            if !targets.is_empty() && targets.iter().all(|&ty| ty==Oid::ANYCOMPATIBLE) {
+                targets.fill(args[0]);
+            }
             let mut runtime = false;
             let mut compatible = true;
-            for (&from, &to) in args.iter().zip(signature.args) {
+            for (&from, &to) in args.iter().zip(&targets) {
                 if from == to {
                     continue;
                 }
@@ -78,7 +91,7 @@ fn support(
                     match_types = None;
                     break;
                 }
-                match_types = Some(signature.args);
+                match_types = Some(targets);
             }
         }
         if let Some(types) = match_types {
@@ -117,7 +130,10 @@ fn support(
         oid,
         name: label,
         strict: resolver.routine_strict(oid)?,
-        result: resolver.routine_result_and_volatility(oid)?.0,
+        result: match resolver.routine_result_and_volatility(oid)?.0 {
+            Oid::ANYCOMPATIBLE => compatible_result.unwrap_or(Oid::ANYCOMPATIBLE),
+            ty => ty,
+        },
     })
 }
 
@@ -183,6 +199,7 @@ pub(super) fn signature(
 pub(super) fn bind(
     resolver: Resolver<'_, '_>,
     options: &[(&[u8], &parser::Node)],
+    names: &[&[u8]],
 ) -> error::Result<AggregateSpec> {
     let option = |key: &[u8]| {
         options
@@ -253,7 +270,7 @@ pub(super) fn bind(
         };
         Some((kernel, modify))
     } else {
-        if hypothetical || extra || variadic || option(b"finalfunc_modify").is_some() {
+        if hypothetical || extra || option(b"finalfunc_modify").is_some() {
             return Err(sql_error::unsupported());
         }
         None
@@ -390,7 +407,15 @@ pub(super) fn bind(
     } else {
         Oid::INVALID
     };
+    let variadic = if variadic {
+        inputs.last().and_then(|oid| oid.variadic_element())
+            .ok_or_else(|| invalid("VARIADIC parameter must be an array"))?
+    } else { Oid::INVALID };
+    let names = names.iter().take(inputs.len()).map(|n| std::str::from_utf8(n).map(str::to_owned))
+        .collect::<Result<Vec<_>,_>>()?;
     Ok(AggregateSpec {
+        names,
+        variadic,
         ordered,
         inputs,
         support,

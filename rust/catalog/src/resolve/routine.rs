@@ -256,6 +256,7 @@ impl Resolver<'_, '_> {
             }
         }
         Ok((Arc::new(SqlFunction {
+            variadic: p.provariadic,
             plpgsql: p.prolang == Proc::PLPGSQL,
             notices, defaults, atomic, cost: cost.unwrap_or(100.0), leakproof: p.proleakproof != 0,
             strict: p.proisstrict != 0,
@@ -354,6 +355,7 @@ impl Resolver<'_, '_> {
                     self.aggregate_type(Oid(s.parse().map_err(|_| Error::InvalidCatalog)?))
                 }).collect::<Result<Vec<_>>>()?;
                 return Ok(Candidate::Aggregate {
+                    variadic: p.provariadic,
                     function: query::ProcedureRef::aggregate(p.oid, p.provolatile),
                     inputs,
                     result: self.aggregate_type(p.prorettype)?,
@@ -387,7 +389,7 @@ impl Resolver<'_, '_> {
                 .is_none_or(|entry| !entry.support_only))
             .map(|p| {
                 let mut candidate = self.candidate(p)?;
-                if let Candidate::Aggregate { inputs, result, .. } = &mut candidate {
+                if let Candidate::Aggregate { inputs, result, variadic: Oid::INVALID, .. } = &mut candidate {
                     for (input, actual) in inputs.iter_mut().zip(args) {
                         let Some(actual) = actual else {continue};
                         let poly = input.oid();

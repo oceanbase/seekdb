@@ -448,7 +448,7 @@ impl<'a> Lowering<'a> {
                             .and_then(|(_, arg)| arg.sql_type()).map(|ty| ty.oid());
                         SessionFunction::Native { oid: def.oid, strict: def.strict, element }
                     } else {
-                        let polymorphic = [Oid::ANYARRAY, Oid::ANYELEMENT].into_iter().find_map(|kind| {
+                        let polymorphic = [Oid::ANYARRAY, Oid::ANYCOMPATIBLEARRAY, Oid::ANYELEMENT, Oid::ANYCOMPATIBLE].into_iter().find_map(|kind| {
                             def.args.iter().zip(operands.iter())
                                 .find(|(ty, _)| ty.oid() == kind)
                                 .and_then(|(_, arg)| arg.sql_type()).map(|ty| ty.base_type().oid())

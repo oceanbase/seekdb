@@ -3538,8 +3538,9 @@ peg::parser! {
             }
 
         rule input_parameter() -> Node
-            = arg:sql_argument() default:((kw("default") / "=" _) value:expr(0) { value })? {
+            = variadic:kw("variadic")? arg:sql_argument() default:((kw("default") / "=" _) value:expr(0) { value })? {
                 let mut arg = arg;
+                if variadic.is_some() { arg.value = 2; }
                 if let Some(value) = default {
                     if arg.children.len() == 1 { arg.children.push(Node::missing()); }
                     arg.children.push(value);
@@ -3825,14 +3826,17 @@ peg::parser! {
                     Ok(args)
                 }
         rule aggregate_parameter(ordered: bool) -> Node
-            = variadic:kw("variadic")? ty:data_type() {
+            = variadic:kw("variadic")? arg:(
+                ty:data_type() &("," / ")" / kw("order")) { vec![ty] }
+                / name:ident() ty:data_type() { vec![ty,Node::name(name)] }
+            ) {
                 let key = match (ordered, variadic.is_some()) {
                     (false, false) => "argument",
                     (false, true) => "variadic",
                     (true, false) => "ordered",
                     (true, true) => "ordered_variadic",
                 };
-                Node::new(Kind::PgRelationOption, vec![ty]).text(key.into())
+                Node::new(Kind::PgRelationOption, arg).text(key.into())
             }
         rule aggregate_option() -> Node
             = kw("basetype") "=" _ value:string() {?

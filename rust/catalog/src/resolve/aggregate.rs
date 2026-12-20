@@ -50,22 +50,27 @@ impl Resolver<'_, '_> {
     }
 
     /// Resolve all support entries in the same snapshot as the call.
-    pub fn user_aggregate(self, oid: Oid, moving: bool) -> Result<crate::TransitionSpec> {
+    pub fn user_aggregate(self, oid: Oid, moving: bool, actual: &[sql_types::SqlType]) -> Result<crate::TransitionSpec> {
         let p = self.reader.require::<Proc>(oid)?;
         if p.prokind != ProcedureKind::Aggregate || !p.user_defined() {
             return Err(Error::WrongObjectType);
         }
         let row = self.reader.require::<Aggregate>(oid)?;
+        let state_type = |state: Oid| {
+            if matches!(state,Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) && state == p.provariadic {
+                actual.last().and_then(|ty| ty.oid().array_element()).unwrap_or(state)
+            } else {state}
+        };
         Ok(if moving && row.aggmtransfn != Oid::INVALID {
             crate::TransitionSpec {
                 combine: Oid::INVALID,
-                state: row.aggmtranstype, step: row.aggmtransfn, inverse: row.aggminvtransfn,
+                state: state_type(row.aggmtranstype), step: row.aggmtransfn, inverse: row.aggminvtransfn,
                 finish: row.aggmfinalfn, initial: row.aggminitval,
             }
         } else {
             crate::TransitionSpec {
                 combine: row.aggcombinefn,
-                state: row.aggtranstype, step: row.aggtransfn, inverse: Oid::INVALID,
+                state: state_type(row.aggtranstype), step: row.aggtransfn, inverse: Oid::INVALID,
                 finish: row.aggfinalfn, initial: row.agginitval,
             }
         })

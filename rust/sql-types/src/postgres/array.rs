@@ -33,6 +33,17 @@ impl Oid {
         self.array_element().is_some() && !matches!(self, Self::INT2_VECTOR | Self::OID_VECTOR)
     }
 
+    /// pg_proc.provariadic holds an element type, even when the
+    /// declared array belongs to a polymorphic family.
+    pub fn variadic_element(self) -> Option<Self> {
+        match self {
+            Self::ANYARRAY => Some(Self::ANYELEMENT),
+            Self::ANYCOMPATIBLEARRAY => Some(Self::ANYCOMPATIBLE),
+            Self::ANY => Some(Self::ANY),
+            _ => self.array_element(),
+        }
+    }
+
     pub fn array_element(self) -> Option<Self> {
         Some(match self {
             Self::BIT_ARRAY => Self::BIT,

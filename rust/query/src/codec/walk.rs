@@ -284,7 +284,7 @@ impl<C: Catalog> Context<'_, C> {
         // pg_proc identity. Only builtins have static Routine signatures.
         if procedure.oid >= TypeOid::FIRST_USER {
             if kind != ProcedureKind::Aggregate { return Err(Error::InvalidDefinition); }
-            let Candidate::Aggregate { function, inputs, result: declared } =
+            let Candidate::Aggregate { function, inputs, result: declared, .. } =
                 self.catalog.aggregate_candidate(procedure.oid).map_err(Error::Catalog)?
             else { return Err(Error::InvalidDefinition) };
             if function != procedure || inputs.len() != arguments.len() {
@@ -295,11 +295,14 @@ impl<C: Catalog> Context<'_, C> {
                 if input.oid() == TypeOid::ANY { continue; }
                 let actual = arg.sql_type().ok_or(Error::InvalidDefinition)?.oid();
                 match input.oid() {
-                    TypeOid::ANYELEMENT | TypeOid::ANYARRAY => {
-                        if input.oid() == TypeOid::ANYARRAY && !actual.is_true_array() {
+                    TypeOid::ANYELEMENT | TypeOid::ANYARRAY | TypeOid::ANYCOMPATIBLE | TypeOid::ANYCOMPATIBLEARRAY => {
+                        if matches!(input.oid(), TypeOid::ANYARRAY | TypeOid::ANYCOMPATIBLEARRAY) && !actual.is_true_array() {
                             return Err(Error::InvalidDefinition);
                         }
-                        if expected == input.oid() { expected = actual; }
+                        if matches!(input.oid(), TypeOid::ANYARRAY | TypeOid::ANYCOMPATIBLEARRAY)
+                            && input.oid().variadic_element() == Some(expected) {
+                            expected = actual.array_element().ok_or(Error::InvalidDefinition)?;
+                        } else if expected == input.oid() { expected = actual; }
                         else if declared.oid() == input.oid() && expected != actual {
                             return Err(Error::InvalidDefinition);
                         }

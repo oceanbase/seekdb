@@ -442,8 +442,16 @@ impl Session {
         if body.window && (!body.internal || procedure || body.returns_set || !outputs.is_empty()) {
             return Err(sql_error::unsupported());
         }
-        let array_signature = args.iter().any(|ty| ty.oid() == Oid::ANYARRAY);
-        let polymorphic_sql = (array_signature || args.iter().any(|ty| ty.oid() == Oid::ANYELEMENT))
+        let variadic = if let Some(index) = body.variadic {
+            if index+1 != args.len() {
+                return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
+                    "VARIADIC parameter must be the last input parameter").into());
+            }
+            args[index].oid().variadic_element().ok_or_else(|| Diagnostic::error(
+                SqlState::INVALID_FUNCTION_DEFINITION,"VARIADIC parameter must be an array"))?
+        } else { Oid::INVALID };
+        let array_signature = args.iter().any(|ty| matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY));
+        let polymorphic_sql = (array_signature || args.iter().any(|ty| matches!(ty.oid(), Oid::ANYELEMENT | Oid::ANYCOMPATIBLE)))
             && !body.language_c && !body.internal && !body.plpgsql && !body.standard;
         let polymorphic_block = body.plpgsql && !procedure && !body.returns_set
             && args.iter().any(|ty| matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYELEMENT));
@@ -451,7 +459,7 @@ impl Session {
             return Err(sql_error::unsupported());
         }
         let result = match declared {
-            Some(oid @ (Oid::ANYELEMENT | Oid::ANYARRAY)) if (polymorphic_sql || polymorphic_block) && outputs.is_empty() => oid.sql_type(),
+            Some(oid @ (Oid::ANYELEMENT | Oid::ANYARRAY | Oid::ANYCOMPATIBLE | Oid::ANYCOMPATIBLEARRAY)) if (polymorphic_sql || polymorphic_block) && outputs.is_empty() => oid.sql_type(),
             Some(Oid::ANYELEMENT) if (body.language_c || body.window) && outputs.is_empty() => {
                 if !args.iter().any(|ty| ty.oid() == Oid::ANYELEMENT) {
                     return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
@@ -895,6 +903,7 @@ impl Session {
         ddl.create_function(
             name,
             FunctionDefinition {
+                variadic,
                 kind: if procedure { ProcedureKind::Procedure } else if body.window { ProcedureKind::Window }
                     else { ProcedureKind::Function },
                 replace: body.replace,

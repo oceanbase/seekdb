@@ -110,9 +110,9 @@ pub(super) fn execute(
         ddl.alter_function(oid, change)?;
         return Ok(tag);
     }
-    if let SupportCommand::Aggregate(options) = &syntax.command {
+    if let SupportCommand::Aggregate(options, names) = &syntax.command {
         let target = resolver.creation_target(name)?;
-        ddl.create_aggregate(target, aggregate::bind(resolver, options)?)?;
+        ddl.create_aggregate(target, aggregate::bind(resolver, options, names)?)?;
         return Ok("CREATE AGGREGATE");
     }
     if let SupportCommand::Drop { if_exists, .. } = syntax.command {
@@ -172,7 +172,7 @@ pub(super) fn execute(
         _ => return Err(sql_error::syntax()),
     };
     let definition = match syntax.command {
-        SupportCommand::Aggregate(_) | SupportCommand::RenameAggregate(..) | SupportCommand::CommentAggregate(..) => unreachable!("aggregate options handled before support objects"),
+        SupportCommand::Aggregate(..) | SupportCommand::RenameAggregate(..) | SupportCommand::CommentAggregate(..) => unreachable!("aggregate options handled before support objects"),
         SupportCommand::Move(schema) => {
             let oid = resolver.support_oid(kind, name)?;
             ddl.transfer(

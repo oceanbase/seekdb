@@ -71,6 +71,7 @@ pub enum Function {
 /// belongs to the stored call, never a copy of its executable body.
 #[derive(Clone, PartialEq)]
 pub struct SqlFunction {
+    pub variadic: Oid,
     pub plpgsql: bool,
     pub cost: f32,
     pub leakproof: bool,
@@ -195,7 +196,7 @@ impl SqlFunction {
 #[derive(Clone)]
 pub enum Candidate {
     Builtin(Routine),
-    Aggregate { function: ProcedureRef, inputs: Vec<SqlType>, result: SqlType },
+    Aggregate { function: ProcedureRef, inputs: Vec<SqlType>, result: SqlType, variadic: Oid },
     Sql(std::sync::Arc<SqlFunction>),
 }
 

@@ -1032,7 +1032,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     ) -> error::Result<std::sync::Arc<executor::plan::Transition>> {
         use binding::state::{Binder, Parameters};
         use sql_types::Oid;
-        let def = self.resolver.user_aggregate(oid, moving)?;
+        let def = self.resolver.user_aggregate(oid, moving, inputs)?;
         let state = match def.state {
             Oid::ANYELEMENT | Oid::ANYARRAY => inputs.first().ok_or_else(sql_error::unsupported)?.clone(),
             oid => self.resolver.aggregate_type(oid)?,

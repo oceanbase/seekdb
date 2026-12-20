@@ -332,7 +332,7 @@ fn specialize_parameters(
     def: &mut std::sync::Arc<query::SqlFunction>, polymorphic: Option<Oid>,
 ) -> error::Result<()> {
     let Some(actual) = polymorphic else { return Ok(()) };
-    let element = if def.args.iter().any(|ty| ty.oid() == Oid::ANYARRAY) {
+    let element = if def.args.iter().any(|ty| matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY)) {
         actual.array_element().ok_or_else(sql_error::invalid_row)?
     } else {
         actual.as_builtin().ok_or_else(sql_error::unsupported)?
@@ -340,8 +340,8 @@ fn specialize_parameters(
     let def = std::sync::Arc::make_mut(def);
     for ty in def.args.iter_mut().chain(std::iter::once(&mut def.result)) {
         match ty.oid() {
-            Oid::ANYARRAY => *ty = actual.sql_type(),
-            Oid::ANYELEMENT => *ty = element.sql_type(),
+            Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY => *ty = actual.sql_type(),
+            Oid::ANYELEMENT | Oid::ANYCOMPATIBLE => *ty = element.sql_type(),
             _ => {}
         }
     }

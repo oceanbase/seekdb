@@ -2386,6 +2386,9 @@ impl Node {
         let command = match self.kind {
             Kind::PgSupportCreate if self.as_text() == b"aggregate" => SupportCommand::Aggregate(
                 self.children[1..].iter().map(|option| (option.as_text(), &option.children[0])).collect(),
+                self.children[1..].iter().filter(|opt| matches!(opt.as_text(),
+                    b"argument" | b"variadic" | b"ordered" | b"ordered_variadic"))
+                    .map(|arg| arg.children.get(1).map(Node::as_text).unwrap_or_default()).collect(),
             ),
             Kind::PgSupportCreate if self.as_text() == b"conversion" => SupportCommand::Conversion {
                 from: self.children[1].as_text(), to: self.children[2].as_text(),
@@ -3113,6 +3116,7 @@ pub struct SqlBodySyntax<'a> {
     pub cost: Option<&'a [u8]>,
     pub leakproof: bool,
     pub defaults: Vec<Option<&'a Node>>,
+    pub variadic: Option<usize>,
     pub standard: bool,
     pub atomic: bool,
     pub source_offset: usize,
@@ -3168,11 +3172,12 @@ impl Node {
                 _ => FunctionAlter::Strict(self.value != 0),
             }),
             name: TableNameSyntax::from_relation(&self.children[0]),
-            args: self.children[1].children.iter().filter(|arg| arg.value == 0).map(|arg| {
+            args: self.children[1].children.iter().filter(|arg| arg.value != 1).map(|arg| {
                 (arg.children.get(1).filter(|n| n.kind != Kind::Missing).map(Node::as_text), &arg.children[0])
             }).collect(),
             body: (self.kind == Kind::CreateSqlFunction).then(|| SqlBodySyntax {
-                defaults: self.children[1].children.iter().filter(|arg| arg.value == 0)
+                variadic: self.children[1].children.iter().filter(|arg| arg.value != 1).position(|arg| arg.value == 2),
+                defaults: self.children[1].children.iter().filter(|arg| arg.value != 1)
                     .map(|arg| arg.children.get(2)).collect(),
                 standard: self.children[3].value != 0,
                 atomic: self.children[3].value == 2,
@@ -3236,7 +3241,7 @@ pub struct SupportSyntax<'a> {
 pub enum SupportCommand<'a> {
     CommentAggregate(Vec<(&'a [u8], &'a Node)>, Option<&'a [u8]>),
     RenameAggregate(Vec<(&'a [u8], &'a Node)>, &'a [u8]),
-    Aggregate(Vec<(&'a [u8], &'a Node)>),
+    Aggregate(Vec<(&'a [u8], &'a Node)>, Vec<&'a [u8]>),
     Conversion { from: &'a [u8], to: &'a [u8], proc: TableNameSyntax<'a> },
     TextSearch(Vec<(&'a [u8], TableNameSyntax<'a>)>),
     Move(&'a [u8]),

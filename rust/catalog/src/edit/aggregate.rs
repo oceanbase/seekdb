@@ -29,6 +29,8 @@ pub struct TransitionSpec {
 }
 
 pub struct AggregateSpec {
+    pub names: Vec<String>,
+    pub variadic: Oid,
     /// Built-in state implementation selected by the support signatures.
     pub ordered: Option<(Oid, AggregateFinalModify)>,
     pub inputs: Vec<Oid>,
@@ -102,7 +104,7 @@ impl CatalogEdit<'_> {
             }
             Ok((kind, modify, signature.variadic))
         }).transpose()?;
-        let variadic = ordered.map_or(Oid::INVALID, |(_, _, v)| v);
+        let variadic = ordered.map_or(spec.variadic, |(_, _, v)| v);
         let proc = Proc {
             oid,
             proname: name.table.into(),
@@ -122,7 +124,8 @@ impl CatalogEdit<'_> {
                 spec.inputs.iter().map(|t| t.0.to_string()))),
             proargmodes: (variadic != Oid::INVALID).then(|| sql_types::postgres::encode_text_array(
                 (1..=spec.inputs.len()).map(|i| if i == spec.inputs.len() { "v".into() } else { "i".into() }))),
-            proargnames: None,
+            proargnames: spec.names.iter().any(|s| !s.is_empty())
+                .then(|| sql_types::postgres::encode_text_array(spec.names)),
             proisstrict: 0,
             proretset: 0,
             provolatile: Volatility::Immutable,

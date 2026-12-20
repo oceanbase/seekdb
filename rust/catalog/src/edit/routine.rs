@@ -27,6 +27,7 @@ pub enum FunctionChange<'a> {
 }
 
 pub struct FunctionDefinition {
+    pub variadic: Oid,
     pub cost: f32,
     pub leakproof: bool,
     pub parallel: &'static str,
@@ -138,9 +139,13 @@ impl CatalogEdit<'_> {
             prolang: if probin.is_some() { Proc::C } else if def.internal { Oid(12) } else if def.plpgsql { Proc::PLPGSQL } else { Proc::SQL },
             prorettype: def.result.oid(),
             pronargs: def.args.len().try_into()?,
-            provariadic: Oid::INVALID,
+            provariadic: def.variadic,
             proargtypes: signature,
-            proallargtypes: None, proargmodes: None, proargnames: def
+            proallargtypes: (def.variadic != Oid::INVALID).then(|| sql_types::postgres::encode_text_array(
+                def.args.iter().map(|t| t.oid().0.to_string()))),
+            proargmodes: (def.variadic != Oid::INVALID).then(|| sql_types::postgres::encode_text_array(
+                (1..=def.args.len()).map(|i| if i == def.args.len() { "v".into() } else { "i".into() }))),
+            proargnames: def
                 .names
                 .iter()
                 .any(|s| !s.is_empty())

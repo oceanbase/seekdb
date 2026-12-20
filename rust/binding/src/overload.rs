@@ -423,20 +423,24 @@ pub(super) fn sql_call(
 ) -> error::Result<Expr> {
     catalog.require_execute(def.oid)?;
     let supplied = values.len();
+    let mut values = values;
+    if !values.is_empty() && def.args.iter().all(|ty| ty.oid() == Oid::ANYCOMPATIBLE) {
+        common(catalog, values.iter_mut(), "function")?;
+    }
     let array = def.args.iter().zip(&values).find_map(|(ty, value)| {
-        (ty.oid() == Oid::ANYARRAY).then(|| value.sql_type()).flatten()
+        (matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY)).then(|| value.sql_type()).flatten()
             .map(|t| t.base_type().oid()).filter(|id| id.array_element().is_some())
     });
-    if array.is_none() && def.args.iter().any(|ty| ty.oid() == Oid::ANYARRAY) {
+    if array.is_none() && def.args.iter().any(|ty| matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY)) {
         return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
             "could not determine polymorphic type because input has type unknown").into());
     }
     let mut element = array.and_then(Oid::array_element).map(Oid::sql_type);
-    if def.args.iter().any(|ty| ty.oid() == Oid::ANYELEMENT)
+    if def.args.iter().any(|ty| matches!(ty.oid(), Oid::ANYELEMENT | Oid::ANYCOMPATIBLE))
         && matches!(def.body, query::FunctionBody::SqlQuery { .. } | query::FunctionBody::Native { .. })
     {
         for (arg, ty) in values.iter().zip(&def.args) {
-            if ty.oid() == Oid::ANYELEMENT {
+            if matches!(ty.oid(), Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) {
                 let actual = arg.argument_type();
                 if actual.oid() == Oid::UNKNOWN { continue; }
                 if element.replace(actual.clone()).is_some_and(|t| t.oid() != actual.oid()) {
@@ -460,14 +464,14 @@ pub(super) fn sql_call(
                 let actual = enum_type.clone().ok_or_else(|| Diagnostic::error(
                     SqlState::DATATYPE_MISMATCH, "could not determine polymorphic type because input has type unknown"))?;
                 coerce(catalog, v, actual, Coercion::Implicit)
-            } else if ty.oid() == Oid::ANYARRAY {
+            } else if matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) {
                 coerce(catalog, v, array.ok_or_else(sql_error::unsupported)?.sql_type(), Coercion::Implicit)
             } else if ty.is_domain() && v.sql_type().as_ref() != Some(ty) {
                 let base = coerce(catalog, v, ty.base_type().clone(), Coercion::Implicit)?;
                 call(Function::DomainCast(ty.oid(), None), vec![base], ty.clone())
-            } else if ty.oid() == Oid::ANYELEMENT && element.is_some() {
+            } else if matches!(ty.oid(), Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) && element.is_some() {
                 coerce(catalog, v, element.clone().ok_or_else(sql_error::unsupported)?, Coercion::Implicit)
-            } else if ty.oid() == Oid::ANYELEMENT && v.sql_type().is_some() { Ok(v) }
+            } else if matches!(ty.oid(), Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) && v.sql_type().is_some() { Ok(v) }
             else { coerce(catalog, v, ty.clone(), Coercion::Implicit) }
         })
         .collect::<error::Result<Vec<_>>>()?;
@@ -483,9 +487,9 @@ pub(super) fn sql_call(
         }
     }
     operands.extend_from_slice(defaults);
-    let result = if def.result.oid() == Oid::ANYARRAY {
+    let result = if matches!(def.result.oid(), Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) {
         array.ok_or_else(sql_error::unsupported)?.sql_type()
-    } else if def.result.oid() == Oid::ANYELEMENT {
+    } else if matches!(def.result.oid(), Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) {
         element.ok_or_else(sql_error::unsupported)?
     } else {
         def.result.clone()
@@ -1416,7 +1420,25 @@ pub(super) enum BoundCall {
 }
 
 #[derive(Clone)]
-struct Signature(Candidate);
+struct Signature(Candidate, Option<(usize, Oid)>);
+
+/// Resolve expanded variadic arguments by element type. The selected
+/// signature receives a single packed array at execution, just like a
+/// call with explicit VARIADIC. Builtins have their own calling convention.
+fn variadic_tail(candidate: &Candidate) -> Option<(usize,Oid)> {
+    let (len, element) = match candidate {
+        Candidate::Sql(def) => (def.args.len(), def.variadic),
+        Candidate::Aggregate { inputs, variadic, .. } => (inputs.len(), *variadic),
+        Candidate::Builtin(_) => return None,
+    };
+    (element != Oid::INVALID && element != Oid::ANY).then_some((len.checked_sub(1)?,element))
+}
+
+impl Signature {
+    fn expanded(&self, index: usize) -> Option<Oid> {
+        self.1.filter(|(start,_)| index >= *start).map(|(_,oid)|oid)
+    }
+}
 
 impl resolve::Signature for Signature {
     fn builtin(&self) -> Option<Routine> {
@@ -1427,6 +1449,7 @@ impl resolve::Signature for Signature {
     }
 
     fn accepts(&self, count: usize) -> bool {
+        if let Some((start,_)) = self.1 { return count > start; }
         match &self.0 {
             Candidate::Builtin(routine) => routine.accepts_arity(count),
             Candidate::Sql(def) => def.omitted_arguments(count).is_some(),
@@ -1435,6 +1458,7 @@ impl resolve::Signature for Signature {
     }
 
     fn input_type(&self, index: usize) -> Oid {
+        if let Some(element) = self.expanded(index) { return element; }
         match &self.0 {
             Candidate::Builtin(routine) => routine.argument_type(index),
             Candidate::Sql(def) => def.args[index].oid(),
@@ -1443,10 +1467,11 @@ impl resolve::Signature for Signature {
     }
 
     fn category_type(&self, index: usize) -> Oid {
-        self.0.category_type(index)
+        self.expanded(index).unwrap_or_else(|| self.0.category_type(index))
     }
 
     fn coercion_type(&self, index: usize) -> Oid {
+        if let Some(element) = self.expanded(index) { return element; }
         match &self.0 {
             Candidate::Builtin(routine) => routine.argument_type(index),
             Candidate::Sql(def) => def.args[index].base_type().oid(),
@@ -1615,7 +1640,9 @@ pub(super) fn bind_function(
         matches!(candidate, Candidate::Builtin(r) if r.variadic != Oid::INVALID && r.args.len() != inputs.len())
     });
     let candidates: Vec<_> = available.into_iter().filter(|candidate| {
-            let Candidate::Builtin(routine) = candidate else { return array_arg.is_none() };
+            let Candidate::Builtin(routine) = candidate else {
+                return array_arg.is_none() || variadic_tail(candidate).is_some_and(|(i,_)|i+1==inputs.len())
+            };
             if array_arg.is_some() && (routine.variadic == Oid::INVALID || routine.args.len() != inputs.len()) {
                 return false;
             }
@@ -1630,7 +1657,8 @@ pub(super) fn bind_function(
                     routine.variadic = Oid::INVALID;
                 }
             }
-            Signature(candidate)
+            let expansion = variadic_tail(&candidate).filter(|_|array_arg.is_none());
+            Signature(candidate, expansion)
         }).collect();
     if candidates.is_empty() && inputs.as_slice() == [None] && array_arg.is_none() {
         if let Some(oid) = catalog.call_type_oid(syntax.schema, name)? {
@@ -1657,7 +1685,7 @@ pub(super) fn bind_function(
         }
         return call(Function::Range, arguments, range).map(BoundCall::Scalar);
     }
-    if let [Signature(Candidate::Builtin(proc))] = candidates.as_slice() {
+    if let [Signature(Candidate::Builtin(proc), _)] = candidates.as_slice() {
         if proc.implementation == Implementation::ReferentialTrigger {
             return Err(Diagnostic::error(
                 SqlState::TRIGGER_PROTOCOL_VIOLATED,
@@ -1692,9 +1720,38 @@ pub(super) fn bind_function(
         }
         FunctionMatch::Routine(selected) => selected,
     };
+    let mut values = values;
+    if let Some((start,element)) = selected.routine.1 {
+        let mut tail = values.split_off(start);
+        if element == Oid::ANYELEMENT {
+            let mut types = tail.iter().filter_map(input);
+            let first = types.next().ok_or_else(|| Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                "could not determine polymorphic type because input has type unknown"))?;
+            if types.any(|ty| ty != first) {
+                return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                    "arguments declared anyelement are not all alike").into());
+            }
+        } else if element != Oid::ANYCOMPATIBLE {
+            for value in &mut tail {
+                *value = coerce(catalog,value.clone(),element.sql_type(),Coercion::Implicit)?;
+            }
+        }
+        values.push(array_constructor(catalog,tail,0)?);
+    }
     let routine = match selected.routine.0 {
         Candidate::Builtin(routine) => routine,
-        Candidate::Aggregate {function,inputs,result} => {
+        Candidate::Aggregate {function,mut inputs,mut result,variadic} => {
+            if variadic != Oid::INVALID {
+                let last = inputs.last_mut().ok_or_else(sql_error::unsupported)?;
+                if matches!(last.oid(),Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) {
+                    let array = values.last().and_then(Expr::sql_type).ok_or_else(sql_error::unsupported)?;
+                    let element = array.oid().array_element().ok_or_else(|| Diagnostic::error(
+                        SqlState::DATATYPE_MISMATCH,"VARIADIC argument must be an array"))?;
+                    if result.oid() == variadic { result = element.sql_type(); }
+                    else if result.oid() == last.oid() { result = array.clone(); }
+                    *last = array;
+                }
+            }
             catalog.require_execute(function.oid)?;
             if inputs.iter().any(|ty| matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYELEMENT)) {
                 return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
