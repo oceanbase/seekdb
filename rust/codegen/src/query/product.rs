@@ -302,23 +302,27 @@ pub(super) fn prefer_left_buffer<C: PlanCatalog>(
             _ => false,
         });
     }
-    if a.id != b.id {
+    if a.id != b.id || a.version != b.version {
         return Ok(false);
     }
-    fn local(expr: &Expr, found: &mut bool) -> bool {
+    // Two scans of the same materialized row set already share its storage.
+    // Put its restricted scan on the outside to minimize inner rescans.
+    // For heap scans, buffering the restricted side saves materialization.
+    let side = usize::from(a.id == catalog_types::Oid::INVALID);
+    fn local(expr: &Expr, side: usize, found: &mut bool) -> bool {
         match expr {
             Expr::Column(ColumnRef::Column(v)) => {
                 *found = true;
-                v.relation.0 == 0
+                v.relation.0 == side
             }
             Expr::Column(_) | Expr::Subquery { .. } | Expr::OutputRef { .. } => false,
-            _ => !expr.any_child(|child| !local(child, found)),
+            _ => !expr.any_child(|child| !local(child, side, found)),
         }
     }
     let mut found = false;
     Ok(filters
         .iter()
-        .all(|p| p.is_immutable() && !p.any_child(|expr| !local(expr, &mut found)))
+        .all(|p| p.is_immutable() && !p.any_child(|expr| !local(expr, side, &mut found)))
         && found)
 }
 
@@ -338,8 +342,17 @@ pub(super) fn build_reversed<C: PlanCatalog>(
     let LogicalPlan::Join { left, right, .. } = node else {
         return Err(Unsupported.into());
     };
+    let filter_outer = matches!(&*right, LogicalPlan::Scan { table, .. }
+        if table.id == catalog_types::Oid::INVALID && !spec.filter.is_empty());
     let left = input(*left, &[], &[], catalog, parameters)?;
     let right = input(*right, &[], &[], catalog, parameters)?;
+    let mut outer = super::outer_node(right.source);
+    if filter_outer {
+        let mut lower = Lowering::join(vec![&[], &right.slots]);
+        let predicates = spec.filter.drain(..).map(|p| lower.predicate(&p)).collect::<Result<_, _>>()?;
+        parameters.extend(lower.parameter_types());
+        outer = PhysicalNode::Filter { input: Box::new(outer), predicates };
+    }
     let outer_width = right.slots.len();
     let width = outer_width + left.slots.len();
     // Compile the left predicates at their physical offset after the right columns.
@@ -353,7 +366,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
         .collect::<Result<_, _>>()?;
     parameters.extend(lower.parameter_types());
     let join = PhysicalNode::Join {
-        outer: Box::new(super::outer_node(right.source)),
+        outer: Box::new(outer),
         inner: left.source,
         method: JoinMethod::NestedLoop { probe: None },
         condition: JoinCondition {

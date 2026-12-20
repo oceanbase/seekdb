@@ -1,0 +1,5 @@
+--disable_query_log
+with v(x) as (values(3),(1),(2)) select a.x,b.x from v a,v b where b.x > 1;
+with v(x) as (values(3),(1),(2)) select a.x,b.x from v a,v b where a.x > 1;
+with v(x,y) as (values(3,'a'),(1,'b'),(2,'c')) select a.y,b.y,a.x+b.x from v a,v b where b.x+1>2;
+with v(x) as (values(3),(1),(2)) select a.x,b.x from v a,v b where a.x=1 and b.x>1;
