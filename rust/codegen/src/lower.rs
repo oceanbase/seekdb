@@ -816,9 +816,9 @@ pub(super) fn project_with_probes<'sql, T, I>(
             if !predicates.is_empty() {
                 root = PhysicalNode::Filter { input: Box::new(root), predicates };
             }
-            root = PhysicalNode::Projection {
-                input: Box::new(root), expressions: share_projection(expressions, output.columns())?,
-            };
+            // HAVING consumes one row per group. Expand any SRFs in the
+            // final expressions only after it has accepted the group.
+            root = projection::expand_sets(root, expressions, output.columns())?;
         }
         if let Some(keys) = ordering {
             let input_layout = if grouped || project_windows { Arc::new(output.clone()) } else { input_layout };
