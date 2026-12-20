@@ -789,10 +789,16 @@ impl Node {
         (self.kind == Kind::PgDeclareCursor && self.value != 0).then_some(self.value == 1)
     }
 
-    pub fn fetch_backward(&self) -> bool { self.kind == Kind::PgFetchBackward }
+    pub fn move_only(&self) -> bool {
+        matches!(self.kind, Kind::PgMoveCursor | Kind::PgMoveBackward)
+    }
+
+    pub fn fetch_backward(&self) -> bool {
+        matches!(self.kind, Kind::PgFetchBackward | Kind::PgMoveBackward)
+    }
 
     pub fn fetch_count(&self) -> Option<u64> {
-        matches!(self.kind, Kind::PgFetchCursor | Kind::PgFetchBackward).then_some(self.value)
+        (self.move_only() || matches!(self.kind, Kind::PgFetchCursor | Kind::PgFetchBackward)).then_some(self.value)
     }
 
     pub fn current_of(&self) -> Option<&[u8]> {

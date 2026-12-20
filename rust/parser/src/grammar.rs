@@ -5661,14 +5661,19 @@ peg::parser! {
               kw("cursor") kw("for") select:select(0) {
                 Node::new(Kind::PgDeclareCursor, vec![select]).text(name.text).value(scroll.unwrap_or(0))
             }
-            / enabled(mode.postgres) kw("fetch")
+            / enabled(mode.postgres) discard:(kw("fetch") { false } / kw("move") { true })
               movement:(kw("prior") { (true, 1) } / kw("next") { (false, 1) }
                 / back:(kw("backward") { true } / kw("forward") { false })?
                   count:(kw("all") { u64::MAX } / n:number() { n.value })? {
                     (back.unwrap_or(false), count.unwrap_or(1))
                 })
               (kw("from") / kw("in"))? name:ident() {
-                let kind = if movement.0 { Kind::PgFetchBackward } else { Kind::PgFetchCursor };
+                let kind = match (discard, movement.0) {
+                    (false, false) => Kind::PgFetchCursor,
+                    (false, true) => Kind::PgFetchBackward,
+                    (true, false) => Kind::PgMoveCursor,
+                    (true, true) => Kind::PgMoveBackward,
+                };
                 Node::new(kind, vec![]).text(name.text).value(movement.1)
             }
             / enabled(mode.postgres) kw("close") kw("all") {

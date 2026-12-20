@@ -407,7 +407,8 @@ pub(crate) enum SessionValue<'sql> {
 
 fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCommand<'sql>> {
     match root.kind() {
-        NodeKind::PgDeclareCursor | NodeKind::PgFetchCursor | NodeKind::PgFetchBackward | NodeKind::PgCloseCursor =>
+        NodeKind::PgDeclareCursor | NodeKind::PgFetchCursor | NodeKind::PgFetchBackward
+        | NodeKind::PgMoveCursor | NodeKind::PgMoveBackward | NodeKind::PgCloseCursor =>
             return Some(SessionCommand::Cursor(root)),
         NodeKind::PgSetRole | NodeKind::PgSetAuthorization => return Some(SessionCommand::Identity {
             local: root.local_identity(),

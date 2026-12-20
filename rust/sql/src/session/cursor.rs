@@ -54,7 +54,9 @@ impl Cursor {
         Some((*tablet, tid.block()))
     }
 
-    fn fetch(&mut self, count: usize, backward: bool) -> error::Result<Vec<Vec<ScalarValue>>> {
+    // Compute the physical span once for both FETCH and MOVE. A MOVE
+    // updates the portal and command count without copying row payloads.
+    fn move_by(&mut self, count: usize, backward: bool) -> error::Result<std::ops::Range<usize>> {
         if backward && !self.scroll && count != 0 {
             let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
                 "cursor can only scan forward");
@@ -62,18 +64,17 @@ impl Cursor {
             return Err(report.into());
         }
         if count == 0 {
-            let current = self.at.checked_sub(1).and_then(|i| self.rows.get(i));
-            return Ok(current.cloned().into_iter().collect());
+            return Ok(if self.at == 0 || self.at > self.rows.len() { 0..0 } else { self.at - 1..self.at });
         }
         let end = self.rows.len();
         let rows = if backward {
             let high = self.at.saturating_sub(1);
             self.at = self.at.saturating_sub(count);
-            self.rows[self.at.saturating_sub(1)..high].iter().rev().cloned().collect()
+            self.at.saturating_sub(1)..high
         } else {
             let low = self.at.min(end);
             self.at = self.at.saturating_add(count).min(end + 1);
-            self.rows[low..self.at.min(end)].to_vec()
+            low..self.at.min(end)
         };
         self.current = self.position.as_ref().and_then(|p| {
             self.rows.get(self.at.checked_sub(1)?)?.get(p.slot)?.as_i64().ok().flatten()
@@ -123,9 +124,9 @@ impl Portals {
         self.entries.values().filter_map(Portal::cursor).any(|c| c.relations.contains(&oid))
     }
 
-    fn advance(&mut self, name: &str, count: u64, backward: bool, limit: usize) -> error::Result<Vec<Vec<ScalarValue>>> {
+    fn advance(&mut self, name: &str, count: u64, backward: bool, limit: usize) -> error::Result<std::ops::Range<usize>> {
         let cursor = self.entries.get_mut(name).and_then(Portal::cursor_mut).ok_or_else(|| missing(name))?;
-        let rows = cursor.fetch(usize::try_from(count).unwrap_or(usize::MAX), backward)?;
+        let rows = cursor.move_by(usize::try_from(count).unwrap_or(usize::MAX), backward)?;
         // Positions belong to portals. CLOSE, rollback and end-of-scan release
         // their page automatically. Readers on the same block share a buffer.
         if cursor.pinned_page().is_some() {
@@ -215,7 +216,8 @@ impl Portals {
     pub(super) fn fetch_one(&mut self, name: &str) -> error::Result<super::QueryRows> {
         let cursor = self.entries.get_mut(name).and_then(Portal::cursor_mut)
             .ok_or_else(|| missing(name))?;
-        Ok((cursor.columns.clone(), cursor.fetch(1, false)?))
+        let span = cursor.move_by(1, false)?;
+        Ok((cursor.columns.clone(), cursor.rows[span].to_vec()))
     }
 
     pub(super) fn close(&mut self, name: &str) -> error::Result<()> {
@@ -320,8 +322,13 @@ impl Session {
                 self.publish_read(changes, control)?;
             }
             let limit = self.buffer_limit()?;
-            let mut rows = self.activity.cursors.get_mut().advance(name, count, command.fetch_backward(), limit)?;
+            let span = self.activity.cursors.get_mut().advance(name, count, command.fetch_backward(), limit)?;
+            if command.move_only() {
+                return Ok(Reply::Command("MOVE", Some(span.len() as u64)));
+            }
             let cursor = self.activity.cursors.get_mut().entries.get(name).and_then(Portal::cursor).ok_or_else(|| missing(name))?;
+            let mut rows = cursor.rows[span].to_vec();
+            if command.fetch_backward() { rows.reverse(); }
             // The cursor keeps its visible row versions. The physical command
             // word of each version can still change after DECLARE.
             if let Some((tablet, slots)) = &cursor.command_source {
