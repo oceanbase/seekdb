@@ -475,6 +475,15 @@ pub enum WindowValue {
     Nth(WindowInput, InputSlot),
 }
 
+/// A predicate that cannot become true again within the current partition.
+#[derive(Clone, Copy, Debug)]
+pub struct WindowCondition {
+    pub slot: InputSlot,
+    pub operator: sql_types::postgres::Comparison,
+    pub bound: i64,
+    pub bound_first: bool,
+}
+
 pub struct WindowFrame {
     pub unit: sql_types::query::FrameUnit,
     pub start: sql_types::query::FrameBound,
@@ -532,6 +541,7 @@ pub enum PhysicalNode<T, I> {
         expressions: Vec<AggregateExpr>,
     },
     WindowAggregates {
+        conditions: Vec<WindowCondition>,
         input: Box<Self>,
         input_layout: Arc<RowLayout>,
         partition: Vec<SortKey>,
@@ -540,6 +550,7 @@ pub enum PhysicalNode<T, I> {
         outputs: Vec<InputSlot>,
     },
     WindowRows {
+        conditions: Vec<WindowCondition>,
         input: Box<Self>,
         input_layout: Arc<RowLayout>,
         partition: Vec<SortKey>,

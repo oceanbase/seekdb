@@ -1,0 +1,450 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Bind SQL labels to window output slots before lowering. The physical
+//! tree supplies the operator order, sort directions and stopping predicates.
+use super::{base, integer, quote, Access, Expr, Node, Query, Range, RangeTableEntry};
+use sql_types::postgres::builtins::procedure as proc;
+use sql_types::query::{FrameBound, FrameExclusion, FrameUnit};
+
+struct Window {
+    call: String,
+    reference: Option<String>,
+    partition: Vec<String>,
+    order: Vec<String>,
+    frame: String,
+    ranking: bool,
+}
+
+pub(super) struct Labels {
+    range: Range,
+    windows: Vec<Option<Window>>,
+    targets: Vec<String>,
+    inputs: Vec<String>,
+    verbose: bool,
+    project: bool,
+    derived: Option<(String, Vec<String>)>,
+    filters: Vec<String>,
+}
+
+fn frame(w: &query::Window) -> Option<String> {
+    if !w.frame_written {
+        return Some(String::new());
+    }
+    let unit = match w.frame.unit {
+        FrameUnit::Rows => "ROWS",
+        FrameUnit::Range => "RANGE",
+        FrameUnit::Groups => "GROUPS",
+    };
+    let bound = |kind, index: usize| {
+        Some(match kind {
+            FrameBound::CurrentRow => "CURRENT ROW".into(),
+            FrameBound::UnboundedPreceding => "UNBOUNDED PRECEDING".into(),
+            FrameBound::UnboundedFollowing => "UNBOUNDED FOLLOWING".into(),
+            FrameBound::Preceding | FrameBound::Following => {
+                let value = &w.frame_offsets[index].as_ref()?.value;
+                let text = integer(value)?;
+                let text = if value.sql_type()?.oid() == sql_types::Oid::INT8 {
+                    format!("'{text}'::bigint")
+                } else {
+                    text
+                };
+                let side = if kind == FrameBound::Preceding {
+                    "PRECEDING"
+                } else {
+                    "FOLLOWING"
+                };
+                format!("{text} {side}")
+            }
+        })
+    };
+    let exclusion = match w.frame.exclusion {
+        FrameExclusion::NoOthers => "",
+        FrameExclusion::CurrentRow => " EXCLUDE CURRENT ROW",
+        FrameExclusion::Ties => " EXCLUDE TIES",
+        FrameExclusion::Group => " EXCLUDE GROUP",
+    };
+    Some(format!(
+        "{unit} BETWEEN {} AND {}{exclusion}",
+        bound(w.frame.start, 0)?,
+        bound(w.frame.end, 1)?
+    ))
+}
+
+fn filters(
+    resolver: catalog::Resolver<'_, '_>,
+    q: &Query<'_>,
+    qualified: bool,
+) -> Option<Vec<String>> {
+    q.filter
+        .iter()
+        .map(|p| {
+            resolver
+                .plan_term(None, q, &Expr::Predicate(Box::new(p.clone())), qualified)
+                .ok()
+        })
+        .collect()
+}
+
+impl Labels {
+    pub(super) fn capture(
+        resolver: catalog::Resolver<'_, '_>,
+        outer: &Query<'_>,
+        verbose: bool,
+    ) -> Option<Self> {
+        let (q, derived) = match outer.relations.as_slice() {
+            [entry @ RangeTableEntry::Derived { query, .. }]
+                if !outer
+                    .projection
+                    .iter()
+                    .any(|t| t.expression.contains_window()) =>
+            {
+                let name = quote(std::str::from_utf8(entry.visible_name()).ok()?.to_owned());
+                (&**query, Some((name, filters(resolver, outer, true)?)))
+            }
+            _ => (outer, None),
+        };
+        if !q
+            .projection
+            .iter()
+            .any(|item| matches!(item.expression, Expr::Window(_)))
+        {
+            return None;
+        }
+        let [source] = q.relations.as_slice() else {
+            return None;
+        };
+        let range = Range::new(source)?;
+        let qualified = derived.is_some() || verbose;
+        let term = |e: &Expr| resolver.plan_term(None, q, e, qualified).ok();
+        let mut inputs = Vec::new();
+        let mut targets = Vec::new();
+        let mut windows = Vec::new();
+        for item in &q.projection {
+            let Expr::Window(w) = &item.expression else {
+                targets.push(resolver.plan_term(None, q, &item.expression, false).ok()?);
+                windows.push(None);
+                continue;
+            };
+            let partition = w
+                .specification
+                .partition
+                .iter()
+                .map(term)
+                .collect::<Option<Vec<_>>>()?;
+            let order = w
+                .specification
+                .order
+                .iter()
+                .map(|k| term(&k.expression))
+                .collect::<Option<Vec<_>>>()?;
+            for key in w
+                .specification
+                .partition
+                .iter()
+                .chain(w.specification.order.iter().map(|k| &k.expression))
+            {
+                let value = resolver.plan_term(None, q, key, false).ok()?;
+                if !inputs.contains(&value) {
+                    inputs.push(value);
+                }
+            }
+            let args = if w.function.oid == proc::COUNT_STAR && w.arguments.is_empty() {
+                "*".into()
+            } else {
+                w.arguments
+                    .iter()
+                    .map(term)
+                    .collect::<Option<Vec<_>>>()?
+                    .join(", ")
+            };
+            let name = resolver.function_label(w.function.oid).ok()?;
+            let nulls = if w.ignore_nulls { " IGNORE NULLS" } else { "" };
+            let call = format!("{name}({args}){nulls}");
+            let reference = w
+                .reference
+                .as_ref()
+                .map(|n| String::from_utf8(n.clone()).map(quote))
+                .transpose()
+                .ok()?;
+            let ranking = matches!(
+                w.function.oid,
+                proc::ROW_NUMBER
+                    | proc::RANK
+                    | proc::DENSE_RANK
+                    | proc::NTILE
+                    | proc::PERCENT_RANK
+                    | proc::CUME_DIST
+            );
+            windows.push(Some(Window {
+                call,
+                reference,
+                partition,
+                order,
+                frame: frame(w)?,
+                ranking,
+            }));
+            targets.push(String::new());
+        }
+        for target in targets.iter().filter(|s| !s.is_empty()) {
+            if !inputs.contains(target) {
+                inputs.push(target.clone());
+            }
+        }
+        Some(Self {
+            range,
+            windows,
+            targets,
+            inputs,
+            verbose,
+            project: derived.is_some() && (outer.projection.len() != q.projection.len() ||
+                outer.projection.iter().enumerate().any(|(i,t)| !matches!(&t.expression,
+                    Expr::Column(query::ColumnRef::Column(v)) if v.identity == query::ColumnIdentity::Output(query::OutputOrdinal(i))))),
+            derived,
+            filters: filters(resolver, q, false)?,
+        })
+    }
+
+    pub(super) fn render(self, access: &Access<'_>, mut node: &Node) -> Option<Vec<String>> {
+        let mut lines = Vec::new();
+        let mut depth = 0;
+        let mut layers = Vec::new();
+        let mut initplans = 0;
+        let mut projected = false;
+
+        loop {
+            match node {
+                Node::Projection { input, .. } => {
+                    projected |= layers.is_empty();
+                    node = input;
+                }
+                Node::ScalarApply { outer, probes } if !layers.is_empty() => {
+                    for probe in probes {
+                        if !probe.independent
+                            || !matches!(probe.kind, executor::plan::ProbeKind::Scalar)
+                        {
+                            return None;
+                        }
+                        let Node::Projection { input, .. } = &probe.input else {
+                            return None;
+                        };
+                        if !matches!(&**input,Node::BindOuter {input} if matches!(&**input,Node::OneRow))
+                        {
+                            return None;
+                        }
+                        initplans += 1;
+                    }
+                    node = outer;
+                }
+                Node::Filter { input, predicates }
+                    if layers.is_empty() && self.derived.is_some() =>
+                {
+                    let (name, terms) = self.derived.as_ref()?;
+                    if predicates.len() != terms.len() {
+                        return None;
+                    }
+                    push(&mut lines, depth, format!("Subquery Scan on {name}"));
+                    attr(&mut lines, depth, "Filter", &condition(terms));
+
+                    depth += 1;
+                    node = input;
+                }
+                Node::Filter { input, predicates } if predicates.len() == self.filters.len() => {
+                    node = input
+                }
+                Node::Sort {
+                    input,
+                    keys,
+                    window_order: true,
+                    ..
+                } => {
+                    if let Some((_, _, sort)) = layers.last_mut() {
+                        *sort = Some(keys.as_slice());
+                    } else {
+                        return None;
+                    }
+                    node = input;
+                }
+                Node::WindowRows {
+                    input,
+                    conditions,
+                    outputs,
+                    frame,
+                    ..
+                } => {
+                    let mut slots: Vec<_> = outputs.iter().map(|(out, _)| out.0).collect();
+                    if let Some(f) = frame {
+                        slots.extend(f.outputs.iter().map(|out| out.0));
+                    }
+                    layers.push((slots, conditions, None));
+                    node = input;
+                }
+                Node::WindowAggregates {
+                    input,
+                    conditions,
+                    outputs,
+                    ..
+                } => {
+                    layers.push((outputs.iter().map(|out| out.0).collect(), conditions, None));
+                    node = input;
+                }
+                _ => break,
+            }
+        }
+        if layers.is_empty() {
+            return None;
+        }
+        if depth == 0 && self.project && projected {
+            let (name, _) = self.derived.as_ref()?;
+            push(&mut lines, depth, format!("Subquery Scan on {name}"));
+            depth += 1;
+        }
+        let binding = base(node)?;
+        let mut targets = self.targets.clone();
+        let mut lower = self.inputs.clone();
+        let mut outputs = Vec::new();
+        let mut labels = Vec::new();
+        let mut ordered = Vec::new();
+        for (index, (slots, conditions, sort)) in layers.iter().rev().enumerate() {
+            let get = |slot: usize| self.windows.get(slot)?.as_ref();
+            let w = get(*slots.first()?)?;
+            let name = w
+                .reference
+                .clone()
+                .unwrap_or_else(|| format!("w{}", index + 1));
+            let mut parts = Vec::new();
+            if !w.partition.is_empty() {
+                parts.push(format!("PARTITION BY {}", w.partition.join(", ")));
+            }
+            if !w.order.is_empty() {
+                parts.push(format!("ORDER BY {}", w.order.join(", ")));
+            }
+            if slots
+                .iter()
+                .all(|slot| get(*slot).is_some_and(|x| x.ranking))
+            {
+                parts.push("ROWS UNBOUNDED PRECEDING".into());
+            } else if !w.frame.is_empty() {
+                parts.push(w.frame.clone());
+            }
+            let mut runs = Vec::new();
+            for c in *conditions {
+                let lhs = format!("{} OVER {name}", get(c.slot.0)?.call);
+                let op = c.operator.symbol();
+                runs.push(if c.bound_first {
+                    format!("({} {op} {lhs})", c.bound)
+                } else {
+                    format!("({lhs} {op} {})", c.bound)
+                });
+            }
+            let mut keys = Vec::new();
+            if let Some(sort) = sort {
+                if sort.len() != w.partition.len() + w.order.len() {
+                    return None;
+                }
+                for (key, label) in sort.iter().zip(w.partition.iter().chain(&w.order)) {
+                    let mut keytext = label.clone();
+                    if key.descending {
+                        keytext.push_str(" DESC");
+                    }
+                    if key.nulls_first != key.descending {
+                        keytext.push_str(if key.nulls_first {
+                            " NULLS FIRST"
+                        } else {
+                            " NULLS LAST"
+                        });
+                    }
+                    keys.push(keytext);
+                }
+            }
+            ordered.push(lower.clone());
+            for &slot in slots {
+                let call = format!("{} OVER {name}", get(slot)?.call);
+                lower.push(call.clone());
+                targets[slot] = if index + 1 == layers.len() {
+                    call
+                } else {
+                    format!("({call})")
+                };
+            }
+            let mut out = lower.clone();
+            if index + 1 == layers.len() {
+                out = targets.clone();
+                for key in &self.inputs {
+                    if !targets.contains(key) {
+                        out.push(key.clone());
+                    }
+                }
+            }
+            outputs.push(out);
+            labels.push((format!("{name} AS ({})", parts.join(" ")), runs, keys));
+        }
+        for (i, (clause, runs, keys)) in labels.into_iter().enumerate().rev() {
+            push(&mut lines, depth, "WindowAgg".into());
+            if self.verbose {
+                attr(&mut lines, depth, "Output", &outputs[i].join(", "));
+            }
+            attr(&mut lines, depth, "Window", &clause);
+            if !runs.is_empty() {
+                attr(&mut lines, depth, "Run Condition", &condition(&runs));
+            }
+            if i == 0 {
+                for n in 1..=initplans {
+                    let pad = " ".repeat(depth * 6 + 2);
+                    lines.push(format!("{pad}InitPlan expr_{n}"));
+                    lines.push(format!("{pad}  ->  Result"));
+                }
+            }
+            depth += 1;
+            if !keys.is_empty() {
+                push(&mut lines, depth, "Sort".into());
+                if self.verbose {
+                    attr(&mut lines, depth, "Output", &ordered[i].join(", "));
+                }
+                attr(&mut lines, depth, "Sort Key", &keys.join(", "));
+                depth += 1;
+            }
+        }
+        push(
+            &mut lines,
+            depth,
+            self.range.scan(access, binding, self.verbose)?,
+        );
+        if self.verbose {
+            attr(&mut lines, depth, "Output", &self.inputs.join(", "));
+        }
+        if !self.filters.is_empty() {
+            attr(&mut lines, depth, "Filter", &condition(&self.filters));
+        }
+        Some(lines)
+    }
+}
+
+fn push(lines: &mut Vec<String>, depth: usize, term: String) {
+    if depth == 0 {
+        lines.push(term)
+    } else {
+        lines.push(format!("{}->  {term}", " ".repeat(6 * depth - 4)))
+    }
+}
+fn attr(lines: &mut Vec<String>, depth: usize, name: &str, value: &str) {
+    lines.push(format!("{}{name}: {value}", " ".repeat(6 * depth + 2)));
+}
+fn condition(terms: &[String]) -> String {
+    if terms.len() == 1 {
+        terms[0].clone()
+    } else {
+        format!("({})", terms.join(" AND "))
+    }
+}

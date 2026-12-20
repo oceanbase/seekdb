@@ -17,6 +17,7 @@
 mod product;
 mod set_cost;
 mod ordered_union;
+mod window;
 mod anti;
 mod parameterized;
 mod parallel;
@@ -1211,12 +1212,14 @@ fn generate_input<'sql, C: PlanCatalog>(
         )),
         LogicalPlan::Inline { .. } => {
             ordered_subquery(&mut node, &mut spec);
+            let monotone = window::monotonicity(&node);
             let order = ordered_union::request(&spec, &node);
             let mut parameters = Default::default();
             let mut child = input(node, &[], &[], &[], catalog, &mut parameters)?;
             if let Some(order) = order {
                 ordered_union::apply(&mut spec, &mut child, order, catalog)?;
             }
+            window::push_conditions(&mut spec, &mut child, &monotone);
             set_cost::merge_ordered_prefix(&mut spec, &mut child);
             let mut plan = lower::project_query(spec, Lowering::new(&child.slots), outer_node(child.source), limit)?;
             plan.parameter_types.extend(parameters);

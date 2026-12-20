@@ -14,6 +14,7 @@
 
 //! Ordered grouping and window operators compare bound slots in the incoming rows.
 mod tuple_hash;
+pub(super) mod run_condition;
 
 use sql_types::{Oid, RowLayout};
 use crate::execute::{Pull, Run};

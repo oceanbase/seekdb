@@ -696,6 +696,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
     }
     order_windows(&mut windows, &query);
     let mut window_plans = Vec::new();
+    let mut window_keys: Vec<(Expr, usize)> = Vec::new();
     for group in windows {
         if !group_keys.is_empty() || !aggregates.is_empty() {
             return Err(LoweringError::Unsupported);
@@ -718,10 +719,15 @@ pub(super) fn project_with_probes<'sql, T, I>(
         let mut compile_key = |expression: &Expr, descending, nulls_first| {
             let slot = if let Some(slot) = optimizer::key_output(&query.projection, expression) {
                 slot
+            } else if let Some((_, slot)) = window_keys.iter().find(|(key, _)| key == expression) {
+                *slot
             } else {
                 let slot = slots.len();
                 slots.push(lowering.expression(expression)?);
                 columns.push(output_column(expression)?);
+                if !expression.is_volatile() {
+                    window_keys.push((expression.clone(), slot));
+                }
                 slot
             };
             Ok::<_, LoweringError>(PhysicalSortKey { slot: scalar::InputSlot(slot), descending, nulls_first })
@@ -856,6 +862,20 @@ pub(super) fn project_with_probes<'sql, T, I>(
             outputs.push(output);
         }
         has_hidden_columns |= slots.len() != columns_before;
+        // A default RANGE frame needs the same peer boundary as the
+        // positional functions in this group. Use one partition and pass.
+        if frame.is_none() && !expressions.is_empty() && !rows.is_empty() {
+            use sql_types::query::{FrameBound, FrameUnit};
+            frame = Some(Box::new(executor::plan::WindowFrame {
+                unit: FrameUnit::Range,
+                start: FrameBound::UnboundedPreceding,
+                end: FrameBound::CurrentRow,
+                exclusion: Default::default(),
+                offsets: [None, None],
+                expressions: Vec::new(),
+                outputs: Vec::new(),
+            }));
+        }
         if let Some(frame) = &mut frame {
             frame.expressions = std::mem::take(&mut expressions);
             frame.outputs = std::mem::take(&mut outputs);
@@ -989,13 +1009,20 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
         }
         let window_order = !window_plans.is_empty();
+        let mut sorted_by = Vec::<PhysicalSortKey>::new();
         for (rows, expressions, outputs, partition, keys, frame) in window_plans {
             let peers = keys[partition.len()..].to_vec();
-            if !keys.is_empty() {
+            // Each window preserves its input ordering. A later clause
+            // needing just a prefix can reuse it, even with a different frame.
+            let ordered = sorted_by.len() >= keys.len() && sorted_by.iter().zip(&keys).all(|(a, b)|
+                a.slot == b.slot && a.descending == b.descending && a.nulls_first == b.nulls_first);
+            if !ordered {
+                sorted_by.clone_from(&keys);
                 root = PhysicalNode::Sort { presorted: 0, window_order: true, input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
             if !expressions.is_empty() {
                 root = PhysicalNode::WindowAggregates {
+                    conditions: Vec::new(),
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
                     partition: partition.clone(), peers: peers.clone(),
@@ -1004,6 +1031,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
             if !rows.is_empty() || frame.is_some() {
                 root = PhysicalNode::WindowRows {
+                    conditions: Vec::new(),
                     frame,
                     input: Box::new(root),
                     input_layout: input_layout.clone(),

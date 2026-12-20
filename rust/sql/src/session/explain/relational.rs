@@ -95,8 +95,10 @@ mod group_join;
 mod quantified;
 mod derived;
 mod membership;
+mod window;
 
 pub(super) enum Terms {
+    Window(window::Labels),
     RowCompare(row_compare::Labels),
     GroupedJoin(group_join::Labels),
     Quantified(quantified::Labels),
@@ -176,6 +178,9 @@ impl Terms {
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
+        if let Some(labels) = window::Labels::capture(resolver, q, verbose) {
+            return Some(Self::Window(labels));
+        }
         if let Some(labels) = derived::Labels::capture(resolver, q, verbose) {
             return Some(Self::Derived(labels));
         }
@@ -530,6 +535,7 @@ impl Terms {
             node = input
         }
         match self {
+            Self::Window(labels) => return labels.render(access, root),
             Self::RowCompare(labels) => return labels.render(access, root),
             Self::GroupedJoin(labels) => return labels.render(access, root),
             Self::Quantified(labels) => return labels.render(root, node),

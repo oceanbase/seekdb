@@ -828,14 +828,16 @@ fn instantiate_node<R: StatementReader>(
         PhysicalNode::IndexNestedLoopJoin(join) => {
             join_rows(join, inputs, reader, control, eval, memory, run)
         }
-        PhysicalNode::WindowAggregates { input, input_layout, partition, peers, expressions, outputs } => {
+        PhysicalNode::WindowAggregates { input, input_layout, partition, peers, conditions, expressions, outputs } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                crate::groups::window_aggregates(child, partition, peers, input_layout, expressions, outputs, eval, &check, memory, run)
+                crate::groups::window_aggregates(child, partition, peers, input_layout, expressions, outputs, eval, &check, memory,
+                    &mut |rows| crate::groups::run_condition::apply(rows, partition, input_layout, conditions, memory, run))
             })
         }
-        PhysicalNode::WindowRows { input, input_layout, partition, peers, outputs, frame } => {
+        PhysicalNode::WindowRows { input, input_layout, partition, peers, conditions, outputs, frame } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                crate::groups::window_rows(child, partition, peers, input_layout, outputs, frame.as_deref(), eval, &check, memory, run)
+                crate::groups::window_rows(child, partition, peers, input_layout, outputs, frame.as_deref(), eval, &check, memory,
+                    &mut |rows| crate::groups::run_condition::apply(rows, partition, input_layout, conditions, memory, run))
             })
         }
         PhysicalNode::LockRows { input, marks, policy } => {
