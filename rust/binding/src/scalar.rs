@@ -57,7 +57,7 @@ pub(crate) enum OperandInput<'sql> {
     Record(Box<[Self]>),
     Temporal(crate::TemporalKind, &'sql [u8]),
     StatementTimestamp { keyword: bool, explicit_precision: bool, utc: bool, with_zone: bool, precision: sql_types::FractionalSecondsPrecision },
-    Array(query::Function, Box<[Self]>),
+    Array(query::Function, usize, Box<[Self]>),
     Subscript(&'sql Node, &'sql [Node], Box<[Self]>),
     ArrayComparison(&'sql str, bool, usize, Box<[Self]>),
     ArraySubquery(Box<Self>),
@@ -135,7 +135,7 @@ impl<'sql> OperandInput<'sql> {
             }
             if let Some(elements) = node.array_constructor_elements() {
                 return Some(Self::Array(
-                    query::Function::ArrayConstructor,
+                    query::Function::ArrayConstructor, crate::boolean::offset(node),
                     elements.iter().map(read).collect::<Option<_>>()?,
                 ));
             }
@@ -144,14 +144,14 @@ impl<'sql> OperandInput<'sql> {
             }
             if let Some([value, array]) = node.array_membership_operands() {
                 return Some(Self::Array(
-                    query::Function::ArrayMember,
+                    query::Function::ArrayMember, crate::boolean::offset(node),
                     Box::new([read(array)?, read(value)?]),
                 ));
             }
             if let Some((name, [array, key])) = node.unqualified_function() {
                 if name.eq_ignore_ascii_case("element_at") {
                     return Some(Self::Array(
-                        query::Function::ArrayElement,
+                        query::Function::ArrayElement, crate::boolean::offset(node),
                         Box::new([read(array)?, read(key)?]),
                     ));
                 }
@@ -389,7 +389,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::BinaryOperator { operands, .. } => operands.iter().any(Self::references_column),
-            Self::ArrayComparison(_, _, _, operands) | Self::Array(_, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
+            Self::ArrayComparison(_, _, _, operands) | Self::Array(_, _, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
             | Self::Coalesce(operands, _) | Self::NullIf(operands) => operands.iter().any(Self::references_column),
             Self::Record(values) => values.iter().any(Self::references_column),
             Self::StatementTimestamp { .. } | Self::Temporal(..) => false,
@@ -628,7 +628,7 @@ impl<'sql> OperandInput<'sql> {
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
                 // An explicit target supplies the element type before unknown
                 // literals and parameters default to text, even for ARRAY[].
-                if let (Self::Array(query::Function::ArrayConstructor, items), []) =
+                if let (Self::Array(query::Function::ArrayConstructor, _, items), []) =
                     (&**value, modifiers.as_ref())
                 {
                     let oid = crate::overload::cast_type_oid(catalog, *schema, name)?;
@@ -639,7 +639,7 @@ impl<'sql> OperandInput<'sql> {
                             let Some(expr) = item.bind(scope, context, location, parameters)? else {
                                 return Ok(None);
                             };
-                            let target = if expr.try_return_type().is_some_and(|ty| ty.oid().array_element().is_some()) {
+                            let target = if expr.try_return_type().is_some_and(|ty| ty.oid().is_true_array()) {
                                 oid
                             } else {
                                 element
@@ -696,7 +696,7 @@ impl<'sql> OperandInput<'sql> {
                     return_type: SqlType::varchar(width, collation),
                 }
             }
-            Self::ArrayComparison(_, _, _, operands) | Self::Array(_, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
+            Self::ArrayComparison(_, _, _, operands) | Self::Array(_, _, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
             | Self::Coalesce(operands, _) | Self::NullIf(operands) => {
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
                 let mut values = Vec::with_capacity(operands.len());
@@ -708,8 +708,8 @@ impl<'sql> OperandInput<'sql> {
                 }
                 match self {
                     Self::MinMax(greatest, _) => return crate::overload::min_max(catalog, *greatest, values).map(Some),
-                    Self::Array(query::Function::ArrayConstructor, _) => {
-                        return crate::overload::array_constructor(catalog, values).map(Some);
+                    Self::Array(query::Function::ArrayConstructor, offset, _) => {
+                        return crate::overload::array_constructor(catalog, values, *offset).map(Some);
                     }
                     Self::ArrayComparison(op, all, pos, _) => {
                         return crate::overload::array_comparison(catalog, op, *all, values)
@@ -718,7 +718,7 @@ impl<'sql> OperandInput<'sql> {
                     Self::Subscript(base, axes, _) => {
                         return crate::subscript::read(catalog, base, axes, values).map(Some);
                     }
-                    Self::Array(function, _) => {
+                    Self::Array(function, _, _) => {
                         if let Some(element) = values[0].sql_type().and_then(|ty| ty.enum_element().cloned()) {
                             if matches!(function, query::Function::ArrayMember) {
                                 values.swap(0, 1);

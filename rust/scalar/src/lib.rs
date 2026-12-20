@@ -1506,7 +1506,17 @@ impl PhysicalExpr {
                 let elements = inputs.iter().map(|expr| {
                     let value = child(expr)?;
                     (!value.is_null()).then(|| postgres::type_output(&value, stored)).transpose()
-                }).collect::<Result<_, _>>()?;
+                }).collect::<Result<Vec<_>, _>>()?;
+                let target = self.result_type().oid();
+                if matches!(target, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
+                    if elements.is_empty() || elements.iter().any(Option::is_none) {
+                        return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
+                            sql_error::SqlState::DATATYPE_MISMATCH,
+                            format!("array is not a valid {}", target.name()),
+                        ))));
+                    }
+                    return Ok(postgres::text(elements.into_iter().flatten().collect::<Vec<_>>().join(" ")));
+                }
                 Ok(postgres::text(sql_types::postgres::Array::vector(1, elements).to_string()))
             }
             PhysicalExprKind::Range { inputs } => {

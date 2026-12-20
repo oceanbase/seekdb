@@ -1090,10 +1090,12 @@ pub(super) fn subject_comparison(
     })
 }
 
-pub(crate) fn array_constructor(catalog: &dyn Builtins, mut values: Vec<Expr>) -> error::Result<Expr> {
+pub(crate) fn array_constructor(catalog: &dyn Builtins, mut values: Vec<Expr>, offset: usize) -> error::Result<Expr> {
     if values.is_empty() {
-        return Err(Diagnostic::error(SqlState::INDETERMINATE_DATATYPE,
-            "cannot determine type of empty array").into());
+        let mut report = Diagnostic::error(SqlState::INDETERMINATE_DATATYPE,
+            "cannot determine type of empty array");
+        report.hint = Some("Explicitly cast to the desired type, for example ARRAY[]::integer[].".into());
+        return Err(report.at_offset(offset).into());
     }
     let record = values.iter().filter_map(Expr::try_return_type)
         .find(|ty| ty.is_composite()).map(SqlType::oid);
