@@ -108,8 +108,7 @@ ObDDLResolver::ObDDLResolver(ObResolverParams &params)
     index_params_(),
     table_organization_(ObTableOrganizationType::OB_ORGANIZATION_INVALID),
     vec_column_name_(),
-    vec_index_type_(INDEX_TYPE_MAX),
-    semistruct_encoding_type_()
+    vec_index_type_(INDEX_TYPE_MAX)
 {
   table_mode_.reset();
 }
@@ -794,26 +793,6 @@ int ObDDLResolver::resolve_table_option(const peg::Node &option, const bool is_i
       case peg::NodeKind::JsonStorage:
         OZ(resolve_json_storage(option));
         break;
-      case peg::NodeKind::SemistructEncodingType: {
-        if (is_index_option) {
-          ret = OB_NOT_SUPPORTED;
-        } else {
-          const auto text = peg::table_option_text(option);
-          const ObString type(syntax_text(text));
-          if (type.empty()) {
-            semistruct_encoding_type_.mode_ = ObSemiStructEncodingType::Mode::NONE;
-          } else if (0 == type.case_compare("encoding")) {
-            semistruct_encoding_type_.mode_ = ObSemiStructEncodingType::Mode::ENCODING;
-          } else {
-            ret = OB_INVALID_ARGUMENT;
-            LOG_USER_ERROR(OB_INVALID_ARGUMENT, "semistruct encoding type, should be none or encoding");
-          }
-          if (OB_SUCC(ret) && stmt::T_ALTER_TABLE == stmt_->get_stmt_type()) {
-            OZ(alter_table_bitset_.add_member(ObAlterTableArg::SEMISTRUCT_ENCODING_TYPE));
-          }
-        }
-        break;
-      }
       case peg::NodeKind::ProgressiveMergeNum: {
         if (is_index_option) {
           ret = OB_NOT_SUPPORTED;
@@ -2203,7 +2182,6 @@ void ObDDLResolver::reset() {
   lob_inrow_threshold_ = OB_DEFAULT_LOB_INROW_THRESHOLD;
   auto_increment_cache_size_ = 0;
   index_params_.reset();
-  semistruct_encoding_type_.reset();
 }
 
 void ObDDLResolver::reset_index()
