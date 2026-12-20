@@ -242,9 +242,11 @@ impl CatalogEdit<'_> {
         for dep in users {
             if row.convalidated != 0 && dep.classid == TypeDefinition::DEF.oid {
                 let ty = read.require::<TypeDefinition>(dep.objid)?;
-                if ty.typtype == "r" && read.require::<RangeDefinition>(ty.oid)?.rngsubtype == dep.refobjid {
-                    // Heap validation sees a range datum, not a slot containing
-                    // the domain itself. Do not silently skip its endpoints.
+                if ty.typelem == dep.refobjid
+                    || (ty.typtype == "r" && read.require::<RangeDefinition>(ty.oid)?.rngsubtype == dep.refobjid)
+                {
+                    // An enclosing array or range does not expose the domain
+                    // as a column slot for heap validation.
                     let subtype = read.require::<TypeDefinition>(dep.refobjid)?;
                     for user in read.type_references(ty.oid)? {
                         if user.classid == Class::DEF.oid && user.objsubid > 0 {

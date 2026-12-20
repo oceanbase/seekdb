@@ -667,8 +667,8 @@ impl<C: Catalog> Context<'_, C> {
                 self.references.row_types.insert(oid);
             }
             // Standalone stored row programs have no session snapshot.
-            Function::DomainCast(_) if self.row_expression => return Err(Error::Unsupported),
-            Function::DomainCast(oid) => {
+            Function::DomainCast(..) if self.row_expression => return Err(Error::Unsupported),
+            Function::DomainCast(oid, _) => {
                 let [input] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
                 if self.catalog.domain_type(oid).map_err(Error::Catalog)?.as_ref() != Some(result)
                     || input.sql_type().as_ref() != Some(result.base_type())

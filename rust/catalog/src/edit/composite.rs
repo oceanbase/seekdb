@@ -445,6 +445,17 @@ impl Reader<'_> {
         }))
     }
 
+    fn add_domain_dependents(self, oid: Oid, records: &mut Vec<Dependency>) -> Result<(), Error> {
+        for dep in self.domain_users(oid)? {
+            if dep.classid == TypeDefinition::DEF.oid && dep.deptype == "i" {
+                records.extend(self.incoming(ObjectAddress::row_type(dep.objid))?);
+            } else {
+                records.push(dep);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn record_dependents(self, ty: Oid) -> Result<Vec<Dependency>, Error> {
         let mut records = Vec::new();
         for dep in self.incoming(ObjectAddress::row_type(ty))? {
@@ -457,7 +468,7 @@ impl Reader<'_> {
                         if user.classid == TypeDefinition::DEF.oid {
                             let domain = self.require::<TypeDefinition>(user.objid)?;
                             if domain.typtype == "d" && domain.typbasetype == dep.objid {
-                                records.extend(self.domain_users(domain.oid)?);
+                                self.add_domain_dependents(domain.oid, &mut records)?;
                                 continue;
                             }
                         }
@@ -470,7 +481,7 @@ impl Reader<'_> {
                     // The domain itself follows its base OID. Walk through
                     // it to concrete columns, and retain the domain only
                     // when its analyzed default pins this descriptor.
-                    records.extend(self.domain_users(domain.oid)?);
+                    self.add_domain_dependents(domain.oid, &mut records)?;
                     let Some(node) = domain.typdefaultbin else { continue };
                     let (_, refs) = query::codec::decode_default_definition(node.as_bytes(), &self.resolver())
                         .map_err(|_| Error::InvalidCatalog)?;

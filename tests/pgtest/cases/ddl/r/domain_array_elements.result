@@ -1,0 +1,8 @@
+a	pg_typeof	a	pg_typeof
+{1,2,3}	positive_int[]	2	positive_int
+a
+{-3,2,3}
+tags	tags	pg_typeof
+{over}	over	short_label
+slots	slots	slots	pg_typeof	pg_typeof
+{"{5}","{6}"}	{5}	6	amounts	amount

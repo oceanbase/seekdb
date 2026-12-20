@@ -428,7 +428,7 @@ pub(super) fn sql_call(
                 coerce(catalog, v, array.ok_or_else(sql_error::unsupported)?.sql_type(), Coercion::Implicit)
             } else if ty.is_domain() && v.sql_type().as_ref() != Some(ty) {
                 let base = coerce(catalog, v, ty.base_type().clone(), Coercion::Implicit)?;
-                call(Function::DomainCast(ty.oid()), vec![base], ty.clone())
+                call(Function::DomainCast(ty.oid(), None), vec![base], ty.clone())
             } else if ty.oid() == Oid::ANYELEMENT && element.is_some() {
                 coerce(catalog, v, element.clone().ok_or_else(sql_error::unsupported)?, Coercion::Implicit)
             } else if ty.oid() == Oid::ANYELEMENT && v.sql_type().is_some() { Ok(v) }
@@ -579,7 +579,7 @@ pub(crate) fn coerce(
         return enum_array_input(catalog, value, &target, element);
     }
     if let Some(element) = target.record_element() {
-        return record::array(catalog, value, target, element);
+        return record::array(catalog, value, target, element, context);
     }
     if target.is_named_enum() {
         if value.sql_type().as_ref() == Some(&target) {
@@ -828,6 +828,25 @@ pub fn input_type(catalog: &dyn Builtins, raw: &str) -> error::Result<(Oid, i32)
     Ok((array, modifier))
 }
 
+// Array and record text input can invoke a domain's checks while decoding
+// individual fields. Only an input literal owns this error position.
+pub(crate) fn container_input(
+    catalog: &dyn Builtins, value: Expr, target: SqlType, context: Coercion, offset: usize,
+) -> error::Result<Expr> {
+    let literal = matches!(&value, Expr::Literal(lit) if lit.form == LiteralForm::Text);
+    let mut result = coerce(catalog, value, target, context)?;
+    if literal {
+        if let Expr::Call { function: Function::RecordLiteral | Function::ArrayConstructor, operands, .. } = &mut result {
+            for field in operands {
+                if let Expr::Call { function: Function::DomainCast(_, position), .. } = field {
+                    *position = Some(offset);
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
 pub(crate) fn explicit(
     catalog: &dyn Builtins,
     value: Expr,
@@ -861,14 +880,14 @@ pub(crate) fn explicit(
                 }
             }
             let input = coerce(catalog, value, domain.base_type().clone(), Coercion::Explicit)?;
-            return call(Function::DomainCast(oid), vec![input], domain);
+            return call(Function::DomainCast(oid, None), vec![input], domain);
         }
         if let Some(ty) = catalog.enum_array_type(oid)? {
             return coerce(catalog, value, ty, Coercion::Explicit);
         }
         if let Some(element) = catalog.record_element(oid)? {
             let target = SqlType::record_array(oid, element).ok_or_else(sql_error::unsupported)?;
-            return record::array(catalog, value, target, element);
+            return container_input(catalog, value, target, Coercion::Explicit, offset);
         }
         if catalog.is_enum(oid)? {
             let result = catalog.enum_type(oid)?;
@@ -889,7 +908,7 @@ pub(crate) fn explicit(
             return call(Function::EnumCast(oid), vec![value], result);
         }
         let target = SqlType::composite(oid).ok_or_else(sql_error::unsupported)?;
-        return coerce(catalog, value, target, Coercion::Explicit);
+        return container_input(catalog, value, target, Coercion::Explicit, offset);
     };
     // A polymorphic scalar cast preserves the concrete input type. Never
     // manufacture a physical value whose type is the pseudo-type itself.
@@ -1132,6 +1151,16 @@ pub(crate) fn array_constructor(catalog: &dyn Builtins, mut values: Vec<Expr>, o
     {
         // RECORD[] carries a descriptor on each row, not a single named element type.
         Oid::RECORD_ARRAY.sql_type()
+    } else if let Some(ty) = values.first().and_then(Expr::sql_type)
+        .filter(|ty| (ty.is_domain() || ty.record_element().is_some())
+            && values.iter().all(|v| v.sql_type().as_ref() == Some(ty)))
+    {
+        if ty.is_domain() {
+            let array = catalog.array_type_oid(ty.oid())?.ok_or_else(sql_error::unsupported)?;
+            SqlType::record_array(array, ty.oid()).ok_or_else(sql_error::unsupported)?
+        } else {
+            ty
+        }
     } else if let Some(element) = record {
         // Named records have no static built-in array OID. Keep NULLs and
         // unknown literals in the same element type as the typed operands.
@@ -1483,7 +1512,7 @@ pub(super) fn bind_function(
                 if let Some(domain) = catalog.domain_type(oid)?.filter(|t| t.is_domain()) {
                     let value = values.into_iter().next().ok_or_else(sql_error::invalid_row)?;
                     let input = coerce(catalog, value, domain.base_type().clone(), Coercion::Explicit)?;
-                    return call(Function::DomainCast(oid), vec![input], domain).map(BoundCall::Scalar);
+                    return call(Function::DomainCast(oid, None), vec![input], domain).map(BoundCall::Scalar);
                 }
             }
         }

@@ -1430,7 +1430,9 @@ impl PhysicalExpr {
                     keys.push(index);
                 }
                 let ty = array.result_type().base_type().clone();
-                let storage = if ty.record_element().is_some() { Oid::TEXT_ARRAY } else { ty.oid() };
+                let storage = if ty.record_element().is_some() {
+                    self.result_type().base_type().builtin().and_then(Oid::array_type).unwrap_or(Oid::TEXT_ARRAY)
+                } else { ty.oid() };
                 subscript::read(&value, storage, spec, &keys)
             }
             PhysicalExprKind::ArrayAccess { array, key, ty, membership } => {
@@ -1516,7 +1518,18 @@ impl PhysicalExpr {
                     ty => ty,
                 };
                 let elements = inputs.iter().map(|expr| {
-                    let value = child(expr)?;
+                    let value = child(expr).map_err(|error| {
+                        let base = expr.result_type().base_type();
+                        if matches!(error, Error::StringTooLong | Error::ValueTooLong) {
+                            if let Some(width) = base.max_chars() {
+                                return Error::Function(Box::new(sql_error::Diagnostic::error(
+                                    sql_error::SqlState::STRING_DATA_RIGHT_TRUNCATION,
+                                    format!("value too long for type {}({width})", base.oid().display_name()),
+                                )));
+                            }
+                        }
+                        error
+                    })?;
                     (!value.is_null()).then(|| postgres::type_output(&value, stored)).transpose()
                 }).collect::<Result<Vec<_>, _>>()?;
                 let target = self.result_type().oid();
@@ -1542,7 +1555,7 @@ impl PhysicalExpr {
                 // Query execution can check a domain before constructing even an
                 // empty range. Standalone row programs use the relation's checks.
                 if let Some(domain) = self.result_type().range_subtype().filter(|id| *id != Oid::INT4) {
-                    let function = sql_types::postgres::routines::SessionFunction::DomainInput(domain);
+                    let function = sql_types::postgres::routines::SessionFunction::DomainInput(domain, None);
                     for value in [lo, hi] {
                         context.functions.services.session_value(function, std::slice::from_ref(value)).transpose()?;
                     }

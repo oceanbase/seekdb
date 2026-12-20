@@ -103,7 +103,7 @@ pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a
     if let Some(call) = input.function_syntax() {
         return call.name.as_bytes();
     }
-    if matches!(expr, query::Expr::Call { function: query::Function::EnumCast(_) | query::Function::DomainCast(_), .. })
+    if matches!(expr, query::Expr::Call { function: query::Function::EnumCast(_) | query::Function::DomainCast(..), .. })
         || matches!(expr, query::Expr::Literal(lit) if matches!(lit.form, query::LiteralForm::EnumMember(_) | query::LiteralForm::EnumArray))
     {
         if let Some(name) = cast_name {

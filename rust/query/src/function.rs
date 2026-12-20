@@ -45,7 +45,8 @@ pub enum Function {
     NullExtend,
     Cast,
     EnumCast(Oid),
-    DomainCast(Oid),
+    // Positions belong to the submitting statement, never to stored expressions.
+    DomainCast(Oid, #[serde(skip)] Option<usize>),
     RecordInput(Oid),
     /// Assignment coercion added around a typed expression. Evaluation
     /// retains the conversion, but its destination is implicit in the DDL.
@@ -225,7 +226,7 @@ impl Function {
         Some(match self {
             Self::Procedure(p) => routine(p.oid)?.implementation,
             Self::RecordInput(oid) => Implementation::Session(SessionFunction::RecordInput(oid)),
-            Self::DomainCast(oid) => Implementation::Session(SessionFunction::DomainInput(oid)),
+            Self::DomainCast(oid, position) => Implementation::Session(SessionFunction::DomainInput(oid, position)),
             Self::EnumCast(oid) => Implementation::Session(SessionFunction::EnumInput(oid)),
             _ => return None,
         })
@@ -241,7 +242,7 @@ impl Function {
                 procedure::signature(cast.function)
                     .map_or(Volatility::Volatile, |signature| signature.volatility)
             }
-            Self::RecordInput(_) | Self::DomainCast(_) | Self::EnumCast(_) => Volatility::Stable,
+            Self::RecordInput(_) | Self::DomainCast(..) | Self::EnumCast(_) => Volatility::Stable,
             Self::Sql { .. } | Self::ViewPredicate(_) | Self::NullIf(ComparisonOperator::UserComparison(_)) => Volatility::Volatile,
             _ => Volatility::Immutable,
         }

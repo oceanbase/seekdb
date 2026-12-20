@@ -109,6 +109,7 @@ pub(super) fn array(
     value: Expr,
     target: SqlType,
     element: Oid,
+    context: Coercion,
 ) -> error::Result<Expr> {
     if value.sql_type().is_some_and(|ty| ty.base_type() == &target) {
         return Ok(value);
@@ -116,10 +117,20 @@ pub(super) fn array(
     if matches!(value, Expr::Null) {
         return super::call(Function::Cast, vec![value], target);
     }
+    let domain = catalog.domain_type(element)?;
+    let convert = |value: Expr, mode: Coercion| -> error::Result<Expr> {
+        let Some(ty) = &domain else { return cast(catalog, value, element, mode) };
+        if value.sql_type().as_ref() == Some(ty) { return Ok(value); }
+        let base = ty.base_type().clone();
+        if base.is_composite() {
+            return cast(catalog, value, base.oid(), mode);
+        }
+        let value = coerce(catalog, value, base, mode)?;
+        super::call(Function::DomainCast(element, None), vec![value], ty.clone())
+    };
     if let Expr::Call { function: Function::ArrayConstructor, operands, .. } = value {
-        let record = catalog.domain_type(element)?.map_or(element, |ty| ty.base_type().oid());
         let fields = operands.into_vec().into_iter()
-            .map(|row| cast(catalog, row, record, Coercion::Explicit))
+            .map(|row| convert(row, context))
             .collect::<error::Result<Vec<_>>>()?;
         return Ok(Expr::Call {
             sql: None, function: Function::ArrayConstructor, operands: fields.into(),
@@ -132,7 +143,6 @@ pub(super) fn array(
     let array = sql_types::postgres::Array::parse(input, Oid::TEXT_ARRAY)
         .ok_or_else(|| Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, "malformed array literal"))?;
     if array.lower() != 1 || array.dimensions.len() > 1 { return Err(sql_error::unsupported()); }
-    let record = catalog.domain_type(element)?.map_or(element, |ty| ty.base_type().oid());
     let mut fields = Vec::with_capacity(array.elements.len());
     for text in array.elements {
         let expr = match text {
@@ -143,7 +153,7 @@ pub(super) fn array(
                 form: LiteralForm::Text,
             })),
         };
-        fields.push(cast(catalog, expr, record, Coercion::Explicit)?);
+        fields.push(convert(expr, Coercion::Assignment)?);
     }
     Ok(Expr::Call {
         sql: None, function: Function::ArrayConstructor, operands: fields.into(),
@@ -208,7 +218,7 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
     let field_value = |value: Expr, ty: SqlType| {
         if ty.is_domain() && value.sql_type().as_ref() != Some(&ty) {
             let base = coerce(catalog, value, ty.base_type().clone(), Coercion::Explicit)?;
-            super::call(Function::DomainCast(ty.oid()), vec![base], ty)
+            super::call(Function::DomainCast(ty.oid(), None), vec![base], ty)
         } else {
             coerce(catalog, value, ty, Coercion::Explicit)
         }

@@ -139,9 +139,9 @@ impl Resolver<'_, '_> {
             }
             SqlType::enum_array(oid, self.reader.named_enum(row.typelem)?)
         } else if row.typelem != Oid::INVALID
-            && self.is_record_element(row.typelem)?
+            && self.is_named_array_element(row.typelem)?
         {
-            if typmod != -1 || collation != Oid::INVALID {
+            if typmod != -1 || (collation != Oid::INVALID && collation != row.typcollation) {
                 return Err(Error::InvalidCatalog);
             }
             SqlType::record_array(oid, row.typelem)
@@ -159,14 +159,9 @@ impl Resolver<'_, '_> {
         ty.ok_or(Error::InvalidCatalog)
     }
 
-    fn is_record_element(self, oid: Oid) -> Result<bool> {
+    fn is_named_array_element(self, oid: Oid) -> Result<bool> {
         let element = self.reader.require::<TypeDefinition>(oid)?;
-        if element.typtype != "d" {
-            return Ok(element.typtype == "c");
-        }
-        let chain = self.reader.domain_chain(element)?;
-        let base = chain.last().ok_or(Error::InvalidCatalog)?.typbasetype;
-        Ok(self.reader.require::<TypeDefinition>(base)?.typtype == "c")
+        Ok(matches!(element.typtype.as_str(), "c" | "d"))
     }
 
     pub fn with_collation(self, source: &SqlType, oid: Oid) -> Result<SqlType> {

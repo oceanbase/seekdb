@@ -836,7 +836,11 @@ Ok(self.access.resolver()?.constraint_definition(
                 self.schema.replace(Some(schema.clone()));
                 Ok(schema)
             }
-            (DomainInput(oid), [value]) => {
+            (ArrayDomainInput(oid, modifier), [value]) => {
+                let bytes = value.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                Ok(scalar::postgres_input(std::str::from_utf8(bytes)?.into(), oid, modifier)?)
+            }
+            (DomainInput(oid, position), [value]) => {
                 let mut cache = self.domain_checks.borrow_mut();
                 let checks = match cache.entry(oid) {
                     std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -848,7 +852,16 @@ Ok(self.access.resolver()?.constraint_definition(
                 let checks = std::sync::Arc::clone(checks);
                 drop(cache);
                 for check in checks.iter() {
-                    check.verify_with_calls("", arguments, None, &|f, args| self.invoke(f, args))?;
+                    if let Err(error) = check.verify_with_calls("", arguments, None, &|f, args| self.invoke(f, args)) {
+                        if let Some(offset) = position {
+                            if matches!(error.downcast_ref::<catalog::Error>(),
+                                Some(catalog::Error::DomainNull { .. } | catalog::Error::DomainCheckViolation { .. }))
+                            {
+                                return Err(crate::diagnostic::into_diagnostic(error)?.at_offset(offset).into());
+                            }
+                        }
+                        return Err(error);
+                    }
                 }
                 Ok(value.clone())
             }
@@ -867,7 +880,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 let fields = std::sync::Arc::clone(fields);
                 drop(cache);
                 scalar::record::normalize(value, &fields, |oid, field| {
-                    self.invoke(DomainInput(oid), std::slice::from_ref(field)).map(|_| ())
+                    self.invoke(DomainInput(oid, None), std::slice::from_ref(field)).map(|_| ())
                 })
             }
             (EnumRange(oid), [_] | [_, _]) => {

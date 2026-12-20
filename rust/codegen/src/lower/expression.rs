@@ -238,7 +238,7 @@ impl<'a> Lowering<'a> {
                 let arguments = operands.iter().map(|value| self.expression(value)).collect::<Result<_, _>>()?;
                 (procedure, arguments, procedure.argument_types(operands))
             }
-            (EnumCast(_) | DomainCast(_) | RecordInput(_), [value]) => {
+            (EnumCast(_) | DomainCast(..) | RecordInput(_), [value]) => {
                 let Some(sql_types::postgres::routines::Implementation::Session(function)) = function.implementation() else {
                     return Err(LoweringError::Unsupported);
                 };
@@ -529,9 +529,10 @@ impl<'a> Lowering<'a> {
                     inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
                     // A constructed record already carries its PostgreSQL text.
                     element: if operands.first().and_then(Expr::try_return_type).is_some_and(|ty| ty.oid() == return_type.oid()) {
-                        return_type.oid()
+                        return_type.builtin().unwrap_or(Oid::TEXT_ARRAY)
                     } else if return_type.record_element().is_some() {
-                        Oid::TEXT
+                        operands.first().and_then(Expr::sql_type).and_then(|ty| ty.base_type().builtin())
+                            .filter(|oid| !oid.is_true_array()).unwrap_or(Oid::TEXT)
                     } else {
                         return_type.oid().array_element().ok_or(LoweringError::Unsupported)?
                     },

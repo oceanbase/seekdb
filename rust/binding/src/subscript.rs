@@ -74,10 +74,10 @@ impl<'sql> Subscript<'sql> {
                 continue;
             }
             let (array, element) = if let Some(oid) = base.record_element() {
-                // Composite array elements are encoded as record output text.
                 let ty = builtins.domain_type(oid)?.or_else(|| SqlType::composite(oid))
                     .ok_or_else(sql_error::unsupported)?;
-                (Oid::TEXT_ARRAY, ty)
+                let storage = ty.base_type().builtin().and_then(Oid::array_type).unwrap_or(Oid::TEXT_ARRAY);
+                (storage, ty)
             } else if let Some(element) = base.oid().subscript_element() {
                 if matches!(base.oid(), Oid::INT2_VECTOR | Oid::OID_VECTOR) {
                     return Err(sql_error::unsupported());

@@ -94,7 +94,7 @@ impl Calls<'_> {
             Ok(parsed) if target.is_domain() => {
                 // Domain violations are soft, errors thrown while evaluating
                 // the constraint expression itself abort the statement.
-                match self.invoke(SessionFunction::DomainInput(target.oid()), &[parsed]) {
+                match self.invoke(SessionFunction::DomainInput(target.oid(), None), &[parsed]) {
                     Ok(_) => Ok(None),
                     Err(error) => {
                         let report = crate::into_diagnostic(error)?;

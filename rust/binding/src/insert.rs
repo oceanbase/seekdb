@@ -469,6 +469,31 @@ fn bind_assignments<'sql, C: BindingCatalog>(
     })
 }
 
+// A domain over an array is a scalar at the next array level.
+// Bare multidimensional input has one element type at every depth.
+fn validate_nested_array(
+    catalog: &dyn crate::catalog::Builtins, target: &sql_types::SqlType,
+    expression: &query::Expr, column: &[u8], offset: usize,
+) -> error::Result<()> {
+    let Some(element) = target.base_type().record_element() else { return Ok(()) };
+    let Some(source) = expression.sql_type() else { return Ok(()) };
+    if source.base_type() == target.base_type()
+        || !(source.base_type().oid().is_true_array() || source.base_type().record_element().is_some())
+    {
+        return Ok(());
+    }
+    let Some(domain) = catalog.domain_type(element)? else { return Ok(()) };
+    if domain.base_type().record_element().is_some() || domain.base_type().oid().is_true_array() {
+        let mut report = sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH, format!(
+            r#"column "{}" is of type {} but expression is of type {}"#,
+            String::from_utf8_lossy(column), catalog.type_label(target.oid())?, catalog.type_label(source.oid())?,
+        ));
+        report.hint = Some("You will need to rewrite or cast the expression.".into());
+        return Err(report.at_offset(offset).into());
+    }
+    Ok(())
+}
+
 fn bind_rows<'sql, C: BindingCatalog>(
     input: impl ExactSizeIterator<Item = &'sql [Node]>,
     table: &ScopedTable<'sql>,
@@ -548,7 +573,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
                             error = Some(crate::diagnostic::generated_insert(&target.name, &column.name, context.catalog_types));
                             break;
                         }
-                        Ok(Some(expr)) => {
+                        Ok(Some(mut expr)) => {
                             if multirow && context.catalog_types && expr.contains_set_returning_call() {
                                 error = Some(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
                                     "set-returning functions are not allowed in VALUES")
@@ -556,6 +581,30 @@ fn bind_rows<'sql, C: BindingCatalog>(
                                 break;
                             }
                             if context.catalog_types && subscript.is_none() {
+                                if let Some(builtins) = catalog.builtins() {
+                                    let base = column.column_type.sql_type.base_type();
+                                    if (base.record_element().is_some() || base.is_composite())
+                                        && matches!(&expr, query::Expr::Literal(lit) if lit.form == query::LiteralForm::Text)
+                                    {
+                                        match crate::overload::container_input(
+                                            builtins, expr, base.clone(),
+                                            sql_types::postgres::routines::Coercion::Assignment, value.span().start,
+                                        ) {
+                                            Ok(input) => expr = input,
+                                            Err(diagnostic) => {
+                                                error = Some(diagnostic);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if let Err(diagnostic) = validate_nested_array(
+                                        builtins, &column.column_type.sql_type, &expr,
+                                        &column.name, value.span().start,
+                                    ) {
+                                        error = Some(diagnostic);
+                                        break;
+                                    }
+                                }
                                 if let Err(diagnostic) = crate::overload::validate_literal(
                                     &expr, column.column_type.sql_type.base_type().oid(),
                                     column.column_type.sql_type.base_type().typmod(), Some(crate::boolean::offset(value)), context.temporal_converter,

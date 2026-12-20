@@ -101,6 +101,13 @@ impl Reader<'_> {
                 return Err(Error::InvalidCatalog);
             }
             for dep in self.incoming(ObjectAddress::row_type(id))? {
+                if dep.deptype == "i" && dep.classid == TypeDefinition::DEF.oid {
+                    let child = self.require::<TypeDefinition>(dep.objid)?;
+                    if child.typelem == id {
+                        users.push(dep);
+                    }
+                    continue;
+                }
                 if dep.deptype != "n" { continue; }
                 if dep.classid == TypeDefinition::DEF.oid {
                     let child = self.require::<TypeDefinition>(dep.objid)?;
@@ -134,6 +141,15 @@ impl Writer<'_> {
         for dep in self.read.domain_users(oid)? {
             if dep.classid == Class::DEF.oid && dep.objsubid > 0 {
                 self.invalidate_relation(dep.objid)?;
+            } else if dep.classid == TypeDefinition::DEF.oid {
+                let ty = self.read.require::<TypeDefinition>(dep.objid)?;
+                if ty.typelem == dep.refobjid || ty.typtype == "r" {
+                    for user in self.read.incoming(ObjectAddress::row_type(ty.oid))? {
+                        if user.classid == Class::DEF.oid && user.objsubid > 0 {
+                            self.invalidate_relation(user.objid)?;
+                        }
+                    }
+                }
             }
         }
         Ok(())

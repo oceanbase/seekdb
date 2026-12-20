@@ -1606,7 +1606,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         text
                     }
                 }
-                Function::DomainCast(_) | Function::EnumCast(_) | Function::RecordInput(_) | Function::Cast | Function::CatalogCast { .. } => {
+                Function::DomainCast(..) | Function::EnumCast(_) | Function::RecordInput(_) | Function::Cast | Function::CatalogCast { .. } => {
                     let render = self.pretty || self.plan_aliases.is_some()
                         || (self.show_operators && matches!(result.oid(), Oid::TIMESTAMP | Oid::TIMESTAMPTZ));
                     if let (true, Some(output), [Expr::Literal(l)]) = (render, self.resolver.literal_output, operands.as_ref()) {

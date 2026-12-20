@@ -277,7 +277,8 @@ pub enum SessionFunction {
     EnumInput(Oid),
     EnumEndpoint { ty: Oid, last: bool },
     EnumRange(Oid),
-    DomainInput(Oid),
+    DomainInput(Oid, Option<usize>),
+    ArrayDomainInput(Oid, i32),
     RecordInput(Oid),
     BackendPid,
     TimeOfDay,
@@ -338,7 +339,7 @@ impl SessionFunction {
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::ViewPredicate(_) | Self::UserComparison(_) | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuildObject | Self::JsonBuildArray | Self::DomainInput(_) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::Native { strict: false, .. })
+        !matches!(self, Self::ViewPredicate(_) | Self::UserComparison(_) | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuildObject | Self::JsonBuildArray | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::Native { strict: false, .. })
     }
 }
 

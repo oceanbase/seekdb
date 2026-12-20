@@ -119,7 +119,7 @@ impl CheckState {
 enum DomainSource {
     Column,
     RangeBounds,
-    RecordArray,
+    ArrayElement { base: Option<Oid>, modifier: i32 },
 }
 
 enum CheckTarget {
@@ -227,7 +227,7 @@ impl Check {
         existing_schema: Option<&str>,
         calls: Option<&row_store::RowCall<'_>>,
     ) -> error::Result<()> {
-        if let CheckTarget::Domain { slot, name, source: DomainSource::RecordArray } = &self.target {
+        if let CheckTarget::Domain { slot, name, source: DomainSource::ArrayElement { base, modifier } } = &self.target {
             let value = row.get(*slot).ok_or(Error::InvalidCatalog)?;
             let Some(bytes) = value.as_bytes().map_err(|_| Error::InvalidCatalog)? else {
                 return Ok(());
@@ -236,7 +236,11 @@ impl Check {
             let array = sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY)
                 .ok_or(Error::InvalidCatalog)?;
             for item in array.elements {
-                let value = item.map_or(ScalarValue::NULL, |s| ScalarValue::binary(s.into_bytes().into()));
+                let mut value = item.map_or(ScalarValue::NULL, |s| ScalarValue::binary(s.into_bytes().into()));
+                if let Some(oid) = base.filter(|_| !value.is_null()) {
+                    let input = sql_types::postgres::routines::SessionFunction::ArrayDomainInput(oid, *modifier);
+                    value = calls.ok_or(Error::UnsupportedConstraint)?(input, &[value])?;
+                }
                 if !self.accepts(std::slice::from_ref(&value), notice, None, calls)? {
                     return Err(Error::DomainCheckViolation {
                         domain: name.clone(), constraint: self.name.clone(),
@@ -319,7 +323,9 @@ impl crate::storage::Reader<'_> {
                     if self.require::<crate::records::TypeDefinition>(element)?.typtype != "d" {
                         continue;
                     }
-                    (element, DomainSource::RecordArray)
+                    let ty = self.resolver().domain_type(element)?.ok_or(Error::InvalidCatalog)?;
+                    let base = ty.base_type();
+                    (element, DomainSource::ArrayElement { base: base.builtin(), modifier: base.typmod() })
                 } else {
                     continue;
                 };
