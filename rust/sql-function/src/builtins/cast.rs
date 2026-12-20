@@ -634,6 +634,32 @@ fn convert_representation(
     let target = result.builtin().ok_or(FunctionError::InvalidProgram)?;
     let view = value.view(source_type)?;
     let zone = context.and_then(|ctx| ctx.services.time_zone());
+    if source == Oid::JSONB && matches!(target,
+        Oid::BOOL | Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8)
+    {
+        let json = value.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+        let kind = match json {
+            b"null" => return Ok(ScalarValue::NULL),
+            b"true" | b"false" if target == Oid::BOOL =>
+                return Ok(ScalarValue::boolean(json == b"true")),
+            b"true" | b"false" => "boolean",
+            [b'[', ..] => "array",
+            [b'{', ..] => "object",
+            [b'"', ..] => "string",
+            _ if target == Oid::BOOL => "numeric",
+            _ => {
+                // JSONB numbers are decimal, including when converted to
+                // integers. Going through float8 would change tie rounding.
+                let raw = std::str::from_utf8(json).map_err(|_| FunctionError::InvalidText)?;
+                let number = ScalarValue::decimal_with_type(&Oid::NUMERIC.sql_type(), Decimal::postgres_input(raw).map_err(FunctionError::Decimal)?)?;
+                return convert_representation(context, number, &Oid::NUMERIC.sql_type(), Oid::NUMERIC, result);
+            }
+        };
+        return Err(FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::INVALID_PARAMETER_VALUE,
+            format!("cannot cast jsonb {kind} to type {}", target.display_name()),
+        ))));
+    }
     match target {
         Oid::TIME | Oid::TIME_WITH_TIME_ZONE if matches!(source, Oid::TIMESTAMP | Oid::TIMESTAMPTZ) => {
             use sql_types::postgres::{time::Time, timestamp};

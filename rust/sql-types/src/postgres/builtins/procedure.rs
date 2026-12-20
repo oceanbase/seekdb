@@ -191,6 +191,13 @@ macro_rules! builtin_procedures {
             ARRAY_POSITION_ANYCOMPATIBLEARRAY_ANYCOMPATIBLE = 3277: array_position(ANYCOMPATIBLEARRAY, ANYCOMPATIBLE) -> INT4, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ArrayPosition(Oid::ANYCOMPATIBLEARRAY));
             ARRAY_POSITION_ANYCOMPATIBLEARRAY_ANYCOMPATIBLE_INT4 = 3278: array_position(ANYCOMPATIBLEARRAY, ANYCOMPATIBLE, INT4) -> INT4, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ArrayPosition(Oid::ANYCOMPATIBLEARRAY));
             JSON_TYPEOF = 3968: json_typeof(JSON) -> TEXT, null Strict, Immutable, Propagate, scalar(json_type_of);
+            BOOL_FROM_JSONB = 3556: bool(JSONB) -> BOOL, null Strict, Immutable, Always, scalar(convert);
+            NUMERIC_FROM_JSONB = 3449: numeric(JSONB) -> NUMERIC, null Strict, Immutable, Always, scalar(convert);
+            INT2_FROM_JSONB = 3450: int2(JSONB) -> INT2, null Strict, Immutable, Always, scalar(convert);
+            INT4_FROM_JSONB = 3451: int4(JSONB) -> INT4, null Strict, Immutable, Always, scalar(convert);
+            INT8_FROM_JSONB = 3452: int8(JSONB) -> INT8, null Strict, Immutable, Always, scalar(convert);
+            FLOAT4_FROM_JSONB = 3453: float4(JSONB) -> FLOAT4, null Strict, Immutable, Always, scalar(convert);
+            FLOAT8_FROM_JSONB = 2580: float8(JSONB) -> FLOAT8, null Strict, Immutable, Always, scalar(convert);
             JSONB_TYPEOF = 3210: jsonb_typeof(JSONB) -> TEXT, null Strict, Immutable, Propagate, scalar(json_type_of);
             PG_COLUMN_COMPRESSION = 2121: pg_column_compression(ANY) -> TEXT, null Strict, Stable, Always, scalar(column_compression);
             PG_COLUMN_SIZE = 1269: pg_column_size(ANY) -> INT4, null Strict, Stable, Propagate, scalar(column_size);
@@ -1521,7 +1528,6 @@ macro_rules! builtin_procedures {
 
             // Overloads that participate in SQL resolution and regproc name
             // qualification, even without local value representations.
-            BOOL_FROM_JSONB = 3556: bool(JSONB) -> BOOL, null Strict, Immutable, Always, declaration_only;
             LOWER_RANGE = 3848: lower(ANY_RANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
             UPPER_RANGE = 3849: upper(ANY_RANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;
             LOWER_MULTIRANGE = 4235: lower(ANY_MULTIRANGE) -> ANYELEMENT, null Strict, Immutable, Always, declaration_only;

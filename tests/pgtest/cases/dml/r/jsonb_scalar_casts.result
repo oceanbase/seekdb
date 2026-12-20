@@ -1,0 +1,6 @@
+bool	bool	?column?
+t	f	t
+int2	int4	int8
+-2	3	9007199254740993
+numeric	float4	float8
+123.000000000000000000000000001	1.5	1.25

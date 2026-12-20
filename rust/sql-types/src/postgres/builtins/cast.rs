@@ -180,6 +180,13 @@ casts! {
     10182: TIMESTAMPTZ => TIME_WITH_TIME_ZONE, Assignment, procedure::TIMETZ_TIMESTAMPTZ;
     10234: JSON => JSONB, Assignment, Oid::INVALID;
     10235: JSONB => JSON, Assignment, Oid::INVALID;
+    10236: JSONB => BOOL, Explicit, procedure::BOOL_FROM_JSONB;
+    10237: JSONB => NUMERIC, Explicit, procedure::NUMERIC_FROM_JSONB;
+    10238: JSONB => INT2, Explicit, procedure::INT2_FROM_JSONB;
+    10239: JSONB => INT4, Explicit, procedure::INT4_FROM_JSONB;
+    10240: JSONB => INT8, Explicit, procedure::INT8_FROM_JSONB;
+    10241: JSONB => FLOAT4, Explicit, procedure::FLOAT4_FROM_JSONB;
+    10242: JSONB => FLOAT8, Explicit, procedure::FLOAT8_FROM_JSONB;
     10181: TIMESTAMPTZ => TIMESTAMP, Assignment, procedure::TIMESTAMP_TIMESTAMPTZ;
     10211: BOOL => TEXT, Assignment, procedure::TEXT_FROM_BOOL;
     10216: BOOL => VARCHAR, Assignment, procedure::TEXT_FROM_BOOL;
