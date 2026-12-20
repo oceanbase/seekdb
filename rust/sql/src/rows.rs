@@ -822,6 +822,27 @@ impl ReadCatalog for &Access<'_> {
         tuple::ordered_leaves(self, table, key)
     }
 
+    fn parameter_index(&self, table: &BindingId, key: &query::Expr) -> error::Result<Option<Oid>> {
+        if table.is_virtual() { return Ok(None); }
+        let relation = self.resolve(table)?;
+        if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned() {
+            return Ok(None);
+        }
+        let resolver = self.resolver()?;
+        if let query::Expr::Call { function: query::Function::Sql { oid, .. }, .. } = key {
+            if resolver.routine_result_and_volatility(*oid)?.1 != sql_types::postgres::routines::Volatility::Immutable {
+                return Ok(None);
+            }
+        } else if !key.is_immutable() { return Ok(None); }
+        for index in relation.indexes().iter().filter(|i| !i.partial) {
+            let target = relation.index_target(index.oid)?;
+            if target.encoding == row_store::IndexEncoding::Tuple && resolver.single_index_key_matches(index.oid, key)? {
+                return Ok(Some(index.oid));
+            }
+        }
+        Ok(None)
+    }
+
     fn distinct_index(&self, table: &BindingId, keys: &[u64], required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
         tuple::ordered_index(self, table, keys, required, false)

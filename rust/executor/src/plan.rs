@@ -67,6 +67,8 @@ pub struct TupleSearch {
 }
 
 pub enum IndexSearch {
+    /// Equality parameter supplied by the current outer join row.
+    Outer(InputSlot),
     Tuple(TupleSearch),
     Point(scalar::ScalarValue),
     SignedRange { lower: i64, upper: i64 },

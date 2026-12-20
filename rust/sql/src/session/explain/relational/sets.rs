@@ -32,6 +32,7 @@ enum Source {
     Result,
     Convert(Box<Labels>),
     Lateral(Range, Box<Labels>),
+    Probe(Range, Vec<Range>),
     Empty(String),
     Set(Vec<Labels>),
 }
@@ -42,6 +43,19 @@ impl Labels {
         query: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
+        if let [RangeTableEntry::Derived { query: child, lateral: false, .. }, outer] = query.relations.as_slice() {
+            let query::Source::Join { kind: query::JoinKind::Inner, .. } = query.sources.single_root()? else { return None };
+            let query::SetInput::Compound(branches) = &child.set.as_ref()?.input else { return None };
+            if verbose || !query.filter.is_empty() { return None; }
+            let ranges = branches.iter().map(|branch| {
+                let [entry] = branch.query.relations.as_slice() else { return None };
+                Range::new(entry)
+            }).collect::<Option<_>>()?;
+            return Some(Self {
+                verbose, targets: Vec::new(), filters: Vec::new(),
+                source: Source::Probe(Range::new(outer)?, ranges),
+            });
+        }
         if let [outer, RangeTableEntry::Derived { query: child, lateral: true, .. }] = query.relations.as_slice() {
             let query::Source::Join { kind: query::JoinKind::Left, conditions, .. } = query.sources.single_root()? else {
                 return None;
@@ -479,6 +493,25 @@ impl Labels {
             }
         };
         match node {
+            Node::Join { outer, inner: plan::Inner::Query(inner), condition, method: plan::JoinMethod::NestedLoop { .. } }
+                if condition.lateral && condition.output == plan::JoinOutput::Matches =>
+            {
+                let Source::Probe(range, probes) = &self.source else { return None };
+                let Node::Scan { table, .. } = &**outer else { return None };
+                let binding = access.binding(table).ok()?;
+                let Node::Append { children } = &inner.root else { return None };
+                if children.len() != probes.len() { return None; }
+                lines.push(format!("{prefix}Nested Loop"));
+                lines.push(format!("{pad}  ->  {}", range.path(access, outer, false)?));
+                lines.push(format!("{pad}  ->  Append"));
+                for (probe, mut child) in probes.iter().zip(children) {
+                    while let Node::Projection { input, .. } = child { child = input; }
+                    let (path, cond) = probe.parameter_path(access, child, range, &binding.table)?;
+                    lines.push(format!("{pad}        ->  {path}"));
+                    lines.push(format!("{pad}              Index Cond: {cond}"));
+                }
+                Some(())
+            }
             Node::BindOuter { input } => self.node(access, input, depth, lines),
             Node::Join { outer, inner: plan::Inner::Query(inner), condition, method: plan::JoinMethod::NestedLoop { .. } }
                 if condition.lateral && matches!(condition.output, plan::JoinOutput::PreserveLeft { .. }) =>

@@ -786,7 +786,7 @@ fn instantiate_node<R: StatementReader>(
         }
         PhysicalNode::Gather { input, split, keys } =>
             crate::parallel::gather(input, *split, keys, params, reader, control, run),
-        PhysicalNode::Scan { table, access } => scan(table, access, inputs, reader, control, run),
+        PhysicalNode::Scan { table, access } => scan(table, access, inputs, reader, control, eval.outer, run),
         PhysicalNode::IndexNestedLoopJoin(join) => {
             join_rows(join, inputs, reader, control, eval, memory, run)
         }
@@ -1097,6 +1097,7 @@ fn scan<R: StatementReader>(
     inputs: Inputs<'_>,
     reader: &R,
     control: ExecContext<'_>,
+    outer: Option<&[ScalarValue]>,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
     let params = inputs.parameters;
@@ -1147,6 +1148,12 @@ fn scan<R: StatementReader>(
                     rows.next().transpose()
                 }), run);
             }
+            let bound;
+            let key = if let IndexSearch::Outer(slot) = key {
+                let value = outer.and_then(|row| row.get(slot.0)).ok_or(Error::MissingInput)?;
+                bound = IndexSearch::Point(value.clone());
+                &bound
+            } else { key };
             let source = index_rows(reader, &storage, &probe, key, control)?;
             send_rows(source, run)
         }

@@ -1,0 +1,24 @@
+--disable_query_log
+--delimiter //
+CREATE OR REPLACE FUNCTION double_key(v int) RETURNS int LANGUAGE plpgsql IMMUTABLE STRICT COST 8000 AS $$BEGIN RETURN v*2; END$$//
+--delimiter ;
+CREATE TEMP TABLE pairs(x int);
+INSERT INTO pairs SELECT g FROM generate_series(-1000,1000) g;
+INSERT INTO pairs VALUES (2),(NULL);
+CREATE INDEX pairs_doubled ON pairs(double_key(x));
+ANALYZE pairs;
+CREATE TEMP TABLE needles(needle int);
+INSERT INTO needles VALUES (4),(6),(-14),(3);
+ANALYZE needles;
+EXPLAIN (COSTS OFF) SELECT * FROM (SELECT * FROM pairs a UNION ALL SELECT * FROM pairs b) s JOIN needles n ON n.needle=double_key(s.x);
+INSERT INTO needles VALUES (NULL),(6);
+SELECT * FROM (SELECT * FROM pairs a UNION ALL SELECT * FROM pairs b) s JOIN needles n ON n.needle=double_key(s.x) ORDER BY 1;
+SELECT * FROM (SELECT x FROM pairs a UNION ALL SELECT x FROM pairs b) s JOIN needles n ON double_key(s.x)=n.needle WHERE n.needle=4 ORDER BY 1;
+CREATE TEMP TABLE alternatives(z int);
+INSERT INTO alternatives VALUES (2),(3),(NULL);
+SELECT * FROM (SELECT x FROM pairs UNION ALL SELECT z FROM alternatives) s JOIN needles n ON double_key(s.x) = n.needle ORDER BY 1;
+CREATE INDEX alt_key ON alternatives(double_key(z));
+SELECT * FROM (SELECT x FROM pairs UNION ALL SELECT z FROM alternatives) s JOIN needles n ON double_key(s.x) = n.needle ORDER BY 1;
+DROP TABLE alternatives;
+DROP TABLE pairs;
+DROP FUNCTION double_key(int);

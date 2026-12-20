@@ -25,6 +25,23 @@ pub(in super::super) struct Labels {
 }
 
 impl Range {
+    pub(super) fn parameter_path(
+        &self, access: &Access<'_>, node: &Node, outer: &Range, input: &catalog::Relation,
+    ) -> Option<(String, String)> {
+        let Node::Scan {
+            table, access: ScanAccess::Secondary { index, key: IndexSearch::Outer(slot) },
+        } = node else { return None };
+        let relation = self.relation(access, table, false)?;
+        let binding = access.binding(table).ok()?;
+        let (_, leaf) = binding.leaves().next()?;
+        let index = leaf.indexes().iter().find(|i| i.oid == *index)?;
+        let name = quote(String::from_utf8(index.name.clone()).ok()?);
+        let key = access.resolver().ok()?.index_definition(index.oid, 1, true).ok()??;
+        let field = quote(String::from_utf8(input.codec().columns().get(slot.0)?.name.clone()).ok()?);
+        let alias = quote(outer.alias.clone());
+        Some((format!("Index Scan using {name} on {relation}"), format!("({key} = {alias}.{field})")))
+    }
+
     pub(super) fn path(&self, access: &Access<'_>, node: &Node, verbose: bool) -> Option<String> {
         self.scan_path(access, node, verbose, false)
     }

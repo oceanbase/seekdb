@@ -1,0 +1,42 @@
+QUERY PLAN
+Nested Loop
+  ->  Seq Scan on needles n
+  ->  Append
+        ->  Index Scan using pairs_doubled on pairs a
+              Index Cond: (double_key(x) = n.needle)
+        ->  Index Scan using pairs_doubled on pairs b
+              Index Cond: (double_key(x) = n.needle)
+x	needle
+-7	-14
+-7	-14
+2	4
+2	4
+2	4
+2	4
+3	6
+3	6
+3	6
+3	6
+x	needle
+2	4
+2	4
+2	4
+2	4
+x	needle
+-7	-14
+2	4
+2	4
+2	4
+3	6
+3	6
+3	6
+3	6
+x	needle
+-7	-14
+2	4
+2	4
+2	4
+3	6
+3	6
+3	6
+3	6

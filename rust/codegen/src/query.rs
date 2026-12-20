@@ -17,6 +17,7 @@
 mod product;
 mod set_cost;
 mod ordered_union;
+mod parameterized;
 mod parallel;
 
 use query::{RelationRef, FulltextMatch, RelationIndex};
@@ -99,6 +100,8 @@ pub trait PlanCatalog {
     /// ascending, NULLS LAST index on the requested expression if available.
     fn ordered_leaves(&self, _table: &Self::Table, _key: &query::Expr)
         -> Result<Vec<(Self::Table, Option<Self::Index>)>, Self::Error> { Ok(Vec::new()) }
+    fn parameter_index(&self, _table: &Self::Table, _key: &query::Expr)
+        -> Result<Option<Self::Index>, Self::Error> { Ok(None) }
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
         -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> { Ok(None) }
     fn sort_enabled(&self) -> bool { true }
@@ -312,6 +315,10 @@ fn join_tree<C: PlanCatalog>(
     if matches!(node, LogicalPlan::OneRow) {
         return Ok((PhysicalNode::OneRow, Vec::new(), Vec::new()));
     }
+    let request = if base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
+        && catalog.index_scans_enabled() {
+        parameterized::request(&node)
+    } else { None };
     let mut inputs = Vec::new();
     while let LogicalPlan::Join { left, right, kind, conditions, exists, lock } = node {
         // A lock must be lifted above the completed join before lowering its inputs.
@@ -322,6 +329,8 @@ fn join_tree<C: PlanCatalog>(
     let mut slots = vec![Vec::new(); base];
     let outer = input(node, &slots, parents, catalog, parameters)?;
     if base != 0 { outer.append_columns(output_columns)?; }
+    let mut projected = Vec::new();
+    if request.is_some() { outer.append_columns(&mut projected)?; }
     let mut root = outer_node(outer.source);
     slots.push(outer.slots);
     let mut origins = vec![outer.origin];
@@ -379,6 +388,14 @@ fn join_tree<C: PlanCatalog>(
             inner.append_columns(output_columns)?;
             if preserve_left {
                 for column in &mut output_columns[start..] { column.nullable = true; }
+            }
+        }
+        if let Some(request) = &request {
+            if request.bind(&mut root, &inner, catalog)? {
+                let joined = parameterized::reverse(root, inner.source, projected, inner.slots.len());
+                slots.push(inner.slots);
+                origins.push(inner.origin);
+                return Ok((joined, slots, origins));
             }
         }
         let mut probe = None;
