@@ -54,7 +54,8 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     let probes = query.subqueries.len() > 1
         || query.subqueries.iter().any(|child| !child.subqueries.is_empty());
     for predicate in &mut query.filter {
-        nested_membership(predicate, probes);
+        let cast = project_membership_cast(predicate, &mut query.subqueries);
+        nested_membership(predicate, probes || cast);
     }
     for predicate in &mut query.having {
         nested_membership(predicate, true);
@@ -331,6 +332,40 @@ fn row_limit(limit: &query::Limit) -> Result<RowLimit, Unsupported> {
         count: limit.count.as_ref().map(integer).transpose()?,
         offset: limit.offset.as_ref().map(integer).transpose()?.unwrap_or_default(),
     })
+}
+
+// A strict cast is still allowed to return NULL on a non-NULL input.
+// Feed the converted values, including NULL, to the membership probe.
+// The source column's NOT NULL property cannot justify an anti join.
+fn project_membership_cast(predicate: &mut Predicate, children: &mut [Query<'_>]) -> bool {
+    use sql_types::Oid;
+    let Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. } = predicate
+        else { return false };
+    let Expr::Call { function: query::Function::Sql { .. }, operands, sql: Some(def), return_type, .. } =
+        &mut **query else { return false };
+    if def.volatility != sql_types::postgres::routines::Volatility::Immutable
+        || def.returns_set || return_type.oid() != Oid::TEXT
+        || left.try_return_type().map(|ty| ty.oid()) != Some(Oid::TEXT)
+        || !matches!((operator.operation(), *any),
+            (Some(query::Comparison::Eq), true) | (Some(query::Comparison::Ne), false))
+    {
+        return false;
+    }
+    let [Expr::Subquery { index, width: 1, .. }] = operands.as_ref() else { return false };
+    let Some(child) = children.get_mut(*index) else { return false };
+    if !simple_subquery(child) || child.options.distinct || !independent_probe(child, 0) {
+        return false;
+    }
+    let [target] = child.projection.as_mut_slice() else { return false };
+    if !matches!(target.expression, Expr::Column(_)) { return false; }
+    std::mem::swap(&mut operands[0], &mut target.expression);
+    if let Expr::Subquery { return_type: ty, nullable, .. } = &mut target.expression {
+        *ty = Some(return_type.clone());
+        *nullable = true;
+    }
+    target.sql_type = Some(return_type.clone());
+    std::mem::swap(&mut **query, &mut target.expression);
+    true
 }
 
 // A semi-join may discard a row that another OR branch would accept.

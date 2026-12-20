@@ -118,6 +118,37 @@ impl Labels {
     }
 
     pub(super) fn render(mut self, access: &Access<'_>, mut node: &Node) -> Option<Vec<String>> {
+        if let Node::Filter { input, predicates } = node {
+            if let Node::ScalarApply { outer, probes } = &**input {
+                use scalar::PhysicalExprKind as Kind;
+                let [predicate] = predicates.as_slice() else { return None };
+                let (test, negated) = match predicate.kind() {
+                    Kind::Truth(term) => (term, false),
+                    Kind::Not(term) => (term, true),
+                    _ => return None,
+                };
+                let Kind::ArrayAccess { array, membership: true, .. } = test.kind() else { return None };
+                array.input_slot()?;
+                let [probe] = probes.as_slice() else { return None };
+                if !probe.independent || !matches!(probe.kind, plan::ProbeKind::Array(_)) { return None; }
+                let Node::Projection {
+                    input, expressions: plan::Projection::Expressions { items, .. },
+                } = &probe.input else { return None };
+                let [plan::ProjectionItem::Compute { expr, result_type }] = items.as_slice() else { return None };
+                if !matches!(expr.kind(), Kind::SqlCall { .. }) { return None; }
+                let Node::BindOuter { input } = &**input else { return None };
+                let [key] = self.keys[0].as_slice() else { return None };
+                let ty = result_type.oid().display_name();
+                let text = format!("(ANY ({key} = ((hashed SubPlan any_1).col1)::{ty}))");
+                let filter = if negated { format!("(NOT {text})") } else { text };
+                return Some(vec![
+                    self.sides[0].path(access, outer, false)?,
+                    format!("  Filter: {filter}"),
+                    "  SubPlan any_1".into(),
+                    format!("    ->  {}", self.sides[1].path(access, input, false)?),
+                ]);
+            }
+        }
         while let Node::Filter { input, .. } = node {
             node = input;
         }

@@ -1,0 +1,16 @@
+QUERY PLAN
+Seq Scan on words
+  Filter: (NOT (ANY (w = ((hashed SubPlan any_1).col1)::text)))
+  SubPlan any_1
+    ->  Seq Scan on ids
+w
+0
+5
+w
+w
+1
+w
+0
+1
+5
+NULL
