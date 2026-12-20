@@ -388,6 +388,12 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
         WindowAggregates { .. } | WindowRows { .. } => "WindowAgg",
         LockRows { .. } => "LockRows",
         Page { .. } | Limit { .. } => "Limit",
+        MergeAppend { children: branches, .. } => {
+            for branch in branches.iter() {
+                children.push(render(access, metrics, branch)?);
+            }
+            "Merge Append"
+        }
         Append { children: branches } => {
             for branch in branches {
                 children.push(render(access, metrics, branch)?);
@@ -451,8 +457,8 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
         }
     };
     let mut plan = json!({"Node Type": kind});
-    if let SetOp { operator, .. } = node {
-        plan["Strategy"] = json!("Sorted");
+    if let SetOp { operator, hashed, .. } = node {
+        plan["Strategy"] = json!(if *hashed { "Hashed" } else { "Sorted" });
         plan["Command"] = json!(operator.command());
     }
     if let Gather { split, .. } = node {

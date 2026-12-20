@@ -459,6 +459,11 @@ pub enum PhysicalNode<T, I> {
         ordinality: bool,
     },
     Append { children: Vec<Self> },
+    MergeAppend {
+        children: Box<[Self; 2]>,
+        input_layout: Arc<RowLayout>,
+        keys: Vec<SortKey>,
+    },
     Values { rows: Vec<Vec<Arc<PhysicalExpr>>> },
     /// Already evaluated row images from the statement's writer.
     Images { rows: Vec<Vec<ScalarValue>> },
@@ -474,6 +479,7 @@ pub enum PhysicalNode<T, I> {
         input_layout: Arc<RowLayout>,
         keys: Vec<SortKey>,
         operator: sql_types::query::SetOperator,
+        hashed: bool,
     },
     Distinct { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey> },
     Aggregate {
@@ -536,6 +542,7 @@ impl<T, I> PhysicalNode<T, I> {
             | Self::WindowRows { input, .. } => Some(input),
             Self::FunctionScan { input, .. } => input.as_deref(),
             Self::Append { .. }
+            | Self::MergeAppend { .. }
             | Self::ScalarApply { .. }
             | Self::OneRow
             | Self::Images { .. }

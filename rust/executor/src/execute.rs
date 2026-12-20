@@ -455,6 +455,15 @@ fn instantiate_node<R: StatementReader>(
             )
         }
         PhysicalNode::Append { .. } => unreachable!(),
+        PhysicalNode::MergeAppend { children, keys, input_layout } => {
+            let layout = crate::groups::comparison_layout(input_layout, keys, eval)?;
+            let bound = crate::plan::SortKey::bind_all(keys, &layout)?;
+            instantiate(&children[0], inputs, reader, control, eval, memory, &mut |left| {
+                instantiate(&children[1], inputs, reader, control, eval, memory, &mut |right| {
+                    crate::operators::merge(left, right, &bound, memory, &check, run)
+                })
+            })
+        }
         PhysicalNode::ProjectSet { input, targets } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 let mut active: Option<project_set::Expansion> = None;
@@ -921,8 +930,11 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::MemoryLimit>>(
                 run(&mut |max| sort.next_batch(child, max))
             })
         }
-        PhysicalNode::SetOp { input_layout, keys, operator, .. } => {
+        PhysicalNode::SetOp { input_layout, keys, operator, hashed, .. } => {
             open(&mut |child| {
+                if *hashed {
+                    return crate::groups::hash_set_op(child, keys, *operator, memory, &check, run);
+                }
                 let layout = crate::groups::comparison_layout(input_layout, keys, eval)?;
                 crate::groups::set_op(child, keys, &layout, *operator, memory, &check, run)
             })
@@ -1005,6 +1017,11 @@ fn validate_tables<R: StatementReader>(
         }
     }
     match node {
+        PhysicalNode::MergeAppend { children, .. } => {
+            for child in children.iter() {
+                validate_tables(child, reader)?;
+            }
+        }
         PhysicalNode::Append { children } => {
             for child in children {
                 validate_tables(child, reader)?;

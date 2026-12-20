@@ -415,6 +415,13 @@ fn describe_node<'a, T, I>(
         PhysicalNode::BindOuter { .. } => write!(description, "Correlated input"),
         PhysicalNode::FunctionScan { .. } => write!(description, "Function scan"),
         PhysicalNode::ProjectSet { .. } => write!(description, "ProjectSet"),
+        PhysicalNode::MergeAppend { children, .. } => {
+            writeln!(description, "Merge Append")?;
+            for child in children.iter() {
+                describe_node(description, child, indent + 2, table_name, index_name)?;
+            }
+            Ok(())
+        }
         PhysicalNode::Append { children } => {
             writeln!(description, "Append")?;
             for child in children {
@@ -445,7 +452,7 @@ fn describe_node<'a, T, I>(
         PhysicalNode::Projection { expressions: Projection::Prefix(width), .. } =>
             write!(description, "Projection (first {width} columns)"),
         PhysicalNode::Sort { keys, .. } => write!(description, "Sort {keys:?}"),
-        PhysicalNode::SetOp { operator, .. } => write!(description, "SetOp {}", operator.command()),
+        PhysicalNode::SetOp { operator, hashed, .. } => write!(description, "{}SetOp {}", if *hashed { "Hash" } else { "" }, operator.command()),
         PhysicalNode::Distinct { keys, .. } => write!(description, "Distinct {keys:?}"),
         PhysicalNode::Aggregate { keys, expressions, .. } => write!(description, "Aggregate {expressions:?} by {keys:?}"),
         PhysicalNode::WindowAggregates { partition, expressions, outputs, .. } => write!(description, "Window aggregates {expressions:?} into {outputs:?} by {partition:?}"),

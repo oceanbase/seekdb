@@ -641,10 +641,20 @@ fn lock_policy(policy: query::QueryLock) -> Result<LockPolicy, Unsupported> {
 }
 
 fn generate_block<'sql, C: PlanCatalog>(
+    node: LogicalPlan<'sql>,
+    catalog: &mut C,
+    parallel: bool,
+    parents: &[&[Vec<u64>]],
+) -> Result<GeneratedQuery<'sql, C::Table, C::Index>, C::Error> {
+    generate_input(node, catalog, parallel, parents, false)
+}
+
+fn generate_input<'sql, C: PlanCatalog>(
     mut node: LogicalPlan<'sql>,
     catalog: &mut C,
     parallel: bool,
     parents: &[&[Vec<u64>]],
+    set_member: bool,
 ) -> Result<GeneratedQuery<'sql, C::Table, C::Index>, C::Error> {
     if let LogicalPlan::Page { input, limit } = node {
         use executor::plan::RowBound;
@@ -712,7 +722,7 @@ fn generate_block<'sql, C: PlanCatalog>(
         *target = PhysicalNode::Page { input, count, offset, ties };
         return Ok((plan, origins));
     }
-    let mut spec = ProjectionSpec::default();
+    let mut spec = ProjectionSpec { set_member, ..Default::default() };
     let mut limit = optimizer::RowLimit::default();
     // Fuse the block's projection with hidden ordering, grouping and window inputs.
     if let LogicalPlan::Limit { input, limit: bounds } = node {
@@ -933,8 +943,42 @@ fn generate_block<'sql, C: PlanCatalog>(
             let mut children = Vec::new();
             let output =
                 spec.projection.iter().map(|t| lower::output_column(&t.expression)).collect::<Result<Vec<_>, _>>()?;
+            use sql_types::query::SetOperator;
+            let hashable = catalog.hash_aggregation_enabled()
+                && output.iter().all(|c| executor::plan::hashable_group_column(&c.sql_type));
+            let merge_union = operator == SetOperator::Union && !hashable && spec.order.is_empty()
+                && branches.len() == 2 && branches.iter().all(|branch| matches!(branch,
+                    LogicalPlan::Project { input, .. } if matches!(**input, LogicalPlan::Scan { .. })));
+            let sorted = merge_union || (!hashable && !matches!(operator, SetOperator::Union | SetOperator::UnionAll));
+            let keys = || (0..output.len()).map(|i| executor::plan::SortKey {
+                slot: InputSlot(i), descending: false, nulls_first: false,
+            }).collect::<Vec<_>>();
             for branch in branches {
-                let (child, _) = generate_block(branch, catalog, false, parents)?;
+                // Request a compatible index order on plain projections.
+                // A branch with its own ORDER BY or LIMIT is sorted only
+                // after its own semantics have been applied.
+                let requested = if sorted {
+                    match &branch {
+                        LogicalPlan::Project { columns, input, .. } if matches!(**input, LogicalPlan::Scan { .. } | LogicalPlan::Filter { .. })
+                            && columns.iter().all(|c| matches!(c.expression, query::Expr::Column(_))) =>
+                            Some(columns.iter().map(|c| query::SortKey {
+                                expression: c.expression.clone(), descending: false, nulls_first: false,
+                            }).collect()),
+                        _ => None,
+                    }
+                } else { None };
+                let ordered = requested.is_some();
+                let branch = match requested {
+                    Some(keys) => LogicalPlan::Order { input: Box::new(branch), keys },
+                    None => branch,
+                };
+                let (mut child, _) = generate_input(branch, catalog, false, parents, operator != SetOperator::UnionAll)?;
+                if sorted && !ordered {
+                    child.plan.root = PhysicalNode::Sort {
+                        input: Box::new(child.plan.root), presorted: 0, keys: keys(),
+                        input_layout: std::sync::Arc::new(child.plan.output.clone()),
+                    };
+                }
                 if child.output_columns.len() != spec.projection.len()
                     || child
                         .output_columns
@@ -947,10 +991,13 @@ fn generate_block<'sql, C: PlanCatalog>(
                 parameters.extend(child.parameter_types);
                 children.push(child.plan.root);
             }
-            use sql_types::query::SetOperator;
             let input = match operator {
+                SetOperator::Union if merge_union => PhysicalNode::MergeAppend {
+                    children: Box::new(children.try_into().map_err(|_| Unsupported)?),
+                    input_layout: std::sync::Arc::new(sql_types::RowLayout::new(output.clone())), keys: keys(),
+                },
                 SetOperator::Union | SetOperator::UnionAll => PhysicalNode::Append { children },
-                _ => lower::set_groups(children, &output, operator)?,
+                _ => lower::set_groups(children, &output, operator, hashable)?,
             };
             Ok((
                 lower::finish_set(spec, input, output, limit, parameters)?,
@@ -1063,6 +1110,35 @@ fn scan<C: PlanCatalog>(
         return Err(Unsupported.into());
     }
     catalog.require_base(&input.handle)?;
+    // A set operator consumes every input tuple. A narrow covering
+    // index can avoid reading a wider heap even without a final ORDER BY.
+    if spec.set_member && hint.is_none() && !parallel && spec.lock.is_none()
+        && !spec.distinct && spec.group_keys.is_empty() && catalog.index_scans_enabled()
+        && (spec.order.is_empty() || spec.order.len() == spec.projection.len())
+    {
+        let columns = spec.projection.iter().map(|item| match &item.expression {
+            query::Expr::Column(query::ColumnRef::Column(var)) => Some(var.catalog_id()?.0),
+            _ => None,
+        }).collect::<Option<Vec<_>>>();
+        if let Some(keys) = columns.filter(|keys| !keys.is_empty()) {
+            let mut required = keys.iter().copied().collect::<std::collections::BTreeSet<_>>();
+            for term in &spec.filter { term.for_each_child(|expr| expr.read_columns(&mut required)); }
+            let required = required.into_iter().collect::<Vec<_>>();
+            if let Some(path) = catalog.distinct_index(&input.handle, &keys, &required)?
+                .filter(|path| !path.fetch_heap && path.positions.iter().copied().eq(0..keys.len()))
+            {
+                if !spec.order.is_empty() && spec.order.iter().zip(&spec.projection).all(|(key, col)|
+                    !key.descending && !key.nulls_first && key.expression == col.expression)
+                {
+                    spec.input_order = path.positions;
+                }
+                let key = executor::plan::TupleSearch {
+                    heap: None, bound: Vec::new(), comparison: query::Comparison::Eq, bitmap: false,
+                };
+                return Ok(AccessStrategy::Index { storage: path.storage, value: executor::plan::IndexSearch::Tuple(key) });
+            }
+        }
+    }
     // A covering index ordered by the entire group key can feed the
     // streaming aggregate and also satisfy the final ordering.
     if hint.is_none() && !parallel && spec.filter.is_empty() && spec.lock.is_none()

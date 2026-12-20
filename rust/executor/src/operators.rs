@@ -30,6 +30,63 @@ use crate::{
 
 type Check<'a, E> = &'a dyn Fn() -> Result<(), E>;
 
+/// Merge two ordered inputs with one lookahead row from each child.
+/// The final source key in a set operation breaks ties in favor of
+/// the right input, so counts are complete before we emit a left row.
+pub(super) fn merge<E: From<Error> + From<MemoryLimit>>(
+    left: &mut Pull<'_, E>,
+    right: &mut Pull<'_, E>,
+    keys: &[BoundSortKey<'_>],
+    memory: &MemoryBudget,
+    check: Check<'_, E>,
+    run: &mut crate::execute::Run<'_, E>,
+) -> Result<(), E> {
+    let mut lookahead: [Option<Vec<ScalarValue>>; 2] = [None, None];
+    let mut done = [false; 2];
+    let mut reservations = [memory.reserve(), memory.reserve()];
+    run(&mut |max| {
+        let mut rows = Vec::new();
+        while rows.len() < max.get() {
+            check()?;
+            for side in 0..2 {
+                if lookahead[side].is_none() && !done[side] {
+                    let next = if side == 0 { left(NonZeroUsize::MIN)? } else { right(NonZeroUsize::MIN)? };
+                    if let Some(mut row) = next {
+                        if row.len() != 1 { return Err(Error::InvalidRow.into()); }
+                        reservations[side].resize(crate::memory::row_bytes(&row[0]))?;
+                        lookahead[side] = row.pop();
+                    } else {
+                        done[side] = true;
+                    }
+                }
+            }
+            let side = match &lookahead {
+                [None, None] => break,
+                [Some(_), None] => 0,
+                [None, Some(_)] => 1,
+                [Some(a), Some(b)] => {
+                    let mut side = 0;
+                    for &BoundSortKey { key, declaration } in keys {
+                        let a = a.get(key.slot.0).ok_or(Error::InvalidRow)?.view(declaration).map_err(Error::from)?;
+                        let b = b.get(key.slot.0).ok_or(Error::InvalidRow)?.view(declaration).map_err(Error::from)?;
+                        let nulls = if key.nulls_first { NullOrder::First } else { NullOrder::Last };
+                        let mut order = scalar::compare_for_ordering(a, b, nulls)?;
+                        if key.descending && !a.is_null() && !b.is_null() { order = order.reverse(); }
+                        if !order.is_eq() {
+                            side = usize::from(order.is_gt());
+                            break;
+                        }
+                    }
+                    side
+                }
+            };
+            rows.push(lookahead[side].take().ok_or(Error::InvalidRow)?);
+            reservations[side].resize(0)?;
+        }
+        Ok((!rows.is_empty()).then_some(rows))
+    })
+}
+
 fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]) -> Result<Ordering, Error> {
     for &BoundSortKey { key, declaration } in keys {
         let slot = key.slot.0;

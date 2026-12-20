@@ -53,6 +53,7 @@ pub(super) struct ProjectionSpec<'sql> {
     pub order: Vec<SortKey>,
     pub distinct: bool,
     pub hash_distinct: bool,
+    pub set_member: bool,
     pub distinct_on: usize,
     pub requested_order: usize,
     /// Positions in the grouping prefix supplied in order by the input.

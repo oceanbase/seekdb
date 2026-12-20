@@ -592,6 +592,77 @@ impl Group {
 
 /// Each component is self-delimiting. NULL belongs to one group and is
 /// distinct from both an empty string and a zero integer.
+fn tuple_key(key: &mut Vec<u8>, keys: &[SortKey], row: &[ScalarValue]) -> Result<(), Error> {
+    key.clear();
+    for field in keys {
+        let value = row.get(field.slot.0).ok_or(Error::MissingInput)?;
+        if value.is_null() {
+            key.push(0);
+        } else if let Ok(Some(n)) = value.as_i64() {
+            key.push(1);
+            key.extend_from_slice(&n.to_ne_bytes());
+        } else {
+            let bytes = value.as_bytes().map_err(Error::from)?.ok_or(Error::InvalidRow)?;
+            key.push(2);
+            key.extend_from_slice(&bytes.len().to_ne_bytes());
+            key.extend_from_slice(bytes);
+        }
+    }
+    Ok(())
+}
+
+/// For hashable keys the right input is drained before the left starts.
+/// ALL consumes one matching count per left row. DISTINCT variants also
+/// remember keys already emitted, even when no right row existed.
+pub(super) fn hash_set_op<E: From<Error> + From<MemoryLimit>>(
+    child: &mut Pull<'_, E>,
+    keys: &[SortKey],
+    operator: sql_types::query::SetOperator,
+    budget: &MemoryBudget,
+    check: &dyn Fn() -> Result<(), E>,
+    run: &mut Run<'_, E>,
+) -> Result<(), E> {
+    use sql_types::query::SetOperator;
+    let mut retained = budget.reserve();
+    let mut counts = std::collections::HashMap::<Vec<u8>, usize>::new();
+    let mut key = Vec::new();
+    run(&mut |max| loop {
+        check()?;
+        let Some(rows) = child(max)? else { return Ok(None) };
+        let mut output = Vec::new();
+        for mut row in rows {
+            let left = row.pop().ok_or(Error::MissingInput)?.truth().map_err(Error::from)? == scalar::Truth::True;
+            tuple_key(&mut key, keys, &row)?;
+            let keep = if let Some(count) = counts.get_mut(&key) {
+                if !left {
+                    *count += 1;
+                    continue;
+                }
+                match operator {
+                    SetOperator::Intersect => std::mem::take(count) != 0,
+                    SetOperator::Except => false,
+                    SetOperator::IntersectAll | SetOperator::ExceptAll => {
+                        let matched = *count != 0;
+                        *count = count.saturating_sub(1);
+                        matched == (operator == SetOperator::IntersectAll)
+                    }
+                    _ => return Err(Error::InvalidProgram.into()),
+                }
+            } else {
+                if !left || operator == SetOperator::Except {
+                    retained.grow(key.len() + 2 * size_of::<(Vec<u8>, usize)>())?;
+                    counts.insert(key.clone(), 1);
+                }
+                left && matches!(operator, SetOperator::Except | SetOperator::ExceptAll)
+            };
+            if keep { output.push(row); }
+        }
+        if !output.is_empty() {
+            return Ok(Some(output));
+        }
+    })
+}
+
 fn distinct_tuples<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>, keys: &[SortKey], exprs: &[AggregateExpr],
     check: &dyn Fn() -> Result<(), E>, budget: &MemoryBudget, run: &mut Run<'_, E>,
@@ -605,21 +676,7 @@ fn distinct_tuples<E: From<Error> + From<MemoryLimit>>(
             while let Some(batch) = child(max)? {
                 for row in batch {
                     check()?;
-                    key.clear();
-                    for field in keys {
-                        let value = row.get(field.slot.0).ok_or(Error::MissingInput)?;
-                        if value.is_null() {
-                            key.push(0);
-                        } else if let Ok(Some(n)) = value.as_i64() {
-                            key.push(1);
-                            key.extend_from_slice(&n.to_ne_bytes());
-                        } else {
-                            let bytes = value.as_bytes().map_err(Error::from)?.ok_or(Error::InvalidRow)?;
-                            key.push(2);
-                            key.extend_from_slice(&bytes.len().to_ne_bytes());
-                            key.extend_from_slice(bytes);
-                        }
-                    }
+                    tuple_key(&mut key, keys, &row)?;
                     if !groups.contains_key(&key) {
                         let values = keys.iter().map(|k| row[k.slot.0].clone()).collect::<Vec<_>>();
                         retained.grow(row_bytes(&values) + key.len() + 2 * size_of::<(Vec<u8>, Vec<ScalarValue>)>())?;

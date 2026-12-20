@@ -62,6 +62,7 @@ pub(crate) fn set_groups<T, I>(
     branches: Vec<PhysicalNode<T, I>>,
     output: &[ColumnDesc],
     operator: sql_types::query::SetOperator,
+    hashed: bool,
 ) -> Result<PhysicalNode<T, I>, LoweringError> {
     if branches.len() != 2 {
         return Err(LoweringError::Unsupported);
@@ -81,18 +82,23 @@ pub(crate) fn set_groups<T, I>(
         });
     }
     let keys: Vec<_> = (0..layout.len()).map(|i| SortKey {
-        slot: InputSlot(i), descending: false, nulls_first: true,
+        slot: InputSlot(i), descending: false, nulls_first: false,
     }).collect();
     let distinct = keys[..output.len()].to_vec();
     let input_layout = Arc::new(RowLayout::new(layout));
-    let sorted = PhysicalNode::Sort {
-        presorted: 0,
-        input: Box::new(PhysicalNode::Append { children }),
-        input_layout: input_layout.clone(),
-        keys,
+    let input = if hashed {
+        // Build the exclusion/membership table first, then stream the left
+        // tuples. The source flag is internal and not part of the hash key.
+        children.reverse();
+        PhysicalNode::Append { children }
+    } else {
+        PhysicalNode::MergeAppend {
+            children: Box::new(children.try_into().map_err(|_| LoweringError::Unsupported)?),
+            input_layout: input_layout.clone(), keys,
+        }
     };
     Ok(PhysicalNode::SetOp {
-        input: Box::new(sorted), input_layout, keys: distinct, operator,
+        input: Box::new(input), input_layout, keys: distinct, operator, hashed,
     })
 }
 
@@ -109,6 +115,8 @@ pub(crate) fn finish_set<T, I>(
         let Expr::OutputRef { index, .. } = order.expression else { return Err(LoweringError::Unsupported) };
         keys.push(SortKey { slot: InputSlot(index.0), descending: order.descending, nulls_first: order.nulls_first });
     }
+    let hash = distinct && query.hash_distinct && keys.is_empty() && !output.is_empty()
+        && output.iter().all(|c| executor::plan::hashable_group_column(&c.sql_type));
     if distinct {
         for slot in 0..output.len() {
             if !keys.iter().any(|key| key.slot.0 == slot) {
@@ -117,10 +125,18 @@ pub(crate) fn finish_set<T, I>(
         }
     }
     let output = RowLayout::new(output);
-    if !keys.is_empty() {
+    if hash {
+        let expressions = keys.iter().map(|key| executor::plan::AggregateExpr::GroupKey(key.slot)).collect();
+        let sets = vec![executor::plan::GroupingSet { key_count: keys.len(), order: keys.clone() }];
+        root = PhysicalNode::Aggregate {
+            input: Box::new(root), input_layout: Arc::new(output.clone()), keys, sets, expressions,
+        };
+    } else if !keys.is_empty() {
         let distinct_keys = distinct.then(|| keys.clone());
         let input_layout = Arc::new(output.clone());
-        root = PhysicalNode::Sort { presorted: 0, input: Box::new(root), input_layout: input_layout.clone(), keys };
+        if !matches!(root, PhysicalNode::MergeAppend { .. }) {
+            root = PhysicalNode::Sort { presorted: 0, input: Box::new(root), input_layout: input_layout.clone(), keys };
+        }
         if let Some(keys) = distinct_keys {
             root = PhysicalNode::Distinct { input: Box::new(root), input_layout, keys };
         }
