@@ -838,7 +838,7 @@ peg::parser! {
                                 && modifier!=Some(Kind::Distinct)
                         }) value:star() { vec![value] }
                         / values:(function_argument(level+1) ++ ("," _))? { values.unwrap_or_default() })
-                    order:(enabled(mode.postgres) kw("order") kw("by") keys:(order_item(level+1) ++ ("," _)) { keys })? ")" close:position!() _
+                    order:(enabled(mode.postgres) kw("order") kw("by") keys:(aggregate_order_item(level+1) ++ ("," _)) { keys })? ")" close:position!() _
                     nulls:(enabled(mode.postgres) value:null_treatment() end:position!() { (value,end) })?
                     filter:(kw("filter") "(" _ kw("where") value:expr(level+1) ")" end:position!() _ { (value, end) })?
                     window:(kw("over") value:window(level+1) { value })? followed_by_over:(&kw("over") { true } / { false })
@@ -1545,6 +1545,15 @@ peg::parser! {
                     crate::query::associate_join(kind,left,right,condition)
                 })
             }
+        rule aggregate_order_item(level: usize) -> Node
+            = expression:expr(level) kw("using")
+              op:("~<~" _ { (Kind::Asc, "pattern") } / "~>~" _ { (Kind::Desc, "pattern") }
+                 / "*<" _ { (Kind::Asc, "image") } / "*>" _ { (Kind::Desc, "image") })
+              nulls:(kw("nulls") value:(kw("first") { 1 } / kw("last") { 2 }) { value })? {
+                Node::new(Kind::SortKey, vec![expression, Node::new(op.0, vec![])])
+                    .text(op.1.into()).value(nulls.unwrap_or(0))
+            }
+            / order_item(level)
         rule order_item(level: usize) -> Node = expression:expr(level)
             direction:(kw("asc") { Kind::Asc } / kw("desc") { Kind::Desc }
                 / enabled(mode.postgres) kw("using") op:("<" _ { Kind::Asc } / ">" _ { Kind::Desc }) { op })?

@@ -134,6 +134,7 @@ impl<'sql> GroupingInput<'sql> {
             let descending = sort.direction == SortDirection::Descending;
             explicit_direction |= sort.direction != SortDirection::Unspecified;
             keys.push(SortKey {
+                comparison: sql_types::query::SortComparison::Default,
                 expression,
                 descending,
                 nulls_first: sort.direction == SortDirection::Unspecified

@@ -309,7 +309,22 @@ impl<'sql> CallInput<'sql> {
                     let Some(value) = key.value.bind(scope, context, argument_scope, catalog)? else {
                         return Ok(None);
                     };
-                    order.push(key.bound(value));
+                    let key = key.bound(value);
+                    use sql_types::query::SortComparison;
+                    let ty = key.expression.sql_type();
+                    match key.comparison {
+                        SortComparison::TextPattern if !ty.as_ref().is_some_and(|t|
+                            matches!(t.oid(), sql_types::Oid::TEXT | sql_types::Oid::VARCHAR)) =>
+                            return Err(sql_error::unsupported()),
+                        SortComparison::RecordImage if !ty.as_ref().is_some_and(|t|
+                            t.record_fields().is_some_and(|fields| fields.iter().all(|(_, field)| {
+                                use sql_types::Oid;
+                                matches!(field.oid(), Oid::FLOAT4 | Oid::FLOAT8 | Oid::INT2 | Oid::INT4 |
+                                    Oid::INT8 | Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR)
+                            }))) => return Err(sql_error::unsupported()),
+                        _ => {}
+                    }
+                    order.push(key);
                 }
                 if !scope.query_aggregates
                     || !matches!(

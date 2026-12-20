@@ -64,6 +64,7 @@ pub enum LockClause<'a> {
 }
 
 pub struct SortKey<'a> {
+    pub comparison: sql_types::query::SortComparison,
     pub expression: &'a Node,
     pub direction: SortDirection,
     pub nulls: NullPlacement,
@@ -808,7 +809,7 @@ impl<'a> Query<'a> {
         self.options().iter().find(|node| node.kind == Kind::Distinct)
             .map_or(&[][..], |node| node.children.as_slice()).iter()
             .map(|expression| SortKey {
-                expression, direction: SortDirection::Unspecified, nulls: NullPlacement::Default,
+                expression, comparison: Default::default(), direction: SortDirection::Unspecified, nulls: NullPlacement::Default,
             })
     }
 
@@ -957,6 +958,11 @@ fn sort_keys(query: &Node) -> impl ExactSizeIterator<Item = SortKey<'_>> {
 pub(crate) fn sort_key(sort: &Node) -> SortKey<'_> {
     SortKey {
         expression: sort_expression(sort),
+        comparison: match sort.as_text() {
+            b"pattern" => sql_types::query::SortComparison::TextPattern,
+            b"image" => sql_types::query::SortComparison::RecordImage,
+            _ => sql_types::query::SortComparison::Default,
+        },
         direction: sort_direction(sort),
         nulls: sort_null_placement(sort),
     }

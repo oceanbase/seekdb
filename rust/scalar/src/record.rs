@@ -349,3 +349,35 @@ fn append_json(out: &mut Vec<u8>, ty: Oid, value: &[u8]) -> Result<(), Error> {
     }
     Ok(())
 }
+
+/// Compare field representations in PostgreSQL's record_image_ops family.
+/// Pass-by-value Datums sort as unsigned words, preserving signed zero.
+pub fn image_order(
+    left: &[u8], right: &[u8], fields: &[(String, SqlType)],
+) -> Result<std::cmp::Ordering, Error> {
+    use std::cmp::Ordering;
+    let left = parse(left)?;
+    let right = parse(right)?;
+    if left.len() != fields.len() || right.len() != fields.len() {
+        return Err(Error::InvalidText);
+    }
+    for ((a, b), (_, ty)) in left.into_iter().zip(right).zip(fields) {
+        let word = |field: Vec<u8>| -> Result<u64, Error> {
+            let value = decode(Some(field), ty.clone())?;
+            Ok(match ty.oid() {
+                Oid::FLOAT8 => value.as_float()?.ok_or(Error::InvalidText)?.to_bits(),
+                Oid::FLOAT4 => u64::from((value.as_float()?.ok_or(Error::InvalidText)? as f32).to_bits()),
+                _ => value.as_i64()?.ok_or(Error::InvalidText)? as u64,
+            })
+        };
+        let cmp = match (a, b) {
+            (None, None) => Ordering::Equal,
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (Some(a), Some(b)) if matches!(ty.oid(), Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR) => a.cmp(&b),
+            (Some(a), Some(b)) => word(a)?.cmp(&word(b)?),
+        };
+        if !cmp.is_eq() { return Ok(cmp); }
+    }
+    Ok(Ordering::Equal)
+}

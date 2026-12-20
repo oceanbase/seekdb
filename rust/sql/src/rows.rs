@@ -916,6 +916,10 @@ impl ReadCatalog for &Access<'_> {
         self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableSort))
     }
 
+    fn presorted_aggregate_enabled(&self) -> bool {
+        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnablePresortedAggregate))
+    }
+
     fn hash_aggregation_enabled(&self) -> bool {
         self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableHashagg))
     }

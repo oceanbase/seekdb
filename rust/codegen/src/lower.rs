@@ -62,6 +62,7 @@ pub(super) struct ProjectionSpec<'sql> {
     /// Positions in the grouping prefix supplied in order by the input.
     pub input_order: Vec<usize>,
     pub window_presorted: bool,
+    pub presort_aggregates: bool,
     pub lock: Option<(Vec<executor::plan::RowMark>, executor::plan::LockPolicy)>,
 }
 
@@ -69,6 +70,7 @@ impl<'sql> ProjectionSpec<'sql> {
     // Resolve GROUP BY ordinals before deciding which subqueries form
     // grouping keys. Those probes must still see each individual input row.
     pub(super) fn resolve_aggregates<C: super::query::PlanCatalog>(&mut self, catalog: &C) -> Result<(), C::Error> {
+        self.presort_aggregates = catalog.presorted_aggregate_enabled();
         let targets = self.projection.iter().map(|t| &t.expression).chain(self.order.iter().map(|key| &key.expression));
         let mut result = Ok(());
         let mut register = |function: query::ProcedureRef, arguments: &[Expr], moving: bool| {
@@ -387,7 +389,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             None => (&key.expression, output_column(&key.expression)?),
         };
         let slot = scalar::InputSlot(slots.len());
-        group_keys.push(PhysicalSortKey { slot, descending: key.descending, nulls_first: key.nulls_first });
+        group_keys.push(PhysicalSortKey { comparison: key.comparison, slot, descending: key.descending, nulls_first: key.nulls_first });
         slots.push(lowering.expression(expression)?);
         slot_expressions.push(expression);
         columns.push(column);
@@ -536,6 +538,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                             index
                         };
                         order.push(PhysicalSortKey {
+                            comparison: key.comparison,
                             slot: scalar::InputSlot(index), descending: key.descending, nulls_first: key.nulls_first,
                         });
                     }
@@ -543,7 +546,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         for i in 0..program.arity {
                             let arg = scalar::InputSlot(slot.0 + i);
                             if !order.iter().any(|key| key.slot == arg) {
-                                order.push(PhysicalSortKey {slot: arg, descending: false, nulls_first: false});
+                                order.push(PhysicalSortKey { comparison: sql_types::query::SortComparison::Default,slot: arg, descending: false, nulls_first: false});
                             }
                         }
                     }
@@ -583,7 +586,12 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     slot_expressions.push(test);
                     Some(slot)
                 } else { None };
-                if aggregate.distinct && matches!(kind, AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg
+                // A second independent ordering needs its own sort. Image
+                // comparisons also need their operator during deduplication.
+                let local_distinct = aggregate.distinct && kind == AggregateFunction::ArrayAgg
+                    && (!query.presort_aggregates || distinct_order.is_some() ||
+                        aggregate.order.iter().any(|key| key.comparison != sql_types::query::SortComparison::Default));
+                if aggregate.distinct && !local_distinct && matches!(kind, AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg
                     | AggregateFunction::JsonObjectAgg | AggregateFunction::Count) {
                     // DISTINCT compares the complete argument tuple. Explicit
                     // ORDER BY terms lead, then any remaining arguments.
@@ -592,6 +600,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         let i = aggregate.arguments.iter().position(|arg| arg == &order.expression)
                             .ok_or(LoweringError::Unsupported)?;
                         keys.push(PhysicalSortKey {
+                            comparison: order.comparison,
                             slot: scalar::InputSlot(slots.len() + i),
                             descending: order.descending, nulls_first: order.nulls_first,
                         });
@@ -599,7 +608,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     for i in 0..aggregate.arguments.len() {
                         let slot = scalar::InputSlot(slots.len() + i);
                         if !keys.iter().any(|k| k.slot == slot) {
-                            keys.push(PhysicalSortKey { slot, descending: false, nulls_first: false });
+                            keys.push(PhysicalSortKey { comparison: sql_types::query::SortComparison::Default, slot, descending: false, nulls_first: false });
                         }
                     }
                     if distinct_order.replace(keys).is_some() {
@@ -693,7 +702,17 @@ pub(super) fn project_with_probes<'sql, T, I>(
                             .filter(|oid| oid.array_type().is_some() || oid.is_true_array())
                             .ok_or(LoweringError::Unsupported)?;
                         let mut order = Vec::new();
-                        if !aggregate.distinct {
+                        if local_distinct {
+                            let slot = scalar::InputSlot(slots.len());
+                            for key in &aggregate.order {
+                                order.push(PhysicalSortKey { comparison: key.comparison, slot,
+                                    descending: key.descending, nulls_first: key.nulls_first });
+                            }
+                            if order.is_empty() {
+                                order.push(PhysicalSortKey { comparison: Default::default(), slot,
+                                    descending: false, nulls_first: false });
+                            }
+                        } else if !aggregate.distinct {
                             for key in &aggregate.order {
                                 let slot = scalar::InputSlot(slots.len());
                                 let expr = lowering.expression(&key.expression)?;
@@ -706,7 +725,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                                 }
                                 columns.push(column);
                                 slot_expressions.push(&key.expression);
-                                order.push(PhysicalSortKey { slot, descending: key.descending, nulls_first: key.nulls_first });
+                                order.push(PhysicalSortKey { comparison: key.comparison, slot, descending: key.descending, nulls_first: key.nulls_first });
                             }
                         }
                         aggregates.push(AggregateExpr::ArrayAgg {
@@ -795,12 +814,12 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 has_hidden_columns = true;
                 slot
             };
-            keys.push(PhysicalSortKey { slot: scalar::InputSlot(slot), descending: order.descending, nulls_first: order.nulls_first });
+            keys.push(PhysicalSortKey { comparison: order.comparison, slot: scalar::InputSlot(slot), descending: order.descending, nulls_first: order.nulls_first });
         }
         if query.distinct && query.distinct_on == 0 {
             for slot in 0..output.len() {
                 if !keys.iter().any(|key| key.slot.0 == slot) {
-                    keys.push(PhysicalSortKey { slot: scalar::InputSlot(slot), descending: false, nulls_first: false });
+                    keys.push(PhysicalSortKey { comparison: sql_types::query::SortComparison::Default, slot: scalar::InputSlot(slot), descending: false, nulls_first: false });
                 }
             }
         }
@@ -842,7 +861,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 }
                 slot
             };
-            Ok::<_, LoweringError>(PhysicalSortKey { slot: scalar::InputSlot(slot), descending, nulls_first })
+            Ok::<_, LoweringError>(PhysicalSortKey { comparison: sql_types::query::SortComparison::Default, slot: scalar::InputSlot(slot), descending, nulls_first })
         };
         let partition = group.partition.iter().map(|expression| compile_key(expression, false, false))
             .collect::<Result<Vec<_>, _>>()?;
@@ -1062,7 +1081,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             columns.push(output_column(&key.expression)?);
             slot
         };
-        group_order.push(PhysicalSortKey { slot, descending: key.descending, nulls_first: key.nulls_first });
+        group_order.push(PhysicalSortKey { comparison: key.comparison, slot, descending: key.descending, nulls_first: key.nulls_first });
     }
     let mut root = input;
     if !filter.is_empty() {
@@ -1606,6 +1625,7 @@ mod tests {
         let spec = ProjectionSpec {
             projection: vec![target(number.clone(), Oid::NUMERIC.sql_type())],
             group_keys: vec![query::SortKey {
+                comparison: sql_types::query::SortComparison::Default,
                 expression: number,
                 descending: false,
                 nulls_first: false,

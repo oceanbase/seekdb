@@ -101,6 +101,7 @@ pub enum PrimaryScan {
 
 #[derive(Clone, Copy, Debug)]
 pub struct SortKey {
+    pub comparison: sql_types::query::SortComparison,
     pub slot: InputSlot,
     pub descending: bool,
     pub nulls_first: bool,

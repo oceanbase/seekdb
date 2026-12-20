@@ -2125,7 +2125,8 @@ fn binds_order_scope_and_keeps_comma_limit_parameter_positions() {
         SortKey {
             expression: Expr::OutputRef { index: OutputOrdinal(0), .. },
             descending: true,
-            nulls_first: false
+            nulls_first: false,
+            comparison: sql_types::query::SortComparison::Default,
         }
     ));
     let Expr::Call { operands, .. } = &query.order[1].expression else {

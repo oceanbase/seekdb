@@ -436,7 +436,7 @@ impl Group {
                             _ => State::Array { array: Default::default(), last: None },
                         };
                     }
-                    if *distinct {
+                    if *distinct && !matches!(expr, AggregateExpr::ArrayAgg {order,..} if !order.is_empty()) {
                         if let (AggregateExpr::JsonAgg { key: Some(key), .. }, State::Json { data, last }) = (expr, &mut *state) {
                             let current = row.get(key.0).ok_or(Error::InvalidRow)?;
                             let ty = &layout.column(key.0).ok_or(Error::InvalidRow)?.sql_type;
@@ -577,8 +577,8 @@ impl Group {
         check: &dyn Fn() -> Result<(), E>,
     ) -> Result<Vec<ScalarValue>, E> {
         for (expr, state) in expressions.iter().zip(&mut self.states) {
-            if let (AggregateExpr::ArrayAgg { order, .. }, State::Array { array, .. }) = (expr, &mut *state) {
-                array.sort(order, layout, check)?;
+            if let (AggregateExpr::ArrayAgg { order, distinct, .. }, State::Array { array, .. }) = (expr, &mut *state) {
+                array.sort(order, *distinct, layout, check)?;
             }
             if let AggregateExpr::User { program, slot, order, distinct, .. } = expr {
                 if let State::Ordered(buffer) = state {
@@ -1094,6 +1094,7 @@ fn integer_sum_uses_the_bound_integer_or_numeric_result() {
 #[test]
 fn group_projection_can_repeat_and_reorder_the_retained_keys() {
     let key = |slot| SortKey {
+        comparison: sql_types::query::SortComparison::Default,
         slot: InputSlot(slot),
         descending: false,
         nulls_first: false,

@@ -16,6 +16,15 @@
 
 //! Query operator and option identities shared by SQL compilation stages.
 
+/// The operator family used for comparison, independently of direction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SortComparison {
+    #[default]
+    Default,
+    TextPattern,
+    RecordImage,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum FrameUnit {
     Rows,

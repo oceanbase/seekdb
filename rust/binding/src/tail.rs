@@ -101,6 +101,7 @@ struct LimitInput<'sql> {
 }
 
 pub(crate) struct SortInput<T> {
+    comparison: sql_types::query::SortComparison,
     pub(crate) value: T,
     descending: bool,
     nulls_first: bool,
@@ -116,11 +117,11 @@ impl<T> SortInput<T> {
             NullPlacement::Default if context.catalog_types => descending,
             NullPlacement::Default => !descending,
         };
-        Self { value, descending, nulls_first }
+        Self { value, comparison: key.comparison, descending, nulls_first }
     }
 
     pub(crate) fn bound(&self, expression: Expr) -> SortKey {
-        SortKey { expression, descending: self.descending, nulls_first: self.nulls_first }
+        SortKey { expression, comparison: self.comparison, descending: self.descending, nulls_first: self.nulls_first }
     }
 }
 

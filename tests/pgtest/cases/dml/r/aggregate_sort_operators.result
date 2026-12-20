@@ -1,0 +1,14 @@
+names
+{pear,orange,Orange,NULL}
+replace
+ SELECT array_agg(DISTINCT label ORDER BY label USING ~>~ NULLS LAST) AS names    FROM agg_keys;
+array_agg
+{(0),(-0),(1)}
+array_agg	array_agg
+{1,-0}	{Orange,orange,pear,NULL}
+array_agg
+{(0),(-0),(1)}
+array_agg	array_agg
+{Orange,orange,pear,NULL}	{NULL,pear,orange,Orange}
+array_agg
+{(),(-2),(3),(0)}

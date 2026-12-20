@@ -155,6 +155,7 @@ pub(crate) trait ReadCatalog {
     fn parallel_scan(&self, _table: &Self::Table, _index: bool, _first: bool)
         -> error::Result<Option<codegen::ParallelScan>> { Ok(None) }
     fn sort_enabled(&self) -> bool { true }
+    fn presorted_aggregate_enabled(&self) -> bool { true }
     fn hash_aggregation_enabled(&self) -> bool { true }
     fn tuple_index(
         &mut self, _table: &Self::Table, _filter: &[query::Predicate], _order: &[u64], _bounded: bool,
@@ -1088,6 +1089,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
 
     fn sort_enabled(&self) -> bool { self.catalog.sort_enabled() }
 
+    fn presorted_aggregate_enabled(&self) -> bool {
+        self.catalog.presorted_aggregate_enabled()
+    }
     fn hash_aggregation_enabled(&self) -> bool {
         self.catalog.hash_aggregation_enabled()
     }

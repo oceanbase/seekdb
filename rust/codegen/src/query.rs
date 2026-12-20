@@ -110,6 +110,7 @@ pub trait PlanCatalog {
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
         -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> { Ok(None) }
     fn sort_enabled(&self) -> bool { true }
+    fn presorted_aggregate_enabled(&self) -> bool { true }
     fn hash_aggregation_enabled(&self) -> bool { true }
     fn index_scans_enabled(&self) -> bool { true }
     type Table;
@@ -837,6 +838,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                 let keys = order.iter().map(|key| {
                     let slot = optimizer::key_output(&plan.output_columns, &key.expression).ok_or(Unsupported)?;
                     Ok::<_, Unsupported>(executor::plan::SortKey {
+                        comparison: sql_types::query::SortComparison::Default,
                         slot: InputSlot(slot), descending: key.descending, nulls_first: key.nulls_first,
                     })
                 }).collect::<Result<_, _>>()?;
@@ -914,6 +916,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                 .is_some_and(|slot| slot == i || spec.projection[slot].expression == item.expression))
             {
                 spec.order.push(query::SortKey {
+                    comparison: sql_types::query::SortComparison::Default,
                     expression: item.expression.clone(), descending: false, nulls_first: false,
                 });
             }
@@ -1166,6 +1169,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                     LogicalPlan::Project { input, .. } if matches!(**input, LogicalPlan::Scan { .. })));
             let sorted = merge_union || (live == 2 && !output.is_empty() && !hashable && !matches!(operator, SetOperator::Union | SetOperator::UnionAll));
             let keys = || (0..output.len()).map(|i| executor::plan::SortKey {
+                comparison: sql_types::query::SortComparison::Default,
                 slot: InputSlot(i), descending: false, nulls_first: false,
             }).collect::<Vec<_>>();
             for (branch, state) in branches {
@@ -1177,6 +1181,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                         LogicalPlan::Project { columns, input, .. } if matches!(**input, LogicalPlan::Scan { .. } | LogicalPlan::Filter { .. })
                             && columns.iter().all(|c| matches!(c.expression, query::Expr::Column(_))) =>
                             Some(columns.iter().map(|c| query::SortKey {
+                                comparison: sql_types::query::SortComparison::Default,
                                 expression: c.expression.clone(), descending: false, nulls_first: false,
                             }).collect()),
                         _ => None,

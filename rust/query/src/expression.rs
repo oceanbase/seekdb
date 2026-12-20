@@ -291,6 +291,8 @@ pub enum Predicate {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SortKey {
+    #[serde(default)]
+    pub comparison: ::sql_types::query::SortComparison,
     pub expression: Expr,
     pub descending: bool,
     pub nulls_first: bool,

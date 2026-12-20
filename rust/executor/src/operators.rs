@@ -108,7 +108,14 @@ pub(super) fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]
         } else {
             NullOrder::Last
         };
-        let order = scalar::compare_for_ordering(left, right, nulls)?;
+        use sql_types::query::SortComparison;
+        use values::ScalarValueView::Text;
+        let order = match (key.comparison, left, right) {
+            (SortComparison::TextPattern, Text {bytes:a,..}, Text {bytes:b,..}) => a.cmp(b),
+            (SortComparison::RecordImage, Text {bytes:a,..}, Text {bytes:b,..}) =>
+                scalar::record::image_order(a, b, declaration.record_fields().ok_or(Error::InvalidProgram)?)?,
+            _ => scalar::compare_for_ordering(left, right, nulls)?,
+        };
         if order != Ordering::Equal {
             return Ok(
                 if key.descending
@@ -347,6 +354,7 @@ fn text_sort_keeps_stable_char_keys_while_spilling_other_columns() {
     let payload = SqlType::varchar(200, TextCollation::C);
     let layout = RowLayout::new(vec![ColumnDesc::new(key.clone(), true), ColumnDesc::new(payload.clone(), false)]);
     let keys = [SortKey {
+        comparison: sql_types::query::SortComparison::Default,
         slot: InputSlot(0),
         descending: false,
         nulls_first: false,
@@ -413,6 +421,7 @@ mod budget_tests {
     }
 
     const KEY: SortKey = SortKey {
+        comparison: sql_types::query::SortComparison::Default,
         slot: InputSlot(0),
         descending: false,
         nulls_first: false,
@@ -526,11 +535,13 @@ fn signed_sort_keeps_null_order_and_stable_ties_across_batches() {
 
     let keys = [
         SortKey {
+            comparison: sql_types::query::SortComparison::Default,
             slot: InputSlot(0),
             descending: true,
             nulls_first: false,
         },
         SortKey {
+            comparison: sql_types::query::SortComparison::Default,
             slot: InputSlot(1),
             descending: false,
             nulls_first: true,

@@ -105,6 +105,7 @@ pub(super) fn add_dependent_keys(query: &mut Query<'_>) {
             set.push(group.keys.len());
         }
         group.keys.push(SortKey {
+            comparison: sql_types::query::SortComparison::Default,
             expression,
             descending: false,
             nulls_first: false,

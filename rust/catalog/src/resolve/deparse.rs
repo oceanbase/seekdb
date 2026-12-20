@@ -1199,10 +1199,17 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 self.expr(&key.expression)?
             };
             if context != KeyContext::Group {
-                if key.descending {
-                    text.push_str(" DESC");
-                }
-                if key.nulls_first != key.descending {
+                use sql_types::query::SortComparison;
+                let operator = match (key.comparison, key.descending) {
+                    (SortComparison::TextPattern, false) => " USING ~<~",
+                    (SortComparison::TextPattern, true) => " USING ~>~",
+                    (SortComparison::RecordImage, false) => " USING *<",
+                    (SortComparison::RecordImage, true) => " USING *>",
+                    (SortComparison::Default, true) => " DESC",
+                    (SortComparison::Default, false) => "",
+                };
+                text.push_str(operator);
+                if key.comparison != SortComparison::Default || key.nulls_first != key.descending {
                     text.push_str(if key.nulls_first { " NULLS FIRST" } else { " NULLS LAST" });
                 }
             }

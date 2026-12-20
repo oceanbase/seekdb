@@ -123,6 +123,7 @@ pub(super) fn apply<C: PlanCatalog>(
         return Ok(());
     }
     let key = SortKey {
+        comparison: sql_types::query::SortComparison::Default,
         slot: InputSlot(order.slot),
         descending: false,
         nulls_first: false,

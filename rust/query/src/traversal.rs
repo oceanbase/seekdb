@@ -201,6 +201,7 @@ mod tests {
 
     fn key(index: usize) -> SortKey {
         SortKey {
+            comparison: sql_types::query::SortComparison::Default,
             expression: parameter(index),
             descending: false,
             nulls_first: false,

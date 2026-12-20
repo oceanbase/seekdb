@@ -87,6 +87,7 @@ pub(crate) fn set_groups<T, I>(
         });
     }
     let keys: Vec<_> = (0..layout.len()).map(|i| SortKey {
+        comparison: sql_types::query::SortComparison::Default,
         slot: InputSlot(i), descending: false, nulls_first: false,
     }).collect();
     let distinct = keys[..output.len()].to_vec();
@@ -128,14 +129,14 @@ pub(crate) fn finish_set<T, I>(
     let mut keys = Vec::new();
     for order in &query.order {
         let Expr::OutputRef { index, .. } = order.expression else { return Err(LoweringError::Unsupported) };
-        keys.push(SortKey { slot: InputSlot(index.0), descending: order.descending, nulls_first: order.nulls_first });
+        keys.push(SortKey { comparison: sql_types::query::SortComparison::Default, slot: InputSlot(index.0), descending: order.descending, nulls_first: order.nulls_first });
     }
     let hash = distinct && query.hash_distinct && !output.is_empty()
         && output.iter().all(|c| executor::plan::hashable_group_column(&c.sql_type));
     if distinct {
         for slot in 0..output.len() {
             if !keys.iter().any(|key| key.slot.0 == slot) {
-                keys.push(SortKey { slot: InputSlot(slot), descending: false, nulls_first: false });
+                keys.push(SortKey { comparison: sql_types::query::SortComparison::Default, slot: InputSlot(slot), descending: false, nulls_first: false });
             }
         }
     }
