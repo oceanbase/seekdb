@@ -1,0 +1,321 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Use a small independent VALUES relation as the driving side of an
+//! index join. Deduplicate complete membership keys, never base rows.
+use super::{Input, PlanCatalog, Unsupported};
+use executor::plan::{
+    AggregateExpr, IndexNestedLoopJoin, IndexProbe, Inner, InnerReuse, JoinCondition, JoinOutput,
+    PhysicalNode as Node, PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess,
+    SortKey, SubqueryTest,
+};
+use query::{ColumnRef, Expr};
+use scalar::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
+use std::sync::Arc;
+
+pub(super) struct Estimate {
+    rows: f32,
+    groups: f32,
+}
+
+pub(super) fn estimate<C: PlanCatalog>(
+    catalog: &C,
+    outer: &optimizer::LogicalPlan<'_>,
+    mut child: &optimizer::LogicalPlan<'_>,
+    test: &optimizer::SubqueryTest,
+) -> Result<Option<Estimate>, C::Error> {
+    use optimizer::LogicalPlan;
+    while let LogicalPlan::Inline { input, .. }
+    | LogicalPlan::Project { input, .. }
+    | LogicalPlan::Order { input, .. }
+    | LogicalPlan::Limit { input, .. } = child
+    {
+        child = input;
+    }
+    if !matches!(
+        child,
+        LogicalPlan::Values { .. } | LogicalPlan::Set { values: true, .. }
+    ) {
+        return Ok(None);
+    }
+    let optimizer::LogicalPlan::Scan {
+        table, lock: None, ..
+    } = outer
+    else {
+        return Ok(None);
+    };
+    let optimizer::SubqueryTest::Quantified {
+        left,
+        operator,
+        any: true,
+        ..
+    } = test
+    else {
+        return Ok(None);
+    };
+    if !catalog.index_scans_enabled()
+        || !catalog.join_methods().nested_loop
+        || super::access::key_comparison(*operator) != Some(query::Comparison::Eq)
+    {
+        return Ok(None);
+    }
+    let key = match left {
+        Expr::Row(fields) => fields.first(),
+        e => Some(e),
+    };
+    let Some(Expr::Column(ColumnRef::Column(v))) = key else {
+        return Ok(None);
+    };
+    let Some(id) = v.catalog_id() else {
+        return Ok(None);
+    };
+    let Some(rows) = catalog.estimated_rows(table)? else {
+        return Ok(None);
+    };
+    let Some(groups) = catalog.estimated_groups(table, id.0)? else {
+        return Ok(None);
+    };
+    Ok(Some(Estimate { rows, groups }))
+}
+
+fn cardinality<T, I>(root: &Node<T, I>) -> Option<usize> {
+    match root {
+        Node::Values { rows } => Some(rows.len()),
+        Node::ValueRows { children } => Some(children.len()),
+        Node::Projection { input, .. } | Node::Sort { input, .. } => cardinality(input),
+        Node::Limit {
+            input,
+            count,
+            offset,
+        } => Some(
+            cardinality(input)?
+                .saturating_sub(*offset as usize)
+                .min(*count as usize),
+        ),
+        _ => None,
+    }
+}
+
+// Keep the catalog comparisons, including the residual columns of a
+// row IN. The VALUES fields now precede the heap fields in the join.
+fn rebind(expr: &PhysicalExpr, width: usize, keys: usize) -> Option<Arc<PhysicalExpr>> {
+    let Kind::Call {
+        function,
+        arguments,
+        site,
+        volatility,
+    } = expr.kind()
+    else {
+        return None;
+    };
+    let [lhs, rhs] = arguments.as_ref() else {
+        return None;
+    };
+    let l = lhs.input_slot()?.0;
+    let r = rhs.input_slot()?.0.checked_sub(width)?;
+    if l >= width || r >= keys {
+        return None;
+    }
+    PhysicalExpr::try_new(
+        Kind::Call {
+            function: function.clone(),
+            site: *site,
+            volatility: *volatility,
+            arguments: Box::new([
+                PhysicalExpr::input(InputSlot(keys + l), lhs.result_type().clone()),
+                PhysicalExpr::input(InputSlot(r), rhs.result_type().clone()),
+            ]),
+        },
+        expr.result_type().clone(),
+    )
+    .ok()
+}
+
+pub(super) struct Path<I> {
+    index: I,
+    checks: Vec<Arc<PhysicalExpr>>,
+    sorted: bool,
+    already_sorted: bool,
+    width: usize,
+}
+
+impl Estimate {
+    pub(super) fn choose<C: PlanCatalog>(
+        self,
+        catalog: &C,
+        outer: &Node<C::Table, C::Index>,
+        inner: &Input<C::Table, C::Index>,
+        test: &SubqueryTest,
+        width: usize,
+    ) -> Result<Option<Path<C::Index>>, C::Error> {
+        let Node::Scan {
+            table,
+            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+        } = outer
+        else {
+            return Ok(None);
+        };
+        let Inner::Query(plan) = &inner.source else {
+            return Ok(None);
+        };
+        let Some(n) = cardinality(&plan.root) else {
+            return Ok(None);
+        };
+        // Charge an index descent and random heap visits per distinct
+        // driving key. Use the pre-distinct row count as an upper bound.
+        if n == 0 || (n as f32) * (1. + self.rows / self.groups.max(1.)) * 4. >= self.rows {
+            return Ok(None);
+        }
+        let SubqueryTest::Quantified {
+            comparison,
+            membership,
+            pair,
+            any: true,
+            ..
+        } = test
+        else {
+            return Ok(None);
+        };
+        let keys = plan.output.len();
+        let slot = match (keys, membership, pair) {
+            (1, Some((l, InputSlot(0))), _) => *l,
+            (2, _, Some([(l, InputSlot(0)), (_, InputSlot(1))])) => *l,
+            _ => return Ok(None),
+        };
+        let Some(index) = catalog.positive_key_index(table, slot.0)? else {
+            return Ok(None);
+        };
+        let fields = match comparison.kind() {
+            Kind::And(parts) => parts.as_slice(),
+            _ => std::slice::from_ref(comparison),
+        };
+        let Some(checks) = fields
+            .iter()
+            .map(|p| rebind(p, width, keys))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        let already_sorted = matches!(&plan.root,Node::Sort { keys: order,.. } if order.len()==keys
+            && order.iter().enumerate().all(|(i,k)| k.slot.0==i && !k.descending && !k.nulls_first));
+        let sorted = already_sorted
+            || !catalog.hash_aggregation_enabled()
+            || (n > 1 && catalog.sort_enabled());
+        Ok(Some(Path {
+            index,
+            checks,
+            sorted,
+            already_sorted,
+            width,
+        }))
+    }
+}
+
+impl<I> Path<I> {
+    pub(super) fn apply<T>(
+        self,
+        outer: Node<T, I>,
+        inner: Inner<T, I>,
+        spec: &mut crate::lower::ProjectionSpec<'_>,
+        key: &Expr,
+    ) -> Result<Node<T, I>, Unsupported> {
+        let Node::Scan { table, .. } = outer else {
+            return Err(Unsupported);
+        };
+        let Inner::Query(plan) = inner else {
+            return Err(Unsupported);
+        };
+        let width = plan.output.len();
+        let layout = Arc::new(plan.output);
+        let keys = (0..width)
+            .map(|i| SortKey {
+                slot: InputSlot(i),
+                descending: false,
+                nulls_first: false,
+                comparison: Default::default(),
+            })
+            .collect::<Vec<_>>();
+        let mut input = plan.root;
+        if self.sorted {
+            if !self.already_sorted {
+                input = Node::Sort {
+                    input: Box::new(input),
+                    keys: keys.clone(),
+                    input_layout: layout.clone(),
+                    presorted: 0,
+                    window_order: false,
+                };
+            }
+            input = Node::Distinct {
+                input: Box::new(input),
+                keys,
+                input_layout: layout,
+            };
+            if let [order] = spec.order.as_slice() {
+                let expr = match &order.expression {
+                    Expr::OutputRef { index, .. } => {
+                        spec.projection.get(index.0).map(|t| &t.expression)
+                    }
+                    e => Some(e),
+                };
+                if !order.descending
+                    && !order.nulls_first
+                    && expr == Some(key)
+                    && spec.group_keys.is_empty()
+                    && !spec.distinct
+                {
+                    spec.input_order = vec![0];
+                }
+            }
+        } else {
+            input = Node::Aggregate {
+                hashed: true,
+                input: Box::new(input),
+                input_layout: layout,
+                keys,
+                sets: Vec::new(),
+                expressions: (0..width)
+                    .map(|i| AggregateExpr::GroupKey(InputSlot(i)))
+                    .collect(),
+            };
+        }
+        let join = Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+            outer: Box::new(input),
+            inner: IndexProbe {
+                table,
+                index: self.index,
+            },
+            outer_slot: InputSlot(0),
+            suffix: None,
+            condition: JoinCondition {
+                reuse: InnerReuse::Scan,
+                on_probes: Vec::new(),
+                lateral: false,
+                parent_width: 0,
+                predicates: self.checks,
+                output: JoinOutput::Matches,
+                left_nulls: None,
+            },
+        });
+        Ok(Node::Projection {
+            input: Box::new(join),
+            expressions: Projection::Expressions {
+                items: (width..width + self.width)
+                    .map(|i| ProjectionItem::Forward(InputSlot(i)))
+                    .collect(),
+                memo_slots: 0,
+            },
+        })
+    }
+}

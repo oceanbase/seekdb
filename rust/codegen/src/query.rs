@@ -23,6 +23,7 @@ mod window_join;
 mod extrema;
 mod anti;
 mod joined_membership;
+mod values_join;
 mod computed_semi;
 mod correlated_semi;
 mod parameterized;
@@ -1363,6 +1364,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
         LogicalPlan::SubqueryFilter { outer, inner, predicates, test, negated } => {
+            let values = if !negated && predicates.is_empty() {
+                values_join::estimate(catalog, &outer, &inner, &test)?
+            } else { None };
             let merge = joined_membership::prefer_merge(catalog, &inner)?;
             let merge_outer = !negated && predicates.is_empty()
                 && matches!(&*test, optimizer::SubqueryTest::Quantified { any: false, .. })
@@ -1412,6 +1416,19 @@ fn generate_input<'sql, C: PlanCatalog>(
                 anti::projected(catalog, &columns, &slots, &mut outer, &mut inner, &test, &mut lowering, merge)?
             } else { None };
             let (mut predicates, mut physical) = lowering.subquery(&inner.slots, &predicates, &test)?;
+            if let Some(estimate) = values {
+                if let Some(path) = estimate.choose(catalog, &outer, &inner, &physical, slots[0].len())? {
+                    let optimizer::SubqueryTest::Quantified { left, .. } = &test else { return Err(Unsupported.into()) };
+                    let key = match left {
+                        query::Expr::Row(fields) => fields.first().ok_or(Unsupported)?,
+                        e => e,
+                    };
+                    let root = path.apply(outer, inner.source, &mut spec, key)?;
+                    let mut plan = lower::project_query(spec, lowering, root, limit)?;
+                    plan.parameter_types.extend(parameters);
+                    return Ok((plan, ColumnOrigins::Relations(origins)));
+                }
+            }
             if catalog.join_methods().hash && !negated && predicates.is_empty() {
                 if let (optimizer::SubqueryTest::Quantified { left, operator, right, any: true },
                     executor::plan::SubqueryTest::Quantified { floating, .. }, Inner::Query(plan))
