@@ -316,7 +316,7 @@ pub(in crate::session::explain) struct OnProbe {
 
 impl OnProbe {
     pub(super) fn capture(
-        resolver: catalog::Resolver<'_, '_>, q: &Query<'_>, conditions: &[Predicate],
+        resolver: catalog::Resolver<'_, '_>, parent: Option<&Query<'_>>, q: &Query<'_>, conditions: &[Predicate],
     ) -> Option<Self> {
         let [Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. }] =
             conditions else { return None };
@@ -332,8 +332,8 @@ impl OnProbe {
         }).collect::<Option<_>>()?;
         Some(Self {
             range: Range::new(entry)?,
-            subject: resolver.plan_term(None, q, left, true).ok()?,
-            local: resolver.plan_term(None, q, left, false).ok(),
+            subject: resolver.plan_term(parent, q, left, true).ok()?,
+            local: resolver.plan_term(parent, q, left, false).ok(),
             key: child.projection.first().and_then(|col|
                 resolver.plan_term(None, child, &col.expression, true).ok()),
             filters,

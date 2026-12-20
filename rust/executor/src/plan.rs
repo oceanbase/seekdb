@@ -288,6 +288,8 @@ pub struct IndexProbe<T, I> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum JoinOutput {
     Matches,
+    /// Emit the outer row alone on its first qualifying match.
+    Semi,
     PreserveLeft { null_width: usize },
     Anti,
 }

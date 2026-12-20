@@ -48,6 +48,11 @@ where
                     row.extend(right);
                     if accept(&row)? {
                         unmatched = false;
+                        if output == JoinOutput::Semi {
+                            inner = None;
+                            reservation.resize(0)?;
+                            return Ok(Some(vec![std::mem::take(&mut held)]));
+                        }
                         if output == JoinOutput::Anti {
                             inner = None;
                             break;
@@ -78,7 +83,7 @@ where
         }
         held = rows.pop().unwrap();
         let key = slot.map(|slot| held.get(slot.0).ok_or(Error::MissingInput)).transpose()?;
-        unmatched = output != JoinOutput::Matches;
+        unmatched = matches!(output, JoinOutput::Anti | JoinOutput::PreserveLeft { .. });
         if key.is_some_and(ScalarValue::is_null) {
             continue;
         }

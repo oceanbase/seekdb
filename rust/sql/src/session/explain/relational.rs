@@ -204,6 +204,7 @@ pub(super) enum Terms {
     },
     RowFilter(quantified::RowFilter),
     Exists(exists::Labels),
+    NestedExists([Range; 2], membership::OnProbe),
     PairMembership(pair_membership::Labels),
     JoinedMembership(joined_membership::Labels),
     ComputedSemi(computed_semi::Labels),
@@ -516,7 +517,7 @@ impl Terms {
                     inner.extend(extra);
                 }
                 Some(Self::Left {
-                    probe: membership::OnProbe::capture(resolver, q, conditions),
+                    probe: membership::OnProbe::capture(resolver, None, q, conditions),
                     left,
                     right,
                     condition,
@@ -628,6 +629,11 @@ impl Terms {
                 }
                 match q.filter.as_slice() {
                     [Predicate::Exists { negated, .. }] => {
+                        if !negated {
+                            if let Some(probe) = membership::OnProbe::capture(resolver, Some(q), child, &child.filter) {
+                                return Some(Self::NestedExists([left, right], probe));
+                            }
+                        }
                         if let Some(labels) = exists::Labels::capture(resolver,q,child,*negated) {
                             return Some(Self::Exists(labels));
                         }
@@ -1024,6 +1030,20 @@ impl Terms {
                 }
             }
             Self::RowFilter(labels) => return labels.render(access,node),
+            Self::NestedExists([left, right], probe) => {
+                let Node::Join { outer, inner: Inner::Table(rhs), condition,
+                    method: plan::JoinMethod::NestedLoop { probe: None } } = node else { return None };
+                if condition.output != plan::JoinOutput::Semi || condition.reuse != InnerReuse::Materialize
+                    || condition.predicates.len() != 1 { return None; }
+                let mut subplan = Vec::new();
+                let filter = probe.render(access, condition, &mut subplan)?;
+                lines.push("Nested Loop Semi Join".into());
+                lines.push(format!("  Join Filter: {filter}"));
+                lines.push(format!("  ->  {}", left.path(access, outer, false)?));
+                lines.push("  ->  Materialize".into());
+                lines.push(format!("        ->  {}", right.scan(access, rhs, false)?));
+                lines.extend(subplan.into_iter().map(|s| format!("  {s}")));
+            }
             Self::Exists(labels) => return labels.render(access, node),
             Self::PairMembership(labels) => return labels.render(access, node),
             Self::JoinedMembership(labels) => return labels.render(access, node),

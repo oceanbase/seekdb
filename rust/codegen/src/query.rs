@@ -1328,7 +1328,18 @@ fn generate_input<'sql, C: PlanCatalog>(
                     }
                 }
                 let apply = |input, probes| PhysicalNode::ScalarApply { outer: Box::new(input), probes };
-                root = if let (Some(cost), [filter], [columns]) = (estimate, filters.as_slice(), slots.as_slice()) {
+                let nested = if parents.is_empty() && semi == Some(0) && filters.len() == 1 && unlocked
+                    && matches!(root, PhysicalNode::Scan { .. }) && catalog.join_methods().nested_loop
+                {
+                    computed_semi::nested(&mut plans)
+                } else { None };
+                root = if let Some((inner, condition)) = nested {
+                    filters.clear();
+                    PhysicalNode::Join {
+                        outer: Box::new(root), inner: Inner::Table(inner), condition,
+                        method: executor::plan::JoinMethod::NestedLoop { probe: None },
+                    }
+                } else if let (Some(cost), [filter], [columns]) = (estimate, filters.as_slice(), slots.as_slice()) {
                     let predicate = lower.predicate(filter)?;
                     filters.clear();
                     match computed_semi::prepare(catalog, cost, columns.len(), &mut plans, &predicate)? {

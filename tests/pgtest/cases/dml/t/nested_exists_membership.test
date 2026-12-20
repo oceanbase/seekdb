@@ -1,0 +1,18 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE lhs(k int not null,v int not null);
+CREATE TEMP TABLE rhs(k int not null,v int not null);
+CREATE TEMP TABLE lookup(k int, v int);
+INSERT INTO lhs VALUES(1,1),(2,2),(3,1);
+INSERT INTO rhs VALUES(1,2),(4,1),(2,2);
+INSERT INTO lookup VALUES(1,1),(2,2),(NULL,2);
+INSERT INTO lookup VALUES(1,1),(1,1),(2,NULL);
+insert into lhs values(1,5),(9,2);
+insert into rhs values(3,1),(3,1),(3,1);
+explain (costs off) select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v));
+select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v)) order by k,v;
+select * from lhs a where not exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v)) order by k,v;
+select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v) limit 0);
+delete from rhs;
+select * from lhs a where exists (select 1 from rhs b where a.k in (select c.k from lookup c where c.v=b.v));
+rollback;

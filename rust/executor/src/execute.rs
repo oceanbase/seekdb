@@ -748,7 +748,7 @@ fn instantiate_node<R: StatementReader>(
                     let null_width = match condition.output {
                         crate::plan::JoinOutput::PreserveLeft { null_width } => Some(null_width),
                         crate::plan::JoinOutput::Matches => None,
-                        crate::plan::JoinOutput::Anti => return Err(R::invalid_row()),
+                        crate::plan::JoinOutput::Anti | crate::plan::JoinOutput::Semi => return Err(R::invalid_row()),
                     };
                     return crate::nested_loop::preserve_right(child, || {
                         control.check()?;

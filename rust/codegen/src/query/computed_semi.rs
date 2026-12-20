@@ -252,3 +252,34 @@ pub(super) fn prepare<C: PlanCatalog>(
         test,
     }))
 }
+
+/// EXISTS over a table filtered by a nested array probe. BindOuter already
+/// put the parent before the local row, the same layout used by JOIN ON.
+/// Buffer only the table. The dependent probe remains lazy per candidate.
+pub(super) fn nested<T, I>(
+    plans: &mut Vec<ScalarProbe<T, I>>,
+) -> Option<(T, executor::plan::JoinCondition<T, I>)> {
+    use executor::plan::{InnerReuse, JoinCondition, JoinOutput, ProbeKind};
+    let [ScalarProbe { input, kind: ProbeKind::Exists, independent: false }] = &mut plans[..]
+        else { return None };
+    let Node::Projection { input, expressions: Projection::Expressions { items, .. } } = input
+        else { return None };
+    if !matches!(items.as_slice(), [ProjectionItem::Constant(_)]) { return None; }
+    let Node::Filter { input, predicates } = input.as_mut() else { return None };
+    let [test] = predicates.as_slice() else { return None };
+    let Kind::Truth(test) = test.kind() else { return None };
+    let Kind::ArrayAccess { membership: true, array, .. } = test.kind() else { return None };
+    array.input_slot()?;
+    let Node::ScalarApply { outer, probes } = input.as_mut() else { return None };
+    if !matches!(probes.as_slice(), [ScalarProbe { kind: ProbeKind::Array(_), .. }]) { return None; }
+    let Node::BindOuter { input } = outer.as_mut() else { return None };
+    if !matches!(**input, Node::Scan { access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)), .. }) {
+        return None;
+    }
+    let Node::Scan { table, .. } = std::mem::replace(input.as_mut(), Node::OneRow) else { unreachable!() };
+    Some((table, JoinCondition {
+        reuse: InnerReuse::Materialize, on_probes: std::mem::take(probes),
+        lateral: false, parent_width: 0, predicates: std::mem::take(predicates),
+        output: JoinOutput::Semi, left_nulls: None,
+    }))
+}
