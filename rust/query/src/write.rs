@@ -18,25 +18,35 @@ use ::sql_types::SqlType;
 pub enum AssignmentValue {
     Default,
     Scalar(Expr),
-    /// Ordered subscript/value pairs for one target. Preserving the rest
-    /// of the array is part of the write, not a user SELECT reference.
-    ArrayElements(Vec<[Expr; 2]>),
+    /// Preserve unassigned fields and elements without adding SELECT references.
+    Partial(Vec<sql_types::postgres::PartialAssignment<Expr>>),
 }
 
 impl AssignmentValue {
-    pub fn expressions(&self) -> &[Expr] {
+    pub fn expressions(&self) -> Vec<&Expr> {
+        use sql_types::postgres::AssignmentStep;
         match self {
-            Self::Default => &[],
-            Self::Scalar(expr) => std::slice::from_ref(expr),
-            Self::ArrayElements(changes) => changes.as_flattened(),
+            Self::Default => Vec::new(),
+            Self::Scalar(expr) => vec![expr],
+            Self::Partial(changes) => changes.iter().flat_map(|change| {
+                change.path.iter().filter_map(|step| match step {
+                    AssignmentStep::Element { index, .. } => Some(index),
+                    AssignmentStep::Field { .. } => None,
+                }).chain(std::iter::once(&change.value))
+            }).collect(),
         }
     }
-
-    pub fn expressions_mut(&mut self) -> &mut [Expr] {
+    pub fn expressions_mut(&mut self) -> Vec<&mut Expr> {
+        use sql_types::postgres::AssignmentStep;
         match self {
-            Self::Default => &mut [],
-            Self::Scalar(expr) => std::slice::from_mut(expr),
-            Self::ArrayElements(changes) => changes.as_flattened_mut(),
+            Self::Default => Vec::new(),
+            Self::Scalar(expr) => vec![expr],
+            Self::Partial(changes) => changes.iter_mut().flat_map(|change| {
+                change.path.iter_mut().filter_map(|step| match step {
+                    AssignmentStep::Element { index, .. } => Some(index),
+                    AssignmentStep::Field { .. } => None,
+                }).chain(std::iter::once(&mut change.value))
+            }).collect(),
         }
     }
 }

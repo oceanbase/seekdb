@@ -940,7 +940,11 @@ impl Node {
                     };
                     for column in &mut columns {
                         if column.kind == Kind::ArrayTarget {
-                            project(&mut column.children[1]);
+                            for key in &mut column.children[1..] {
+                                if key.kind != Kind::Ident {
+                                    project(key);
+                                }
+                            }
                         }
                     }
                     let mut rows = values.into_children();

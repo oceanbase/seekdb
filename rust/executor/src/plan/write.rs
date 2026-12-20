@@ -20,10 +20,7 @@ use super::PrimaryKeySelection;
 #[derive(Clone)]
 pub enum WriteValue {
     Expression(Arc<PhysicalExpr>),
-    ArrayElements {
-        ty: sql_types::Oid,
-        changes: Vec<[Arc<PhysicalExpr>; 2]>,
-    },
+    Partial(Vec<sql_types::postgres::PartialAssignment<Arc<PhysicalExpr>>>),
     NextValue,
 }
 

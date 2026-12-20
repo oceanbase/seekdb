@@ -14,6 +14,8 @@
 
 //! Stable identities for the built-in scalar subset shared with the catalog.
 
+mod assignment;
+pub use assignment::{AssignmentStep, PartialAssignment};
 pub mod time;
 pub mod interval;
 pub mod integer;

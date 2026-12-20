@@ -292,8 +292,10 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
     let Some(explicit_columns) = columns
         .iter()
         .map(|column| {
-            let (column, subscript) = Subscript::split(column);
-            let [name] = column.column_path()? else { return None };
+            let (column, subscript) = Subscript::split(column, context.catalog_types);
+            let path = column.column_path()?;
+            if path.len() != 1 && subscript.is_none() { return None; }
+            let name = path.first()?;
             let valid = context.catalog_types || ordinary_identifier(name.as_text()) || unicode_identifier(name.as_text());
             (valid && !name.as_text().starts_with(b"__")).then_some((name, subscript))
         })
@@ -336,7 +338,7 @@ pub(crate) fn bind_insert<'sql, C: BindingCatalog>(
                         }
                         LookupError::UnknownColumn(name.to_vec(), ColumnScope::FieldList, None).into()
                     })?;
-                // Only element assignments may repeat a target column.
+                // Only partial assignments may repeat a target column.
                 let partial = subscript.is_some();
                 if let Some(previous) = seen.insert(column.id, partial) {
                     if !previous || !partial {

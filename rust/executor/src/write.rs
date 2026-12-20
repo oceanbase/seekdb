@@ -69,13 +69,12 @@ fn evaluate_assignment<W: StatementWriter>(
     match &assignment.value {
         WriteValue::NextValue => writer.next_value(storage, assignment.slot.0),
         WriteValue::Expression(value) => Ok(evaluate(value)?),
-        WriteValue::ArrayElements { ty, changes } => {
+        WriteValue::Partial(changes) => {
             let base = match before {
                 Some(row) => row.values().get(assignment.slot.0).ok_or(Error::InvalidProgram)?,
                 None => &ScalarValue::NULL,
             };
-            let edits = changes.iter().map(|[key, value]| Ok((evaluate(key)?, evaluate(value)?)));
-            Ok(scalar::assign_array(base, *ty, W::MAX_ROW_BYTES, edits)?)
+            Ok(scalar::record::assign(base, changes, W::MAX_ROW_BYTES, |expr| evaluate(expr))?)
         }
     }
 }

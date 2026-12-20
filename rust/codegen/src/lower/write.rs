@@ -143,18 +143,20 @@ fn lower(
     let column = &columns[slot];
     let value = match assignment.value {
         AssignmentValue::Default => lower_default(lowering, column)?,
-        AssignmentValue::ArrayElements(elements) => {
-            // Apply all edits to the base container. The relation checks
-            // the declared domain once on the final row image.
-            let ty = assignment.target_type.base_type().oid();
-            let element = ty.array_element().ok_or(LoweringError::Unsupported)?;
-            let changes = elements.into_iter().map(|[key, value]| {
-                Ok([
-                    lowering.assignment(&key, sql_types::Oid::INT4.sql_type())?,
-                    lowering.assignment(&value, element.sql_type())?,
-                ])
-            }).collect::<Result<Vec<_>, LoweringError>>()?;
-            WriteValue::ArrayElements { ty, changes }
+        AssignmentValue::Partial(edits) => {
+            use sql_types::postgres::{AssignmentStep, PartialAssignment};
+            let changes = edits.into_iter().map(|edit| {
+                let path = edit.path.into_iter().map(|step| Ok(match step {
+                    AssignmentStep::Field { slot, fields } => AssignmentStep::Field { slot, fields },
+                    AssignmentStep::Element { array, index } => AssignmentStep::Element {
+                        array,
+                        index: lowering.assignment(&index, sql_types::Oid::INT4.sql_type())?,
+                    },
+                })).collect::<Result<_, LoweringError>>()?;
+                let value = lowering.assignment(&edit.value, edit.target.base_type().clone())?;
+                Ok(PartialAssignment { path, target: edit.target, value })
+            }).collect::<Result<_, LoweringError>>()?;
+            WriteValue::Partial(changes)
         }
         AssignmentValue::Scalar(expr) => WriteValue::Expression(column.assignment(lowering, &expr, assignment.target_type)?),
     };

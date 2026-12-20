@@ -61,6 +61,77 @@ pub fn field(value: ScalarValue, slot: usize, ty: SqlType) -> Result<ScalarValue
     )
 }
 
+/// Evaluate all expressions against the original tuple, but apply edits
+/// in source order. A later path may traverse a record created by an
+/// earlier one. Unwind iteratively even for deeply nested SQL targets.
+pub fn assign<E>(
+    base: &ScalarValue,
+    changes: &[sql_types::postgres::PartialAssignment<E>],
+    max_bytes: usize,
+    evaluate: impl Fn(&E) -> Result<ScalarValue, Error>,
+) -> Result<ScalarValue, Error> {
+    use sql_types::postgres::AssignmentStep::{Element, Field};
+    if let Some([Element { array, .. }]) = changes.first().map(|c| c.path.as_slice()) {
+        if changes.iter().all(|c| matches!(c.path.as_slice(), [Element { array: ty, .. }] if ty == array)) {
+            let edits = changes.iter().map(|change| {
+                let Element { index, .. } = &change.path[0] else { return Err(Error::InvalidProgram) };
+                Ok((evaluate(index)?, evaluate(&change.value)?))
+            });
+            return postgres::assign_array(base, *array, max_bytes, edits);
+        }
+    }
+
+    enum Parent<'a> {
+        Record(Vec<ScalarValue>, &'a [SqlType], usize),
+        Array(ScalarValue, Oid, ScalarValue),
+    }
+    let mut current = base.clone();
+    let mut parents = Vec::new();
+    for change in changes {
+        for (level, step) in change.path.iter().enumerate() {
+            match step {
+                Field { slot, fields } => {
+                    let mut values = if let Some(bytes) = current.as_bytes()? {
+                        let fields_text = parse(bytes)?;
+                        if fields_text.len() != fields.len() { return Err(Error::InvalidText); }
+                        fields_text.into_iter().zip(fields).map(|(raw, ty)| {
+                            decode(raw, ty.base_type().clone())
+                        }).collect::<Result<Vec<_>, _>>()?
+                    } else {
+                        vec![ScalarValue::NULL; fields.len()]
+                    };
+                    let field = values.get_mut(*slot).ok_or(Error::InvalidProgram)?;
+                    current = std::mem::replace(field, ScalarValue::NULL);
+                    parents.push(Parent::Record(values, fields, *slot));
+                }
+                Element { array, index } => {
+                    let key = evaluate(index)?;
+                    let child = if level + 1 == change.path.len() {
+                        ScalarValue::NULL
+                    } else {
+                        postgres::array_access(*array, &current, &key, false)?
+                    };
+                    parents.push(Parent::Array(current, *array, key));
+                    current = child;
+                }
+            }
+        }
+        current = evaluate(&change.value)?;
+        while let Some(parent) = parents.pop() {
+            current = match parent {
+                Parent::Record(mut values, fields, slot) => {
+                    values[slot] = current;
+                    construct(values, fields)?
+                }
+                Parent::Array(value, array, key) => postgres::assign_array(
+                    &value, array, max_bytes, std::iter::once(Ok((key, current))),
+                )?,
+            };
+        }
+    }
+    Ok(current)
+}
+
 pub fn normalize(value: &ScalarValue, types: &[SqlType]) -> Result<ScalarValue, Error> {
     if value.is_null() {
         return Ok(ScalarValue::NULL);
