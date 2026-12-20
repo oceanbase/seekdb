@@ -1214,7 +1214,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
-        LogicalPlan::SubqueryFilter { outer, inner, predicates, test } => {
+        LogicalPlan::SubqueryFilter { outer, inner, predicates, test, negated } => {
             let mut parameters = Default::default();
             let mut outer = *outer;
             let target = take_lock(&mut outer);
@@ -1230,7 +1230,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             let inner = input(*inner, &[], &[], &[], catalog, &mut parameters)?;
             let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let mut test = *test;
-            let anti = anti::method(catalog.join_methods(), &columns, &slots, &inner, &predicates, &mut test);
+            let anti = anti::method(catalog.join_methods(), &columns, &slots, &inner, &predicates, &mut test, negated);
             let (mut predicates, mut physical) = lowering.subquery(&inner.slots, &predicates, &test)?;
             if let (optimizer::SubqueryTest::Quantified {
                 left, right, operator: query::ComparisonOperator::UserComparison(oid), any: true,
@@ -1248,14 +1248,27 @@ fn generate_input<'sql, C: PlanCatalog>(
                     }
                 }
             }
+            if negated && anti.is_none() {
+                // NOT (x op ANY S) is (NOT (x op y)) ALL S. Negate
+                // each comparison, preserving UNKNOWN for nullable keys.
+                let executor::plan::SubqueryTest::Quantified { comparison, any, .. } = &mut physical
+                    else { return Err(Unsupported.into()) };
+                *comparison = scalar::PhysicalExpr::try_new(
+                    scalar::PhysicalExprKind::Not(comparison.clone()), sql_types::Oid::BOOL.sql_type(),
+                ).map_err(|_| Unsupported)?;
+                *any = !*any;
+            }
             let test = physical;
             let root = if let Some(method) = anti {
                 let executor::plan::SubqueryTest::Quantified {comparison,..}=test else {return Err(Unsupported.into())};
                 predicates.push(comparison);
+                let reuse = if matches!(method, executor::plan::JoinMethod::NestedLoop { .. }) {
+                    executor::plan::InnerReuse::Materialize
+                } else { executor::plan::InnerReuse::Scan };
                 PhysicalNode::Join {
                     outer: Box::new(outer), inner:inner.source, method,
                     condition: executor::plan::JoinCondition {
-                        reuse:executor::plan::InnerReuse::Scan,on_probes:Vec::new(),lateral:false,parent_width:0,
+                        reuse,on_probes:Vec::new(),lateral:false,parent_width:0,
                         predicates,output:executor::plan::JoinOutput::Anti,left_nulls:None,
                     },
                 }

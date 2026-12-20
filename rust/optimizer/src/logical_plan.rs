@@ -83,6 +83,7 @@ pub enum LogicalPlan<'sql> {
         probes: Vec<(usize, ScalarProbe<'sql>)>,
     },
     SubqueryFilter {
+        negated: bool,
         outer: Box<Self>,
         inner: Box<Self>,
         predicates: Vec<Predicate>,

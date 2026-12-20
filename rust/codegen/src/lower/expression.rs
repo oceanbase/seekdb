@@ -124,18 +124,47 @@ impl<'a> Lowering<'a> {
                 // The binder verifies a common comparison routine across fields.
                 // Combine nullable booleans before ANY/ALL examines each inner row.
                 if fields.len() != left.len() { return Err(LoweringError::Unsupported); }
-                let mut pairs = Vec::with_capacity(fields.len());
-                for (lhs, field) in left.into_iter().zip(fields) {
-                    let rhs = self.expression(field)?;
-                    let cmp = self.compare(*operator, ComparisonType::Value, lhs, rhs)?;
-                    pairs.push(Self::build(cmp, Oid::BOOL.sql_type())?);
-                }
-                let kind = match operator.operation() {
-                    Some(query::Comparison::Eq) => PhysicalExprKind::And(pairs),
-                    Some(query::Comparison::Ne) => PhysicalExprKind::Or(pairs),
+                use query::Comparison::{Eq, Ne, Lt, Le, Gt, Ge};
+                let comparison = match operator.operation() {
+                    Some(op @ (Eq | Ne)) => {
+                        let mut pairs = Vec::with_capacity(fields.len());
+                        for (lhs, field) in left.into_iter().zip(fields) {
+                            let rhs = self.expression(field)?;
+                            let cmp = self.compare(*operator, ComparisonType::Value, lhs, rhs)?;
+                            pairs.push(Self::build(cmp, Oid::BOOL.sql_type())?);
+                        }
+                        let kind = if op == Eq { PhysicalExprKind::And(pairs) } else { PhysicalExprKind::Or(pairs) };
+                        Self::build(kind, Oid::BOOL.sql_type())?
+                    }
+                    Some(op @ (Lt | Le | Gt | Ge)) if crate::access::key_comparison(*operator) == Some(op) => {
+                        // Only equal, non-null leading fields pass control
+                        // to the next field. In particular, NULL in a later
+                        // column cannot change an already decided ordering.
+                        let mut tail = None;
+                        for (lhs, field) in left.into_iter().zip(fields).rev() {
+                            let rhs = self.expression(field)?;
+                            for term in [&lhs, &rhs] {
+                                if term.input_slot().is_none() || !term.result_type().is_signed_integer() {
+                                    return Err(LoweringError::Unsupported);
+                                }
+                            }
+                            let compare = |test| Self::build(
+                                PhysicalExprKind::NativeCompare(test, None, lhs.clone(), rhs.clone()),
+                                Oid::BOOL.sql_type(),
+                            );
+                            let current = compare(op)?;
+                            tail = Some(match tail {
+                                None => current,
+                                Some(next) => Self::build(PhysicalExprKind::Case {
+                                    selector: None, arms: vec![(compare(Eq)?, next)],
+                                    otherwise: Some(current), text_type: None,
+                                }, Oid::BOOL.sql_type())?,
+                            });
+                        }
+                        tail.ok_or(LoweringError::Unsupported)?
+                    }
                     _ => return Err(LoweringError::Unsupported),
                 };
-                let comparison = Self::build(kind, Oid::BOOL.sql_type())?;
                 SubqueryTest::Quantified { comparison, any: *any, text: None, membership: None }
             }
             optimizer::SubqueryTest::Quantified { operator, right, left: lhs, any } => {

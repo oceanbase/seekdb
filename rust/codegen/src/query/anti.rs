@@ -59,6 +59,7 @@ pub(super) fn method<T, I>(
     inner: &Input<T, I>,
     predicates: &[Predicate],
     test: &mut SubqueryTest,
+    negated: bool,
 ) -> Option<JoinMethod> {
     let SubqueryTest::Quantified {
         left,
@@ -72,7 +73,9 @@ pub(super) fn method<T, I>(
     let [layout] = slots else {
         return None;
     };
-    if *any || access::key_comparison(*operator)!=Some(Comparison::Ne)
+    let op = access::key_comparison(*operator)?;
+    let ordered = negated && *any && matches!(op, Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge);
+    if !(ordered || (!negated && !*any && op == Comparison::Ne))
         || !matches!(inner.source,Inner::Table(_)) || fields(left).len()!=fields(right).len()
         || predicates.iter().any(|p| !matches!(p,Predicate::NullTest{operand,negated:true} if fields(right).contains(operand)))
     {return None;}
@@ -86,6 +89,9 @@ pub(super) fn method<T, I>(
             ))
         })
         .collect::<Option<Vec<_>>>()?;
+    if ordered {
+        return Some(JoinMethod::NestedLoop { probe: None });
+    }
     let &(outer, inner) = keys.first()?;
     let method = if enabled.merge && (keys.len() > 1 || !enabled.hash) {
         JoinMethod::Merge { keys }

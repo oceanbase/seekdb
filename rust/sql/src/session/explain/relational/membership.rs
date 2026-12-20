@@ -19,6 +19,7 @@ use executor::plan::{JoinMethod, JoinOutput};
 use query::Comparison;
 
 pub(in crate::session::explain) struct Labels {
+    order: Option<Comparison>,
     sides: [Range; 2],
     keys: [Vec<String>; 2],
     filters: [Vec<String>; 2],
@@ -46,7 +47,14 @@ impl Labels {
                 .plan_term(None, q, &Expr::Predicate(Box::new(p.clone())), false)
                 .ok()
         };
+        let mut order = None;
         for p in &q.filter {
+            let p = if let Predicate::Not(Expr::Predicate(test)) = p {
+                let Predicate::Compare { operator, left: Expr::Row(_), right: Expr::Quantified {any:true,..}, .. } = &**test
+                    else { return None };
+                order = Some(codegen::key_comparison(*operator)?);
+                test.as_ref()
+            } else { p };
             if let Predicate::Compare {
                 left,
                 operator,
@@ -67,7 +75,7 @@ impl Labels {
                 }
                 if !keys.is_empty()
                     || codegen::key_comparison(*operator)
-                        != Some(if *any { Comparison::Eq } else { Comparison::Ne })
+                        != Some(order.unwrap_or(if *any { Comparison::Eq } else { Comparison::Ne }))
                 {
                     return None;
                 }
@@ -102,6 +110,7 @@ impl Labels {
             .map(|p| filter(child, p))
             .collect::<Option<_>>()?;
         Some(Self {
+            order,
             sides: [left, right],
             keys: [keys, columns],
             filters: [outer, inner],
@@ -197,6 +206,14 @@ impl Labels {
                     }
                 };
                 match method {
+                    JoinMethod::NestedLoop { probe: None } if condition.reuse == InnerReuse::Materialize => {
+                        let op = self.order?.symbol();
+                        lines.push("Nested Loop Anti Join".into());
+                        lines.push(format!("  Join Filter: (ROW({}) {op} ROW({}))", keys[0].join(", "), keys[1].join(", ")));
+                        scan(&mut lines, 0, "  ");
+                        lines.push("  ->  Materialize".into());
+                        scan(&mut lines, 1, "        ");
+                    }
                     JoinMethod::Merge { keys: slots } if slots.len() == terms.len() => {
                         lines.push("Merge Anti Join".into());
                         lines.push(format!("  Merge Cond: {}", and(&terms)));

@@ -668,8 +668,18 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
         return Err(Unsupported);
     }
     let mut test = None;
+    let mut negated = false;
     let mut remaining = Vec::new();
     for predicate in std::mem::take(&mut query.filter) {
+        let predicate = match predicate {
+            Predicate::Not(Expr::Predicate(p)) if matches!(&*p, Predicate::Compare {
+                left: Expr::Row(_), right: Expr::Quantified { .. }, ..
+            }) => {
+                negated = true;
+                *p
+            }
+            other => other,
+        };
         let check = match predicate {
             Predicate::Exists { query: Expr::Subquery { index: 0, .. }, negated } => {
                 // A plain EXISTS never evaluates its target list. An aggregate
@@ -738,6 +748,7 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
         source(&mut child)?
     };
     Ok(LogicalPlan::SubqueryFilter {
+        negated,
         outer: Box::new(source(query)?),
         inner: Box::new(inner),
         predicates,
