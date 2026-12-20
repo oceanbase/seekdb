@@ -396,17 +396,22 @@ pub(super) fn sql_call(
             "could not determine polymorphic type because input has type unknown").into());
     }
     let mut element = array.and_then(Oid::array_element).map(Oid::sql_type);
-    if array.is_some() || matches!(def.body, query::FunctionBody::Native { .. }) {
+    if def.args.iter().any(|ty| ty.oid() == Oid::ANYELEMENT)
+        && matches!(def.body, query::FunctionBody::SqlQuery { .. } | query::FunctionBody::Native { .. })
+    {
         for (arg, ty) in values.iter().zip(&def.args) {
             if ty.oid() == Oid::ANYELEMENT {
-                let actual = Some(arg.argument_type()).filter(|t| t.oid() != Oid::UNKNOWN)
-                    .ok_or_else(|| Diagnostic::error(SqlState::DATATYPE_MISMATCH,
-                        "could not determine polymorphic type because input has type unknown"))?;
+                let actual = arg.argument_type();
+                if actual.oid() == Oid::UNKNOWN { continue; }
                 if element.replace(actual.clone()).is_some_and(|t| t.oid() != actual.oid()) {
                     return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
                         "arguments declared anyelement are not all alike").into());
                 }
             }
+        }
+        if element.is_none() {
+            return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                "could not determine polymorphic type because input has type unknown").into());
         }
     }
     let enum_type = def.args.iter().zip(&values).filter(|(ty, _)| ty.oid() == Oid::ANYENUM)
@@ -424,6 +429,8 @@ pub(super) fn sql_call(
             } else if ty.is_domain() && v.sql_type().as_ref() != Some(ty) {
                 let base = coerce(catalog, v, ty.base_type().clone(), Coercion::Implicit)?;
                 call(Function::DomainCast(ty.oid()), vec![base], ty.clone())
+            } else if ty.oid() == Oid::ANYELEMENT && element.is_some() {
+                coerce(catalog, v, element.clone().ok_or_else(sql_error::unsupported)?, Coercion::Implicit)
             } else if ty.oid() == Oid::ANYELEMENT && v.sql_type().is_some() { Ok(v) }
             else { coerce(catalog, v, ty.clone(), Coercion::Implicit) }
         })

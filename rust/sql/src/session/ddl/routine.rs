@@ -410,12 +410,13 @@ impl Session {
             outputs.push((std::str::from_utf8(name)?.to_string(), ty));
         }
         let array_signature = args.iter().any(|ty| ty.oid() == Oid::ANYARRAY);
-        let sql_array = array_signature && !body.language_c && !body.internal && !body.plpgsql && !body.standard;
-        if array_signature && !sql_array {
+        let polymorphic_sql = (array_signature || args.iter().any(|ty| ty.oid() == Oid::ANYELEMENT))
+            && !body.language_c && !body.internal && !body.plpgsql && !body.standard;
+        if array_signature && !polymorphic_sql {
             return Err(sql_error::unsupported());
         }
         let result = match declared {
-            Some(oid @ (Oid::ANYELEMENT | Oid::ANYARRAY)) if sql_array && outputs.is_empty() => oid.sql_type(),
+            Some(oid @ (Oid::ANYELEMENT | Oid::ANYARRAY)) if polymorphic_sql && outputs.is_empty() => oid.sql_type(),
             Some(Oid::ANYELEMENT) if body.language_c && outputs.is_empty() => {
                 if !args.iter().any(|ty| ty.oid() == Oid::ANYELEMENT) {
                     return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
@@ -660,7 +661,7 @@ impl Session {
                         || p.root().as_query().is_some_and(|query| result.oid() == Oid::VOID || !query.sources().is_empty()
                         || query.projections().any(|item| item.node().contains_subquery()))
                 });
-        let value = if let Some(native) = native { native } else if sql_array {
+        let value = if let Some(native) = native { native } else if polymorphic_sql {
             // A polymorphic SQL body can only be analyzed once the call
             // supplies concrete parameter types. Check the statement syntax now.
             let parsed = crate::session::parse(body.source, self.compile_settings())?;

@@ -454,7 +454,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 let (symbol, _, def) = resolver.block_function(oid)?;
                 self.session.native_scalar(owner, resolver, &symbol, &def, element, args)
             }
-            (Block { oid, array, .. }, args) => self.session.call_block(self.access, oid, args, array,
+            (Block { oid, polymorphic, .. }, args) => self.session.call_block(self.access, oid, args, polymorphic,
                 self.checks.map(|queue| queue.borrow_mut()).as_deref_mut()),
             (ToJsonb(Some(ty)), [value]) => {
                 Ok(scalar::postgres_input(self.to_json(value, ty)?, Oid::JSONB, -1)?)
@@ -1150,8 +1150,8 @@ impl Calls<'_> {
         arguments: &[ScalarValue],
     ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, scalar::Error> {
         match (function, arguments) {
-            (SessionFunction::Block { oid, array, returns_set: true, .. }, args) => {
-                let rows = self.session.block_rows(self.access, oid, args, array).map_err(function_error)?;
+            (SessionFunction::Block { oid, polymorphic, returns_set: true, .. }, args) => {
+                let rows = self.session.block_rows(self.access, oid, args, polymorphic).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
             }
             (SessionFunction::StringToTable, [input, delimiter, rest @ ..]) => {
