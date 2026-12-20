@@ -53,6 +53,7 @@ struct GroupProjection {
 }
 
 pub(crate) struct Lowering<'a> {
+    set_width: usize,
     next_site: usize,
     grouped: Option<GroupProjection>,
     inputs: Vec<&'a [u64]>,
@@ -66,8 +67,12 @@ impl<'a> Lowering<'a> {
         Self::join(vec![columns])
     }
 
+    pub(super) fn set_output(width: usize) -> Self {
+        Self { set_width: width, ..Self::new(&[]) }
+    }
+
     pub fn join(inputs: Vec<&'a [u64]>) -> Self {
-        Self { inputs, next_site: 0, grouped: None, outer_ends: Vec::new(), scalar_ids: Vec::new(), parameter_types: BTreeMap::new() }
+        Self { inputs, set_width: 0, next_site: 0, grouped: None, outer_ends: Vec::new(), scalar_ids: Vec::new(), parameter_types: BTreeMap::new() }
     }
 
     pub(crate) fn correlated(parents: &[&'a [Vec<u64>]], local: &'a [Vec<u64>]) -> Self {
@@ -361,6 +366,8 @@ impl<'a> Lowering<'a> {
             }
         }
         let node = match expression {
+            Expr::OutputRef { index, .. } if index.0 < self.set_width =>
+                PhysicalExprKind::Input(scalar::InputSlot(index.0)),
             Expr::StatementTimestamp { utc, with_zone, precision, .. } => {
                 // A timestamptz holds an instant. Only a local timestamp includes the session offset.
                 PhysicalExprKind::StatementTimestamp { utc: *utc || *with_zone, precision: *precision }

@@ -955,6 +955,8 @@ fn generate_input<'sql, C: PlanCatalog>(
             let output =
                 spec.projection.iter().map(|t| lower::output_column(&t.expression)).collect::<Result<Vec<_>, _>>()?;
             use sql_types::query::SetOperator;
+            let convert = operator == SetOperator::UnionAll && spec.projection.iter()
+                .any(|column| !matches!(column.expression, query::Expr::OutputRef { .. }));
             let hashable = !output.is_empty() && (catalog.hash_aggregation_enabled()
                 || output.iter().any(|c| c.sql_type.oid() == sql_types::Oid::XID))
                 && output.iter().all(|c| executor::plan::hashable_group_column(&c.sql_type));
@@ -1009,11 +1011,22 @@ fn generate_input<'sql, C: PlanCatalog>(
                     };
                 }
                 if child.output_columns.len() != spec.projection.len()
-                    || state == Read && child
-                        .output_columns
-                        .iter()
-                        .zip(&spec.projection)
-                        .any(|(a, b)| !matches!(a.expression, query::Expr::Null) && a.sql_type != b.sql_type)
+                    || state == Read && child.output_columns.iter().zip(&spec.projection).enumerate()
+                        .any(|(slot, (a, b))| {
+                            // A cast above Append consumes the old type at
+                            // this slot. Validate every live branch against it.
+                            let required = if convert {
+                                let mut expr = &b.expression;
+                                while let query::Expr::Call { operands, .. } = expr {
+                                    let [input] = operands.as_ref() else { return true };
+                                    expr = input;
+                                }
+                                let query::Expr::OutputRef { index, return_type, .. } = expr else { return true };
+                                if index.0 != slot { return true; }
+                                return_type
+                            } else { &b.sql_type };
+                            !matches!(a.expression, query::Expr::Null) && &a.sql_type != required
+                        })
                 {
                     return Err(Unsupported.into());
                 }
@@ -1036,6 +1049,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 SetOperator::Union | SetOperator::UnionAll => PhysicalNode::Append { children },
                 _ => lower::set_groups(children, &output, operator, hashable)?,
             };
+            let input = if convert {
+                lower::project_set_output(&spec, input, &output)?
+            } else { input };
             Ok((
                 lower::finish_set(spec, input, output, limit, parameters)?,
                 ColumnOrigins::Relations(Vec::new()),

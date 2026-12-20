@@ -107,6 +107,16 @@ pub(crate) fn set_groups<T, I>(
     })
 }
 
+pub(crate) fn project_set_output<T, I>(
+    spec: &ProjectionSpec<'_>, input: PhysicalNode<T, I>, output: &[ColumnDesc],
+) -> Result<PhysicalNode<T, I>, LoweringError> {
+    let mut lowering = Lowering::set_output(output.len());
+    let expressions = spec.projection.iter().map(|item| lowering.expression(&item.expression))
+        .collect::<Result<_, _>>()?;
+    let expressions = super::share_projection(expressions, output)?;
+    Ok(PhysicalNode::Projection { input: Box::new(input), expressions })
+}
+
 pub(crate) fn finish_set<T, I>(
     query: ProjectionSpec<'_>,
     mut root: PhysicalNode<T, I>,

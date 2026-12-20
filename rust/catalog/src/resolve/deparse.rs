@@ -1672,6 +1672,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         }
                     }
                     let text = self.expr(input)?;
+                    if self.plan_aliases.is_some()
+                        && matches!(result.oid(), Oid::INT2 | Oid::INT8 | Oid::NUMERIC)
+                        && matches!(input, Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. })
+                    {
+                        return Ok(format!("'{text}'::{ty}"));
+                    }
                     if self.plan_aliases.is_some() && result.oid() == Oid::FLOAT8
                         && (matches!(input, Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. })
                             || matches!(input, Expr::Literal(l) if matches!(l.form, LiteralForm::Decimal | LiteralForm::Double)))

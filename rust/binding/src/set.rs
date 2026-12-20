@@ -38,10 +38,10 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     catalog: &C,
 ) -> error::Result<Option<Query<'sql>>> {
     let union = matches!(set.operator, SetOperator::Union | SetOperator::UnionAll);
-    // Keep distinct UNION branches independently plannable. Real VALUES
-    // lists and literal UNION ALL can still use the compact row storage.
+    // VALUES resolves whole columns at once. A SELECT set must retain
+    // its branches: a later input can widen a completed binary result.
     let values = union
-        && (!context.catalog_types || query.values_list() || (set.operator == SetOperator::UnionAll && query.order().len() == 0))
+        && (!context.catalog_types || query.values_list())
         && context.allow_union_values
         && !query.has_into()
         && set.operands.len() >= 2
@@ -168,6 +168,9 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
 
     if let Some(builtins) = catalog.builtins() {
         let width = projection.len();
+        let separate = set.operator == SetOperator::UnionAll && !values
+            && branches.iter().all(|branch| branch.query.set.is_none());
+        let mut boundaries = std::collections::BTreeMap::new();
         let construct = match set.operator {
             SetOperator::Intersect | SetOperator::IntersectAll => "INTERSECT",
             SetOperator::Except | SetOperator::ExceptAll => "EXCEPT",
@@ -193,7 +196,11 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                 let next = crate::overload::common_at(
                     builtins, &mut [&mut prior, inputs[row]], construct, |side| position(row - 1 + side),
                 )?;
-                if ty.sql_type != next.sql_type {
+                if separate && ty.sql_type != next.sql_type {
+                    // common_at bound the coercion to the result of the
+                    // prefix. Do not repeat it below earlier set boundaries.
+                    boundaries.entry(row).or_insert_with(|| vec![None; width])[index] = Some(prior);
+                } else if ty.sql_type != next.sql_type {
                     for expr in &mut inputs[..row] {
                         crate::overload::coerce_common(builtins, expr, &next.sql_type)?;
                     }
@@ -202,7 +209,9 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
             }
             for branch in &mut branches {
                 let input = &mut branch.query.projection[index];
-                if input.sql_type.as_ref() != Some(&ty.sql_type) {
+                if separate {
+                    input.sql_type = input.expression.sql_type();
+                } else if input.sql_type.as_ref() != Some(&ty.sql_type) {
                     // A nested VALUES node emits its cells directly.
                     if let Some(SetOperation { input: SetInput::Values { rows, .. }, .. }) = branch.query.set.as_deref_mut() {
                         for cell in rows.iter_mut().skip(index).step_by(width) {
@@ -215,6 +224,9 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
             }
             column.sql_type = Some(ty.sql_type.clone());
             column.expression = set_output(index, Some((ty.sql_type, ColumnWidth::Default)), ty.nullable);
+        }
+        if !boundaries.is_empty() {
+            branches = group_prefixes(branches, boundaries);
         }
     }
     let input = if values {
@@ -367,7 +379,16 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
     let Some(tail) = tail else {
         return Ok(None);
     };
-    Ok(Some(Query {
+    let mut query = set_query(set, projection);
+    query.order = tail.order;
+    query.limit = tail.limit;
+    query.subqueries = frame.state.subqueries.take();
+    query.common_tables = common_tables;
+    Ok(Some(query))
+}
+
+fn set_query<'sql>(set: SetOperation<'sql>, projection: Vec<TargetEntry<'sql>>) -> Query<'sql> {
+    Query {
         options: SelectOptions::default(),
         hints: crate::options::QueryHints::default(),
         lock: None,
@@ -384,12 +405,45 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
         grouping: None,
         having: Vec::new(),
         warnings: Vec::new(),
-        order: tail.order,
-        limit: tail.limit,
-        subqueries: frame.state.subqueries.take(),
-        common_tables,
+        order: Vec::new(),
+        limit: None,
+        subqueries: Vec::new(),
+        common_tables: Vec::new(),
         set: Some(Box::new(set)),
-    }))
+    }
+}
+
+// Fold only prefixes with a type boundary. Same-type runs stay flat and
+// can still use the ordinary append and predicate pushdown paths.
+fn group_prefixes<'sql>(
+    branches: Vec<SetBranch<'sql>>,
+    mut boundaries: std::collections::BTreeMap<usize, Vec<Option<Expr>>>,
+) -> Vec<SetBranch<'sql>> {
+    let mut group: Vec<SetBranch<'sql>> = Vec::new();
+    for (row, branch) in branches.into_iter().enumerate() {
+        if let Some(casts) = boundaries.remove(&row) {
+            let projection = group[0].query.projection.iter().zip(casts).enumerate()
+                .map(|(i, (column, cast))| {
+                    let expression = cast.unwrap_or_else(|| {
+                        let mut reference = column.reference(crate::OutputOrdinal(i));
+                        if let Expr::OutputRef { nullable, .. } = &mut reference {
+                            *nullable = group.iter().any(|b| b.query.projection[i].expression.nullable());
+                        }
+                        reference
+                    });
+                    TargetEntry {
+                        sql_type: expression.sql_type(), expression,
+                        source_name: column.source_name.clone(), display_name: column.display_name.clone(),
+                        original_name: None, from_star: false, explicit_alias: column.explicit_alias,
+                        parameter_template: None,
+                    }
+                }).collect();
+            let set = SetOperation { operator: SetOperator::UnionAll, input: SetInput::Compound(group) };
+            group = vec![SetBranch { query: set_query(set, projection), pull_up: false, execution: Default::default() }];
+        }
+        group.push(branch);
+    }
+    group
 }
 
 // Only these specific empty results contribute a NULL input to set inference.

@@ -30,6 +30,7 @@ enum Source {
     Subquery { alias: String, child: Box<Labels> },
     Filtered { alias: String, child: Box<Labels> },
     Result,
+    Convert(Box<Labels>),
     Empty(String),
     Set(Vec<Labels>),
 }
@@ -214,7 +215,7 @@ impl Labels {
                 }
                 let mut targets = children.first()?.targets.clone();
                 if let Some(first) = branches.iter().find(|b| b.execution != Pruned) {
-                    if matches!(children[0].source, Source::Table(..)) {
+                    if matches!(children[0].source, Source::Table(..) | Source::Result) {
                         for (target, item) in targets.iter_mut().zip(&first.query.projection) {
                             if !matches!(item.expression, query::Expr::Column(_)) {
                                 *target = format!("({target})");
@@ -222,12 +223,18 @@ impl Labels {
                         }
                     }
                 }
-                return Some(Self {
-                    verbose,
-                    targets,
-                    filters: Vec::new(),
-                    source: Source::Set(children),
-                });
+                let set_labels = Self {
+                    verbose, targets, filters: Vec::new(), source: Source::Set(children),
+                };
+                if set.operator == sql_types::query::SetOperator::UnionAll
+                    && q.projection.iter().any(|t| !matches!(t.expression, query::Expr::OutputRef { .. }))
+                {
+                    return Some(Self {
+                        verbose, targets: set_labels.targets.clone(), filters: Vec::new(),
+                        source: Source::Convert(Box::new(set_labels)),
+                    });
+                }
+                return Some(set_labels);
             }
         }
         let (source, targets, filters) = match q.relations.as_slice() {
@@ -324,8 +331,7 @@ impl Labels {
                     .projection
                     .iter()
                     .map(|item| {
-                        let term = resolver.plan_term(None, q, &item.expression, false).ok()?;
-                        Some(format!("({term})"))
+                        resolver.plan_term(None, q, &item.expression, false).ok()
                     })
                     .collect::<Option<_>>()?;
                 (Source::Result, targets, Vec::new())
@@ -407,6 +413,16 @@ impl Labels {
         } else {
             format!("{}->  ", " ".repeat(depth * 6 - 4))
         };
+        if let Source::Convert(child) = &self.source {
+            let Node::Projection { input, expressions: plan::Projection::Expressions { .. } } = node else {
+                return None;
+            };
+            lines.push(format!("{prefix}Result"));
+            if self.verbose {
+                lines.push(format!("{pad}  Output: {}", self.targets.join(", ")));
+            }
+            return child.node(access, input, depth + 1, lines);
+        }
         if let Source::Subquery { alias, child } = &self.source {
             let Node::Projection {
                 input,
