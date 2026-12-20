@@ -593,21 +593,29 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
                     }
                     input => input,
                 };
-                if !matches!(input, Expr::Subquery { index: 0, width: 1, .. }) {
+                let Expr::Subquery { index: 0, width, .. } = input else { return Err(Unsupported) };
+                if *width != child.projection.len() || *width != left.value_width() {
                     return Err(Unsupported);
                 }
-                let column = child.projection.first().ok_or(Unsupported)?;
-                *input = if projected {
-                    let ty = column.sql_type.clone().or_else(|| column.expression.sql_type()).ok_or(Unsupported)?;
-                    Expr::Column(query::ColumnRef::Column(query::Var {
-                        relation: RelationIndex(0),
-                        identity: query::ColumnIdentity::Output(query::OutputOrdinal(0)),
-                        column_type: sql_types::ColumnDesc::new(ty, column.expression.nullable()),
-                        width: column.expression.width(),
-                        generated: false,
-                    }))
+                let mut fields = Vec::with_capacity(*width);
+                for (i, column) in child.projection.iter().enumerate() {
+                    fields.push(if projected {
+                        let ty = column.sql_type.clone().or_else(|| column.expression.sql_type()).ok_or(Unsupported)?;
+                        Expr::Column(query::ColumnRef::Column(query::Var {
+                            relation: RelationIndex(0),
+                            identity: query::ColumnIdentity::Output(query::OutputOrdinal(i)),
+                            column_type: sql_types::ColumnDesc::new(ty, column.expression.nullable()),
+                            width: column.expression.width(),
+                            generated: false,
+                        }))
+                    } else {
+                        column.expression.clone()
+                    });
+                }
+                *input = if *width == 1 {
+                    fields.pop().ok_or(Unsupported)?
                 } else {
-                    column.expression.clone()
+                    Expr::Row(fields)
                 };
                 SubqueryTest::Quantified { left, operator, right, any }
             }

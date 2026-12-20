@@ -98,8 +98,10 @@ impl<'a> Lowering<'a> {
     ) -> Result<(Vec<Arc<PhysicalExpr>>, executor::plan::SubqueryTest), LoweringError> {
         use executor::plan::SubqueryTest;
         let left = match test {
-            optimizer::SubqueryTest::Quantified { left, .. } => Some(self.expression(left)?),
-            _ => None,
+            optimizer::SubqueryTest::Quantified { left: Expr::Row(fields), .. } =>
+                fields.iter().map(|field| self.expression(field)).collect::<Result<Vec<_>, _>>()?,
+            optimizer::SubqueryTest::Quantified { left, .. } => vec![self.expression(left)?],
+            _ => Vec::new(),
         };
         let outer_width = self.inputs.iter().map(|input| input.len()).sum();
         self.outer_ends.push(self.inputs.len());
@@ -112,6 +114,24 @@ impl<'a> Lowering<'a> {
         let test = match test {
             optimizer::SubqueryTest::Exists { negated } => {
                 SubqueryTest::Exists { negated: *negated, membership, local, outer_width }
+            }
+            optimizer::SubqueryTest::Quantified { operator, right: Expr::Row(fields), any, .. } => {
+                // The binder verifies a common comparison routine across fields.
+                // Combine nullable booleans before ANY/ALL examines each inner row.
+                if fields.len() != left.len() { return Err(LoweringError::Unsupported); }
+                let mut pairs = Vec::with_capacity(fields.len());
+                for (lhs, field) in left.into_iter().zip(fields) {
+                    let rhs = self.expression(field)?;
+                    let cmp = self.compare(*operator, ComparisonType::Value, lhs, rhs)?;
+                    pairs.push(Self::build(cmp, Oid::BOOL.sql_type())?);
+                }
+                let kind = match operator.operation() {
+                    Some(query::Comparison::Eq) => PhysicalExprKind::And(pairs),
+                    Some(query::Comparison::Ne) => PhysicalExprKind::Or(pairs),
+                    _ => return Err(LoweringError::Unsupported),
+                };
+                let comparison = Self::build(kind, Oid::BOOL.sql_type())?;
+                SubqueryTest::Quantified { comparison, any: *any, membership: None }
             }
             optimizer::SubqueryTest::Quantified { operator, right, left: lhs, any } => {
                 let integer = |expr: &Expr| {
@@ -132,7 +152,7 @@ impl<'a> Lowering<'a> {
                     )?,
                     _ => self.expression(right)?,
                 };
-                let left = left.ok_or(LoweringError::Unsupported)?;
+                let [left] = left.try_into().map_err(|_| LoweringError::Unsupported)?;
                 let membership = if independent {
                     let width = outer_width;
                     left.input_slot().zip(right.input_slot()).and_then(|(l, r)| {
