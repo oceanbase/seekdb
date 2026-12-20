@@ -1152,8 +1152,9 @@ impl PhysicalExpr {
         context: EvalContext<'_>,
     ) -> Result<Vec<ScalarValue>, Error> {
         let mut values = Vec::with_capacity(expressions.len());
-        Self::evaluate_projection_into(expressions.iter().enumerate().map(|(i, e)| (i, e.as_ref())),
-            slots, input, parameters, context, |_, value| { values.push(value); Ok(()) })?;
+        Self::project(expressions.iter().enumerate().map(|(i, e)| (i, e.as_ref())),
+            slots, |slot, ty| input(slot, ty).map(EvalValue::Borrowed),
+            parameters, context, |_, value| { values.push(value); Ok(()) })?;
         Ok(values)
     }
 
@@ -1161,13 +1162,26 @@ impl PhysicalExpr {
     pub fn evaluate_projection_into<'a>(
         expressions: impl Iterator<Item = (usize, &'a Self)>,
         slots: usize,
-        input: impl Fn(InputSlot, &'a SqlType) -> Result<ScalarValueView<'a>, Error>,
+        input: impl Fn(InputSlot) -> Result<&'a ScalarValue, Error>,
+        parameters: &'a [ScalarValue],
+        context: EvalContext<'_>,
+        write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        // Owned rows can contain a per-value descriptor that cannot be
+        // reconstructed from a byte view and the column type alone.
+        Self::project(expressions, slots, |slot, ty| Ok(EvalValue::Shared(input(slot)?, ty)),
+            parameters, context, write)
+    }
+
+    fn project<'a>(
+        expressions: impl Iterator<Item = (usize, &'a Self)>,
+        slots: usize,
+        input: impl Fn(InputSlot, &'a SqlType) -> Result<EvalValue<'a>, Error>,
         parameters: &'a [ScalarValue],
         context: EvalContext<'_>,
         mut write: impl FnMut(usize, ScalarValue) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let memo = (slots != 0).then(|| std::cell::RefCell::new(vec![None; slots]));
-        let input = |slot, declaration| input(slot, declaration).map(EvalValue::Borrowed);
         for (index, expression) in expressions {
             context.check_iteration(index)?;
             write(index, expression.eval(&input, parameters, context, memo.as_ref())?)?;
@@ -1777,6 +1791,9 @@ impl PhysicalExpr {
                     _ => Err(Error::TypeMismatch),
                 }
             }
+            PhysicalExprKind::Convert { input } if self.result_type.record_fields() == Some(&[])
+                && input.result_type().record_fields().is_some() =>
+                Ok(child(input)?.with_record_type(input.result_type())?),
             PhysicalExprKind::Convert { input } => Ok(conversion::convert_value(
                 &context.functions, child(input)?, input.result_type(), &self.result_type,
             )?),

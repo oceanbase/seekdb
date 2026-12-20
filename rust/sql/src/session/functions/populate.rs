@@ -32,7 +32,7 @@ fn output(value: &ScalarValue, ty: &SqlType) -> error::Result<Option<String>> {
         return Ok(None);
     }
     let oid = ty.base_type().builtin().unwrap_or(Oid::TEXT);
-    Ok(Some(scalar::postgres_text(value, oid)?))
+    Ok(Some(scalar::type_output(value, oid)?))
 }
 
 fn record(row: &[ScalarValue], fields: &Fields) -> error::Result<ScalarValue> {
@@ -134,7 +134,8 @@ impl Calls<'_> {
         args: &[ScalarValue],
         result: Option<&SqlType>,
     ) -> error::Result<ScalarValue> {
-        let (ty, fields) = self.populate_type(oid, mode, args.len() == 2, result)?;
+        let layout = args.first().and_then(ScalarValue::record_type);
+        let (ty, fields) = self.populate_type(oid, mode, args.len() == 2, layout.or(result))?;
         if let [doc] = args {
             if doc.is_null() {
                 return Ok(ScalarValue::NULL);
@@ -168,7 +169,13 @@ impl Calls<'_> {
                 }
             };
         }
-        record(&row?, &fields)
+        let value = record(&row?, &fields)?;
+        if let Some(layout) = layout {
+            return Ok(value
+                .with_record_type(layout)
+                .map_err(scalar::Error::from)?);
+        }
+        Ok(value)
     }
 
     pub(super) fn populate_rows(
@@ -183,7 +190,8 @@ impl Calls<'_> {
         } else {
             args.len() == 2
         };
-        let (ty, fields) = self.populate_type(oid, mode, binary, result)?;
+        let layout = args.first().and_then(ScalarValue::record_type);
+        let (ty, fields) = self.populate_type(oid, mode, binary, layout.or(result))?;
         let (base, doc) = match args {
             [doc] => (&ScalarValue::NULL, doc),
             [base, doc, ..] => (base, doc),
@@ -226,8 +234,17 @@ impl Calls<'_> {
                         "argument of {name} must be an array of objects"
                     )));
                 }
-                // ProjectSet packs these fields into a single composite slot.
-                self.populate_object(&ty, &fields, base, item)
+                let row = self.populate_object(&ty, &fields, base, item)?;
+                // Without a fixed descriptor ProjectSet receives a complete row
+                // value, as the individual fields can vary with each input.
+                if let Some(layout) = layout {
+                    let value = record(&row, &fields)?
+                        .with_record_type(layout)
+                        .map_err(scalar::Error::from)?;
+                    Ok(vec![value])
+                } else {
+                    Ok(row)
+                }
             })
             .collect()
     }

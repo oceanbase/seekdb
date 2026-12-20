@@ -48,7 +48,7 @@ impl Expansion {
                 let fields = if ty.is_composite() {
                     Some(eval.functions.services.composite_types(ty.oid())?)
                 } else {
-                    ty.record_fields().map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect())
+                    ty.record_fields().filter(|fields| !fields.is_empty()).map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect())
                 };
                 sets.push(SetTarget { slot, rows, fields });
             }

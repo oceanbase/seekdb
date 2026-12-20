@@ -199,7 +199,7 @@ impl<'a> Project<'a> {
         PhysicalExpr::evaluate_projection_into(
             self.computed.iter().copied(),
             memo,
-            |slot, declaration| Ok(get(slot.0)?.view(declaration)?),
+            |slot| get(slot.0),
             params,
             eval,
             |slot, value| {

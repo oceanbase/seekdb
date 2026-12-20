@@ -344,7 +344,12 @@ fn apply_common(
                 ty.and_then(|ty| ty.with_collation_oid(expected.collation_oid())).as_ref() == Some(expected)
             })
     });
+    // Different anonymous records share RECORDOID, but a single static
+    // descriptor cannot describe every row. Keep each input layout at runtime.
     let result = first.filter(|_| preserve).or_else(|| {
+        if target == Oid::RECORD {
+            return SqlType::anonymous_record(Vec::new());
+        }
         values.iter().filter_map(|v| v.try_return_type())
             .map(SqlType::base_type)
             .find(|ty| ty.oid() == target && ty.builtin().is_none())
@@ -530,7 +535,7 @@ pub(crate) fn coerce(
     }
     // Anonymous rows share RECORDOID but carry their own field layout.
     // An identical layout needs no lookup of a named composite.
-    if target.builtin() == Some(Oid::RECORD)
+    if (target.builtin() == Some(Oid::RECORD) || target.record_fields() == Some(&[]))
         && value.sql_type().is_some_and(|ty| ty.record_fields().is_some())
     {
         return Ok(value);
