@@ -2379,6 +2379,10 @@ peg::parser! {
         rule pg_type_target() -> (Option<Name>, String)
             = enabled(mode.postgres) schema:qualified_ident() "." _ name:qualified_ident() { (Some(schema), name.text) }
             / name:pg_type_alias() { (None, name) }
+        rule numeric_modifier() -> Node
+            = start:position!() n:type_modifier() end:position!() {
+                Node::new(Kind::Int, vec![]).value(n as u64).text(n.to_string()).at(start,end)
+            }
         rule type_modifier() -> i32
             = sign:("-" _ { -1 } / "+" _ { 1 })? value:$( [b'0'..=b'9']+ ) _ {?
                 std::str::from_utf8(value).ok().and_then(|s| s.parse::<i32>().ok())
@@ -2417,7 +2421,8 @@ peg::parser! {
             }
         rule pg_cast_type() -> Node
             = start:position!() target:pg_type_target()
-              parameters:("(" _ values:(type_size() ++ ("," _)) ")" _ { values })?
+              parameters:("(" _ values:(enabled(mode.postgres && target.1=="numeric")
+                v:(numeric_modifier() ++ ("," _)) { v } / v:(type_size() ++ ("," _)) { v }) ")" _ { values })?
               interval:(enabled(mode.postgres && target.1=="interval" && parameters.is_none()) r:interval_range() { r })?
               zone:(enabled(target.0.is_none() && matches!(target.1.as_str(),"time"|"timestamp")) z:pg_time_zone() { z })?
               array:(enabled(mode.postgres) "[" _ "]" _)? end:position!() {
@@ -2542,7 +2547,8 @@ peg::parser! {
             / enabled(!mode.postgres) g:geometry_type() { g }
             / national_type(false)
             / start:position!() declaration:declared_type() name:({ declaration.0 })
-            parameters:("(" _ values:(enabled(matches!(name,"char"|"varchar"|"binary"|"varbinary"|"text"|"blob"))
+            parameters:("(" _ values:(enabled(mode.postgres && name=="decimal") v:(numeric_modifier() ++ ("," _)) { v }
+                / enabled(matches!(name,"char"|"varchar"|"binary"|"varbinary"|"text"|"blob"))
                 value:string_length() { vec![value] } / enabled(name=="float") value:fractional_type_size() { vec![value] }
                 / values:(type_size() ++ ("," _)) { values }) ")" _ { values })?
             interval:(enabled(mode.postgres && parameters.is_none() && declaration.1.as_ref().is_some_and(|t|t.text.as_str()=="interval"))

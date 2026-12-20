@@ -14,10 +14,7 @@
 
 use crate::{FunctionCall, FunctionError};
 use sql_types::{postgres::routines::Arithmetic, Oid, SqlType};
-use values::{
-    decimal::{MAX_PRECISION, MAX_SCALE},
-    Decimal, DecimalError, ScalarValue, ScalarValueView,
-};
+use values::{Decimal, DecimalError, ScalarValue, ScalarValueView};
 
 fn magnitudes(call: &FunctionCall<'_>) -> Result<(i128, i128), FunctionError> {
     // The absolute value of INT64_MIN and the product of any two signed
@@ -258,7 +255,7 @@ pub(crate) fn square_root(call: &FunctionCall<'_>) -> Result<ScalarValue, Functi
             // point from the base-10000 weight, retaining the input scale.
             let (weight, _) = leading_group(value);
             let scale = numeric_scale(2 * weight + 1, value.scale());
-            let target = decimal_type(MAX_PRECISION, scale)?;
+            let target = decimal_type(1000, scale)?;
             Ok(ScalarValue::decimal(
                 value.square_root(&target).map_err(FunctionError::Decimal)?,
             )?)
@@ -305,8 +302,8 @@ fn quantize(
     if !number.is_finite() {
         return Ok(ScalarValue::decimal(number.clone())?);
     }
-    let scale = u8::try_from(places.max(0)).map_err(|_| FunctionError::IntegerDomainOutOfRange)?;
-    let target = decimal_type(MAX_PRECISION, scale)?;
+    let scale = u16::try_from(places.max(0)).map_err(|_| FunctionError::IntegerDomainOutOfRange)?;
+    let target = decimal_type(1000, scale)?;
     let value = apply(number, i64::from(places), &target).map_err(FunctionError::Decimal)?;
     Ok(ScalarValue::decimal(value)?)
 }
@@ -352,7 +349,7 @@ pub(crate) fn floor(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionErro
 }
 
 fn integer_bound(value: &Decimal, direction: i128) -> Result<ScalarValue, FunctionError> {
-    let target = decimal_type(MAX_PRECISION, 0)?;
+    let target = decimal_type(1000, 0)?;
     if !value.is_finite() {
         return Ok(ScalarValue::decimal(value.clone())?);
     }
@@ -365,8 +362,8 @@ fn integer_bound(value: &Decimal, direction: i128) -> Result<ScalarValue, Functi
     Ok(ScalarValue::decimal(whole)?)
 }
 
-fn decimal_type(precision: u8, scale: u8) -> Result<SqlType, FunctionError> {
-    SqlType::numeric(precision.into(), scale.into()).ok_or(FunctionError::Decimal(DecimalError::OutOfRange))
+fn decimal_type(precision: u16, scale: u16) -> Result<SqlType, FunctionError> {
+    SqlType::numeric(precision, scale as i16).ok_or(FunctionError::Decimal(DecimalError::OutOfRange))
 }
 
 /// Weight and value of the first nonzero base-10000 digit.
@@ -385,9 +382,9 @@ fn leading_group(value: &Decimal) -> (i32, i32) {
     (power.div_euclid(4), group)
 }
 
-fn numeric_scale(integer_digits: i32, input_scale: u8) -> u8 {
+fn numeric_scale(integer_digits: i32, input_scale: u16) -> u16 {
     // Aim for PostgreSQL's 16 significant digits within the local decimal limits.
-    (16 - integer_digits).clamp(input_scale.into(), MAX_SCALE.into()) as u8
+    (16 - integer_digits).max(i32::from(input_scale)).min(1000) as u16
 }
 
 fn numeric(
@@ -410,7 +407,7 @@ fn numeric(
     let target = match op {
         Add | Subtract | Multiply => Oid::NUMERIC.sql_type(),
         Divide | Modulo if !l.is_finite() || !r.is_finite() => Oid::NUMERIC.sql_type(),
-        Modulo => decimal_type(MAX_PRECISION, l.scale().max(r.scale()))?,
+        Modulo => decimal_type(1000, l.scale().max(r.scale()))?,
         Divide => {
             // PG estimates the quotient using the first nonzero group of
             // four digits. Equal leading groups need one more output group.
@@ -418,7 +415,7 @@ fn numeric(
             let (rw, rd) = leading_group(r);
             let weight = lw - rw - i32::from(ld <= rd);
             decimal_type(
-                MAX_PRECISION,
+                1000,
                 numeric_scale(4 * weight, l.scale().max(r.scale())),
             )?
         }

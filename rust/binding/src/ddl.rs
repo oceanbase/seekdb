@@ -294,11 +294,9 @@ pub fn bind_column_type(
         let mut column = ColumnDefinition::for_create(id, name.to_vec(), kind, size, 0, true);
         if syntax.has_precision {
             let scale = if syntax.has_scale { syntax.scale } else { 0 };
-            if syntax.argument_count > 2 || !(1..=65).contains(&syntax.precision)
-                || scale > 30 || scale > syntax.precision {
-                return Err(ColumnError::Unsupported);
-            }
-            column.sql_type=sql_types::SqlType::numeric(syntax.precision as u16,scale as i16);
+            let precision = u16::try_from(syntax.precision).map_err(|_| ColumnError::Unsupported)?;
+            let scale = i16::try_from(scale as i64).map_err(|_| ColumnError::Unsupported)?;
+            column.sql_type = Some(sql_types::SqlType::numeric(precision,scale).ok_or(ColumnError::Unsupported)?);
         }
         return Ok(column);
     }

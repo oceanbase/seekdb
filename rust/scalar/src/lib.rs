@@ -958,7 +958,7 @@ impl<T> PhysicalExprKind<T> {
                 target: target.integer_width()?,
                 overflow,
             },
-            Oid::NUMERIC if target.decimal_parts().is_some() || target.is_dynamic_numeric() => {
+            Oid::NUMERIC => {
                 Self::AssignDecimal {
                     input,
                     target: target.clone(),
@@ -1772,6 +1772,9 @@ impl PhysicalExpr {
                     OverflowPolicy::Error => values::decimal::AssignmentMode::Strict,
                     OverflowPolicy::Clamp => values::decimal::AssignmentMode::Clamp,
                 };
+                if mode == values::decimal::AssignmentMode::Strict && target.numeric_spec().is_some() {
+                    return Ok(conversion::convert_value(&context.functions, value, input.result_type(), target)?);
+                }
                 let view = value.view(input.result_type())?;
                 let source = match view {
                     ScalarValueView::Null(_) => None,

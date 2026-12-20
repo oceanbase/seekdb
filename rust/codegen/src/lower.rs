@@ -905,9 +905,7 @@ fn target_column(item: &TargetEntry<'_>) -> Result<ColumnDesc, LoweringError> {
 // A catalog declaration can be valid before its scalar kernel is installed.
 // Reject it when constructing an executable plan, even for LIMIT 0.
 fn check_declaration(declaration: &SqlType) -> Result<(), LoweringError> {
-    if !declaration.supports_value()
-        || declaration.numeric_spec().is_some() && declaration.decimal_parts().is_none()
-    {
+    if !declaration.supports_value() {
         return Err(LoweringError::Unsupported);
     }
     Ok(())

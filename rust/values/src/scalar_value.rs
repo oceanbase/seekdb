@@ -114,11 +114,7 @@ impl ScalarValue {
             // is constructed. A fixed declaration has a separate limit.
             value.scale() <= crate::decimal::MAX_SCALE
         } else {
-            declaration
-                .decimal_parts()
-                .is_some_and(|(precision, scale)| {
-                    value.scale() == scale && value.required_precision() <= precision
-                })
+            value.fits(declaration)
         };
         fits.then_some(()).ok_or(Error::TypeMismatch)
     }

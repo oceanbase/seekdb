@@ -18,9 +18,8 @@ use std::cmp::Ordering;
 use sql_types::SqlType;
 
 pub const MAX_PRECISION: u8 = SqlType::MAX_DECIMAL_PRECISION;
-// An unconstrained PostgreSQL numeric can use all coefficient digits
-// after the decimal point. Explicit DECIMAL declarations have their own limit.
-pub const MAX_SCALE: u8 = MAX_PRECISION;
+// NUMERIC stores the display scale in the low 14 bits of its header.
+pub const MAX_SCALE: u16 = 0x3fff;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DecimalError {
@@ -56,12 +55,9 @@ pub struct Assignment {
     pub warning: Option<AssignmentWarning>,
 }
 
-fn limits(target: &SqlType) -> Result<(u8, u8), DecimalError> {
+fn limits(target: &SqlType) -> Result<(u16, u16), DecimalError> {
     let spec = target.numeric_spec().ok_or(DecimalError::InvalidType)?;
-    if spec.precision > u16::from(MAX_PRECISION) || spec.scale < 0 || spec.scale > spec.precision as i16 {
-        return Err(DecimalError::InvalidType);
-    }
-    Ok((spec.precision as u8, spec.scale as u8))
+    Ok((spec.precision, spec.scale.try_into().map_err(|_| DecimalError::InvalidType)?))
 }
 
 // Declaration order is PostgreSQL's total numeric order, including NaN = NaN.
@@ -79,7 +75,7 @@ enum Class {
 pub struct Decimal {
     class: Class,
     coefficient: BigInt,
-    scale: u8,
+    scale: u16,
 }
 
 impl Decimal {
@@ -135,9 +131,9 @@ impl Decimal {
             .iter()
             .position(|&byte| byte == b'.')
             .map_or(0, |point| input.len() - point - 1);
-        let scale = u8::try_from(scale).map_err(|_| DecimalError::OutOfRange)?;
+        let scale = u16::try_from(scale).map_err(|_| DecimalError::OutOfRange)?;
         if input.len() <= usize::from(MAX_PRECISION) {
-            return Self::parse_at(input, MAX_PRECISION, scale);
+            return Self::parse_at(input, MAX_PRECISION.into(), scale);
         }
         let magnitude = input
             .strip_prefix(b"-")
@@ -204,8 +200,8 @@ impl Decimal {
 
     fn checked_coefficient(
         coefficient: BigInt,
-        precision: u8,
-        scale: u8,
+        precision: u16,
+        scale: u16,
     ) -> Result<Self, DecimalError> {
         if scale > MAX_SCALE {
             return Err(DecimalError::InvalidType);
@@ -224,14 +220,10 @@ impl Decimal {
         if target.is_dynamic_numeric() {
             return Self::from_sql_text(input);
         }
-        let (precision, scale) = limits(target)?;
-        if let Some(value) = Self::parse_special(input) {
-            return value.cast(target);
-        }
-        Self::parse_at(input, precision, scale)
+        Self::from_sql_text(input)?.cast(target)
     }
 
-    fn parse_at(input: &[u8], precision: u8, target_scale: u8) -> Result<Self, DecimalError> {
+    fn parse_at(input: &[u8], precision: u16, target_scale: u16) -> Result<Self, DecimalError> {
         if target_scale > MAX_SCALE {
             return Err(DecimalError::InvalidType);
         }
@@ -275,17 +267,25 @@ impl Decimal {
         } else {
             BigInt::from_radix_be(sign, &digits[..count], 10).ok_or(DecimalError::InvalidLiteral)?
         };
-        Self::quantize_at(coefficient, scale as u8, precision, target_scale)
+        Self::quantize_at(coefficient, scale as u16, precision, target_scale)
     }
 
     pub fn from_integer(value: i128) -> Self {
         Self { class: Class::Finite, coefficient: BigInt::from(value), scale: 0 }
     }
 
+    pub(crate) fn fits(&self, ty: &SqlType) -> bool {
+        let Some(spec) = ty.numeric_spec() else { return false };
+        let places = spec.scale.min(0).unsigned_abs();
+        self.scale == spec.scale.max(0) as u16
+            && self.coefficient.magnitude() < power(spec.precision + places).magnitude()
+            && (places == 0 || (&self.coefficient % power(places)).sign() == Sign::NoSign)
+    }
+
     pub fn required_precision(&self) -> u8 {
         let digits =
             u8::try_from(self.coefficient.magnitude().to_str_radix(10).len()).unwrap_or(u8::MAX);
-        digits.max(self.scale)
+        digits.max(u8::try_from(self.scale).unwrap_or(u8::MAX))
     }
 
     pub fn coefficient(&self) -> &BigInt {
@@ -296,14 +296,14 @@ impl Decimal {
         if bytes.len() > 28 {
             return Err(DecimalError::OutOfRange);
         }
-        Self::checked_coefficient(BigInt::from_signed_bytes_be(bytes), MAX_PRECISION, scale)
+        Self::checked_coefficient(BigInt::from_signed_bytes_be(bytes), MAX_PRECISION.into(), scale.into())
     }
 
     pub fn signed_bytes(&self) -> Vec<u8> {
         self.coefficient.to_signed_bytes_be()
     }
 
-    pub fn scale(&self) -> u8 {
+    pub fn scale(&self) -> u16 {
         self.scale
     }
 
@@ -338,6 +338,7 @@ impl Decimal {
 
     /// Return the coefficient at the requested scale, discarding extra fractional digits.
     pub fn truncated_coefficient_i64(&self, scale: u8) -> Option<i64> {
+        let scale = u16::from(scale);
         if !self.is_finite() {
             return None;
         }
@@ -377,7 +378,7 @@ impl Decimal {
         if places < -i64::from(MAX_PRECISION) {
             return Self::from_coefficient(BigInt::from(0), target);
         }
-        let divisor = power((i64::from(self.scale) - places) as u8);
+        let divisor = power((i64::from(self.scale) - places) as u16);
         Self::quantize(&self.coefficient / &divisor * divisor, self.scale, target)
     }
 
@@ -395,11 +396,11 @@ impl Decimal {
                 self.coefficient.clone(),
                 self.scale,
                 precision,
-                places as u8,
+                places as u16,
             )?
             .cast(result_type);
         }
-        let exponent = places.unsigned_abs() as u8;
+        let exponent = places.unsigned_abs() as u16;
         let integral = round_quotient(self.coefficient.clone(), &power(self.scale + exponent))
             * power(exponent);
         Self::quantize(integral, 0, result_type)
@@ -525,14 +526,14 @@ impl Decimal {
         Self::from_coefficient(coefficient, result_type)
     }
 
-    fn coefficient_at(&self, scale: u8) -> BigInt {
+    fn coefficient_at(&self, scale: u16) -> BigInt {
         debug_assert!(scale >= self.scale);
         &self.coefficient * power(scale - self.scale)
     }
 
     fn quantize(
         coefficient: BigInt,
-        scale: u8,
+        scale: u16,
         target_type: &SqlType,
     ) -> Result<Self, DecimalError> {
         // Unconstrained NUMERIC carries the actual result scale. The
@@ -555,15 +556,22 @@ impl Decimal {
                 scale,
             });
         }
+        if let Some(spec) = target_type.numeric_spec().filter(|s| s.scale < 0) {
+            let places = spec.scale.unsigned_abs();
+            let rounded = round_quotient(coefficient, &power(scale + places));
+            let mut value = Self::checked_coefficient(rounded, spec.precision, 0)?;
+            value.coefficient *= power(places);
+            return Ok(value);
+        }
         let (precision, target_scale) = limits(target_type)?;
         Self::quantize_at(coefficient, scale, precision, target_scale)
     }
 
     fn quantize_at(
         coefficient: BigInt,
-        scale: u8,
-        precision: u8,
-        target_scale: u8,
+        scale: u16,
+        precision: u16,
+        target_scale: u16,
     ) -> Result<Self, DecimalError> {
         let adjusted = match target_scale.cmp(&scale) {
             Ordering::Equal => coefficient,
@@ -581,7 +589,7 @@ pub fn assign_decimal(
     target: &SqlType,
     context: AssignmentContext,
 ) -> Assignment {
-    if target.is_dynamic_numeric() {
+    if target.is_dynamic_numeric() || target.numeric_spec().is_some() && target.decimal_parts().is_none() {
         return Assignment {
             value: input.map(|value| value.cast(target)).transpose(),
             warning: None,
@@ -599,6 +607,7 @@ pub fn assign_decimal(
             warning: None,
         };
     };
+    let scale = u16::from(scale);
     let warning = (context.warn_on_truncation
         && input.scale > scale
         && (&input.coefficient % power(input.scale - scale)).sign() != Sign::NoSign)
@@ -641,11 +650,11 @@ pub fn assign_floating_decimal(
     if exponent > MAX_NUMBER_EXPONENT {
         return Err(DecimalError::FloatingSourceOutOfRange);
     }
-    if exponent >= i16::from(precision - scale) {
+    if exponent >= precision as i16 - scale as i16 {
         return apply_assignment_mode(Err(DecimalError::OutOfRange), sign, target, mode);
     }
     let places = mantissa.len().saturating_sub(2) as i16;
-    let shift = exponent - places + i16::from(scale);
+    let shift = exponent - places + scale as i16;
     let adjusted = if shift < -places - 1 {
         BigInt::from(0)
     } else {
@@ -653,9 +662,9 @@ pub fn assign_floating_decimal(
             .fold(0_u64, |digits, byte| digits * 10 + u64::from(byte - b'0'));
         let coefficient = BigInt::from_biguint(sign, digits.into());
         if shift >= 0 {
-            coefficient * power(shift as u8)
+            coefficient * power(shift as u16)
         } else {
-            round_quotient(coefficient, &power((-shift) as u8))
+            round_quotient(coefficient, &power((-shift) as u16))
         }
     };
     apply_assignment_mode(Decimal::from_coefficient(adjusted, target), sign, target, mode)
@@ -680,7 +689,7 @@ fn apply_assignment_mode(
 #[cfg(test)]
 mod tests;
 
-fn power(scale: u8) -> BigInt {
+fn power(scale: u16) -> BigInt {
     BigInt::from(10).pow(scale.into())
 }
 
