@@ -43,6 +43,14 @@ pub(in crate::session) struct Side {
     pub conditions: Vec<String>,
 }
 
+fn scannable(r: &Relation) -> bool {
+    !r.has_descendants()
+        && !r.has_row_security()
+        && !r.is_system()
+        && r.virtual_columns().is_empty()
+        && r.leaves().iter().all(|leaf| leaf.leaf().is_ok())
+}
+
 impl Side {
     fn default_rows(&self) -> f64 {
         (10.0
@@ -61,6 +69,23 @@ impl Side {
     }
 }
 
+mod joined;
+pub(in crate::session) use joined::Joined;
+
+pub(in crate::session) enum SourceInput {
+    Scan(Side),
+    Query { plan: Arc<Joined>, key: usize },
+}
+
+impl SourceInput {
+    fn width(&self) -> usize {
+        match self {
+            Self::Scan(side) => side.width(),
+            Self::Query { plan, .. } => plan.fields.len(),
+        }
+    }
+}
+
 struct Branch {
     category: Category,
     guards: Vec<Program>,
@@ -70,7 +95,7 @@ struct Branch {
 
 pub(in crate::session::write) struct Arm {
     target: Side,
-    source: Side,
+    source: SourceInput,
     branch: Branch,
 }
 
@@ -81,6 +106,7 @@ impl Arm {
         target: &CompiledWrite<BindingId>,
         missing_source: bool,
         key_width: usize,
+        joined: Option<Arc<Joined>>,
     ) -> Option<Self> {
         if !target.views.is_empty() {
             return None;
@@ -96,6 +122,7 @@ impl Arm {
             matches!(target.kind, WriteKind::Insert),
             missing_source,
             key_width,
+            joined,
         )
     }
 
@@ -106,69 +133,73 @@ impl Arm {
         insert: bool,
         missing_source: bool,
         key_width: usize,
+        joined: Option<Arc<Joined>>,
     ) -> Option<Self> {
         if !q.subqueries.is_empty()
             || !q.common_tables.is_empty()
-            || q.relations.len() != 2
+            || q.relations.len() != 1 + joined.as_ref().map_or(1, |j| j.count)
             || q.grouping.is_some()
             || q.lock.is_some()
         {
             return None;
         }
-        let t = usize::from(insert);
-        let s = 1 - t;
+        let t = if insert { q.relations.len() - 1 } else { 0 };
+        let s = usize::from(!insert);
+        if table.oid() != q.relations[t].named_table()?.id || !scannable(&table) {
+            return None;
+        }
         // Fold a simple, immutable projection and its restrictions into the
         // source scan. Keep DISTINCT, correlated and cardinality-changing
         // subqueries on the general read-plan path.
-        let derived = match &q.relations[s] {
-            query::RangeTableEntry::Derived {
-                query,
-                snapshot: None,
-                lateral: false,
-                hybrid_search: false,
-                ..
-            } if query.relations.len() == 1
-                && !query.options.distinct
-                && query.lock.is_none()
-                && query.grouping.is_none()
-                && query.having.is_empty()
-                && query.order.is_empty()
-                && query.limit.is_none()
-                && query.set.is_none()
-                && query.subqueries.is_empty()
-                && query.common_tables.is_empty() =>
-            {
-                Some(query.as_ref())
+        let derived = if joined.is_some() {
+            None
+        } else {
+            match &q.relations[s] {
+                query::RangeTableEntry::Derived {
+                    query,
+                    snapshot: None,
+                    lateral: false,
+                    hybrid_search: false,
+                    ..
+                } if query.relations.len() == 1
+                    && !query.options.distinct
+                    && query.lock.is_none()
+                    && query.grouping.is_none()
+                    && query.having.is_empty()
+                    && query.order.is_empty()
+                    && query.limit.is_none()
+                    && query.set.is_none()
+                    && query.subqueries.is_empty()
+                    && query.common_tables.is_empty() =>
+                {
+                    Some(query.as_ref())
+                }
+                _ => None,
             }
-            _ => None,
         };
         let source = derived.map_or(&q.relations[s], |sub| &sub.relations[0]);
-        let reference = source.named_table()?;
-        if reference.sampling.is_some()
-            || reference.snapshot.is_some()
-            || reference.partitions.is_some()
-            || table.oid() != q.relations[t].named_table()?.id
-        {
-            return None;
-        }
-        let other = access
-            .resolver()
-            .ok()?
-            .stored_relation(reference)
-            .ok()?
-            .open_for_scan()
-            .ok()?;
-        if other.is_partitioned()
-            || [&table, &other].iter().any(|r| {
-                r.has_descendants()
-                    || r.has_row_security()
-                    || r.is_system()
-                    || !r.virtual_columns().is_empty()
-                    || r.leaves().iter().any(|leaf| leaf.leaf().is_err())
-            })
-        {
-            return None;
-        }
+        let other = if joined.is_some() {
+            None
+        } else {
+            let reference = source.named_table()?;
+            if reference.sampling.is_some()
+                || reference.snapshot.is_some()
+                || reference.partitions.is_some()
+            {
+                return None;
+            }
+            let other = access
+                .resolver()
+                .ok()?
+                .stored_relation(reference)
+                .ok()?
+                .open_for_scan()
+                .ok()?;
+            if other.is_partitioned() || !scannable(&other) {
+                return None;
+            }
+            Some(other)
+        };
         let joins = q.sources.nodes.iter().flat_map(|(_, n)| match n {
             query::Source::Join { conditions, .. } => conditions.as_slice(),
             _ => &[],
@@ -184,7 +215,7 @@ impl Arm {
                 return None;
             };
             if codegen::key_comparison(*operator) != Some(query::Comparison::Eq)
-                || a.relation == b.relation
+                || (a.relation.0 == t) == (b.relation.0 == t)
             {
                 return None;
             }
@@ -204,17 +235,20 @@ impl Arm {
         let mut conditions = Vec::new();
         let mut projection = Vec::new();
         let source_slot = |var: &query::Var| {
-            if let Some(sub) = derived {
+            if let Some(plan) = &joined {
+                plan.slot(var, s)
+            } else if let Some(sub) = derived {
                 let query::ColumnIdentity::Output(query::OutputOrdinal(i)) = var.identity else {
                     return None;
                 };
                 (i < sub.projection.len()).then_some(i)
             } else {
-                slot(&other, var)
+                slot(other.as_ref()?, var)
             }
         };
         let source_key = source_slot(right)?;
         if let Some(sub) = derived {
+            let other = other.as_ref()?;
             let columns = other
                 .codec()
                 .columns()
@@ -258,16 +292,17 @@ impl Arm {
             else {
                 return None;
             };
-            slot(&other, var)?
+            slot(other.as_ref()?, var)?
         } else {
             source_key
         };
         let width = table.codec().columns().len();
-        let layout =
-            vec![
-                0;
-                width + derived.map_or(other.codec().columns().len(), |sub| sub.projection.len())
-            ];
+        let source_width = match (&joined, derived) {
+            (Some(plan), _) => plan.fields.len(),
+            (_, Some(sub)) => sub.projection.len(),
+            _ => other.as_ref()?.codec().columns().len(),
+        };
+        let layout = vec![0; width + source_width];
         let mut target_fields = std::collections::BTreeSet::new();
         let mut source_fields = std::collections::BTreeSet::new();
         let mut compile = |mut expr: Expr| {
@@ -330,16 +365,23 @@ impl Arm {
                 alias: q.relations[t].visible_name().to_vec(),
                 table,
             },
-            source: Side {
-                required: source_fields,
-                unique: false,
-                filters,
-                selectivity,
-                conditions,
-                projection,
-                key: scan_key,
-                alias: source.visible_name().to_vec(),
-                table: other,
+            source: if let Some(plan) = joined {
+                SourceInput::Query {
+                    plan,
+                    key: source_key,
+                }
+            } else {
+                SourceInput::Scan(Side {
+                    required: source_fields,
+                    unique: false,
+                    filters,
+                    selectivity,
+                    conditions,
+                    projection,
+                    key: scan_key,
+                    alias: source.visible_name().to_vec(),
+                    table: other?,
+                })
             },
             branch: Branch {
                 category,
@@ -366,7 +408,7 @@ pub(in crate::session) struct JoinStats {
 pub(in crate::session) struct PairJoin {
     pub stats: JoinStats,
     pub target: Side,
-    pub source: Side,
+    pub source: SourceInput,
     pub hash: bool,
     pub source_outer: bool,
     pub preserve_outer: bool,
@@ -395,7 +437,7 @@ impl PairJoin {
             .ok()?
             .open_for_scan()
             .ok()?;
-        let mut arm = Arm::from_query(access, q, table, false, false, 0)?;
+        let mut arm = Arm::from_query(access, q, table, false, false, 0, None)?;
         let mut found_key = false;
         for predicate in &q.filter {
             if let Predicate::Compare {
@@ -433,7 +475,10 @@ impl PairJoin {
             }
             let side = match relation? {
                 0 => &mut arm.target,
-                1 => &mut arm.source,
+                1 => match &mut arm.source {
+                    SourceInput::Scan(side) => side,
+                    _ => return None,
+                },
                 _ => return None,
             };
             let columns: Vec<_> = side.table.codec().columns().iter().map(|c| c.id).collect();
@@ -446,7 +491,9 @@ impl PairJoin {
         }
         arm.branch.guards.clear();
         let mut pair = Self::plan(access, vec![arm]).ok()??;
-        if !pair.hash && pair.source.filters.len() > pair.target.filters.len() {
+        if !pair.hash
+            && matches!(&pair.source, SourceInput::Scan(side) if side.filters.len() > pair.target.filters.len())
+        {
             pair.source_outer = true;
         }
         pair.discard = true;
@@ -466,21 +513,22 @@ impl PairJoin {
         };
         let mut branches = vec![branch];
         for arm in arms {
-            if (
-                target.table.oid(),
-                target.key,
-                source.table.oid(),
-                source.key,
-            ) != (
-                arm.target.table.oid(),
-                arm.target.key,
-                arm.source.table.oid(),
-                arm.source.key,
-            ) {
+            if target.table.oid() != arm.target.table.oid() || target.key != arm.target.key {
                 return Ok(None);
             }
             target.required.extend(arm.target.required);
-            source.required.extend(arm.source.required);
+            match (&mut source, arm.source) {
+                (SourceInput::Scan(a), SourceInput::Scan(b))
+                    if a.table.oid() == b.table.oid() && a.key == b.key =>
+                {
+                    a.required.extend(b.required)
+                }
+                (
+                    SourceInput::Query { plan: a, key: k },
+                    SourceInput::Query { plan: b, key: l },
+                ) if Arc::ptr_eq(a, &b) && *k == l => (),
+                _ => return Ok(None),
+            }
             branches.push(arm.branch);
         }
         let keep_target = branches.iter().any(|a| a.category == Category::TargetOnly);
@@ -495,42 +543,58 @@ impl PairJoin {
         if !merge && !hash {
             return Ok(None);
         }
-        let target_rows = resolver.estimated_rows(target.table.oid())?;
-        let source_rows = resolver.estimated_rows(source.table.oid())?;
-        for side in [&mut target, &mut source] {
-            let column = &side.table.codec().columns()[side.key];
-            side.unique = resolver.unique_attribute(side.table.oid(), &column.name)?;
-        }
-        let unique_target = target.unique;
-        // A selective derived input can make building a hash table cheaper
-        // even without statistics. Compare CPU work in operator cost units.
-        let filtered_build = if source.selectivity < 1.0
-            && target_rows.is_none()
-            && source_rows.is_none()
-            && !unique_target
-        {
-            let t = target.default_rows();
-            let s = source.default_rows();
-            let sort_cost = |n: f64| 2.0 * n * (n.log2() + 1.0);
-            // Probe half a bucket on average, with unknown bucket fraction 0.1.
-            let hash_cost = 5.0 * t.min(s) + t.max(s) + t * s * 0.05;
-            (hash_cost < sort_cost(t) + sort_cost(s)).then_some(t < s)
-        } else {
-            None
-        };
-        let hash = hash
-            && (!merge
-                || target_rows.is_some()
-                || source_rows.is_some()
-                || unique_target
-                || filtered_build.is_some());
-        let source_outer = if hash && unique_target && keep_source && !keep_target {
-            true
-        } else if hash {
-            filtered_build
-                .unwrap_or(target_rows.unwrap_or(f32::MAX) < source_rows.unwrap_or(f32::MAX))
-        } else {
-            keep_source && !keep_target
+        let col = &target.table.codec().columns()[target.key];
+        target.unique = resolver.unique_attribute(target.table.oid(), &col.name)?;
+        let (hash, source_outer) = match &mut source {
+            SourceInput::Query { plan, .. } => {
+                // A selective source join probes a hash of matching target
+                // rows. Otherwise order both streams by the MERGE key.
+                let hash = hash && (!merge || plan.selective || target.unique);
+                (hash, hash || (keep_source && !keep_target))
+            }
+            SourceInput::Scan(source) => {
+                let target_rows = resolver.estimated_rows(target.table.oid())?;
+                let source_rows = resolver.estimated_rows(source.table.oid())?;
+                {
+                    let side = &mut *source;
+                    let column = &side.table.codec().columns()[side.key];
+                    side.unique = resolver.unique_attribute(side.table.oid(), &column.name)?;
+                }
+                let unique_target = target.unique;
+                // A selective derived input can make building a hash table cheaper
+                // even without statistics. Compare CPU work in operator cost units.
+                let filtered_build = if source.selectivity < 1.0
+                    && target_rows.is_none()
+                    && source_rows.is_none()
+                    && !unique_target
+                {
+                    let t = target.default_rows();
+                    let s = source.default_rows();
+                    let sort_cost = |n: f64| 2.0 * n * (n.log2() + 1.0);
+                    // Probe half a bucket on average, with unknown bucket fraction 0.1.
+                    let hash_cost = 5.0 * t.min(s) + t.max(s) + t * s * 0.05;
+                    (hash_cost < sort_cost(t) + sort_cost(s)).then_some(t < s)
+                } else {
+                    None
+                };
+                let hash = hash
+                    && (!merge
+                        || target_rows.is_some()
+                        || source_rows.is_some()
+                        || unique_target
+                        || filtered_build.is_some());
+                let source_outer = if hash && unique_target && keep_source && !keep_target {
+                    true
+                } else if hash {
+                    filtered_build.unwrap_or(
+                        target_rows.unwrap_or(f32::MAX) < source_rows.unwrap_or(f32::MAX),
+                    )
+                } else {
+                    keep_source && !keep_target
+                };
+
+                (hash, source_outer)
+            }
         };
         let (preserve_outer, preserve_inner) = if source_outer {
             (keep_source, keep_target)
@@ -558,7 +622,20 @@ impl PairJoin {
         eval: scalar::EvalContext<'_>,
     ) -> Result<Vec<Candidate>> {
         let mut retained = 0;
-        let mut scan = |index: usize, side: &Side| -> Result<Vec<Keyed>> {
+        let mut scan = |index: usize| -> Result<Vec<Keyed>> {
+            let side = if (index == 0) == self.source_outer {
+                match &self.source {
+                    SourceInput::Scan(side) => side,
+                    SourceInput::Query { plan, key } => {
+                        let start = retained;
+                        let rows = plan.scan(*key, access, control, params, eval, &mut retained)?;
+                        self.stats.inputs[index] = Some((rows.len(), retained - start));
+                        return Ok(rows);
+                    }
+                }
+            } else {
+                &self.target
+            };
             let start = retained;
             let mut input = Vec::new();
             for leaf in side.table.leaves() {
@@ -609,16 +686,11 @@ impl PairJoin {
             self.stats.inputs[index] = Some((input.len(), retained - start));
             Ok(input)
         };
-        let (outer, inner) = if self.source_outer {
-            (&self.source, &self.target)
-        } else {
-            (&self.target, &self.source)
-        };
-        let mut left = scan(0, outer)?;
+        let mut left = scan(0)?;
         let mut right = if left.is_empty() && !self.preserve_inner {
             Vec::new()
         } else {
-            scan(1, inner)?
+            scan(1)?
         };
         let mut out = Vec::new();
         let null_target = vec![ScalarValue::NULL; self.target.table.codec().columns().len()];

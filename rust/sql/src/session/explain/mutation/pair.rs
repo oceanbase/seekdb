@@ -18,6 +18,7 @@ use super::*;
 
 struct Input<'a> {
     scans: Vec<(String, String)>,
+    read: Option<Tree>,
     range: String,
     key: String,
     fields: Vec<String>,
@@ -39,7 +40,36 @@ pub(super) fn pair_tree(pair: &PairJoin, verbose: bool, analyze: bool) -> Result
     };
     let mut inputs = Vec::with_capacity(2);
     let mut root = None;
-    for (i, side) in [&pair.target, &pair.source].into_iter().enumerate() {
+    use crate::session::write::SourceInput;
+    for i in 0..2 {
+        let side = if i == 0 {
+            &pair.target
+        } else {
+            match &pair.source {
+                SourceInput::Scan(side) => side,
+                SourceInput::Query { plan, key } => {
+                    let fields = plan
+                        .fields
+                        .iter()
+                        .map(|(_, _, name)| name.clone())
+                        .collect::<Vec<_>>();
+                    if plan.lines.is_empty() {
+                        return Err(sql_error::unsupported());
+                    }
+                    inputs.push(Input {
+                        scans: Vec::new(),
+                        read: Some(Tree(plan.lines.clone())),
+                        range: String::new(),
+                        key: fields[*key].clone(),
+                        scan_fields: fields.clone(),
+                        fields,
+                        unique: false,
+                        conditions: &[],
+                    });
+                    continue;
+                }
+            }
+        };
         let mut label = relation(&side.table, verbose);
         let base = ident(&side.alias)?;
         if side.alias != side.table.name.as_bytes() {
@@ -93,6 +123,7 @@ pub(super) fn pair_tree(pair: &PairJoin, verbose: bool, analyze: bool) -> Result
         fields.extend(identity.iter().cloned());
         scan_fields.extend(identity);
         inputs.push(Input {
+            read: None,
             scans,
             range,
             key,
@@ -150,6 +181,7 @@ pub(super) fn pair_tree(pair: &PairJoin, verbose: bool, analyze: bool) -> Result
     for (
         i,
         Input {
+            read,
             scans,
             range,
             key,
@@ -161,30 +193,35 @@ pub(super) fn pair_tree(pair: &PairJoin, verbose: bool, analyze: bool) -> Result
     {
         let rows = stats.inputs[i].map(|(n, _)| n as u64);
         let output = || format!("Output: {}", scan_fields.join(", "));
-        let mut scan = match scans.as_slice() {
-            [] => node("Result".into(), rows),
-            [(label, _)] => node(format!("Seq Scan on {label}"), rows),
-            _ => node("Append".into(), rows),
-        };
-        if verbose {
-            scan.detail(output());
-        }
-        if scans.is_empty() {
+        let scan = if let Some(read) = read {
+            read
+        } else {
+            let mut scan = match scans.as_slice() {
+                [] => node("Result".into(), rows),
+                [(label, _)] => node(format!("Seq Scan on {label}"), rows),
+                _ => node("Append".into(), rows),
+            };
             if verbose {
-                scan.detail(format!("Replaces: Scan on {range}"));
+                scan.detail(output());
             }
-            scan.detail("One-Time Filter: false");
-        } else if scans.len() > 1 {
-            for (label, _) in scans {
-                scan.child(Tree::node(format!("Seq Scan on {label}")));
+            if scans.is_empty() {
+                if verbose {
+                    scan.detail(format!("Replaces: Scan on {range}"));
+                }
+                scan.detail("One-Time Filter: false");
+            } else if scans.len() > 1 {
+                for (label, _) in scans {
+                    scan.child(Tree::node(format!("Seq Scan on {label}")));
+                }
             }
-        }
-        if !conditions.is_empty() {
-            scan.detail(format!("Filter: {}", and(conditions)));
-            if analyze && stats.removed[i] > 0 {
-                scan.detail(format!("Rows Removed by Filter: {}", stats.removed[i]));
+            if !conditions.is_empty() {
+                scan.detail(format!("Filter: {}", and(conditions)));
+                if analyze && stats.removed[i] > 0 {
+                    scan.detail(format!("Rows Removed by Filter: {}", stats.removed[i]));
+                }
             }
-        }
+            scan
+        };
         if !pair.hash {
             let mut sort = node("Sort".into(), rows.map(|_| stats.sorted[i] as u64));
             if verbose {

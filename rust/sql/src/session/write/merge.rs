@@ -25,10 +25,12 @@ use std::num::NonZeroUsize;
 mod pair;
 pub(in crate::session) use pair::PairJoin;
 pub(super) use pair::Arm;
+pub(in crate::session) use pair::SourceInput;
 pub(super) struct Capture {
     pub fields: Vec<query::Expr>,
     pub pair: bool,
     pub arm: Option<Arm>,
+    pub joined: Option<std::sync::Arc<pair::Joined>>,
 }
 mod matched;
 pub(super) use matched::MatchedJoin;

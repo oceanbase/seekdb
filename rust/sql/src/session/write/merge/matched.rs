@@ -40,6 +40,11 @@ impl WritePlan {
     ) -> error::Result<Self> {
         let selection = write.node.merge_match_query();
         let pair = write.node.simple_merge_equality();
+        let joined = if pair {
+            write.node.merge_joined_source().and_then(|node| {
+                super::pair::Joined::bind(access, QuerySource { node: &node, ..write.into() }, types)
+            })
+        } else { None };
         let mut arms = Vec::new();
         let mut inputs = Vec::new();
         let mut compile = |node: &parser::Node| {
@@ -47,7 +52,7 @@ impl WritePlan {
                 node.kind(),
                 parser::NodeKind::Update | parser::NodeKind::Delete
             ) && !node.missing_merge_source();
-            let mut capture = super::Capture { fields: Vec::new(), pair, arm: None };
+            let mut capture = super::Capture { fields: Vec::new(), pair, arm: None, joined: joined.clone() };
             let action = Self::compile_action(
                 access,
                 WriteSource { node, ..write },

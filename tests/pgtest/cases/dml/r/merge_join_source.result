@@ -1,0 +1,20 @@
+merge_action	old	new	v	v
+UPDATE	(1,one)	(1,Aa)	A	a
+DELETE	(1,other)	NULL	A	a
+INSERT	NULL	(2,bB)	B	b
+UPDATE	(3,three)	(3,Cc)	C	c
+k	payload
+1	Aa
+2	bB
+3	Cc
+key	v	id	v	new
+4	D	2	b	(4,!b)
+NULL	NULL	3	c	(,)
+NULL	NULL	4	d	(,)
+k	payload
+1	Aa
+2	bB
+3	Cc
+4	!b
+NULL	NULL
+NULL	NULL

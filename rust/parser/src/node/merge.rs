@@ -43,6 +43,26 @@ impl Node {
         self.merge_scope().map_or(&[], |scope| &scope.children)
     }
 
+    /// Project the USING join independently of the target. INSERT-only
+    /// statements carry it on the left of the generated anti join.
+    pub fn merge_joined_source(&self) -> Option<Self> {
+        let (action, _) = self.merge_actions()?;
+        let source = if action.kind == Kind::Merge {
+            let read = action.children.first()?.children.first()?;
+            let from = read.children.iter().find(|node| node.kind == Kind::FromList)?;
+            let join = from.children.first()?;
+            if join.kind != Kind::JoinedTable { return None; }
+            crate::query::join_left(join)
+        } else {
+            action.write_sources().first()?
+        };
+        if source.kind != Kind::JoinedTable { return None; }
+        let mut read = Box::<Select>::default();
+        read.from = vec![source.copy_subtree()];
+        read.projection = vec![Self::projection(Self::new(Kind::Star, vec![]), None)];
+        Self::select(read).ok()
+    }
+
     pub fn simple_merge_equality(&self) -> bool {
         self.merge_scope().is_some_and(|scope| scope.value & 4 != 0)
     }
