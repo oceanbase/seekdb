@@ -165,7 +165,13 @@ pub struct Transition {
 
 #[derive(Debug)]
 pub enum AggregateExpr {
-    User { program: Arc<Transition>, slot: InputSlot, filter: Option<InputSlot> },
+    User {
+        program: Arc<Transition>,
+        slot: InputSlot,
+        filter: Option<InputSlot>,
+        order: Vec<SortKey>,
+        distinct: bool,
+    },
     Call(AggregateCall),
     Grouping(Vec<InputSlot>),
     GroupKey(InputSlot),

@@ -30,6 +30,8 @@ pub struct TransitionSpec {
 pub struct AggregateSpec {
     pub inputs: Vec<Oid>,
     pub support: Oid,
+    pub space: i32,
+    pub moving_space: i32,
     pub parallel: &'static str,
     pub result: Oid,
     pub normal: TransitionSpec,
@@ -130,9 +132,9 @@ impl CatalogEdit<'_> {
             aggmfinalmodify: AggregateFinalModify::ReadOnly,
             aggsortop: Oid::INVALID,
             aggtranstype: spec.normal.state,
-            aggtransspace: 0,
+            aggtransspace: spec.space.into(),
             aggmtranstype: moving.map_or(Oid::INVALID, |m| m.state),
-            aggmtransspace: 0,
+            aggmtransspace: spec.moving_space.into(),
             agginitval: spec.normal.initial,
             aggminitval: spec.moving.and_then(|m| m.initial),
         };

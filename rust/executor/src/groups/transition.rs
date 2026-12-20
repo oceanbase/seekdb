@@ -134,3 +134,85 @@ impl Accumulator {
         }
     }
 }
+
+use super::{MemoryLimit, RowLayout, SortKey};
+use crate::memory::Reservation;
+use crate::spill::SortRow;
+
+/// Store just the argument tuple and any extra ORDER BY expressions.
+/// Ordering belongs to the call, so unrelated aggregates can share a group.
+#[derive(Default)]
+pub(super) struct Ordered {
+    rows: Vec<SortRow>,
+}
+
+impl Ordered {
+    pub(super) fn push<E: From<Error> + From<MemoryLimit>>(
+        &mut self,
+        program: &Transition,
+        row: &[ScalarValue],
+        slot: InputSlot,
+        filter: Option<InputSlot>,
+        order: &[SortKey],
+        memory: &mut Reservation<'_>,
+    ) -> Result<(), E> {
+        if Accumulator::input(program, row, slot, filter)?.is_none() {
+            return Ok(());
+        }
+        let end = order
+            .iter()
+            .map(|key| key.slot.0 + 1)
+            .fold(slot.0 + program.arity, usize::max);
+        let tuple = row.get(slot.0..end).ok_or(Error::InvalidRow)?;
+        let entry = SortRow::new(tuple.to_vec(), self.rows.len(), false)?;
+        memory.grow(entry.retained_bytes())?;
+        super::array::reserve(&mut self.rows, memory)?;
+        self.rows.push(entry);
+        Ok(())
+    }
+
+    pub(super) fn run<E: From<Error> + From<MemoryLimit>>(
+        &mut self,
+        program: &Transition,
+        slot: InputSlot,
+        order: &[SortKey],
+        distinct: bool,
+        layout: &RowLayout,
+        eval: EvalContext<'_>,
+        memory: &mut Reservation<'_>,
+        check: &dyn Fn() -> Result<(), E>,
+    ) -> Result<Accumulator, E> {
+        let mut keys = SortKey::bind_all(order, layout)?;
+        for key in &mut keys {
+            key.key.slot.0 = key
+                .key
+                .slot
+                .0
+                .checked_sub(slot.0)
+                .ok_or(Error::InvalidProgram)?;
+        }
+        crate::operators::sort(&mut self.rows, &keys, check)?;
+        let mut acc = Accumulator::new(program);
+        let mut retained = self.rows.capacity().saturating_mul(size_of::<SortRow>());
+        for (i, row) in self.rows.iter().enumerate() {
+            if i.is_multiple_of(1024) {
+                check()?;
+            }
+            retained = retained.saturating_add(row.retained_bytes());
+            let values = row.values()?;
+            if distinct
+                && i > 0
+                && crate::operators::compare(&self.rows[i - 1], row, &keys)?.is_eq()
+            {
+                continue;
+            }
+            if i > 0 {
+                memory.release(acc.bytes());
+            }
+            acc.advance(program, values, InputSlot(0), None, eval)?;
+            memory.grow(acc.bytes())?;
+        }
+        memory.release(retained);
+        Ok(acc)
+    }
+}

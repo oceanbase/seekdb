@@ -3807,6 +3807,9 @@ peg::parser! {
             / key:(kw("basetype") { "basetype" } / (kw("stype") / kw("stype1")) { "stype" } / kw("mstype") { "mstype" }) "=" _ value:data_type() {
                 Node::new(Kind::PgRelationOption, vec![value]).text(key.into())
             }
+            / key:(kw("sspace") { "sspace" } / kw("msspace") { "msspace" }) "=" _ n:number() {
+                Node::new(Kind::PgRelationOption, vec![n]).text(key.into())
+            }
             / kw("parallel") "=" _ mode:ident() {
                 Node::new(Kind::PgRelationOption, vec![Node::name(mode)]).text("parallel".into())
             }

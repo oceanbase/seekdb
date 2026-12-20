@@ -24,7 +24,7 @@ pub(super) struct ArrayState {
     keys: Vec<SortRow>,
 }
 
-fn reserve<T>(buffer: &mut Vec<T>, memory: &mut Reservation<'_>) -> Result<(), MemoryLimit> {
+pub(super) fn reserve<T>(buffer: &mut Vec<T>, memory: &mut Reservation<'_>) -> Result<(), MemoryLimit> {
     if buffer.len() == buffer.capacity() {
         let before = buffer.capacity();
         let extra = before.max(4);

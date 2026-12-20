@@ -239,6 +239,11 @@ pub(super) fn bind(
     } else {
         None
     };
+    let space = |key: &[u8]| -> error::Result<i32> {
+        let Some(node) = option(key) else { return Ok(0) };
+        std::str::from_utf8(node.as_text())?.parse::<i32>()
+            .map_err(|_| invalid("invalid aggregate transition space").into())
+    };
     let parallel = match option(b"parallel").map(|node| node.as_text()) {
         None | Some(b"unsafe") => "u",
         Some(b"safe") => "s",
@@ -257,6 +262,8 @@ pub(super) fn bind(
     Ok(AggregateSpec {
         inputs,
         support,
+        space: space(b"sspace")?,
+        moving_space: space(b"msspace")?,
         parallel,
         result,
         normal,

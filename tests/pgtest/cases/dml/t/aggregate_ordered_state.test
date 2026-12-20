@@ -1,0 +1,28 @@
+--disable_query_log
+BEGIN;
+create type pair_rec as (a integer, b integer, c text);
+
+create function pair_step(pair_rec[],integer,integer,text) returns pair_rec[]
+as 'select array_append($1,ROW($2,$3,$4)::pair_rec)'
+language sql strict immutable;
+
+create function collect_all_trans(pair_rec[],integer,integer,text) returns pair_rec[]
+as 'select array_append($1,ROW($2,$3,$4)::pair_rec)'
+language sql immutable;
+
+create aggregate collect_present(integer,integer,text) (
+   sfunc = pair_step, stype = pair_rec[],
+   initcond = '{}'
+);
+
+create aggregate collect_all(integer,integer,text) (
+   sfunc = collect_all_trans, stype = pair_rec[],
+   initcond = '{}'
+);
+CREATE TEMP TABLE pair_data (a int,b int,c text);
+INSERT INTO pair_data VALUES (5,1,'red'),(8,NULL,'blue'),(2,2,'one,two'),(7,1,NULL),(5,1,'red'),(8,NULL,'blue'),(2,2,'A');
+SELECT collect_present(distinct a,b,c),collect_all(distinct a,b,c ORDER BY b DESC NULLS LAST,c),collect_all(a,b,c ORDER BY a+b,c) FILTER (WHERE b IS NOT NULL) FROM pair_data;
+SELECT b,collect_all(distinct a,b,c ORDER BY a DESC),collect_all(a,b,c ORDER BY c,a) FROM pair_data GROUP BY b ORDER BY b;
+SELECT collect_all(distinct a,a,c ORDER BY c NULLS FIRST),collect_present(a,b,c ORDER BY 9/(a-2)) FILTER (WHERE a=5) FROM pair_data;
+SELECT collect_all(a,b,c ORDER BY a) FILTER (WHERE false) FROM pair_data;
+ROLLBACK;

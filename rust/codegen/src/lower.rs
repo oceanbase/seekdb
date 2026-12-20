@@ -490,7 +490,6 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
             Expr::Aggregate(aggregate) => {
                 if let Some(proc) = aggregate.function.filter(|p| !query.definitions.contains_key(&p.oid)) {
-                    if !aggregate.order.is_empty() || aggregate.distinct {return Err(LoweringError::Unsupported);}
                     let types = aggregate.arguments.iter().map(|arg| Ok(output_column(arg)?.sql_type.oid()))
                         .collect::<Result<Vec<_>,LoweringError>>()?;
                     let key = (proc.oid,types,false);
@@ -519,7 +518,36 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         columns.push(column);
                         slot_expressions.push(arg);
                     }
-                    aggregates.push(AggregateExpr::User {program,slot,filter});
+                    let mut order = Vec::new();
+                    for key in &aggregate.order {
+                        let index = if let Some(i) = aggregate.arguments.iter().position(|arg| arg == &key.expression) {
+                            slot.0 + i
+                        } else {
+                            let index = slots.len();
+                            let mut column = output_column(&key.expression)?;
+                            let mut value = lowering.expression(&key.expression)?;
+                            if let Some(test) = &condition {
+                                value = filtered_value(test, value)?;
+                                column.nullable = true;
+                            }
+                            slots.push(value);
+                            columns.push(column);
+                            slot_expressions.push(&key.expression);
+                            index
+                        };
+                        order.push(PhysicalSortKey {
+                            slot: scalar::InputSlot(index), descending: key.descending, nulls_first: key.nulls_first,
+                        });
+                    }
+                    if aggregate.distinct {
+                        for i in 0..program.arity {
+                            let arg = scalar::InputSlot(slot.0 + i);
+                            if !order.iter().any(|key| key.slot == arg) {
+                                order.push(PhysicalSortKey {slot: arg, descending: false, nulls_first: false});
+                            }
+                        }
+                    }
+                    aggregates.push(AggregateExpr::User {program,slot,filter,order,distinct:aggregate.distinct});
                     continue;
                 }
                 let kind = match aggregate.function {
@@ -911,7 +939,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     slots.push(value);
                     columns.push(column);
                 }
-                expressions.push(AggregateExpr::User {program,slot,filter});
+                expressions.push(AggregateExpr::User {program,slot,filter,order: Vec::new(),distinct:false});
                 outputs.push(output);
                 continue;
             }

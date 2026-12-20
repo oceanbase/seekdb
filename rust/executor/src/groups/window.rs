@@ -457,7 +457,7 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                         overlap_end = previous.0[0].end;
                         let mut bytes = group.bytes();
                         for (i,(expr,state)) in frame.expressions.iter().zip(old.states).enumerate() {
-                            let crate::plan::AggregateExpr::User{program,slot,filter}=expr else {continue};
+                            let crate::plan::AggregateExpr::User{program,slot,filter,..}=expr else {continue};
                             let super::State::User(mut acc) = state else {continue};
                             if program.inverse.is_none() {continue;}
                             let mut reuse=true;

@@ -87,7 +87,7 @@ pub(super) fn merge<E: From<Error> + From<MemoryLimit>>(
     })
 }
 
-fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]) -> Result<Ordering, Error> {
+pub(super) fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]) -> Result<Ordering, Error> {
     for &BoundSortKey { key, declaration } in keys {
         let slot = key.slot.0;
         if let (Some(a), Some(b)) = (left.signed_key(slot), right.signed_key(slot)) {
