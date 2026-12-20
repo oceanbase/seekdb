@@ -126,7 +126,7 @@ impl Expr {
         matches!(self, Self::Call { sql: Some(def), .. } if !matches!(def.body, crate::FunctionBody::Expression(_)))
             || matches!(self, Self::Call { function, .. }
             if matches!(function.implementation(), Some(Implementation::NextValue |
-                Implementation::Session(CurrentXactId(_) | ExportSnapshot | CurrentValue | SetValue | SequenceData | SequenceLastValue |
+                Implementation::Session(CurrentSchema | CurrentXactId(_) | ExportSnapshot | CurrentValue | SetValue | SequenceData | SequenceLastValue |
                     LastValue | AdvisoryLock(_) | TryAdvisoryLock(_) | AdvisoryXactLock(_) |
                     TryAdvisoryXactLock(_)))))
             || self.case_functions().next().is_some()

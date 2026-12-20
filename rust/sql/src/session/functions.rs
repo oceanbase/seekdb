@@ -789,12 +789,23 @@ Ok(self.access.resolver()?.constraint_definition(
                 let pending = self.pending.borrow();
                 let settings = pending.as_deref().unwrap_or(&self.session.settings);
                 let path = catalog::SearchPath::new(settings.search_path(), settings.current_user()).with_temporary(self.session.temporary.get());
-                let schema = self
-                    .access
-                    .resolver()?
-                    .with_search_path(path)
-                    .current_schema()?
-                    .map_or(ScalarValue::NULL, system_view::text);
+                let resolver = self.access.resolver()?.with_search_path(path);
+                // pg_temp as the first usable entry is a request to create the
+                // namespace lazily. A previous creation may have rolled back.
+                let mut schema = resolver.current_schema()?;
+                if let Some(index) = settings.search_path().iter().position(|s| s == "pg_temp") {
+                    let prior = catalog::SearchPath::new(&settings.search_path()[..index], settings.current_user());
+                    if resolver.with_search_path(prior).current_schema()?.is_none() {
+                        let namespace = self.session.temporary.get_or_init(Default::default);
+                        if resolver.namespace_oid(namespace.name())?.is_none() {
+                            let tx = self.access.owner.ok_or_else(sql_error::unsupported)?;
+                            self.session.ddl_context(tx)?.ensure_temporary_namespace(namespace)?;
+                            namespace.record_access();
+                        }
+                        schema = Some(namespace.name());
+                    }
+                }
+                let schema = schema.map_or(ScalarValue::NULL, system_view::text);
                 self.schema.replace(Some(schema.clone()));
                 Ok(schema)
             }

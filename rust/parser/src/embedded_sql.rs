@@ -92,7 +92,7 @@ pub fn routine_sql_targets(body_statement: &Node) -> Option<&[Node]> {
             (!misplaced_into && (!targets.is_empty() || into.is_none())).then_some(targets)
         }
         Kind::Insert | Kind::Replace | Kind::Update | Kind::Delete
-        | Kind::Begin | Kind::Commit | Kind::Rollback | Kind::Savepoint
+        | Kind::Begin | Kind::PrepareTransaction | Kind::Commit | Kind::Rollback | Kind::Savepoint
         | Kind::ReleaseSavepoint | Kind::RollbackSavepoint | Kind::Diagnostics
         | Kind::Prepare | Kind::Execute | Kind::Deallocate
         | Kind::Explain | Kind::ShowTables | Kind::ShowColumns | Kind::ShowVariables

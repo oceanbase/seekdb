@@ -307,7 +307,7 @@ fn chain_outside_transaction(commit: bool) -> error::Error {
 
 fn check_transaction_exit(statement: &Statement<'_>) -> error::Result<()> {
     match statement {
-        Statement::Transaction(TransactionCommand::Commit | TransactionCommand::Rollback | TransactionCommand::Chain { .. })
+        Statement::Transaction(TransactionCommand::PrepareTransaction | TransactionCommand::Commit | TransactionCommand::Rollback | TransactionCommand::Chain { .. })
         | Statement::Session(SessionCommand::Savepoint(SavepointCommand::Rollback(_))) => Ok(()),
         _ => Err(sql_error::Diagnostic::error(
             sql_error::SqlState::IN_FAILED_SQL_TRANSACTION,
@@ -515,7 +515,7 @@ impl Session {
     pub fn ended_transaction(&self, sql: &[u8]) -> bool {
         self.active.is_none() && parse(sql, self.compile_settings()).is_ok_and(|statement| {
             matches!(statement.classify(),
-                Ok(Statement::Transaction(TransactionCommand::Commit | TransactionCommand::Rollback | TransactionCommand::Chain { .. })))
+                Ok(Statement::Transaction(TransactionCommand::PrepareTransaction | TransactionCommand::Commit | TransactionCommand::Rollback | TransactionCommand::Chain { .. })))
         })
     }
 
@@ -826,6 +826,21 @@ impl Session {
                 let (command, tag) = match command {
                     TransactionCommand::Begin(_) => (command, "BEGIN"),
                     TransactionCommand::Start(_) => (command, "START TRANSACTION"),
+                    TransactionCommand::PrepareTransaction if !failed_transaction && !self.implicit_block && self.active.is_some() => {
+                        use sql_error::{Diagnostic, SqlState};
+                        // With no prepared slots, PREPARE ends the block by aborting it.
+                        // Temporary object access is rejected before reserving a slot.
+                        let temporary = self.temporary.get().is_some_and(catalog::TemporaryNamespace::was_accessed);
+                        self.transaction(TransactionCommand::Rollback)?;
+                        if temporary {
+                            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                                "cannot PREPARE a transaction that has operated on temporary objects").into());
+                        }
+                        let mut error = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+                            "prepared transactions are disabled");
+                        error.hint = Some(r#"Set "max_prepared_transactions" to a nonzero value."#.into());
+                        return Err(error.into());
+                    }
                     TransactionCommand::Commit if !failed_transaction => (command, "COMMIT"),
                     _ => (TransactionCommand::Rollback, "ROLLBACK"),
                 };
@@ -1696,6 +1711,9 @@ impl Session {
         let mut tx = self.instance.engine().begin_client_transaction(
             isolation, read_only, deadline, self.client_id, explicit,
         )?;
+        if let Some(namespace) = self.temporary.get() {
+            namespace.reset_access();
+        }
         tx.set_cancellation(self.disconnected.clone());
         tx.set_wait_limits(self.timeout(Key::QueryTimeout), self.timeout(Key::TransactionLockTimeout));
         self.next = TransactionOverrides::default();

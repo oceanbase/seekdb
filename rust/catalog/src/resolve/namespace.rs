@@ -26,7 +26,7 @@ const SYSTEM: &str = "pg_catalog";
 pub struct SearchPath<'a> {
     configured: &'a [String],
     user: &'a str,
-    temporary: Option<&'a str>,
+    temporary: Option<&'a TemporaryNamespace>,
 }
 
 impl<'a> SearchPath<'a> {
@@ -35,16 +35,26 @@ impl<'a> SearchPath<'a> {
     }
 
     pub fn with_temporary(self, namespace: Option<&'a TemporaryNamespace>) -> Self {
-        Self { temporary: namespace.map(TemporaryNamespace::name), ..self }
+        Self { temporary: namespace, ..self }
+    }
+
+    fn temporary_name(self) -> Option<&'a str> {
+        self.temporary.map(TemporaryNamespace::name)
+    }
+
+    fn record_access(self, schema: &str) {
+        if let Some(namespace) = self.temporary.filter(|ns| ns.name() == schema) {
+            namespace.record_access();
+        }
     }
 
     pub(super) fn can_access(self, schema: &str) -> bool {
-        !temporary_schema(schema) || self.temporary == Some(schema)
+        !temporary_schema(schema) || self.temporary_name() == Some(schema)
     }
 
     fn accessible(self, schema: &'a str) -> Option<&'a str> {
         match schema {
-            "pg_temp" => self.temporary,
+            "pg_temp" => self.temporary_name(),
             _ if !self.can_access(schema) => None,
             _ => Some(schema),
         }
@@ -62,13 +72,13 @@ impl<'a> SearchPath<'a> {
 
     pub(super) fn lookup(self, schema: &'a str) -> impl Iterator<Item = &'a str> {
         self.relations(schema)
-            .filter(move |name| !schema.is_empty() || Some(*name) != self.temporary)
+            .filter(move |name| !schema.is_empty() || Some(*name) != self.temporary_name())
     }
 
     // Only relations and types include the implicit temporary namespace.
     fn relations(self, schema: &'a str) -> impl Iterator<Item = &'a str> {
         let qualified = !schema.is_empty();
-        let temp = self.temporary.filter(|t| !qualified && !self.explicit().any(|n| n == *t));
+        let temp = self.temporary_name().filter(|t| !qualified && !self.explicit().any(|n| n == *t));
         let system = !qualified && !self.explicit().any(|ns| ns == SYSTEM);
         self.accessible(schema).filter(move |_| qualified).into_iter()
             .chain(temp)
@@ -571,6 +581,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
             };
             if !self.searchable(ns, namespace, qualified)? { continue; }
             if let Some(oid) = lookup(ns)? {
+                self.path.record_access(namespace);
                 return Ok(Some(oid));
             }
         }
@@ -611,13 +622,14 @@ impl<'s, 'p> Resolver<'s, 'p> {
             self.reader.namespace(schema)?.ok_or(Error::SchemaNotFound)?;
             schema
         };
+        self.path.record_access(schema);
         Ok(TableName { schema, ..name })
     }
 
     pub fn temporary_view_dependency(
         self, schema: &str, tree: &query::Query<'_>,
     ) -> Result<Option<(&'p str, &'static str, String)>> {
-        let Some(temp) = self.path.temporary.filter(|&temp| temp != schema) else {
+        let Some(temp) = self.path.temporary_name().filter(|&temp| temp != schema) else {
             return Ok(None);
         };
         let mut sources = Vec::new();
@@ -680,6 +692,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
             schema: std::str::from_utf8(&source.schema).map_err(|_| Error::InvalidCatalog)?,
             table: std::str::from_utf8(&source.name).map_err(|_| Error::InvalidCatalog)?,
         };
+        self.path.record_access(name.schema);
         Ok(ResolvedRelation { reader: self.reader, class, name })
     }
 
@@ -694,6 +707,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
             };
             if !self.searchable(ns, schema, !name.schema.is_empty())? { continue; }
             if let Some(class) = self.reader.class(name.table, ns)? {
+                self.path.record_access(schema);
                 return Ok(Some(ResolvedRelation {
                     reader: self.reader,
                     name: TableName { schema, ..name },

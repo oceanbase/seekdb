@@ -307,7 +307,7 @@ impl Session {
         Ok(reply)
     }
 
-    fn ddl_context<'a>(&'a self, tx: &'a engine::Transaction) -> error::Result<Ddl<'a>> {
+    pub(super) fn ddl_context<'a>(&'a self, tx: &'a engine::Transaction) -> error::Result<Ddl<'a>> {
         Ok(Ddl::in_transaction(self.instance.catalog()?, self.instance.engine().catalog_transaction(tx))
             .with_relation_use(&self.activity)
             .with_search_path(self.search_path())
@@ -435,7 +435,14 @@ impl Session {
             });
         }
         let target = match &command {
-            CreateTable(table) => Some(table.target),
+            CreateTable(table) | CreateComposite(table) => Some(table.target),
+            CreateRange(target, _) | CreateBaseType(target, _) | CreateEnum(target, _)
+            | CreateDomain(target, ..) | CreateTyped(target, _) => Some(*target),
+            Function(functions, _) => functions.first().filter(|f| f.body.is_some()).map(|f| crate::TableReference {
+                schema: f.name.schema.map(parser::Node::as_text), name: f.name.table.as_text(),
+            }),
+            BinaryOperator(op, _) if matches!(op.action, parser::OperatorAction::Create { .. }) =>
+                Some(crate::TableReference { schema: op.name.schema.map(parser::Node::as_text), name: op.name.table.as_text() }),
             CreatePartition { target, .. } | CreateAs { target, .. } | CreateView { target, .. }
             | CreateSequence { target, .. } => Some(*target),
             _ => None,
@@ -443,6 +450,7 @@ impl Session {
         if target.is_some_and(|target| target.schema == Some(b"pg_temp")) {
             let namespace = self.temporary.get_or_init(Default::default);
             ddl.ensure_temporary_namespace(namespace)?;
+            namespace.record_access();
         }
         let action = match &command {
             CreateTable(table) => Some((table.target, table.if_not_exists, table.on_commit)),

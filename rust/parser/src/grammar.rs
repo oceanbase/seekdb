@@ -2295,7 +2295,10 @@ peg::parser! {
             = enabled(mode.postgres) kw("and") no:kw("no")? kw("chain") { u64::from(no.is_none()) }
             / { 0 }
         rule transaction() -> Node
-            = kw("savepoint") name:ident() { Node::new(Kind::Savepoint,vec![]).text(name.text).at(name.start,name.end) }
+            = enabled(mode.postgres) kw("prepare") kw("transaction") gid:string() {
+                Node::new(Kind::PrepareTransaction,vec![gid])
+            }
+            / kw("savepoint") name:ident() { Node::new(Kind::Savepoint,vec![]).text(name.text).at(name.start,name.end) }
             / kw("release") kw("savepoint")? name:ident() { Node::new(Kind::ReleaseSavepoint,vec![]).text(name.text).at(name.start,name.end) }
             / kw("rollback") kw("work")? kw("to") kw("savepoint")? name:ident() {
                 Node::new(Kind::RollbackSavepoint,vec![]).text(name.text).at(name.start,name.end)

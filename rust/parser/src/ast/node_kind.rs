@@ -326,6 +326,7 @@ pub enum NodeKind {
     LoadBatchSize,
     LogLevel,
     TransactionCharacteristics,
+    PrepareTransaction,
     Commit,
     Rollback,
     UseDatabase,

@@ -32,6 +32,7 @@ pub(crate) struct SyntaxError {
 pub(crate) enum TransactionCommand {
     Begin(Option<parser::TransactionSetting>),
     Start(Option<parser::TransactionSetting>),
+    PrepareTransaction,
     Commit,
     Rollback,
     Chain { commit: bool },
@@ -171,6 +172,7 @@ fn transaction_command(source: &[u8]) -> Option<TransactionCommand> {
 fn map_transaction(command: parser::TransactionCommand) -> Option<TransactionCommand> {
     match command {
         parser::TransactionCommand::Begin => Some(TransactionCommand::Begin(None)),
+        parser::TransactionCommand::PrepareTransaction => Some(TransactionCommand::PrepareTransaction),
         parser::TransactionCommand::Commit => Some(TransactionCommand::Commit),
         parser::TransactionCommand::Rollback => Some(TransactionCommand::Rollback),
         parser::TransactionCommand::Chain { commit } => Some(TransactionCommand::Chain { commit }),
