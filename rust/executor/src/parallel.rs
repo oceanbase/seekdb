@@ -66,7 +66,7 @@ fn partial<T, I, E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
         return send_rows(Scan(source), run);
     }
     let input = node.unary_input().ok_or(Error::MissingInput)?;
-    unary(node, params, eval, memory, || Ok(control.check()?), |child| {
+    unary(node, params, eval, memory, control, || Ok(control.check()?), |child| {
         partial(input, source, params, eval, memory, control, child)
     }, run)
 }

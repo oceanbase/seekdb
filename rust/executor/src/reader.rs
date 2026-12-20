@@ -32,6 +32,7 @@ pub struct ExecContext<'a> {
     execution: scalar::ExecControl<'a>,
     memory_budget_bytes: Option<usize>,
     pub(crate) sort_target: Option<usize>,
+    pub(crate) sort_bound: Option<usize>,
     spill_limit: Option<u64>,
     pub(crate) metrics: Option<&'a PlanMetrics>,
 }
@@ -45,9 +46,25 @@ pub struct PlanMetrics(std::sync::Mutex<std::collections::HashMap<usize, NodeSta
 pub struct NodeStats {
     pub loops: u64,
     pub rows: u64,
+    pub sort: Option<SortStats>,
+}
+
+#[derive(Clone, Copy)]
+pub struct SortStats {
+    pub bounded: bool,
+    pub bytes: usize,
+    pub spilled: bool,
 }
 
 impl PlanMetrics {
+    pub(crate) fn record_sort<T, I>(&self, node: &crate::plan::PhysicalNode<T, I>, sort: SortStats) {
+        let mut nodes = self.0.lock().unwrap();
+        let stats = nodes.entry(std::ptr::from_ref(node).addr()).or_default();
+        if stats.sort.is_none_or(|previous| previous.bytes <= sort.bytes) {
+            stats.sort = Some(sort);
+        }
+    }
+
     pub(crate) fn record<T, I>(&self, node: &crate::plan::PhysicalNode<T, I>, rows: u64) {
         let mut nodes = self.0.lock().unwrap();
         let stats = nodes.entry(std::ptr::from_ref(node).addr()).or_default();
@@ -61,6 +78,10 @@ impl PlanMetrics {
 }
 
 impl<'a> ExecContext<'a> {
+    pub(crate) fn with_sort_bound(self, sort_bound: Option<usize>) -> Self {
+        Self { sort_bound, ..self }
+    }
+
     pub fn with_metrics(self, metrics: &'a PlanMetrics) -> Self {
         Self { metrics: Some(metrics), ..self }
     }

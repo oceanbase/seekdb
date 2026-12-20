@@ -132,6 +132,34 @@ pub(super) fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]
     Ok(Ordering::Equal)
 }
 
+fn sift<E>(
+    rows: &mut [SortRow],
+    mut root: usize,
+    greater: &mut impl FnMut(&SortRow, &SortRow) -> Result<bool, E>,
+) -> Result<(), E> {
+    // Bottom-up heapsort compares the siblings on the way down. The
+    // replacement usually belongs near a leaf, so compare it with its
+    // parents only on the way back up. SQL comparisons can be expensive.
+    let start = root;
+    while root < rows.len() / 2 {
+        let mut child = root * 2 + 1;
+        if child + 1 < rows.len() && greater(&rows[child + 1], &rows[child])? {
+            child += 1;
+        }
+        rows.swap(root, child);
+        root = child;
+    }
+    while root > start {
+        let parent = (root - 1) / 2;
+        if !greater(&rows[root], &rows[parent])? {
+            break;
+        }
+        rows.swap(root, parent);
+        root = parent;
+    }
+    Ok(())
+}
+
 pub(super) fn sort<E: From<Error>>(
     rows: &mut [SortRow],
     keys: &[BoundSortKey<'_>],
@@ -148,33 +176,6 @@ pub(super) fn sort<E: From<Error>>(
             .then_with(|| left.ordinal.cmp(&right.ordinal))
             .is_gt())
     };
-    fn sift<E>(
-        rows: &mut [SortRow],
-        mut root: usize,
-        greater: &mut impl FnMut(&SortRow, &SortRow) -> Result<bool, E>,
-    ) -> Result<(), E> {
-        // Bottom-up heapsort compares the siblings on the way down. The
-        // replacement usually belongs near a leaf, so compare it with its
-        // parents only on the way back up. SQL comparisons can be expensive.
-        let start = root;
-        while root < rows.len() / 2 {
-            let mut child = root * 2 + 1;
-            if child + 1 < rows.len() && greater(&rows[child + 1], &rows[child])? {
-                child += 1;
-            }
-            rows.swap(root, child);
-            root = child;
-        }
-        while root > start {
-            let parent = (root - 1) / 2;
-            if !greater(&rows[root], &rows[parent])? {
-                break;
-            }
-            rows.swap(root, parent);
-            root = parent;
-        }
-        Ok(())
-    }
     for root in (0..rows.len() / 2).rev() {
         sift(rows, root, &mut greater)?;
     }
@@ -189,6 +190,8 @@ mod peer_sort;
 
 pub(super) struct Sort<'a, E> {
     pub(super) window_order: bool,
+    pub(super) bound: Option<usize>,
+    pub(super) stats: crate::SortStats,
     loaded: bool,
     prefix: usize,
     pending: Option<SortRow>,
@@ -213,6 +216,8 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             loaded: false,
             prefix: 0,
             window_order: false,
+            bound: None,
+            stats: crate::SortStats { bounded: false, bytes: 0, spilled: false },
             pending: None,
             keys: SortKey::bind_all(keys, layout)?,
             layout,
@@ -280,6 +285,39 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         Ok(())
     }
 
+    // Keep a max heap of the best N rows. Input ordinals break ties in
+    // exactly the same way as the unbounded sort across batch boundaries.
+    fn retain_best(&mut self, rows: &mut Vec<SortRow>, row: SortRow, n: usize) -> Result<(), E> {
+        let mut greater = |a: &SortRow,b: &SortRow| -> Result<bool,E> {
+            (self.check)()?;
+            Ok(compare(a,b,&self.keys)?.then_with(|| a.ordinal.cmp(&b.ordinal)).is_gt())
+        };
+        if !self.stats.bounded {
+            if rows.len() < n || (rows.len() < n.saturating_mul(2)
+                && !self.memory.exceeds_sort_target(row.retained_bytes())) {
+                return self.retain(rows,row);
+            }
+            self.stats.bounded = true;
+            for root in (0..rows.len()/2).rev() {
+                sift(rows,root,&mut greater)?;
+            }
+            while rows.len() > n {
+                let discarded = rows.swap_remove(0);
+                self.memory.release(discarded.retained_bytes());
+                sift(rows,0,&mut greater)?;
+            }
+        }
+        if !greater(&rows[0], &row)? {return Ok(());}
+        self.memory.release(rows[0].retained_bytes());
+        rows.swap_remove(0);
+        self.retain(rows,row)?;
+        rows.swap(0,n-1);
+        sift(rows,0,&mut |a,b| -> Result<bool,E> {
+            (self.check)()?;
+            Ok(compare(a,b,&self.keys)?.then_with(|| a.ordinal.cmp(&b.ordinal)).is_gt())
+        })
+    }
+
     pub(super) fn next_batch(
         &mut self,
         input: &mut Pull<'_, E>,
@@ -298,6 +336,7 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             // Non-window scans stay demand driven for an enclosing LIMIT.
             let minimum = if self.window_order { 32 } else { 1 };
             let demand = if self.prefix == 0 { max_rows } else { NonZeroUsize::MIN };
+            let mut ordinal = rows.len();
             'group: while let Some(batch) = input(demand)? {
                 if batch.len() > demand.get() { return Err(Error::InvalidRow.into()); }
                 for row in batch {
@@ -305,7 +344,8 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                     if row.len() != self.layout.len() {
                         return Err(Error::InvalidRow.into());
                     }
-                    let mut next = SortRow::new(row, rows.len(), self.signed)?;
+                    let mut next = SortRow::new(row, ordinal, self.signed)?;
+                    ordinal += 1;
                     if self.prefix > 0 && rows.len() >= minimum
                         && compare(&rows[minimum - 1], &next, &self.keys[..self.prefix])? != Ordering::Equal
                     {
@@ -314,9 +354,15 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                         self.pending = Some(next);
                         break 'group;
                     }
-                    self.retain(&mut rows, next)?;
+                    if let Some(n) = self.bound {
+                        self.retain_best(&mut rows, next, n)?;
+                    } else {
+                        self.retain(&mut rows, next)?;
+                    }
                 }
             }
+            self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
+            self.stats.spilled |= self.spill.is_some();
             if self.window_order {
                 peer_sort::sort(&mut rows, &self.keys, self.check)?;
             } else {
@@ -441,6 +487,30 @@ mod budget_tests {
             rows.extend(batch);
         }
         Ok(rows)
+    }
+
+    #[test]
+    fn bounded_sort_retains_stable_first_rows_across_batches() {
+        let layout = RowLayout::new(vec![ColumnDesc::new(Oid::INT8.sql_type(), true); 2]);
+        let rows: Vec<_> = (0..4096).map(|n| vec![
+            if n % 17 == 0 { ScalarValue::NULL } else { ScalarValue::bigint((4096 - n) % 73) },
+            ScalarValue::bigint(n),
+        ]).collect();
+        let full = sorted(&rows, &layout, &MemoryBudget::new(1 << 22, None), &|| Ok(()))
+            .unwrap();
+        for n in [1, 3, 33, 72] {
+            let budget = MemoryBudget::new(1 << 16, None);
+            let mut sort: Sort<'_, Failure> = Sort::new(&[KEY], &layout, &|| Ok(()), &budget).unwrap();
+            sort.bound = Some(n);
+            let mut input = rows.chunks(7);
+            let mut actual = Vec::new();
+            while let Some(batch) = sort.next_batch(&mut |_| Ok(input.next().map(<[_]>::to_vec)),
+                NonZeroUsize::new(7).unwrap()).unwrap() {
+                actual.extend(batch);
+            }
+            assert_eq!(actual, full[..n]);
+            assert!(sort.stats.bounded && !sort.stats.spilled);
+        }
     }
 
     #[test]

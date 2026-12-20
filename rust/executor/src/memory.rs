@@ -50,6 +50,8 @@ pub(super) struct Reservation<'a> {
 }
 
 impl Reservation<'_> {
+    pub(super) fn bytes(&self) -> usize { self.bytes }
+
     pub(super) fn exceeds_sort_target(&self, additional: usize) -> bool {
         self.budget.sort_target.is_some_and(|limit| self.bytes.saturating_add(additional) > limit)
     }

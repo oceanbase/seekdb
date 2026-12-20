@@ -277,6 +277,14 @@ fn instantiate_node<R: StatementReader>(
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
+    // Only a cardinality-preserving projection may forward the tuple
+    // bound. In particular, filters and grouping need the entire input.
+    let control = match node {
+        PhysicalNode::Projection { .. } | PhysicalNode::Sort { .. } => control,
+        PhysicalNode::Limit { count, offset, .. } =>
+            control.with_sort_bound(count.checked_add(*offset).and_then(|n| n.try_into().ok())),
+        _ => control.with_sort_bound(None),
+    };
     let params = inputs.parameters;
     let check = || control.check().map_err(R::Error::from);
     let (applied, projection) = match node {
@@ -1030,6 +1038,8 @@ fn instantiate_node<R: StatementReader>(
                 validate_tables(input, reader)?;
                 return run(&mut |_| Ok(None));
             }
+            let bound = remaining.checked_add(skip).and_then(|n| n.try_into().ok());
+            let control = control.with_sort_bound(bound.filter(|_| ties.is_none()));
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 let Some((layout, keys)) = ties else {
                     return run(&mut |max| page(child, &mut skip, &mut remaining, max));
@@ -1069,8 +1079,11 @@ fn instantiate_node<R: StatementReader>(
         | PhysicalNode::Sort { input, .. } | PhysicalNode::Distinct { input, .. }
         | PhysicalNode::SetOp { input, .. }
         | PhysicalNode::Aggregate { input, .. } | PhysicalNode::Limit { input, .. } =>
-            unary(node, params, eval, memory, check, |child| {
-                instantiate(input, inputs, reader, control, eval, memory, child)
+            unary(node, params, eval, memory, control, check, |child| {
+                let child_control = if matches!(node, PhysicalNode::Sort { .. }) {
+                    control.with_sort_bound(None)
+                } else {control};
+                instantiate(input, inputs, reader, child_control, eval, memory, child)
             }, run),
 
     }
@@ -1079,7 +1092,7 @@ fn instantiate_node<R: StatementReader>(
 /// The same operators can run over a storage cursor or a worker's partition.
 pub(super) fn unary<T, I, E: From<Error> + From<crate::MemoryLimit>>(
     node: &PhysicalNode<T, I>, params: &[ScalarValue], eval: EvalContext<'_>,
-    memory: &MemoryBudget, check: impl Fn() -> Result<(), E>,
+    memory: &MemoryBudget, control: ExecContext<'_>, check: impl Fn() -> Result<(), E>,
     open: impl FnOnce(&mut Run<'_, E>) -> Result<(), E>, run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     match node {
@@ -1120,7 +1133,14 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::MemoryLimit>>(
                 let layout = crate::groups::comparison_layout(input_layout, keys, eval)?;
                 let mut sort = Sort::new(keys, &layout, &check, memory)?.with_prefix(*presorted)?;
                 sort.window_order = *window_order;
-                run(&mut |max| sort.next_batch(child, max))
+                if *presorted == 0 && !*window_order {
+                    sort.bound = control.sort_bound.filter(|&n| n > 0);
+                }
+                run(&mut |max| sort.next_batch(child, max))?;
+                if let Some(metrics) = control.metrics {
+                    metrics.record_sort(node, sort.stats);
+                }
+                Ok(())
             })
         }
         PhysicalNode::SetOp { input_layout, keys, operator, hashed, .. } => {
