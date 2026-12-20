@@ -1083,15 +1083,17 @@ impl Session {
             Statement::Select { query, explain: None } if query.node.requires_cte_materialization() => {
                 self.mode_fixed = true;
                 let implicit = self.autocommit() && self.active.is_none();
-                let rows = self.with_statement(implicit, |session, access, writer, control, pending| {
+                let ((columns, rows), labels) = self.with_statement(implicit, |session, access, writer, control, pending| {
                     let rows = session.execute_writable_query(access, writer, control, pending, query,
                         execution_parameters(prepared))?;
                     if let Some((metadata, _)) = prepared {
                         metadata.validate_result(&rows.0)?;
                     }
-                    Ok(rows)
+                    let labels = write::returning_labels(access, Some(&rows))?;
+                    Ok((rows, labels))
                 }).map_err(|err| parsed.locate(err))?;
-                self.emit_rows(rows, &mut emit)
+                emit(&columns, rows, ObjectNames(Some(Labels::Saved(&labels))))?;
+                Ok(Reply::Rows)
             }
             Statement::Select {
                 query,

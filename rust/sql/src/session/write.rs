@@ -82,7 +82,7 @@ struct WriteResult {
 
 // Sending rows before commit would expose failed retries. Resolve symbolic
 // OIDs while the final statement still holds its relation locks.
-fn returning_labels(
+pub(super) fn returning_labels(
     access: &Access<'_>,
     returned: Option<&super::QueryRows>,
 ) -> error::Result<std::collections::BTreeMap<(sql_types::Oid, u32), String>> {
