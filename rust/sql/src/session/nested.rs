@@ -247,6 +247,24 @@ impl<'a> NestedSql<'a> {
         Ok(result)
     }
 
+    pub(super) fn analyze(
+        &self,
+        query: QuerySource<'_>,
+        params: (Parameters<'_>, &[ScalarValue]),
+        pending: Option<&RefCell<DeferredChecks>>,
+    ) -> error::Result<QueryRows> {
+        let pending = pending.ok_or_else(sql_error::unsupported)?;
+        let (result, checks) = self.statement(|access, checks| {
+            let mut analysis = super::explain::Analysis {
+                session: self.session, control: self.control, pending: checks,
+                values: params.1, buffers: false, reads: 0,
+            };
+            super::explain::analyze_text(access, query, params.0, &mut analysis)
+        })?;
+        pending.borrow_mut().append(checks);
+        Ok(result)
+    }
+
     pub(super) fn query(
         &self,
         query: QuerySource<'_>,

@@ -1,0 +1,25 @@
+--disable_query_log
+create temp table ranks (id int, k int, val text);
+insert into ranks select i,i%9,'val'||i::text from generate_series(1,60) i;
+--delimiter //
+create function report_order() returns setof text language plpgsql as $$
+declare plan_line text;
+begin
+  for plan_line in
+    explain (analyze, timing off, costs off, summary off, buffers off)
+    select * from (select id,val from ranks order by k desc, id) s limit 4 offset 2
+  loop
+    plan_line := regexp_replace(plan_line, 'Memory: \S*', 'Memory: measured');
+    return next plan_line;
+  end loop;
+end;
+$$//
+--delimiter ;
+select * from report_order();
+select * from (select id,val from ranks order by k desc, id) s limit 4 offset 2;
+drop function report_order();
+explain (costs off) select id from ranks order by k,id limit 4;
+explain (costs off) select * from (select id,k from ranks order by k,id) s limit 5;
+explain (costs off) select * from (select id from ranks order by id) s;
+explain (costs off) select * from (select id,val from ranks order by k desc,id) s limit 0;
+explain (analyze,timing off,costs off,buffers off,summary off) select * from (select id,val from ranks order by k desc,id) s limit 0;

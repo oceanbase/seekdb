@@ -727,7 +727,7 @@ impl Session {
         control: executor::ExecContext<'_>, frame: &BlockFrame,
     ) -> error::Result<crate::session::QueryRows> {
         let (parsed, types, parameters) = self.bind_block_sql(access.resolver()?, source, &frame.variables)?;
-        let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
+        let crate::Statement::Select { query, explain } = parsed.classify()? else {
             return Err(sql_error::unsupported());
         };
         let mode = if types.is_empty() { Parameters::Simple } else { Parameters::Prepared(&types) };
@@ -737,9 +737,13 @@ impl Session {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
                 "SELECT FOR UPDATE is not allowed in a non-volatile function").into());
         }
-        NestedSql::new(self, tx, control).with_relations(&frame.relations).with_snapshot(snapshot)
-            .query(query, (mode, &parameters), row_limit, frame.checks.as_ref())
-            .map_err(|err| parsed.locate(err))
+        let nested = NestedSql::new(self, tx, control).with_relations(&frame.relations).with_snapshot(snapshot);
+        match explain {
+            None => nested.query(query, (mode, &parameters), row_limit, frame.checks.as_ref()),
+            Some(parser::query::ExplainFormat::AnalyzeCostsOff) if query.node.as_query().is_some() =>
+                nested.analyze(query, (mode, &parameters), frame.checks.as_ref()),
+            _ => Err(sql_error::unsupported()),
+        }.map_err(|err| parsed.locate(err))
     }
 
     fn block_query(
@@ -1417,6 +1421,9 @@ impl Session {
                                 }
                                 nested.query(query, params, None, frame.checks.as_ref())
                             }
+                            crate::Statement::Select { query, explain: Some(parser::query::ExplainFormat::AnalyzeCostsOff) }
+                                if query.node.as_query().is_some() =>
+                                    nested.analyze(query, params, frame.checks.as_ref()),
                             crate::Statement::Select { query, explain: Some(parser::query::ExplainFormat::AnalyzeCostsOff) }
                                 if snapshot.is_none() => {
                                 let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();

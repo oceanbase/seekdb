@@ -3712,7 +3712,7 @@ peg::parser! {
             }
             / depth(level) kw("for") names:(block_target() ++ ("," _)) kw("in")
               input:(kw("execute") value:$(expr(level+1)) { (true, [b"SELECT ".as_slice(), value].concat()) }
-                    / query:$(select(level+1)) { (false, query.to_vec()) })
+                    / query:$(select(level+1) / explain()) { (false, query.to_vec()) })
               kw("loop") body:block_body(level+1) kw("end") kw("loop") {
                 BlockStatement::ForQuery { names, dynamic: input.0, query: input.1, body }
             }

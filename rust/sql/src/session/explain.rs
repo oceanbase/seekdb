@@ -15,6 +15,8 @@
 //! Text plans use the same prepared scan and partition selection as execution.
 //! Only EXPLAIN retains SQL expressions for display.
 mod json_plan;
+mod measured;
+pub(super) use measured::analyze_text;
 mod relational;
 mod records;
 mod recursive;
@@ -75,6 +77,7 @@ pub(super) fn describe(
     };
     let mut output = None;
     let mut barrier = None;
+    let ordered = (!verbose).then(|| measured::Ordered::capture(resolver, &analyzed.query)).flatten();
     let mut relational = None;
     let mut partial = None;
     let mut page = None;
@@ -92,6 +95,9 @@ pub(super) fn describe(
         }
         Ok(())
     })?;
+    if let Some(lines) = ordered.and_then(|labels| labels.render(access, plan.root(), None)) {
+        return Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()));
+    }
     if let Some(lines) = barrier {
         return Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()));
     }

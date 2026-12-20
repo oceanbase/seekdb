@@ -39,7 +39,7 @@ pub(in crate::session) struct Analysis<'a> {
 }
 
 impl Analysis<'_> {
-    fn run(
+    pub(super) fn run(
         &mut self,
         access: &Access<'_>,
         plan: &ReadPlan,

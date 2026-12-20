@@ -698,7 +698,7 @@ impl Session {
                 }, hints)?;
                 (plan.parameter_types(count), explain::columns())
             }
-            Statement::Select { query, explain: Some(parser::query::ExplainFormat::CostsOff { .. }) } => {
+            Statement::Select { query, explain: Some(parser::query::ExplainFormat::CostsOff { .. } | parser::query::ExplainFormat::AnalyzeCostsOff) } => {
                 let plan = plan_read(&self.read_access()?, query, hints, ScanParameters::Describe)
                     .map_err(|err| parsed.locate(err))?;
                 (plan.parameter_types(count), explain::columns())
@@ -1118,6 +1118,17 @@ impl Session {
                 }
                 reply => Ok(reply),
             },
+            Statement::Select { query, explain: Some(parser::query::ExplainFormat::AnalyzeCostsOff) }
+                if query.node.as_query().is_some() => {
+                self.mode_fixed = true;
+                let implicit = self.autocommit() && self.active.is_none();
+                let (types, values) = execution_parameters(prepared);
+                let rows = self.with_statement(implicit, |session, access, _, control, pending| {
+                    let mut run = explain::Analysis { session, control, pending, values, buffers: false, reads: 0 };
+                    explain::analyze_text(access, query, types, &mut run)
+                }).map_err(|err| parsed.locate(err))?;
+                self.emit_rows(rows, &mut emit)
+            }
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::AnalyzeCostsOff) } => {
                 self.mode_fixed = true;
                 self.write(query.analyzed_write(), prepared, &mut emit)

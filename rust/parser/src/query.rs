@@ -251,6 +251,7 @@ impl Node {
                 && matches!(format.kind, Kind::ExplainCostsOff | Kind::ExplainVerboseCostsOff) =>
                 Some((query, ExplainFormat::CostsOff { verbose: format.kind == Kind::ExplainVerboseCostsOff })),
             (Kind::Explain, [format, query]) if query.kind == Kind::Select => match format.kind {
+                Kind::ExplainPgAnalyzeCostsOff => Some((query, ExplainFormat::AnalyzeCostsOff)),
                 Kind::ExplainCostsOff | Kind::ExplainVerboseCostsOff => Some((query,
                     ExplainFormat::CostsOff { verbose: format.kind == Kind::ExplainVerboseCostsOff })),
                 Kind::ExplainPgJson | Kind::ExplainPgVerboseJson | Kind::ExplainPgAnalyzeJson
