@@ -501,6 +501,8 @@ macro_rules! builtin_procedures {
             JSONB_ARRAY_ELEMENT = 3215: jsonb_array_element(JSONB, INT4) -> JSONB, null Strict, Immutable, Always, scalar(jsonb_array_element), operator 3212 "->";
             JSONB_ARRAY_ELEMENT_TEXT = 3216: jsonb_array_element_text(JSONB, INT4) -> TEXT, null Strict, Immutable, Always, scalar(jsonb_array_element_text), operator 3481 "->>";
             JSONB_CONCAT = 3301: jsonb_concat(JSONB, JSONB) -> JSONB, null Strict, Immutable, Propagate, scalar(jsonb_concat), operator 3284 "||";
+            JSONB_PATH_EXISTS_OPR = 4010: jsonb_path_exists_opr(JSONB, JSONPATH) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_path_operator), operator 4012 "@?";
+            JSONB_PATH_MATCH_OPR = 4011: jsonb_path_match_opr(JSONB, JSONPATH) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_path_operator), operator 4013 "@@";
             JSONB_CONTAINS = 4046: jsonb_contains(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_contains), operator 3246 "@>";
             JSONB_CONTAINED = 4050: jsonb_contained(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_contained), operator 3250 "<@";
             JSONB_EXISTS = 4047: jsonb_exists(JSONB, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_exists), operator 3247 "?";

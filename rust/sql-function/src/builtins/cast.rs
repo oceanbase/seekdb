@@ -922,7 +922,7 @@ fn convert_representation(
         | Oid::NAME_ARRAY
         | Oid::VARCHAR_ARRAY
         | Oid::BPCHAR_ARRAY
-        | Oid::JSON_ARRAY | Oid::JSONB_ARRAY
+        | Oid::JSON_ARRAY | Oid::JSONB_ARRAY | Oid::JSONPATH_ARRAY
         | Oid::TEXT_ARRAY => {
             let input = render(context, view, source)?;
             let ty = if matches!((source, target), (Oid::INT2_VECTOR, Oid::INT2_ARRAY)
@@ -931,7 +931,7 @@ fn convert_representation(
             } else {
                 target
             };
-            let mut array = if matches!(ty, Oid::JSON_ARRAY | Oid::JSONB_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::XID_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) {
+            let mut array = if matches!(ty, Oid::JSON_ARRAY | Oid::JSONPATH_ARRAY | Oid::JSONB_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::XID_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) {
                 let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?;
                 let mut items = Vec::new();
                 let mut failure = None;
@@ -992,6 +992,10 @@ fn convert_representation(
             )?;
             Ok(ScalarValue::bigint(oid.into()))
         }
+        Oid::JSONPATH if source == Oid::JSONPATH => Ok(value),
+        Oid::JSONPATH => json::postgres::jsonpath::normalize(&render(context, view, source)?)
+            .map(text)
+            .map_err(|_| FunctionError::InvalidText),
         Oid::TSQUERY if source == Oid::TSQUERY => Ok(value),
         Oid::TSQUERY => super::search::query_input(&render(context, view, source)?).map(text),
         Oid::TSVECTOR if source == Oid::TSVECTOR => Ok(value),

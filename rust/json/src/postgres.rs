@@ -18,6 +18,7 @@
 mod assignment;
 pub use assignment::{assign, AssignmentError};
 mod containment;
+pub mod jsonpath;
 mod escape;
 mod syntax;
 pub use syntax::{exceeds_stack_budget, syntax_detail};

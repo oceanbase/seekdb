@@ -17,14 +17,14 @@
 use super::{BTreeMap, Error, RawValue};
 
 #[derive(PartialEq)]
-enum Item<'a> {
+pub(super) enum Item<'a> {
     Scalar(&'a str),
     Object(BTreeMap<String, Self>),
     Array(Vec<Self>),
 }
 
 impl<'a> Item<'a> {
-    fn parse(value: &'a RawValue, depth: u32) -> Result<Self, Error> {
+    pub(super) fn parse(value: &'a RawValue, depth: u32) -> Result<Self, Error> {
         if depth > crate::DEFAULT_MAX_DEPTH {
             return Err(Error::Depth);
         }

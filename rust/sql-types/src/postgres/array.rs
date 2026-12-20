@@ -41,6 +41,7 @@ impl Oid {
             Self::RECORD_ARRAY => Self::RECORD,
             Self::JSON_ARRAY => Self::JSON,
             Self::JSONB_ARRAY => Self::JSONB,
+            Self::JSONPATH_ARRAY => Self::JSONPATH,
             Self::NUMERIC_ARRAY => Self::NUMERIC,
             Self::INT2_VECTOR_ARRAY => Self::INT2_VECTOR,
             Self::XID_ARRAY => Self::XID,

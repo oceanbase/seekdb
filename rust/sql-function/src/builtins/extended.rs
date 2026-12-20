@@ -886,6 +886,15 @@ pub(crate) fn jsonb_concat(call: &FunctionCall<'_>) -> Result<ScalarValue, Error
     apply_jsonb_concat(call.value(0)?, call.value(1)?)
 }
 
+pub(crate) fn jsonb_path_operator(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let exists = call.info.description.function_oid == sql_types::postgres::builtins::procedure::JSONB_PATH_EXISTS_OPR;
+    let document = json_input(call.value(0)?)?;
+    let path = json_input(call.value(1)?)?;
+    json::postgres::jsonpath::evaluate(document, path, exists)
+        .map(|value| value.map_or(ScalarValue::NULL, ScalarValue::boolean))
+        .map_err(|_| Error::InvalidText)
+}
+
 pub(crate) fn jsonb_contains(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     apply_jsonb_contains(call.value(0)?, call.value(1)?)
 }
