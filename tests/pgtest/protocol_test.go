@@ -128,6 +128,8 @@ func TestPortalLifetime(t *testing.T) {
 				got = append(got, "parse")
 			case *pgproto3.BindComplete:
 				got = append(got, "bind")
+			case *pgproto3.NoticeResponse:
+				got = append(got, m.Severity+"="+m.Code)
 			case *pgproto3.CommandComplete:
 				got = append(got, string(m.CommandTag))
 			case *pgproto3.DataRow:
@@ -191,6 +193,12 @@ func TestPortalLifetime(t *testing.T) {
 	exchange("ROLLBACK T", &pgproto3.Query{String: "ROLLBACK AND CHAIN"})
 	exchange("COMMIT I", &pgproto3.Query{String: "COMMIT AND NO CHAIN"})
 	exchange("25P01 I", &pgproto3.Query{String: "ROLLBACK AND CHAIN"})
+	// Each Query opens an implicit block until BEGIN promotes it or it ends.
+	exchange("SET WARNING=25P01 COMMIT 25P01 I", &pgproto3.Query{String: "SET LOCAL work_mem = '1MB'; COMMIT; SAVEPOINT x"})
+	exchange("SET WARNING=25P01 ROLLBACK 25P01 I", &pgproto3.Query{String: "SET LOCAL work_mem = '1MB'; ROLLBACK; RELEASE x"})
+	exchange("SET BEGIN SAVEPOINT ROLLBACK COMMIT I", &pgproto3.Query{String: "SET LOCAL work_mem = '1MB'; BEGIN; SAVEPOINT x; ROLLBACK TO x; COMMIT"})
+	exchange("BEGIN 3B001 E", &pgproto3.Query{String: "BEGIN; ROLLBACK TO x"})
+	exchange("ROLLBACK I", rollback)
 	// Both the executing unnamed portal and a previously bound named portal
 	// are visible during the statement. Closing all removes the idle one.
 	count := &pgproto3.Parse{Name: "live", Query: "SELECT count(*) FROM pg_cursors"}

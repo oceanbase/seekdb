@@ -239,6 +239,7 @@ pub struct Session {
     settings: SessionSettings,
     next: TransactionOverrides,
     failed_mode: Option<TransactionOverrides>,
+    implicit_block: bool,
     temporary: std::sync::OnceLock<catalog::TemporaryNamespace>,
     point_reads: PointReads,
     statements: prepared::Statements,
@@ -264,6 +265,24 @@ impl RowStore {
     pub fn database_exists(&self, database: &str) -> error::Result<bool> {
         let snapshot = self.engine().snapshot(None)?;
         Ok(ClusterCatalog.database_exists(&snapshot, database)?)
+    }
+}
+
+impl SavepointCommand<'_> {
+    fn outside_transaction(self) -> error::Error {
+        let command = match self {
+            Self::Create(_) => "SAVEPOINT",
+            Self::Release(_) => "RELEASE SAVEPOINT",
+            Self::Rollback(_) => "ROLLBACK TO SAVEPOINT",
+        };
+        sql_error::Diagnostic::error(sql_error::SqlState::NO_ACTIVE_SQL_TRANSACTION,
+            format!("{command} can only be used in transaction blocks")).into()
+    }
+
+    fn missing(self) -> error::Error {
+        let (Self::Create(name) | Self::Release(name) | Self::Rollback(name)) = self;
+        sql_error::Diagnostic::error(sql_error::SqlState::INVALID_SAVEPOINT_SPECIFICATION,
+            format!(r#"savepoint "{}" does not exist"#, String::from_utf8_lossy(name))).into()
     }
 }
 
@@ -310,6 +329,7 @@ impl Session {
             settings: SessionSettings::inherit(snapshot),
             next: TransactionOverrides::default(),
             failed_mode: None,
+            implicit_block: false,
             temporary: Default::default(),
             point_reads: PointReads::default(),
             statements: Default::default(),
@@ -522,8 +542,8 @@ impl Session {
     pub fn start_simple_statement(&mut self, sql: &str, implicit: bool) -> error::Result<()> {
         let parsed = parse(sql.as_bytes(), self.compile_settings())?;
         match parsed.classify().map_err(|e| parsed.locate(e))? {
-            Statement::Session(SessionCommand::Savepoint(_)) if implicit => {
-                return Err(crate::diagnostic::no_transaction());
+            Statement::Session(SessionCommand::Savepoint(point)) if implicit => {
+                return Err(point.outside_transaction());
             }
             Statement::Transaction(TransactionCommand::Chain { commit }) if implicit =>
                 return Err(chain_outside_transaction(commit)),
@@ -533,6 +553,7 @@ impl Session {
         if implicit && self.active.is_none() {
             self.set_transaction_timestamp()?;
             self.begin()?;
+            self.implicit_block = true;
         }
         Ok(())
     }
@@ -773,7 +794,7 @@ impl Session {
                     TransactionCommand::Commit if !failed_transaction => (command, "COMMIT"),
                     _ => (TransactionCommand::Rollback, "ROLLBACK"),
                 };
-                if !failed_transaction && self.active.is_none() && !matches!(command, TransactionCommand::Begin(_) | TransactionCommand::Start(_)) {
+                if !failed_transaction && (self.implicit_block || self.active.is_none()) && !matches!(command, TransactionCommand::Begin(_) | TransactionCommand::Start(_)) {
                     self.notices.borrow_mut().push(Notice::new("WARNING", sql_error::SqlState::NO_ACTIVE_SQL_TRANSACTION,
                         "there is no transaction in progress".into()));
                 }
@@ -978,7 +999,7 @@ impl Session {
             }
             Statement::Session(SessionCommand::Savepoint(point)) => {
                 if failed_transaction && self.active.is_none() {
-                    return Err(engine::TransactionError::Outcome(error::transaction::Failure::InvalidSavepoint).into());
+                    return Err(point.missing());
                 }
                 let tag = match point {
                     SavepointCommand::Create(_) => "SAVEPOINT",
@@ -1600,7 +1621,7 @@ impl Session {
         let instance = self.instance.clone();
         let engine = instance.engine();
         if self.active.is_none() && self.autocommit() {
-            return Err(crate::diagnostic::no_transaction());
+            return Err(command.outside_transaction());
         }
         let result = match command {
             SavepointCommand::Create(name) => {
@@ -1623,6 +1644,9 @@ impl Session {
                 .ok_or(engine::TransactionError::Outcome(error::transaction::Failure::InvalidSavepoint))
                 .and_then(|tx| engine.release_savepoint_named(tx, name)),
         };
+        if matches!(result, Err(engine::TransactionError::Outcome(error::transaction::Failure::InvalidSavepoint))) {
+            return Err(command.missing());
+        }
         result?;
         if self.active.is_some() {
             match command {
@@ -1655,6 +1679,7 @@ impl Session {
     }
 
     fn transaction(&mut self, command: TransactionCommand) -> error::Result<()> {
+        self.implicit_block = false;
         if let TransactionCommand::Begin(settings) | TransactionCommand::Start(settings) = command {
             if self.active.is_some() {
                 return Ok(());
