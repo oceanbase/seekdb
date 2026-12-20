@@ -192,13 +192,14 @@ enum SqlSite<'a> {
     Return(usize, &'a [u8]),
 }
 
-struct ScalarSet {
+struct BlockOutput<'a> {
+    fields: &'a [(String, Oid)],
     ty: Oid,
     rows: Vec<Vec<ScalarValue>>,
     retained: usize,
 }
 
-impl ScalarSet {
+impl BlockOutput<'_> {
     fn push(&mut self, value: ScalarValue, control: executor::ExecContext<'_>) -> error::Result<()> {
         let row = vec![value];
         control.account_rows(&mut self.retained, std::slice::from_ref(&row))?;
@@ -208,8 +209,8 @@ impl ScalarSet {
 }
 
 #[derive(Default)]
-struct BlockFrame<'a> {
-    output: Option<&'a mut ScalarSet>,
+struct BlockFrame<'a, 'fields> {
+    output: Option<&'a mut BlockOutput<'fields>>,
     cursor_names: std::collections::BTreeSet<String>,
     relations: Vec<crate::rows::CommonRows>,
     function: Option<FunctionSource<'a>>,
@@ -221,7 +222,7 @@ struct BlockFrame<'a> {
     row_count: u64,
 }
 
-impl BlockFrame<'_> {
+impl BlockFrame<'_, '_> {
     fn sql_error(&self, error: error::Error, site: SqlSite<'_>) -> error::Error {
         let Some(function) = &self.function else { return error };
         // The statement owner still needs typed lock and retry failures.
@@ -457,7 +458,7 @@ fn unassigned_record(name: &str) -> error::Error {
     report.into()
 }
 
-impl BlockFrame<'_> {
+impl BlockFrame<'_, '_> {
     fn assign_field(
         &mut self, resolver: Resolver<'_, '_>, name: &str, field: &str, source: Oid, value: Datum,
     ) -> error::Result<()> {
@@ -911,6 +912,20 @@ impl Session {
         let resolver = access.resolver()?;
         let (source, names, mut def) = resolver.block_function(oid)?;
         specialize_parameters(&mut def, polymorphic)?;
+        if let query::FunctionBody::SqlQuery { outputs, .. } = &def.body {
+            if def.result.oid() == Oid::RECORD && !outputs.is_empty() {
+                self.block_depth.set(depth + 1);
+                let result = self.record_query(access, source.as_bytes(), &names, &def.args, outputs,
+                    def.volatility, Some((args, pending)));
+                self.block_depth.set(depth);
+                let mut rows = result?;
+                if !def.returns_set {
+                    rows.truncate(1);
+                    if rows.is_empty() { rows.push(vec![ScalarValue::NULL; outputs.len()]); }
+                }
+                return Ok(rows);
+            }
+        }
         if matches!(def.body, query::FunctionBody::SqlQuery { .. }) && def.returns_set {
             let probe = self.cancellation_probe();
             let control = self.nested_control(access.owner.ok_or_else(sql_error::unsupported)?, &probe)?;
@@ -925,13 +940,17 @@ impl Session {
         let query::FunctionBody::Block { outputs, .. } = &def.body else {
             return Err(sql_error::invalid_row());
         };
-        let variables = block_parameters(resolver, &names, &def.args, args)?;
-        if def.returns_set && outputs.is_empty() && def.result.builtin().is_some() {
+        let mut variables = block_parameters(resolver, &names, &def.args, args)?;
+        if (def.returns_set && outputs.is_empty() && def.result.builtin().is_some())
+            || (!def.returns_set && !outputs.is_empty()) {
+            for (name, ty) in outputs {
+                variables.insert(name.clone(), Variable { ty: *ty, modifier: -1, tableoid: None, value: Datum::Null });
+            }
             let owner = access.owner.ok_or_else(sql_error::unsupported)?;
             let notice = |message| self.function_notice(message);
             let ddl = self.ddl_context(owner)?.with_notice(&notice);
             let mut notices = Notices::default();
-            let mut set = ScalarSet { ty: def.result.oid(), rows: Vec::new(), retained: 0 };
+            let mut set = BlockOutput { fields: outputs, ty: def.result.oid(), rows: Vec::new(), retained: 0 };
             self.block_depth.set(depth + 1);
             let result = self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None,
                 variables, pending, Some((oid, &access.snapshot)), Vec::new(), Some(&mut set));
@@ -997,7 +1016,7 @@ impl Session {
         pending: Option<&mut crate::rows::DeferredChecks>,
         function: Option<(Oid, &engine::Snapshot)>,
         relations: Vec<crate::rows::CommonRows>,
-        output: Option<&mut ScalarSet>,
+        output: Option<&mut BlockOutput<'_>>,
     ) -> error::Result<Option<Datum>> {
         let program = parser::anonymous_block(
             source,
@@ -1031,6 +1050,15 @@ impl Session {
         };
         frame.set_found(false);
         let result = self.run_program(ddl, &program, notices, settings, &mut frame, 0, None)?;
+        if let Some(output) = frame.output.filter(|o| !o.fields.is_empty()) {
+            let snapshot = self.instance.engine().catalog_snapshot(ddl.storage().transaction())?;
+            let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+            let row = output.fields.iter().map(|(name, ty)| {
+                let var = frame.variables.get(name).ok_or_else(sql_error::invalid_row)?;
+                Ok(var.value.bind(resolver, *ty)?.1)
+            }).collect::<error::Result<Vec<_>>>()?;
+            output.rows.push(row);
+        }
         if let (Some(pending), Some(checks)) = (pending, frame.checks) {
             pending.append(checks.into_inner());
         }

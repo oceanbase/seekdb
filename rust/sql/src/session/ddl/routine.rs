@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod atomic;
+mod record;
 use super::{table_name, Ddl, Notices, Session};
 use catalog::{FunctionDefinition, Oid, Resolver};
 use ddl::DropBehavior;
@@ -131,16 +132,9 @@ pub(super) fn grant_function(
 }
 
 impl Session {
-    /// SQL string bodies are checked at definition time and resolved again
-    /// under the caller's snapshot and privileges. Coerce before lowering,
-    /// preserving the declared result type even for an empty input.
-    pub(super) fn function_query(
-        &self, access: &crate::session::Access<'_>, source: &[u8], names: &[String],
-        args: &[SqlType], result: &SqlType,
-        call: Option<(&[values::ScalarValue], executor::ExecContext<'_>)>,
-        mut rows: Option<&mut Vec<Vec<values::ScalarValue>>>,
-    ) -> error::Result<Option<values::ScalarValue>> {
-        use binding::state::{Binder, Parameters};
+    fn routine_statement<'sql>(
+        &self, source: &'sql [u8], names: &[String], args: &[SqlType],
+    ) -> error::Result<(crate::ParsedStatement<'sql>, Vec<usize>)> {
         let mut parsed = crate::session::parse(source, self.compile_settings())?;
         let count = parsed.parameter_count().map_err(|_| sql_error::unsupported())? as usize;
         let slots = if count == 0 {
@@ -151,6 +145,20 @@ impl Session {
         } else {
             return Err(sql_error::unsupported());
         };
+        Ok((parsed, slots))
+    }
+
+    /// SQL string bodies are checked at definition time and resolved again
+    /// under the caller's snapshot and privileges. Coerce before lowering,
+    /// preserving the declared result type even for an empty input.
+    pub(super) fn function_query(
+        &self, access: &crate::session::Access<'_>, source: &[u8], names: &[String],
+        args: &[SqlType], result: &SqlType,
+        call: Option<(&[values::ScalarValue], executor::ExecContext<'_>)>,
+        mut rows: Option<&mut Vec<Vec<values::ScalarValue>>>,
+    ) -> error::Result<Option<values::ScalarValue>> {
+        use binding::state::{Binder, Parameters};
+        let (parsed, slots) = self.routine_statement(source, names, args)?;
         let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
             return Err(sql_error::unsupported());
         };
@@ -433,7 +441,7 @@ impl Session {
                 Oid::ANYELEMENT.sql_type()
             }
             Some(Oid::VOID) if !body.language_c && !body.internal && !body.returns_set && outputs.is_empty() => Oid::VOID.sql_type(),
-            Some(Oid::RECORD) if body.plpgsql && body.returns_set && outputs.len() >= 2 => Oid::RECORD.sql_type(),
+            Some(Oid::RECORD) if !body.language_c && !body.internal && outputs.len() >= 2 => Oid::RECORD.sql_type(),
             _ if !outputs.is_empty() => return Err(sql_error::unsupported()),
             _ => {
                 let mut output = binding::ddl::bind_column_type(1, b"result", body.result, true, true)
@@ -523,7 +531,7 @@ impl Session {
                         parser::BlockStatement::Return { .. } | parser::BlockStatement::ReturnQuery(_) | parser::BlockStatement::ReturnNext(_)));
                 }
                 if result.oid() == Oid::RECORD || result.is_composite() {
-                    return parser::block_row_query(&program).is_some();
+                    return (!body.returns_set && !outputs.is_empty()) || parser::block_row_query(&program).is_some();
                 }
                 if body.returns_set {
                     return result.builtin().is_some();
@@ -674,6 +682,11 @@ impl Session {
                         || p.root().as_query().is_some_and(|query| result.oid() == Oid::VOID || result.is_domain() || !query.sources().is_empty()
                         || query.projections().any(|item| item.node().contains_subquery()))
                 });
+        let volatility = match body.volatility {
+            parser::FunctionVolatility::Immutable => Volatility::Immutable,
+            parser::FunctionVolatility::Stable => Volatility::Stable,
+            parser::FunctionVolatility::Volatile => Volatility::Volatile,
+        };
         let value = if let Some(native) = native { native } else if polymorphic_sql {
             // A polymorphic SQL body can only be analyzed once the call
             // supplies concrete parameter types. Check the statement syntax now.
@@ -682,7 +695,7 @@ impl Session {
                 return Err(sql_error::unsupported());
             }
             query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new(), updates: Vec::new() }
-        } else if query_body || row_query {
+        } else if query_body || row_query || (!body.plpgsql && !outputs.is_empty()) {
             let tx = ddl.storage().transaction();
             let access = crate::session::Access {
                 statement: None,
@@ -698,7 +711,9 @@ impl Session {
                 snapshot: self.instance.engine().catalog_snapshot(tx)?,
             };
             let mut updates = Vec::new();
-            if result.oid() == Oid::VOID {
+            if !outputs.is_empty() {
+                self.record_query(&access, body.source, &names, &args, &outputs, volatility, None)?;
+            } else if result.oid() == Oid::VOID {
                 let parsed = crate::session::parse(body.source, self.compile_settings())?;
                 match parsed.classify()? {
                     crate::Statement::Write(write) if body.atomic && args.is_empty() => {
@@ -725,7 +740,7 @@ impl Session {
             } else {
                 self.function_query(&access, body.source, &names, &args, &result, None, None)?;
             }
-            query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new(), updates }
+            query::FunctionBody::SqlQuery { result: result.oid(), outputs, updates }
         } else if block {
             query::FunctionBody::Block { result: result.oid(), outputs }
         } else {
@@ -807,11 +822,6 @@ impl Session {
             } else {
                 query::FunctionBody::Expression(Box::new(expr))
             }
-        };
-        let volatility = match body.volatility {
-            parser::FunctionVolatility::Immutable => Volatility::Immutable,
-            parser::FunctionVolatility::Stable => Volatility::Stable,
-            parser::FunctionVolatility::Volatile => Volatility::Volatile,
         };
         if block && volatility != Volatility::Volatile && !parser::anonymous_block(body.source, stack())
             .is_some_and(|program| read_only_return(&program)) {

@@ -1276,7 +1276,8 @@ impl PhysicalExpr {
             PhysicalExprKind::Call { function, arguments, .. } =>
                 function.row_function().map(|function| (function, arguments.as_ref())),
             PhysicalExprKind::SessionCall { function, arguments }
-                if function.returns_set() || !function.output_fields().is_empty() =>
+                if function.returns_set() || !function.output_fields().is_empty()
+                    || matches!(function, SessionFunction::Block { scan_width: 1.., .. }) =>
                 Some((*function, arguments.as_slice())),
             _ => None,
         };
@@ -1292,7 +1293,11 @@ impl PhysicalExpr {
             if function.returns_set() {
                 return Ok(Box::new(std::iter::empty()));
             }
-            let row = vec![ScalarValue::NULL; function.output_fields().len()];
+            let width = match function {
+                SessionFunction::Block { scan_width, .. } => scan_width,
+                _ => function.output_fields().len(),
+            };
+            let row = vec![ScalarValue::NULL; width];
             return Ok(Box::new(std::iter::once(Ok(row))));
         }
         let rows = context.functions.services.call_set(function, &args)?;

@@ -4141,8 +4141,31 @@ peg::parser! {
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function") name:relation_name()
                 "(" _ args:((kw("out") name:ident() ty:data_type() {
                     Node::new(Kind::FunctionArgument, vec![ty,Node::name(name)]).value(1)
-                } / input_parameter()) ** ("," _)) ")" _ kw("returns") set:kw("setof")? result:data_type()
+                } / input_parameter()) ** ("," _)) ")" _
+                result:(kw("returns") kw("table") "(" _ fields:((name:ident() ty:data_type() {
+                            Node::new(Kind::FunctionArgument, vec![ty, Node::name(name)]).value(1)
+                        }) ++ ("," _)) ")" _ { (true, None, fields) }
+                    / kw("returns") set:kw("setof")? ty:data_type() { (set.is_some(), Some(ty), Vec::new()) }
+                    / enabled(args.iter().any(|arg| arg.value == 1)) { (false, None, Vec::new()) })
                 options:sql_function_option()* standard:standard_sql_body()? {?
+                let mut args = args;
+                let (set, declared, fields) = result;
+                if !fields.is_empty() && args.iter().any(|arg| arg.value == 1) {
+                    return Err("OUT arguments are not allowed in TABLE functions");
+                }
+                args.extend(fields);
+                let result = if let Some(ty) = declared { ty } else {
+                    let mut outputs = args.iter().filter(|arg| arg.value == 1);
+                    let first = outputs.next().ok_or("missing result type")?;
+                    if outputs.next().is_some() {
+                        let mut ty = Node::data_type("record", Vec::new(), None, false, first.start, first.end)?;
+                        let schema = Node::new(Kind::Ident, vec![]).text("pg_catalog".into());
+                        ty.children.push(Node::new(Kind::TypeReference, vec![schema]).text("record".into()));
+                        ty
+                    } else {
+                        first.children[0].copy_subtree()
+                    }
+                };
                 let mut parallel = None;
                 let mut cost = None;
                 let mut leakproof = false;
@@ -4168,7 +4191,7 @@ peg::parser! {
                     (None, Some(source)) if matches!(language, None | Some(0)) => source,
                     _ => return Err("function body"),
                 };
-                let mode = u64::from(language == Some(10)) * 256 + u64::from(language == Some(9)) * 128 + u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set.is_some());
+                let mode = u64::from(language == Some(10)) * 256 + u64::from(language == Some(9)) * 128 + u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set);
                 let mut children = vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body];
                 children.extend(cost);
                 children.extend(settings);

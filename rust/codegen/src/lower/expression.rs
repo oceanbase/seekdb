@@ -442,7 +442,11 @@ impl<'a> Lowering<'a> {
                                 .find(|(ty, _)| ty.oid() == kind)
                                 .and_then(|(_, arg)| arg.sql_type()).map(|ty| ty.base_type().oid())
                         });
-                        SessionFunction::Block { oid: def.oid, strict: def.strict, returns_set: def.returns_set, polymorphic }
+                        SessionFunction::Block { oid: def.oid, strict: def.strict, returns_set: def.returns_set, polymorphic,
+                            scan_width: if has_output_fields && result_type.oid() == Oid::RECORD {
+                                expression.output_fields().len()
+                            } else { 0 },
+                        }
                     };
                     return Self::build(
                         PhysicalExprKind::SessionCall {

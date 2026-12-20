@@ -90,7 +90,8 @@ pub enum FunctionBody {
     /// named composite and is reconstructed from the caller's snapshot.
     SqlQuery {
         result: Oid,
-        #[serde(skip)]
+        // Anonymous RECORD has no relation from which to reconstruct OUT columns.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         outputs: Vec<(String, Oid)>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         updates: Vec<AtomicUpdate>,

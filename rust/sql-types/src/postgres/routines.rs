@@ -196,7 +196,7 @@ pub enum SessionFunction {
     AvailableExtensions,
     Unnest(Oid),
     CurrentSchemas,
-    Block { oid: Oid, strict: bool, returns_set: bool, polymorphic: Option<Oid> },
+    Block { oid: Oid, strict: bool, returns_set: bool, polymorphic: Option<Oid>, scan_width: usize },
     Native { oid: Oid, strict: bool, element: Option<Oid> },
     ToJson(Option<Oid>),
     StartsWith,
