@@ -126,6 +126,10 @@ macro_rules! builtin_procedures {
             UUID_EXTRACT_VERSION = 6343: uuid_extract_version(UUID) -> INT2, null Strict, Immutable, Always, scalar(uuid_version);
             GEN_RANDOM_UUID = 3432: gen_random_uuid() -> UUID, null Strict, Volatile, Propagate, scalar(random_uuid);
             JSON_ARRAY_LENGTH = 3956: json_array_length(JSON) -> INT4, null Strict, Immutable, Propagate, scalar(json_array_length);
+            JSON_OBJECT = 3202: json_object(TEXT_ARRAY) -> JSON, null Strict, Immutable, Propagate, scalar(json_object);
+            JSON_OBJECT_PAIRS = 3203: json_object(TEXT_ARRAY, TEXT_ARRAY) -> JSON, null Strict, Immutable, Propagate, scalar(json_object);
+            JSONB_OBJECT = 3263: jsonb_object(TEXT_ARRAY) -> JSONB, null Strict, Immutable, Propagate, scalar(json_object);
+            JSONB_OBJECT_PAIRS = 3264: jsonb_object(TEXT_ARRAY, TEXT_ARRAY) -> JSONB, null Strict, Immutable, Propagate, scalar(json_object);
             JSONB_ARRAY_LENGTH = 3207: jsonb_array_length(JSONB) -> INT4, null Strict, Immutable, Propagate, scalar(json_array_length);
             JSONB_OBJECT_KEYS = 3931: jsonb_object_keys(JSONB) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbObjectKeys);
             JSONB_EACH = 3208: jsonb_each(JSONB) -> RECORD, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbEach);

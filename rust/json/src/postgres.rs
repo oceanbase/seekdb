@@ -272,7 +272,8 @@ fn render(input: &str, strip_nulls: StripNulls) -> Result<String, Error> {
     Ok(output)
 }
 
-fn quoted(text: &str, out: &mut String) -> Result<(), Error> {
+/// Append one string including JSON quotes and escapes.
+pub fn quoted(text: &str, out: &mut String) -> Result<(), Error> {
     if text.contains('\0') {
         return Err(Error::NullCharacter);
     }

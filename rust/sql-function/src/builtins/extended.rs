@@ -453,6 +453,53 @@ pub(crate) fn random_uuid(_call: &FunctionCall<'_>) -> Result<ScalarValue, Error
     )?)
 }
 
+pub(crate) fn json_object(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    use sql_error::{Diagnostic, SqlState};
+
+    let array = |i| Array::parse(json_input(call.value(i)?)?, Oid::TEXT_ARRAY).ok_or(Error::InvalidText);
+    let dimensions = |message| Error::Function(Box::new(Diagnostic::error(SqlState::ARRAY_SUBSCRIPT_ERROR, message)));
+    let keys = array(0)?;
+    let mut out = String::from("{");
+    let mut append = |key: &Option<String>, value: &Option<String>| -> Result<(), Error> {
+        let key = key.as_deref().ok_or_else(|| Error::Function(Box::new(Diagnostic::error(
+            SqlState::NULL_VALUE_NOT_ALLOWED, "null value not allowed for object key",
+        ))))?;
+        if out.len() > 1 { out.push_str(", "); }
+        json::postgres::quoted(key, &mut out).map_err(|_| Error::InvalidText)?;
+        out.push_str(" : ");
+        if let Some(value) = value {
+            json::postgres::quoted(value, &mut out).map_err(|_| Error::InvalidText)?;
+        } else {
+            out.push_str("null");
+        }
+        Ok(())
+    };
+    if call.arguments().len() == 2 {
+        let values = array(1)?;
+        if keys.dimensions.len() > 1 || keys.dimensions.len() != values.dimensions.len() {
+            return Err(dimensions("wrong number of array subscripts"));
+        }
+        if keys.elements.len() != values.elements.len() {
+            return Err(dimensions("mismatched array dimensions"));
+        }
+        for (key, value) in keys.elements.iter().zip(&values.elements) { append(key, value)?; }
+    } else {
+        match keys.dimensions.as_slice() {
+            [_] if !keys.elements.len().is_multiple_of(2) =>
+                return Err(dimensions("array must have even number of elements")),
+            [_, width] if width.len != 2 => return Err(dimensions("array must have two columns")),
+            [] | [_] | [_, _] => {}
+            _ => return Err(dimensions("wrong number of array subscripts")),
+        }
+        for pair in keys.elements.chunks_exact(2) { append(&pair[0], &pair[1])?; }
+    }
+    out.push('}');
+    if call.return_type().oid() == Oid::JSONB {
+        out = json::postgres::normalize(&out).map_err(|_| Error::InvalidText)?;
+    }
+    Ok(text(out))
+}
+
 pub(crate) fn json_array_length(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let value = call.value(0)?;
 
