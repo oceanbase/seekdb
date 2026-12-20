@@ -267,7 +267,7 @@ pub(crate) fn square_root(call: &FunctionCall<'_>) -> Result<ScalarValue, Functi
 pub(crate) fn round(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     match call.view(0)? {
         ScalarValueView::Float64 { value, .. } => Ok(ScalarValue::double(value.round_ties_even())),
-        ScalarValueView::Decimal { value, .. } => quantize(value, 0, Decimal::round),
+        ScalarValueView::Decimal { value, .. } => numeric_result(value.rescale(0, true)),
         _ => Err(FunctionError::TypeMismatch),
     }
 }
@@ -276,13 +276,13 @@ pub(crate) fn round_scale(call: &FunctionCall<'_>) -> Result<ScalarValue, Functi
     let ScalarValueView::Decimal { value, .. } = call.view(0)? else {
         return Err(FunctionError::TypeMismatch);
     };
-    quantize(value, call.int4(1)?, Decimal::round)
+    numeric_result(value.rescale(call.int4(1)?, true))
 }
 
 pub(crate) fn trunc(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     match call.view(0)? {
         ScalarValueView::Float64 { value, .. } => Ok(ScalarValue::double(value.trunc())),
-        ScalarValueView::Decimal { value, .. } => quantize(value, 0, Decimal::truncate),
+        ScalarValueView::Decimal { value, .. } => numeric_result(value.rescale(0, false)),
         _ => Err(FunctionError::TypeMismatch),
     }
 }
@@ -291,21 +291,59 @@ pub(crate) fn trunc_scale(call: &FunctionCall<'_>) -> Result<ScalarValue, Functi
     let ScalarValueView::Decimal { value, .. } = call.view(0)? else {
         return Err(FunctionError::TypeMismatch);
     };
-    quantize(value, call.int4(1)?, Decimal::truncate)
+    numeric_result(value.rescale(call.int4(1)?, false))
 }
 
-fn quantize(
-    number: &Decimal,
-    places: i32,
-    apply: fn(&Decimal, i64, &SqlType) -> Result<Decimal, DecimalError>,
-) -> Result<ScalarValue, FunctionError> {
-    if !number.is_finite() {
-        return Ok(ScalarValue::decimal(number.clone())?);
+fn numeric_range(message: &str) -> FunctionError {
+    FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE, message.to_owned())))
+}
+
+fn numeric_result(value: Result<Decimal, DecimalError>) -> Result<ScalarValue, FunctionError> {
+    Ok(ScalarValue::decimal(value.map_err(|error| match error {
+        DecimalError::DivisionByZero => FunctionError::DivisionByZero,
+        DecimalError::OutOfRange => numeric_range("value overflows numeric format"),
+        other => FunctionError::Decimal(other),
+    })?)?)
+}
+
+fn operand<'a>(call: &FunctionCall<'a>, index: usize) -> Result<&'a Decimal, FunctionError> {
+    match call.view(index)? {
+        ScalarValueView::Decimal { value, .. } => Ok(value),
+        _ => Err(FunctionError::TypeMismatch),
     }
-    let scale = u16::try_from(places.max(0)).map_err(|_| FunctionError::IntegerDomainOutOfRange)?;
-    let target = decimal_type(1000, scale)?;
-    let value = apply(number, i64::from(places), &target).map_err(FunctionError::Decimal)?;
-    Ok(ScalarValue::decimal(value)?)
+}
+
+pub(crate) fn display_scale(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let n = operand(call, 0)?;
+    Ok(if n.is_finite() { ScalarValue::integer(n.scale().into()) } else { ScalarValue::NULL })
+}
+
+pub(crate) fn minimum_scale(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let n = operand(call, 0)?;
+    Ok(if n.is_finite() { ScalarValue::integer(n.minimum_scale().into()) } else { ScalarValue::NULL })
+}
+
+pub(crate) fn trim_scale(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    Ok(ScalarValue::decimal(operand(call, 0)?.trimmed())?)
+}
+
+pub(crate) fn factorial(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let n = call.value(0)?.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
+    if n < 0 { return Err(numeric_range("factorial of a negative number is undefined")); }
+    numeric_result(Decimal::factorial(n.try_into().unwrap_or(u32::MAX)))
+}
+
+pub(crate) fn div_trunc(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    numeric_result(operand(call, 0)?.quotient(operand(call, 1)?, 0, true))
+}
+
+pub(crate) fn numeric_gcd(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    numeric_result(operand(call, 0)?.common_factor(operand(call, 1)?, false))
+}
+
+pub(crate) fn numeric_lcm(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    numeric_result(operand(call, 0)?.common_factor(operand(call, 1)?, true))
 }
 
 pub(crate) fn sign(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
@@ -349,11 +387,11 @@ pub(crate) fn floor(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionErro
 }
 
 fn integer_bound(value: &Decimal, direction: i128) -> Result<ScalarValue, FunctionError> {
-    let target = decimal_type(1000, 0)?;
+    let target = Oid::NUMERIC.sql_type();
     if !value.is_finite() {
         return Ok(ScalarValue::decimal(value.clone())?);
     }
-    let mut whole = value.truncate(0, &target).map_err(FunctionError::Decimal)?;
+    let mut whole = value.rescale(0, false).map_err(FunctionError::Decimal)?;
     if value.compare(&whole).is_ne() && value.is_negative() == (direction < 0) {
         whole = whole
             .add(&Decimal::from_integer(direction), &target)
@@ -404,35 +442,19 @@ fn numeric(
     if matches!(op, Divide | Modulo) && r.is_zero() {
         return Err(FunctionError::DivisionByZero);
     }
-    let target = match op {
-        Add | Subtract | Multiply => Oid::NUMERIC.sql_type(),
-        Divide | Modulo if !l.is_finite() || !r.is_finite() => Oid::NUMERIC.sql_type(),
-        Modulo => decimal_type(1000, l.scale().max(r.scale()))?,
-        Divide => {
-            // PG estimates the quotient using the first nonzero group of
-            // four digits. Equal leading groups need one more output group.
-            let (lw, ld) = leading_group(l);
-            let (rw, rd) = leading_group(r);
-            let weight = lw - rw - i32::from(ld <= rd);
-            decimal_type(
-                1000,
-                numeric_scale(4 * weight, l.scale().max(r.scale())),
-            )?
-        }
-    };
-    let ty = &target;
-    let n = match op {
+    let ty = &Oid::NUMERIC.sql_type();
+    numeric_result(match op {
         Add => l.add(r, ty),
         Subtract => l.sub(r, ty),
         Multiply => l.mul(r, ty),
-        Divide => l.div(r, ty),
-        Modulo if !l.is_finite() => Ok(Decimal::nan()),
-        Modulo if !r.is_finite() => Ok(l.clone()),
-        Modulo => {
-            let lhs = l.cast(ty).map_err(FunctionError::Decimal)?;
-            let rhs = r.cast(ty).map_err(FunctionError::Decimal)?;
-            Decimal::from_coefficient(lhs.coefficient() % rhs.coefficient(), ty)
+        Modulo => l.remainder(r),
+        Divide => {
+            // Equal leading groups need one more output group.
+            let (lw, ld) = leading_group(l);
+            let (rw, rd) = leading_group(r);
+            let weight = lw - rw - i32::from(ld <= rd);
+            let scale = numeric_scale(4 * weight, l.scale().max(r.scale()));
+            l.quotient(r, scale, false)
         }
-    };
-    Ok(ScalarValue::decimal(n.map_err(FunctionError::Decimal)?)?)
+    })
 }
