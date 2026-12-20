@@ -399,7 +399,12 @@ impl Session {
         // commands pass through the regular DDL and DML write checks.
         let plan_only = matches!(command, CreateAs { explain: Some(false), .. });
         if tx.is_read_only() && !plan_only && !matches!(command, Block(_)) {
-            return Err(TxFailure::ReadOnly.into());
+            return Err(match command {
+                CreateAs { .. } => crate::diagnostic::read_only("CREATE TABLE AS"),
+                CreateTable(_) | CreatePartition { .. } => crate::diagnostic::read_only("CREATE TABLE"),
+                DropRelations { kind: crate::ddl::DropKind::Table, .. } => crate::diagnostic::read_only("DROP TABLE"),
+                _ => TxFailure::ReadOnly.into(),
+            });
         }
         let target = match &command {
             CreateTable(table) => Some(table.target),

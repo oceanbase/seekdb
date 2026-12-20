@@ -30,7 +30,7 @@ impl Engine {
         let mut snapshot = self.snapshot_locked(&state, Some(tx))?;
         let boundary = self.create_savepoint(&state, tx, None)?;
         snapshot.statement = Some(boundary.index);
-        Ok(Statement { snapshot, boundary })
+        Ok(Statement { snapshot, boundary, temporary: Default::default() })
     }
 
     pub fn statement_snapshot(&self, statement: &Statement) -> Result<Snapshot> {

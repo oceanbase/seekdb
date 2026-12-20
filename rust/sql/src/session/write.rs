@@ -945,7 +945,25 @@ impl Session {
         let plan = plan?;
         let scope = if write.node.has_command_with() { scope.with_clause() } else { scope };
         plan.check_rule_scope(access, scope)?;
-        if writer.tx.is_read_only() { return Err(TxFailure::ReadOnly.into()); }
+        if writer.tx.is_read_only() {
+            let relation = match &plan.target.table {
+                ModifyTarget::Table(id) => Some(access.resolve(id)?),
+                ModifyTarget::View(_) => None,
+            };
+            let Some(target) = relation.filter(|table| table.is_temporary()
+                && table.leaves().iter().all(|leaf| leaf.is_temporary())) else {
+                return Err(crate::diagnostic::read_only(match plan.target.kind {
+                    crate::WriteKind::Insert => "INSERT",
+                    crate::WriteKind::Delete => "DELETE",
+                    crate::WriteKind::Update => "UPDATE",
+                }));
+            };
+            for table in target.leaves() {
+                let leaf = table.leaf()?;
+                writer.statement.register_temporary(std::iter::once(leaf.base.tablet)
+                    .chain(leaf.indexes.iter().map(|index| index.tablet)));
+            }
+        }
         Ok(plan)
     }
 

@@ -78,6 +78,11 @@ pub(crate) fn invalid_definition() -> error::Error {
     .into()
 }
 
+pub(crate) fn read_only(command: &str) -> error::Error {
+    sql_error::Diagnostic::error(sql_error::SqlState::READ_ONLY_SQL_TRANSACTION,
+        format!("cannot execute {command} in a read-only transaction")).into()
+}
+
 pub(crate) fn no_transaction() -> error::Error {
     Diagnostic::error(
         SqlState::NO_ACTIVE_SQL_TRANSACTION,

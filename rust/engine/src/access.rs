@@ -168,6 +168,12 @@ pub struct StatementLocks {
 /// Pins the read view and rollback boundary for one statement.
 pub struct Statement(pub(super) transaction::Statement);
 
+impl Statement {
+    pub fn register_temporary(&self, tablets: impl IntoIterator<Item = TabletId>) {
+        self.0.register_temporary(tablets);
+    }
+}
+
 /// Identifies the caller's changes up to a point in the transaction.
 /// Unlike a snapshot, this marker does not retain committed history.
 #[derive(Clone, Copy)]
@@ -345,7 +351,7 @@ impl storage_row::StatementWrite for StatementWrites<'_> {
     fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8], same_index_keys: bool) -> error::Result<()> {
         self.storage.engine.record_heap_update(&self.tx.0, &self.statement.0, tablet, old, new, same_index_keys)
             .map_err(TransactionError::classify)?;
-        crate::tablet::heap::stage_link(&self.storage.engine, &self.tx.0, tablet, old, new)
+        crate::tablet::heap::stage_link(&self.storage.engine, &self.tx.0, &self.statement.0, tablet, old, new)
             .map_err(TransactionError::classify)?;
         Ok(())
     }

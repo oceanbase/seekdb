@@ -489,7 +489,13 @@ impl Access<'_> {
         command: crate::write::ViewCommand,
     ) -> error::Result<WriteTable<BindingId>> {
         let name = table_name(source)?;
-        let mode = engine::ObjectLockMode::RowExclusive;
+        // Read-only binding only needs to pin the definition. The executor
+        // limits writes to this session's private temporary relations.
+        let mode = if self.owner.is_some_and(|tx| tx.is_read_only()) {
+            engine::ObjectLockMode::AccessShare
+        } else {
+            engine::ObjectLockMode::RowExclusive
+        };
         let insert = matches!(kind, Some(crate::WriteKind::Insert));
         let mut access = None;
         let mut base_reads = None;

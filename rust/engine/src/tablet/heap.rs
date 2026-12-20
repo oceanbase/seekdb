@@ -24,6 +24,7 @@ use transaction::TabletId;
 pub(crate) fn stage_link(
     engine: &transaction::Engine,
     tx: &transaction::Transaction,
+    statement: &transaction::Statement,
     tablet: TabletId,
     old: [u8; 8],
     new: [u8; 8],
@@ -33,7 +34,7 @@ pub(crate) fn stage_link(
     record[8..16].copy_from_slice(&old);
     record[16..24].copy_from_slice(&new);
     record[24..].copy_from_slice(&1u16.to_be_bytes());
-    engine.stage_mergeable_effect(tx, super::effects::HEAP_LINK, &record, |prior| {
+    engine.stage_mergeable_effect(tx, statement, tablet, super::effects::HEAP_LINK, &record, |prior| {
         let count = u16::from_be_bytes(prior[24..].try_into().ok()?);
         let old_start = u64::from_be_bytes(prior[8..16].try_into().ok()?);
         let new_start = u64::from_be_bytes(prior[16..24].try_into().ok()?);

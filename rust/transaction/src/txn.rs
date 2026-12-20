@@ -1246,6 +1246,22 @@ pub struct Savepoint {
 pub struct Statement {
     snapshot: Snapshot,
     boundary: Savepoint,
+    temporary: Mutex<BTreeSet<TabletId>>,
+}
+
+impl Statement {
+    /// The SQL layer resolves the private heap and its indexes for this
+    /// statement. Nested writes to other tablets retain read-only checks.
+    pub fn register_temporary(&self, tablets: impl IntoIterator<Item = TabletId>) {
+        self.temporary.lock().unwrap().extend(tablets);
+    }
+
+    fn check_write(&self, tx: &Transaction, tablet: TabletId) -> Result<()> {
+        if tx.is_read_only() && !self.temporary.lock().unwrap().contains(&tablet) {
+            return Err(TxFailure::ReadOnly.into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -4333,7 +4349,7 @@ impl Engine {
         &self, tx: &Transaction, statement: &Statement, target: WriteTarget, key: &[u8], mode: RowLockMode,
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.is_read_only() { return Err(TxFailure::ReadOnly.into()); }
+        statement.check_write(tx, target.tablet)?;
         if key.is_empty() { return Err(Error::InvalidBatch); }
         let _operation = self.lock_write_operation(tx, None)?;
         let mut state = self.reader.state.write().unwrap();
@@ -4392,9 +4408,7 @@ impl Engine {
         mut new_locks: Option<&mut BTreeSet<RowLockKey>>,
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.is_read_only() {
-            return Err(TxFailure::ReadOnly.into());
-        }
+        statement.check_write(tx, target.tablet)?;
         if keys.is_empty() || keys.iter().any(|key| key.is_empty()) {
             return Err(Error::InvalidBatch);
         }
@@ -4496,9 +4510,7 @@ impl Engine {
     ) -> Result<log::UndoRange> {
         let tablet = target.tablet;
         self.reader.check_owner(&tx.owner)?;
-        if tx.is_read_only() {
-            return Err(TxFailure::ReadOnly.into());
-        }
+        statement.check_write(tx, tablet)?;
         self.pace_write(tablet)?;
         let _operation = self.lock_write_operation(tx, parallel)?;
         let (part, first, through, statement_version, buffered) = {
@@ -4888,14 +4900,14 @@ impl Engine {
     pub fn stage_mergeable_effect<const N: usize>(
         &self,
         tx: &Transaction,
+        statement: &Statement,
+        tablet: TabletId,
         kind: log::EffectKind,
         payload: &[u8; N],
         merge: impl FnOnce(&[u8; N]) -> Option<[u8; N]>,
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.is_read_only() {
-            return Err(TxFailure::ReadOnly.into());
-        }
+        statement.check_write(tx, tablet)?;
         if !matches!(kind, log::EffectKind::External(_)) {
             return Err(Error::InvalidBatch);
         }

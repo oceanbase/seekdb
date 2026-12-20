@@ -599,6 +599,7 @@ impl Engine {
                 operation: Arc::clone(&tx.operation),
             },
             statement: Statement {
+                temporary: Default::default(),
                 snapshot: statement.snapshot.clone(),
                 boundary: Savepoint {
                     owner: Arc::clone(&statement.boundary.owner),
