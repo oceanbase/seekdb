@@ -1,0 +1,50 @@
+QUERY PLAN
+Seq Scan on pg_temp.pairs p
+  Output: (((1 = (SubPlan rowcompare_1).col1) AND (2 = (SubPlan rowcompare_1).col2))), ((1 <> (InitPlan rowcompare_2).col1) OR (2 <> (InitPlan rowcompare_2).col2)), (ROW(1, 2) < ROW((InitPlan rowcompare_3).col1, (InitPlan rowcompare_3).col2))
+  InitPlan rowcompare_2
+    ->  Result
+          Output: 2, 1
+  InitPlan rowcompare_3
+    ->  Result
+          Output: 2, 1
+  SubPlan rowcompare_1
+    ->  Result
+          Output: p.x, p.y
+QUERY PLAN
+Seq Scan on pg_temp.pairs p
+  Output: ((p.x = (InitPlan rowcompare_1).col1) AND (p.y = (InitPlan rowcompare_1).col2))
+  InitPlan rowcompare_1
+    ->  Result
+          Output: 1, 2
+QUERY PLAN
+Seq Scan on pairs p
+  SubPlan rowcompare_1
+    ->  Result
+QUERY PLAN
+Result
+  Output: ((1 = (InitPlan rowcompare_1).col1) AND (2 = (InitPlan rowcompare_1).col2))
+  InitPlan rowcompare_1
+    ->  Result
+          Output: 3, 4
+QUERY PLAN
+Result
+  Output: ((1 = (InitPlan rowcompare_1).col1) AND (2 = (InitPlan rowcompare_1).col2))
+  InitPlan rowcompare_1
+    ->  Seq Scan on pg_temp.pairs
+          Output: pairs.x, pairs.y
+          Filter: (pairs.z = 3)
+QUERY PLAN
+Seq Scan on pg_temp.pairs p
+  Output: p.z
+  Filter: ((p.x = (InitPlan rowcompare_1).col1) AND (p.y = (InitPlan rowcompare_1).col2))
+  InitPlan rowcompare_1
+    ->  Result
+          Output: 1, 2
+?column?	?column?	?column?
+t	f	t
+f	t	f
+f	t	NULL
+array	sample	array
+3	6	{1,2}
+miss	unknown	empty
+f	NULL	NULL

@@ -763,7 +763,14 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         } else if let Some(name) = column_name {
             Cow::Borrowed(name)
         } else if context.catalog_types {
-            if let Expr::Subquery { index, kind: query::SubqueryKind::Scalar, .. } = &expression {
+            // Indirection inherits the label of a scalar sublink, including
+            // explicit child aliases. A cast or a function stops the walk.
+            let mut base = &expression;
+            while let Expr::Call {function: query::Function::ArrayElement | query::Function::ArraySubscript(_), operands, ..} = base {
+                let Some(input) = operands.first() else { break };
+                base = input;
+            }
+            if let Expr::Subquery { index, kind: query::SubqueryKind::Scalar, .. } = base {
                 let children = state.subqueries.borrow();
                 let column = children.get(*index).and_then(|q| q.projection.first()).ok_or_else(sql_error::unsupported)?;
                 column.display_name.clone()

@@ -90,8 +90,10 @@ mod functions;
 mod ordered;
 mod sets;
 pub(super) mod page;
+mod row_compare;
 
 pub(super) enum Terms {
+    RowCompare(row_compare::Labels),
     Ordered(ordered::Labels),
     Sets(sets::Labels),
     ConstantLists(Vec<String>),
@@ -171,6 +173,9 @@ impl Terms {
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
+        if let Some(labels) = row_compare::Labels::capture(resolver, q, verbose) {
+            return Some(Self::RowCompare(labels));
+        }
         if verbose {
             if q.relations.is_empty() && q.filter.is_empty() && !q.projection.is_empty() {
                 let subjects = q.projection.iter().map(|target| {
@@ -503,6 +508,7 @@ impl Terms {
             node = input
         }
         match self {
+            Self::RowCompare(labels) => return labels.render(access, root),
             Self::Sets(labels) => return labels.render(access, root),
             Self::ConstantLists(subjects) => {
                 let Node::Projection { expressions: plan::Projection::Expressions { items, .. }, input } = root
