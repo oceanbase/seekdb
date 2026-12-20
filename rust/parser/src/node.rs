@@ -837,6 +837,48 @@ impl Node {
         ]), external, guard)))
     }
 
+    /// A set-returning expression in a single VALUES tuple has the
+    /// cardinality of a SELECT target list. The binder determines which
+    /// function overload was selected before requesting this projection.
+    pub fn project_insert_row(&self) -> Option<Self> {
+        let mut insert = self.copy_subtree();
+        let slot = insert.children.iter().position(|node| node.kind == Kind::InsertRows)?;
+        let rows = std::mem::take(&mut insert.children[slot].children);
+        if rows.len() != 1 { return None; }
+        let columns = insert.children.iter_mut().find(|n| n.kind == Kind::InsertColumns)
+            .map(|n| n.children.as_mut_slice()).unwrap_or_default();
+        insert.children[slot] = Self::project_values(columns, rows).ok()?;
+        Some(insert)
+    }
+
+    fn project_values(columns: &mut [Self], mut rows: Vec<Self>) -> Result<Self, &'static str> {
+        let mut input = Box::<Select>::default();
+        let mut project = |node: &mut Self| {
+            let slot = input.projection.len();
+            let placeholder = Self::new(Kind::InsertInput, vec![]).value(slot as u64)
+                .at(node.start, node.end);
+            let value = std::mem::replace(node, placeholder);
+            input.projection.push(Self::projection(value, None));
+        };
+        for column in columns {
+            if column.kind == Kind::ArrayTarget {
+                for key in &mut column.children[1..] {
+                    if key.kind != Kind::Ident {
+                        project(key);
+                    }
+                }
+            }
+        }
+        for value in rows.iter_mut().flat_map(|row| &mut row.children) {
+            if value.kind != Kind::Default {
+                project(value);
+            }
+        }
+        Ok(Self::new(Kind::InsertQuery, vec![
+            Self::select(input)?, Self::new(Kind::InsertRows, rows),
+        ]))
+    }
+
     /// Reuse the VALUES assignment path for one row produced by a SELECT.
     /// Input slots are internal and independent of SQL parameter numbers.
     pub fn insert_parameter_row(&self, width: usize) -> Option<Self> {
@@ -930,32 +972,7 @@ impl Node {
                 // cardinality. The assignment plan still owns defaults
                 // and all VALUES rows, including repeated target columns.
                 Kind::ValueList if values.contains_subquery() || columns.iter().any(Self::contains_subquery) => {
-                    let mut input = Box::<Select>::default();
-                    let mut project = |node: &mut Self| {
-                        let slot = input.projection.len();
-                        let placeholder = Self::new(Kind::InsertInput, vec![]).value(slot as u64)
-                            .at(node.start, node.end);
-                        let value = std::mem::replace(node, placeholder);
-                        input.projection.push(Self::projection(value, None));
-                    };
-                    for column in &mut columns {
-                        if column.kind == Kind::ArrayTarget {
-                            for key in &mut column.children[1..] {
-                                if key.kind != Kind::Ident {
-                                    project(key);
-                                }
-                            }
-                        }
-                    }
-                    let mut rows = values.into_children();
-                    for value in rows.iter_mut().flat_map(|row| &mut row.children) {
-                        if value.kind != Kind::Default {
-                            project(value);
-                        }
-                    }
-                    Self::new(Kind::InsertQuery, vec![
-                        Self::select(input)?, Self::new(Kind::InsertRows, rows),
-                    ])
+                    Self::project_values(&mut columns, values.into_children())?
                 }
                 Kind::ValueList => Self::new(Kind::InsertRows, values.into_children()),
                 Kind::AssignList => Self::new(Kind::InsertAssignments, values.into_children()),

@@ -481,6 +481,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
         RangeTableEntry::Table(table) | RangeTableEntry::View { table, .. } => table,
         _ => unreachable!("a named INSERT target resolves to a table or view"),
     };
+    let multirow = input.len() > 1;
     // A PG VALUES expression has no old tuple. Neither its subscript
     // nor the value expression can read the target table.
     let scope = if context.catalog_types {
@@ -548,6 +549,12 @@ fn bind_rows<'sql, C: BindingCatalog>(
                             break;
                         }
                         Ok(Some(expr)) => {
+                            if multirow && context.catalog_types && expr.contains_set_returning_call() {
+                                error = Some(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                                    "set-returning functions are not allowed in VALUES")
+                                    .at_offset(value.span().start).into());
+                                break;
+                            }
                             if context.catalog_types && subscript.is_none() {
                                 if let Err(diagnostic) = crate::overload::validate_literal(
                                     &expr, column.column_type.sql_type.base_type().oid(),

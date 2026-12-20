@@ -406,7 +406,17 @@ impl WritePlan {
             let table = access.write_target((&target.source).into(), &target.kind, Some(&mut family))
                 .map_err(|err| crate::write::locate_target(target.source, err))?;
             if target.source.only && table.views.is_empty() { family.clear(); }
-            let root = crate::prepare_write(access.resolver()?, write, types, |_, _| Ok(table))?;
+            let resolver = access.resolver()?;
+            let bound = crate::write::bind_action(resolver, write, types, &target, &table)?;
+            if let query::BoundWrite::Insert { rows, .. } = &bound {
+                if rows.iter().flatten().any(|a| a.value.expressions().into_iter()
+                    .any(query::Expr::contains_set_returning_call))
+                {
+                    let node = write.node.project_insert_row().ok_or_else(sql_error::unsupported)?;
+                    return Self::insert_query(access, crate::WriteSource { node: &node, ..write }, types, None);
+                }
+            }
+            let root = crate::write::lower_action(resolver, write, target.kind, table, bound, false)?;
             // Bind against each physical layout before writing anything. Child
             // columns need not share the parent's IDs, order, or primary key.
             let children = Self::compile_children(access, &root, family, write, types, false)?;

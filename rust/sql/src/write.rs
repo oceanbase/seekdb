@@ -152,10 +152,18 @@ pub(crate) fn prepare_action<T>(
     resolve: impl FnOnce(TableReference<'_>, &WriteKind) -> error::Result<WriteTable<T>>,
     conflict: bool,
 ) -> error::Result<CompiledWrite<T>> {
-    let WriteSource { node, source, settings } = statement;
-    let target = binding::write_target(node).ok_or_else(sql_error::unsupported)?;
+    let target = binding::write_target(statement.node).ok_or_else(sql_error::unsupported)?;
     let table = resolve((&target.source).into(), &target.kind)
         .map_err(|error| locate_target(target.source, error))?;
+    let bound = bind_action(resolver, statement, parameters, &target, &table)?;
+    lower_action(resolver, statement, target.kind, table, bound, conflict)
+}
+
+pub(crate) fn bind_action<T>(
+    resolver: ::catalog::Resolver<'_, '_>, statement: WriteSource<'_>,
+    parameters: binding::state::Parameters<'_>, target: &binding::WriteTarget<'_>, table: &WriteTable<T>,
+) -> error::Result<query::BoundWrite> {
+    let WriteSource { node, source, settings } = statement;
     let input = table.views.last().map_or(&table.catalog, |v| &v.metadata);
     let context = StatementContext {
         target: Some(input),
@@ -163,10 +171,18 @@ pub(crate) fn prepare_action<T>(
         safe_updates: false,
     };
     let snapshot = Binder::new(resolver, parameters);
-    let mut bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
+    let bound = target.bind(node, source, context, &snapshot)?.ok_or_else(sql_error::unsupported)?;
     if let Some(access) = &table.access {
         check_write_columns(access, &bound, input)?;
     }
+    Ok(bound)
+}
+
+pub(crate) fn lower_action<T>(
+    resolver: ::catalog::Resolver<'_, '_>, statement: WriteSource<'_>, kind: WriteKind,
+    table: WriteTable<T>, mut bound: query::BoundWrite, conflict: bool,
+) -> error::Result<CompiledWrite<T>> {
+    let WriteSource { node, settings, .. } = statement;
     let mut terms = settings.explain_write.then(|| Box::new(WriteTerms::default()));
     if let Some(terms) = &mut terms {
         if let query::BoundWrite::Update { filter, .. } | query::BoundWrite::Delete { filter } = &bound {
@@ -251,7 +267,7 @@ pub(crate) fn prepare_action<T>(
         views: table.views,
         access: table.access,
         table: table.handle,
-        kind: target.kind,
+        kind,
         operation,
         parameter_types,
     })
