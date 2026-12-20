@@ -562,6 +562,30 @@ macro_rules! builtin_procedures {
             AVG_INTERVAL = 2106: avg(INTERVAL) -> INTERVAL, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             ARRAY_AGG_ARRAY = 4053: array_agg(ANYARRAY) -> ANYARRAY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             ARRAY_AGG = 2335: array_agg(ANYNONARRAY) -> ANYARRAY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            ORDERED_SET_TRANSITION = 3970: ordered_set_transition(INTERNAL, ANY) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
+            ORDERED_SET_TRANSITION_MULTI = 3971: ordered_set_transition_multi(INTERNAL, ANY) -> INTERNAL, variadic ANY, null CalledOnNullInput, Immutable, Always, support;
+            PERCENTILE_DISC = 3972: percentile_disc(FLOAT8, ANYELEMENT) -> ANYELEMENT, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            PERCENTILE_DISC_FINAL = 3973: percentile_disc_final(INTERNAL, FLOAT8, ANYELEMENT) -> ANYELEMENT, null CalledOnNullInput, Immutable, Always, support;
+            PERCENTILE_CONT_FLOAT8 = 3974: percentile_cont(FLOAT8, FLOAT8) -> FLOAT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            PERCENTILE_CONT_FLOAT8_FINAL = 3975: percentile_cont_float8_final(INTERNAL, FLOAT8) -> FLOAT8, null CalledOnNullInput, Immutable, Always, support;
+            PERCENTILE_CONT_INTERVAL = 3976: percentile_cont(FLOAT8, INTERVAL) -> INTERVAL, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            PERCENTILE_CONT_INTERVAL_FINAL = 3977: percentile_cont_interval_final(INTERNAL, FLOAT8) -> INTERVAL, null CalledOnNullInput, Immutable, Always, support;
+            PERCENTILE_DISC_MULTI = 3978: percentile_disc(FLOAT8_ARRAY, ANYELEMENT) -> ANYARRAY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            PERCENTILE_DISC_MULTI_FINAL = 3979: percentile_disc_multi_final(INTERNAL, FLOAT8_ARRAY, ANYELEMENT) -> ANYARRAY, null CalledOnNullInput, Immutable, Always, support;
+            PERCENTILE_CONT_FLOAT8_MULTI = 3980: percentile_cont(FLOAT8_ARRAY, FLOAT8) -> FLOAT8_ARRAY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            PERCENTILE_CONT_FLOAT8_MULTI_FINAL = 3981: percentile_cont_float8_multi_final(INTERNAL, FLOAT8_ARRAY) -> FLOAT8_ARRAY, null CalledOnNullInput, Immutable, Always, support;
+            PERCENTILE_CONT_INTERVAL_MULTI = 3982: percentile_cont(FLOAT8_ARRAY, INTERVAL) -> INTERVAL_ARRAY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            PERCENTILE_CONT_INTERVAL_MULTI_FINAL = 3983: percentile_cont_interval_multi_final(INTERNAL, FLOAT8_ARRAY) -> INTERVAL_ARRAY, null CalledOnNullInput, Immutable, Always, support;
+            MODE = 3984: mode(ANYELEMENT) -> ANYELEMENT, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            MODE_FINAL = 3985: mode_final(INTERNAL, ANYELEMENT) -> ANYELEMENT, null CalledOnNullInput, Immutable, Always, support;
+            HYPOTHETICAL_RANK = 3986: rank(ANY) -> INT8, kind Aggregate, variadic ANY, null CalledOnNullInput, Immutable, Always, aggregate;
+            RANK_FINAL = 3987: rank_final(INTERNAL, ANY) -> INT8, variadic ANY, null CalledOnNullInput, Immutable, Always, support;
+            HYPOTHETICAL_PERCENT_RANK = 3988: percent_rank(ANY) -> FLOAT8, kind Aggregate, variadic ANY, null CalledOnNullInput, Immutable, Always, aggregate;
+            PERCENT_RANK_FINAL = 3989: percent_rank_final(INTERNAL, ANY) -> FLOAT8, variadic ANY, null CalledOnNullInput, Immutable, Always, support;
+            HYPOTHETICAL_CUME_DIST = 3990: cume_dist(ANY) -> FLOAT8, kind Aggregate, variadic ANY, null CalledOnNullInput, Immutable, Always, aggregate;
+            CUME_DIST_FINAL = 3991: cume_dist_final(INTERNAL, ANY) -> FLOAT8, variadic ANY, null CalledOnNullInput, Immutable, Always, support;
+            HYPOTHETICAL_DENSE_RANK = 3992: dense_rank(ANY) -> INT8, kind Aggregate, variadic ANY, null CalledOnNullInput, Immutable, Always, aggregate;
+            DENSE_RANK_FINAL = 3993: dense_rank_final(INTERNAL, ANY) -> INT8, variadic ANY, null CalledOnNullInput, Immutable, Always, support;
             STRING_AGG = 3538: string_agg(TEXT, TEXT) -> TEXT, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             STRING_AGG_BYTEA = 3545: string_agg(BYTEA, BYTEA) -> BYTEA, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             PG_INPUT_IS_VALID = 6210: pg_input_is_valid(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::InputIsValid);
@@ -1808,4 +1832,55 @@ pub const fn extremum(transition: Oid) -> Option<bool> {
         | CASHLARGER | PG_LSN_LARGER | XID8_LARGER | OID8_LARGER | TIDLARGER | BYTEA_LARGER => Some(true),
         _ => None,
     }
+}
+
+
+/// Direct arguments are evaluated once for the group. Ordered arguments
+/// are evaluated once per accepted row and are stored as sort keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrderedSet {
+    PercentileDisc,
+    PercentileCont,
+    Mode,
+    Rank,
+    DenseRank,
+    PercentRank,
+    CumeDist,
+}
+
+impl OrderedSet {
+    pub fn hypothetical(self) -> bool {
+        matches!(self, Self::Rank | Self::DenseRank | Self::PercentRank | Self::CumeDist)
+    }
+}
+
+pub fn ordered_final(oid: Oid) -> Option<Oid> {
+    Some(match oid {
+        PERCENTILE_DISC => PERCENTILE_DISC_FINAL,
+        PERCENTILE_CONT_FLOAT8 => PERCENTILE_CONT_FLOAT8_FINAL,
+        PERCENTILE_CONT_INTERVAL => PERCENTILE_CONT_INTERVAL_FINAL,
+        PERCENTILE_DISC_MULTI => PERCENTILE_DISC_MULTI_FINAL,
+        PERCENTILE_CONT_FLOAT8_MULTI => PERCENTILE_CONT_FLOAT8_MULTI_FINAL,
+        PERCENTILE_CONT_INTERVAL_MULTI => PERCENTILE_CONT_INTERVAL_MULTI_FINAL,
+        MODE => MODE_FINAL,
+        HYPOTHETICAL_RANK => RANK_FINAL,
+        HYPOTHETICAL_PERCENT_RANK => PERCENT_RANK_FINAL,
+        HYPOTHETICAL_CUME_DIST => CUME_DIST_FINAL,
+        HYPOTHETICAL_DENSE_RANK => DENSE_RANK_FINAL,
+        _ => return None,
+    })
+}
+
+pub fn ordered_set(oid: Oid) -> Option<OrderedSet> {
+    Some(match oid {
+        PERCENTILE_DISC | PERCENTILE_DISC_MULTI => OrderedSet::PercentileDisc,
+        PERCENTILE_CONT_FLOAT8 | PERCENTILE_CONT_INTERVAL
+        | PERCENTILE_CONT_FLOAT8_MULTI | PERCENTILE_CONT_INTERVAL_MULTI => OrderedSet::PercentileCont,
+        MODE => OrderedSet::Mode,
+        HYPOTHETICAL_RANK => OrderedSet::Rank,
+        HYPOTHETICAL_DENSE_RANK => OrderedSet::DenseRank,
+        HYPOTHETICAL_PERCENT_RANK => OrderedSet::PercentRank,
+        HYPOTHETICAL_CUME_DIST => OrderedSet::CumeDist,
+        _ => return None,
+    })
 }

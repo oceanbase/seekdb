@@ -174,8 +174,38 @@ fn numeric_statistic(function: Oid, finalize: Oid) -> Aggregate {
     }
 }
 
-pub(super) fn entries() -> [Aggregate; 121] {
+fn ordered(function: Oid) -> Aggregate {
+    let final_fn = ordered_final(function).expect("ordered aggregate support");
+    let kind = ordered_set(function).expect("ordered aggregate signature");
+    let (category, transition, modify) = if kind.hypothetical() {
+        (AggregateKind::Hypothetical, ORDERED_SET_TRANSITION_MULTI, AggregateFinalModify::ReadWrite)
+    } else {
+        (AggregateKind::OrderedSet, ORDERED_SET_TRANSITION, AggregateFinalModify::Shareable)
+    };
+    Aggregate {
+        aggkind: category,
+        aggnumdirectargs: if kind == OrderedSet::Mode { 0 } else { 1 },
+        aggfinalfn: final_fn,
+        aggfinalextra: if kind == OrderedSet::PercentileCont { 0 } else { 1 },
+        aggfinalmodify: modify,
+        aggmfinalmodify: modify,
+        ..ordinary(function, transition, Oid::INVALID, Oid::INTERNAL)
+    }
+}
+
+pub(super) fn entries() -> [Aggregate; 132] {
     [
+        ordered(PERCENTILE_DISC),
+        ordered(PERCENTILE_CONT_FLOAT8),
+        ordered(PERCENTILE_CONT_INTERVAL),
+        ordered(PERCENTILE_DISC_MULTI),
+        ordered(PERCENTILE_CONT_FLOAT8_MULTI),
+        ordered(PERCENTILE_CONT_INTERVAL_MULTI),
+        ordered(MODE),
+        ordered(HYPOTHETICAL_RANK),
+        ordered(HYPOTHETICAL_PERCENT_RANK),
+        ordered(HYPOTHETICAL_CUME_DIST),
+        ordered(HYPOTHETICAL_DENSE_RANK),
         boolean(BOOL_AND, BOOLAND_STATEFUNC, BOOL_ALLTRUE, Oid(58)),
         boolean(BOOL_OR, BOOLOR_STATEFUNC, BOOL_ANYTRUE, Oid(59)),
         boolean(EVERY, BOOLAND_STATEFUNC, BOOL_ALLTRUE, Oid(58)),

@@ -140,7 +140,7 @@ impl Resolver<'_, '_> {
         let signature = procedure::signature(oid).ok_or(Error::InvalidCatalog)?;
         let row = self.reader.require::<Proc>(oid)?;
         self.check_signature(&row, signature)?;
-        if row.prokind != ProcedureKind::Function || row.provariadic != Oid::INVALID {
+        if row.prokind != ProcedureKind::Function || row.provariadic != signature.variadic {
             return Err(Error::InvalidCatalog);
         }
         Ok(signature)
