@@ -265,3 +265,132 @@ pub(crate) fn ltrim_bytes(call: &FunctionCall<'_>) -> Result<ScalarValue, Functi
 pub(crate) fn rtrim_bytes(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     trim_bytes(call, false, true)
 }
+
+pub(crate) fn initcap(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    // The default database uses C character classification. Non-ASCII
+    // bytes do not start or continue a word in that locale.
+    let mut inside = false;
+    let source = call.text(0)?;
+    let mut out = String::with_capacity(source.len());
+    for ch in source.chars() {
+        out.push(if inside {
+            ch.to_ascii_lowercase()
+        } else {
+            ch.to_ascii_uppercase()
+        });
+        inside = ch.is_ascii_alphanumeric();
+    }
+    call.text_result(&out)
+}
+
+pub(crate) fn translate(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let mut mapping = std::collections::HashMap::new();
+    let replacement = call.text(2)?;
+    let mut replacements = replacement.chars();
+    for ch in call.text(1)?.chars() {
+        // A repeated source character still consumes its destination.
+        mapping.entry(ch).or_insert(replacements.next());
+    }
+    let source = call.text(0)?;
+    let out = source
+        .chars()
+        .filter_map(|c| mapping.get(&c).copied().unwrap_or(Some(c)))
+        .collect::<String>();
+    call.text_result(&out)
+}
+
+fn unsigned_word(call: &FunctionCall<'_>) -> Result<u64, FunctionError> {
+    let value = call
+        .value(0)?
+        .as_i64()?
+        .ok_or(FunctionError::TypeMismatch)?;
+    Ok(if call.argument_type(0)?.oid() == Oid::INT4 {
+        u64::from(value as u32)
+    } else {
+        value as u64
+    })
+}
+
+pub(crate) fn to_bin(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    call.text_result(&format!("{:b}", unsigned_word(call)?))
+}
+
+pub(crate) fn to_oct(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    call.text_result(&format!("{:o}", unsigned_word(call)?))
+}
+
+pub(crate) fn to_hex(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    call.text_result(&format!("{:x}", unsigned_word(call)?))
+}
+
+pub(crate) fn unistr(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    use sql_error::{Diagnostic, SqlState};
+    let bad_pair = || {
+        FunctionError::Function(Box::new(Diagnostic::error(
+            SqlState::SYNTAX_ERROR,
+            "invalid Unicode surrogate pair",
+        )))
+    };
+    let bad_escape = || {
+        let mut error = Diagnostic::error(SqlState::SYNTAX_ERROR, "invalid Unicode escape");
+        error.hint =
+            Some(r"Unicode escapes must be \XXXX, \+XXXXXX, \uXXXX, or \UXXXXXXXX.".into());
+        FunctionError::Function(Box::new(error))
+    };
+    let source = call.text(0)?;
+    let mut chars = source.chars().peekable();
+    let mut out = String::with_capacity(source.len());
+    let mut high = None;
+    while let Some(ch) = chars.next() {
+        if ch != '\\' || chars.next_if_eq(&'\\').is_some() {
+            if high.is_some() {
+                return Err(bad_pair());
+            }
+            out.push(ch);
+            continue;
+        }
+        let width = match chars.peek() {
+            Some('u') => {
+                chars.next();
+                4
+            }
+            Some('U') => {
+                chars.next();
+                8
+            }
+            Some('+') => {
+                chars.next();
+                6
+            }
+            _ => 4,
+        };
+        let mut code = 0u32;
+        for _ in 0..width {
+            let digit = chars
+                .next()
+                .and_then(|ch| ch.to_digit(16))
+                .ok_or_else(bad_escape)?;
+            code = (code << 4) | digit;
+        }
+        if code == 0 || code > 0x10ffff {
+            return Err(FunctionError::Function(Box::new(Diagnostic::error(
+                SqlState::INVALID_PARAMETER_VALUE,
+                format!("invalid Unicode code point: {code:04X}"),
+            ))));
+        }
+        if let Some(first) = high.take() {
+            if !(0xdc00..=0xdfff).contains(&code) {
+                return Err(bad_pair());
+            }
+            code = 0x10000u32 + ((first - 0xd800) << 10) + (code - 0xdc00);
+        } else if (0xd800..=0xdbff).contains(&code) {
+            high = Some(code);
+            continue;
+        }
+        out.push(char::from_u32(code).ok_or_else(bad_pair)?);
+    }
+    if high.is_some() {
+        return Err(bad_pair());
+    }
+    call.text_result(&out)
+}

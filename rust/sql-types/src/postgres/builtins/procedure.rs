@@ -886,6 +886,15 @@ macro_rules! builtin_procedures {
             CURRENT_SCHEMA = 1402: current_schema() -> NAME, null Strict, Stable, Always, scalar(current_schema), implementation Implementation::Session(SessionFunction::CurrentSchema);
             PG_TYPEOF = 1619: pg_typeof(ANY) -> REGTYPE, null CalledOnNullInput, Stable, Never, scalar(pg_typeof);
             OCTET_LENGTH_BYTEA = 720: octet_length(BYTEA) -> INT4, null Strict, Immutable, Propagate, scalar(octets);
+            INITCAP_TEXT = 872: initcap(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(initcap);
+            TO_BIN_INT4 = 6330: to_bin(INT4) -> TEXT, null Strict, Immutable, Propagate, scalar(to_bin);
+            TO_BIN_INT8 = 6331: to_bin(INT8) -> TEXT, null Strict, Immutable, Propagate, scalar(to_bin);
+            TO_HEX_INT8 = 2090: to_hex(INT8) -> TEXT, null Strict, Immutable, Propagate, scalar(to_hex);
+            TO_HEX_INT4 = 2089: to_hex(INT4) -> TEXT, null Strict, Immutable, Propagate, scalar(to_hex);
+            TO_OCT_INT4 = 6332: to_oct(INT4) -> TEXT, null Strict, Immutable, Propagate, scalar(to_oct);
+            TO_OCT_INT8 = 6333: to_oct(INT8) -> TEXT, null Strict, Immutable, Propagate, scalar(to_oct);
+            TRANSLATE_TEXT_TEXT_TEXT = 878: translate(TEXT, TEXT, TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(translate);
+            UNISTR_TEXT = 6198: unistr(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(unistr);
             LOWER = 870: lower(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(lower);
             UPPER = 871: upper(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(upper);
             SUBSTR_TEXT_INT4_INT4 = 877: substr(TEXT, INT4, INT4) -> TEXT, null Strict, Immutable, Propagate, scalar(substr_length);
