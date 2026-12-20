@@ -445,6 +445,8 @@ pub enum ComparisonOperator {
     /// Exact comparison for simple CASE, NULLIF and membership. Its semantics need
     /// not coincide with the base type's equality or index strategy.
     UserComparison(Oid),
+    /// Preserve the exact operator as well as its executable function.
+    NamedComparison { operator: Oid, procedure: Oid },
     HashedMembership { comparison: Oid, equality: Oid, hash: Oid },
     Catalog(ProcedureRef),
     /// Row programs can contain null-safe tests and composite equality
@@ -480,7 +482,7 @@ impl ComparisonOperator {
                 procedure.operator?;
                 procedure::signature(procedure.oid)?.comparison
             }
-            Self::UserComparison(_) | Self::HashedMembership { .. } => None,
+            Self::UserComparison(_) | Self::NamedComparison { .. } | Self::HashedMembership { .. } => None,
             Self::Native(operation) => Some(operation),
         }
     }
@@ -488,7 +490,7 @@ impl ComparisonOperator {
     pub fn is_immutable(self) -> bool {
         match self {
             Self::Catalog(function) => function.volatility == Volatility::Immutable,
-            Self::UserComparison(_) | Self::HashedMembership { .. } => false,
+            Self::UserComparison(_) | Self::NamedComparison { .. } | Self::HashedMembership { .. } => false,
             Self::Native(_) => true,
         }
     }

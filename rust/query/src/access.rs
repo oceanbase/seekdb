@@ -24,6 +24,9 @@ impl Expr {
     pub fn called_function(&self) -> Option<Oid> {
         let (function, operands, return_type) = match self {
             Self::Predicate(p) => return match p.as_ref() {
+                crate::Predicate::Compare {
+                    operator: crate::ComparisonOperator::NamedComparison { procedure, .. }, ..
+                } => Some(*procedure),
                 crate::Predicate::Membership {
                     operator: crate::ComparisonOperator::UserComparison(oid)
                         | crate::ComparisonOperator::HashedMembership { comparison: oid, .. }, ..
@@ -147,6 +150,9 @@ impl Expr {
                     LastValue | AdvisoryLock(_) | TryAdvisoryLock(_) | AdvisoryXactLock(_) |
                     TryAdvisoryXactLock(_)))))
             || self.case_functions().next().is_some()
+            || matches!(self, Self::Predicate(p) if matches!(p.as_ref(), crate::Predicate::Compare {
+                operator: crate::ComparisonOperator::NamedComparison { .. }, ..
+            }))
             || matches!(self, Self::Predicate(p) if matches!(p.as_ref(), crate::Predicate::Membership {
                 operator: crate::ComparisonOperator::UserComparison(_) | crate::ComparisonOperator::HashedMembership { .. }, ..
             }))

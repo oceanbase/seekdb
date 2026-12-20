@@ -326,6 +326,10 @@ impl<'s, 'p> Resolver<'s, 'p> {
         })
     }
 
+    pub fn operator_symbol(self, oid: Oid) -> Result<String> {
+        Ok(self.reader.require::<Operator>(oid)?.oprname)
+    }
+
     pub fn operator_negator(self, oid: Oid) -> Result<Option<(Oid, String)>> {
         let link = self.reader.require::<Operator>(oid)?.oprnegate;
         if link == Oid::INVALID { return Ok(None); }

@@ -77,6 +77,11 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         for item in &mut query.projection {
             projected_row_test(&mut item.expression, &mut row_tests);
         }
+        for predicate in &mut query.filter {
+            if let Predicate::Not(expr) | Predicate::Truth(expr) = predicate {
+                projected_row_test(expr, &mut row_tests);
+            }
+        }
     }
     let targets = probe_kinds(&mut query);
     let mut root = if let Some(set) = query.set.take() {
@@ -531,7 +536,8 @@ fn projected_row_test(expr:&mut Expr, tests:&mut std::collections::BTreeMap<usiz
     if let Expr::Predicate(p)=expr {
         if let Predicate::Compare {left,operator,right:Expr::Quantified{query,any},..}=p.as_ref() {
             if let Expr::Subquery{index,width,..}=query.as_ref() {
-                if *width == left.value_width() && matches!(operator.operation(),Some(query::Comparison::Eq | query::Comparison::Ne))
+                if *width == left.value_width() && (matches!(operator.operation(),Some(query::Comparison::Eq | query::Comparison::Ne))
+                    || matches!(operator,query::ComparisonOperator::NamedComparison {..}))
                     && left.is_immutable() && !left.contains_aggregate() {
                     tests.insert(*index,(left.clone(),*operator,*any));
                     *expr=Expr::Subquery{index:*index,width:1,kind:SubqueryKind::Scalar,

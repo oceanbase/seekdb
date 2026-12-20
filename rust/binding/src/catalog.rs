@@ -79,6 +79,8 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
     fn type_label(&self, oid: Oid) -> error::Result<String>;
     fn int4_membership(&self, _ty: Oid, _comparison: Oid, _negated: bool)
         -> error::Result<Option<(Oid, Oid)>> { Ok(None) }
+    fn comparison_oid(&self, _schema: Option<&str>, _symbol: &str, _left: Oid, _right: Oid)
+        -> error::Result<Option<Oid>> { Ok(None) }
     fn operator_function(&self, schema: Option<&str>, symbol: &str,
         left: Oid, right: Oid,
     ) -> error::Result<Option<query::Candidate>>;

@@ -140,7 +140,7 @@ impl Labels {
                 (true, false)
             }
             plan::ProbeKind::RowTest {
-                materialize_singleton: true,
+                materialize: true,
                 any: true,
                 ..
             } => (false, true),
@@ -329,5 +329,114 @@ impl ValueRows {
             }
         }
         Some(lines)
+    }
+}
+
+/// A non-indexable quantified comparison keeps the operator selected by
+/// binding and compares each tuple, including NULLs, with every subject.
+pub(in crate::session::explain) struct RowFilter {
+    outer: Range,
+    inner: Range,
+    symbol: String,
+    subject: String,
+    negated: bool,
+}
+
+impl RowFilter {
+    pub(super) fn capture(
+        resolver: catalog::Resolver<'_, '_>,
+        q: &Query<'_>,
+        verbose: bool,
+    ) -> Option<Self> {
+        if verbose || q.limit.is_some() || !q.order.is_empty() {
+            return None;
+        }
+        let [source] = q.relations.as_slice() else {
+            return None;
+        };
+        let [child] = q.subqueries.as_slice() else {
+            return None;
+        };
+        let [table] = child.relations.as_slice() else {
+            return None;
+        };
+        let [predicate] = q.filter.as_slice() else {
+            return None;
+        };
+        let (test, negated) = match predicate {
+            Predicate::Not(Expr::Predicate(test)) => (test.as_ref(), true),
+            Predicate::Truth(Expr::Predicate(test)) => (test.as_ref(), false),
+            _ => return None,
+        };
+        let Predicate::Compare {
+            left,
+            operator: query::ComparisonOperator::NamedComparison { operator, .. },
+            right: Expr::Quantified { .. },
+            ..
+        } = test
+        else {
+            return None;
+        };
+        let outer = Range::new(source)?;
+        let mut inner = Range::new(table)?;
+        if outer.alias == inner.alias {
+            inner.alias.push_str("_1");
+        }
+        Some(Self {
+            outer,
+            inner,
+            negated,
+            subject: resolver.plan_term(None, q, left, false).ok()?,
+            symbol: resolver.operator_symbol(*operator).ok()?,
+        })
+    }
+
+    pub(super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let Node::Filter { input, predicates } = node else {
+            return None;
+        };
+        let [predicate] = predicates.as_slice() else {
+            return None;
+        };
+        let term = match predicate.kind() {
+            PhysicalExprKind::Not(inner) if self.negated => inner,
+            PhysicalExprKind::Truth(inner) if !self.negated => inner,
+            _ => return None,
+        };
+        term.input_slot()?;
+        let Node::ScalarApply { outer, probes } = &**input else {
+            return None;
+        };
+        let [probe] = probes.as_slice() else {
+            return None;
+        };
+        let plan::ProbeKind::RowTest {
+            materialize: true,
+            any,
+            ..
+        } = probe.kind
+        else {
+            return None;
+        };
+        let Node::Projection { input, .. } = &probe.input else {
+            return None;
+        };
+        let kind = if any { "ANY" } else { "ALL" };
+        let condition = format!(
+            "({kind} ({} {} (SubPlan any_1).col1))",
+            self.subject, self.symbol
+        );
+        let test = if self.negated {
+            format!("(NOT {condition})")
+        } else {
+            condition
+        };
+        Some(vec![
+            self.outer.path(access, outer, false)?,
+            format!("  Filter: {test}"),
+            "  SubPlan any_1".into(),
+            "    ->  Materialize".into(),
+            format!("          ->  {}", self.inner.path(access, input, false)?),
+        ])
     }
 }

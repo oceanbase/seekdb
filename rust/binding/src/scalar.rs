@@ -365,6 +365,9 @@ impl<'sql> OperandInput<'sql> {
         }
         let (schema, symbol, left, right) = if let Some((schema, symbol, args)) = node.qualified_operator() {
             let [left, right] = args else { return None };
+            if right.quantified_subquery().is_some() {
+                return Some(Self::Predicate(Box::new(PredicateInput::read(node, context, depth)?)));
+            }
             (Some(schema), symbol, left, right)
         } else {
             if let Some(predicate) = PredicateInput::read(node, context, depth) {

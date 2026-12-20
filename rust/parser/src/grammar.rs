@@ -236,6 +236,7 @@ fn boolean_chain(op: &str, first: Node, mut rest: Vec<Node>) -> Result<Node, &'s
 
 enum Tail {
     Compare(String, Node, usize),
+    OperatorQuery(String, Node),
     Like(bool, bool, Node, Option<Node>),
     SoundsLike(Node),
     Similar(bool, Node, Option<Node>, usize),
@@ -255,6 +256,11 @@ impl Tail {
     fn apply(self, value: Node) -> Result<Node, &'static str> {
         let start=value.start;
         match self {
+            Tail::OperatorQuery(op, right) => {
+                let end = right.end;
+                Node::new(Kind::QualifiedOperator, vec![Node::missing(), value, right])
+                    .text(op).expression(start, end)
+            }
             Tail::Compare(op, right, pos) => Node::binary(op, value, right).map(|node| node.value(pos as u64)),
             Tail::Document(negated, end) => {
                 let test = Node::named_call(Kind::Function, Node::new(Kind::Ident, vec![]).text("xml_is_document".into()), vec![value])
@@ -1187,7 +1193,7 @@ peg::parser! {
             parts.0.into_iter().rev().try_fold(parts.1, |value, (start, op)| Node::unary(op,value,start))
         }
         rule bit_or(level: usize) -> Node = value:precedence!{
-            left:(@) enabled(mode.postgres) symbol:syntax_text(<$("#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*=" / "?#" / "?|" / "?&" / "?" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
+            left:(@) enabled(mode.postgres) symbol:syntax_text(<$("#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*=" / question_operator() / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~")>) _ !(kw("any") / kw("some") / kw("all")) right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
                 Node::new(Kind::QualifiedOperator, vec![Node::missing(),left,right])
@@ -1197,7 +1203,7 @@ peg::parser! {
                 Node::binary("concat".into(),left?,right?).map(|node| node.value(pos as u64))
             }
             left:(@) enabled(mode.postgres) kw("operator") "(" _ schema:qualified_ident() "." _
-                symbol:syntax_text(<$("#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*=" / "?#" / "?|" / "?&" / "?" / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~" / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
+                symbol:syntax_text(<$("#-" / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']* / "<<" / ">>" / "|" !"|" / "->>" / "->" / "<->" / "*<>" / "*=" / question_operator() / "&&" / "&" / "@>" / "<@" / "!~*" / "!~" / "~*" / "~" / "<=" / ">=" / "<>" / "!=" / "||" / "=" / "<" / ">" / "+" / "-" / "*" / "/" / "%")>) _
                 ")" _ right:@ {
                 let (left, right): (Node, Node) = (left?, right?);
                 let (start, end) = (left.start, right.end);
@@ -1252,6 +1258,8 @@ peg::parser! {
         } {? value }
         rule simple_expr(level: usize) -> Node = left:unary(level)
             rest:(enabled(mode.pipes_as_concat && !mode.postgres) "||" _ right:unary(level) { ("concat".into(),right) })* {? chain(left,rest) }
+        rule question_operator()
+            = "?" [b'<'|b'>'|b'='|b'!'|b'~'|b'@'|b'#'|b'%'|b'^'|b'&'|b'|'|b'?'|b'*']*
         rule comparison_tail(level: usize) -> Tail
             = operator_start:position!() op:(enabled(pl) "==" { "=" } / value:syntax_text(<$("<=>" / "<=" / ">=" / "<>" / "!=" / "=" / "<" / ">")>) { value }) _
                 tail:(enabled(op!="<=>") start:position!() kind:(kw("all") { Kind::All } / (kw("any") / kw("some")) { Kind::Any })
@@ -1270,6 +1278,12 @@ peg::parser! {
                     }
                     / enabled(op=="=") (kw("any") / kw("some")) "(" _ value:expr(level+1) ")" end:position!() _ { Tail::ArrayMember(value,end) }
                     / right:predicate(level) { Tail::Compare(op.into(),right,operator_start) }) { tail }
+            / enabled(mode.postgres) pos:position!() op:syntax_text(<$(question_operator() / [b'@'|b'#'] [b'@'|b'#'|b'>'|b'<'|b'='|b'!'|b'~'|b'?'|b'^'|b'&'|b'|']*)>) _
+                start:position!() kind:(kw("all") { Kind::All } / (kw("any") / kw("some")) { Kind::Any })
+                "(" _ query:select(level+1) ")" end:position!() _ {?
+                    Node::new(kind,vec![query]).value(pos as u64).expression(start,end)
+                        .map(|right| Tail::OperatorQuery(op.into(), right))
+                }
             / enabled(mode.postgres) pos:position!() op:syntax_text(<$("!~*" / "!~" / "~*" / "~" / "*<>" / "*=" / "*" / "/" / "%" / "+" / "-")>) _
                 all:(kw("all") { true } / (kw("some") / kw("any")) { false })
                 "(" _ value:expr(level+1) ")" end:position!() _ { Tail::ArrayComparison(op.into(), all, value, end, pos) }
@@ -3478,7 +3492,7 @@ peg::parser! {
             }
         rule operator_name() -> Node
             = schema:(s:qualified_ident() "." _ {s})? start:position!()
-                symbol:syntax_text(<$([b'<'|b'>'|b'='|b'!'|b'~'|b'@'|b'#'|b'%'|b'^'|b'&'|b'|'|b'+'|b'-'|b'*'|b'/']+)>) end:position!() _ {?
+                symbol:syntax_text(<$([b'?'|b'<'|b'>'|b'='|b'!'|b'~'|b'@'|b'#'|b'%'|b'^'|b'&'|b'|'|b'+'|b'-'|b'*'|b'/']+)>) end:position!() _ {?
                 let text = if symbol == "!=" { "<>".into() } else { symbol.into() };
                 Node::relation(schema.into_iter().chain([Name {text, quoted: true, start, end}]).collect())
             }

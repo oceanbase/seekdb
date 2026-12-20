@@ -293,7 +293,7 @@ fn instantiate_node<R: StatementReader>(
         // Keep the first scan lazy even for an unused CASE branch.
         let memberships: Vec<_> = probes.iter().map(|_| std::cell::OnceCell::new()).collect();
         let lookups: Vec<_> = probes.iter().map(|_| std::cell::OnceCell::new()).collect();
-        let singletons: Vec<std::cell::OnceCell<(Vec<ScalarValue>, _)>> =
+        let buffered_tests: Vec<std::cell::OnceCell<Option<(Vec<Vec<ScalarValue>>, _)>>> =
             probes.iter().map(|_| std::cell::OnceCell::new()).collect();
         let constants: Vec<std::cell::OnceCell<(ScalarValue, _)>> =
             probes.iter().map(|_| std::cell::OnceCell::new()).collect();
@@ -372,23 +372,46 @@ fn instantiate_node<R: StatementReader>(
                                 }
                                 let context = EvalContext { outer: Some(parent), ..eval };
                                 if let crate::plan::ProbeKind::RowTest {
-                                    comparison, materialize_singleton: true, ..
+                                    comparison, any, materialize: true,
                                 } = &probes[index].kind {
-                                    let cache = &singletons[index];
+                                    let cache = &buffered_tests[index];
                                     if cache.get().is_none() {
+                                        let mut rows = Vec::new();
+                                        let mut held = memory.reserve();
+                                        let mut complete = true;
                                         instantiate(&probes[index].input, Inputs::new(params), reader,
                                             control, eval, memory, &mut |pull| {
-                                                let row = pull(NonZeroUsize::MIN)?
-                                                    .and_then(|mut batch| batch.pop())
-                                                    .ok_or_else(R::invalid_row)?;
-                                                let mut held = memory.reserve();
-                                                held.grow(row_bytes(&row))?;
-                                                cache.get_or_init(|| (row, held));
+                                                while let Some(batch) = pull(NonZeroUsize::MIN)? {
+                                                    for row in batch {
+                                                        let size = row_bytes(&row) + size_of::<Vec<ScalarValue>>();
+                                                        if held.exceeds_sort_target(size) || held.grow(size).is_err() {
+                                                            complete = false;
+                                                            return Ok(());
+                                                        }
+                                                        rows.push(row);
+                                                    }
+                                                }
                                                 Ok(())
                                             })?;
+                                        // If it does not fit, discard the prefix and stream
+                                        // on demand for this and all following outer rows.
+                                        cache.get_or_init(|| complete.then_some((rows, held)));
                                     }
-                                    let (row, _) = cache.get().ok_or_else(R::invalid_row)?;
-                                    return Ok(compare_probe_row(comparison, row, params, context)?);
+                                    if let Some(Some((rows, _))) = cache.get() {
+                                        let mut answer = ScalarValue::bigint(i64::from(!*any));
+                                        for row in rows {
+                                            control.check()?;
+                                            let truth = compare_probe_row(comparison, row, params, context)?
+                                                .truth().map_err(Error::from)?;
+                                            match truth {
+                                                scalar::Truth::Unknown => answer = ScalarValue::NULL,
+                                                t if (t == scalar::Truth::True) == *any =>
+                                                    return Ok(ScalarValue::bigint(i64::from(*any))),
+                                                _ => {}
+                                            }
+                                        }
+                                        return Ok(answer);
+                                    }
                                 }
                                 let value =
                                     evaluate_probe(&probes[index], params, reader, control, context, memory)?;

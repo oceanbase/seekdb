@@ -168,6 +168,11 @@ impl crate::catalog::Builtins for Binder<'_> {
         Ok(self.resolver.int4_membership(ty, comparison, negated)?)
     }
 
+    fn comparison_oid(&self, schema: Option<&str>, symbol: &str, left: Oid, right: Oid)
+        -> error::Result<Option<Oid>> {
+        Ok(self.resolver.operator_oid(schema, symbol, left, right)?)
+    }
+
     fn operator_function(&self, schema: Option<&str>, symbol: &str,
         left: Oid, right: Oid,
     ) -> error::Result<Option<query::Candidate>> {

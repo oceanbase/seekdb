@@ -190,6 +190,7 @@ pub(super) enum Terms {
         condition: String,
         filters: String,
     },
+    RowFilter(quantified::RowFilter),
     ComputedSemi(computed_semi::Labels),
     Membership(membership::Labels),
 }
@@ -241,6 +242,9 @@ impl Terms {
         }
         if let Some(labels) = derived::Labels::capture(resolver, q, verbose) {
             return Some(Self::Derived(labels));
+        }
+        if let Some(labels) = quantified::RowFilter::capture(resolver, q, verbose) {
+            return Some(Self::RowFilter(labels));
         }
         if let Some(labels) = computed_semi::Labels::capture(q, verbose) {
             return Some(Self::ComputedSemi(labels));
@@ -943,6 +947,7 @@ impl Terms {
                     lines.push(format!("              Filter: {filters}"))
                 }
             }
+            Self::RowFilter(labels) => return labels.render(access,node),
             Self::ComputedSemi(labels) => return labels.render(access,root,node),
             Self::Membership(labels) => return labels.render(access,node),
         }

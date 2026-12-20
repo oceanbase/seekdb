@@ -1,0 +1,24 @@
+QUERY PLAN
+Seq Scan on nums
+  Filter: (NOT (ANY (n ?= (SubPlan any_1).col1)))
+  SubPlan any_1
+    ->  Materialize
+          ->  Seq Scan on rhs
+n
+4
+n
+1
+2
+n	?column?
+1	f
+2	f
+4	f
+n	?column?	?column?
+1	t	f
+2	t	f
+4	NULL	NULL
+n
+n	?column?	?column?
+1	f	t
+2	f	t
+4	f	t

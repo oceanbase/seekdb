@@ -508,7 +508,7 @@ pub enum Inner<T, I> {
 pub enum ProbeKind {
     Scalar,
     Row(Vec<SqlType>),
-    RowTest { comparison: Arc<PhysicalExpr>, any: bool, materialize_singleton: bool },
+    RowTest { comparison: Arc<PhysicalExpr>, any: bool, materialize: bool },
     Array(sql_types::Oid),
     Exists,
     /// EXISTS over a single table with one direct correlated equality.

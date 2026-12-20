@@ -1,0 +1,19 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE nums(n int NOT NULL);
+CREATE TEMP TABLE rhs(k int NOT NULL);
+INSERT INTO nums VALUES (1),(2),(4);
+INSERT INTO rhs VALUES (1),(1),(2);
+CREATE FUNCTION eq_wrap(int4,int4) RETURNS bool AS 'int4eq' LANGUAGE internal IMMUTABLE;
+CREATE OPERATOR ?= (procedure=eq_wrap,leftarg=int4,rightarg=int4);
+EXPLAIN (COSTS OFF) SELECT * FROM nums WHERE NOT n ?= ANY (SELECT k FROM rhs);
+SELECT * FROM nums WHERE NOT n ?= ANY (SELECT k FROM rhs);
+SELECT * FROM nums WHERE n ?= ANY (SELECT k FROM rhs);
+SELECT n, n ?= ALL (SELECT k FROM rhs) FROM nums;
+CREATE FUNCTION eq_maybe(int,int) RETURNS boolean LANGUAGE sql AS 'SELECT CASE WHEN $1=4 THEN NULL ELSE $1 = $2 END';
+CREATE OPERATOR ?~ (procedure=eq_maybe,leftarg=int,rightarg=int);
+SELECT n, n ?~ ANY(SELECT k FROM rhs), NOT n ?~ ANY(SELECT k FROM rhs) FROM nums;
+SELECT n FROM nums WHERE NOT n ?~ ANY(SELECT k FROM rhs);
+DELETE FROM rhs;
+SELECT n, n ?~ ANY(SELECT k FROM rhs), n ?~ ALL(SELECT k FROM rhs) FROM nums;
+ROLLBACK;

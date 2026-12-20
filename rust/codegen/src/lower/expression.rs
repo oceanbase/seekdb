@@ -971,6 +971,7 @@ fn prepare_comparison_types(
 ) -> Result<PreparedComparison, LoweringError> {
     match operator {
         query::ComparisonOperator::UserComparison(oid)
+        | query::ComparisonOperator::NamedComparison { procedure: oid, .. }
         | query::ComparisonOperator::HashedMembership { comparison: oid, .. } =>
             Ok(PreparedComparison::UserComparison(oid)),
         query::ComparisonOperator::Catalog(procedure) => {
