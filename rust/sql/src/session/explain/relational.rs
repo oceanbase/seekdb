@@ -128,6 +128,7 @@ mod group_join;
 mod recursive_join;
 mod scalar_values;
 mod values_join;
+mod lateral_membership;
 mod lateral_result;
 mod catalog_loop;
 mod group_probe;
@@ -148,6 +149,7 @@ pub(super) enum Terms {
     RecursiveJoin(recursive_join::Labels),
     ScalarValues(scalar_values::Labels),
     ValuesJoin(values_join::Labels),
+    LateralMembership(lateral_membership::Labels),
     ProbeFilter(values_join::ProbeFilter),
     LateralResult(lateral_result::Labels),
     CatalogLoop(catalog_loop::Labels),
@@ -268,6 +270,9 @@ impl Terms {
             return Some(Self::RowFilter(labels));
         }
         if !verbose {
+            if let Some(labels) = lateral_membership::Labels::capture(resolver, q) {
+                return Some(Self::LateralMembership(labels));
+            }
             if let Some(labels) = values_join::ProbeFilter::capture(resolver, q) {
                 return Some(Self::ProbeFilter(labels));
             }
@@ -694,6 +699,7 @@ impl Terms {
         }
         match self {
             Self::ValuesJoin(labels) => return labels.render(access, node),
+            Self::LateralMembership(labels) => return labels.render(access, node),
             Self::ProbeFilter(labels) => return labels.render(access, node),
             Self::Window(labels) => return labels.render(access, root),
             Self::RowCompare(labels) => return labels.render(access, root),

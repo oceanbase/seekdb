@@ -24,6 +24,7 @@ mod extrema;
 mod anti;
 mod joined_membership;
 mod values_join;
+mod lateral_membership;
 mod computed_semi;
 mod correlated_semi;
 mod parameterized;
@@ -1341,7 +1342,17 @@ fn generate_input<'sql, C: PlanCatalog>(
                 {
                     computed_semi::nested(&mut plans)
                 } else { None };
-                root = if let Some((inner, condition)) = nested {
+                let membership = if !parents.is_empty() && unlocked && slots.len() == 1
+                    && matches!(root, PhysicalNode::BindOuter { .. }) && catalog.join_methods().hash
+                    && spec.projection.iter().all(|t| matches!(t.expression, query::Expr::Column(_)))
+                {
+                    let prefix = parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum();
+                    lateral_membership::take(&filters, &mut plans, prefix, slots[0].len())
+                } else { None };
+                root = if let Some((inner, test)) = membership {
+                    filters.clear();
+                    PhysicalNode::SubqueryFilter { outer: Box::new(root), inner, test, predicates: Vec::new() }
+                } else if let Some((inner, condition)) = nested {
                     filters.clear();
                     PhysicalNode::Join {
                         outer: Box::new(root), inner: Inner::Table(inner), condition,
