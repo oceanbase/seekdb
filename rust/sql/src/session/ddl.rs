@@ -309,7 +309,7 @@ impl Session {
 
     pub(super) fn ddl_context<'a>(&'a self, tx: &'a engine::Transaction) -> error::Result<Ddl<'a>> {
         Ok(Ddl::in_transaction(self.instance.catalog()?, self.instance.engine().catalog_transaction(tx))
-            .with_relation_use(self)
+            .with_relation_use(&self.activity)
             .with_search_path(self.search_path())
             .as_role(catalog::Oid(self.execution_settings().current_role())))
     }

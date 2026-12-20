@@ -229,7 +229,6 @@ pub struct Session {
     backend_activity: Option<Arc<crate::system_view::BackendActivity>>,
     config: Arc<dyn Configuration>,
     active: Option<Transaction>,
-    cursors: RefCell<cursor::Portals>,
     pub(crate) commands: RefCell<crate::rows::commands::HeapCommands>,
     deferred: crate::rows::DeferredChecks,
     sequences: std::cell::RefCell<catalog::SequenceSession>,
@@ -334,7 +333,6 @@ impl Session {
             backend_activity: Default::default(),
             config,
             active: None,
-            cursors: Default::default(),
             commands: Default::default(),
             deferred: Default::default(),
             sequences: Default::default(),
@@ -488,7 +486,7 @@ impl Session {
         if let Some(tx) = self.active.as_ref() {
             if let Some(name) = self.settings.last_savepoint() {
                 if self.instance.engine().rollback_to_named(tx, name).is_ok() {
-                    self.cursors.get_mut().rollback_to(name);
+                    self.activity.cursors.get_mut().rollback_to(name);
                     self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.restore_savepoint();
                     return Ok(());
@@ -714,7 +712,7 @@ impl Session {
         };
         Ok(Access {
             statement,
-            prepared: Some(&self.statements), cursors: Some(&self.cursors), commands: Some(&self.commands),
+            prepared: Some(&self.statements), cursors: Some(&self.activity.cursors), commands: Some(&self.commands),
             settings: Some((self.config.as_ref(), self.execution_settings())),
             path: self.search_path(),
             statement_settings: None,
@@ -1232,7 +1230,7 @@ impl Session {
             let reads = RefCell::new(catalog::StatementReads::default());
             let access = Access {
                 statement: None,
-                prepared: Some(&self.statements), cursors: Some(&self.cursors), commands: Some(&self.commands),
+                prepared: Some(&self.statements), cursors: Some(&self.activity.cursors), commands: Some(&self.commands),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
@@ -1286,7 +1284,7 @@ impl Session {
         let result = (|| {
             let mut access = Access {
                 statement: None,
-                prepared: Some(&self.statements), cursors: Some(&self.cursors), commands: Some(&self.commands),
+                prepared: Some(&self.statements), cursors: Some(&self.activity.cursors), commands: Some(&self.commands),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
@@ -1779,17 +1777,17 @@ impl Session {
             match command {
                 SavepointCommand::Create(name) => {
                     self.deferred.savepoint(name, &self.activity.constraints);
-                    self.cursors.get_mut().savepoint(name);
+                    self.activity.cursors.get_mut().savepoint(name);
                     self.settings.savepoint(name);
                 }
                 SavepointCommand::Rollback(name) => {
-                    self.cursors.get_mut().rollback_to(name);
+                    self.activity.cursors.get_mut().rollback_to(name);
                     self.deferred.rollback_to(name, &self.activity.constraints);
                     self.settings.rollback_to(name);
                 }
                 SavepointCommand::Release(name) => {
                     self.deferred.release(name, &self.activity.constraints);
-                    self.cursors.get_mut().release(name);
+                    self.activity.cursors.get_mut().release(name);
                     self.settings.release(name);
                 }
             }
@@ -1817,7 +1815,7 @@ impl Session {
             return self.begin();
         }
         if let Some(tx) = self.active.take() {
-            self.cursors.get_mut().clear();
+            self.activity.cursors.get_mut().clear();
             let result = if matches!(command, TransactionCommand::Rollback) {
                 self.instance.engine.abort(&tx).map_err(error::Error::from)
             } else {

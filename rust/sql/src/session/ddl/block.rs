@@ -673,7 +673,7 @@ impl Session {
         &self, tx: &engine::Transaction, oid: Oid, args: &[ScalarValue], pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<ScalarValue> {
         let access = Access {
-            statement: None, path: self.search_path(), prepared: Some(&self.statements), cursors: Some(&self.cursors), commands: Some(&self.commands),
+            statement: None, path: self.search_path(), prepared: Some(&self.statements), cursors: Some(&self.activity.cursors), commands: Some(&self.commands),
             settings: Some((self.config.as_ref(), self.execution_settings())), statement_settings: None,
             bindings: Default::default(), common: &[], transition_tables: &[], owner: Some(tx), reads: None,
             instance: &self.instance, snapshot: self.instance.engine().catalog_snapshot(tx)?,
@@ -1051,21 +1051,21 @@ impl Session {
                     let portal = match frame.cursor_name(name)? {
                         Some(value) => value,
                         None => {
-                            let value = self.cursors.borrow().unnamed();
+                            let value = self.activity.cursors.borrow().unnamed();
                             frame.assign_variable(resolver, name, Oid::TEXT, Datum::Text(value.clone()))?;
                             value
                         }
                     };
-                    self.cursors.borrow_mut().begin(&portal, query)?;
+                    self.activity.cursors.borrow_mut().begin(&portal, query)?;
                     let result = self.block_select(&access, query, None, control, frame);
-                    self.cursors.borrow_mut().finish_query(&portal, result)?;
+                    self.activity.cursors.borrow_mut().finish_query(&portal, result)?;
                 }
                 BlockStatement::FetchCursor { name, targets } => {
                     let portal = frame.open_cursor_name(name)?;
                     if let Some(changes) = self.start_cursor(&portal, &access, control, frame.checks.as_ref())? {
                         *settings = Some(changes);
                     }
-                    let mut rows = BlockRows::from_query(self.cursors.borrow_mut().fetch_one(&portal)?)?;
+                    let mut rows = BlockRows::from_query(self.activity.cursors.borrow_mut().fetch_one(&portal)?)?;
                     let first = rows.rows.next();
                     frame.row_count = u64::from(first.is_some());
                     frame.set_found(first.is_some());
@@ -1073,7 +1073,7 @@ impl Session {
                     frame.assign_into(resolver, targets, value)?;
                 }
                 BlockStatement::CloseCursor(name) => {
-                    self.cursors.borrow_mut().close(&frame.open_cursor_name(name)?)?;
+                    self.activity.cursors.borrow_mut().close(&frame.open_cursor_name(name)?)?;
                 }
                 BlockStatement::RowCount(name) => {
                     let target = frame.variables.get_mut(name).ok_or_else(sql_error::syntax)?;

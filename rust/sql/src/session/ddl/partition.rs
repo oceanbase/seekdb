@@ -242,7 +242,7 @@ impl Session {
         let access = crate::rows::Access {
             statement: None,
             path: self.search_path(),
-            prepared: Some(&self.statements), cursors: Some(&self.cursors), commands: Some(&self.commands),
+            prepared: Some(&self.statements), cursors: Some(&self.activity.cursors), commands: Some(&self.commands),
             settings: Some((self.config.as_ref(), self.execution_settings())),
             statement_settings: None,
             bindings: Default::default(),

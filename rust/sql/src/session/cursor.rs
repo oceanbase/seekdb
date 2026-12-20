@@ -251,31 +251,31 @@ impl Session {
     /// cursor names, query visibility, and cleanup on SQL CLOSE and rollback.
     pub fn bind_portal(&mut self, name: &str, sql: &[u8]) -> error::Result<()> {
         if name.is_empty() { self.forget_portal(name); }
-        let portals = self.cursors.get_mut();
+        let portals = self.activity.cursors.get_mut();
         portals.begin(name, sql)?;
         portals.entries.get_mut(name).ok_or_else(|| missing(name))?.state = State::Bound;
         Ok(())
     }
 
     pub fn forget_portal(&mut self, name: &str) {
-        let portals = self.cursors.get_mut();
+        let portals = self.activity.cursors.get_mut();
         if portals.entries.get(name).is_some_and(Portal::wire) { portals.entries.remove(name); }
     }
 
     pub fn clear_bound_portals(&mut self) {
-        self.cursors.get_mut().entries.retain(|_, portal| !portal.wire());
+        self.activity.cursors.get_mut().entries.retain(|_, portal| !portal.wire());
     }
 
     pub fn take_closed_portals(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.cursors.get_mut().closed_wire)
+        std::mem::take(&mut self.activity.cursors.get_mut().closed_wire)
     }
 
     pub fn with_portal<T>(&mut self, name: &str, run: impl FnOnce(&mut Self) -> error::Result<T>) -> error::Result<T> {
-        let portal = self.cursors.get_mut().entries.get_mut(name)
+        let portal = self.activity.cursors.get_mut().entries.get_mut(name)
             .filter(|p| matches!(p.state, State::Bound)).ok_or_else(|| missing(name))?;
         portal.state = State::Executing;
         let result = run(self);
-        if let Some(portal) = self.cursors.get_mut().entries.get_mut(name) {
+        if let Some(portal) = self.activity.cursors.get_mut().entries.get_mut(name) {
             if matches!(portal.state, State::Executing) { portal.state = State::Bound; }
         }
         result
@@ -306,9 +306,9 @@ impl Session {
                 report.detail = Some("Scrollable cursors must be READ ONLY.".into());
                 return Err(report.into());
             }
-            self.cursors.get_mut().begin(name, source)?;
+            self.activity.cursors.get_mut().begin(name, source)?;
             let result = self.declare_cursor(node, source, command.cursor_scroll());
-            self.cursors.get_mut().finish(name, result)?;
+            self.activity.cursors.get_mut().finish(name, result)?;
             Ok(Reply::Command("DECLARE CURSOR", None))
         } else if let Some(count) = command.fetch_count() {
             if count != 0 {
@@ -320,8 +320,8 @@ impl Session {
                 self.publish_read(changes, control)?;
             }
             let limit = self.buffer_limit()?;
-            let mut rows = self.cursors.get_mut().advance(name, count, command.fetch_backward(), limit)?;
-            let cursor = self.cursors.get_mut().entries.get(name).and_then(Portal::cursor).ok_or_else(|| missing(name))?;
+            let mut rows = self.activity.cursors.get_mut().advance(name, count, command.fetch_backward(), limit)?;
+            let cursor = self.activity.cursors.get_mut().entries.get(name).and_then(Portal::cursor).ok_or_else(|| missing(name))?;
             // The cursor keeps its visible row versions. The physical command
             // word of each version can still change after DECLARE.
             if let Some((tablet, slots)) = &cursor.command_source {
@@ -337,7 +337,7 @@ impl Session {
             emit(&cursor.columns, rows, ObjectNames(None))?;
             Ok(Reply::Rows)
         } else {
-            self.cursors.get_mut().close(name)?;
+            self.activity.cursors.get_mut().close(name)?;
             Ok(Reply::Command(if name.is_empty() { "CLOSE CURSOR ALL" } else { "CLOSE CURSOR" }, None))
         }
     }
@@ -449,7 +449,7 @@ impl Session {
         let name = std::str::from_utf8(command.as_text())?;
         if let Some(node) = command.cursor_query() {
             if node.contains_query_lock() { return Err(sql_error::unsupported()); }
-            self.cursors.borrow_mut().begin(name, source)?;
+            self.activity.cursors.borrow_mut().begin(name, source)?;
             let result = (|| {
                 let tracked = Self::track_heap(access, node);
                 let query = crate::QuerySource {
@@ -462,17 +462,17 @@ impl Session {
                 Ok(Self::ready_cursor(node, command.cursor_scroll(), tracked.map(|(tablet, _)| tablet),
                     Some(Box::new(read)), columns, Vec::new()))
             })();
-            self.cursors.borrow_mut().finish(name, result)?;
+            self.activity.cursors.borrow_mut().finish(name, result)?;
         } else if let Some(count) = command.fetch_count() {
             if count != 0 {
                 if let Some(changed) = self.start_cursor(name, access, control, checks)? {
                     *settings = Some(changed);
                 }
             }
-            let rows = self.cursors.borrow_mut().advance(name, count, command.fetch_backward(), self.buffer_limit()?)?;
+            let rows = self.activity.cursors.borrow_mut().advance(name, count, command.fetch_backward(), self.buffer_limit()?)?;
             return Ok(rows.len() as u64);
         } else {
-            self.cursors.borrow_mut().close(name)?;
+            self.activity.cursors.borrow_mut().close(name)?;
         }
         Ok(0)
     }
@@ -484,7 +484,7 @@ impl Session {
         // Release the registry borrow before calling user code. An executing
         // cursor stays visible to pg_cursors but is protected from CLOSE ALL.
         let mut cursor = {
-            let mut portals = self.cursors.borrow_mut();
+            let mut portals = self.activity.cursors.borrow_mut();
             let portal = portals.entries.get_mut(name).ok_or_else(|| missing(name))?;
             match &portal.state {
                 State::Ready(cursor) if cursor.pending.is_none() => return Ok(None),
@@ -515,7 +515,7 @@ impl Session {
             })?;
             Ok(functions.changes())
         })();
-        let mut portals = self.cursors.borrow_mut();
+        let mut portals = self.activity.cursors.borrow_mut();
         let portal = portals.entries.get_mut(name).ok_or_else(|| missing(name))?;
         portal.state = if result.is_ok() { State::Ready(cursor) } else { State::Failed };
         result
@@ -524,7 +524,7 @@ impl Session {
     pub(super) fn positioned_write(&self, node: &Node) -> error::Result<Option<Node>> {
         let Some(name) = node.current_of() else { return Ok(None) };
         let name = std::str::from_utf8(name)?;
-        let portals = self.cursors.borrow();
+        let portals = self.activity.cursors.borrow();
         let cursor = portals.entries.get(name).and_then(Portal::cursor).ok_or_else(|| missing(name))?;
         let sources = node.as_update().map(|u| u.sources())
             .or_else(|| node.as_delete().map(|d| d.sources())).ok_or_else(sql_error::unsupported)?;

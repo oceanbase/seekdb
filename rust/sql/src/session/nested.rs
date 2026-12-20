@@ -24,10 +24,11 @@ use std::num::NonZeroUsize;
 use std::time::Instant;
 use values::ScalarValue;
 
-/// A DDL operation checks both the relation stack and the transaction's
-/// deferred events. It needs no access to the rest of the session.
+/// DDL checks active commands, cursor bindings and deferred events
+/// without borrowing the rest of the owning session.
 #[derive(Default)]
 pub(crate) struct RelationActivity {
+    pub(super) cursors: RefCell<super::cursor::Portals>,
     active: RefCell<Vec<catalog::Oid>>,
     pub(crate) constraints: crate::rows::ConstraintEvents,
 }
@@ -49,13 +50,13 @@ impl Session {
     }
 }
 
-impl ddl::RelationUse for Session {
+impl ddl::RelationUse for RelationActivity {
     fn is_active(&self, oid: catalog::Oid) -> bool {
-        self.activity.active.borrow().contains(&oid) || self.cursors.borrow().uses(oid)
+        self.active.borrow().contains(&oid) || self.cursors.borrow().uses(oid)
     }
 
     fn has_pending(&self, oid: catalog::Oid) -> bool {
-        self.activity.constraints.contains(oid)
+        self.constraints.contains(oid)
     }
 }
 
