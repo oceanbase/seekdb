@@ -1,0 +1,49 @@
+QUERY PLAN
+Bitmap Heap Scan on readings
+  Recheck Cond: (k < 3)
+  ->  Bitmap Index Scan on readings_k
+        Index Cond: (k < 3)
+QUERY PLAN
+Bitmap Heap Scan on readings
+  Recheck Cond: (k <= 2)
+  Filter: (v <> 0)
+  ->  Bitmap Index Scan on readings_k
+        Index Cond: (k <= 2)
+QUERY PLAN
+Bitmap Heap Scan on readings
+  Recheck Cond: (k > 9997)
+  ->  Bitmap Index Scan on readings_k
+        Index Cond: (k > 9997)
+QUERY PLAN
+Bitmap Heap Scan on readings
+  Recheck Cond: (k >= 9998)
+  ->  Bitmap Index Scan on readings_k
+        Index Cond: (k >= 9998)
+k	v
+0	0
+0	101
+1	137
+2	274
+k	v
+0	101
+1	137
+2	274
+k	v
+9998	9726
+9999	999
+9999	9863
+k	v
+9998	9726
+9999	999
+9999	9863
+count
+0
+k	v
+0	0
+0	101
+1	137
+2	274
+k	v
+9998	9726
+9999	999
+9999	9863

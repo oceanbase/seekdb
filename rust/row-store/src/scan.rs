@@ -278,9 +278,12 @@ impl LocatorBitmap {
     }
 
     pub fn insert(&mut self, payload: &[u8]) -> Result<(), Error> {
-        let id = Self::locator(payload)?;
-        *self.0.entry(id >> 6).or_default() |= 1 << (id & 63);
+        self.insert_id(Self::locator(payload)?);
         Ok(())
+    }
+
+    pub fn insert_id(&mut self, id: i64) {
+        *self.0.entry(id >> 6).or_default() |= 1 << (id & 63);
     }
 
     pub fn locators(self) -> impl Iterator<Item = i64> {

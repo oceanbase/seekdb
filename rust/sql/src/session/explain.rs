@@ -203,6 +203,17 @@ pub(super) fn describe(
                 if !other.is_empty() {
                     lines.push(format!("{indent}Filter: {}", other.join(" AND ")));
                 }
+            } else if encoding == row_store::IndexEncoding::Signed {
+                let slot = filters.iter().position(|p| crate::rows::signed_bound(p)
+                    .is_some_and(|(column, op, _)| column == index.column && op == key.comparison))
+                    .ok_or_else(sql_error::invalid_row)?;
+                condition = terms.get(slot).ok_or_else(sql_error::invalid_row)?.clone();
+                lines.push(format!("{indent}Recheck Cond: {condition}"));
+                let other = terms.iter().enumerate().filter(|(i, _)| *i != slot)
+                    .map(|(_, text)| text.as_str()).collect::<Vec<_>>();
+                if !other.is_empty() {
+                    lines.push(format!("{indent}Filter: {}", other.join(" AND ")));
+                }
             } else if encoding == row_store::IndexEncoding::JsonbPath {
                 if let Some((slot, probe)) = filters.iter().enumerate()
                     .find_map(|(i, p)| crate::rows::path_probe(p).map(|probe| (i, probe)))

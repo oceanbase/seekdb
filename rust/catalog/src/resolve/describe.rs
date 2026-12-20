@@ -68,6 +68,38 @@ impl Resolver<'_, '_> {
         Ok(Some((groups + null_group).min(rows).round()))
     }
 
+    /// Estimate the fraction covered by a signed range using equal-population
+    /// histogram bins. Without a histogram, or when common values have
+    /// separate frequencies, leave the decision to the other access paths.
+    pub fn integer_range_fraction(
+        self, relation: Oid, column: u64, bound: i64, op: sql_types::postgres::Comparison,
+    ) -> Result<Option<f64>> {
+        use sql_types::postgres::{Array, Comparison};
+        let Some(attr) = self.reader.attributes(relation)?.into_iter()
+            .find(|a| a._id as u64 == column && a.attisdropped == 0) else { return Ok(None) };
+        let Some(stats) = self.reader.get::<Statistic>(attr._key)? else { return Ok(None) };
+        if stats.stakind1 != 2 { return Ok(None); }
+        let Some(raw) = stats.stavalues1 else { return Ok(None) };
+        let Some(bins) = Array::parse(&raw, Oid::INT8_ARRAY).and_then(|a| {
+            a.elements.iter().map(|v| v.as_ref()?.parse::<i64>().ok()).collect::<Option<Vec<_>>>()
+        }) else { return Ok(None) };
+        if bins.len() < 2 { return Ok(None); }
+        let inclusive = matches!(op, Comparison::Le | Comparison::Gt);
+        let split = bins.partition_point(|n| *n < bound || (inclusive && *n == bound));
+        let below = if split == 0 { 0.0 } else if split == bins.len() { 1.0 } else {
+            let start = i128::from(bins[split - 1]);
+            let span = i128::from(bins[split]) - start;
+            let part = (i128::from(bound) - start + i128::from(inclusive)) as f64 / span as f64;
+            (split as f64 - 1.0 + part) / (bins.len() - 1) as f64
+        };
+        let fraction = match op {
+            Comparison::Le | Comparison::Lt => below,
+            Comparison::Gt | Comparison::Ge => 1.0 - below,
+            _ => return Ok(None),
+        };
+        Ok(Some(fraction * (1.0 - f64::from(stats.stanullfrac.value()))))
+    }
+
     pub fn estimated_rows(self, relation: Oid) -> Result<Option<f32>> {
         Ok(self.reader.get::<Class>(relation)?.map(|c| c.reltuples.value()).filter(|n| *n >= 0.0))
     }

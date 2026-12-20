@@ -431,6 +431,30 @@ impl<'tx> IndexReader for Access<'tx> {
             })));
         }
         let Probe::Secondary(index, encoding, id) = probe else { return Err(sql_error::invalid_row()) };
+        if *encoding == IndexEncoding::Signed && key.bitmap {
+            let [value] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
+            let value = value.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)?;
+            let bounds = match key.comparison {
+                Comparison::Lt => value.checked_sub(1).map(|hi| (i64::MIN, hi)),
+                Comparison::Le => Some((i64::MIN, value)),
+                Comparison::Gt => value.checked_add(1).map(|lo| (lo, i64::MAX)),
+                Comparison::Ge => Some((value, i64::MAX)),
+                _ => return Err(sql_error::invalid_row()),
+            };
+            let mut bitmap = row_store::LocatorBitmap::default();
+            if let Some((lo, hi)) = bounds {
+                for id in row_store::signed_range(index, lo, hi)? {
+                    check()?;
+                    bitmap.insert_id(id?);
+                }
+            }
+            let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
+            return Ok(Box::new(bitmap.locators().map(move |id| {
+                let mut point = scan(table, leaf, read, ScanBounds::PrimaryKey(id))?;
+                let (row, writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
+                finish(row.into_values(), writer)
+            })));
+        }
         if *encoding == IndexEncoding::Signed && !key.bound.is_empty() {
             let [value] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
             let codec = table.codec();

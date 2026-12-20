@@ -231,6 +231,42 @@ pub(super) fn ordered_leaves(
     }).collect())
 }
 
+pub(crate) fn signed_bound(predicate: &Predicate) -> Option<(u64, Comparison, i64)> {
+    let Predicate::Compare { left: Expr::Column(ColumnRef::Column(var)),
+        operator, right: Expr::SignedInteger { value, .. }, .. } = predicate else { return None };
+    let comparison @ (Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge) =
+        codegen::key_comparison(*operator)? else { return None };
+    if !var.column_type.sql_type.is_signed_integer() { return None; }
+    Some((var.catalog_id()?.0, comparison, *value))
+}
+
+// Compare a sequential scan with a bitmap of matching heap locators.
+// Charge one random fetch per hit (capped by the estimated heap size)
+// plus the index descent. Keep all restrictions for executor rechecks.
+fn signed_bitmap(
+    access: &Access<'_>, relation: &catalog::Relation, filter: &[Predicate],
+) -> error::Result<Option<(Oid, TupleSearch)>> {
+    for predicate in filter {
+        let Some((id, comparison, value)) = signed_bound(predicate) else { continue };
+        for index in relation.indexes().iter().filter(|i| !i.partial && i.column == id) {
+            if relation.index_target(index.oid)?.encoding != row_store::IndexEncoding::Signed { continue; }
+            let resolver = access.resolver()?;
+            let Some(rows) = resolver.estimated_rows(relation.oid())? else { continue };
+            let Some(fraction) = resolver.integer_range_fraction(relation.oid(), id, value, comparison)?
+                else { continue };
+            let width = 28 + 4 * relation.codec().layout().len();
+            let pages = (f64::from(rows) * width as f64 / 8192.0).ceil();
+            let hits = (fraction * f64::from(rows)).max(1.0);
+            if 2.0 + 4.0 * hits.min(pages) < pages {
+                return Ok(Some((index.oid, TupleSearch {
+                    heap: None, comparison, bitmap: true, bound: vec![ScalarValue::bigint(value)],
+                })));
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub(super) fn choose(
     access: &Access<'_>,
     table: &BindingId,
@@ -397,6 +433,14 @@ pub(super) fn choose(
     }
     if !bitmap && !covering {
         return Ok(None);
+    }
+    if bitmap && !filter.is_empty() {
+        let relation = access.resolve(table)?;
+        if !relation.has_descendants() && !relation.is_partitioned() {
+            if let Some(path) = signed_bitmap(access, &relation, filter)? {
+                return Ok(Some(path));
+            }
+        }
     }
     let candidate = if bitmap && filter.len() == 1 { bitmap_probe(&filter[0]) } else { None };
     if let Some(probe) = candidate {
