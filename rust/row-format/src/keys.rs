@@ -276,6 +276,12 @@ impl IndexTarget {
                     included.push(codec.columns()[*slot].id);
                     append_interval(&mut key, field)?;
                 }
+                KeyPart::Column(slot, _) if codec.columns()[*slot].column_type.sql_type.base_type()
+                    .builtin().is_some_and(integer_array) =>
+                {
+                    let ty = codec.columns()[*slot].column_type.sql_type.base_type().oid();
+                    append(&mut key, &integer_array_key(field, ty)?)?;
+                }
                 _ => append(&mut key, field)?,
             }
             order.apply(&mut key[start..]);
@@ -295,6 +301,40 @@ impl IndexTarget {
         };
         Ok(storage_row::IndexRows::from_buf([storage_row::IndexRow { key, value }]))
     }
+}
+
+pub fn integer_array(ty: sql_types::Oid) -> bool {
+    use sql_types::Oid;
+    matches!(ty, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::OID_ARRAY)
+}
+
+/// Binary sort component shared by B-tree writes, foreign keys and range probes.
+/// The end marker sorts before any additional element, and NULL elements sort
+/// last. Equal sequences compare by rank, lengths, then signed lower bounds.
+pub fn integer_array_key(field: &ScalarValue, ty: sql_types::Oid) -> Result<ScalarValue, Error> {
+    let Some(bytes) = field.as_bytes().map_err(|_| Error::InvalidRow)? else {
+        return Ok(ScalarValue::NULL);
+    };
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRow)?;
+    let array = sql_types::postgres::Array::parse(text, ty).ok_or(Error::InvalidRow)?;
+    let mut key = Vec::new();
+    for element in array.elements {
+        if let Some(value) = element {
+            key.push(1);
+            key.extend_from_slice(&super::key(value.parse().map_err(|_| Error::InvalidRow)?));
+        } else {
+            key.push(2);
+        }
+    }
+    key.push(0);
+    key.push(array.dimensions.len() as u8);
+    for dimension in &array.dimensions {
+        key.extend_from_slice(&dimension.len.to_be_bytes());
+    }
+    for dimension in &array.dimensions {
+        key.extend_from_slice(&(dimension.lower ^ i32::MIN).to_be_bytes());
+    }
+    Ok(ScalarValue::binary(key.into()))
 }
 
 fn append_interval(key: &mut Vec<u8>, field: &ScalarValue) -> Result<(), Error> {
@@ -503,6 +543,10 @@ impl UniqueProbe {
                     Ok(Some(n)) if ty == Some(sql_types::Oid::NUMERIC) => {
                         key.push(0);
                         decimal_key(&mut key, &values::Decimal::from_integer(n.into()));
+                    }
+                    _ if ty.is_some_and(integer_array) => {
+                        let ty = ty.ok_or(Error::InvalidRow)?;
+                        append(&mut key, &integer_array_key(&values[slot], ty)?)?;
                     }
                     _ if ty == Some(sql_types::Oid::INTERVAL) => append_interval(&mut key, &values[slot])?,
                     _ => append(&mut key, &values[slot])?,

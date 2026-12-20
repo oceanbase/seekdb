@@ -214,6 +214,43 @@ pub(super) fn choose(
     if !enabled(variables::Key::EnableSeqscan) && enabled(variables::Key::EnableIndexscan) {
         let relation = access.resolve(table)?;
         if !relation.has_descendants() && !relation.is_partitioned() {
+            // Tuple scans use inclusive bounds. Leave the original predicates
+            // in place to recheck strict comparisons and any opposite bound.
+            for (slot, predicate) in filter.iter().enumerate() {
+                let Predicate::Compare { left, right, operator, .. } = predicate else { continue };
+                let Some(op) = codegen::key_comparison(*operator) else { continue };
+                let (var, value, reversed) = match (left, right) {
+                    (Expr::Column(ColumnRef::Column(var)), expr) => (var, expr, false),
+                    (expr, Expr::Column(ColumnRef::Column(var))) => (var, expr, true),
+                    _ => continue,
+                };
+                let Some(ty) = var.column_type.sql_type.builtin().filter(|t| row_store::integer_array(*t))
+                    else { continue };
+                if value.sql_type().and_then(|v| v.builtin()) != Some(ty) { continue; }
+                let Some(column) = var.catalog_id() else { continue };
+                let comparison = match op {
+                    Comparison::Eq => Comparison::Eq,
+                    Comparison::Lt | Comparison::Le if !reversed => Comparison::Le,
+                    Comparison::Gt | Comparison::Ge if reversed => Comparison::Le,
+                    Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge => Comparison::Ge,
+                    _ => continue,
+                };
+                for index in relation.indexes().iter().filter(|i| !i.partial && i.column == column.0) {
+                    let target = relation.index_target(index.oid)?;
+                    if target.encoding != row_store::IndexEncoding::Tuple
+                        || !matches!(target.parts.first(), Some(row_store::KeyPart::Column(_, order)) if *order == Default::default())
+                    {
+                        continue;
+                    }
+                    let Some(constant) = crate::select::constant_value(value).filter(|v| !v.is_null())
+                        else { continue };
+                    let bound = row_store::integer_array_key(&constant, ty)?;
+                    return Ok(Some((index.oid, TupleSearch {
+                        heap: Some(executor::plan::HeapFetch::Condition(slot)),
+                        bound: vec![bound], comparison, bitmap: false,
+                    })));
+                }
+            }
             let resolver = access.resolver()?;
             for index in relation.indexes().iter().filter(|i| i.partial || i.column == 0) {
                 let target = relation.index_target(index.oid)?;
