@@ -1,0 +1,106 @@
+QUERY PLAN
+Update on pg_temp.parent
+  Output: old.k, old.v, new.k, new.v, parent_1.k, parent_1.v
+  Update on pg_temp.parent parent_1
+  Update on pg_temp.child parent_2
+  ->  Result
+        Output: '11'::bigint, parent.tableoid, parent.ctid
+        ->  Append
+              ->  Seq Scan on pg_temp.parent parent_1
+                    Output: parent_1.tableoid, parent_1.ctid
+                    Filter: (parent_1.k = 1)
+              ->  Seq Scan on pg_temp.child parent_2
+                    Output: parent_2.tableoid, parent_2.ctid
+                    Filter: (parent_2.k = 1)
+QUERY PLAN
+Delete on pg_temp.parent
+  Output: old.k, old.v, new.k, new.v, parent_1.k, parent_1.v
+  Delete on pg_temp.parent parent_1
+  Delete on pg_temp.child parent_2
+  ->  Append
+        ->  Seq Scan on pg_temp.parent parent_1
+              Output: parent_1.tableoid, parent_1.ctid
+              Filter: (parent_1.k = 1)
+        ->  Seq Scan on pg_temp.child parent_2
+              Output: parent_2.tableoid, parent_2.ctid
+              Filter: (parent_2.k = 1)
+QUERY PLAN
+Update on pg_temp.parent
+  Output: k, v
+  ->  Seq Scan on pg_temp.parent
+        Output: (v + 1), ctid
+        Filter: (parent.k = 1)
+QUERY PLAN
+Delete on pg_temp.parent
+  Output: k, v
+  ->  Seq Scan on pg_temp.parent
+        Output: ctid
+        Filter: (parent.k = 1)
+QUERY PLAN
+Update on pg_temp.parent
+  Output: parent_1.k, parent_1.v
+  Update on pg_temp.parent parent_1
+  Update on pg_temp.child parent_2
+  ->  Result
+        Output: (parent.v + 1), parent.tableoid, parent.ctid
+        ->  Append
+              ->  Seq Scan on pg_temp.parent parent_1
+                    Output: parent_1.v, parent_1.tableoid, parent_1.ctid
+                    Filter: (parent_1.k = 1)
+              ->  Seq Scan on pg_temp.child parent_2
+                    Output: parent_2.v, parent_2.tableoid, parent_2.ctid
+                    Filter: (parent_2.k = 1)
+QUERY PLAN
+Delete on pg_temp.parent
+  Delete on pg_temp.parent parent_1
+  Delete on pg_temp.child parent_2
+  ->  Append
+        ->  Seq Scan on pg_temp.parent parent_1
+              Output: parent_1.tableoid, parent_1.ctid
+              Filter: (parent_1.k = 1)
+        ->  Seq Scan on pg_temp.child parent_2
+              Output: parent_2.tableoid, parent_2.ctid
+              Filter: (parent_2.k = 1)
+QUERY PLAN
+Update on pg_temp.parent
+  Output: old.k, old.v, new.k, new.v, parent_1.k, parent_1.v
+  Update on pg_temp.parent parent_1
+  ->  Result
+        Output: '11'::bigint, parent_1.tableoid, parent_1.ctid
+        ->  Seq Scan on pg_temp.parent parent_1
+              Output: parent_1.tableoid, parent_1.ctid
+              Filter: (parent_1.k = 1)
+QUERY PLAN
+Delete on pg_temp.parent
+  Output: old.k, old.v, new.k, new.v, parent_1.k, parent_1.v
+  Delete on pg_temp.parent parent_1
+  ->  Seq Scan on pg_temp.parent parent_1
+        Output: parent_1.tableoid, parent_1.ctid
+        Filter: (parent_1.k = 1)
+QUERY PLAN
+Update on pg_temp.parent
+  Output: k, v
+  ->  Seq Scan on pg_temp.parent
+        Output: (v + 1), ctid
+        Filter: (parent.k = 1)
+QUERY PLAN
+Delete on pg_temp.parent
+  Output: k, v
+  ->  Seq Scan on pg_temp.parent
+        Output: ctid
+        Filter: (parent.k = 1)
+QUERY PLAN
+Update on pg_temp.parent
+  Output: parent_1.k, parent_1.v
+  Update on pg_temp.parent parent_1
+  ->  Result
+        Output: (parent_1.v + 1), parent_1.tableoid, parent_1.ctid
+        ->  Seq Scan on pg_temp.parent parent_1
+              Output: parent_1.v, parent_1.tableoid, parent_1.ctid
+              Filter: (parent_1.k = 1)
+QUERY PLAN
+Delete on pg_temp.parent
+  Delete on pg_temp.parent parent_1
+  ->  Seq Scan on pg_temp.parent parent_1
+        Output: parent_1.tableoid, parent_1.ctid
+        Filter: (parent_1.k = 1)
