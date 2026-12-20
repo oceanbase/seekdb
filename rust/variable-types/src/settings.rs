@@ -125,6 +125,7 @@ settings! {
     EnableHashjoin => enable_hashjoin: SessionDefault, Bool(true), "enable hash join plans";
     EnableIndexonlyscan => enable_indexonlyscan: SessionDefault, Bool(true), "enable index-only scan plans";
     EnableIndexscan => enable_indexscan: SessionDefault, Bool(true), "enable index scan plans";
+    EnableMemoize => enable_memoize: SessionDefault, Bool(true), "enable memoization of parameterized scans";
     EnableMergejoin => enable_mergejoin: SessionDefault, Bool(true), "enable merge join plans";
     EnableNestloop => enable_nestloop: SessionDefault, Bool(true), "enable nested-loop join plans";
     EnablePartitionwiseAggregate => enable_partitionwise_aggregate: SessionDefault, Bool(false), "enable partitionwise aggregation and grouping";

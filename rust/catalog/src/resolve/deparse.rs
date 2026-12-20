@@ -1192,6 +1192,15 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     .ok_or(Error::InvalidCatalog)?;
                 display_name(label, quote_minimally)?
             }
+            (RangeTableEntry::WorkingTable { .. }, identity) => {
+                let id = match identity {
+                    ColumnIdentity::Output(i) => i.0 as u64 + 1,
+                    ColumnIdentity::Catalog(id) => id.0,
+                    _ => return Err(Error::InvalidCatalog),
+                };
+                self.columns.get(&Oid::INVALID).and_then(|columns| columns.get(&id))
+                    .ok_or(Error::InvalidCatalog)?.clone()
+            }
             (RangeTableEntry::CommonTable { reference, .. }, ColumnIdentity::Output(i)) => {
                 let cte = self
                     .scopes

@@ -125,6 +125,7 @@ mod sets;
 pub(super) mod page;
 mod row_compare;
 mod group_join;
+mod recursive_join;
 mod group_probe;
 mod group_keys;
 mod quantified;
@@ -140,6 +141,7 @@ pub(super) enum Terms {
     Window(window::Labels),
     RowCompare(row_compare::Labels),
     GroupedJoin(group_join::Labels),
+    RecursiveJoin(recursive_join::Labels),
     ExtremumProbe(extrema::Probe),
     GroupProbe(group_probe::Labels),
     GroupKeys(group_keys::Labels),
@@ -281,6 +283,9 @@ impl Terms {
         }
         if let Some(labels) = group_keys::Labels::capture(resolver, q, verbose) {
             return Some(Self::GroupKeys(labels));
+        }
+        if let Some(labels) = recursive_join::Labels::capture(resolver, q, verbose) {
+            return Some(Self::RecursiveJoin(labels));
         }
         if let Some(labels) = group_join::Labels::capture(resolver, q, verbose) {
             return Some(Self::GroupedJoin(labels));
@@ -643,6 +648,7 @@ impl Terms {
             Self::Window(labels) => return labels.render(access, root),
             Self::RowCompare(labels) => return labels.render(access, root),
             Self::GroupedJoin(labels) => return labels.render(access, root),
+            Self::RecursiveJoin(labels) => return labels.render(access, node),
             Self::ExtremumProbe(probe) => return probe.render(access, node),
             Self::GroupProbe(labels) => return labels.render(access, node),
             Self::GroupKeys(labels) => return labels.render(access, node),

@@ -1,0 +1,31 @@
+--disable_query_log
+create temp table starts (k int, tag int);
+insert into starts select i%4,i%10 from generate_series(0,999) i;
+analyze starts;
+create temp sequence recursive_counter;
+explain (costs off)
+select sum(o.k), sum(ss.a) from
+  starts o cross join lateral (
+    with recursive x(a) as
+      (select o.k as a
+       union
+       select a + 1 from x
+       where a < 10)
+    select * from x
+  ) ss
+where o.tag = 1;
+select count(distinct t.n) from starts s cross join lateral (
+  with recursive r(n) as (select nextval('recursive_counter')+s.k*0 union select n+1 from r where n<0)
+  select * from r) t where tag=1;
+set enable_memoize=off;
+select count(distinct t.n) from starts s cross join lateral (
+  with recursive r(n) as (select nextval('recursive_counter')+s.k*0 union select n+1 from r where n<0)
+  select * from r) t where tag=1;
+reset enable_memoize;
+insert into starts values (null,1),(null,1);
+select s.k, sum(t.n), count(*) from starts s cross join lateral (
+  with recursive r(n) as (select s.k union select n+1 from r where n<4)
+  select * from r) t where tag=1 group by s.k order by 1;
+select sum(t.n) from starts s cross join lateral (
+  with recursive r(n) as (select s.k union select n+1 from r where n<s.tag)
+  select * from r) t;

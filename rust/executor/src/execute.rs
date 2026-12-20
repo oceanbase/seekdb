@@ -504,7 +504,10 @@ fn instantiate_node<R: StatementReader>(
     }
     match node {
         PhysicalNode::ScalarApply { .. } => unreachable!(),
-        PhysicalNode::Recursive { input, distinct, predicates, expressions } => {
+        PhysicalNode::Recursive { input, distinct, predicates, expressions, parent_width } => {
+            if eval.outer.unwrap_or_default().len() != *parent_width {
+                return Err(Error::MissingInput.into());
+            }
             instantiate(input, Inputs::new(params), reader, control, eval, memory, &mut |child| {
                 recursive::iterate(child, *distinct, predicates, expressions, params, eval, memory, &check, run)
             })
@@ -636,6 +639,7 @@ fn instantiate_node<R: StatementReader>(
         }
         PhysicalNode::Join { outer, inner, condition, .. } if condition.lateral => {
             let constants = join_constants(condition);
+            let mut cache = memoize::Cache::new(condition.reuse, memory);
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
                 crate::nested_loop::join_where(
                     child,
@@ -653,12 +657,13 @@ fn instantiate_node<R: StatementReader>(
                             &prefixed
                         };
                         let context = EvalContext { outer: Some(outer), ..eval };
-                        let inner::Prepared::Rows { values, _memory, .. } =
-                            inner::prepare(inner, params, reader, control, context, memory)?
-                        else { return Err(R::invalid_row()) };
-                        let mut rows = values.into_iter();
+                        let mut rows = cache.rows(left, || {
+                            let inner::Prepared::Rows { values, _memory, .. } =
+                                inner::prepare(inner, params, reader, control, context, memory)?
+                            else { return Err(R::invalid_row()) };
+                            Ok::<_, R::Error>((values, _memory))
+                        })?;
                         Ok(Scan(move || {
-                            let _hold = &_memory;
                             control.check()?;
                             Ok(rows.next())
                         }))
@@ -1442,6 +1447,7 @@ mod inner;
 mod pair_keys;
 mod sample;
 mod recursive;
+mod memoize;
 mod project_set;
 
 fn compare_probe_row(

@@ -25,6 +25,7 @@ mod anti;
 mod joined_membership;
 mod computed_semi;
 mod parameterized;
+mod memoize;
 mod parallel;
 mod partition;
 mod grouping;
@@ -144,6 +145,7 @@ pub trait PlanCatalog {
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
         -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> { Ok(None) }
     fn sort_enabled(&self) -> bool { true }
+    fn memoize_enabled(&self) -> bool { true }
     fn presorted_aggregate_enabled(&self) -> bool { true }
     fn hash_aggregation_enabled(&self) -> bool { true }
     fn index_scans_enabled(&self) -> bool { true }
@@ -405,6 +407,12 @@ fn join_tree<C: PlanCatalog>(
         inputs.push((*right, kind, conditions, on_probes));
         node = *left;
     }
+    let cache_key = match (&node, inputs.as_slice()) {
+        (LogicalPlan::Scan { table, .. }, [(LogicalPlan::Inline { lateral: true, input, .. }, _, _, _)])
+            if base == 0 && parents.is_empty() && catalog.memoize_enabled() =>
+                memoize::choose(input, table, catalog)?,
+        _ => None,
+    };
     // With statistics, hash the smaller side of a binary full join.
     // The physical orientation never changes the SQL column layout.
     // For grouped output, a narrow preserved side can be the hash build
@@ -642,7 +650,10 @@ fn join_tree<C: PlanCatalog>(
             scopes.push(&slots);
             lower_probes(probes, &scopes, false, catalog, parameters)?
         };
-        let reuse = if empty {
+        let reuse = if let Some(column) = cache_key.filter(|_| lateral) {
+            let slot = InputSlot(slots[0].iter().position(|&id| id == column).ok_or(Unsupported)?);
+            executor::plan::InnerReuse::Memoize { slot, column }
+        } else if empty {
             executor::plan::InnerReuse::Empty
         } else if method.is_none() && (pushed || (!on_probes.is_empty() && !lateral && left_nulls.is_none()
             && probe.is_none() && index_probe.is_none()) || small || (grouped && !lateral && !anti && !nullable_prefix
@@ -900,6 +911,7 @@ fn generate_input<'sql, C: PlanCatalog>(
         seed.parameter_types.extend(lower.parameter_types());
         seed.plan.root = PhysicalNode::Recursive {
             input: Box::new(seed.plan.root),
+            parent_width: parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum(),
             distinct, predicates, expressions,
         };
         return Ok((seed, origins));

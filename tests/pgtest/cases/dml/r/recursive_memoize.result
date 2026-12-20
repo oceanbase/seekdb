@@ -1,0 +1,24 @@
+QUERY PLAN
+Aggregate
+  ->  Nested Loop
+        ->  Seq Scan on starts o
+              Filter: (tag = 1)
+        ->  Memoize
+              Cache Key: o.k
+              Cache Mode: binary
+              ->  CTE Scan on x
+                    CTE x
+                      ->  Recursive Union
+                            ->  Result
+                            ->  WorkTable Scan on x x_1
+                                  Filter: (a < 10)
+count
+2
+count
+100
+k	sum	count
+1	500	200
+3	350	100
+NULL	NULL	2
+sum
+15900

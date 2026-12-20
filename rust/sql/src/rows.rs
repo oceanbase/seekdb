@@ -1028,6 +1028,10 @@ impl ReadCatalog for &Access<'_> {
         self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableSort))
     }
 
+    fn memoize_enabled(&self) -> bool {
+        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableMemoize))
+    }
+
     fn presorted_aggregate_enabled(&self) -> bool {
         self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnablePresortedAggregate))
     }

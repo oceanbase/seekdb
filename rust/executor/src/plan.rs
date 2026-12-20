@@ -295,6 +295,8 @@ pub enum JoinOutput {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InnerReuse {
     Scan,
+    /// Exact integer parameter of a lateral scan, including SQL NULL.
+    Memoize { slot: InputSlot, column: u64 },
     Materialize,
     /// Every join predicate references only the inner table. Prefilter
     /// the buffer and retain the predicates for an unbuffered fallback.
@@ -635,6 +637,7 @@ pub enum PhysicalNode<T, I> {
     Gather { input: Box<Self>, leader_end: Option<i64>, splits: Vec<i64>, keys: Vec<SortKey> },
     Recursive {
         input: Box<Self>,
+        parent_width: usize,
         distinct: bool,
         predicates: Vec<Arc<PhysicalExpr>>,
         expressions: Vec<Arc<PhysicalExpr>>,
