@@ -461,3 +461,35 @@ pub(super) fn edit_elements(
     }
     Ok(text(array.to_string()))
 }
+
+pub(crate) fn width_bucket_array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let array = read(call, 1)?;
+    if array.dimensions.len() > 1 {
+        return Err(failure(
+            SqlState::ARRAY_SUBSCRIPT_ERROR,
+            "thresholds must be one-dimensional array",
+        ));
+    }
+    if array.elements.iter().any(Option::is_none) {
+        return Err(failure(
+            SqlState::NULL_VALUE_NOT_ALLOWED,
+            "thresholds array must not contain NULLs",
+        ));
+    }
+    let target = call.argument_type(0)?.base_type().clone();
+    let value = call.value(0)?.view(&target)?;
+    let mut lo = 0;
+    let mut hi = array.elements.len();
+    // Upper bound search also handles repeated thresholds and NaNs.
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let item = array.elements[mid].as_ref().ok_or(Error::InvalidProgram)?;
+        let threshold = super::cast::postgres_input(item.clone(), target.oid(), -1)?;
+        if value.compare(threshold.view(&target)?)?.is_lt() {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    Ok(ScalarValue::integer(lo as i32))
+}

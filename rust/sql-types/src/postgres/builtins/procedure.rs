@@ -1011,6 +1011,7 @@ macro_rules! builtin_procedures {
             DCBRT = 231: dcbrt(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(cube_root), operator 597 "||/";
             CBRT_FLOAT8 = 1345: cbrt(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(cube_root);
             SQRT_FLOAT8 = 1344: sqrt(FLOAT8) -> FLOAT8, null Strict, Immutable, Propagate, scalar(square_root);
+            WIDTH_BUCKET_ARRAY = 3218: width_bucket(ANYCOMPATIBLE, ANYCOMPATIBLEARRAY) -> INT4, null Strict, Immutable, Propagate, scalar(width_bucket_array);
             WIDTH_BUCKET_FLOAT8 = 320: width_bucket(FLOAT8, FLOAT8, FLOAT8, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(width_bucket);
             WIDTH_BUCKET_NUMERIC = 2170: width_bucket(NUMERIC, NUMERIC, NUMERIC, INT4) -> INT4, null Strict, Immutable, Propagate, scalar(width_bucket);
             EXP_NUMERIC = 1732: exp(NUMERIC) -> NUMERIC, null Strict, Immutable, Propagate, scalar(numeric_math);
