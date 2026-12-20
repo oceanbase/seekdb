@@ -898,7 +898,7 @@ impl ReadCatalog for &Access<'_> {
         tuple::ordered_index(self, table, keys, required, false)
     }
 
-    fn parallel_scan(&self, table: &BindingId, index: bool, first: bool)
+    fn parallel_scan(&self, table: &BindingId, index: bool, bounded_output: bool)
         -> error::Result<Option<codegen::ParallelScan>> {
         use variables::{Key, Value};
         let Some((_, settings)) = self.settings else { return Ok(None) };
@@ -918,29 +918,41 @@ impl ReadCatalog for &Access<'_> {
         {
             return Ok(None);
         }
-        // Charge the scan by estimated pages and tuples. A worker applying
-        // LIMIT 1 sends at most one tuple even on a full-table miss.
+        // Each Gather owns scoped OS threads. Bound the per-statement
+        // fanout even if both configuration limits are very large.
+        let requested = self.resolver()?.parallel_workers(relation.oid())?;
+        let count = requested.unwrap_or(2).min(workers as usize).min(8);
+        if count == 0 { return Ok(None); }
         let rows = f64::from(self.resolver()?.estimated_rows(relation.oid())?.unwrap_or(1000.));
         let width = if index { 16 } else { 28 + 4 * relation.codec().layout().len() };
         let pages = (rows * width as f64 / 8192.).ceil();
         let min = if index { Key::MinParallelIndexScanSize } else { Key::MinParallelTableScanSize };
-        let transfer = if first { 2. } else { rows };
+        // An ungrouped partial aggregate or a worker applying LIMIT 1
+        // transfers at most one row. Explicit worker counts override the
+        // minimum relation size, but not the Gather cost comparison.
+        let transfer = if bounded_output { count as f64 } else { rows };
         let overhead = cost(Key::ParallelSetupCost) + transfer * cost(Key::ParallelTupleCost);
-        if pages < integer(min) as f64 || overhead >= (pages + 0.01 * rows) / 2. {
+        if (requested.is_none() && pages < integer(min) as f64) || overhead >= (pages + 0.01 * rows) / 2. {
             return Ok(None);
         }
-        // Index cursors currently own the complete ordered stream. For a
-        // heap, split at half the estimated locator span, retaining both tails.
-        let split = (workers > 1 && !index).then(|| {
-            if has_heap_locator(&relation) { (rows * 0.5) as i64 } else { -1 }
-        });
-        // The leader can process the low end of an unordered heap scan
-        // while the workers aggregate their own disjoint locator ranges.
-        let leader_end = (!index && has_heap_locator(&relation)
-            && settings.boolean(Key::ParallelLeaderParticipation))
-            .then(|| (rows / if split.is_some() { 3. } else { 2. }) as i64)
-            .filter(|&end| end < split.unwrap_or(i64::MAX));
-        Ok(Some(codegen::ParallelScan { split, leader_end }))
+        let mut splits = Vec::new();
+        let mut leader_end = None;
+        if !index && has_heap_locator(&relation) {
+            // Divide the estimated locator span, always scanning both
+            // unbounded tails even when statistics are stale.
+            let leader = settings.boolean(Key::ParallelLeaderParticipation);
+            let streams = count + usize::from(leader);
+            for i in 1..streams {
+                let end = (rows.max(streams as f64) * i as f64 / streams as f64) as i64;
+                if end == i64::MAX { break; }
+                if i == 1 && leader { leader_end = Some(end); }
+                else if splits.last().is_none_or(|&s| end > s) { splits.push(end); }
+            }
+        } else if !index && count > 1 {
+            // An explicit signed primary key has no known density.
+            splits.push(-1);
+        }
+        Ok(Some(codegen::ParallelScan { splits, leader_end }))
     }
 
     fn sort_enabled(&self) -> bool {

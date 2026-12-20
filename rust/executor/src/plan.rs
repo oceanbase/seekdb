@@ -153,8 +153,17 @@ pub fn hash_group_keys(sets: &[GroupingSet], layout: &RowLayout, exprs: &[Aggreg
 mod aggregate;
 pub use aggregate::AggregateCall;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
+pub enum TransitionPhase {
+    Serial,
+    Splittable(Arc<Transition>),
+    Partial,
+    Combine,
+}
+
+#[derive(Clone, Debug)]
 pub struct Transition {
+    pub phase: TransitionPhase,
     pub step_oid: sql_types::Oid,
     pub state_oid: sql_types::Oid,
     /// Number of contiguous argument slots before prepending the state.
@@ -574,7 +583,7 @@ pub enum PhysicalNode<T, I> {
     OneRow,
     /// An optional inclusive split point divides the full signed key space.
     /// Empty keys concatenate streams, otherwise the worker runs are merged.
-    Gather { input: Box<Self>, leader_end: Option<i64>, split: Option<i64>, keys: Vec<SortKey> },
+    Gather { input: Box<Self>, leader_end: Option<i64>, splits: Vec<i64>, keys: Vec<SortKey> },
     BindOuter { input: Box<Self> },
     FunctionScan {
         /// Original FROM position and the WHERE terms evaluated at this scan.

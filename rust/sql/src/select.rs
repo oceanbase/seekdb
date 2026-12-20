@@ -1046,7 +1046,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         };
         let mut args = vec![state.clone()];
         args.extend_from_slice(inputs);
-        Ok(std::sync::Arc::new(executor::plan::Transition {
+        use executor::plan::{Transition, TransitionPhase};
+        let mut transition = Transition {
+            phase: TransitionPhase::Serial,
             step_oid: def.step,
             state_oid: state.oid(),
             arity: inputs.len(),
@@ -1062,7 +1064,27 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
                 Some(s) => crate::postgres_input(s, state.oid(), -1)?,
                 None => values::ScalarValue::NULL,
             },
-        }))
+        };
+        // Worker calls must be independent of session state. A by-value
+        // integer state can cross Gather directly, without a serializer.
+        // Combination and finalization both run on the leader.
+        if !moving && def.combine != Oid::INVALID && args[0].is_signed_integer()
+            && self.resolver.routine_parallel_safe(oid)? && def.step.0 < Oid::FIRST_USER.0
+        {
+            let combine = Transition {
+                phase: TransitionPhase::Combine,
+                step_oid: def.combine,
+                state_oid: transition.state_oid,
+                arity: 1,
+                step: program(def.combine, &[args[0].clone(), args[0].clone()])?,
+                strict: self.resolver.routine_strict(def.combine)?,
+                inverse: None,
+                finish: transition.finish.clone(),
+                initial: transition.initial.clone(),
+            };
+            transition.phase = TransitionPhase::Splittable(std::sync::Arc::new(combine));
+        }
+        Ok(std::sync::Arc::new(transition))
     }
 
     fn aggregate(

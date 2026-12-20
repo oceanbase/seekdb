@@ -481,8 +481,8 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
         plan["Strategy"] = json!(if *hashed { "Hashed" } else { "Sorted" });
         plan["Command"] = json!(operator.command());
     }
-    if let Gather { split, .. } = node {
-        plan["Workers Planned"] = json!(1 + usize::from(split.is_some()));
+    if let Gather { splits, .. } = node {
+        plan["Workers Planned"] = json!(1 + splits.len());
     }
     if !children.is_empty() {
         plan["Plans"] = Value::Array(children);

@@ -130,12 +130,12 @@ impl Labels {
                     node = input;
                     continue;
                 }
-                Node::Gather { split, keys, .. } => {
+                Node::Gather { splits, keys, .. } => {
                     parallel = true;
                     let kind = if keys.is_empty() { "Gather" } else { "Gather Merge" };
                     lines.push(format!("{prefix}{kind}"));
                     let pad = " ".repeat(prefix.len() + 2);
-                    lines.push(format!("{pad}Workers Planned: {}", 1 + usize::from(split.is_some())));
+                    lines.push(format!("{pad}Workers Planned: {}", 1 + splits.len()));
                 }
                 Node::Aggregate { sets, input_layout, expressions, keys, .. }
                     if parallel && executor::plan::hash_group_keys(sets, input_layout, expressions) => {

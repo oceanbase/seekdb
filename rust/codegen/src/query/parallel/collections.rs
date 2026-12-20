@@ -121,7 +121,7 @@ pub(in crate::query) fn rewrite<C: PlanCatalog>(
                     let child = std::mem::replace(source, Box::new(Node::OneRow));
                     **source = Node::Gather {
                         input: child,
-                        split: scan.split,
+                        splits: scan.splits,
                         leader_end: None,
                         keys: vec![],
                     };
@@ -172,6 +172,20 @@ pub(in crate::query) fn rewrite<C: PlanCatalog>(
                 partial.push(Agg::GroupKey(slot));
                 combine.push(Agg::GroupKey(output));
             }
+            Agg::User { ref program, slot, filter: None, ref order, distinct: false, .. } if order.is_empty() => {
+                use executor::plan::TransitionPhase;
+                let TransitionPhase::Splittable(leader) = &program.phase else { return Ok(()) };
+                collection = true;
+                columns.push(ColumnDesc::new(program.state_oid.sql_type(), true));
+                let mut worker = (**program).clone();
+                worker.phase = TransitionPhase::Partial;
+                worker.finish = None;
+                let user = |program, slot| Agg::User {
+                    program, slot, filter: None, order: Vec::new(), distinct: false, presorted: false,
+                };
+                partial.push(user(std::sync::Arc::new(worker), slot));
+                combine.push(user(leader.clone(), output));
+            }
             Agg::StringAgg { slot, delimiter } => {
                 collection = true;
                 columns.push(column);
@@ -211,7 +225,7 @@ pub(in crate::query) fn rewrite<C: PlanCatalog>(
     if !collection {
         return Ok(());
     }
-    let Some(scan) = catalog.parallel_scan(table, false, false)? else {
+    let Some(scan) = catalog.parallel_scan(table, false, keys.is_empty())? else {
         return Ok(());
     };
     let mut source = std::mem::replace(input, Box::new(Node::OneRow));
@@ -229,7 +243,7 @@ pub(in crate::query) fn rewrite<C: PlanCatalog>(
     };
     **input = Node::Gather {
         input: Box::new(local),
-        split: scan.split,
+        splits: scan.splits,
         leader_end: scan.leader_end,
         keys: vec![],
     };

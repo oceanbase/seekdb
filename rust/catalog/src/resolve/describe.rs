@@ -100,6 +100,13 @@ impl Resolver<'_, '_> {
         Ok(Some(fraction * (1.0 - f64::from(stats.stanullfrac.value()))))
     }
 
+    pub fn parallel_workers(self, relation: Oid) -> Result<Option<usize>> {
+        let class = self.reader.require::<Class>(relation)?;
+        Ok(class.reloptions.as_deref().and_then(|options|
+            options.trim_matches(['{', '}']).split(',').find_map(|item|
+                item.strip_prefix("parallel_workers=")?.parse().ok())))
+    }
+
     pub fn estimated_rows(self, relation: Oid) -> Result<Option<f32>> {
         Ok(self.reader.get::<Class>(relation)?.map(|c| c.reltuples.value()).filter(|n| *n >= 0.0))
     }

@@ -84,7 +84,7 @@ pub(super) fn choose<C: PlanCatalog>(
 
 impl Gather {
     pub(super) fn apply<T, I>(self, root: &mut Node<T, I>) {
-        let split = self.scan.split;
+        let splits = self.scan.splits;
         let node = match root {
             Node::Limit { input, .. } if matches!(**input, Node::Distinct { .. }) => &mut **input,
             node => node,
@@ -94,7 +94,7 @@ impl Gather {
                 let local = Node::Limit {
                     input: std::mem::replace(input, Box::new(Node::OneRow)), count: 1, offset: 0,
                 };
-                **input = Node::Gather { input: Box::new(local), leader_end: None, split, keys: Vec::new() };
+                **input = Node::Gather { input: Box::new(local), leader_end: None, splits, keys: Vec::new() };
             }
             Node::Distinct { input, input_layout, keys } => {
                 if keys.len() != input_layout.len() || keys.iter().any(|key| key.descending || key.nulls_first)
@@ -126,7 +126,7 @@ impl Gather {
                         input: local, input_layout: input_layout.clone(), keys: keys.clone(),
                     });
                 }
-                **input = Node::Gather { input: local, leader_end: None, split, keys: merge };
+                **input = Node::Gather { input: local, leader_end: None, splits, keys: merge };
             }
             _ => (),
         }

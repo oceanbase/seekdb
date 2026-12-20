@@ -91,7 +91,7 @@ impl Default for JoinMethods {
 
 pub struct ParallelScan {
     pub leader_end: Option<i64>,
-    pub split: Option<i64>,
+    pub splits: Vec<i64>,
 }
 
 pub trait PlanCatalog {

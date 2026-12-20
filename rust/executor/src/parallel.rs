@@ -72,7 +72,7 @@ fn partial<T, I, E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
 }
 
 pub(super) fn gather<R: StatementReader>(
-    input: &Node<R::Table, R::Index>, split: Option<i64>, leader_end: Option<i64>, keys: &[SortKey],
+    input: &Node<R::Table, R::Index>, splits: &[i64], leader_end: Option<i64>, keys: &[SortKey],
     params: &[ScalarValue], reader: &R, control: ExecContext<'_>, run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
     let mut scan = input;
@@ -84,7 +84,7 @@ pub(super) fn gather<R: StatementReader>(
     let probe;
     let index = match access {
         ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => None,
-        ScanAccess::Secondary { index, key: IndexSearch::Tuple(key) } if split.is_none() => {
+        ScanAccess::Secondary { index, key: IndexSearch::Tuple(key) } if splits.is_empty() => {
             probe = reader.prepare_index(&storage, index)?;
             Some((&probe, key))
         }
@@ -92,15 +92,18 @@ pub(super) fn gather<R: StatementReader>(
     };
     let ordered = index.is_some();
     let snapshot = reader.snapshot(&storage, index)?;
-    let start = match leader_end {
+    let mut start = match leader_end {
         None => i64::MIN,
-        Some(end) if !ordered && keys.is_empty() && end < split.unwrap_or(i64::MAX) => end + 1,
+        Some(end) if !ordered && keys.is_empty() && end < splits.first().copied().unwrap_or(i64::MAX) => end + 1,
         _ => return Err(Error::InvalidProgram.into()),
     };
-    let ranges = match split {
-        Some(middle) if middle < i64::MAX => vec![start..=middle, middle + 1..=i64::MAX],
-        _ => vec![start..=i64::MAX],
-    };
+    let mut ranges = Vec::with_capacity(splits.len() + 1);
+    for &end in splits {
+        if end < start || end == i64::MAX { return Err(Error::InvalidProgram.into()); }
+        ranges.push(start..=end);
+        start = end + 1;
+    }
+    ranges.push(start..=i64::MAX);
     let count = ranges.len();
     let stop = AtomicBool::new(false);
     std::thread::scope(|scope| {

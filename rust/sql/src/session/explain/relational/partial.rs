@@ -124,12 +124,12 @@ impl Labels {
                     }
                 }
                 Node::ProjectSet { .. } => lines.push(format!("{prefix}ProjectSet")),
-                Node::Gather { split, keys, .. } if keys.is_empty() => {
+                Node::Gather { splits, keys, .. } if keys.is_empty() => {
                     parallel = true;
                     lines.push(format!("{prefix}Gather"));
                     lines.push(format!(
                         "{pad}Workers Planned: {}",
-                        1 + usize::from(split.is_some())
+                        1 + splits.len()
                     ));
                 }
                 Node::Aggregate {
@@ -141,13 +141,15 @@ impl Labels {
                 } if sets.is_empty() => {
                     let phase = if expressions
                         .iter()
-                        .any(|e| matches!(e, Agg::PartialString { .. } | Agg::PartialArray { .. }))
+                        .any(|e| matches!(e, Agg::PartialString { .. } | Agg::PartialArray { .. })
+                            || matches!(e, Agg::User { program, .. } if matches!(program.phase, executor::plan::TransitionPhase::Partial)))
                     {
                         "Partial "
                     } else {
                         current = Some(levels.next()?);
                         if expressions.iter().any(|e| {
                             matches!(e, Agg::CombineString(_) | Agg::CombineArray { .. })
+                                || matches!(e, Agg::User { program, .. } if matches!(program.phase, executor::plan::TransitionPhase::Combine))
                                 || matches!(e, Agg::Call(call) if call.is_combine())
                         }) {
                             "Finalize "
