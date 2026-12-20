@@ -123,6 +123,16 @@ impl Expr {
 
     fn requires_transaction(&self) -> bool {
         use sql_types::postgres::routines::SessionFunction::*;
+        // User aggregate callbacks are resolved after this traversal. A
+        // transition or finalizer may run a SQL body even over pure VALUES.
+        let aggregate = match self {
+            Self::Window(w) => Some(w.function.oid),
+            Self::Aggregate(a) => a.function.map(|p| p.oid),
+            _ => None,
+        };
+        if aggregate.is_some_and(|oid| sql_types::postgres::builtins::procedure::signature(oid).is_none()) {
+            return true;
+        }
         // Inlining a scalar SQL body can introduce session operations
         // such as nextval even when all call arguments are constants.
         if let Self::Call { sql: Some(def), .. } = self {
