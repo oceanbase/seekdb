@@ -629,8 +629,7 @@ impl Resolver<'_, '_> {
         let mut nulls_not_distinct = false;
         for index in self.reader.children::<IndexEntry>(Oid(2678), table.oid())? {
             if index.indisunique == 0 || index.indisvalid == 0 || index.indimmediate == 0
-                || index.indpred.is_some() || !self.index_keys_match(index.indexrelid, fields, &[])?
-                || !self.index_accepts_options(index.indexrelid, options)? {
+                || index.indpred.is_some() || !self.infer_index(table, index.indexrelid, fields, &[], options)? {
                 continue;
             }
             nulls_not_distinct |= index.indnullsnotdistinct != 0;
@@ -658,24 +657,63 @@ impl Resolver<'_, '_> {
         })
     }
 
-    pub fn index_accepts_options(
-        self, oid: Oid, required: &[(crate::InferenceKey, crate::ColumnKey)],
+    /// Normalize both sides of inference without changing the stored index
+    /// definition. COALESCE cannot reach its fallback after a proven NOT NULL
+    /// column of the same type. Keep the original per-key catalog options.
+    pub fn infer_index(
+        self, table: &crate::Relation, oid: Oid, fields: &[u64], expressions: &[query::Expr],
+        required: &[(crate::InferenceKey, crate::ColumnKey)],
     ) -> Result<bool> {
         use crate::{IndexPart, InferenceKey};
-        if required.is_empty() { return Ok(true); }
+        use query::{ColumnRef, Expr};
+        #[derive(PartialEq)]
+        enum Key<'a> { Column(u64), Expression(&'a Expr) }
+        fn normalize<'a>(table: &crate::Relation, expr: &'a Expr) -> Key<'a> {
+            if let Expr::Coalesce { operands, return_type, .. } = expr {
+                if let Some(Expr::Column(ColumnRef::Column(var))) = operands.first() {
+                    if let Some(id) = var.catalog_id() {
+                        if table.codec().columns().iter().any(|c| c.id == id.0
+                            && c.not_null_for_read && &c.column_type.sql_type == return_type)
+                        {
+                            return Key::Column(id.0);
+                        }
+                    }
+                }
+            }
+            Key::Expression(expr)
+        }
         let index = self.reader.require::<IndexEntry>(oid)?;
-        let parts = self.reader.index_parts(&index)?.parts;
-        let members: Vec<_> = parts.iter().zip(index.indcollation.split_whitespace())
-            .zip(index.indclass.split_whitespace()).collect();
+        let parts = if index.is_tuple() {
+            self.reader.index_parts(&index)?.parts
+        } else {
+            // Compact unique indexes store only the attribute numbers.
+            index.indkey.split_ascii_whitespace().take(usize::try_from(index.indnkeyatts)?)
+                .map(|key| {
+                    let n = key.parse::<u16>().map_err(|_| Error::InvalidCatalog)?;
+                    let attr = self.reader.require::<Attribute>((i64::from(index.indrelid) << 16) | i64::from(n))?;
+                    Ok(IndexPart::Column(attr._id.try_into()?, Default::default()))
+                }).collect::<Result<Vec<_>>>()?
+        };
+        let actual = parts.iter().filter_map(|part| match part {
+            IndexPart::Column(id, _) => Some(Key::Column(*id)),
+            IndexPart::Expression(expr, _) => Some(normalize(table, &expr.value)),
+            IndexPart::Included(_) => None,
+        }).collect::<Vec<_>>();
+        let requested = fields.iter().copied().map(Key::Column)
+            .chain(expressions.iter().map(|expr| normalize(table, expr))).collect::<Vec<_>>();
+        if actual.iter().any(|key| !requested.contains(key))
+            || requested.iter().any(|key| !actual.contains(key)) {
+            return Ok(false);
+        }
         for (key, options) in required {
+            let key = match key {
+                InferenceKey::Column(id) => Key::Column(*id),
+                InferenceKey::Expression(expr) => normalize(table, expr),
+            };
             let mut found = false;
-            for ((part, collation), class) in &members {
-                let same = match (key, part) {
-                    (InferenceKey::Column(id), IndexPart::Column(column, _)) => id == column,
-                    (InferenceKey::Expression(expr), IndexPart::Expression(column, _)) => **expr == column.value,
-                    _ => false,
-                };
-                if !same { continue; }
+            for ((part, collation), class) in actual.iter().zip(index.indcollation.split_whitespace())
+                .zip(index.indclass.split_whitespace()) {
+                if *part != key { continue; }
                 let parse = |value: &str| value.parse().map(Oid).map_err(|_| Error::InvalidCatalog);
                 if let Some(oid) = options.collation {
                     if oid != parse(collation)? { continue; }

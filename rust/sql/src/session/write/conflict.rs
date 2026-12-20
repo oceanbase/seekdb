@@ -263,23 +263,15 @@ impl Conflict {
                     if expressions.is_empty() && keys == [table.codec().primary_slot()] && table.primary_name.is_some() {
                         arbiters.push(leaf.base.tablet);
                     }
-                    let fields: Vec<_> = if expressions.is_empty() { Vec::new() }
-                        else { keys.iter().map(|&i| columns[i].id).collect() };
+                    let fields: Vec<_> = keys.iter().map(|&i| columns[i].id).collect();
                     let mut full = !arbiters.is_empty();
                     for (index, descriptor) in leaf.indexes.iter().zip(table.indexes()) {
                         if descriptor.exclusion || (!index.unique && descriptor.timing == catalog::ConstraintTiming::Immediate) {
                             continue;
                         }
-                        if expressions.is_empty() {
-                            let Some((_, Some(mut slots))) = table.unique_key(index.tablet) else { continue };
-                            slots.sort_unstable();
-                            slots.dedup();
-                            if slots != keys { continue; }
-                        } else if !index.parts.iter().any(|part| matches!(part, row_store::KeyPart::Expression(..)))
-                            || !resolver.index_keys_match(descriptor.oid, &fields, &expressions)? {
+                        if !resolver.infer_index(table, descriptor.oid, &fields, &expressions, &required)? {
                             continue;
                         }
-                        if !resolver.index_accepts_options(descriptor.oid, &required)? { continue; }
                         if index.predicate.is_some() {
                             let (Some(given), Some(required)) = (&inference, resolver.index_predicate(descriptor.oid)?) else {
                                 continue;

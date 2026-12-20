@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE TEMP TABLE combos(a int NOT NULL, b text);
+CREATE UNIQUE INDEX nn_expr ON combos (coalesce(a,0),lower(b));
+EXPLAIN (COSTS OFF) INSERT INTO combos VALUES(1,'x') ON CONFLICT(a int4_ops,lower(b)) DO NOTHING;
+EXPLAIN (COSTS OFF) INSERT INTO combos VALUES(1,'x') ON CONFLICT(coalesce(a,0),lower(b)) DO NOTHING;
+--error 42P10
+EXPLAIN (COSTS OFF) INSERT INTO combos VALUES(1,'x') ON CONFLICT(a) DO NOTHING;
+INSERT INTO combos VALUES(1,'x');
+INSERT INTO combos VALUES(1,'X') ON CONFLICT(a,lower(b)) DO UPDATE SET b=excluded.b RETURNING *;
+CREATE TEMP TABLE optional(a int, b text);
+CREATE UNIQUE INDEX nullable_expr ON optional (coalesce(a,0),lower(b));
+--error 42P10
+EXPLAIN (COSTS OFF) INSERT INTO optional VALUES(1,'x') ON CONFLICT(a,lower(b)) DO NOTHING;
+CREATE TEMP TABLE nonnull(a int NOT NULL);
+CREATE UNIQUE INDEX nn_only ON nonnull(coalesce(a, 0));
+EXPLAIN (COSTS OFF) INSERT INTO nonnull VALUES(1) ON CONFLICT(a) DO NOTHING;
+EXPLAIN (COSTS OFF) INSERT INTO nonnull VALUES(1) ON CONFLICT(coalesce(a,1)) DO NOTHING;
