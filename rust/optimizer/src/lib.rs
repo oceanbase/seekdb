@@ -16,6 +16,7 @@
 
 mod cte;
 mod grouping;
+mod scalar_projection;
 mod logical_plan;
 
 pub use logical_plan::{LogicalPlan, RowLimit, RowProbe, ScalarProbe, SubqueryTest, Unsupported};
@@ -288,6 +289,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             Err(_) => LogicalPlan::Page { input: Box::new(root), limit },
         };
     }
+    scalar_projection::pull_up(&mut root);
     Ok(root)
 }
 

@@ -136,7 +136,7 @@ pub enum Expr {
     },
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct TargetEntry<'sql> {
     /// Resolved before rewrites. Preserve it even if the projection is folded.
     pub sql_type: Option<SqlType>,
@@ -210,6 +210,7 @@ pub enum BoundParameter {
     },
 }
 
+#[derive(Clone)]
 pub struct ProjectionTemplate {
     pub name: Vec<u8>,
     pub questions: Vec<usize>,

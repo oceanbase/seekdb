@@ -1,0 +1,52 @@
+QUERY PLAN
+Values Scan on "*VALUES*"
+  Output: (InitPlan expr_1).col1, (InitPlan expr_2).col1
+  InitPlan expr_1
+    ->  Result
+          Output: now()
+  InitPlan expr_2
+    ->  Result
+          Output: now()
+QUERY PLAN
+Subquery Scan on v_result
+  Output: v_result.calc, v_result.calc
+  ->  Values Scan on "*VALUES*"
+        Output: (InitPlan expr_1).col1
+        InitPlan expr_1
+          ->  Result
+                Output: random()
+QUERY PLAN
+Values Scan on "*VALUES*"
+  Output: (SubPlan expr_1), (SubPlan expr_2)
+  SubPlan expr_1
+    ->  Result
+          Output: now()
+          One-Time Filter: ("*VALUES*".column1 = "*VALUES*".column1)
+  SubPlan expr_2
+    ->  Result
+          Output: now()
+          One-Time Filter: ("*VALUES*".column1 = "*VALUES*".column1)
+QUERY PLAN
+Subquery Scan on v_result
+  Output: v_result.calc, v_result.calc
+  ->  Values Scan on "*VALUES*"
+        Output: (SubPlan expr_1)
+        SubPlan expr_1
+          ->  Result
+                Output: random()
+                One-Time Filter: ("*VALUES*".column1 = "*VALUES*".column1)
+a	a
+1	1
+1	1
+1	1
+a	a
+2	2
+NULL	NULL
+3	3
+a	a
+3	3
+NULL	NULL
+NULL	NULL
+4	4
+nextval
+4

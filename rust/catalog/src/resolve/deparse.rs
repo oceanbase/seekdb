@@ -488,6 +488,17 @@ impl<'s> Resolver<'s, '_> {
         sql.expr(expr)
     }
 
+    /// Resolve outer references after a VALUES alias has been flattened.
+    pub fn result_terms(self, parent: &Query<'_>, query: &Query<'_>, fields: &BTreeMap<u64, String>)
+        -> Result<(String, String)> {
+        let mut sql = Definition::new(self, Some(fields));
+        sql.scopes.extend([parent,query]);
+        sql.show_operators = true;
+        sql.plan_aliases = Some(true);
+        let expr = &query.projection.first().ok_or(Error::InvalidCatalog)?.expression;
+        Ok((sql.expr(expr)?, sql.conditions(&query.filter)?))
+    }
+
     pub fn scan_term(self, parent: &Query<'_>, query: &Query<'_>, expr: &Expr, alias: &str) -> Result<String> {
         let mut sql = Definition::new(self, None);
         sql.scopes.extend([parent, query]);
@@ -1628,7 +1639,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
             }
 
-            Expr::StatementTimestamp { with_zone: true, keyword: false, .. } if self.pretty => "now()".into(),
+            Expr::StatementTimestamp { with_zone: true, keyword: false, .. } if self.pretty || self.show_operators => "now()".into(),
             Expr::StatementTimestamp { with_zone, precision, explicit_precision, .. } => {
                 let keyword = if *with_zone { "CURRENT_TIMESTAMP" } else { "LOCALTIMESTAMP" };
                 if self.pretty && !explicit_precision { keyword.into() } else { format!("{keyword}({})", precision.digits()) }
