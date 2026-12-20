@@ -123,8 +123,15 @@ impl Expr {
 
     fn requires_transaction(&self) -> bool {
         use sql_types::postgres::routines::SessionFunction::*;
-        matches!(self, Self::Call { sql: Some(def), .. } if !matches!(def.body, crate::FunctionBody::Expression(_)))
-            || matches!(self, Self::Call { function, .. }
+        // Inlining a scalar SQL body can introduce session operations
+        // such as nextval even when all call arguments are constants.
+        if let Self::Call { sql: Some(def), .. } = self {
+            match &def.body {
+                crate::FunctionBody::Expression(body) if !body.requires_transaction() => {}
+                _ => return true,
+            }
+        }
+        matches!(self, Self::Call { function, .. }
             if matches!(function.implementation(), Some(Implementation::NextValue |
                 Implementation::Session(DomainInput(..) | CurrentSchema | MyTempSchema | CurrentXactId(_) | ExportSnapshot | CurrentValue | SetValue | SequenceData | SequenceLastValue |
                     LastValue | AdvisoryLock(_) | TryAdvisoryLock(_) | AdvisoryXactLock(_) |
