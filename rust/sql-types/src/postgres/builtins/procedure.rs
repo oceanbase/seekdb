@@ -1021,6 +1021,8 @@ macro_rules! builtin_procedures {
             SUM_INT8 = 2107: sum(INT8) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             SUM_FLOAT4 = 2110: sum(FLOAT4) -> FLOAT4, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             SUM_FLOAT8 = 2111: sum(FLOAT8) -> FLOAT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            SUM_MONEY = 2112: sum(MONEY) -> MONEY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            SUM_INTERVAL = 2113: sum(INTERVAL) -> INTERVAL, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             SUM_NUMERIC = 2114: sum(NUMERIC) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             DENSE_RANK = 3102: dense_rank() -> INT8, kind Window, null CalledOnNullInput, Immutable, Never, window;
             PERCENT_RANK = 3103: percent_rank() -> FLOAT8, kind Window, null CalledOnNullInput, Immutable, Never, window;
@@ -1300,6 +1302,7 @@ macro_rules! builtin_procedures {
             INTERVAL_AVG_ACCUM_INV = 3549: interval_avg_accum_inv(INTERNAL, INTERVAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
             INTERVAL_AVG_SERIALIZE = 6324: interval_avg_serialize(INTERNAL) -> BYTEA, null Strict, Immutable, Always, support;
             INTERVAL_AVG_DESERIALIZE = 6325: interval_avg_deserialize(BYTEA, INTERNAL) -> INTERNAL, null Strict, Immutable, Always, support;
+            INTERVAL_SUM = 6326: interval_sum(INTERNAL) -> INTERVAL, null CalledOnNullInput, Immutable, Always, final_function(interval_sum);
             INTERVAL_AVG = 1844: interval_avg(INTERNAL) -> INTERVAL, null CalledOnNullInput, Immutable, Always, final_function(interval_average);
             INT8INC = 1219: int8inc(INT8) -> INT8, null Strict, Immutable, Always, transition(increment_rows);
             INT8INC_ANY = 2804: int8inc_any(INT8, ANY) -> INT8, null Strict, Immutable, Always, transition(increment_non_null);

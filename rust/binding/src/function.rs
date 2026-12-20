@@ -281,7 +281,7 @@ impl<'sql> CallInput<'sql> {
                         use sql_types::postgres::builtins::procedure::*;
                         let value = match (function.oid, arguments.len()) {
                             (COUNT_STAR, 0) => Expr::Boolean(true),
-                            (COUNT_ANY | SUM_INT2 | SUM_INT4 | SUM_INT8 | SUM_NUMERIC | SUM_FLOAT4 | SUM_FLOAT8, 1) => arguments.pop().unwrap(),
+                            (COUNT_ANY | SUM_INT2 | SUM_INT4 | SUM_INT8 | SUM_NUMERIC | SUM_MONEY | SUM_INTERVAL | SUM_FLOAT4 | SUM_FLOAT8, 1) => arguments.pop().unwrap(),
                             _ => return Err(sql_error::unsupported()),
                         };
                         let return_type = value.sql_type().or_else(|| value.try_return_type().cloned());

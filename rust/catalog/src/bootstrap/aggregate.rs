@@ -67,6 +67,21 @@ fn count(function: Oid, transition: Oid, inverse: Oid) -> Aggregate {
     }
 }
 
+fn interval_aggregate(function: Oid, finalize: Oid) -> Aggregate {
+    Aggregate {
+        aggfinalfn: finalize,
+        aggserialfn: INTERVAL_AVG_SERIALIZE,
+        aggdeserialfn: INTERVAL_AVG_DESERIALIZE,
+        aggmtransfn: INTERVAL_AVG_ACCUM,
+        aggminvtransfn: INTERVAL_AVG_ACCUM_INV,
+        aggmfinalfn: finalize,
+        aggtransspace: 40,
+        aggmtranstype: Oid::INTERNAL,
+        aggmtransspace: 40,
+        ..ordinary(function, INTERVAL_AVG_ACCUM, INTERVAL_AVG_COMBINE, Oid::INTERNAL)
+    }
+}
+
 fn integer_sum(function: Oid, transition: Oid, moving: Oid, inverse: Oid) -> Aggregate {
     Aggregate {
         aggmtransfn: moving,
@@ -147,7 +162,7 @@ fn numeric_statistic(function: Oid, finalize: Oid) -> Aggregate {
     }
 }
 
-pub(super) fn entries() -> [Aggregate; 79] {
+pub(super) fn entries() -> [Aggregate; 81] {
     [
         boolean(BOOL_AND, BOOLAND_STATEFUNC, BOOL_ALLTRUE, Oid(58)),
         boolean(BOOL_OR, BOOLOR_STATEFUNC, BOOL_ANYTRUE, Oid(59)),
@@ -267,17 +282,13 @@ pub(super) fn entries() -> [Aggregate; 79] {
         integer_average(AVG_INT4, INT4_AVG_ACCUM, INT4_AVG_ACCUM_INV),
         float_average(AVG_FLOAT4, FLOAT4_ACCUM),
         float_average(AVG_FLOAT8, FLOAT8_ACCUM),
+        interval_aggregate(AVG_INTERVAL, INTERVAL_AVG),
+        interval_aggregate(SUM_INTERVAL, INTERVAL_SUM),
         Aggregate {
-            aggfinalfn: INTERVAL_AVG,
-            aggserialfn: INTERVAL_AVG_SERIALIZE,
-            aggdeserialfn: INTERVAL_AVG_DESERIALIZE,
-            aggmtransfn: INTERVAL_AVG_ACCUM,
-            aggminvtransfn: INTERVAL_AVG_ACCUM_INV,
-            aggmfinalfn: INTERVAL_AVG,
-            aggtransspace: 40,
-            aggmtranstype: Oid::INTERNAL,
-            aggmtransspace: 40,
-            ..ordinary(AVG_INTERVAL, INTERVAL_AVG_ACCUM, INTERVAL_AVG_COMBINE, Oid::INTERNAL)
+            aggmtransfn: CASH_PL,
+            aggminvtransfn: CASH_MI,
+            aggmtranstype: Oid::MONEY,
+            ..ordinary(SUM_MONEY, CASH_PL, CASH_PL, Oid::MONEY)
         },
         count(COUNT_STAR, INT8INC, INT8DEC),
         count(COUNT_ANY, INT8INC_ANY, INT8DEC_ANY),

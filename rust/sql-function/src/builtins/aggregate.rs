@@ -27,6 +27,7 @@ pub enum AggregateState {
     #[default]
     Empty,
     Integer(i128),
+    Scalar(ScalarValue),
     Numeric(Box<values::decimal::NumericAccumulator>),
     Interval {
         sum: sql_types::postgres::interval::Interval,
@@ -48,7 +49,7 @@ impl AggregateState {
         match self {
             Self::Empty => Ok(None),
             Self::Integer(n) => Ok(Some(n)),
-            Self::Numeric(_) | Self::Interval { .. } => Err(FunctionError::InvalidRow),
+            Self::Scalar(_) | Self::Numeric(_) | Self::Interval { .. } => Err(FunctionError::InvalidRow),
         }
     }
 }
@@ -101,12 +102,36 @@ impl FunctionManager {
                             | NUMERIC_STDDEV_SAMP
                             | NUMERIC_STDDEV_POP
                     )
-                    | (INTERVAL_AVG_ACCUM, INTERVAL_AVG)
+                    | (INTERVAL_AVG_ACCUM, INTERVAL_AVG | INTERVAL_SUM)
             ) {
                 return None;
             }
         }
         let state = definition.state_type;
+        // A strict binary transition whose state and argument have the
+        // same type takes its first non-null input as the initial state.
+        if has_input && definition.transition_strict && signature.null_behavior.is_strict()
+            && definition.initial_value.is_none() && definition.final_function == Oid::INVALID
+            && state == definition.result_type && signature.result == state
+            && signature.args == [state, state]
+        {
+            let transition: Transition = match definition.transition {
+                procedure::CASH_PL => scalar_sum::<{Oid::MONEY.0}>,
+                procedure::FLOAT4PL => scalar_sum::<{Oid::FLOAT4.0}>,
+                procedure::FLOAT8PL => scalar_sum::<{Oid::FLOAT8.0}>,
+                _ => return None,
+            };
+            return Some(AggregateInfo {
+                initial: AggregateState::Empty,
+                strict: true,
+                transition,
+                finalize: |state| match state {
+                    AggregateState::Empty => Ok(ScalarValue::NULL),
+                    AggregateState::Scalar(value) => Ok(value),
+                    _ => Err(FunctionError::InvalidRow),
+                },
+            });
+        }
         if signature.args.first() != Some(&state)
             || signature.args.len() != 1 + usize::from(has_input)
             || signature.result != state
@@ -201,6 +226,38 @@ fn change_count(state: AggregateState, delta: i128) -> Result<AggregateState, Fu
     Ok(AggregateState::Integer(value))
 }
 
+fn scalar_sum<const TYPE: u32>(
+    state: AggregateState,
+    input: Option<&ScalarValue>,
+) -> Result<AggregateState, FunctionError> {
+    let value = input.ok_or(FunctionError::MissingInput)?;
+    let prior = match state {
+        AggregateState::Empty => return Ok(AggregateState::Scalar(value.clone())),
+        AggregateState::Scalar(prior) => prior,
+        _ => return Err(FunctionError::InvalidRow),
+    };
+    let result = if Oid(TYPE) == Oid::MONEY {
+        let left = prior.as_i64()?.ok_or(FunctionError::InvalidRow)?;
+        let right = value.as_i64()?.ok_or(FunctionError::InvalidRow)?;
+        ScalarValue::bigint(left.checked_add(right).ok_or_else(|| super::cast::range_error("money"))?)
+    } else {
+        let left = prior.as_float()?.ok_or(FunctionError::InvalidRow)?;
+        let right = value.as_float()?.ok_or(FunctionError::InvalidRow)?;
+        let sum = if Oid(TYPE) == Oid::FLOAT4 {
+            f64::from(left as f32 + right as f32)
+        } else {
+            left + right
+        };
+        if sum.is_infinite() && left.is_finite() && right.is_finite() {
+            return Err(FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+                sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "value out of range: overflow",
+            ))));
+        }
+        if Oid(TYPE) == Oid::FLOAT4 { ScalarValue::float(sum as f32) } else { ScalarValue::double(sum) }
+    };
+    Ok(AggregateState::Scalar(result))
+}
+
 pub(crate) fn integer_sum(
     state: AggregateState,
     input: Option<&ScalarValue>,
@@ -263,7 +320,7 @@ pub(crate) fn interval_accum(
             positive,
             negative,
         } => (sum, count, positive, negative),
-        AggregateState::Integer(_) | AggregateState::Numeric(_) => {
+        AggregateState::Scalar(_) | AggregateState::Integer(_) | AggregateState::Numeric(_) => {
             return Err(FunctionError::InvalidRow);
         }
     };
@@ -289,10 +346,18 @@ pub(crate) fn interval_accum(
 }
 
 pub(crate) fn interval_average(state: AggregateState) -> Result<ScalarValue, FunctionError> {
+    finish_interval(state, true)
+}
+
+pub(crate) fn interval_sum(state: AggregateState) -> Result<ScalarValue, FunctionError> {
+    finish_interval(state, false)
+}
+
+fn finish_interval(state: AggregateState, average: bool) -> Result<ScalarValue, FunctionError> {
     use super::extended::interval;
     match state {
         AggregateState::Empty => Ok(ScalarValue::NULL),
-        AggregateState::Integer(_) | AggregateState::Numeric(_) => Err(FunctionError::InvalidRow),
+        AggregateState::Scalar(_) | AggregateState::Integer(_) | AggregateState::Numeric(_) => Err(FunctionError::InvalidRow),
         AggregateState::Interval {
             positive: true,
             negative: true,
@@ -307,8 +372,12 @@ pub(crate) fn interval_average(state: AggregateState) -> Result<ScalarValue, Fun
             if positive || negative {
                 return Ok(interval::infinite_value(negative));
             }
+            let span = pg_interval::Interval::new(sum.months, sum.days, sum.micros);
+            if !average {
+                return Ok(interval::value_of(span));
+            }
             interval::scale_span(
-                pg_interval::Interval::new(sum.months, sum.days, sum.micros),
+                span,
                 count as f64,
                 true,
             )

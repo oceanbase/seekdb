@@ -191,7 +191,7 @@ fn aggregate_kind(oid: Oid) -> Result<AggregateFunction, LoweringError> {
         COUNT_STAR | COUNT_ANY => Count,
         AVG_INT2 | AVG_INT4 | AVG_INT8 | AVG_INTERVAL | AVG_NUMERIC => Average,
         VARIANCE_NUMERIC | STDDEV_NUMERIC | VAR_SAMP_NUMERIC | STDDEV_SAMP_NUMERIC | VAR_POP_NUMERIC | STDDEV_POP_NUMERIC => Statistic,
-        SUM_INT2 | SUM_INT4 | SUM_INT8 | SUM_NUMERIC | SUM_FLOAT4 | SUM_FLOAT8 => Sum,
+        SUM_INT2 | SUM_INT4 | SUM_INT8 | SUM_NUMERIC | SUM_MONEY | SUM_INTERVAL | SUM_FLOAT4 | SUM_FLOAT8 => Sum,
         ARRAY_AGG | ARRAY_AGG_ARRAY => ArrayAgg,
         STRING_AGG => StringAgg,
         BOOL_AND => BoolAnd,
@@ -817,7 +817,13 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 let column = output_column(value)?;
                 let expr = match function {
                     AggregateFunction::Count => AggregateExpr::Count(slot),
-                    AggregateFunction::Sum => sum_expression(slot, &column.sql_type, columns[output.0].sql_type.clone())?,
+                    AggregateFunction::Sum => {
+                        if let Some(call) = executor::plan::AggregateCall::new(def.clone(), Some(slot)) {
+                            AggregateExpr::Call(call)
+                        } else {
+                            sum_expression(slot, &column.sql_type, columns[output.0].sql_type.clone())?
+                        }
+                    }
                     AggregateFunction::Average | AggregateFunction::Statistic => AggregateExpr::Call(
                         executor::plan::AggregateCall::new(def.clone(), Some(slot)).ok_or(LoweringError::Unsupported)?
                     ),
