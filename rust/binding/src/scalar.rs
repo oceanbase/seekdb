@@ -591,6 +591,16 @@ impl<'sql> OperandInput<'sql> {
                 let ty = value.sql_type().ok_or_else(sql_error::unsupported)?;
                 if ty.builtin().is_some() || ty.record_element().is_some() {
                     let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
+                    // SQL field notation also admits unary routines and type
+                    // conversions. Preserve the field diagnostic on a miss.
+                    match crate::overload::function(catalog, name, vec![value]) {
+                        Ok(call) => return Ok(Some(call)),
+                        Err(error) => match error.downcast::<sql_error::Diagnostic>() {
+                            Ok(report) if report.state == sql_error::SqlState::UNDEFINED_FUNCTION => {}
+                            Ok(report) => return Err(report.at_offset(*offset).into()),
+                            Err(error) => return Err(error),
+                        },
+                    }
                     let label = catalog.type_label(ty.oid())?;
                     return Err(sql_error::Diagnostic::error(sql_error::SqlState::WRONG_OBJECT_TYPE,
                         format!("column notation .{name} applied to type {label}, which is not a composite type"))

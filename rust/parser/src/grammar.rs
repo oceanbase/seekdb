@@ -2508,6 +2508,7 @@ peg::parser! {
             = (kw("smallint") { "int2".into() } / (kw("int") / kw("integer")) { "int4".into() }
                 / kw("bigint") { "int8".into() } / kw("boolean") { "bool".into() }
                 / kw("real") { "float4".into() } / kw("double") kw("precision") { "float8".into() }
+                / enabled(mode.postgres) kw("float") !"(" { "float8".into() }
                 / kw("decimal") { "numeric".into() }
                 / kw("bit") kw("varying") { "varbit".into() }
                 / (kw("character") / kw("char")) kw("varying") { "varchar".into() }
@@ -2527,6 +2528,7 @@ peg::parser! {
                 / kw("unsigned") (kw("int") / kw("integer"))? { "unsigned" } / kw("binary") { "binary" }
                 / (kw("char") / kw("character")) { "char" }
                 / (kw("decimal") / kw("dec") / kw("numeric") / kw("number") / kw("fixed")) { "decimal" }
+                / enabled(mode.postgres) kw("float") !"(" { "double" }
                 / (kw("double") kw("precision")? / kw("float8")) { "double" } / (kw("float") / kw("float4")) { "float" } / kw("json") { "json" }
                 / kw("datetime") { "datetime" } / kw("date") { "date" } / kw("time") { "time" } / kw("year") { "year" })
             parameters:("(" _ values:(enabled(matches!(name,"char"|"binary")) value:string_length() { vec![value] }
