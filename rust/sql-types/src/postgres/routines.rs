@@ -355,6 +355,7 @@ pub enum Implementation {
     ReferentialTrigger,
     ArrayConcat,
     ArrayRemove,
+    ArrayReplace,
     ArrayPredicate(ArrayPredicate),
     ArrayToString,
     ArrayUpper,

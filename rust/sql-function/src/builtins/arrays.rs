@@ -351,3 +351,113 @@ pub(crate) fn array_sort(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> 
         .collect();
     Ok(text(array.to_string()))
 }
+
+pub(super) fn concatenate(mut left: Array, right: Array) -> Result<ScalarValue, Error> {
+    let (a, b) = (left.dimensions.len(), right.dimensions.len());
+    if a == 0 {
+        return Ok(text(right.to_string()));
+    }
+    if b == 0 {
+        return Ok(text(left.to_string()));
+    }
+    let error = |detail: String| {
+        let mut d = Diagnostic::error(
+            SqlState::ARRAY_SUBSCRIPT_ERROR,
+            "cannot concatenate incompatible arrays",
+        );
+        d.detail = Some(detail);
+        Error::Function(Box::new(d))
+    };
+    // A rank difference of one means the smaller operand is one whole
+    // row. Bounds below the leading dimension must match exactly.
+    let (mut dims, extra) = if a == b {
+        if left.dimensions[1..] != right.dimensions[1..] {
+            return Err(error(
+                "Arrays with differing element dimensions are not compatible for concatenation."
+                    .into(),
+            ));
+        }
+        (left.dimensions, right.dimensions[0].len)
+    } else if a.abs_diff(b) == 1 {
+        let (large, small) = if a > b {
+            (left.dimensions, right.dimensions)
+        } else {
+            (right.dimensions, left.dimensions)
+        };
+        if large[1..] != small {
+            return Err(error(
+                "Arrays with differing dimensions are not compatible for concatenation.".into(),
+            ));
+        }
+        (large, 1)
+    } else {
+        return Err(error(format!(
+            "Arrays of {a} and {b} dimensions are not compatible for concatenation."
+        )));
+    };
+    let first = &mut dims[0];
+    first.len = first.len.checked_add(extra).ok_or(Error::InvalidText)?;
+    if first.lower.checked_add(first.len).is_none() {
+        return Err(failure(
+            SqlState::PROGRAM_LIMIT_EXCEEDED,
+            format!("array lower bound is too large: {}", first.lower),
+        ));
+    }
+    left.elements.extend(right.elements);
+    Ok(text(
+        Array {
+            dimensions: dims,
+            elements: left.elements,
+        }
+        .to_string(),
+    ))
+}
+
+pub(super) fn edit_elements(
+    call: &FunctionCall<'_>,
+    mut array: Array,
+    ty: Oid,
+    remove: bool,
+) -> Result<ScalarValue, Error> {
+    if remove && array.dimensions.len() > 1 {
+        return Err(failure(
+            SqlState::FEATURE_NOT_SUPPORTED,
+            "removing elements from multidimensional arrays is not supported",
+        ));
+    }
+    let element = ty.array_element().ok_or(Error::InvalidProgram)?;
+    let string = |i| -> Result<_, Error> {
+        let value = call.value(i)?;
+        (!value.is_null())
+            .then(|| postgres_text(value, element))
+            .transpose()
+    };
+    let needle = string(1)?;
+    let replacement = if remove { None } else { string(2)? };
+    let lower = array.lower();
+    let mut out = Vec::with_capacity(array.elements.len());
+    for item in array.elements {
+        let equal = match (&item, &needle) {
+            (Some(a), Some(_)) if matches!(element, Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8) => {
+                let declaration = element.sql_type();
+                let value = super::cast::postgres_input(a.clone(), element, -1)?;
+                value
+                    .view(&declaration)?
+                    .compare(call.value(1)?.view(&declaration)?)?
+                    .is_eq()
+            }
+            _ => item == needle,
+        };
+        if !equal {
+            out.push(item);
+        } else if !remove {
+            out.push(replacement.clone());
+        }
+    }
+    if remove {
+        array = Array::vector(lower, out);
+    } else {
+        array.elements = out;
+    }
+    Ok(text(array.to_string()))
+}

@@ -3817,7 +3817,8 @@ peg::parser! {
             / enabled(mode.postgres) kw("drop") kw("rule") optional:if_exists()? name:ident() kw("on") view:relation_name() {?
                 Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?]).text(name.text).value(u64::from(optional.is_some()) << 1))
             }
-            / enabled(mode.postgres) kw("do") (kw("language") language_name("plpgsql"))? body:sql_body() {
+            / enabled(mode.postgres) kw("do") before:(kw("language") language_name("plpgsql"))? body:sql_body()
+                (enabled(before.is_none()) kw("language") language_name("plpgsql"))? {
                 body.with_kind(Kind::PgDo)
             }
             / view_definition()

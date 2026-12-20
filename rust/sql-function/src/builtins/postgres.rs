@@ -200,7 +200,7 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     }
     let ty = call.argument_type(0)?.base_type().oid();
     let literal = call.text(0)?;
-    let mut array = Array::parse(&literal, ty).ok_or(Error::InvalidText)?;
+    let array = Array::parse(&literal, ty).ok_or(Error::InvalidText)?;
     if matches!(op, ArrayLength | ArrayUpper) {
         let dim = right.as_i64()?.and_then(|n| n.checked_sub(1))
             .and_then(|n| array.dimensions.get(n as usize));
@@ -209,21 +209,21 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
             ScalarValue::bigint(if matches!(op, ArrayUpper) { i64::from(d.lower) + n - 1 } else { n })
         }));
     }
-    if matches!(op, ArrayRemove) {
-        if array.dimensions.len() > 1 { return Err(Error::InvalidText); }
-        let element = ty.array_element().ok_or(Error::InvalidProgram)?;
-        let needle = (!right.is_null())
-            .then(|| render(right, element))
-            .transpose()?;
-        // The array parser and scalar renderer normalize element values.
-        // Floating point equality additionally treats both zeros as equal.
-        array.elements.retain(|value| match (value, &needle) {
-            (Some(a), Some(b)) if matches!(element, Oid::FLOAT4 | Oid::FLOAT8) => {
-                a != b && a.parse::<f64>().ok() != b.parse::<f64>().ok()
-            }
-            _ => *value != needle,
-        });
-        return Ok(text(Array::vector(array.lower(), array.elements).to_string()));
+    if matches!(op, ArrayRemove | ArrayReplace) {
+        return super::arrays::edit_elements(call, array, ty, matches!(op, ArrayRemove));
+    }
+    if matches!(op, ArrayConcat) {
+        let rhs = Array::parse(&call.text(1)?, ty).ok_or(Error::InvalidText)?;
+        return super::arrays::concatenate(array, rhs);
+    }
+    if matches!(op, ArrayToString) {
+        if right.is_null() { return Ok(ScalarValue::NULL); }
+        let separator = call.text(1)?;
+        let marker = if call.arguments().len() > 2 && !call.is_null(2)? {
+            Some(call.text(2)?)
+        } else { None };
+        let parts = array.elements.iter().filter_map(|item| item.as_deref().or(marker.as_deref()));
+        return Ok(text(parts.collect::<Vec<_>>().join(&separator)));
     }
     let values = array.elements;
     match (
@@ -248,29 +248,6 @@ pub(crate) fn array(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
                     .all(|item| item.as_ref().is_some_and(|value| set.contains(value))),
             };
             Ok(ScalarValue::bigint(found.into()))
-        }
-        (ArrayConcat, _, Some(_)) => {
-            let rhs = call.text(1)?;
-            let mut result = Array::parse(&rhs, ty).ok_or(Error::InvalidText)?;
-            if result.elements.is_empty() { return Ok(left.clone()); }
-            if !values.is_empty() {
-                if array.dimensions[1..] != result.dimensions[1..] { return Err(Error::InvalidText); }
-                result.dimensions[0].lower = array.dimensions[0].lower;
-                result.dimensions[0].len = result.dimensions[0].len.checked_add(array.dimensions[0].len)
-                    .ok_or(Error::InvalidText)?;
-                result.elements.splice(0..0, values);
-            }
-            Ok(text(result.to_string()))
-        }
-        (ArrayToString, _, Some(_)) => {
-            let separator = call.text(1)?;
-            Ok(text(
-                values
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(&separator),
-            ))
         }
         _ => Err(Error::TypeMismatch),
     }
