@@ -236,6 +236,7 @@ mod tests {
                     sort_text: vec![],
                 },
                 frame: Frame {
+                    exclusion: Default::default(),
                     unit: FrameUnit::Rows,
                     start: FrameBound::Preceding,
                     end: FrameBound::Following,

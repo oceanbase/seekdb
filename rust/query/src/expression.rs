@@ -331,6 +331,7 @@ pub struct WindowSpec {
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Frame {
+    pub exclusion: ::sql_types::query::FrameExclusion,
     pub unit: FrameUnit,
     pub start: FrameBound,
     pub end: FrameBound,

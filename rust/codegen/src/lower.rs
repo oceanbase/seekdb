@@ -255,6 +255,7 @@ fn sum_expression(
 
 /// Calls with matching partition and order keys can share a sorted stream.
 struct WindowGroup<'a> {
+    frame: Option<&'a query::Window>,
     partition: &'a [Expr],
     order: &'a [SortKey],
     rows: Vec<(scalar::InputSlot, &'a query::Window)>,
@@ -408,15 +409,15 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     proc::ROW_NUMBER | proc::RANK | proc::DENSE_RANK | proc::PERCENT_RANK |
                     proc::CUME_DIST | proc::NTILE | proc::LAG | proc::LAG_OFFSET | proc::LAG_DEFAULT |
                     proc::LEAD | proc::LEAD_OFFSET | proc::LEAD_DEFAULT);
-                if expression.frame_written && !positional {
-                    return Err(LoweringError::Unsupported);
-                }
+                let frame = (expression.frame_written && !positional).then_some(expression.as_ref());
                 let spec = &expression.specification;
                 let slot = scalar::InputSlot(slots.len());
                 let index = windows.iter().position(|group|
-                    group.partition == spec.partition && group.order == spec.order)
+                    group.partition == spec.partition && group.order == spec.order
+                    && group.frame.map(|w| (w.frame, &w.frame_offsets)) == frame.map(|w| (w.frame, &w.frame_offsets)))
                     .unwrap_or_else(|| {
                         windows.push(WindowGroup {
+                            frame,
                             partition: &spec.partition, order: &spec.order, rows: Vec::new(), aggregates: Vec::new(),
                         });
                         windows.len() - 1
@@ -746,6 +747,24 @@ pub(super) fn project_with_probes<'sql, T, I>(
             };
             rows.push((slot, operation));
         }
+        let mut frame = if let Some(window) = group.frame {
+            let mut offsets = [None, None];
+            for (slot, offset) in offsets.iter_mut().zip(&window.frame_offsets) {
+                if let Some(offset) = offset {
+                    if offset.interval_unit.is_some() { return Err(LoweringError::Unsupported); }
+                    *slot = Some(compile_key(&offset.value, false, false)?.slot);
+                }
+            }
+            Some(Box::new(executor::plan::WindowFrame {
+                unit: window.frame.unit,
+                start: window.frame.start,
+                end: window.frame.end,
+                exclusion: window.frame.exclusion,
+                offsets,
+                expressions: Vec::new(),
+                outputs: Vec::new(),
+            }))
+        } else { None };
         let mut expressions = Vec::with_capacity(group.aggregates.len());
         let mut outputs = Vec::with_capacity(group.aggregates.len());
         for (output, window) in group.aggregates {
@@ -799,7 +818,11 @@ pub(super) fn project_with_probes<'sql, T, I>(
             outputs.push(output);
         }
         has_hidden_columns |= slots.len() != columns_before;
-        window_plans.push((rows, expressions, outputs, partition, keys));
+        if let Some(frame) = &mut frame {
+            frame.expressions = std::mem::take(&mut expressions);
+            frame.outputs = std::mem::take(&mut outputs);
+        }
+        window_plans.push((rows, expressions, outputs, partition, keys, frame));
     }
     let mut group_order = group_keys.clone();
     // Sort within each group so DISTINCT needs just the previous value,
@@ -928,7 +951,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
         }
         let window_order = !window_plans.is_empty();
-        for (rows, expressions, outputs, partition, keys) in window_plans {
+        for (rows, expressions, outputs, partition, keys, frame) in window_plans {
             let peers = keys[partition.len()..].to_vec();
             if !keys.is_empty() {
                 root = PhysicalNode::Sort { presorted: 0, window_order: true, input: Box::new(root), input_layout: input_layout.clone(), keys };
@@ -941,8 +964,9 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     expressions, outputs,
                 };
             }
-            if !rows.is_empty() {
+            if !rows.is_empty() || frame.is_some() {
                 root = PhysicalNode::WindowRows {
+                    frame,
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
                     partition, peers,

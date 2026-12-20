@@ -1829,6 +1829,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     let unit = match w.frame.unit {
                         FrameUnit::Rows => "ROWS",
                         FrameUnit::Range => "RANGE",
+                        FrameUnit::Groups => "GROUPS",
                     };
                     let mut bound = |kind, slot: usize| -> Result<String> {
                         Ok(match kind {
@@ -1851,6 +1852,13 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         bound(w.frame.start, 0)?,
                         bound(w.frame.end, 1)?
                     ));
+                    use sql_types::query::FrameExclusion;
+                    match w.frame.exclusion {
+                        FrameExclusion::NoOthers => {}
+                        FrameExclusion::CurrentRow => parts.push("EXCLUDE CURRENT ROW".into()),
+                        FrameExclusion::Group => parts.push("EXCLUDE GROUP".into()),
+                        FrameExclusion::Ties => parts.push("EXCLUDE TIES".into()),
+                    }
                 }
                 let args = if w.arguments.is_empty()
                     && w.function.oid == procedure::COUNT_STAR

@@ -69,7 +69,7 @@ impl<'a> InputType<'a> {
     }
 }
 
-fn input(expr: &Expr) -> Option<Oid> {
+pub(super) fn input(expr: &Expr) -> Option<Oid> {
     InputType::of(expr).base_oid()
 }
 

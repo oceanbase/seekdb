@@ -469,6 +469,16 @@ pub enum WindowValue {
     Nth(InputSlot, InputSlot),
 }
 
+pub struct WindowFrame {
+    pub unit: sql_types::query::FrameUnit,
+    pub start: sql_types::query::FrameBound,
+    pub end: sql_types::query::FrameBound,
+    pub exclusion: sql_types::query::FrameExclusion,
+    pub offsets: [Option<InputSlot>; 2],
+    pub expressions: Vec<AggregateExpr>,
+    pub outputs: Vec<InputSlot>,
+}
+
 pub enum PhysicalNode<T, I> {
     OneRow,
     /// An optional inclusive split point divides the full signed key space.
@@ -529,6 +539,7 @@ pub enum PhysicalNode<T, I> {
         partition: Vec<SortKey>,
         peers: Vec<SortKey>,
         outputs: Vec<(InputSlot, WindowValue)>,
+        frame: Option<Box<WindowFrame>>,
     },
     LockRows { input: Box<Self>, marks: Box<[RowMark]>, policy: LockPolicy },
     Page {

@@ -1103,12 +1103,15 @@ pub(crate) fn window_function(expression: &Node) -> &Node {
 pub struct WindowSpec<'a>(pub(crate) &'a Node);
 
 pub struct WindowFrame<'a> {
+    pub position: usize,
+    pub exclusion: sql_types::query::FrameExclusion,
     pub unit: FrameUnit,
     pub start: FrameEndpoint<'a>,
     pub end: Option<FrameEndpoint<'a>>,
 }
 
 pub struct FrameEndpoint<'a> {
+    pub position: usize,
     pub kind: FrameBound,
     pub offset: Option<&'a Node>,
     pub interval_unit: Option<&'a Node>,
@@ -1133,6 +1136,7 @@ impl<'a> WindowSpec<'a> {
             let kind = frame_bound(node);
             let has_offset = matches!(kind, FrameBound::Preceding | FrameBound::Following);
             FrameEndpoint {
+                position: if has_offset { node.children[0].span().start } else { node.span().start },
                 kind,
                 offset: has_offset.then(|| frame_bound_offset(node)),
                 interval_unit: (has_offset && frame_bound_has_unit(node))
@@ -1140,7 +1144,14 @@ impl<'a> WindowSpec<'a> {
             }
         };
         Some(WindowFrame {
+            position: self.0.span().start,
             unit: frame_unit(frame),
+            exclusion: match frame.children[0].children.first().map(|value| value.value) {
+                Some(1) => sql_types::query::FrameExclusion::CurrentRow,
+                Some(2) => sql_types::query::FrameExclusion::Group,
+                Some(3) => sql_types::query::FrameExclusion::Ties,
+                _ => sql_types::query::FrameExclusion::NoOthers,
+            },
             start: endpoint(frame_start(frame)),
             end: frame_has_end(frame).then(|| endpoint(frame_end(frame))),
         })
@@ -1206,10 +1217,10 @@ pub(crate) fn named_window_definition(window: &Node) -> &Node {
     &window.children[1]
 }
 pub(crate) fn frame_unit(frame: &Node) -> FrameUnit {
-    if frame.children[0].value == 1 {
-        FrameUnit::Rows
-    } else {
-        FrameUnit::Range
+    match frame.children[0].value {
+        1 => FrameUnit::Rows,
+        3 => FrameUnit::Groups,
+        _ => FrameUnit::Range,
     }
 }
 pub(crate) fn frame_start(frame: &Node) -> &Node {

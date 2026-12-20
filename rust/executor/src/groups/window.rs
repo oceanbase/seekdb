@@ -21,6 +21,9 @@ use super::{
 use crate::plan::WindowValue;
 use sql_error::{Diagnostic, SqlState};
 
+mod frame;
+use crate::plan::WindowFrame;
+use frame::Selection;
 type Row = Vec<ScalarValue>;
 
 #[derive(Default)]
@@ -39,7 +42,12 @@ fn positive(n: i64, state: SqlState, message: &'static str) -> Result<usize, Err
 }
 
 impl Position {
-    fn evaluate(&self, rows: &[Row], operation: WindowValue) -> Result<ScalarValue, Error> {
+    fn evaluate(
+        &self,
+        rows: &[Row],
+        selected: &Selection,
+        operation: WindowValue,
+    ) -> Result<ScalarValue, Error> {
         let i = self.row;
         let get = |row: usize, slot: InputSlot| {
             rows.get(row)
@@ -78,8 +86,16 @@ impl Position {
                 };
                 ScalarValue::integer((bucket + 1) as i32)
             }
-            WindowValue::First(slot) => get(0, slot)?,
-            WindowValue::Last(slot) => get(self.peer_end - 1, slot)?,
+            WindowValue::First(slot) => selected
+                .nth(0)
+                .map(|r| get(r, slot))
+                .transpose()?
+                .unwrap_or(ScalarValue::NULL),
+            WindowValue::Last(slot) => selected
+                .last()
+                .map(|r| get(r, slot))
+                .transpose()?
+                .unwrap_or(ScalarValue::NULL),
             WindowValue::Nth(slot, nth) => {
                 let Some(n) = get(i, nth)?.as_i64()? else {
                     return Ok(ScalarValue::NULL);
@@ -89,11 +105,11 @@ impl Position {
                     SqlState::INVALID_ARGUMENT_FOR_NTH_VALUE,
                     "argument of nth_value must be greater than zero",
                 )?;
-                if n > self.peer_end {
-                    ScalarValue::NULL
-                } else {
-                    get(n - 1, slot)?
-                }
+                selected
+                    .nth(n - 1)
+                    .map(|r| get(r, slot))
+                    .transpose()?
+                    .unwrap_or(ScalarValue::NULL)
             }
             WindowValue::Lag(slot) => {
                 if i == 0 {
@@ -136,13 +152,16 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
     peers: &[SortKey],
     layout: &RowLayout,
     outputs: &[(InputSlot, WindowValue)],
+    frame: Option<&WindowFrame>,
+    eval: scalar::EvalContext<'_>,
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    if outputs
-        .iter()
-        .all(|(_, op)| matches!(op, WindowValue::RowNumber | WindowValue::Lag(_)))
+    if frame.is_none()
+        && outputs
+            .iter()
+            .all(|(_, op)| matches!(op, WindowValue::RowNumber | WindowValue::Lag(_)))
     {
         return super::streaming_rows(child, keys, layout, outputs, budget, run);
     }
@@ -154,6 +173,10 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
     let mut end = false;
     let mut memory = budget.reserve();
     let mut key_memory = budget.reserve();
+    let mut groups = Vec::new();
+    let mut group_memory = budget.reserve();
+    let mut aggregate = None::<(Selection, super::Group)>;
+    let mut state_memory = budget.reserve();
     let bytes = |row: &Row| row_bytes(row).saturating_add(size_of::<Row>());
     run(&mut |max| {
         if position.row == rows.len() {
@@ -161,6 +184,9 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                 memory.release(bytes(&row));
             }
             position = Position::default();
+            aggregate = None;
+            state_memory.resize(0)?;
+            groups.clear();
             let mut partition = None::<Row>;
             loop {
                 if pending.len() == 0 {
@@ -195,6 +221,21 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
         if rows.is_empty() {
             return Ok(None);
         }
+        if position.row == 0 && frame.is_some_and(|f| f.unit == sql_types::query::FrameUnit::Groups)
+        {
+            let mut start = 0;
+            while start < rows.len() {
+                check()?;
+                groups.push(start);
+                let key = group_keys(&rows[start], peers)?;
+                start += 1;
+                while start < rows.len() && same_group(&key, &rows[start], &bound_peers)? {
+                    start += 1;
+                }
+            }
+            groups.push(rows.len());
+            group_memory.resize(groups.capacity() * size_of::<usize>())?;
+        }
         check()?;
         let count = max.get().min(rows.len() - position.row);
         let mut batch = Vec::with_capacity(count);
@@ -213,8 +254,55 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                 key_memory.resize(0)?;
             }
             let mut row = rows[position.row].clone();
+            let selected = if let Some(frame) = frame {
+                position.select(frame, &rows, peers, &groups)?
+            } else {
+                Selection::prefix(position.peer_end)
+            };
+            if let Some(frame) = frame.filter(|f| !f.expressions.is_empty()) {
+                // Reuse the transition state for identical peers and for
+                // growing frames. A moving start or exclusion may remove rows.
+                let mut append = selected.clone();
+                let mut group = match aggregate.take() {
+                    Some((previous, group)) if previous == selected => {
+                        append = Selection::prefix(0);
+                        group
+                    }
+                    Some((previous, group))
+                        if previous.0[0].start == selected.0[0].start
+                            && previous.0[0].end <= selected.0[0].end
+                            && previous.0[1..]
+                                .iter()
+                                .chain(&selected.0[1..])
+                                .all(|r| r.is_empty()) =>
+                    {
+                        append.0[0].start = previous.0[0].end;
+                        group
+                    }
+                    _ => super::Group::new(&[], &[], &frame.expressions)?,
+                };
+                state_memory.resize(group.bytes())?;
+                for index in append.0.into_iter().flatten() {
+                    if index.is_multiple_of(1024) {
+                        check()?;
+                    }
+                    group.accumulate::<E>(
+                        &rows[index],
+                        &frame.expressions,
+                        layout,
+                        eval,
+                        &mut state_memory,
+                    )?;
+                }
+                let values = group.window_result(&frame.expressions)?;
+                for (slot, value) in frame.outputs.iter().zip(values) {
+                    *row.get_mut(slot.0).ok_or(Error::MissingInput)? = value;
+                }
+                aggregate = Some((selected.clone(), group));
+            }
             for &(slot, op) in outputs {
-                *row.get_mut(slot.0).ok_or(Error::MissingInput)? = position.evaluate(&rows, op)?;
+                *row.get_mut(slot.0).ok_or(Error::MissingInput)? =
+                    position.evaluate(&rows, &selected, op)?;
             }
             position.row += 1;
             batch.push(row);

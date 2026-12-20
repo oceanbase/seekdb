@@ -35,6 +35,7 @@ fn frame_error(error: FrameError) -> error::Error {
 }
 
 struct ResolvedWindowSpec {
+    explicit: bool,
     keys: WindowSpec,
     frame: BoundFrame,
 }
@@ -67,7 +68,10 @@ impl<'sql> WindowSpecInput<'sql> {
         {
             return Err(crate::diagnostic::window("window functions are not allowed here"));
         }
-        let Some(specification) = self.bind(None, true, scope, context, location, catalog)? else {
+        use sql_types::postgres::builtins::procedure as proc;
+        let ignores_frame = routine.kind == sql_types::postgres::routines::ProcedureKind::Window
+            && !matches!(routine.oid, proc::FIRST_VALUE | proc::LAST_VALUE | proc::NTH_VALUE);
+        let Some(specification) = self.bind(None, ignores_frame, scope, context, location, catalog)? else {
             return Ok(None);
         };
         let return_type = if matches!(routine.result, sql_types::Oid::ANYELEMENT | sql_types::Oid::ANYCOMPATIBLE) {
@@ -84,7 +88,7 @@ impl<'sql> WindowSpecInput<'sql> {
             specification: specification.keys,
             frame: specification.frame.shape,
             frame_offsets: specification.frame.offsets,
-            frame_written: self.frame.is_some(),
+            frame_written: specification.explicit,
         }))))
     }
 
@@ -174,6 +178,7 @@ impl<'sql> WindowSpecInput<'sql> {
             .as_ref()
             .map(|frame| frame.shape)
             .or(inherited_frame.map(|frame| ExplicitFrame {
+                exclusion: frame.shape.exclusion,
                 unit: frame.shape.unit,
                 start: frame.shape.start,
                 end: Some(frame.shape.end),
@@ -233,19 +238,55 @@ impl<'sql> WindowSpecInput<'sql> {
                 .ok_or_else(crate::diagnostic::invalid_span)?
                 .to_vec();
         }
+        if let Some(source) = &self.frame {
+            if source.shape.unit == parser::FrameUnit::Groups && result.order.is_empty() {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::WINDOWING_ERROR,
+                    "GROUPS mode requires an ORDER BY clause").at_offset(source.position).into());
+            }
+        }
         let frame = frame.map_err(frame_error)?;
         let mut offsets = [None, None];
         if !ignores_frame {
             if let Some(source) = &self.frame {
-                for ((offset, input), unit) in offsets
+                for (index, ((offset, input), unit)) in offsets
                     .iter_mut()
                     .zip(&source.offsets)
-                    .zip(source.interval_units)
+                    .zip(source.interval_units).enumerate()
                 {
                     if let Some(input) = input {
-                        let Some(value) = bind(input)? else {
+                        let Some(mut value) = bind(input)? else {
                             return Ok(None);
                         };
+                        use sql_types::postgres::routines::Coercion;
+                        use sql_types::Oid;
+                        let location = source.locations[index];
+                        if input.references_column() {
+                            let label = match frame.unit {
+                                parser::FrameUnit::Rows => "ROWS",
+                                parser::FrameUnit::Groups => "GROUPS",
+                                parser::FrameUnit::Range => "RANGE",
+                            };
+                            return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_COLUMN_REFERENCE,
+                                format!("argument of {label} must not contain variables")).at_offset(location).into());
+                        }
+                        if unit.is_none() && context.catalog_types {
+                            if frame.unit == parser::FrameUnit::Range {
+                                let ty = result.order.first().and_then(|key| key.expression.sql_type())
+                                    .map(|ty| ty.oid()).ok_or_else(sql_error::unsupported)?;
+                                if matches!(ty, Oid::INT2 | Oid::INT4 | Oid::INT8) {
+                                    if let Some(actual) = crate::overload::input(&value) {
+                                        if !matches!(actual, Oid::INT2 | Oid::INT4 | Oid::INT8) {
+                                            let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                                                format!("RANGE with offset PRECEDING/FOLLOWING is not supported for column type {} and offset type {}",
+                                                    ty.display_name(),actual.display_name()));
+                                            report.hint = Some("Cast the offset value to an appropriate type.".into());
+                                            return Err(report.at_offset(location).into());
+                                        }
+                                    }
+                                } else { return Err(sql_error::unsupported()); }
+                            }
+                            value = crate::overload::coerce(catalog.builtins().ok_or_else(sql_error::unsupported)?, value, Oid::INT8.sql_type(), Coercion::Implicit)?;
+                        }
                         let interval_unit = if let Some(node) = unit {
                             let Some(unit) = node.frame_interval_unit() else {
                                 return Ok(None);
@@ -274,6 +315,7 @@ impl<'sql> WindowSpecInput<'sql> {
             }
         }
         Ok(Some(ResolvedWindowSpec {
+            explicit: written || inherited_frame.is_some(),
             keys: result,
             frame: BoundFrame {
                 shape: frame,
