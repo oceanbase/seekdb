@@ -579,8 +579,41 @@ impl Node {
                 Some(left) => Self::binary("and".into(), left, test).ok()?,
             });
         }
+        let assignments = self.project_assignments(&mut read, keys.len())?;
+        let target = self.children.iter().find(|n| n.kind == Kind::FromList)?;
+        let sources = self.children.iter().find(|n| n.kind == Kind::WriteSources);
+        if let Some(on) = self.children.iter().find(|n| n.kind == Kind::JoinOn) {
+            let join = crate::query::joined_table(Kind::AntiJoin, target.children.first()?.copy_subtree(),
+                sources?.children.first()?.copy_subtree(), on.copy_subtree()).ok()?;
+            read.from.push(join);
+        } else {
+            read.from.extend(target.children.iter().map(Self::copy_subtree));
+            if let Some(sources) = sources {
+                read.from.extend(sources.children.iter().map(Self::copy_subtree));
+            }
+        }
+        if crate::query::query_has_filter(self) {
+            read.filter = Some(crate::query::query_filter(self).copy_subtree());
+        }
+        // A triggered view carries OLD directly from the join. There is
+        // no key lookup, and a DELETE may have no user projections.
+        if read.projection.is_empty() {
+            read.projection.push(Self::projection(Self::number("1", 0, 0).ok()?, None));
+        }
+        let mut write = vec![target.copy_subtree()];
+        if self.kind == Kind::Update {
+            write.push(Self::new(Kind::AssignList, assignments));
+        }
+        if let Some(condition) = condition {
+            write.push(Self::new(Kind::Where, vec![condition]));
+        }
+        Some((Self::select(read).ok()?, Self::new(self.kind, write)))
+    }
+
+    fn project_assignments(&self, read: &mut Select, mut slot: usize) -> Option<Vec<Self>> {
         let mut assignments = Vec::new();
-        let mut slot = keys.len();
+        let parameter = |i: usize| Self::new(Kind::Parameter, vec![])
+            .text(format!("${}", i + 1)).value(i as u64);
         for (column, value) in self.update_assignments() {
             if let Some(columns) = column.row_expression() {
                 if value.kind == Kind::Select {
@@ -615,34 +648,30 @@ impl Node {
                 slot += 1;
             }
         }
-        let target = self.children.iter().find(|n| n.kind == Kind::FromList)?;
-        let sources = self.children.iter().find(|n| n.kind == Kind::WriteSources);
-        if let Some(on) = self.children.iter().find(|n| n.kind == Kind::JoinOn) {
-            let join = crate::query::joined_table(Kind::AntiJoin, target.children.first()?.copy_subtree(),
-                sources?.children.first()?.copy_subtree(), on.copy_subtree()).ok()?;
-            read.from.push(join);
-        } else {
-            read.from.extend(target.children.iter().map(Self::copy_subtree));
-            if let Some(sources) = sources {
-                read.from.extend(sources.children.iter().map(Self::copy_subtree));
-            }
+        Some(assignments)
+    }
+
+    /// Supply the conflicting tuple as the only outer row. Its columns
+    /// participate in normal SQL name resolution and can be shadowed by
+    /// tables inside the assignment query.
+    pub fn conflict_projection(&self, offset: usize, names: &[&[u8]]) -> Option<(Self, Self)> {
+        let [source] = crate::query::query_sources(self) else { return None };
+        let table = source.as_named_table()?;
+        let alias = table.alias.unwrap_or(table.name).copy_subtree();
+        let mut read = Box::<Select>::default();
+        let mut row = Box::<Select>::default();
+        for (i, name) in names.iter().enumerate() {
+            let column = Self::new(Kind::Ident, vec![]).text(std::str::from_utf8(name).ok()?.to_owned()).value(1);
+            let param = Self::new(Kind::Parameter, vec![])
+                .text(format!("${}", offset + i + 1)).value((offset + i) as u64);
+            row.projection.push(Self::projection(param, Some(column)));
         }
-        if crate::query::query_has_filter(self) {
-            read.filter = Some(crate::query::query_filter(self).copy_subtree());
-        }
-        // A triggered view carries OLD directly from the join. There is
-        // no key lookup, and a DELETE may have no user projections.
-        if read.projection.is_empty() {
-            read.projection.push(Self::projection(Self::number("1", 0, 0).ok()?, None));
-        }
-        let mut write = vec![target.copy_subtree()];
-        if self.kind == Kind::Update {
-            write.push(Self::new(Kind::AssignList, assignments));
-        }
-        if let Some(condition) = condition {
-            write.push(Self::new(Kind::Where, vec![condition]));
-        }
-        Some((Self::select(read).ok()?, Self::new(self.kind, write)))
+        read.from.push(Self::new(Kind::Table, vec![Self::select(row).ok()?,
+            Self::new(Kind::TableAlias, vec![alias])]));
+        let assignments = self.project_assignments(&mut read, offset)?;
+        let mut write = self.copy_subtree();
+        write.children.iter_mut().find(|n| n.kind == Kind::AssignList)?.children = assignments;
+        Some((Self::select(read).ok()?, write))
     }
 
     fn aliased_target(&self) -> Self {
@@ -806,7 +835,6 @@ impl Node {
         let mut todo = vec![&mut assignments];
         todo.extend(guard.as_mut());
         while let Some(node) = todo.pop() {
-            if node.kind == Kind::Select { return None; }
             if node.kind == Kind::Parameter {
                 let slot = node.value as usize;
                 external = external.max(slot + 1);

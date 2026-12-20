@@ -670,7 +670,7 @@ impl WritePlan {
                     return Err(sql_error::unsupported());
                 };
                 return executor::execute_insert(rows, parameters, &mut writer.statement(&self.target.checks, eval), table, eval, control,
-                    |writer, row| conflict.apply(writer, table, row, external, eval, control));
+                    |writer, row| conflict.apply(access, writer, table, row, external, eval, control));
             }
             let width = self.returning.as_ref().map_or(0, |output| output.source_width);
             if width == 0 {

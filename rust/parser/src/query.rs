@@ -358,7 +358,7 @@ impl Node {
         let mut seen = std::collections::HashSet::new();
         // A subquery in the write body can refer back to the outer WITH
         // definitions. They must be accessible below that query boundary.
-        self.kind == Kind::Merge
+        matches!(self.kind, Kind::Merge | Kind::Insert)
             || matches!(self.kind, Kind::Update | Kind::Delete)
             && (self.children.iter().any(|n| n.kind != Kind::WithClause && n.contains_subquery())
                 || child(self, Kind::WriteSources).is_some() && child(self, Kind::Returning).is_some())

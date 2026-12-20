@@ -2185,7 +2185,7 @@ peg::parser! {
                 let mut inline_command_with = false;
                 if let Some(cte) = with {
                     if replace { return Err("WITH requires INSERT"); }
-                    if cte.requires_cte_materialization() {
+                    if cte.requires_cte_materialization() || values.kind == Kind::ValueList {
                         command_with = Some(cte);
                     } else if values.kind == Kind::Select && !values.children.iter().any(|n| n.kind == Kind::WithClause) {
                         inline_command_with = true;
