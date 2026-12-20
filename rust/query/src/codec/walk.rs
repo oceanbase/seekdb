@@ -235,6 +235,44 @@ impl<C: Catalog> Context<'_, C> {
         Ok(())
     }
 
+    fn ordered_call(
+        &mut self, procedure: ProcedureRef, a: &crate::Aggregate,
+        kind: ::sql_types::postgres::builtins::procedure::OrderedSet,
+    ) -> Result<(), Error<C::Error>> {
+        let routine = self.catalog.resolve_procedure(procedure).map_err(Error::Catalog)?;
+        if a.distinct || a.order.is_empty() || routine.kind != ProcedureKind::Aggregate {
+            return Err(Error::InvalidDefinition);
+        }
+        let expected = if kind.hypothetical() {
+            if a.arguments.len() != a.order.len() || a.arguments.iter().zip(&a.order).any(|(arg, key)| {
+                let Some(t) = arg.sql_type() else { return true };
+                key.expression.sql_type().is_none_or(|k| k.oid() != t.oid())
+            }) {
+                return Err(Error::InvalidDefinition);
+            }
+            routine.result
+        } else {
+            let (sorted, direct) = routine.args.split_last().ok_or(Error::InvalidDefinition)?;
+            let element = a.order[0].expression.sql_type().ok_or(Error::InvalidDefinition)?.oid();
+            if a.order.len() != 1 || (*sorted != TypeOid::ANYELEMENT && *sorted != element)
+                || direct.len() != a.arguments.len() || direct.iter().zip(&a.arguments).any(|(ty, arg)| {
+                    arg.sql_type().is_none_or(|input| input.oid() != *ty)
+                })
+            {
+                return Err(Error::InvalidDefinition);
+            }
+            match routine.result {
+                TypeOid::ANYELEMENT => element,
+                TypeOid::ANYARRAY => element.array_type().ok_or(Error::InvalidDefinition)?,
+                other => other,
+            }
+        };
+        if a.return_type.as_ref().map(SqlType::oid) != Some(expected) {
+            return Err(Error::InvalidDefinition);
+        }
+        Ok(())
+    }
+
     fn call(
         &mut self,
         procedure: ProcedureRef,
@@ -982,13 +1020,20 @@ impl<C: Catalog> Context<'_, C> {
             Expr::Predicate(p) => return self.predicate(p),
             Expr::Aggregate(a) => {
                 if let Some(proc) = a.function {
-                    self.call(proc, &a.arguments, a.return_type.as_ref(), ProcedureKind::Aggregate)?;
+                    if let Some(kind) = ::sql_types::postgres::builtins::procedure::ordered_set(proc.oid) {
+                        self.ordered_call(proc, a, kind)?;
+                    } else {
+                        self.call(proc, &a.arguments, a.return_type.as_ref(), ProcedureKind::Aggregate)?;
+                    }
                 } else if a.distinct || a.filter.is_some() || !a.order.is_empty() || a.arguments.is_empty()
                     || a.arguments.len() > 31 || a.return_type != Some(Oid::INT4.sql_type()) {
                     return Err(Error::InvalidDefinition);
                 }
             }
             Expr::Window(w) => {
+                if ::sql_types::postgres::builtins::procedure::ordered_set(w.function.oid).is_some() {
+                    return Err(Error::InvalidDefinition);
+                }
                 if let Some(oid)=w.alias {self.references.procedures.insert(oid);}
                 let kind = if w.aggregate { ProcedureKind::Aggregate } else { ProcedureKind::Window };
                 self.call(w.function, &w.arguments, w.return_type.as_ref(), kind)?;

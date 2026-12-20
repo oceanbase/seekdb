@@ -143,7 +143,7 @@ use crate::spill::SortRow;
 /// Ordering belongs to the call, so unrelated aggregates can share a group.
 #[derive(Default)]
 pub(super) struct Ordered {
-    rows: Vec<SortRow>,
+    pub(super) rows: Vec<SortRow>,
 }
 
 impl Ordered {

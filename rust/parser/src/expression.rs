@@ -587,8 +587,8 @@ impl Node {
         self.unparenthesized().kind == Kind::MatchScore
     }
 
-    pub(crate) fn with_aggregate_clauses(mut self, order: Option<Vec<Node>>, nulls: Option<Node>, filter: Option<Node>) -> Result<Self, &'static str> {
-        if order.is_none() && filter.is_none() && nulls.is_none() {
+    pub(crate) fn with_aggregate_clauses(mut self, order: Option<Vec<Node>>, within: Option<Node>, nulls: Option<Node>, filter: Option<Node>) -> Result<Self, &'static str> {
+        if order.is_none() && within.is_none() && filter.is_none() && nulls.is_none() {
             return Ok(self);
         }
         let window = self.kind == Kind::WindowFunction;
@@ -597,7 +597,10 @@ impl Node {
             return Err("aggregate function");
         }
         call.children.extend(nulls);
-        if let Some(keys) = order {
+        if let Some(mut clause) = within {
+            clause.value = if order.is_some() { 2 } else { 1 };
+            call.children.push(clause);
+        } else if let Some(keys) = order {
             call.children.push(Node::new(Kind::Order, keys));
         }
         if let Some(test) = filter {
@@ -709,6 +712,8 @@ pub(crate) fn cast_array(cast: &Node) -> bool {
 
 /// Syntax only. A name, an asterisk or OVER alone cannot determine prokind.
 pub struct FunctionSyntax<'a> {
+    /// Clause offset and whether a second ORDER BY appeared in the call.
+    pub within_group: Option<(usize, bool)>,
     pub ignore_nulls: Option<bool>,
     pub at_local: bool,
     pub qualifiers: &'a [Node],
@@ -738,6 +743,8 @@ impl Node {
         }
         let (name, qualifiers) = child(call, Kind::CallName)?.children.split_last()?;
         Some(FunctionSyntax {
+            within_group: child(call, Kind::Order).filter(|node| node.value != 0)
+                .map(|node| (node.start, node.value == 2)),
             ignore_nulls: call.children.iter().find_map(|node| match node.kind {
                 Kind::Respect => Some(false),
                 Kind::Ignore => Some(true),

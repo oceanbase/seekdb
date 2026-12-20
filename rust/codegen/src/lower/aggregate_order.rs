@@ -37,7 +37,7 @@ fn plain_input(expr: &Expr) -> Option<&Expr> {
 /// for the opposite direction. Constants do not participate in pathkeys.
 pub(super) fn request(agg: &Aggregate, groups: &[&Expr]) -> Option<Vec<SortKey>> {
     let oid = agg.function?.oid;
-    if procedure::signature(oid).is_none()
+    if procedure::signature(oid).is_none() || procedure::ordered_set(oid).is_some()
         || matches!(oid, procedure::ARRAY_AGG | procedure::ARRAY_AGG_ARRAY)
         || procedure::json_aggregate(oid).is_some()
     {

@@ -249,8 +249,11 @@ pub(crate) fn check_columns(
             };
             let name = String::from_utf8_lossy(&column.name);
             let alias = String::from_utf8_lossy(table.relation.visible_name());
-            let report = sql_error::Diagnostic::error(sql_error::SqlState::GROUPING_ERROR,
+            let mut report = sql_error::Diagnostic::error(sql_error::SqlState::GROUPING_ERROR,
                 format!(r#"column "{alias}.{name}" must appear in the GROUP BY clause or be used in an aggregate function"#));
+            if matches!(expr, Expr::Aggregate(a) if a.function.and_then(|f| sql_types::postgres::builtins::procedure::ordered_set(f.oid)).is_some()) {
+                report.detail = Some("Direct arguments of an ordered-set aggregate must use only grouped columns.".into());
+            }
             let pos = source.map(|node| {
                 node.find_column_reference(|path| {
                     path.last().is_some_and(|field| field.as_text() == column.name)

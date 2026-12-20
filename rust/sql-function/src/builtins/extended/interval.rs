@@ -204,6 +204,19 @@ fn add(a: Fields, b: Fields, sign: i128) -> Result<ScalarValue, Error> {
     )
 }
 
+/// Percentiles use the same overflow and rounding semantics as a + (b - a) * f.
+pub fn interpolate(a: &ScalarValue, b: &ScalarValue, fraction: f64) -> Result<ScalarValue, Error> {
+    let decode = |v: &ScalarValue| {
+        v.as_bytes().ok().flatten().and_then(|raw| std::str::from_utf8(raw).ok())
+            .and_then(Fields::from_storage).ok_or(Error::InvalidTemporal)
+    };
+    let a = decode(a)?;
+    let difference = add(decode(b)?, a, -1)?;
+    let span = decode(&difference)?;
+    let step = scale_span(Interval { months: span.months, days: span.days, microseconds: span.micros }, fraction, false)?;
+    add(a, decode(&step)?, 1)
+}
+
 pub(crate) fn interval_pl(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     add(fields(call, 0)?, fields(call, 1)?, 1)
 }

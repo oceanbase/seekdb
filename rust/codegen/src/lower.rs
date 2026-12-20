@@ -515,6 +515,47 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 continue;
             }
             Expr::Aggregate(aggregate) => {
+                if let Some(kind) = aggregate.function.and_then(|f| sql_types::postgres::builtins::procedure::ordered_set(f.oid)) {
+                    let keys = &slot_expressions[..group_keys.len()];
+                    let (inputs, direct, _) = lowering.group_projection(
+                        keys.iter().map(|e| (*e).clone()).collect(), aggregate.arguments.iter(), &[], &[],
+                    )?;
+                    let group_slots = inputs.iter().map(|arg| keys.iter().position(|k| *k == arg)
+                        .ok_or(LoweringError::Unsupported)).collect::<Result<_,_>>()?;
+                    let filter = if let Some(test) = &aggregate.filter {
+                        let slot = scalar::InputSlot(slots.len());
+                        let expr = lowering.expression(test)?;
+                        let predicate = scalar::PhysicalExpr::with_projection_slot(
+                            expr.kind().clone(), expr.result_type().clone(), Some(filter_count))?;
+                        filter_count += 1;
+                        condition = Some(predicate.clone());
+                        slots.push(predicate);
+                        columns.push(output_column(test)?);
+                        slot_expressions.push(test);
+                        Some(slot)
+                    } else { None };
+                    let start = scalar::InputSlot(slots.len());
+                    let mut order = Vec::new();
+                    for key in &aggregate.order {
+                        let mut col = output_column(&key.expression)?;
+                        let mut value = lowering.expression(&key.expression)?;
+                        if let Some(test) = &condition {
+                            value = filtered_value(test, value)?;
+                            col.nullable = true;
+                        }
+                        order.push(PhysicalSortKey { comparison: key.comparison, slot: scalar::InputSlot(slots.len()),
+                            descending: key.descending, nulls_first: key.nulls_first });
+                        slots.push(value);
+                        columns.push(col);
+                        slot_expressions.push(&key.expression);
+                    }
+                    let element = columns.get(start.0).ok_or(LoweringError::Unsupported)?.sql_type.oid();
+                    let multiple = direct.first().is_some_and(|e| e.result_type().oid() == Oid::FLOAT8_ARRAY);
+                    aggregates.push(AggregateExpr::OrderedSet(Box::new(executor::plan::OrderedSetCall {
+                        kind, direct, group_slots, element, multiple, start, order, filter,
+                    })));
+                    continue;
+                }
                 if let Some(proc) = aggregate.function.filter(|p| !query.definitions.contains_key(&p.oid)) {
                     let types = aggregate.arguments.iter().map(|arg| Ok(output_column(arg)?.sql_type.oid()))
                         .collect::<Result<Vec<_>,LoweringError>>()?;

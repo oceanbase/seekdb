@@ -643,6 +643,8 @@ impl Expr {
         check: &mut impl FnMut(&Var) -> Result<(), E>,
     ) -> Result<(), E> {
         match self {
+            Self::Aggregate(a) if a.function.and_then(|f| sql_types::postgres::builtins::procedure::ordered_set(f.oid)).is_some() =>
+                a.arguments.iter().try_for_each(|arg| arg.try_for_each_ungrouped(keys, check)),
             Self::Aggregate(_) | Self::Subquery { .. } | Self::OutputRef { .. } => Ok(()),
             _ if keys.contains(&self) => Ok(()),
             Self::Column(ColumnRef::Column(column)) => check(column),

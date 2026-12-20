@@ -24,7 +24,10 @@ use catalog_types::ColumnWidth;
 use parser::{expression::FunctionSyntax, AggregateQuantifier, NodeKind};
 use sql_error::{Diagnostic, SqlState};
 
+mod ordered_set;
+
 pub(crate) struct CallInput<'sql> {
+    within: Option<(usize, bool)>,
     offset: Option<usize>,
     pub(super) schema: Option<&'sql str>,
     pub(super) source: &'sql [parser::Node],
@@ -54,6 +57,7 @@ impl<'sql> CallInput<'sql> {
     pub(super) fn keyword(name: &'sql str) -> Self {
         Self {
             offset: None,
+            within: None,
             schema: None,
             source: &[],
             name,
@@ -128,6 +132,7 @@ impl<'sql> CallInput<'sql> {
         Some(OperandInput::Call(Box::new(Self {
             schema,
             offset: Some(offset),
+            within: syntax.within_group,
             source: syntax.arguments,
             ignore_nulls: syntax.ignore_nulls,
             at_local: syntax.at_local,
@@ -199,6 +204,9 @@ impl<'sql> CallInput<'sql> {
                 "MERGE_ACTION() can only be used in the RETURNING list of a MERGE command");
             return Err(crate::diagnostic::locate(report.into(), self.offset));
         }
+        if let Some((pos, duplicate)) = self.within {
+            return self.bind_ordered_set(scope, context, location, catalog, arguments, pos, duplicate);
+        }
         // DISTINCT matches ORDER BY against the expressions as written.
         // A function's implicit argument casts are applied only afterwards.
         let written = (self.distinct && !self.order.is_empty()).then(|| arguments.clone());
@@ -263,6 +271,10 @@ impl<'sql> CallInput<'sql> {
                 Ok(Some(value))
             }
             BoundCall::Aggregate(function, mut arguments, result_type, nullable) => {
+                if sql_types::postgres::builtins::procedure::ordered_set(function.oid).is_some() {
+                    return Err(crate::diagnostic::locate(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
+                        format!("WITHIN GROUP is required for ordered-set aggregate {}", self.name)).into(), self.offset));
+                }
                 if arguments.is_empty() && !self.star {
                     let error = wrong_kind(format!(
                         "{}(*) must be used to call a parameterless aggregate function", self.name));

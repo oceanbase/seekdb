@@ -15,6 +15,7 @@
 //! Ordered grouping and window operators compare bound slots in the incoming rows.
 mod tuple_hash;
 mod partial;
+mod ordered_set;
 pub(super) mod run_condition;
 
 use sql_types::{Oid, RowLayout};
@@ -339,7 +340,7 @@ enum State {
     Empty,
     Number(i128),
     DistinctCount { last: ScalarValue, count: i64 },
-    Extremum(ScalarValue),
+    Value(ScalarValue),
     NumericSum(ScalarValue),
     Array { array: array::ArrayState, last: Option<ScalarValue> },
     Json { data: Box<json::Accumulator>, last: Option<ScalarValue> },
@@ -391,6 +392,19 @@ impl Group {
         for (index,(expr, state)) in expressions.iter().zip(&mut self.states).enumerate() {
             if retained.get(index) == Some(&true) {continue;}
             let value = match expr {
+                AggregateExpr::OrderedSet(call) => {
+                    if let Some(test) = call.filter {
+                        if row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)? != scalar::Truth::True {
+                            continue;
+                        }
+                    }
+                    let tuple = row.get(call.start.0..call.start.0 + call.order.len()).ok_or(Error::InvalidRow)?;
+                    if !call.kind.hypothetical() && tuple[0].is_null() { continue; }
+                    if matches!(state, State::Empty) { *state = State::Ordered(transition::Ordered::default()); }
+                    let State::Ordered(buffer) = state else { return Err(Error::InvalidProgram.into()) };
+                    buffer.store::<E>(tuple, memory)?;
+                    continue;
+                }
                 AggregateExpr::Ordered {start, filter, layout, ..} => {
                     if let Some(test) = filter {
                         if row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)? != scalar::Truth::True {
@@ -427,7 +441,7 @@ impl Group {
                 AggregateExpr::Extremum{slot,maximum}=>{
                     let value=row.get(slot.0).ok_or(Error::InvalidRow)?;
                     if value.is_null(){continue;}
-                    if let State::Extremum(prev)=state {
+                    if let State::Value(prev)=state {
                         let ty=&layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
                         let order = scalar::compare_for_ordering(value.view(ty).map_err(Error::from)?,
                             prev.view(ty).map_err(Error::from)?, scalar::NullOrder::Last)?;
@@ -435,7 +449,7 @@ impl Group {
                         memory.release(prev.retained_payload_bytes());
                     }
                     memory.grow(value.retained_payload_bytes())?;
-                    *state=State::Extremum(value.clone());continue;
+                    *state=State::Value(value.clone());continue;
                 }
                 AggregateExpr::JsonAgg { slot, filter, distinct, .. }
                 | AggregateExpr::ArrayAgg { slot, filter, distinct, .. } => {
@@ -590,6 +604,7 @@ impl Group {
     fn finish<E: From<Error> + From<MemoryLimit>>(
         mut self,
         memory: &mut crate::memory::Reservation<'_>,
+        params: &[ScalarValue],
         eval: scalar::EvalContext<'_>,
         keys: &[SortKey],
         expressions: &[AggregateExpr],
@@ -597,6 +612,14 @@ impl Group {
         check: &dyn Fn() -> Result<(), E>,
     ) -> Result<Vec<ScalarValue>, E> {
         for (expr, state) in expressions.iter().zip(&mut self.states) {
+            if let AggregateExpr::OrderedSet(call) = expr {
+                let data = match std::mem::take(state) {
+                    State::Empty => transition::Ordered::default(),
+                    State::Ordered(data) => data,
+                    _ => return Err(Error::InvalidProgram.into()),
+                };
+                *state = State::Value(ordered_set::finish(call, data, &self.key, layout, params, eval, memory, check)?);
+            }
             if let (AggregateExpr::ArrayAgg { order, distinct, .. }, State::Array { array, .. }) = (expr, &mut *state) {
                 array.sort(order, *distinct, layout, check)?;
             }
@@ -640,7 +663,7 @@ impl Group {
                 scalar::collect_array(array.items.clone(), *element)
             }
             State::Text(bytes) => Ok(ScalarValue::binary(bytes.clone().into())),
-            State::NumericSum(value) | State::Extremum(value) => Ok(value.clone()),
+            State::NumericSum(value) | State::Value(value) => Ok(value.clone()),
             State::Number(n) => number_result(expr, Some(*n)),
             State::Empty if matches!(expr, AggregateExpr::Count(_) | AggregateExpr::CountAll) =>
                 Ok(ScalarValue::bigint(0)),
@@ -682,7 +705,7 @@ impl Group {
                 State::Call(_) | State::User(_) | State::Ordered(_) => return Err(Error::InvalidProgram),
                 State::DistinctCount { count, .. } => Some(i128::from(count)),
                 State::Number(n)=>Some(n),State::Empty=>None,
-                State::Extremum(value) | State::NumericSum(value) => { row.push(value); continue; },
+                State::Value(value) | State::NumericSum(value) => { row.push(value); continue; },
                 State::Json { data, .. } => {
                     row.push(data.finish(expr)?);
                     continue;
@@ -696,7 +719,7 @@ impl Group {
                 State::Text(bytes)=>{row.push(ScalarValue::binary(bytes.into()));continue;},
             };
             let value = match expr {
-                AggregateExpr::Call(_) | AggregateExpr::User {..} => return Err(Error::InvalidProgram),
+                AggregateExpr::Call(_) | AggregateExpr::OrderedSet(_) | AggregateExpr::User {..} => return Err(Error::InvalidProgram),
                 AggregateExpr::PartialString { .. } | AggregateExpr::PartialArray { .. }
                 | AggregateExpr::CombineString(_) | AggregateExpr::CombineArray { .. }
                 | AggregateExpr::NumericSum(_) | AggregateExpr::JsonAgg { .. }|AggregateExpr::ArrayAgg{..}|AggregateExpr::StringAgg{..}|AggregateExpr::Extremum{..}=>ScalarValue::NULL,
@@ -923,6 +946,7 @@ pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
     sets: &[crate::plan::GroupingSet],
     layout: &RowLayout,
     exprs: &[AggregateExpr],
+    params: &[ScalarValue],
     eval: scalar::EvalContext<'_>,
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
@@ -977,7 +1001,7 @@ pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
                     group.accumulate::<E>(values, exprs, layout, eval, &mut memory)?;
                     cursor += 1;
                 }
-                out.push(group.finish(&mut memory, eval, keys, exprs, layout, check)?);
+                out.push(group.finish(&mut memory, params, eval, keys, exprs, layout, check)?);
                 memory.resize(0)?;
             }
             if cursor == rows.len() {
@@ -996,6 +1020,7 @@ pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
     keys: &[SortKey],
     layout: &RowLayout,
     exprs: &[AggregateExpr],
+    params: &[ScalarValue],
     eval: scalar::EvalContext<'_>,
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
@@ -1026,7 +1051,7 @@ pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
             .take(max.get())
         {
             check()?;
-            out.push(group.finish(&mut payload, eval, keys, exprs, layout, check)?);
+            out.push(group.finish(&mut payload, params, eval, keys, exprs, layout, check)?);
         }
         Ok((!out.is_empty()).then_some(out))
     })
@@ -1037,6 +1062,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
     keys: &[SortKey],
     layout: &RowLayout,
     exprs: &[AggregateExpr],
+    params: &[ScalarValue],
     eval: scalar::EvalContext<'_>,
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
@@ -1067,7 +1093,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
                     });
                 }
                 if let Some(last) = group.take() {
-                    out.push(last.finish(&mut memory, eval, keys, exprs, layout, check)?);
+                    out.push(last.finish(&mut memory, params, eval, keys, exprs, layout, check)?);
                 }
                 memory.resize(0)?;
                 break;
@@ -1080,7 +1106,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
             {
                 let new = Group::new(&row, keys, exprs)?;
                 if let Some(old) = group.take() {
-                    out.push(old.finish(&mut memory, eval, keys, exprs, layout, check)?);
+                    out.push(old.finish(&mut memory, params, eval, keys, exprs, layout, check)?);
                 }
                 memory.resize(new.bytes())?;
                 group = Some(new);

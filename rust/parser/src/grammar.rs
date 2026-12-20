@@ -839,11 +839,16 @@ peg::parser! {
                         }) value:star() { vec![value] }
                         / values:(function_argument(level+1) ++ ("," _))? { values.unwrap_or_default() })
                     order:(enabled(mode.postgres) kw("order") kw("by") keys:(aggregate_order_item(level+1) ++ ("," _)) { keys })? ")" close:position!() _
+                    within:(enabled(mode.postgres) pos:position!() kw("within") kw("group") "(" _ kw("order") kw("by")
+                        keys:(aggregate_order_item(level+1) ++ ("," _)) ")" end:position!() _ {
+                            Node::new(Kind::Order, keys).at(pos,end)
+                        })?
                     nulls:(enabled(mode.postgres) value:null_treatment() end:position!() { (value,end) })?
                     filter:(kw("filter") "(" _ kw("where") value:expr(level+1) ")" end:position!() _ { (value, end) })?
                     window:(kw("over") value:window(level+1) { value })? followed_by_over:(&kw("over") { true } / { false })
-                    { let end=window.as_ref().map_or_else(|| filter.as_ref().or(nulls.as_ref()).map_or(close, |(_, end)| *end), |value| value.end);
-                      (Some((modifier, args, order, nulls, filter, window, followed_by_over)), end) })? failure:position!()
+                    { let close = within.as_ref().map_or(close, |node| node.end);
+                      let end=window.as_ref().map_or_else(|| filter.as_ref().or(nulls.as_ref()).map_or(close, |(_, end)| *end), |value| value.end);
+                      (Some((modifier, args, order, within, nulls, filter, window, followed_by_over)), end) })? failure:position!()
                 {? let name_end=parts.last().unwrap().end; match tail {
                     None => {
                         let end=parts.last().unwrap().end;
@@ -852,14 +857,14 @@ peg::parser! {
                         else { Node::column(parts,false,start,end) }
                     },
                     Some((None, end)) => Node::column(parts, true, start, end),
-                    Some((Some((modifier, arguments, order, nulls, filter, window, followed_by_over)), end)) =>
+                    Some((Some((modifier, arguments, order, within, nulls, filter, window, followed_by_over)), end)) =>
                         (if mode.postgres && !(parts.len() == 1 && !parts[0].quoted &&
                             matches!(parts[0].text.as_str(), "now" | "current_timestamp" | "localtimestamp")) {
                             if window.is_none() && followed_by_over { Err("OVER clause") }
                             else { Node::named_function(parts, modifier, arguments, window, start, end) }
                         } else {
                             Node::call(parts, modifier, arguments, window, followed_by_over, start, end)
-                        }).and_then(|call| call.with_aggregate_clauses(order, nulls.map(|(node, _)| node), filter.map(|(expr, _)| expr)))
+                        }).and_then(|call| call.with_aggregate_clauses(order, within, nulls.map(|(node, _)| node), filter.map(|(expr, _)| expr)))
                             .map_err(|message| diagnostics.record(message,crate::Span { start,end:name_end },failure)),
                 } }
             / enabled(pl) depth(level) start:position!() text:syntax_text(<$(keyword("force") / keyword("cascade"))>) end:position!() _ {?

@@ -780,7 +780,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 if group.rollup {
                     return Err(Error::UnsupportedView);
                 }
-                sql.push_str(&format!(" GROUP BY {}", self.sort_keys(&group.keys, KeyContext::Group)?));
+                sql.push_str(if self.pretty { "\n  GROUP BY " } else { " GROUP BY " });
+                sql.push_str(&self.sort_keys(&group.keys, KeyContext::Group)?);
             }
             if !q.having.is_empty() {
                 sql.push_str(&format!(" HAVING {}", self.conditions(&q.having)?));
@@ -1170,7 +1171,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     }
 
     fn procedure_args(&mut self, oid: Oid, args: &'a [Expr]) -> Result<String> {
-        if self.expand_outputs {
+        if self.expand_outputs || (self.pretty && procedure::ordered_set(oid).is_some()) {
             let signature = procedure::signature(oid);
             let mut terms = Vec::with_capacity(args.len());
             for (index, arg) in args.iter().enumerate() {
@@ -1178,7 +1179,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 if let Expr::Literal(literal) = arg {
                     if literal.form == LiteralForm::Text {
                         let target = signature.and_then(|s| s.args.get(index)).copied()
-                            .filter(|oid| oid.category() != "P").unwrap_or(literal.return_type.oid());
+                            .filter(|oid| oid.category() != "P").unwrap_or_else(|| arg.sql_type().map_or(literal.return_type.oid(), |t| t.oid()));
                         let ty = self.resolver.format_type(target, None)?;
                         text.push_str("::");
                         text.push_str(&ty);
@@ -1239,6 +1240,15 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             } else {
                 self.expr(&key.expression)?
             };
+            if context == KeyContext::LocalOrder && self.pretty {
+                if let Expr::Call { function: Function::Cast | Function::CatalogCast { .. }, operands, return_type, .. } = &key.expression {
+                    if let [column @ Expr::Column(_)] = operands.as_ref() {
+                        text = if column.sql_type().is_some_and(|t| t.oid() == return_type.oid()) {
+                            self.expr(column)?
+                        } else { format!("({text})") };
+                    }
+                }
+            }
             if context != KeyContext::Group {
                 use sql_types::query::SortComparison;
                 let operator = match (key.comparison, key.descending) {
@@ -1791,7 +1801,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         Expr::Literal(l) if self.plan_aliases.is_some() && l.form == LiteralForm::Text =>
                             format!("{text}::{ty}"),
                         Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. }
-                        | Expr::Literal(_) | Expr::Boolean(_) if self.pretty && !text.starts_with('-') => format!("{text}::{ty}"),
+                        | Expr::Literal(_) | Expr::Boolean(_) if self.pretty && !text.starts_with('-')
+                            && !(self.keep_predicate_parens && matches!(input, Expr::Literal(l) if l.form == LiteralForm::Decimal)) => format!("{text}::{ty}"),
                         Expr::Call { .. } if self.expand_outputs && input.returns_set() => format!("(({text}))::{ty}"),
                         Expr::Call { function: Function::Sql { .. }, .. } => format!("{text}::{ty}"),
                         Expr::Call { function: Function::Procedure(p), .. } if p.operator.is_none() && (self.pretty || !self.show_operators) => format!("{text}::{ty}"),
@@ -1881,15 +1892,22 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             },
             Expr::Aggregate(a) => {
                 let n = match a.function { Some(f) => self.resolver.function_label(f.oid)?, None => "GROUPING".into() };
-                let mut args = if a.arguments.is_empty() { "*".into() } else if let Some(f) = a.function {
+                let ordered = a.function.is_some_and(|f| procedure::ordered_set(f.oid).is_some());
+                let mut args = if !ordered && a.arguments.is_empty() { "*".into() } else if let Some(f) = a.function {
                     self.procedure_args(f.oid, &a.arguments)?
                 } else { self.args(&a.arguments)? };
                 if !a.order.is_empty() {
-                    args.push_str(&format!(" ORDER BY {}", self.sort_keys(&a.order, KeyContext::LocalOrder)?));
+                    if ordered { args.push_str(") WITHIN GROUP ("); }
+                    else { args.push(' '); }
+                    args.push_str(&format!("ORDER BY {}", self.sort_keys(&a.order, KeyContext::LocalOrder)?));
                 }
                 let mut call = format!("{n}({}{args})", if a.distinct { "DISTINCT " } else { "" });
                 if let Some(test) = &a.filter {
-                    call.push_str(&format!(" FILTER (WHERE {})", self.expr(test)?));
+                    let condition = match test {
+                        Expr::Predicate(p) => self.conditions(std::slice::from_ref(p))?,
+                        _ => self.expr(test)?,
+                    };
+                    call.push_str(&format!(" FILTER (WHERE {condition})"));
                 }
                 call
             }
