@@ -236,7 +236,7 @@ pub(crate) fn bind_action<T>(
 
 pub(crate) fn lower_action<T>(
     resolver: ::catalog::Resolver<'_, '_>, statement: WriteSource<'_>, kind: WriteKind,
-    table: WriteTable<T>, mut bound: query::BoundWrite, conflict: bool,
+    mut table: WriteTable<T>, mut bound: query::BoundWrite, conflict: bool,
 ) -> error::Result<CompiledWrite<T>> {
     let WriteSource { node, settings, .. } = statement;
     let mut terms = settings.explain_write.then(|| Box::new(WriteTerms::default()));
@@ -309,6 +309,11 @@ pub(crate) fn lower_action<T>(
         };
         for a in fields {
             if let query::AssignmentValue::Scalar(e) = &a.value { terms.values.push((a.column.0, e.clone())); }
+        }
+    }
+    if let (ModifyTarget::View(view), query::BoundWrite::Update { filter, assignments, .. }) = (&mut table.handle, &bound) {
+        if let Some(join) = std::sync::Arc::get_mut(view).and_then(|v| v.join.as_deref_mut()) {
+            join.plan_update(filter, assignments)?;
         }
     }
     let delete_key = PrimaryKeyLookup::bind(&bound);

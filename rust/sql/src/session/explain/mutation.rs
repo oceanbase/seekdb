@@ -16,6 +16,7 @@
 //! target, its OLD scan and any rule actions distinct: they may name the
 //! same physical relation with different range aliases.
 mod membership;
+pub(in crate::session) mod view;
 mod returning;
 pub(in crate::session) use returning::ReturningSubplan;
 mod assignment;
@@ -419,6 +420,9 @@ fn triggered(
     merge: bool,
     verbose: bool,
 ) -> Result<Tree> {
+    if !merge && matches!(plan.target.kind, WriteKind::Update) && plan.join.is_none() {
+        if let Some(join) = &view.join { return view::describe(resolver, plan, view, join, verbose); }
+    }
     let alias = quote(view.name.clone());
     let label = if verbose {
         format!("{}.{alias}", ident(&view.metadata.schema)?)

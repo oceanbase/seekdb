@@ -391,7 +391,15 @@ impl Returning {
                     let member = target.delete_join.as_ref().map(|join| sql_types::postgres::identifier::quote(join.target.clone()))
                         .or_else(|| target.terms.as_ref().and_then(|terms| terms.inheritance_range.as_ref())
                             .map(|name| sql_types::postgres::identifier::quote(format!("{name}_1"))));
-                    output.push(access.resolver()?.returning_term(query, &expression, qualified, member.as_deref())?);
+                    let join = match &target.table {
+                        ModifyTarget::View(v) => v.join.as_deref().filter(|j| j.action.is_some()),
+                        _ => None,
+                    };
+                    output.push(if let Some(join) = join {
+                        super::explain::mutation::view::returning_term(access.resolver()?, query, &expression, join)?
+                    } else {
+                        access.resolver()?.returning_term(query, &expression, qualified, member.as_deref())?
+                    });
                 }
                 let presence = |relation: query::RelationIndex| {
                     let alias = query.relations.get(relation.0)?.visible_name();

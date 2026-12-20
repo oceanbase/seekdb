@@ -22,10 +22,21 @@ use std::collections::HashMap;
 type Values = Vec<ScalarValue>;
 type Matches = HashMap<Vec<u8>, Vec<Values>>;
 
-fn hash_left(writer: &mut Writer<'_>, join: &JoinedView, control: ExecContext<'_>, used: &mut usize) -> Result<Matches> {
+fn hash_left(
+    writer: &mut Writer<'_>,
+    join: &JoinedView,
+    control: ExecContext<'_>,
+    used: &mut usize,
+    filter: Option<(&scalar::PhysicalExpr, scalar::EvalContext<'_>)>,
+) -> Result<Matches> {
     let mut rows = Matches::new();
     writer.direct().visit(&join.left, ScanBounds::Full, |row| {
         control.check()?;
+        if let Some((test, eval)) = filter {
+            if test.evaluate_with_context(row.values(), eval)? != ScalarValue::boolean(true) {
+                return Ok(());
+            }
+        }
         let key = &row.values()[join.keys[0]];
         if !key.is_null() {
             let key = row_store::not_distinct_key(std::slice::from_ref(key))?;
@@ -44,13 +55,20 @@ fn project(fields: &[(usize, usize)], left: &[ScalarValue], right: &[ScalarValue
     fields.iter().map(|&(i, slot)| inputs[i][slot].clone()).collect()
 }
 
-pub(super) fn visit(writer: &mut Writer<'_>, join: &JoinedView, control: ExecContext<'_>,
-    mut consume: impl FnMut(Row) -> Result<()>) -> Result<()> {
-    let rows = hash_left(writer, join, control, &mut 0)?;
+pub(super) fn visit(
+    writer: &mut Writer<'_>,
+    join: &JoinedView,
+    control: ExecContext<'_>,
+    eval: scalar::EvalContext<'_>,
+    mut consume: impl FnMut(Row) -> Result<()>,
+) -> Result<()> {
+    let rows = hash_left(writer, join, control, &mut 0, join.filter.as_deref().map(|f| (f, eval)))?;
     writer.direct().visit(&join.right, ScanBounds::Full, |right| {
         control.check()?;
         let key = &right.values()[join.keys[1]];
-        if key.is_null() { return Ok(()); }
+        if key.is_null() {
+            return Ok(());
+        }
         if let Some(matches) = rows.get(&row_store::not_distinct_key(std::slice::from_ref(key))?) {
             for left in matches {
                 consume(Row::from_values(project(&join.columns, left, right.values())))?;
@@ -62,63 +80,104 @@ pub(super) fn visit(writer: &mut Writer<'_>, join: &JoinedView, control: ExecCon
 
 #[derive(Default)]
 pub(in crate::session) struct ActionRows {
-    targets: Matches,
-    sources: HashMap<Vec<u8>, Values>,
-    pub(super) updated: u64,
+    inputs: HashMap<Vec<u8>, (Values, Option<Values>)>,
+    used: usize,
 }
 
 impl ActionRows {
-    pub(super) fn bind(writer: &mut Writer<'_>, join: &JoinedView, control: ExecContext<'_>) -> Result<Self> {
-        let mut used = 0;
-        let targets = hash_left(writer, join, control, &mut used)?;
-        let mut sources = HashMap::new();
+    pub(super) fn capture(
+        &mut self,
+        join: &JoinedView,
+        old: &[ScalarValue],
+        new: &[ScalarValue],
+        control: ExecContext<'_>,
+    ) -> Result<bool> {
+        let action = join.action.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let key = &old[action.old_key];
+        if key.is_null() {
+            return Ok(false);
+        }
+        let key = row_store::not_distinct_key(std::slice::from_ref(key))?;
+        if self.inputs.contains_key(&key) {
+            return Ok(false);
+        }
+        let values = new.to_vec();
+        control.account_rows(&mut self.used, std::slice::from_ref(&values))?;
+        control.account_bytes(&mut self.used, key.len())?;
+        let source = if action.early_source.is_some() {
+            let values = old.to_vec();
+            control.account_rows(&mut self.used, std::slice::from_ref(&values))?;
+            Some(values)
+        } else {
+            None
+        };
+        self.inputs.insert(key, (values, source));
+        Ok(true)
+    }
+
+    pub(super) fn execute(
+        mut self,
+        writer: &mut Writer<'_>,
+        join: &JoinedView,
+        control: ExecContext<'_>,
+    ) -> Result<u64> {
+        if self.inputs.is_empty() {
+            return Ok(0);
+        }
+        let action = join.action.as_ref().ok_or_else(sql_error::invalid_row)?;
+        let mut targets = hash_left(writer, join, control, &mut self.used, None)?;
+        let mut matches = Vec::new();
         writer.direct().visit(&join.right, ScanBounds::Full, |row| {
             control.check()?;
             let key = &row.values()[join.keys[1]];
-            if key.is_null() { return Ok(()); }
-            let key = row_store::not_distinct_key(std::slice::from_ref(key))?;
-            if targets.contains_key(&key) && !sources.contains_key(&key) {
-                let values = row.into_values();
-                control.account_rows(&mut used, std::slice::from_ref(&values))?;
-                control.account_bytes(&mut used, key.len())?;
-                sources.insert(key, values);
+            if !key.is_null() {
+                let key = row_store::not_distinct_key(std::slice::from_ref(key))?;
+                if let (Some(before), Some((new, source))) = (targets.remove(&key), self.inputs.remove(&key)) {
+                    let right = if let Some(values) = source {
+                        values
+                    } else {
+                        let values = row.into_values();
+                        control.account_rows(&mut self.used, std::slice::from_ref(&values))?;
+                        values
+                    };
+                    matches.push((before, new, right));
+                }
             }
             Ok(())
         })?;
-        Ok(Self { targets, sources, updated: 0 })
-    }
-
-    pub(super) fn apply(&mut self, writer: &mut Writer<'_>, join: &JoinedView, old: &[ScalarValue], new: &[ScalarValue],
-        control: ExecContext<'_>) -> Result<bool> {
-        let action = join.action.as_ref().ok_or_else(sql_error::invalid_row)?;
-        let key = &old[action.old_key];
-        if key.is_null() { return Ok(false); }
-        let key = row_store::not_distinct_key(std::slice::from_ref(key))?;
-        let Some(right) = self.sources.remove(&key) else { return Ok(false) };
-        let targets = self.targets.remove(&key).ok_or_else(sql_error::invalid_row)?;
-        let assigned = action.assignments.iter().map(|(i, _)| join.left.codec().columns()[*i].id).collect::<Vec<_>>();
-        let start = self.updated;
-        for before in targets {
-            control.check()?;
-            let mut after = before.clone();
-            for (slot, program) in &action.assignments {
-                after[*slot] = writer.session.evaluate_rule(writer.tx, program, new)?;
-            }
-            let index = writer.returned.as_ref().map_or(0, Vec::len);
-            if writer.direct().update(&join.left, &before, &after, &assigned)? {
-                self.updated += 1;
-                if let Some(images) = &mut writer.returned {
-                    // Capture normalized values and any changes made by
-                    // BEFORE triggers, then restore the view's row type.
-                    let image = images.get_mut(index).ok_or_else(sql_error::invalid_row)?;
-                    let mut projected = Vec::new();
-                    for row in image.row.values().chunks_exact(before.len()) {
-                        projected.extend(project(&action.output, row, &right));
+        let assigned = action
+            .assignments
+            .iter()
+            .map(|(i, _)| join.left.codec().columns()[*i].id)
+            .collect::<Vec<_>>();
+        let mut updated = 0;
+        for (targets, new, right) in matches {
+            for before in targets {
+                control.check()?;
+                let mut after = before.clone();
+                for (slot, program) in &action.assignments {
+                    after[*slot] = writer.session.evaluate_rule(writer.tx, program, &new)?;
+                }
+                let index = writer.returned.as_ref().map_or(0, Vec::len);
+                if writer.direct().update(&join.left, &before, &after, &assigned)? {
+                    updated += 1;
+                    if let Some(images) = &mut writer.returned {
+                        // Capture normalized values and any changes made by
+                        // BEFORE triggers, then restore the view's row type.
+                        let image = images.get_mut(index).ok_or_else(sql_error::invalid_row)?;
+                        let mut projected = Vec::new();
+                        for row in image.row.values().chunks_exact(before.len()) {
+                            projected.extend(project(
+                                action.early_source.as_deref().unwrap_or(&action.output),
+                                row,
+                                &right,
+                            ));
+                        }
+                        image.row = Row::from_values(projected);
                     }
-                    image.row = Row::from_values(projected);
                 }
             }
         }
-        Ok(start != self.updated)
+        Ok(updated)
     }
 }

@@ -26,12 +26,59 @@ pub(crate) struct JoinedView {
     pub keys: [usize; 2],
     pub columns: Vec<(usize, usize)>,
     pub action: Option<JoinedUpdate>,
+    pub filter: Option<std::sync::Arc<scalar::PhysicalExpr>>,
 }
 
 pub(crate) struct JoinedUpdate {
     pub old_key: usize,
+    pub expressions: Vec<(u64, Expr)>,
     pub assignments: Vec<(usize, std::sync::Arc<scalar::PhysicalExpr>)>,
     pub output: Vec<(usize, usize)>,
+    pub early_source: Option<Vec<(usize, usize)>>,
+}
+
+impl JoinedView {
+    // With no dependency on the view's right-hand row, the two copies
+    // of the right scan can trade places. Build the rule source in the
+    // filtered join and retain just a matching key in the target join.
+    pub fn plan_update(&mut self, predicates: &[Predicate], assignments: &[query::Assignment]) -> Result<()> {
+        self.push_filter(predicates)?;
+        let Some(action) = &mut self.action else { return Ok(()) };
+        if (!predicates.is_empty() && self.filter.is_none()) || self.columns[action.old_key] != (0, self.keys[0]) {
+            return Ok(());
+        }
+        let mut reads = std::collections::BTreeSet::new();
+        for assignment in assignments {
+            let query::AssignmentValue::Scalar(expr) = &assignment.value else { return Ok(()) };
+            expr.read_columns(&mut reads);
+        }
+        for (_, expr) in &action.expressions { expr.read_columns(&mut reads); }
+        if reads.iter().all(|id| matches!(self.columns.get((*id as usize).wrapping_sub(1)), Some((0,_)))) {
+            action.early_source = action.output.iter().map(|&field| {
+                if field.0 == 0 { Some(field) }
+                else { self.columns.iter().position(|&pair| pair == field).map(|slot| (1,slot)) }
+            }).collect();
+        }
+        Ok(())
+    }
+
+    // Only move a built-in comparison with a constant below the inner join.
+    // Keep the original qualification for the mutation's recheck.
+    fn push_filter(&mut self, predicates: &[Predicate]) -> Result<()> {
+        let [test @ Predicate::Compare { operator, left, right, .. }] = predicates else { return Ok(()) };
+        if codegen::key_comparison(*operator).is_none() || crate::select::constant_value(right).is_none() {
+            return Ok(());
+        }
+        let Some((0, id)) = column(left) else { return Ok(()) };
+        let Some(&(0, slot)) = self.columns.get((id as usize).wrapping_sub(1)) else { return Ok(()) };
+        let ids = self.left.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
+        let mut test = test.clone();
+        if let Predicate::Compare { left: Expr::Column(ColumnRef::Column(var)), .. } = &mut test {
+            var.identity = query::ColumnIdentity::Catalog(query::CatalogColumnId(ids[slot]));
+            self.filter = Some(codegen::row_expression(&Expr::Predicate(Box::new(test)), &ids)?);
+        }
+        Ok(())
+    }
 }
 
 fn column(expr: &Expr) -> Option<(usize, u64)> {
@@ -109,8 +156,8 @@ impl Access<'_> {
                 for oid in expr.called_functions() { resolver.require_execute(oid)?; }
                 assignments.push((slot(0, *id).ok_or(catalog::Error::InvalidCatalog)?, codegen::row_expression(expr, &ids)?));
             }
-            Some(JoinedUpdate { old_key: old as usize - 1, assignments, output })
+            Some(JoinedUpdate { expressions: rule.assignments.clone(), old_key: old as usize - 1, assignments, output, early_source: None })
         } else { None };
-        Ok(Some(Box::new(JoinedView { left, right, inherited, keys: [x, y], columns, action })))
+        Ok(Some(Box::new(JoinedView { left, right, inherited, keys: [x, y], columns, action, filter: None })))
     }
 }

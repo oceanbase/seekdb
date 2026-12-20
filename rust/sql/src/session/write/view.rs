@@ -54,7 +54,7 @@ impl ViewRows<'_, '_, '_> {
         }
         if let Some(rows) = &mut self.joined {
             let join = view.join.as_deref().ok_or_else(sql_error::invalid_row)?;
-            return rows.apply(writer, join, old.ok_or_else(sql_error::invalid_row)?,
+            return rows.capture(join, old.ok_or_else(sql_error::invalid_row)?,
                 new.ok_or_else(sql_error::invalid_row)?, self.control);
         }
         let Some(row) = writer.session.trigger_row(
@@ -147,7 +147,7 @@ impl StatementWriter for ViewRows<'_, '_, '_> {
             return consume(Row::from_values(row.to_vec()));
         }
         if let Some(join) = view.join.as_deref() {
-            return join::visit(self.writer, join, self.control, consume);
+            return join::visit(self.writer, join, self.control, self.eval, consume);
         }
         let resolver = self.access.resolver()?;
         let oid = view.metadata.id;
@@ -217,9 +217,9 @@ impl super::WritePlan {
             .checked_sub(width)
             .ok_or_else(sql_error::invalid_row)?;
         let (mutation, captured) = input.split_at(split);
-        let joined = if let Some(join) = view.join.as_deref().filter(|j| j.action.is_some()) {
+        let joined = if view.join.as_deref().is_some_and(|j| j.action.is_some()) {
             if self.source.is_some() || action.is_some() || !captured.is_empty() { return Err(sql_error::unsupported()); }
-            Some(join::ActionRows::bind(writer, join, control)?)
+            Some(join::ActionRows::default())
         } else { None };
         let mut rows = ViewRows {
             joined, writer,
@@ -241,6 +241,9 @@ impl super::WritePlan {
             input_batch,
             |_, _| Ok(true),
         )?;
-        Ok(rows.joined.map_or(counts, |j| (j.updated, j.updated)))
+        if let Some(joined) = rows.joined {
+            let count = joined.execute(rows.writer, view.join.as_deref().ok_or_else(sql_error::invalid_row)?, control)?;
+            Ok((count, count))
+        } else { Ok(counts) }
     }
 }
