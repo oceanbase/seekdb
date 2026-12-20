@@ -15,6 +15,44 @@
 //! Display a physical one-row index probe using the original aggregate key.
 use super::{plan, quote, Access, Expr, Node, Query, Range, ScanAccess};
 const OUTPUT: &str = "(InitPlan minmax_1).col1";
+pub(super) struct Probe {
+    parent: Range,
+    source: Range,
+    labels: Labels,
+    filter: String,
+}
+
+impl Probe {
+    pub(super) fn capture(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>, verbose: bool) -> Option<Self> {
+        if verbose || !q.filter.is_empty() || q.subqueries.len() != 1 { return None; }
+        let [outer] = q.relations.as_slice() else { return None };
+        let child = q.subqueries.first()?;
+        let [inner] = child.relations.as_slice() else { return None };
+        let [predicate] = child.filter.as_slice() else { return None };
+        let expr = Expr::Predicate(Box::new(predicate.clone()));
+        Some(Self {
+            parent: Range::new(outer)?,
+            source: Range::new(inner)?,
+            labels: Labels::capture(resolver, child)?,
+            filter: resolver.plan_term(Some(q), child, &expr, false).ok()?,
+        })
+    }
+
+    pub(super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let Node::ScalarApply { outer, probes } = node else { return None };
+        let Node::Scan { table, access: ScanAccess::Table(_) } = &**outer else { return None };
+        let [probe] = probes.as_slice() else { return None };
+        if probe.independent { return None; }
+        let inner = self.labels.render(access, &self.source, &probe.input, &[self.filter])?;
+        let mut lines = vec![self.parent.scan(access, table, false)?, "  SubPlan expr_1".into()];
+        lines.extend(inner.into_iter().enumerate().map(|(i, line)| {
+            let pad = if i == 0 { "    ->  " } else { "        " };
+            format!("{pad}{line}")
+        }));
+        Some(lines)
+    }
+}
+
 pub(super) struct Labels {
     key: String,
     order: Vec<String>,
@@ -120,6 +158,28 @@ impl Labels {
             expressions: plan::Projection::Expressions { items, .. },
         } = &**input
         {
+            if let [plan::ProjectionItem::Forward(_)] = items.as_slice() {
+                let Node::Filter { input, predicates } = &**input else { return None };
+                let Node::BindOuter { input } = &**input else { return None };
+                let Node::Scan { table, access: ScanAccess::Table(_) } = &**input else { return None };
+                let [term] = filters else { return None };
+                if predicates.len() != 2 || project { return None; }
+                let relation = source.scan(access, table, false)?;
+                let mut tail = vec!["Result".to_owned(), "  Replaces: MinMaxAggregate".to_owned()];
+                if head.is_empty() {
+                    head.append(&mut tail);
+                } else {
+                    tail = vec!["  ->  Result".into(), "        Replaces: MinMaxAggregate".into()];
+                }
+                head.extend([
+                    "  InitPlan minmax_1".into(),
+                    "    ->  Limit".into(),
+                    format!("          ->  {relation}"),
+                    format!("                Filter: (({} IS NOT NULL) AND {term})", self.key),
+                ]);
+                head.extend(tail);
+                return Some(head);
+            }
             let [plan::ProjectionItem::Constant(value)] = items.as_slice() else {
                 return None;
             };

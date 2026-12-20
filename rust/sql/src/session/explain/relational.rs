@@ -136,6 +136,7 @@ pub(super) enum Terms {
     Window(window::Labels),
     RowCompare(row_compare::Labels),
     GroupedJoin(group_join::Labels),
+    ExtremumProbe(extrema::Probe),
     GroupProbe(group_probe::Labels),
     GroupKeys(group_keys::Labels),
     Quantified(quantified::Labels),
@@ -239,6 +240,9 @@ impl Terms {
         }
         if let Some(labels) = quantified::Labels::capture(q, verbose) {
             return Some(Self::Quantified(labels));
+        }
+        if let Some(probe) = extrema::Probe::capture(resolver, q, verbose) {
+            return Some(Self::ExtremumProbe(probe));
         }
         if let Some(labels) = group_probe::Labels::capture(resolver, q, verbose) {
             return Some(Self::GroupProbe(labels));
@@ -602,6 +606,7 @@ impl Terms {
             Self::Window(labels) => return labels.render(access, root),
             Self::RowCompare(labels) => return labels.render(access, root),
             Self::GroupedJoin(labels) => return labels.render(access, root),
+            Self::ExtremumProbe(probe) => return probe.render(access, node),
             Self::GroupProbe(labels) => return labels.render(access, node),
             Self::GroupKeys(labels) => return labels.render(access, node),
             Self::Quantified(labels) => return labels.render(root, node),

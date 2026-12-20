@@ -1,0 +1,48 @@
+QUERY PLAN
+Seq Scan on probes
+  SubPlan expr_1
+    ->  Result
+          Replaces: MinMaxAggregate
+          InitPlan minmax_1
+            ->  Limit
+                  ->  Index Only Scan using match_idx on matches
+                        Index Cond: ((v IS NOT NULL) AND (v > probes.k))
+k	min
+-9223372036854775808	-5000
+3	4
+4	5
+NULL	NULL
+9	10
+9223372036854775807	NULL
+k	max
+-9223372036854775808	NULL
+3	2
+4	3
+NULL	NULL
+9	8
+9223372036854775807	4999
+k	max
+-9223372036854775808	NULL
+3	3
+4	4
+NULL	NULL
+9	9
+9223372036854775807	4999
+QUERY PLAN
+Seq Scan on probes t
+  SubPlan expr_1
+    ->  HashAggregate
+          Group Key: (InitPlan minmax_1).col1
+          InitPlan minmax_1
+            ->  Limit
+                  ->  Seq Scan on probes p
+                        Filter: ((k IS NOT NULL) AND (k = t.k))
+          ->  Result
+                Replaces: MinMaxAggregate
+k	min
+-9223372036854775808	-9223372036854775808
+3	3
+4	4
+NULL	NULL
+9	9
+9223372036854775807	9223372036854775807

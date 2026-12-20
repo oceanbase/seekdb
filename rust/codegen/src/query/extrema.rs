@@ -19,7 +19,7 @@ use executor::plan::{IndexEndpoint, IndexSearch, ScanAccess};
 use query::{ColumnRef, Comparison, Expr, Predicate};
 use sql_types::postgres::builtins::procedure;
 
-fn bounds(spec: &ProjectionSpec<'_>) -> Option<(Vec<u64>, IndexEndpoint)> {
+fn extremum(spec: &ProjectionSpec<'_>) -> Option<(u64, bool)> {
     if !spec.group_keys.is_empty()
         || !spec.group_sets.is_empty()
         || !spec.having.is_empty()
@@ -75,10 +75,15 @@ fn bounds(spec: &ProjectionSpec<'_>) -> Option<(Vec<u64>, IndexEndpoint)> {
         return None;
     }
     let reverse = procedure::extremum(def.transition)?;
+    Some((id, reverse))
+}
+
+fn bounds(spec: &ProjectionSpec<'_>) -> Option<(Vec<u64>, IndexEndpoint)> {
+    let (id, reverse) = extremum(spec)?;
     let mut keys = vec![];
-    let mut prefix = vec![];
-    let mut lower = i64::MIN;
-    let mut upper = i64::MAX;
+    let mut endpoint = IndexEndpoint {
+        lower: i64::MIN, upper: i64::MAX, prefix: vec![], parameter: None, reverse,
+    };
     for p in &spec.filter {
         let Predicate::Compare {
             operator,
@@ -99,31 +104,59 @@ fn bounds(spec: &ProjectionSpec<'_>) -> Option<(Vec<u64>, IndexEndpoint)> {
                 return None;
             }
             keys.push(column);
-            prefix.push(*value);
-        } else {
-            match op {
-                Comparison::Lt => upper = upper.min(value.checked_sub(1)?),
-                Comparison::Le => upper = upper.min(*value),
-                Comparison::Gt => lower = lower.max(value.checked_add(1)?),
-                Comparison::Ge => lower = lower.max(*value),
-                Comparison::Eq => {
-                    lower = lower.max(*value);
-                    upper = upper.min(*value);
-                }
-                _ => return None,
-            }
+            endpoint.prefix.push(*value);
+        } else if !endpoint.restrict(op, *value) {
+            return None;
         }
     }
     keys.push(id);
-    Some((
-        keys,
-        IndexEndpoint {
-            prefix,
-            lower,
-            upper,
-            reverse,
-        },
-    ))
+    Some((keys, endpoint))
+}
+
+/// An outer equality also proves that every matching row has the same
+/// non-null key, so a filtered heap scan can stop at its first match.
+pub(super) fn correlated<'sql, C: PlanCatalog>(
+    spec: &mut ProjectionSpec<'sql>, root: &mut super::PhysicalNode<C::Table, C::Index>,
+    lower: &mut super::Lowering<'_>, width: usize, catalog: &C,
+) -> Result<Option<super::LoweredQuery<'sql, C::Table, C::Index>>, C::Error> {
+    use executor::plan::{PhysicalNode as Node, Projection, ProjectionItem};
+    let Some((id, reverse)) = extremum(spec) else { return Ok(None) };
+    let Node::BindOuter { input } = root else { return Ok(None) };
+    let Node::Scan { table, access: ScanAccess::Table(super::PrimaryScan::Serial(super::PrimaryKeySelection::Full)) }
+        = &**input else { return Ok(None) };
+    let [predicate @ Predicate::Compare { operator, left, right, .. }] = spec.filter.as_slice() else {
+        return Ok(None);
+    };
+    let Expr::Column(ColumnRef::Column(field)) = left else { return Ok(None) };
+    if field.catalog_id().map(|v| v.0) != Some(id) || !matches!(right, Expr::OuterColumn { .. })
+        || !right.sql_type().is_some_and(|ty| ty.is_signed_integer()) {
+        return Ok(None);
+    }
+    let Some(op @ (Comparison::Eq | Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge))
+        = access::key_comparison(*operator) else { return Ok(None) };
+    let Some(slot) = lower.expression(right)?.input_slot().filter(|s| s.0 < width) else { return Ok(None) };
+    let covering = if catalog.index_scans_enabled() {
+        catalog.covering_index(table, &[id], &[id])?.filter(|p| !p.fetch_heap && p.positions.as_slice() == [0])
+    } else { None };
+    let scan = if let Some(path) = covering {
+        let Node::Scan { table, .. } = *std::mem::replace(input, Box::new(Node::OneRow)) else { unreachable!() };
+        let bounds = IndexEndpoint {
+            prefix: vec![], lower: i64::MIN, upper: i64::MAX, reverse, parameter: Some((slot, op)),
+        };
+        Node::Scan { table, access: ScanAccess::Secondary { index: path.storage, key: IndexSearch::Endpoint(bounds) } }
+    } else if op == Comparison::Eq {
+        let Some(output) = lower.expression(left)?.input_slot() else { return Ok(None) };
+        let nonnull = Predicate::NullTest { operand: left.clone(), negated: true };
+        let predicates = vec![lower.predicate(&nonnull)?, lower.predicate(predicate)?];
+        let input = Box::new(std::mem::replace(root, Node::OneRow));
+        Node::Projection {
+            input: Box::new(Node::Filter { input, predicates }),
+            expressions: Projection::Expressions { items: vec![ProjectionItem::Forward(output)], memo_slots: 0 },
+        }
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(project(std::mem::take(spec), scan, catalog.hash_aggregation_enabled())?))
 }
 
 pub(super) fn choose<C: PlanCatalog>(
@@ -153,8 +186,7 @@ pub(super) fn choose<C: PlanCatalog>(
 /// Keep sorting, DISTINCT and set expansion outside the one-row subquery.
 pub(super) fn project<'a, T, I>(
     mut spec: ProjectionSpec<'a>,
-    table: T,
-    access: ScanAccess<I>,
+    scan: super::PhysicalNode<T, I>,
     hash: bool,
 ) -> Result<super::LoweredQuery<'a, T, I>, super::LoweringError> {
     use super::{lower, Lowering, LoweringError};
@@ -189,7 +221,6 @@ pub(super) fn project<'a, T, I>(
     spec.filter.clear();
     let hashed = hash && spec.distinct && spec.requested_order == 0 && spec.projection.len() == 1;
     spec.hash_distinct = hashed;
-    let scan = Node::Scan { table, access };
     let root = Node::ScalarSubquery {
         result_type,
         input: Box::new(Node::Limit {

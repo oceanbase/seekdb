@@ -727,7 +727,14 @@ fn lower_probes<C: PlanCatalog>(
             ..Default::default()
         };
         projection.resolve_aggregates(catalog)?;
-        let plan = lower::project_query(projection, child, root, probe.limit)?;
+        let endpoint = if probe.kind == query::SubqueryKind::Scalar && probe.limit.count.is_none()
+            && probe.limit.offset == 0 && projection.order.is_empty() {
+            extrema::correlated(&mut projection, &mut root, &mut child, width, catalog)?
+        } else { None };
+        let plan = match endpoint {
+            Some(plan) => plan,
+            None => lower::project_query(projection, child, root, probe.limit)?,
+        };
         parameters.extend(plan.parameter_types);
         let kind = probe_kind(probe.kind, &plan.plan.output)?;
         plans.push(executor::plan::ScalarProbe { input: plan.plan.root, kind, independent: probe.independent });
@@ -1052,7 +1059,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                     }
                 }
                 if let Some(access) = extrema::choose(&spec, &input, catalog)? {
-                    let plan = extrema::project(spec, input.handle, access, catalog.hash_aggregation_enabled())?;
+                    let plan = extrema::project(spec, PhysicalNode::Scan { table: input.handle, access }, catalog.hash_aggregation_enabled())?;
                     return Ok((plan, ColumnOrigins::SingleTable(input.origin)));
                 }
             }

@@ -1193,6 +1193,18 @@ fn scan<R: StatementReader>(
             let probe = reader.prepare_index(&storage, index)?;
             if let IndexSearch::Endpoint(bounds) = key {
                 control.check()?;
+                let mut resolved;
+                let bounds = if let Some((slot, op)) = bounds.parameter {
+                    let value = outer.and_then(|row| row.get(slot.0)).ok_or(Error::MissingInput)?;
+                    let Some(value) = value.as_i64().map_err(Error::from)? else {
+                        return run(&mut |_| Ok(None));
+                    };
+                    resolved = bounds.clone();
+                    if !resolved.restrict(op, value) { return run(&mut |_| Ok(None)); }
+                    &resolved
+                } else {
+                    bounds
+                };
                 let mut first = reader.index_endpoint(&probe, bounds)?;
                 return send_rows(Scan(move || Ok(first.take().map(|n| vec![ScalarValue::bigint(n)]))), run);
             }
