@@ -628,14 +628,13 @@ fn instantiate_node<R: StatementReader>(
                     JoinMethod::NestedLoop { probe } => (storage, *probe),
                     JoinMethod::Hash { outer, inner } =>
                         (storage.with_lookup(reader, outer, *inner, control, memory)?, None),
-                    JoinMethod::OuterHash { left, right, build_left, left_width } => {
-                        let crate::plan::JoinOutput::PreserveLeft { null_width } =
-                            condition.output else { return Err(R::invalid_row()) };
+                    JoinMethod::HashPairs { keys, build_left, widths } => {
+                        let preserve_build = matches!(condition.output, crate::plan::JoinOutput::PreserveLeft { .. });
                         let layout = storage.layout::<R>();
                         let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;
                         return crate::full_hash::execute(child, || cursor.advance()?.map(|row| {
                             row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
-                        }).transpose(), (*left, *right), (*left_width, null_width), *build_left, condition.left_nulls.is_some(), control, memory, run,
+                        }).transpose(), keys, *widths, *build_left, preserve_build, condition.left_nulls.is_some(), control, memory, run,
                             |row| qualify(row, condition, params, eval, reader, control, memory));
                     }
                     JoinMethod::RecordHash { outer, inner } =>

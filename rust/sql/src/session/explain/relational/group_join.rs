@@ -195,7 +195,7 @@ impl Labels {
         let Node::Join {
             outer,
             inner: Inner::Table(rhs),
-            method: plan::JoinMethod::OuterHash {
+            method: plan::JoinMethod::HashPairs {
                 build_left: true, ..
             },
             condition,

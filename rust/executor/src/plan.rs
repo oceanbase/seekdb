@@ -270,7 +270,7 @@ pub enum JoinMethod {
     NestedLoop { probe: Option<InputSlot> },
     Hash { outer: Vec<InputSlot>, inner: InputSlot },
     RecordHash { outer: RecordKey, inner: RecordKey },
-    OuterHash { left: InputSlot, right: InputSlot, build_left: bool, left_width: usize },
+    HashPairs { keys: Vec<(InputSlot, InputSlot)>, build_left: bool, widths: (usize, usize) },
     Merge { keys: Vec<(InputSlot, InputSlot)> },
 }
 

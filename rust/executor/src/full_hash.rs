@@ -86,21 +86,29 @@ impl IntChains {
     }
 }
 
-fn key(row: &[ScalarValue], slot: InputSlot) -> Result<Option<i32>, Error> {
-    Ok(row
-        .get(slot.0)
-        .ok_or(Error::MissingInput)?
-        .as_i64()?
-        .map(|v| v as i32))
+// The original predicates recheck equality, including hash collisions.
+// A null in any strictly compared field cannot produce a match.
+fn key(row: &[ScalarValue], slots: &[(InputSlot, InputSlot)], left: bool) -> Result<Option<i32>, Error> {
+    let mut hash = 0i32;
+    for &(l, r) in slots {
+        let slot = if left { l } else { r };
+        let Some(n) = row.get(slot.0).ok_or(Error::MissingInput)?.as_i64()? else {
+            return Ok(None);
+        };
+        if slots.len() == 1 { return Ok(Some(n as i32)); }
+        hash = hash.rotate_left(1) ^ sql_types::postgres::hash_int4(n as i32);
+    }
+    Ok(Some(hash))
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn execute<E>(
     left: &mut Pull<'_, E>,
     mut right: impl FnMut() -> Result<Option<Row>, E>,
-    slots: (InputSlot, InputSlot),
+    slots: &[(InputSlot, InputSlot)],
     widths: (usize, usize),
     build_left: bool,
+    preserve_build: bool,
     preserve_probe: bool,
     control: ExecContext<'_>,
     budget: &MemoryBudget,
@@ -115,11 +123,6 @@ where
         None => Ok(None),
         _ => Err(Error::InvalidRow.into()),
     };
-    let (build_slot, probe_slot) = if build_left {
-        slots
-    } else {
-        (slots.1, slots.0)
-    };
     let mut saved = budget.reserve();
     let mut rows = Vec::new();
     while let Some(row) = if build_left { next_left()? } else { right()? } {
@@ -128,7 +131,7 @@ where
         rows.try_reserve(1).map_err(|_| MemoryLimit)?;
         saved.grow((rows.capacity() - old) * size_of::<(Option<i32>, Row, bool)>())?;
         saved.grow(row_bytes(&row))?;
-        rows.push((key(&row, build_slot)?, row, false));
+        rows.push((key(&row, slots, build_left)?, row, false));
     }
     saved.grow(IntChains::bytes(rows.len()))?;
     let chains = IntChains::build(rows.iter().map(|r| r.0));
@@ -170,11 +173,12 @@ where
             }
             if current.is_none() {
                 let Some(row) = (if build_left { right()? } else { next_left()? }) else {
+                    if !preserve_build { break; }
                     draining = true;
                     continue;
                 };
                 held.resize(row_bytes(&row))?;
-                let k = key(&row, probe_slot)?;
+                let k = key(&row, slots, !build_left)?;
                 link = k.and_then(|n| chains.first(n));
                 current = Some((k, row));
                 matched = false;

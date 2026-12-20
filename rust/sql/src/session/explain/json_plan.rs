@@ -452,7 +452,7 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
             use executor::plan::JoinMethod;
             match node {
                 Join { method: JoinMethod::Hash { .. } | JoinMethod::RecordHash { .. }, .. } => "Hash Join",
-                Join { method: JoinMethod::OuterHash { build_left, .. }, .. } => {
+                Join { method: JoinMethod::HashPairs { build_left, .. }, .. } => {
                     if *build_left { children.reverse(); }
                     let build = children.pop().ok_or_else(sql_error::invalid_row)?;
                     children.push(json!({"Node Type": "Hash", "Plans": [build]}));
@@ -469,8 +469,10 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
         }
     };
     let mut plan = json!({"Node Type": kind});
-    if let Join { method: executor::plan::JoinMethod::OuterHash { .. }, condition, .. } = node {
-        plan["Join Type"] = json!(if condition.left_nulls.is_some() { "Full" } else { "Right" });
+    if let Join { method: executor::plan::JoinMethod::HashPairs { .. }, condition, .. } = node {
+        plan["Join Type"] = json!(if matches!(condition.output, executor::plan::JoinOutput::Matches) {
+            "Inner"
+        } else if condition.left_nulls.is_some() { "Full" } else { "Right" });
     }
     if let Aggregate { hashed: true, .. } = node {
         plan["Strategy"] = json!("Hashed");

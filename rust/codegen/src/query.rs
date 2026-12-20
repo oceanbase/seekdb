@@ -361,7 +361,16 @@ fn join_tree<C: PlanCatalog>(
     // The physical orientation never changes the SQL column layout.
     // For grouped output, a narrow preserved side can be the hash build
     // input too. Keep match bits and emit its unmatched rows on drain.
-    let outer_build = match (&node, inputs.as_slice()) {
+    let hash_build = match (&node, inputs.as_slice()) {
+        (LogicalPlan::Scan { table: left, .. },
+         [(LogicalPlan::Scan { table: right, .. }, query::JoinKind::Inner, conditions, _)])
+            if grouped && base == 0 && catalog.join_methods().hash && conditions.len() > 1
+                && filters.is_empty() => {
+            match (catalog.estimated_rows(left)?, catalog.estimated_rows(right)?) {
+                (Some(l), Some(r)) if l.min(r) > 16.0 => Some(l < r),
+                _ => None,
+            }
+        }
         (LogicalPlan::Scan { table: left, .. },
          [(LogicalPlan::Scan { table: right, .. }, query::JoinKind::Left, _, _)])
             if grouped && base == 0 && catalog.join_methods().hash => {
@@ -482,13 +491,17 @@ fn join_tree<C: PlanCatalog>(
             .filter(|_| left_nulls.is_none()).find_map(|p| access::join_keys(p, relation));
         use executor::plan::JoinMethod;
         let methods = catalog.join_methods();
-        let mut method = outer_build.and_then(|build_left| {
-            let (var, id) = conditions.iter().find_map(|p| access::join_equality(p, relation))?;
-            if var.column_type.sql_type.builtin() != Some(sql_types::Oid::INT4) { return None; }
-            let key = var.catalog_id()?.0;
-            let left = InputSlot(slots[0].iter().position(|n| *n == key)?);
-            let right = InputSlot(inner.slots.iter().position(|n| *n == id)?);
-            Some(JoinMethod::OuterHash { left, right, build_left, left_width: slots[0].len() })
+        let mut method = hash_build.and_then(|build_left| {
+            let keys = conditions.iter().filter_map(|p| {
+                let (var, id) = access::join_equality(p, relation)?;
+                if var.column_type.sql_type.builtin() != Some(sql_types::Oid::INT4) { return None; }
+                let key = var.catalog_id()?.0;
+                let left = InputSlot(slots[0].iter().position(|n| *n == key)?);
+                let right = InputSlot(inner.slots.iter().position(|n| *n == id)?);
+                Some((left, right))
+            }).collect::<Vec<_>>();
+            if keys.is_empty() || (!preserve_left && keys.len() < 2) { return None; }
+            Some(JoinMethod::HashPairs { keys, build_left, widths: (slots[0].len(), inner.slots.len()) })
         });
         if let (Inner::Table(handle), Some((outer_keys, key))) = (&inner.source, keys.filter(|_| method.is_none())) {
             let outer_slots = outer_keys.iter().map(|outer_key| {
@@ -569,7 +582,10 @@ fn join_tree<C: PlanCatalog>(
         };
         let reuse = if empty {
             executor::plan::InnerReuse::Empty
-        } else if small && method.is_none() {
+        } else if method.is_none() && (small || (grouped && !lateral && !anti && !nullable_prefix
+            && matches!(inner.source, Inner::Table(_)) && probe.is_none() && index_probe.is_none()
+            && (conditions.is_empty() || matches!(conditions.as_slice(),
+                [query::Predicate::Truth(query::Expr::Boolean(true))])))) {
             executor::plan::InnerReuse::Materialize
         } else {
             executor::plan::InnerReuse::Scan

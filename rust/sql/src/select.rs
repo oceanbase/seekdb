@@ -513,7 +513,8 @@ fn describe_node<'a, T, I>(
             let (label, probe) = match method {
                 JoinMethod::NestedLoop { probe } => ("Nested loop join", probe.is_some()),
                 JoinMethod::Hash { .. } | JoinMethod::RecordHash { .. } => ("Hash Join", false),
-                JoinMethod::OuterHash { .. } => (if condition.left_nulls.is_some() { "Hash Full Join" } else { "Hash Right Join" }, false),
+                JoinMethod::HashPairs { .. } if matches!(condition.output, executor::plan::JoinOutput::Matches) => ("Hash Join", false),
+                JoinMethod::HashPairs { .. } => (if condition.left_nulls.is_some() { "Hash Full Join" } else { "Hash Right Join" }, false),
                 JoinMethod::Merge { .. } => ("Merge Join", false),
             };
             writeln!(description, "{label}")?;
