@@ -88,7 +88,7 @@ impl ColumnKind {
             Oid::MACADDR => 6,
             Oid::MACADDR8 => 8,
             Oid::TID => 18,
-            Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::JSONB | Oid::JSON | Oid::PG_NODE_TREE | Oid::VARCHAR | Oid::BPCHAR | Oid::INT2_VECTOR_ARRAY | Oid::XID_ARRAY | Oid::OID_VECTOR_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::UUID_ARRAY | Oid::BOOL_ARRAY | Oid::NUMERIC_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY | Oid::TEXT_ARRAY | Oid::BPCHAR_ARRAY | Oid::VARCHAR_ARRAY | Oid::NAME_ARRAY | Oid::CHAR_ARRAY | Oid::ACLITEM_ARRAY => u16::MAX.into(),
+            Oid::OID_VECTOR | Oid::INT2_VECTOR | Oid::JSONB | Oid::JSON | Oid::PG_NODE_TREE | Oid::VARCHAR | Oid::BPCHAR | Oid::INT2_VECTOR_ARRAY | Oid::XID_ARRAY | Oid::OID_VECTOR_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::UUID_ARRAY | Oid::BOOL_ARRAY | Oid::NUMERIC_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY | Oid::TEXT_ARRAY | Oid::BPCHAR_ARRAY | Oid::VARCHAR_ARRAY | Oid::NAME_ARRAY | Oid::CHAR_ARRAY | Oid::ACLITEM_ARRAY => u16::MAX.into(),
             _ => return None,
         };
         Some((Self::CatalogScalar(ty), width))

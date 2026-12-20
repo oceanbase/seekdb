@@ -40,6 +40,8 @@ impl Oid {
             Self::INT2_VECTOR_ARRAY => Self::INT2_VECTOR,
             Self::XID_ARRAY => Self::XID,
             Self::OID_VECTOR_ARRAY => Self::OID_VECTOR,
+            Self::INTERVAL_ARRAY => Self::INTERVAL,
+            Self::TIMESTAMPTZ_ARRAY => Self::TIMESTAMPTZ,
             Self::TIMESTAMP_ARRAY => Self::TIMESTAMP,
             Self::INT2_ARRAY | Self::INT2_VECTOR => Self::INT2,
             Self::INT4_ARRAY => Self::INT4,

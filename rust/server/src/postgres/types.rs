@@ -161,6 +161,7 @@ pub(super) struct RowEncoder {
 }
 
 struct ColumnEncoding {
+    options: std::sync::Arc<pgwire::types::format::FormatOptions>,
     base: SqlType,
     format: FieldFormat,
     text: TextOutput,
@@ -183,7 +184,7 @@ enum TextOutput {
 }
 
 impl ColumnEncoding {
-    fn new(ty: &SqlType, format: FieldFormat) -> Self {
+    fn new(ty: &SqlType, format: FieldFormat, options: std::sync::Arc<pgwire::types::format::FormatOptions>) -> Self {
         let base = ty.base_type();
         let text = match base.oid() {
             Oid::JSON | Oid::JSONB => TextOutput::Json,
@@ -200,6 +201,7 @@ impl ColumnEncoding {
             _ => TextOutput::Plain,
         };
         Self {
+            options,
             base: base.clone(),
             format,
             text,
@@ -211,7 +213,7 @@ impl ColumnEncoding {
 impl RowEncoder {
     pub(super) fn new(columns: &[SelectColumn], fields: Vec<FieldInfo>) -> Self {
         let columns = columns.iter().zip(&fields)
-            .map(|(column, field)| ColumnEncoding::new(&column.descriptor.sql_type, field.format()))
+            .map(|(column, field)| ColumnEncoding::new(&column.descriptor.sql_type, field.format(), field.format_options().clone()))
             .collect();
         Self { row: DataRowEncoder::new(fields.into()), columns }
     }
@@ -350,6 +352,31 @@ fn encode_value(
                     let text = if ty.enum_element().is_some() {
                         resolved = ty.enum_array_text(text).ok_or_else(sql_error::invalid_row)?;
                         &resolved
+                    } else if matches!(oid, Oid::TIMESTAMP_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::INTERVAL_ARRAY)
+                        && format == FieldFormat::Text {
+                        let mut array = sql_types::postgres::Array::parse(text, oid)
+                            .ok_or_else(sql_error::invalid_row)?;
+                        let options = &encoding.options;
+                        let style = sql_types::postgres::DateStyle::parse(&options.date_style);
+                        for item in array.elements.iter_mut().flatten() {
+                            if oid == Oid::INTERVAL_ARRAY {
+                                let duration = sql::interval::parse(item).map_err(|_| sql_error::invalid_row())?;
+                                *item = sql::interval::format(duration, &options.interval_style);
+                            } else if values::Temporal::parse_timestamp_infinity(item.as_bytes()).is_none() {
+                                // Stored timestamp fields are ISO values normalized to UTC.
+                                let instant = sql::postgres_input(std::mem::take(item), Oid::TIMESTAMP, -1)
+                                    .map_err(|_| sql_error::invalid_row())?;
+                                let micros = instant.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)?;
+                                let seconds = sql_types::postgres::timestamp::unix_seconds(micros);
+                                let name = zone.abbreviation_at_utc(seconds).unwrap_or_default();
+                                let offset = if oid == Oid::TIMESTAMPTZ_ARRAY {
+                                    Some((zone.offset_at_utc(seconds).map_err(|_| sql_error::invalid_row())?, name.as_str()))
+                                } else { None };
+                                *item = style.timestamp(micros, offset).ok_or_else(sql_error::invalid_row)?;
+                            }
+                        }
+                        resolved = array.to_string();
+                        &resolved
                     } else if matches!(oid, Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY) && format == FieldFormat::Text {
                         // Stored OIDs need the current statement's object names.
                         let mut array = sql_types::postgres::Array::parse(text, oid)
@@ -433,7 +460,7 @@ pub(super) fn parameters(portal: &Portal<Prepared>, zone: Option<&dyn values::Ti
             let value = match pg_type {
                 // Use the SQL input functions for text so range and syntax errors
                 // have the same SQLSTATE as casts and COPY.
-                Type::TIMESTAMP_ARRAY | Type::XID_ARRAY | Type::INT2_VECTOR_ARRAY | Type::OID_VECTOR_ARRAY
+                Type::TIMESTAMPTZ_ARRAY | Type::INTERVAL_ARRAY | Type::TIMESTAMP_ARRAY | Type::XID_ARRAY | Type::INT2_VECTOR_ARRAY | Type::OID_VECTOR_ARRAY
                 | Type::BIT | Type::VARBIT | Type::MACADDR | Type::MACADDR8 | Type::LINE | Type::POINT | Type::MONEY | Type::PG_SNAPSHOT | Type::TXID_SNAPSHOT | Type::INTERVAL if !binary => {
                     Some(text_parameter(ty.oid(), bytes)?)
                 }
@@ -748,7 +775,7 @@ mod tests {
                 assert_eq!(values[0].as_bytes().unwrap(), Some(binary.as_slice()));
                 let field = FieldInfo::new("c".into(), None, None, Type::CHAR, format);
                 let mut encoder = DataRowEncoder::new(vec![field].into());
-                encode_value(&mut encoder, &ColumnEncoding::new(&declaration, format), &values[0], None, &sql::StatementClock::UTC).unwrap();
+                encode_value(&mut encoder, &ColumnEncoding::new(&declaration, format, Default::default()), &values[0], None, &sql::StatementClock::UTC).unwrap();
                 let expected = [&(payload.len() as i32).to_be_bytes(), payload].concat();
                 assert_eq!(encoder.take_row().data.as_ref(), expected);
             }
@@ -777,7 +804,7 @@ mod tests {
         let field = FieldInfo::new("item".into(), None, None, pg, FieldFormat::Binary)
             .with_type_size(size);
         let mut encoder = DataRowEncoder::new(vec![field].into());
-        encode_value(&mut encoder, &ColumnEncoding::new(&state, FieldFormat::Binary), &member, None, &sql::StatementClock::UTC).unwrap();
+        encode_value(&mut encoder, &ColumnEncoding::new(&state, FieldFormat::Binary, Default::default()), &member, None, &sql::StatementClock::UTC).unwrap();
         assert_eq!(encoder.take_row().data.as_ref(), b"\0\0\0\x03a,b");
 
         let opaque = SqlType::opaque(Oid(19000), -1, Oid::INVALID).unwrap();
@@ -814,7 +841,7 @@ mod tests {
             fields.push(FieldInfo::new(
                 i.to_string(), None, None, output_type(ty).unwrap().0, format,
             ));
-            codecs.push(ColumnEncoding::new(ty, format));
+            codecs.push(ColumnEncoding::new(ty, format, fields[i].format_options().clone()));
         }
         let mut encoder = DataRowEncoder::new(fields.into());
         for _ in 0..2 {

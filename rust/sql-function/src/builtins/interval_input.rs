@@ -253,9 +253,8 @@ fn postgres(text: &str, style: &str, range: SpanRange) -> Result<Interval> {
         _ => Second,
     };
     let mut tokens = text
-        .strip_prefix('@')
-        .unwrap_or(text)
-        .split_ascii_whitespace()
+        .split(|c: char| c.is_ascii_whitespace() || c == '@')
+        .filter(|part| !part.is_empty())
         .peekable();
     // SQL standard applies a single leading minus to the whole interval.
     // If later fields carry signs each field keeps its own.

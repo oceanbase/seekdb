@@ -869,7 +869,7 @@ fn convert_representation(
         | Oid::INT2_VECTOR_ARRAY
         | Oid::XID_ARRAY
         | Oid::OID_VECTOR_ARRAY
-        | Oid::TIMESTAMP_ARRAY
+        | Oid::TIMESTAMPTZ_ARRAY | Oid::INTERVAL_ARRAY | Oid::TIMESTAMP_ARRAY
         | Oid::INT2_ARRAY
         | Oid::OID_ARRAY
         | Oid::REGCLASS_ARRAY
@@ -887,12 +887,12 @@ fn convert_representation(
             } else {
                 target
             };
-            let mut array = if matches!(ty, Oid::TIMESTAMP_ARRAY | Oid::XID_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) {
+            let mut array = if matches!(ty, Oid::INTERVAL_ARRAY | Oid::TIMESTAMPTZ_ARRAY | Oid::TIMESTAMP_ARRAY | Oid::XID_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) {
                 let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?;
                 let mut items = Vec::new();
                 let mut failure = None;
                 let dimensions = Array::try_visit(&input, ty, |item| {
-                    match item.map(|raw| postgres_input(raw.to_owned(), element, -1)
+                    match item.map(|raw| input_value(context, raw.to_owned(), &element.sql_type())
                         .and_then(|number| postgres_text(&number, element))).transpose()
                     {
                         Ok(value) => { items.push(value); Some(()) }
