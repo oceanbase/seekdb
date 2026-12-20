@@ -326,6 +326,19 @@ fn join_tree<C: PlanCatalog>(
         inputs.push((*right, kind, conditions, exists));
         node = *left;
     }
+    // With statistics, hash the smaller side of a binary full join.
+    // The physical orientation never changes the SQL column layout.
+    let full_build = match (&node, inputs.as_slice()) {
+        (LogicalPlan::Scan { table: left, .. },
+         [(LogicalPlan::Scan { table: right, .. }, query::JoinKind::Full, _, _)])
+            if base == 0 && catalog.join_methods().hash => {
+            match (catalog.estimated_rows(left)?, catalog.estimated_rows(right)?) {
+                (None, None) => None,
+                (a, b) => Some(a.unwrap_or(f32::MAX) < b.unwrap_or(f32::MAX)),
+            }
+        }
+        _ => None,
+    };
     let mut slots = vec![Vec::new(); base];
     let outer = input(node, &slots, parents, catalog, parameters)?;
     if base != 0 { outer.append_columns(output_columns)?; }
@@ -410,7 +423,14 @@ fn join_tree<C: PlanCatalog>(
             .filter(|_| left_nulls.is_none()).find_map(|p| access::join_keys(p, relation));
         use executor::plan::JoinMethod;
         let methods = catalog.join_methods();
-        let mut method = None;
+        let mut method = full_build.and_then(|build_left| {
+            let (var, id) = conditions.iter().find_map(|p| access::join_equality(p, relation))?;
+            if var.column_type.sql_type.builtin() != Some(sql_types::Oid::INT4) { return None; }
+            let key = var.catalog_id()?.0;
+            let left = InputSlot(slots[0].iter().position(|n| *n == key)?);
+            let right = InputSlot(inner.slots.iter().position(|n| *n == id)?);
+            Some(JoinMethod::FullHash { left, right, build_left })
+        });
         if let (Inner::Table(handle), Some((outer_keys, key))) = (&inner.source, keys) {
             let outer_slots = outer_keys.iter().map(|outer_key| {
                 let pos = outer_key.relation.0;

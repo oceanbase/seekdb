@@ -1,0 +1,206 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Full joins must keep a match bit per build row, including duplicate keys.
+//! Preserve logical output positions independently of the physical build side.
+use crate::execute::{Pull, Run};
+use crate::memory::{row_bytes, MemoryBudget};
+use crate::{ExecContext, MemoryLimit, ReadInterruption};
+use scalar::{Error, InputSlot};
+use std::num::NonZeroUsize;
+use values::ScalarValue;
+
+type Row = Vec<ScalarValue>;
+
+/// Integer bucket chains shared by SELECT and MERGE. NULL keys cannot be
+/// probed and are visited in input order after draining non-NULL buckets.
+pub struct IntChains {
+    heads: Vec<Option<usize>>,
+    links: Vec<Option<usize>>,
+    first_null: Option<usize>,
+}
+
+impl IntChains {
+    fn buckets(rows: usize) -> usize {
+        rows.max(1024).next_power_of_two()
+    }
+
+    pub fn bytes(rows: usize) -> usize {
+        (Self::buckets(rows) + rows) * size_of::<Option<usize>>()
+    }
+
+    fn bucket(&self, key: i32) -> usize {
+        sql_types::postgres::hash_int4(key) as usize & (self.heads.len() - 1)
+    }
+
+    pub fn build(keys: impl ExactSizeIterator<Item = Option<i32>>) -> Self {
+        let mut index = Self {
+            heads: vec![None; Self::buckets(keys.len())],
+            links: Vec::with_capacity(keys.len()),
+            first_null: None,
+        };
+        let mut last_null = None;
+        for (i, key) in keys.enumerate() {
+            let link = match key {
+                Some(key) => {
+                    let bucket = index.bucket(key);
+                    index.heads[bucket].replace(i)
+                }
+                None => {
+                    if let Some(previous) = last_null.replace(i) {
+                        index.links[previous] = Some(i);
+                    } else {
+                        index.first_null = Some(i);
+                    }
+                    None
+                }
+            };
+            index.links.push(link);
+        }
+        index
+    }
+
+    pub fn first(&self, key: i32) -> Option<usize> {
+        self.heads[self.bucket(key)]
+    }
+    pub fn next(&self, index: usize) -> Option<usize> {
+        self.links[index]
+    }
+    pub fn order(&self) -> impl Iterator<Item = usize> + '_ {
+        self.heads
+            .iter()
+            .copied()
+            .chain([self.first_null])
+            .flat_map(|head| std::iter::successors(head, |&i| self.next(i)))
+    }
+}
+
+fn key(row: &[ScalarValue], slot: InputSlot) -> Result<Option<i32>, Error> {
+    Ok(row
+        .get(slot.0)
+        .ok_or(Error::MissingInput)?
+        .as_i64()?
+        .map(|v| v as i32))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn execute<E>(
+    left: &mut Pull<'_, E>,
+    mut right: impl FnMut() -> Result<Option<Row>, E>,
+    slots: (InputSlot, InputSlot),
+    widths: (usize, usize),
+    build_left: bool,
+    control: ExecContext<'_>,
+    budget: &MemoryBudget,
+    run: &mut Run<'_, E>,
+    mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
+) -> Result<(), E>
+where
+    E: From<Error> + From<MemoryLimit> + From<ReadInterruption>,
+{
+    let mut next_left = || match left(NonZeroUsize::MIN)? {
+        Some(mut rows) if rows.len() == 1 => Ok::<_, E>(rows.pop()),
+        None => Ok(None),
+        _ => Err(Error::InvalidRow.into()),
+    };
+    let (build_slot, probe_slot) = if build_left {
+        slots
+    } else {
+        (slots.1, slots.0)
+    };
+    let mut saved = budget.reserve();
+    let mut rows = Vec::new();
+    while let Some(row) = if build_left { next_left()? } else { right()? } {
+        control.check()?;
+        let old = rows.capacity();
+        rows.try_reserve(1).map_err(|_| MemoryLimit)?;
+        saved.grow((rows.capacity() - old) * size_of::<(Option<i32>, Row, bool)>())?;
+        saved.grow(row_bytes(&row))?;
+        rows.push((key(&row, build_slot)?, row, false));
+    }
+    saved.grow(IntChains::bytes(rows.len()))?;
+    let chains = IntChains::build(rows.iter().map(|r| r.0));
+    let mut drain = chains.order();
+    let mut held = budget.reserve();
+    let mut current = None;
+    let mut link = None;
+    let mut matched = false;
+    let mut draining = false;
+    let combine = |build: Option<&Row>, probe: Option<&Row>| {
+        let (l, r) = if build_left {
+            (build, probe)
+        } else {
+            (probe, build)
+        };
+        let mut out = Vec::with_capacity(widths.0 + widths.1);
+        if let Some(l) = l {
+            out.extend_from_slice(l);
+        } else {
+            out.resize(widths.0, ScalarValue::NULL);
+        }
+        if let Some(r) = r {
+            out.extend_from_slice(r);
+        } else {
+            out.resize(widths.0 + widths.1, ScalarValue::NULL);
+        }
+        out
+    };
+    run(&mut |limit| {
+        let mut batch = Vec::new();
+        while batch.len() < limit.get() {
+            control.check()?;
+            if draining {
+                let Some(i) = drain.next() else { break };
+                if !rows[i].2 {
+                    batch.push(combine(Some(&rows[i].1), None));
+                }
+                continue;
+            }
+            if current.is_none() {
+                let Some(row) = (if build_left { right()? } else { next_left()? }) else {
+                    draining = true;
+                    continue;
+                };
+                held.resize(row_bytes(&row))?;
+                let k = key(&row, probe_slot)?;
+                link = k.and_then(|n| chains.first(n));
+                current = Some((k, row));
+                matched = false;
+            }
+            let Some((k, probe)) = current.as_ref() else {
+                return Err(Error::InvalidRow.into());
+            };
+            if let Some(i) = link {
+                link = chains.next(i);
+                let (candidate, build, seen) = &mut rows[i];
+                if candidate != k {
+                    continue;
+                }
+                let row = combine(Some(build), Some(probe));
+                if accept(&row)? {
+                    *seen = true;
+                    matched = true;
+                    batch.push(row);
+                }
+            } else {
+                if !matched {
+                    batch.push(combine(None, Some(probe)));
+                }
+                current = None;
+                held.resize(0)?;
+            }
+        }
+        Ok((!batch.is_empty()).then_some(batch))
+    })
+}

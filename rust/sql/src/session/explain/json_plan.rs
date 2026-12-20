@@ -452,6 +452,12 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
             use executor::plan::JoinMethod;
             match node {
                 Join { method: JoinMethod::Hash { .. } | JoinMethod::RecordHash { .. }, .. } => "Hash Join",
+                Join { method: JoinMethod::FullHash { build_left, .. }, .. } => {
+                    if *build_left { children.reverse(); }
+                    let build = children.pop().ok_or_else(sql_error::invalid_row)?;
+                    children.push(json!({"Node Type": "Hash", "Plans": [build]}));
+                    "Hash Join"
+                }
                 Join { method: JoinMethod::Merge { .. }, .. } => "Merge Join",
                 _ => "Nested Loop",
             }
@@ -463,6 +469,9 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
         }
     };
     let mut plan = json!({"Node Type": kind});
+    if matches!(node, Join { method: executor::plan::JoinMethod::FullHash { .. }, .. }) {
+        plan["Join Type"] = json!("Full");
+    }
     if let SetOp { operator, hashed, .. } = node {
         plan["Strategy"] = json!(if *hashed { "Hashed" } else { "Sorted" });
         plan["Command"] = json!(operator.command());

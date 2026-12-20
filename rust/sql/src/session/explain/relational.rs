@@ -99,6 +99,7 @@ pub(super) enum Terms {
     Records(super::records::Records),
     FunctionScan { name: String, alias: String, output: String, call: String },
     Append(Vec<Range>),
+    FullHash { left: Range, right: Range, keys: [String; 2], filters: Vec<String> },
     Left {
         left: Range,
         right: Range,
@@ -218,6 +219,28 @@ impl Terms {
         let predicate = |p: &Predicate| term(&Expr::Predicate(Box::new(p.clone())), true);
         match q.relations.as_slice() {
             [l, r] => {
+                if let Source::Join { kind: query::JoinKind::Full, conditions, .. } = q.sources.single_root()? {
+                    if verbose || !q.filter.is_empty() { return None; }
+                    let mut keys = None;
+                    let mut filters = Vec::new();
+                    for p in conditions {
+                        if let Predicate::Compare {
+                            operator, left: a @ Expr::Column(query::ColumnRef::Column(x)),
+                            right: b @ Expr::Column(query::ColumnRef::Column(y)), ..
+                        } = p {
+                            if keys.is_none() && x.relation != y.relation
+                                && codegen::key_comparison(*operator) == Some(query::Comparison::Eq)
+                            {
+                                let mut pair = [term(a, true)?, term(b, true)?];
+                                if x.relation.0 != 0 { pair.swap(0, 1); }
+                                keys = Some(pair);
+                                continue;
+                            }
+                        }
+                        filters.push(predicate(p)?);
+                    }
+                    return Some(Self::FullHash { left: Range::new(l)?, right: Range::new(r)?, keys: keys?, filters });
+                }
                 let Source::Join {
                     kind: query::JoinKind::Left,
                     conditions,
@@ -542,6 +565,23 @@ impl Terms {
                     let scan = range.scan(access, base(input)?, false)?;
                     lines.push(format!("  ->  {scan}"));
                 }
+            }
+            Self::FullHash { left, right, mut keys, filters } => {
+                let Node::Join { outer, inner: Inner::Table(rhs),
+                    method: plan::JoinMethod::FullHash { build_left, .. }, .. } = node else { return None };
+                let mut scans = [left.scan(access, base(outer)?, false)?, right.scan(access, rhs, false)?];
+                if *build_left {
+                    keys.swap(0, 1);
+                    scans.swap(0, 1);
+                }
+                lines.push("Hash Full Join".into());
+                lines.push(format!("  Hash Cond: ({} = {})", keys[0], keys[1]));
+                if !filters.is_empty() {
+                    lines.push(format!("  Join Filter: {}", filters.join(" AND ")));
+                }
+                lines.push(format!("  ->  {}", scans[0]));
+                lines.push("  ->  Hash".into());
+                lines.push(format!("        ->  {}", scans[1]));
             }
             Self::Left {
                 left,

@@ -79,6 +79,8 @@ where
 }
 
 mod merge_join;
+mod full_hash;
+pub use full_hash::IntChains;
 mod nested_loop;
 
 #[cfg(test)]

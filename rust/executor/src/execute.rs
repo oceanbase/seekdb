@@ -599,6 +599,16 @@ fn instantiate_node<R: StatementReader>(
                     JoinMethod::NestedLoop { probe } => (storage, *probe),
                     JoinMethod::Hash { outer, inner } =>
                         (storage.with_lookup(reader, outer, *inner, control, memory)?, None),
+                    JoinMethod::FullHash { left, right, build_left } => {
+                        let (Some(width), crate::plan::JoinOutput::PreserveLeft { null_width }) =
+                            (condition.left_nulls, condition.output) else { return Err(R::invalid_row()) };
+                        let layout = storage.layout::<R>();
+                        let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;
+                        return crate::full_hash::execute(child, || cursor.advance()?.map(|row| {
+                            row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
+                        }).transpose(), (*left, *right), (width, null_width), *build_left, control, memory, run,
+                            |row| qualify(row, condition, params, eval, reader, control, memory));
+                    }
                     JoinMethod::RecordHash { outer, inner } =>
                         (storage.with_record_lookup::<R>(outer, *inner, control)?, None),
                     JoinMethod::Merge { outer, inner } => {

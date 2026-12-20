@@ -440,10 +440,9 @@ impl PairJoin {
         let null_target = vec![ScalarValue::NULL; self.target.table.codec().columns().len()];
         let null_source = vec![ScalarValue::NULL; self.source.table.codec().columns().len()];
         if self.hash {
-            let links = bucket_count(right.len()) + right.len();
             control.account_bytes(
                 &mut retained,
-                links * std::mem::size_of::<Option<usize>>() + right.len().div_ceil(8),
+                executor::IntChains::bytes(right.len()) + right.len() * size_of::<bool>(),
             )?;
         }
         let mut joined = 0;
@@ -496,20 +495,14 @@ impl PairJoin {
     }
 
     fn hash_join(&self, left: &[Keyed], right: &[Keyed], emit: &mut Emit<'_>) -> Result<()> {
-        let count = bucket_count(right.len());
-        let bucket = |n: i32| sql_types::postgres::hash_int4(n) as usize & (count - 1);
-        let mut heads = vec![None; count];
-        let mut next = Vec::with_capacity(right.len());
+        let chains = executor::IntChains::build(right.iter().map(|row| row.key));
         let mut used = vec![false; right.len()];
-        for (i, item) in right.iter().enumerate() {
-            next.push(item.key.and_then(|key| heads[bucket(key)].replace(i)));
-        }
         for item in left {
             let mut found = false;
             if let Some(key) = item.key {
-                let mut link = heads[bucket(key)];
+                let mut link = chains.first(key);
                 while let Some(i) = link {
-                    link = next[i];
+                    link = chains.next(i);
                     if right[i].key != Some(key) {
                         continue;
                     }
@@ -523,16 +516,10 @@ impl PairJoin {
             }
         }
         if self.preserve_inner {
-            for mut link in heads {
-                while let Some(i) = link {
-                    link = next[i];
-                    if !used[i] {
-                        emit(None, Some(&right[i]))?;
-                    }
+            for i in chains.order() {
+                if !used[i] {
+                    emit(None, Some(&right[i]))?;
                 }
-            }
-            for item in right.iter().filter(|r| r.key.is_none()) {
-                emit(None, Some(item))?;
             }
         }
         Ok(())
@@ -583,10 +570,6 @@ impl PairJoin {
         }
         Ok(consumed)
     }
-}
-
-fn bucket_count(rows: usize) -> usize {
-    rows.max(1024).next_power_of_two()
 }
 
 struct Keyed {

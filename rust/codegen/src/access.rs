@@ -298,7 +298,7 @@ pub(super) fn join_keys(condition: &Predicate, inner: RelationIndex) -> Option<(
     Some((keys, id))
 }
 
-fn join_equality(condition: &Predicate, inner: RelationIndex) -> Option<(Var, u64)> {
+pub(super) fn join_equality(condition: &Predicate, inner: RelationIndex) -> Option<(Var, u64)> {
     let Predicate::Compare {
         operator,
         left: Expr::Column(ColumnRef::Column(left)),
