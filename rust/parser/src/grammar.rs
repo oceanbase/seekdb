@@ -3739,7 +3739,7 @@ peg::parser! {
               kw("do") instead:(kw("instead") {true} / kw("also")? {false})
               item:(action:insert_rule_select() { (action, true) }
                 / action:(update() / insert() / delete()) { (action, false) })
-              output:(kw("returning") value:(star() / expr(0)) {value})? {?
+              output:(kw("returning") values:((star() / expr(0)) ++ ("," _)) {Node::new(Kind::ValueList, values)})? {?
                 let (action, select) = item;
                 let rewrite = instead && output.is_none() && action.kind == Kind::Update
                     && ((event == Kind::Delete && condition.is_none())
@@ -3751,7 +3751,7 @@ peg::parser! {
                 if event == Kind::Insert && output.is_none() && condition.is_none() {
                     // Complete NEW row and recursive rules have their own grammar.
                     if action.insert_value_rows().is_none_or(|mut rows| rows.any(|row|
-                        row.iter().any(|field| field.wildcard_path().is_some())))
+                        row.len() == 1 && row[0].wildcard_path().is_some()))
                         || action.simple_insert_target().is_some_and(|(table, _)| table.name.as_text() == view.last().unwrap().text.as_bytes()) {
                         return Err("row rule");
                     }

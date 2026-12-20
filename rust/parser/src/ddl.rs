@@ -2386,7 +2386,7 @@ impl Node {
             name: self.as_text(), view: TableNameSyntax::from_relation(view),
             replace: self.value & 8 != 0, select: self.value & 4 != 0, instead: self.value & 1 != 0, table_update: self.value & 2 != 0, action,
             condition: (condition.kind != Kind::Missing).then_some(condition),
-            output: (output.kind != Kind::Missing).then_some(output),
+            output: &output.children,
         })
     }
 
@@ -3228,5 +3228,5 @@ pub struct ViewRuleSyntax<'a> {
     pub instead: bool,
     pub action: &'a Node,
     pub condition: Option<&'a Node>,
-    pub output: Option<&'a Node>,
+    pub output: &'a [Node],
 }

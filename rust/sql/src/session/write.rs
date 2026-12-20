@@ -192,7 +192,7 @@ fn guard_query_records(query: &mut query::Query<'_>, depth: usize, versions: &[u
 /// hide rows that were just updated out of the view.
 fn returned_field(
     source: &query::RangeTableEntry<'_>, var: query::Var, stop: Option<catalog::Oid>,
-    rule: Option<&crate::write::RuleImage>,
+    rule: Option<&crate::write::RuleImage>, views: &[crate::write::WriteView],
 ) -> Option<query::Expr> {
     use query::{ColumnRef, Expr, RangeTableEntry};
     let RangeTableEntry::View { query, table } = source else {
@@ -203,6 +203,14 @@ fn returned_field(
     }
     let [base] = query.relations.as_slice() else { return None };
     let id = var.catalog_id()?.0;
+    if let Some(catalog::RuleOutput::Columns(ids)) = views.iter()
+        .find(|view| view.oid == table.id).and_then(|view| view.rule.as_ref()).map(|rule| &rule.output)
+    {
+        let mut child = var;
+        let dest = *ids.get(usize::try_from(id).ok()?.checked_sub(1)?)?;
+        child.identity = query::ColumnIdentity::Catalog(query::CatalogColumnId(dest));
+        return returned_field(base, child, stop, rule, views);
+    }
     // The right side of each SET reads OLD, never another SET expression.
     let assignment = rule.filter(|r| r.view == table.id)
         .and_then(|r| r.assignments.iter().find(|(column, _)| *column == id));
@@ -216,7 +224,7 @@ fn returned_field(
     field.substitute_columns(&mut |mut child, level| {
         let result = if level == 0 && child.relation.0 == 0 {
             child.relation = var.relation;
-            returned_field(input, child, stop, remaining)
+            returned_field(input, child, stop, remaining, views)
         } else { None };
         invalid |= result.is_none();
         result
@@ -253,6 +261,19 @@ impl Returning {
         missing_source: bool,
     ) -> error::Result<Self> {
         let kind = &target.kind;
+        if let Some(view) = target.views.iter().rev().find(|view| view.rule.as_ref()
+            .is_some_and(|rule| rule.instead && rule.output == catalog::RuleOutput::None))
+        {
+            let event = match kind {
+                crate::WriteKind::Insert => "INSERT",
+                crate::WriteKind::Update => "UPDATE",
+                crate::WriteKind::Delete => "DELETE",
+            };
+            let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                format!(r#"cannot perform {event} RETURNING on relation "{}""#, view.name));
+            report.hint = Some(format!("You need an unconditional ON {event} DO INSTEAD rule with a RETURNING clause."));
+            return Err(report.into());
+        }
         let (mut slots, stop): (Vec<_>, _) = match &target.table {
             ModifyTarget::Table(id) => (access.resolve(id)?.codec().columns().iter().map(|c| c.id).collect(), None),
             ModifyTarget::View(view) => (view.metadata.columns.iter().map(|c| c.id).collect(), Some(view.metadata.id)),
@@ -349,7 +370,7 @@ impl Returning {
                         return None;
                     }
                     let flag = presence(var.relation);
-                    let result = returned_field(source, var, stop, target.rule_image.as_deref());
+                    let result = returned_field(source, var, stop, target.rule_image.as_deref(), &target.views);
                     invalid |= result.is_none();
                     match flag {
                         Some(slot) if whole.is_none() => Some(guard_image(result?, slot)),

@@ -359,14 +359,26 @@ pub(crate) fn bind_view_action(
             let (_, names) = action.plain_values_target().ok_or_else(sql_error::unsupported)?;
             let mut rows = action.insert_value_rows().ok_or_else(sql_error::unsupported)?;
             let row = rows.next().ok_or_else(sql_error::unsupported)?;
-            if rows.next().is_some() || (!names.is_empty() && names.len() != row.len()) {
-                return Err(sql_error::unsupported());
+            if rows.next().is_some() { return Err(sql_error::unsupported()); }
+            let mut index = 0;
+            let mut append = |expr: &parser::Node| -> error::Result<()> {
+                let dest = if names.is_empty() { columns.columns.get(index).ok_or_else(sql_error::unsupported)? }
+                    else { column(names.get(index).ok_or_else(sql_error::unsupported)?)? };
+                index += 1;
+                assign(dest, expr)
+            };
+            for expr in row {
+                if matches!(expr.wildcard_path(), Some([name]) if name.as_text() == b"new") {
+                    for source in &schema.columns {
+                        let field = expr.wildcard_field(std::str::from_utf8(&source.name)?)
+                            .ok_or_else(sql_error::unsupported)?;
+                        append(&field)?;
+                    }
+                } else {
+                    append(expr)?;
+                }
             }
-            for (i, expr) in row.iter().enumerate() {
-                let dest = if names.is_empty() { columns.columns.get(i).ok_or_else(sql_error::unsupported)? }
-                    else { column(&names[i])? };
-                assign(dest, expr)?;
-            }
+            if !names.is_empty() && names.len() != index { return Err(sql_error::unsupported()); }
             None
         }
         Event::Update => {

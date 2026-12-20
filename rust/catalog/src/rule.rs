@@ -60,8 +60,20 @@ pub struct InsertField {
     pub default: Option<query::Expr>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum RuleOutput { None, Row, Old, New }
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RuleOutput<T = u64> { None, Row, Old, New, Columns(Vec<T>) }
+
+impl<T> RuleOutput<T> {
+    pub(crate) fn map_fields<U>(self, field: impl Fn(T) -> Result<U>) -> Result<RuleOutput<U>> {
+        Ok(match self {
+            Self::None => RuleOutput::None,
+            Self::Row => RuleOutput::Row,
+            Self::Old => RuleOutput::Old,
+            Self::New => RuleOutput::New,
+            Self::Columns(ids) => RuleOutput::Columns(ids.into_iter().map(field).collect::<Result<_>>()?),
+        })
+    }
+}
 
 /// A row-preserving view action. The key equates a destination attribute
 /// to an OLD attribute. Assignments are expressed over NEW.
@@ -83,7 +95,7 @@ pub(crate) struct StoredViewRule {
     pub key: Option<(i64, i64)>,
     pub attributes: Vec<i64>,
     pub values: Option<String>,
-    pub output: RuleOutput,
+    pub output: RuleOutput<i64>,
     pub exists_alias: Option<String>,
 }
 
@@ -137,6 +149,12 @@ impl StoredViewRule {
             assignments.push((field(num)?, expr));
         }
         let mut attributes = stored.attributes;
+        if let RuleOutput::Columns(output) = &stored.output {
+            for &id in output {
+                if !attributes.contains(&id) { attributes.push(id); }
+            }
+        }
+        let output = stored.output.map_fields(field)?;
         let key = if let Some((num, old)) = stored.key {
             if !attributes.contains(&num) { attributes.push(num); }
             Some((field(num)?, old.try_into()?))
@@ -151,7 +169,7 @@ impl StoredViewRule {
             if !deps.contains(&edge) { deps.push(edge); }
         }
         Ok((ViewRule { event, target: stored.target, instead: rule.is_instead != 0,
-            key, assignments, condition, output: stored.output, exists_alias: stored.exists_alias }, deps))
+            key, assignments, condition, output, exists_alias: stored.exists_alias }, deps))
     }
 }
 

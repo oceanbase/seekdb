@@ -136,7 +136,7 @@ impl Session {
             None => crate::rows::view_metadata(&table)?,
         };
         if !owner.is_view() && !rule.table_update && !rule.replace && !rule.instead && rule.condition.is_none()
-            && rule.output.is_none() && matches!(target.kind, WriteKind::Insert)
+            && rule.output.is_empty() && matches!(target.kind, WriteKind::Insert)
         {
             let source = owner.open()?.metadata();
             let image = catalog::TableName { schema: view.schema, table: "new" };
@@ -153,14 +153,52 @@ impl Session {
             WriteKind::Update => Event::Update,
             WriteKind::Delete => Event::Delete,
         };
-        let output = match rule.output {
-            None => RuleOutput::None,
-            Some(node) => match node.wildcard_path() {
-                Some([]) => RuleOutput::Row,
-                Some([name]) if name.as_text() == b"old" => RuleOutput::Old,
-                Some([name]) if name.as_text() == b"new" => RuleOutput::New,
-                _ => return Err(sql_error::unsupported()),
-            },
+        let image = match rule.output {
+            [node] => node.wildcard_path(),
+            _ => None,
+        };
+        let output = match image {
+            _ if rule.output.is_empty() => RuleOutput::None,
+            Some([name]) if name.as_text() == b"old" => RuleOutput::Old,
+            Some([name]) if name.as_text() == b"new" => RuleOutput::New,
+            _ => {
+                use sql_error::{Diagnostic, SqlState};
+                let mut fields = Vec::new();
+                for node in rule.output {
+                    match node.wildcard_path() {
+                        Some([]) => fields.extend(&columns.columns),
+                        Some([name]) if name.as_text() == dest.table.as_bytes() => fields.extend(&columns.columns),
+                        Some(_) => return Err(sql_error::unsupported()),
+                        None => {
+                            let path = node.column_path().ok_or_else(sql_error::unsupported)?;
+                            if path.len() > 1 && !matches!(path, [table, _] if table.as_text() == dest.table.as_bytes()) {
+                                return Err(sql_error::unsupported());
+                            }
+                            let name = path.last().ok_or_else(sql_error::unsupported)?.as_text();
+                            fields.push(columns.columns.iter().find(|col| col.name == name)
+                                .ok_or_else(|| sql_error::undefined_column(name))?);
+                        }
+                    }
+                }
+                for (i, (field, column)) in fields.iter().zip(&schema.columns).enumerate() {
+                    let actual = &field.column_type.sql_type;
+                    let required = &column.column_type.sql_type;
+                    if actual.oid() != required.oid() {
+                        let mut report = Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION,
+                            format!(r#"RETURNING list's entry {} has different type from column "{}""#,
+                                i + 1, std::str::from_utf8(&column.name)?));
+                        report.detail = Some(format!("RETURNING list entry has type {}, but column has type {}.",
+                            resolver.format_type(actual.oid(), None)?, resolver.format_type(required.oid(), None)?));
+                        return Err(report.into());
+                    }
+                }
+                if fields.len() != schema.columns.len() {
+                    let count = if fields.len() > schema.columns.len() { "many" } else { "few" };
+                    return Err(Diagnostic::error(SqlState::INVALID_OBJECT_DEFINITION,
+                        format!("RETURNING list has too {count} entries")).into());
+                }
+                RuleOutput::Columns(fields.into_iter().map(|column| column.id).collect())
+            }
         };
         let bind = |old: bool, expr: &parser::Node, usage| self.bind_row_expression(
             catalog::TableName { schema: view.schema, table: if old { "old" } else { "new" } },

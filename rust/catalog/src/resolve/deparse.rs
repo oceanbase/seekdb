@@ -154,8 +154,13 @@ impl<'s> Resolver<'s, '_> {
                 let image = match action.output {
                     RuleOutput::Old => "old", RuleOutput::New => "new", _ => relation.as_str(),
                 };
-                let columns = fields.iter().filter(|a| a.attisdropped == 0)
-                    .map(|a| format!("{image}.{}", quote(a.attname.clone()))).collect::<Vec<_>>();
+                let columns = if let RuleOutput::Columns(ids) = &action.output {
+                    ids.iter().map(|id| dest(*id).map(|name| format!("{image}.{name}")))
+                        .collect::<Result<Vec<_>>>()?
+                } else {
+                    fields.iter().filter(|a| a.attisdropped == 0)
+                        .map(|a| format!("{image}.{}", quote(a.attname.clone()))).collect()
+                };
                 sql.push_str(&format!("\n  RETURNING {}", columns.join(",\n    ")));
             }
             sql.push(';');

@@ -452,6 +452,13 @@ impl Node {
         matches!(node.kind, Kind::ExprList | Kind::ValueVector).then(|| crate::query::row_elements(node))
     }
 
+    /// Resolve one attribute of a qualified star, retaining its source span.
+    pub fn wildcard_field(&self, name: &str) -> Option<Self> {
+        let mut path = self.wildcard_path()?.iter().map(Self::copy_subtree).collect::<Vec<_>>();
+        path.push(Self::name(Name { text: name.into(), quoted: true, start: self.start, end: self.end }));
+        Some(Self::new(Kind::Column, path).at(self.start, self.end))
+    }
+
     pub fn wildcard_path(&self) -> Option<&[Self]> {
         match self.kind {
             Kind::Star => Some(&[]),
