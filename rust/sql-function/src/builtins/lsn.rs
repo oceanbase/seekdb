@@ -29,6 +29,7 @@ pub(crate) fn lsn_arithmetic(call: &FunctionCall<'_>) -> Result<ScalarValue, Fun
         return Ok(ScalarValue::decimal(Decimal::from_integer(difference))?);
     }
     let (base, delta) = match oid {
+        NUMERIC_PG_LSN => (0, call.value(0)?),
         PG_LSN_PLI | PG_LSN_MII => (position(0)?, call.value(1)?),
         NUMERIC_PL_PG_LSN => (position(1)?, call.value(0)?),
         _ => return Err(FunctionError::InvalidProgram),
@@ -43,6 +44,7 @@ pub(crate) fn lsn_arithmetic(call: &FunctionCall<'_>) -> Result<ScalarValue, Fun
     };
     if !offset.is_finite() {
         let message = match (offset.is_nan(), oid) {
+            (true, NUMERIC_PG_LSN) => "cannot convert NaN to pg_lsn",
             (true, PG_LSN_MII) => "cannot subtract NaN from pg_lsn",
             (true, _) => "cannot add NaN to pg_lsn",
             _ => "cannot convert infinity to pg_lsn",
@@ -56,7 +58,8 @@ pub(crate) fn lsn_arithmetic(call: &FunctionCall<'_>) -> Result<ScalarValue, Fun
         .and_then(|value| u64::try_from(value).ok())
         .ok_or_else(|| {
             report(
-                sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+                if oid == NUMERIC_PG_LSN { sql_error::SqlState::INVALID_PARAMETER_VALUE }
+                else { sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE },
                 "pg_lsn out of range",
             )
         })?;

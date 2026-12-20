@@ -1482,6 +1482,7 @@ macro_rules! builtin_procedures {
             INT8PL_INET = 2631: int8pl_inet(INT8, INET) -> INET, null Strict, Immutable, Always, declaration_only, operator 2638 "+";
             INETMI_INT8 = 2632: inetmi_int8(INET, INT8) -> INET, null Strict, Immutable, Always, declaration_only, operator 2639 "-";
             INETMI = 2633: inetmi(INET, INET) -> INT8, null Strict, Immutable, Always, declaration_only, operator 2640 "-";
+            NUMERIC_PG_LSN = 6103: pg_lsn(NUMERIC) -> PG_LSN, null Strict, Immutable, Propagate, scalar(lsn_arithmetic);
             PG_LSN_MI = 3237: pg_lsn_mi(PG_LSN, PG_LSN) -> NUMERIC, null Strict, Immutable, Always, scalar(lsn_arithmetic), operator 3228 "-";
             JSONB_DELETE_TEXT = 3302: jsonb_delete(JSONB, TEXT) -> JSONB, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbDeleteKey), operator 3285 "-";
             JSONB_DELETE_INT4 = 3303: jsonb_delete(JSONB, INT4) -> JSONB, null Strict, Immutable, Always, declaration_only, operator 3286 "-";
