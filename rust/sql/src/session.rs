@@ -1422,6 +1422,16 @@ impl Session {
         if isolation == tx.isolation() && read_only == tx.is_read_only() {
             return Ok(());
         }
+        if !read_only && tx.is_read_only() {
+            let reason = if self.settings.last_savepoint().is_some() {
+                Some("cannot set transaction read-write mode inside a read-only transaction")
+            } else if self.mode_fixed {
+                Some("transaction read-write mode must be set before any query")
+            } else { None };
+            if let Some(reason) = reason {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::ACTIVE_SQL_TRANSACTION, reason).into());
+            }
+        }
         let tightening = isolation == tx.isolation() && read_only && !tx.is_read_only();
         if (self.mode_fixed && !tightening) || !self.instance.engine().try_set_mode(tx, isolation, read_only)? {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
@@ -1558,7 +1568,7 @@ impl Session {
 
     fn transaction_mode(&self, tx: &Transaction) -> TransactionOverrides {
         TransactionOverrides {
-            isolation: Some(tx.isolation()), read_only: Some(tx.is_read_only()),
+            isolation: Some(tx.isolation()), read_only: Some(tx.top_level_read_only()),
             deferrable: Some(self.settings.boolean(Key::TransactionDeferrable)),
         }
     }

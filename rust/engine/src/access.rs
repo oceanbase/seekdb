@@ -114,6 +114,10 @@ impl Transaction {
         self.0.is_read_only()
     }
 
+    pub fn top_level_read_only(&self) -> bool {
+        self.0.top_level_read_only()
+    }
+
     pub fn deadline(&self) -> Option<Instant> {
         self.0.deadline()
     }

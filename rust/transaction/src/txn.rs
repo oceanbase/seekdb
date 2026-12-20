@@ -307,6 +307,8 @@ pub struct Transaction {
     id: TxId,
     isolation: Isolation,
     read_only: bool,
+    // A subtransaction can tighten access until its named boundary ends.
+    read_only_scope: AtomicU64,
     deadline: Option<Instant>,
     statement_deadline: Option<Instant>,
     lock_timeout: Option<std::time::Duration>,
@@ -393,7 +395,17 @@ impl Transaction {
     }
 
     pub fn is_read_only(&self) -> bool {
+        self.read_only || self.read_only_scope.load(Ordering::Relaxed) != u64::MAX
+    }
+
+    pub fn top_level_read_only(&self) -> bool {
         self.read_only
+    }
+
+    fn leave_read_only_scope(&self, boundary: u64) {
+        if self.read_only_scope.load(Ordering::Relaxed) >= boundary {
+            self.read_only_scope.store(u64::MAX, Ordering::Relaxed);
+        }
     }
 }
 
@@ -3936,6 +3948,7 @@ impl Engine {
             id,
             isolation,
             read_only,
+            read_only_scope: AtomicU64::new(u64::MAX),
             deadline,
             statement_deadline: None,
             lock_timeout: None,
@@ -3971,7 +3984,15 @@ impl Engine {
             return Err(Error::Finished);
         }
         let read = entry.read_state();
-        let tightening = isolation == tx.isolation && read_only && !tx.read_only;
+        let tightening = isolation == tx.isolation && read_only && !tx.is_read_only();
+        if tightening {
+            if let Some(boundary) = read.savepoints.as_ref().and_then(|points| {
+                points.boundaries.iter().rev().find_map(|(&id, entry)| entry.name.as_ref().map(|_| id))
+            }) {
+                tx.read_only_scope.store(boundary, Ordering::Relaxed);
+                return Ok(true);
+            }
+        }
         if !tightening && (entry.part != 0 || entry.current_sequence() != 0
             || read.reservation.is_some() || read.savepoints.is_some()
             || entry.workspace().effects.is_some()
@@ -4312,7 +4333,7 @@ impl Engine {
         &self, tx: &Transaction, statement: &Statement, target: WriteTarget, key: &[u8], mode: RowLockMode,
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.read_only { return Err(TxFailure::ReadOnly.into()); }
+        if tx.is_read_only() { return Err(TxFailure::ReadOnly.into()); }
         if key.is_empty() { return Err(Error::InvalidBatch); }
         let _operation = self.lock_write_operation(tx, None)?;
         let mut state = self.reader.state.write().unwrap();
@@ -4371,7 +4392,7 @@ impl Engine {
         mut new_locks: Option<&mut BTreeSet<RowLockKey>>,
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.read_only {
+        if tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
         }
         if keys.is_empty() || keys.iter().any(|key| key.is_empty()) {
@@ -4475,7 +4496,7 @@ impl Engine {
     ) -> Result<log::UndoRange> {
         let tablet = target.tablet;
         self.reader.check_owner(&tx.owner)?;
-        if tx.read_only {
+        if tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
         }
         self.pace_write(tablet)?;
@@ -4854,7 +4875,7 @@ impl Engine {
         effect: StorageEffect<&[u8]>,
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.read_only {
+        if tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
         }
         let _operation = self.lock_active_operation(tx)?;
@@ -4872,7 +4893,7 @@ impl Engine {
         merge: impl FnOnce(&[u8; N]) -> Option<[u8; N]>,
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.read_only {
+        if tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
         }
         if !matches!(kind, log::EffectKind::External(_)) {
@@ -5054,7 +5075,7 @@ impl Engine {
     /// Existing writers and row reservations conflict. Reads remain available.
     pub fn reserve_tablet_writes(&self, tx: &Transaction, tablets: &[TabletId]) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.read_only {
+        if tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
         }
         let _operation = self.lock_active_operation(tx)?;

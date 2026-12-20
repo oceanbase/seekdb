@@ -430,7 +430,7 @@ impl Engine {
         timeout: Duration,
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.read_only {
+        if tx.is_read_only() {
             return Err(TxFailure::ReadOnly.into());
         }
         let started = Instant::now();
@@ -666,7 +666,7 @@ impl Engine {
         timeout: Duration,
     ) -> Result<()> {
         self.reader.check_owner(&tx.owner)?;
-        if tx.read_only
+        if tx.is_read_only()
             && (durable.is_some()
                 || locks
                     .iter()

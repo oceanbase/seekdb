@@ -305,7 +305,9 @@ impl Engine {
                 .and_then(|points| points.named_point(name))
                 .ok_or(Error::Outcome(TxFailure::InvalidSavepoint))?
         };
-        self.rollback_to_locked(tx, index, false)
+        self.rollback_to_locked(tx, index, false)?;
+        tx.leave_read_only_scope(index);
+        Ok(())
     }
 
     pub fn release_savepoint_named(&self, tx: &Transaction, name: &[u8]) -> Result<()> {
@@ -326,6 +328,7 @@ impl Engine {
         points
             .boundaries
             .retain(|id, point| *id < index || point.name.is_none());
+        tx.leave_read_only_scope(index);
         Ok(())
     }
 
