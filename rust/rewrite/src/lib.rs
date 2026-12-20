@@ -20,6 +20,7 @@ mod generated;
 mod exists;
 mod lateral;
 mod derived;
+mod product;
 pub use generated::{expand_virtuals, expand_write};
 
 /// An inline view retains its physical output width. Do not evaluate an
@@ -120,6 +121,7 @@ pub fn query(block: &mut Query<'_>) {
     exists::lift(block);
     lateral::pull_up(block);
     derived::push_filters(block);
+    product::lift(block);
     // Simple integer equalities supply fixed grouping keys. As in the
     // planner's equivalence-class pass, append these implied restrictions
     // after the ordinary filters. Never move a call with observable effects.

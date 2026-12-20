@@ -354,3 +354,158 @@ pub(in crate::session::explain) fn describe(
             .collect(),
     )))
 }
+
+/// A startup condition can bypass the product entirely. The inner query
+/// feeds a buffered row set, with only the values retained by its projection.
+pub(in crate::session::explain) struct Product {
+    left: Range,
+    right: Range,
+    left_output: Vec<String>,
+    right_output: Vec<String>,
+    joined: Vec<String>,
+    filter: String,
+    output: Vec<String>,
+}
+
+impl Product {
+    pub(in crate::session::explain) fn capture(
+        resolver: catalog::Resolver<'_, '_>,
+        q: &Query<'_>,
+    ) -> Option<Self> {
+        let [outer @ Entry::Table(table), Entry::Derived {
+            query: inner,
+            lateral: false,
+            ..
+        }] = &q.relations[..]
+        else {
+            return None;
+        };
+        let [right @ Entry::Table(_)] = &inner.relations[..] else {
+            return None;
+        };
+        let [test @ query::Predicate::Compare {
+            left: a, right: b, ..
+        }] = &q.filter[..]
+        else {
+            return None;
+        };
+        if a.depends_on_row() || b.depends_on_row() || !inner.filter.is_empty() {
+            return None;
+        }
+        let outer_name = ident(outer.visible_name())?;
+        let left_output = resolver
+            .plan_attributes(table.id)
+            .ok()?
+            .into_iter()
+            .map(|n| format!("{outer_name}.{n}"))
+            .collect();
+        let right_output = inner
+            .projection
+            .iter()
+            .map(|t| {
+                if !matches!(t.expression, query::Expr::Column(_)) {
+                    return None;
+                }
+                resolver.plan_term(None, inner, &t.expression, true).ok()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut joined = Vec::new();
+        let mut output = Vec::new();
+        for target in &q.projection {
+            let e = &target.expression;
+            let label = resolver.expanded_plan_term(q, e, true).ok()?;
+            if e.depends_on_row() {
+                if !matches!(e, query::Expr::Column(_)) {
+                    return None;
+                }
+                if !joined.contains(&label) {
+                    joined.push(label.clone());
+                }
+            }
+            output.push(label);
+        }
+        let filter = resolver
+            .plan_term(
+                None,
+                q,
+                &query::Expr::Predicate(Box::new(test.clone())),
+                true,
+            )
+            .ok()?;
+        Some(Self {
+            left: Range::new(outer)?,
+            right: Range::new(right)?,
+            left_output,
+            right_output,
+            joined,
+            filter,
+            output,
+        })
+    }
+
+    pub(in crate::session::explain) fn render(
+        self,
+        access: &Access<'_>,
+        node: &Node,
+        verbose: bool,
+    ) -> Option<Vec<String>> {
+        let Node::Projection { input, .. } = node else {
+            return None;
+        };
+        let Node::Filter { input, predicates } = input.as_ref() else {
+            return None;
+        };
+        let [p] = predicates.as_slice() else {
+            return None;
+        };
+        if !scalar::startup_test(p) {
+            return None;
+        }
+        let Node::Join {
+            outer,
+            inner: Inner::Query(plan),
+            method: JoinMethod::NestedLoop { probe: None },
+            condition,
+        } = input.as_ref()
+        else {
+            return None;
+        };
+        if condition.lateral
+            || !condition.predicates.is_empty()
+            || !condition.on_probes.is_empty()
+            || condition.left_nulls.is_some()
+            || condition.output != executor::plan::JoinOutput::Matches
+            || !matches!(condition.reuse, executor::plan::InnerReuse::Scan)
+        {
+            return None;
+        }
+        let scan = |range: Range, node: &Node, output| {
+            let Node::Scan {
+                table,
+                access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+            } = node
+            else {
+                return None;
+            };
+            Some(Path::new(range.scan(access, table, verbose)?, output))
+        };
+        let Node::Projection { input, .. } = &plan.root else {
+            return None;
+        };
+        if plan.output.len() != self.right_output.len() {
+            return None;
+        }
+        let mut buffer = Path::new("Materialize".into(), self.right_output.clone());
+        buffer
+            .inputs
+            .push(scan(self.right, input, self.right_output)?);
+        let mut join = Path::new("Nested Loop".into(), self.joined);
+        join.inputs = vec![scan(self.left, outer, self.left_output)?, buffer];
+        let mut root = Path::new("Result".into(), self.output);
+        root.filter = Some(("One-Time Filter", self.filter));
+        root.inputs.push(join);
+        let mut lines = Vec::new();
+        root.render(&mut lines, "", verbose);
+        Some(lines)
+    }
+}

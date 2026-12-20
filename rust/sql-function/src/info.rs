@@ -74,6 +74,12 @@ impl Hash for FunctionInfo {
 impl FunctionInfo {
     pub fn oid(&self) -> Oid { self.description.function_oid }
 
+    pub fn is_comparison(&self) -> bool {
+        use sql_types::postgres::builtins::{operator, OperatorName};
+        self.description.operator_oid.and_then(operator)
+            .is_some_and(|op| matches!(op.name, OperatorName::Comparison(_)) && op.procedure.oid == self.oid())
+    }
+
     pub fn set_stored_input(&mut self) {
         self.stored_input = true;
     }

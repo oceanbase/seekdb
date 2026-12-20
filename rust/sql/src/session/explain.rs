@@ -86,10 +86,12 @@ pub(super) fn describe(
     let mut relational = None;
     let mut partial = None;
     let mut page = None;
+    let mut product = None;
     let plan = select::plan_observing_rewrite(resolver, analyzed, crate::select::ScanParameters::Execute(&[]), |expanded| {
         if !verbose { barrier = barrier_scan(resolver, expanded, true); }
         if verbose {
             page = relational::page::Labels::capture(resolver, expanded);
+            product = recursive::ordinary::Product::capture(resolver, expanded);
         }
         if !verbose {
             partial = relational::partial::Labels::capture(resolver, expanded);
@@ -100,6 +102,9 @@ pub(super) fn describe(
         }
         Ok(())
     })?;
+    if let Some(lines) = product.and_then(|p| p.render(access, plan.root(), verbose)) {
+        return Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()));
+    }
     if let Some(lines) = ordered.and_then(|labels| labels.render(access, plan.root(), None)) {
         return Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()));
     }

@@ -129,3 +129,17 @@ pub fn bind_filter_constants<'a>(
     }
     Ok(bound)
 }
+
+/// A comparison between execution constants can gate an entire input.
+/// Keep variable, volatile and scope-dependent expressions per row.
+pub fn startup_test(test: &PhysicalExpr) -> bool {
+    let fixed = |e: &PhysicalExpr| matches!(e.kind(),
+        Kind::Constant(_) | Kind::StatementTimestamp { .. } | Kind::Parameter { .. });
+    match test.kind() {
+        Kind::NativeCompare(_, _, a, b) => fixed(a) && fixed(b),
+        Kind::Call { arguments, function, volatility: Volatility::Immutable, .. } =>
+            function.row_function().is_none() && arguments.len() == 2
+                && function.is_comparison() && arguments.iter().all(|v| fixed(v)),
+        _ => false,
+    }
+}

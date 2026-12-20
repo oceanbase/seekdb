@@ -1096,8 +1096,16 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::MemoryLimit>>(
     open: impl FnOnce(&mut Run<'_, E>) -> Result<(), E>, run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     match node {
-        PhysicalNode::Filter { predicates, .. } => {
+        PhysicalNode::Filter { predicates, input } => {
             if let [predicate] = predicates.as_slice() {
+                if matches!(**input, PhysicalNode::Join { .. }) && scalar::startup_test(predicate) {
+                    check()?;
+                    return if predicate.evaluate_without_row(params, eval)?.truth().map_err(scalar::Error::from)? == scalar::Truth::True {
+                        open(run)
+                    } else {
+                        run(&mut |_| Ok(None))
+                    };
+                }
                 if let scalar::PhysicalExprKind::Constant(value) = predicate.kind() {
                     if value.truth().map_err(scalar::Error::from)? != scalar::Truth::True {
                         return run(&mut |_| Ok(None));
