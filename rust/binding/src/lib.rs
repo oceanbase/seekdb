@@ -31,6 +31,7 @@ mod expressions;
 pub use expressions::{bind_trigger_condition, bind_row_expression, bind_scalar_expression, bind_table_expression, ScalarUse};
 mod delete;
 mod grouping;
+mod outer_aggregate;
 pub mod index_expression;
 mod insert;
 mod load;
@@ -781,6 +782,11 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         } else {
             Cow::Borrowed(names.alias)
         };
+        // Preserve the scalar subquery's column name before assigning a
+        // correlated aggregate to its owning query level.
+        let expression = if context.catalog_types {
+            outer_aggregate::promote(expression, &mut state.subqueries.borrow_mut())
+        } else { expression };
         projection.push(TargetEntry {
             sql_type: context.projection_type(&expression),
             expression,
@@ -880,6 +886,9 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         if options.distinct && options.distinct_on == 0 {
             set::check_group_keys("DISTINCT", projection.iter().filter_map(|item| set::group_key_type(&item.expression)))?;
         }
+    }
+    if context.catalog_types && state.subqueries.borrow().iter().any(outer_aggregate::unresolved) {
+        return Ok(None);
     }
     let lock_targets = lock::check_targets(query, &from.scope, context)?;
     Ok(Some(Query {

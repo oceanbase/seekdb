@@ -329,6 +329,13 @@ impl<'sql> CallInput<'sql> {
                     }
                     order.push(key);
                 }
+                if context.catalog_types {
+                    if let Some(i) = arguments.iter().position(|v| v.has_aggregate(scope)) {
+                        let pos = self.arguments.get(i).and_then(OperandInput::call_offset);
+                        return Err(crate::diagnostic::locate(Diagnostic::error(SqlState::GROUPING_ERROR,
+                            "aggregate function calls cannot be nested").into(), pos));
+                    }
+                }
                 if !scope.query_aggregates
                     || !matches!(
                         location,
@@ -346,6 +353,9 @@ impl<'sql> CallInput<'sql> {
                 // An aggregate over outer fields alone belongs to a parent.
                 let inputs = || arguments.iter().chain(order.iter().map(|key| &key.expression));
                 let local = inputs().any(|value| scope.target(value).references_local_input());
+                let scalar_parent = matches!(location, ColumnScope::FieldList)
+                    && scope.query.and_then(|q| q.parent).is_some_and(|p|
+                        !p.lateral && matches!(p.location, ColumnScope::FieldList));
                 fn unsupported_input(expr: &Expr, local: bool) -> bool {
                     match expr {
                         Expr::OuterColumn { .. } => !local,
@@ -353,7 +363,7 @@ impl<'sql> CallInput<'sql> {
                         _ => expr.any_child(|child| unsupported_input(child, local)),
                     }
                 }
-                if inputs().any(|value| matches!(value, Expr::Row(_)) || unsupported_input(scope.target(value), local)) {
+                if inputs().any(|value| matches!(value, Expr::Row(_)) || unsupported_input(scope.target(value), local || scalar_parent)) {
                     return Ok(None);
                 }
                 if self.distinct {
@@ -376,10 +386,16 @@ impl<'sql> CallInput<'sql> {
                 let filter = if let Some(test) = &self.filter {
                     let Some(test) = test.bind(scope, context, argument_scope, catalog)? else { return Ok(None) };
                     if test.has_window(scope) {
-                            return Err(crate::diagnostic::window("window functions are not allowed in FILTER"));
-                        }
-                        if test.has_aggregate(scope) {
-                        return Err(crate::diagnostic::grouping());
+                        return Err(crate::diagnostic::window("window functions are not allowed in FILTER"));
+                    }
+                    if test.has_aggregate(scope) {
+                        let message = if test.references_local_input() || !test.references_outer() {
+                            "aggregate functions are not allowed in FILTER"
+                        } else {
+                            "aggregate function calls cannot be nested"
+                        };
+                        return Err(Diagnostic::error(SqlState::GROUPING_ERROR, message)
+                            .at_offset(self.filter_offset).into());
                     }
                     Some(crate::boolean::coerce(builtins, test, "FILTER", self.filter_offset)?)
                 } else { None };
