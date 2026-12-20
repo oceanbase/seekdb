@@ -139,7 +139,7 @@ impl Resolver<'_, '_> {
             }
             SqlType::enum_array(oid, self.reader.named_enum(row.typelem)?)
         } else if row.typelem != Oid::INVALID
-            && self.reader.require::<TypeDefinition>(row.typelem)?.typtype == "c"
+            && self.is_record_element(row.typelem)?
         {
             if typmod != -1 || collation != Oid::INVALID {
                 return Err(Error::InvalidCatalog);
@@ -157,6 +157,16 @@ impl Resolver<'_, '_> {
             SqlType::opaque(oid, typmod, collation)
         };
         ty.ok_or(Error::InvalidCatalog)
+    }
+
+    fn is_record_element(self, oid: Oid) -> Result<bool> {
+        let element = self.reader.require::<TypeDefinition>(oid)?;
+        if element.typtype != "d" {
+            return Ok(element.typtype == "c");
+        }
+        let chain = self.reader.domain_chain(element)?;
+        let base = chain.last().ok_or(Error::InvalidCatalog)?.typbasetype;
+        Ok(self.reader.require::<TypeDefinition>(base)?.typtype == "c")
     }
 
     pub fn with_collation(self, source: &SqlType, oid: Oid) -> Result<SqlType> {

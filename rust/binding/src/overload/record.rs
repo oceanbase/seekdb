@@ -117,6 +117,7 @@ pub(super) fn array(
     let array = sql_types::postgres::Array::parse(input, Oid::TEXT_ARRAY)
         .ok_or_else(|| Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, "malformed array literal"))?;
     if array.lower() != 1 || array.dimensions.len() > 1 { return Err(sql_error::unsupported()); }
+    let record = catalog.domain_type(element)?.map_or(element, |ty| ty.base_type().oid());
     let mut fields = Vec::with_capacity(array.elements.len());
     for text in array.elements {
         let expr = match text {
@@ -127,7 +128,7 @@ pub(super) fn array(
                 form: LiteralForm::Text,
             })),
         };
-        fields.push(cast(catalog, expr, element, Coercion::Explicit)?);
+        fields.push(cast(catalog, expr, record, Coercion::Explicit)?);
     }
     Ok(Expr::Call {
         sql: None, function: Function::ArrayConstructor, operands: fields.into(),
