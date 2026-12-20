@@ -44,7 +44,7 @@ impl Expansion {
                 let rows = expr.evaluate_set_with_values(&input, params, eval)?;
                 // A function scan exposes each column separately. In a
                 // target list each row occupies a single composite slot.
-                let ty = expr.result_type();
+                let ty = expr.result_type().base_type();
                 let fields = if ty.is_composite() {
                     Some(eval.functions.services.composite_types(ty.oid())?)
                 } else {
