@@ -2401,11 +2401,11 @@ peg::parser! {
               parameters:("(" _ values:(type_modifier() ++ ("," _)) ")" _ { values })?
               zone:(enabled(target.0.is_none() && matches!(target.1.as_str(), "time" | "timestamp"))
                     z:pg_time_zone() { z })?
-              array:("[" _ type_size()? "]" _)* {
+              array:(kw("array") ("[" _ type_size() "]" _)? { true } / dims:("[" _ type_size()? "]" _)* { !dims.is_empty() }) {
                 let (schema, mut name) = target;
                 if zone == Some(true) { name.push_str("tz"); }
                 PostgresTypeName { schema: schema.map(|s| s.text), name,
-                    modifiers: parameters.unwrap_or_default(), array: !array.is_empty() }
+                    modifiers: parameters.unwrap_or_default(), array }
             }
         rule interval_range() -> Node
             = start:position!() range:(
@@ -2433,10 +2433,11 @@ peg::parser! {
                 v:(numeric_modifier() ++ ("," _)) { v } / v:(type_size() ++ ("," _)) { v }) ")" _ { values })?
               interval:(enabled(mode.postgres && target.1=="interval" && parameters.is_none()) r:interval_range() { r })?
               zone:(enabled(target.0.is_none() && matches!(target.1.as_str(),"time"|"timestamp")) z:pg_time_zone() { z })?
-              array:(enabled(mode.postgres) "[" _ type_size()? "]" _)* end:position!() {
+              rank:(enabled(mode.postgres) kw("array") ("[" _ type_size() "]" _)? { 1 }
+                   / dims:(enabled(mode.postgres) "[" _ type_size()? "]" _)* { dims.len() }) end:position!() {
                 let (schema, name) = target;
                 let name = if zone==Some(true) { format!("{name}tz") } else { name };
-                let name = if array.is_empty() { name } else {
+                let name = if rank == 0 { name } else {
                     match name.as_str() {
                         "char" => "_bpchar".into(),
                         "\"char\"" => "_char".into(),
@@ -2446,7 +2447,7 @@ peg::parser! {
                 let mut children = parameters.unwrap_or_default();
                 children.extend(interval);
                 if let Some(schema) = schema { children.insert(0, Node::name(schema)); }
-                Node::new(Kind::CastType,children).text(name).value(array.len() as u64).at(start,end)
+                Node::new(Kind::CastType,children).text(name).value(rank as u64).at(start,end)
             }
         rule pg_type_alias() -> String
             = (kw("smallint") { "int2".into() } / (kw("int") / kw("integer")) { "int4".into() }
@@ -2529,7 +2530,8 @@ peg::parser! {
                 }
                 / kw("sparsevector") { Node::new(Kind::CollectionType,vec![]).value(3).at(start,start+12) }
                 / scalar_type()
-            ) dimensions:("[" _ "]" end:position!() _ { end })* {?
+            ) dimensions:(enabled(mode.postgres) kw("array") ("[" _ type_size() "]" _)? end:position!() { vec![end] }
+                / dims:("[" _ (enabled(mode.postgres) type_size())? "]" end:position!() _ { end })* { dims }) {?
                 dimensions.into_iter().try_fold(value,|value,end| Node::new(Kind::CollectionType,vec![value]).expression(start,end))
             }
         // Preserve the identifier separately from the storage declaration.

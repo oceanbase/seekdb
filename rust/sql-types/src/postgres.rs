@@ -274,6 +274,10 @@ types! {
     BOOL_ARRAY = 1000, "_bool", -1;
     CHAR_ARRAY = 1002, "_char", -1;
     NAME_ARRAY = 1003, "_name", -1;
+    INT2_VECTOR_ARRAY = 1006, "_int2vector", -1;
+    XID_ARRAY = 1011, "_xid", -1;
+    OID_VECTOR_ARRAY = 1013, "_oidvector", -1;
+    TIMESTAMP_ARRAY = 1115, "_timestamp", -1;
     INT2_ARRAY = 1005, "_int2", -1;
     INT4_ARRAY = 1007, "_int4", -1;
     TEXT_ARRAY = 1009, "_text", -1;
@@ -507,6 +511,10 @@ impl Oid {
             Self::INT2 => "smallint",
             Self::INT4 => "integer",
             Self::INT8 => "bigint",
+            Self::INT2_VECTOR_ARRAY => "int2vector[]",
+            Self::XID_ARRAY => "xid[]",
+            Self::OID_VECTOR_ARRAY => "oidvector[]",
+            Self::TIMESTAMP_ARRAY => "timestamp without time zone[]",
             Self::INT2_ARRAY => "smallint[]",
             Self::BOOL_ARRAY => "boolean[]",
             Self::NUMERIC_ARRAY => "numeric[]",
@@ -559,6 +567,10 @@ impl Oid {
             Self::INT2_VECTOR
             | Self::OID_VECTOR
             | Self::INET_ARRAY | Self::CIDR_ARRAY | Self::INT4_ARRAY | Self::INT8_ARRAY | Self::UUID_ARRAY | Self::FLOAT4_ARRAY | Self::FLOAT8_ARRAY
+            | Self::INT2_VECTOR_ARRAY
+            | Self::XID_ARRAY
+            | Self::OID_VECTOR_ARRAY
+            | Self::TIMESTAMP_ARRAY
             | Self::INT2_ARRAY
             | Self::BOOL_ARRAY | Self::NUMERIC_ARRAY | Self::OID_ARRAY | Self::REGCLASS_ARRAY | Self::REGTYPE_ARRAY
             | Self::CHAR_ARRAY

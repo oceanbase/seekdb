@@ -902,7 +902,7 @@ pub fn declared_type_name(target: &Node) -> Option<(Option<&str>, &str)> {
     // exists in a schema ahead of pg_catalog.
     let canonical = match target.text.as_str() {
         "date" => "date", "time" => "time", "timestamp" => "timestamp", "float" => "float4", "double" => "float8",
-        "smallint" => "int2", "int" => "int4", "bigint" => "int8",
+        "smallint" => "int2", "int" => "int4", "bigint" => "int8", "decimal" => "numeric",
         "bool" | "boolean" => "bool", "char" => "bpchar",
         "varchar" => "varchar", "text" => "text",
         "bit" => "bit", "varbit" => "varbit",

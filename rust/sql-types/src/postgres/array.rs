@@ -27,10 +27,18 @@ impl Oid {
         }
     }
 
+    pub fn is_true_array(self) -> bool {
+        self.array_element().is_some() && !matches!(self, Self::INT2_VECTOR | Self::OID_VECTOR)
+    }
+
     pub fn array_element(self) -> Option<Self> {
         Some(match self {
             Self::BOOL_ARRAY => Self::BOOL,
             Self::NUMERIC_ARRAY => Self::NUMERIC,
+            Self::INT2_VECTOR_ARRAY => Self::INT2_VECTOR,
+            Self::XID_ARRAY => Self::XID,
+            Self::OID_VECTOR_ARRAY => Self::OID_VECTOR,
+            Self::TIMESTAMP_ARRAY => Self::TIMESTAMP,
             Self::INT2_ARRAY | Self::INT2_VECTOR => Self::INT2,
             Self::INT4_ARRAY => Self::INT4,
             Self::INT4_RANGE_ARRAY => Self::INT4_RANGE,
@@ -285,6 +293,7 @@ impl Array {
 
 fn normalize(s: &str, element: Oid) -> Option<String> {
     Some(match element {
+        Oid::INT2_VECTOR | Oid::OID_VECTOR => super::integer::vector(s, element.array_element()?).ok()?,
         Oid::INET | Oid::CIDR => super::Network::parse(s, element == Oid::CIDR)?.to_string(),
         Oid::FLOAT4 => super::FloatText(s.trim().parse::<f32>().ok()?).to_string(),
         Oid::FLOAT8 => super::FloatText(s.trim().parse::<f64>().ok()?).to_string(),

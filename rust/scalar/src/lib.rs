@@ -1469,7 +1469,7 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::Field { input, slot, ty } => record::field(child(input)?, *slot, ty.clone()),
             PhysicalExprKind::Array { inputs, element } => {
-                if element.array_element().is_some() {
+                if element.is_true_array() {
                     use sql_types::postgres::{Array, ArrayDimension};
                     let mut elements = Vec::new();
                     let mut dimensions = Vec::new();

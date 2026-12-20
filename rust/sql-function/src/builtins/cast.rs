@@ -845,6 +845,10 @@ fn convert_representation(
         | Oid::UUID_ARRAY
         | Oid::TID_ARRAY
         | Oid::CHAR_ARRAY
+        | Oid::INT2_VECTOR_ARRAY
+        | Oid::XID_ARRAY
+        | Oid::OID_VECTOR_ARRAY
+        | Oid::TIMESTAMP_ARRAY
         | Oid::INT2_ARRAY
         | Oid::OID_ARRAY
         | Oid::REGCLASS_ARRAY
@@ -862,7 +866,7 @@ fn convert_representation(
             } else {
                 target
             };
-            let mut array = if matches!(ty, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) {
+            let mut array = if matches!(ty, Oid::TIMESTAMP_ARRAY | Oid::XID_ARRAY | Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) {
                 let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?;
                 let mut items = Vec::new();
                 let mut failure = None;
