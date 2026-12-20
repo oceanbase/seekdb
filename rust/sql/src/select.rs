@@ -704,6 +704,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     let mut bound = bound?.ok_or_else(sql_error::unsupported)?;
     checks.enforce(&bound)?;
     if matches!(purpose, SelectPurpose::Execute(_)) {
+        values_array::fold(&mut bound);
         if let [source] = &mut bound.relations[..] {
             if let Some(derived) = inline::expand(resolver, settings, source) {
                 *source = derived;
@@ -893,6 +894,7 @@ fn order_view_filters(
 }
 
 mod set_inputs;
+mod values_array;
 
 /// A non-null constant or a local NOT NULL column contributes exactly
 /// one row. Don't discard computations, outer references, join-nullable

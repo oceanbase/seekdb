@@ -492,6 +492,15 @@ fn filter(
             }
             Ok(format!("({} {} {rhs})", expression(left)?, operator.operation().ok_or_else(sql_error::unsupported)?.symbol()))
         }
+        Predicate::Truth(Expr::Call {function:Function::ArrayComparison { procedure, all }, operands,..})
+            if matches!(operands.get(1), Some(Expr::Literal(l)) if l.return_type.oid().is_true_array()) => {
+            let op = procedure.operator.and_then(sql_types::postgres::builtins::operator)
+                .ok_or_else(sql_error::unsupported)?;
+            let q = if *all { "ALL" } else { "ANY" };
+            let subject = resolver.plan_term(None, query, &operands[0], false)?;
+            let ty = resolver.format_type(operands[1].return_type().oid(), None)?;
+            Ok(format!("({subject} {} {q} ({}::{ty}))", op.name.symbol(), expression(&operands[1])?))
+        }
         Predicate::Truth(Expr::Call {function,operands,..}) if operands.len()==2
             && operands[0].sql_type().is_some_and(|t|t.is_composite()) => {
             let (procedure,quantifier) = match function {

@@ -1,0 +1,131 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Evaluate an immutable one-column VALUES input once. Keep its resolved
+//! comparison procedure, including cross-type operators and SQL NULLs.
+use query::{ComparisonOperator, Expr, Function, Literal, LiteralForm, Predicate, Query, SetInput};
+use sql_types::Oid;
+
+fn cells(child: &Query<'_>) -> Option<Vec<Expr>> {
+    if !child.options.values_list
+        || child.projection.len() != 1
+        || child.limit.is_some()
+        || !child.order.is_empty()
+        || !child.common_tables.is_empty()
+        || !child.subqueries.is_empty()
+        || !child.filter.is_empty()
+        || child.lock.is_some()
+        || !child.relations.is_empty()
+    {
+        return None;
+    }
+    match &child.set.as_ref()?.input {
+        SetInput::Values { rows, .. } => Some(rows.clone()),
+        SetInput::Compound(branches) => branches
+            .iter()
+            .map(|b| {
+                let q = &b.query;
+                if !q.relations.is_empty()
+                    || !q.subqueries.is_empty()
+                    || q.set.is_some()
+                    || !q.filter.is_empty()
+                    || q.grouping.is_some()
+                    || q.limit.is_some()
+                    || !q.order.is_empty()
+                    || !q.common_tables.is_empty()
+                {
+                    return None;
+                }
+                let [value] = q.projection.as_slice() else {
+                    return None;
+                };
+                Some(value.expression.clone())
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
+pub(super) fn fold(q: &mut Query<'_>) -> Option<()> {
+    let [child] = q.subqueries.as_slice() else {
+        return None;
+    };
+    let [Predicate::Compare {
+        left,
+        operator: ComparisonOperator::Catalog(procedure),
+        right: Expr::Quantified { query, any },
+        ..
+    }] = q.filter.as_slice()
+    else {
+        return None;
+    };
+    let Expr::Subquery {
+        index: 0,
+        width: 1,
+        return_type: Some(ty),
+        ..
+    } = query.as_ref()
+    else {
+        return None;
+    };
+    let element = ty.builtin()?;
+    if !matches!(
+        element,
+        Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::FLOAT4 | Oid::FLOAT8 | Oid::TEXT | Oid::NAME
+    ) || left.is_volatile()
+        || procedure.operator.is_none()
+    {
+        return None;
+    }
+    let items = cells(child)?;
+    if items.is_empty()
+        || items.iter().any(|e| {
+            e.references_outer()
+                || e.contains_set_returning_call()
+                || e.contains_aggregate()
+                || e.contains_window()
+                || e.uses_parameter()
+                || e.depends_on_row()
+        })
+    {
+        return None;
+    }
+    let return_type = element.array_type()?.sql_type();
+    let array = Expr::Call {
+        function: Function::ArrayConstructor,
+        operands: items.into(),
+        return_type: return_type.clone(),
+        nullable: false,
+        sql: None,
+    };
+    let bytes = super::constant_value(&array)?.into_bytes().ok()?;
+    let literal = Expr::Literal(Box::new(Literal {
+        bytes: bytes.to_vec().into_boxed_slice(),
+        return_type,
+        form: LiteralForm::Text,
+    }));
+    let test = Expr::Call {
+        function: Function::ArrayComparison {
+            procedure: *procedure,
+            all: !*any,
+        },
+        operands: vec![left.clone(), literal].into(),
+        return_type: Oid::BOOL.sql_type(),
+        nullable: true,
+        sql: None,
+    };
+    q.filter[0] = Predicate::Truth(test);
+    q.subqueries.clear();
+    Some(())
+}

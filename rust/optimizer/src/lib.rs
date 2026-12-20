@@ -758,7 +758,6 @@ fn simple_subquery(child: &Query<'_>) -> bool {
 fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupported> {
     use query::Predicate;
     let [mut child] = std::mem::take(&mut query.subqueries).try_into().map_err(|_| Unsupported)?;
-    let set = child.set.take();
     // A flat scan can apply correlated predicates to each outer row. A
     // standalone join or ordered batch must instead produce its own rows
     // once, with locking and limits applied before the comparison.
@@ -769,10 +768,10 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
         && child.projection.first().is_some_and(|t| !matches!(t.expression, Expr::Column(_))
             && !t.expression.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable))
         && independent_probe(&child, 0);
-    let projected = set.is_none() && (computed_key || child.relations.len() > 1 || !simple_subquery(&child));
-    if projected {
-        if !independent_probe(&child, 0) { return Err(Unsupported); }
-    } else if !simple_subquery(&child) {
+    // Keep set operations attached through the independence check. Their
+    // ORDER BY and LIMIT apply to the set before probing its output slots.
+    let projected = computed_key || child.relations.len() > 1 || !simple_subquery(&child);
+    if projected && !independent_probe(&child, 0) {
         return Err(Unsupported);
     }
     let mut test = None;
@@ -840,8 +839,7 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
     }
     query.filter = remaining;
     let predicates = if projected { Vec::new() } else { std::mem::take(&mut child.filter) };
-    let inner = if projected || set.is_some() {
-        child.set = set;
+    let inner = if projected {
         LogicalPlan::Inline {
             lateral: false,
             input: Box::new(optimize_block(child, false)?),

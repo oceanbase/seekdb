@@ -86,6 +86,8 @@ impl Expr {
             | Self::Window(_) => self.try_return_type().cloned(),
             Self::Literal(literal) => Some(match literal.form {
                 LiteralForm::Temporal | LiteralForm::EnumMember(_) | LiteralForm::EnumArray => literal.return_type.clone(),
+                // Folded array constants carry their resolved element type in text format.
+                LiteralForm::Text if literal.return_type.oid().is_true_array() => literal.return_type.clone(),
                 LiteralForm::Text => Oid::TEXT.sql_type(),
                 LiteralForm::Hex => Oid::BYTEA.sql_type(),
                 LiteralForm::Bit => Oid::BIT.sql_type(),
