@@ -139,9 +139,11 @@ fn image_flag(slot: usize) -> query::Expr {
     query::Expr::Column(query::ColumnRef::Column(flag))
 }
 
-fn guard_image(expr: query::Expr, slot: usize) -> query::Expr {
+fn guard_image(expr: query::Expr, slot: usize, return_type: sql_types::SqlType) -> query::Expr {
     query::Expr::Call {
-        function: query::Function::NullExtend, sql: None, return_type: expr.return_type().clone(),
+        // The projected view column has already resolved an untyped
+        // literal to its exposed SQL type. Preserve that contract here.
+        function: query::Function::NullExtend, sql: None, return_type,
         operands: Box::new([image_flag(slot), expr]), nullable: true,
     }
 }
@@ -387,11 +389,11 @@ impl Returning {
                     if level != 0 || (var.relation.0 != 0 && version(source.visible_name()).is_none()) {
                         return None;
                     }
-                    let flag = presence(var.relation);
+                    let flag = presence(var.relation).map(|slot| (slot, var.column_type.sql_type.clone()));
                     let result = returned_field(source, var, stop, target.rule_image.as_deref(), &target.views);
                     invalid |= result.is_none();
                     match flag {
-                        Some(slot) if whole.is_none() => Some(guard_image(result?, slot)),
+                        Some((slot, ty)) if whole.is_none() => Some(guard_image(result?, slot, ty)),
                         _ => result,
                     }
                 });
