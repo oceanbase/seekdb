@@ -364,6 +364,10 @@ impl Resolver<'_, '_> {
             .collect())
     }
 
+    pub fn routine_strict(self, oid: Oid) -> Result<bool> {
+        Ok(self.reader.require::<Proc>(oid)?.proisstrict != 0)
+    }
+
     pub fn routine_parallel_safe(self, oid: Oid) -> Result<bool> {
         Ok(self.reader.require::<Proc>(oid)?.proparallel == "s")
     }
@@ -529,6 +533,8 @@ impl Resolver<'_, '_> {
                     };
                     format!("{kind} {}", relation(id)?)
                 }
+                class if class == Proc::DEF.oid =>
+                    format!("function {}", self.object_name(Oid::REGPROCEDURE, id)?),
                 class if class == Trigger::DEF.oid => {
                     let trigger = self.reader.require::<Trigger>(id)?;
                     format!("trigger {} on table {}", identifier::quote(trigger.tgname), relation(trigger.tgrelid)?)

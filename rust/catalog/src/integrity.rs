@@ -781,7 +781,11 @@ impl Reader<'_> {
                 p.trigger_program()?;
             } else {
                 let address = Address::procedure(p.oid);
-                let (_, refs) = self.resolver().function_definition(p)?;
+                let refs = if p.prokind == sql_types::postgres::routines::ProcedureKind::Aggregate {
+                    self.require::<Aggregate>(p.oid)?.references(&p)?
+                } else {
+                    self.resolver().function_definition(p)?.1
+                };
                 for dependency in DependencyEdge::references(address, &refs, None)? {
                     ensure(edges.remove(&dependency))?;
                 }

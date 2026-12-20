@@ -3798,15 +3798,16 @@ peg::parser! {
               / kw("dictionary") { "dictionary" }) { name.into() }
         rule support_kind() -> String
             = text_search_kind() / kw("conversion") { "conversion".into() }
-        rule legacy_aggregate_option() -> Node
-            = key:(kw("basetype") { "basetype" } / kw("stype") { "stype" }) "=" _ value:data_type() {
+        rule aggregate_option() -> Node
+            = key:(kw("basetype") { "basetype" } / kw("stype") { "stype" } / kw("mstype") { "mstype" }) "=" _ value:data_type() {
                 Node::new(Kind::PgRelationOption, vec![value]).text(key.into())
             }
-            / key:(kw("sfunc") { "sfunc" } / kw("finalfunc") { "finalfunc" }) "=" _ name:expression_name() {?
+            / key:(kw("sfunc") { "sfunc" } / kw("finalfunc") { "finalfunc" }
+                 / kw("msfunc") { "msfunc" } / kw("minvfunc") { "minvfunc" } / kw("mfinalfunc") { "mfinalfunc" }) "=" _ name:expression_name() {?
                 Ok(Node::new(Kind::PgRelationOption, vec![Node::relation(name)?]).text(key.into()))
             }
-            / kw("initcond") "=" _ seed:string() {
-                Node::new(Kind::PgRelationOption, vec![seed]).text("initcond".into())
+            / key:(kw("initcond") { "initcond" } / kw("minitcond") { "minitcond" }) "=" _ seed:string() {
+                Node::new(Kind::PgRelationOption, vec![seed]).text(key.into())
             }
         rule support_option() -> Node
             = name:qualified_ident() "=" _ target:relation_name() {?
@@ -3838,8 +3839,12 @@ peg::parser! {
             / kw("values") "(" _ kw("new") "." _ "*" _ ")" _
         rule ddl() -> Node
             = enabled(mode.postgres) kw("create") kw("aggregate") name:expression_name()
-              "(" _ options:(legacy_aggregate_option() ++ ("," _)) ")" _ {?
+              input:("(" _ ty:data_type() ")" _ {ty})?
+              "(" _ options:(aggregate_option() ++ ("," _)) ")" _ {?
                 let mut args = vec![Node::relation(name)?];
+                if let Some(ty) = input {
+                    args.push(Node::new(Kind::PgRelationOption, vec![ty]).text("basetype".into()));
+                }
                 args.extend(options);
                 Ok(Node::new(Kind::PgSupportCreate, args).text("aggregate".into()))
             }

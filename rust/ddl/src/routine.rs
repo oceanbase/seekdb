@@ -78,6 +78,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
+    pub fn create_aggregate(&self, name: TableName<'_>, spec: catalog::AggregateSpec) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.stage_aggregate(name, spec)?))
+    }
+
     pub fn create_function(
         &self,
         name: TableName<'_>,

@@ -63,6 +63,8 @@ mod type_name;
 mod extension;
 pub use extension::{NativeExtension, NATIVE_EXTENSIONS};
 mod routine;
+mod aggregate;
+pub use aggregate::{AggregateSpec, TransitionSpec};
 mod trigger;
 mod cast;
 mod opclass;

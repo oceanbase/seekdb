@@ -1324,6 +1324,9 @@ impl Writer<'_> {
             id if id == Trigger::DEF.oid => self.remove(&self.read.require::<Trigger>(oid)?)?,
             id if id == Proc::DEF.oid => {
                 let row = self.read.require::<Proc>(oid)?;
+                if row.prokind == sql_types::postgres::routines::ProcedureKind::Aggregate {
+                    self.remove(&self.read.require::<Aggregate>(oid)?)?;
+                }
                 self.remove_acl(&row)?;
                 self.change_owned(Some(&row), None)?;
             }
