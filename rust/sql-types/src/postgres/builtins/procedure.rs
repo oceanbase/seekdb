@@ -423,6 +423,12 @@ macro_rules! builtin_procedures {
             TSVECTOR_NE = 3619: tsvector_ne(TSVECTOR, TSVECTOR) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 3630 Ne;
             TSVECTOR_GE = 3620: tsvector_ge(TSVECTOR, TSVECTOR) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 3631 Ge;
             TSVECTOR_GT = 3621: tsvector_gt(TSVECTOR, TSVECTOR) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 3632 Gt;
+            JSONB_LT = 4039: jsonb_lt(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(lt), operator 3242 Lt;
+            JSONB_GT = 4040: jsonb_gt(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 3243 Gt;
+            JSONB_LE = 4041: jsonb_le(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 3244 Le;
+            JSONB_GE = 4042: jsonb_ge(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 3245 Ge;
+            JSONB_CMP = 4044: jsonb_cmp(JSONB, JSONB) -> INT4, null Strict, Immutable, Propagate, scalar(jsonb_cmp);
+            JSONB_PRETTY = 3306: jsonb_pretty(JSONB) -> TEXT, null Strict, Immutable, Propagate, scalar(jsonb_pretty);
             JSONB_EQ = 4043: jsonb_eq(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 3240 Eq;
             JSONB_NE = 4038: jsonb_ne(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 3241 Ne;
             CURRTID2 = 1294: currtid2(TEXT, TID) -> TID, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentTid);

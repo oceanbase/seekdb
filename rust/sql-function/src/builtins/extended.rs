@@ -839,6 +839,49 @@ pub(crate) fn jsonb_array_element_text(call: &FunctionCall<'_>) -> Result<Scalar
     )
 }
 
+pub(crate) fn jsonb_cmp(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    json::postgres::compare(&call.text(0)?, &call.text(1)?)
+        .map(|order| ScalarValue::bigint(order as i64))
+        .map_err(|_| Error::InvalidText)
+}
+
+pub(crate) fn jsonb_pretty(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    // JSONB input is normalized. Keep key order, numeric scales and string
+    // escapes verbatim, changing only whitespace at container boundaries.
+    let input = json_input(call.value(0)?)?;
+    let mut output = String::with_capacity(input.len());
+    let mut depth = 0usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut newline = false;
+    for ch in input.chars() {
+        if quoted {
+            output.push(ch);
+            if !escaped && ch == '"' {
+                quoted = false;
+            }
+            escaped = !escaped && ch == '\\';
+            continue;
+        }
+        if matches!(ch, ']' | '}') {
+            depth = depth.checked_sub(1).ok_or(Error::InvalidText)?;
+            newline = true;
+        }
+        if newline {
+            if ch == ' ' {
+                continue;
+            }
+            output.push('\n');
+            output.extend(std::iter::repeat_n(' ', depth * 4));
+        }
+        quoted = ch == '"';
+        newline = matches!(ch, '[' | '{' | ',');
+        depth += usize::from(matches!(ch, '[' | '{'));
+        output.push(ch);
+    }
+    Ok(text(output))
+}
+
 pub(crate) fn jsonb_concat(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     apply_jsonb_concat(call.value(0)?, call.value(1)?)
 }
