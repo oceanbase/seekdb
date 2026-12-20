@@ -850,7 +850,7 @@ impl<C: Catalog> Context<'_, C> {
             Expr::OuterColumn { levels, value } if *levels > 0 => return self.column(value, *levels),
             Expr::Call { function: Function::Field(slot), operands, return_type, .. } => {
                 let [value] = operands.as_mut() else { return Err(Error::InvalidDefinition) };
-                let ty = value.try_return_type().ok_or(Error::InvalidDefinition)?;
+                let ty = value.try_return_type().ok_or(Error::InvalidDefinition)?.base_type();
                 if let Some(fields) = ty.record_fields() {
                     if fields.get(*slot).map(|(_, ty)| ty) != Some(return_type) {
                         return Err(Error::InvalidDefinition);

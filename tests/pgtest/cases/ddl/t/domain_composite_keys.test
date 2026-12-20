@@ -1,0 +1,23 @@
+--disable_query_log
+create type pair_numbers as (a float8,b float8);
+create domain pair_item as pair_numbers;
+create domain pair_list as pair_numbers[];
+create table pair_store(k pair_item unique,v pair_list unique);
+insert into pair_store values(row(1,2)::pair_item, array[row(4,5)]::pair_list);
+insert into pair_store(k.a,v[1].a) values (3,7);
+--error 23505
+insert into pair_store(k) values (row(1,2)::pair_numbers);
+--error 23505
+insert into pair_store(v) values (array[row(4,5)]::pair_numbers[]);
+select (k).*,v[1].a,v[1].b from pair_store order by (k).a;
+alter domain pair_item add constraint ordered check ((value).a <= (value).b);
+alter domain pair_list add constraint first_ordered check (value[1].a <= value[1].b);
+--error 23514
+update pair_store set k.a=10 where (k).b > 0;
+--error 23514
+update pair_store set v[1].b=-1 where v[1].a=4;
+select * from pair_store order by (k).a;
+drop table pair_store;
+drop domain pair_list;
+drop domain pair_item;
+drop type pair_numbers;

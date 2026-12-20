@@ -110,11 +110,21 @@ pub(super) fn array(
     target: SqlType,
     element: Oid,
 ) -> error::Result<Expr> {
-    if value.sql_type().as_ref() == Some(&target) {
+    if value.sql_type().is_some_and(|ty| ty.base_type() == &target) {
         return Ok(value);
     }
     if matches!(value, Expr::Null) {
         return super::call(Function::Cast, vec![value], target);
+    }
+    if let Expr::Call { function: Function::ArrayConstructor, operands, .. } = value {
+        let record = catalog.domain_type(element)?.map_or(element, |ty| ty.base_type().oid());
+        let fields = operands.into_vec().into_iter()
+            .map(|row| cast(catalog, row, record, Coercion::Explicit))
+            .collect::<error::Result<Vec<_>>>()?;
+        return Ok(Expr::Call {
+            sql: None, function: Function::ArrayConstructor, operands: fields.into(),
+            return_type: target, nullable: false,
+        });
     }
     let Expr::Literal(literal) = value else { return Err(sql_error::unsupported()) };
     if literal.form != LiteralForm::Text { return Err(sql_error::unsupported()); }

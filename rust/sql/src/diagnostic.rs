@@ -740,11 +740,7 @@ pub(crate) fn failing_fields(
         let text = if table.is_some_and(|t| t.virtual_columns().contains(column.id)) {
             "virtual".to_owned()
         } else {
-            let ty = column.column_type.sql_type.builtin().or_else(|| {
-                // Named records already carry their PostgreSQL text representation.
-                table?.record_fields().iter().any(|(i, _)| *i == slot)
-                    .then_some(sql_types::postgres::Oid::TEXT)
-            })?;
+            let ty = diagnostic_type(&column.column_type.sql_type)?;
             let text = scalar::diagnostic_value(value, ty).ok()?;
             if ty == sql_types::Oid::DATE { style.format(text) } else { text }
         };
@@ -790,6 +786,15 @@ fn exclusion_key(columns: &str, fields: &[String]) -> String {
     format!("({columns})=({values})")
 }
 
+// Domain values use their base type's output. Named records and record
+// arrays already carry their PostgreSQL text representation.
+fn diagnostic_type(ty: &sql_types::SqlType) -> Option<sql_types::Oid> {
+    let base = ty.base_type();
+    base.builtin().or_else(|| {
+        (base.is_composite() || base.record_element().is_some()).then_some(sql_types::Oid::TEXT)
+    })
+}
+
 pub(crate) fn key_description<'a>(
     table: &catalog::Relation,
     fields: impl Iterator<Item = (usize, &'a values::ScalarValue)>,
@@ -803,7 +808,7 @@ pub(crate) fn key_description<'a>(
         values.push(if ty.is_named_enum() && !value.is_null() {
             value.view(ty).ok()?.named_enum_label().ok()?.to_owned()
         } else {
-            scalar::diagnostic_value(value, ty.builtin()?).ok()?
+            scalar::diagnostic_value(value, diagnostic_type(ty)?).ok()?
         });
     }
     Some(format!("Key ({})=({})", names.join(", "), values.join(", ")))

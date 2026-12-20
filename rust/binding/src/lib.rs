@@ -651,7 +651,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                 let fields = if let Some(fields) = ty.record_fields() {
                     fields.to_vec()
                 } else {
-                    catalog.builtins().ok_or_else(sql_error::unsupported)?.composite_fields(ty.oid())?
+                    catalog.builtins().ok_or_else(sql_error::unsupported)?.composite_fields(ty.base_type().oid())?
                 };
                 for (slot, (name, ty)) in fields.into_iter().enumerate() {
                     let name: Cow<[u8]> = Cow::Owned(name.into_bytes());

@@ -599,7 +599,7 @@ impl<'sql> OperandInput<'sql> {
                     }
                     fields.to_vec()
                 } else {
-                    parameters.builtins().ok_or_else(sql_error::unsupported)?.composite_fields(ty.oid())?
+                    parameters.builtins().ok_or_else(sql_error::unsupported)?.composite_fields(ty.base_type().oid())?
                 };
                 let (slot, (_, result)) = fields
                     .into_iter()

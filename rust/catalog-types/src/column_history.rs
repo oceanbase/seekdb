@@ -133,6 +133,7 @@ impl ColumnKind {
                     | Self::PgTimestampTz
                     | Self::CatalogScalar(_)
                     | Self::NamedEnum
+                    | Self::Composite
             )
     }
 
