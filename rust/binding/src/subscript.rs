@@ -73,6 +73,21 @@ impl<'sql> Subscript<'sql> {
                 path.push(AssignmentStep::Field { slot, fields: fields.into_iter().map(|(_, ty)| ty).collect() });
                 continue;
             }
+            if base.oid() == Oid::JSONB {
+                let mut bounds = Vec::new();
+                let mut axis = Some(part);
+                while let Some(node) = axis {
+                    reject_json_slice(node)?;
+                    let key = OperandInput::read(node, context).ok_or_else(sql_error::unsupported)?
+                        .bind(scope, context, ColumnScope::FieldList, catalog)?
+                        .ok_or_else(sql_error::unsupported)?;
+                    bounds.push(json_key(builtins, key, node.span().start)?);
+                    axis = parts.next_if(|n| n.kind() != NodeKind::Ident);
+                }
+                path.push(AssignmentStep::Jsonb { bounds });
+                target = Oid::JSONB.sql_type();
+                continue;
+            }
             let (array, element) = if let Some(oid) = base.record_element() {
                 let ty = builtins.domain_type(oid)?.or_else(|| SqlType::composite(oid))
                     .ok_or_else(sql_error::unsupported)?;
@@ -204,6 +219,38 @@ fn axis_bounds(axis: &Node) -> impl Iterator<Item = &Node> {
     lower.into_iter().chain(upper)
 }
 
+fn reject_json_slice(axis: &Node) -> error::Result<()> {
+    if let Some((lower, upper)) = axis.slice_bounds() {
+        let d = Diagnostic::error(SqlState::DATATYPE_MISMATCH, "jsonb subscript does not support slices");
+        return Err(match upper.or(lower) {
+            Some(bound) => d.at_offset(bound.span().start).into(),
+            None => d.into(),
+        });
+    }
+    Ok(())
+}
+
+fn json_key(catalog: &dyn crate::catalog::Builtins, value: Expr, offset: usize) -> error::Result<Expr> {
+    use sql_types::postgres::routines::Coercion;
+    let oid = value.sql_type().map(|ty| ty.base_type().oid()).unwrap_or(Oid::UNKNOWN);
+    let target = if oid == Oid::UNKNOWN || matches!(value, Expr::Null)
+        || matches!(&value, Expr::Literal(lit) if lit.form == LiteralForm::Text)
+    {
+        Oid::TEXT
+    } else {
+        let integer = crate::overload::allowed(catalog, oid, Oid::INT4, Coercion::Implicit)?;
+        let text = crate::overload::allowed(catalog, oid, Oid::TEXT, Coercion::Implicit)?;
+        if integer == text {
+            let mut d = Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                format!("subscript type {} is not supported",catalog.type_label(oid)?));
+            d.hint = Some("jsonb subscript must be coercible to either integer or text.".into());
+            return Err(d.at_offset(offset).into());
+        }
+        if integer { Oid::INT4 } else { Oid::TEXT }
+    };
+    crate::overload::coerce(catalog, value, target.sql_type(), Coercion::Implicit)
+}
+
 fn coerce_index(catalog: &dyn crate::catalog::Builtins, value: Expr, position: usize) -> error::Result<Expr> {
     coerce(catalog, value, Oid::INT4, position).map_err(|e| {
         if e.downcast_ref::<Diagnostic>().is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH) {
@@ -221,11 +268,24 @@ pub(super) fn read(
     axes: &[Node],
     values: Vec<Expr>,
 ) -> error::Result<Expr> {
-    let spec = axis_layout(axes.iter())?;
     let mut values = values.into_iter();
     let source = values.next().ok_or_else(sql_error::unsupported)?;
     let declaration = source.sql_type().ok_or_else(sql_error::unsupported)?;
     let array = declaration.base_type();
+    if array.oid() == Oid::JSONB {
+        let mut current = source;
+        for axis in axes {
+            reject_json_slice(axis)?;
+            let index = values.next().ok_or_else(sql_error::invalid_row)?;
+            let key = json_key(catalog, index, axis.span().start)?;
+            // A chain traverses separate containers. SQL array dimensions
+            // impose no bound on the number of nested JSON values.
+            current = crate::overload::call(query::Function::ArraySubscript(axis_layout([axis].into_iter())?),
+                vec![current, key], Oid::JSONB.sql_type())?;
+        }
+        return Ok(current);
+    }
+    let spec = axis_layout(axes.iter())?;
     let mut arguments = vec![source];
     for (value,node) in values.zip(axes.iter().flat_map(axis_bounds)) {
         arguments.push(coerce_index(catalog,value,node.span().start)?);

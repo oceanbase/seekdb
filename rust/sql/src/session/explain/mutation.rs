@@ -342,6 +342,9 @@ fn partial_value(
                     out.push_str(&format!("[{}]", term(index)?));
                     current = element_type(resolver, &current)?;
                 }
+                AssignmentStep::Jsonb { bounds } => {
+                    for bound in bounds { out.push_str(&format!("[{}]", term(bound)?)); }
+                }
                 AssignmentStep::Subscripts { spec, bounds, .. } => {
                     let mut keys = bounds.iter();
                     let mut key = || term(keys.next().ok_or_else(sql_error::invalid_row)?);

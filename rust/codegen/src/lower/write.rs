@@ -148,6 +148,9 @@ fn lower(
             let changes = edits.into_iter().map(|edit| {
                 let path = edit.path.into_iter().map(|step| Ok(match step {
                     AssignmentStep::Field { slot, fields } => AssignmentStep::Field { slot, fields },
+                    AssignmentStep::Jsonb { bounds } => AssignmentStep::Jsonb {
+                        bounds: bounds.iter().map(|key| lowering.expression(key)).collect::<Result<_, _>>()?,
+                    },
                     AssignmentStep::Subscripts { array, spec, bounds } => AssignmentStep::Subscripts {
                         array, spec,
                         bounds: bounds.iter().map(|key| lowering.assignment(key, sql_types::Oid::INT4.sql_type()))

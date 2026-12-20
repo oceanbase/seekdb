@@ -15,6 +15,8 @@
 //! PostgreSQL jsonb text input and canonical output.
 //! Raw tokens retain numeric precision even for values beyond f64 and u64.
 
+mod assignment;
+pub use assignment::{assign, AssignmentError};
 mod containment;
 mod escape;
 mod syntax;

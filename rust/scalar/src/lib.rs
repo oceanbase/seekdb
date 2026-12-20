@@ -26,6 +26,7 @@ pub use sql_types::postgres::Comparison;
 use sql_types::postgres::routines::SessionFunction;
 mod postgres;
 mod subscript;
+mod json_subscript;
 pub mod record;
 pub use postgres::{collect_array, assign_array, type_output, diagnostic_value, input as postgres_input, render as postgres_text, text_array};
 mod state;
@@ -1467,6 +1468,10 @@ impl PhysicalExpr {
             PhysicalExprKind::Subscript { array, bounds, spec } => {
                 let value = child(array)?;
                 if value.is_null() { return Ok(ScalarValue::NULL); }
+                if array.result_type().base_type().oid() == Oid::JSONB {
+                    let [key] = bounds.as_ref() else { return Err(Error::InvalidProgram) };
+                    return json_subscript::read(&value, &child(key)?);
+                }
                 let mut keys = Vec::with_capacity(bounds.len());
                 for bound in bounds {
                     let Some(index) = child(bound)?.as_i64()? else { return Ok(ScalarValue::NULL); };

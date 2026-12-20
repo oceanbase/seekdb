@@ -26,6 +26,9 @@ pub enum AssignmentStep<E> {
         array: Oid,
         index: E,
     },
+    Jsonb {
+        bounds: Vec<E>,
+    },
     Subscripts {
         array: Oid,
         spec: ArraySubscripts,

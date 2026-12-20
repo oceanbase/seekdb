@@ -744,12 +744,22 @@ impl<C: Catalog> Context<'_, C> {
                 let [base, bounds @ ..] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
                 let ty = base.sql_type().ok_or(Error::InvalidDefinition)?;
                 let array = ty.base_type().oid();
-                let element = ty.base_type().record_element().or_else(|| array.subscript_element()).ok_or(Error::InvalidDefinition)?;
-                if spec.axes().is_empty() || spec.arity() != bounds.len()
-                    || bounds.iter().any(|v| v.sql_type().is_none_or(|t| t.oid() != Oid::INT4))
-                    || result.oid() != if spec.is_slice() { array } else { element }
-                {
+                if spec.axes().is_empty() || spec.arity() != bounds.len() {
                     return Err(Error::InvalidDefinition);
+                }
+                if array == Oid::JSONB {
+                    if spec.is_slice() || bounds.len() != 1 || result.oid() != Oid::JSONB
+                        || bounds[0].sql_type().is_none_or(|t| !matches!(t.oid(), Oid::INT4 | Oid::TEXT))
+                    {
+                        return Err(Error::InvalidDefinition);
+                    }
+                } else {
+                    let element = ty.base_type().record_element().or_else(|| array.subscript_element()).ok_or(Error::InvalidDefinition)?;
+                    if bounds.iter().any(|v| v.sql_type().is_none_or(|t| t.oid() != Oid::INT4))
+                        || result.oid() != if spec.is_slice() { array } else { element }
+                    {
+                        return Err(Error::InvalidDefinition);
+                    }
                 }
             }
             Function::ArrayElement | Function::ArrayMember => {

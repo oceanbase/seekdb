@@ -128,7 +128,7 @@ pub fn assign<E>(
     max_bytes: usize,
     evaluate: impl Fn(&E) -> Result<ScalarValue, Error>,
 ) -> Result<ScalarValue, Error> {
-    use sql_types::postgres::AssignmentStep::{Element, Field, Subscripts};
+    use sql_types::postgres::AssignmentStep::{Element, Field, Jsonb, Subscripts};
     if let Some([Element { array, .. }]) = changes.first().map(|c| c.path.as_slice()) {
         if changes.iter().all(|c| matches!(c.path.as_slice(), [Element { array: ty, .. }] if ty == array)) {
             let edits = changes.iter().map(|change| {
@@ -142,6 +142,7 @@ pub fn assign<E>(
     enum Parent<'a> {
         Record(Vec<ScalarValue>, &'a [SqlType], usize),
         Array(ScalarValue, Oid, ScalarValue),
+        Jsonb(ScalarValue, Vec<ScalarValue>),
         Subscripts(ScalarValue, Oid, sql_types::postgres::ArraySubscripts, Vec<i64>),
     }
     let mut current = base.clone();
@@ -162,6 +163,11 @@ pub fn assign<E>(
                     let field = values.get_mut(*slot).ok_or(Error::InvalidProgram)?;
                     current = std::mem::replace(field, ScalarValue::NULL);
                     parents.push(Parent::Record(values, fields, *slot));
+                }
+                Jsonb { bounds } => {
+                    let keys = bounds.iter().map(&evaluate).collect::<Result<Vec<_>, _>>()?;
+                    parents.push(Parent::Jsonb(current, keys));
+                    current = ScalarValue::NULL;
                 }
                 Subscripts { array, spec, bounds } => {
                     let mut keys = Vec::with_capacity(bounds.len());
@@ -201,6 +207,8 @@ pub fn assign<E>(
                     values[slot] = current;
                     construct(values, fields)?
                 }
+                Parent::Jsonb(base, keys) =>
+                    crate::json_subscript::assign(&base, &keys, &current, max_bytes)?,
                 Parent::Subscripts(base, array, spec, keys) =>
                     crate::subscript::assign(&base, array, &spec, &keys, current, max_bytes)?,
                 Parent::Array(value, array, key) => postgres::assign_array(

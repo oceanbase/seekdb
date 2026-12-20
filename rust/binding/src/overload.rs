@@ -77,7 +77,7 @@ pub fn can_assign(catalog: &dyn Builtins, from: Oid, to: Oid) -> error::Result<b
     allowed(catalog, from, to, Coercion::Assignment)
 }
 
-fn allowed(catalog: &dyn Builtins, from: Oid, to: Oid, context: Coercion) -> error::Result<bool> {
+pub(super) fn allowed(catalog: &dyn Builtins, from: Oid, to: Oid, context: Coercion) -> error::Result<bool> {
     Ok(resolve::conversion_path(catalog, from, to, context)?.is_some())
 }
 
