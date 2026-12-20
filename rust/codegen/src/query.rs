@@ -905,6 +905,9 @@ fn generate_input<'sql, C: PlanCatalog>(
     spec.hash_group = catalog.hash_aggregation_enabled()
         && (matches!(node, LogicalPlan::Join { .. }) && (!spec.order.is_empty() || !catalog.sort_enabled())
             || spec.groups_expanded_rows()
+            || (matches!(node, LogicalPlan::FunctionScan { .. })
+                && !spec.group_keys.is_empty() && spec.can_hash_group_inputs()
+                && spec.order.first().is_none_or(|key| !spec.group_keys.iter().any(|group| group.expression == key.expression)))
             || (group_width.is_some() && spec.order.is_empty() && spec.can_hash_group_inputs())
             // A whole-input window cannot exploit an ordering of the
             // grouping keys. Avoid sorting just to produce the groups.

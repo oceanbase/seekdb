@@ -55,35 +55,7 @@ fn condition(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>, p: &Predicate) 
     }
 }
 
-struct Tree {
-    lines: Vec<String>,
-    pad: String,
-    verbose: bool,
-}
-
-impl Tree {
-    fn node(&mut self, name: &str, output: &[String]) {
-        if self.lines.is_empty() {
-            self.lines.push(name.to_owned());
-        } else {
-            self.lines.push(format!("{}  ->  {name}", self.pad));
-            self.pad.push_str("      ");
-        }
-        if self.verbose && !output.is_empty() {
-            self.attr("Output", &output.join(", "));
-        }
-    }
-    fn attr(&mut self, name: &str, value: &str) {
-        self.lines.push(format!("{}  {name}: {value}", self.pad));
-    }
-    fn filter(&mut self, name: &str, values: &[String]) {
-        match values {
-            [] => {}
-            [value] => self.attr(name, value),
-            items => self.attr(name, &format!("({})", items.join(" AND "))),
-        }
-    }
-}
+use super::Tree;
 
 impl Labels {
     pub(super) fn capture(

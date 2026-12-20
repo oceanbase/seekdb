@@ -444,6 +444,19 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
         }
     }
+    // Keep the hash group's identity in the tuple through the upper sort.
+    // Only the consumer of the sorted stream sees the visible prefix.
+    if query.hash_group && !query.order.is_empty() && !query.distinct && !project_windows
+        && query.group_sets.is_empty()
+    {
+        for group in &query.group_keys {
+            let key = &group.expression;
+            if matches!(key, Expr::OutputRef { .. }) { continue; }
+            if !query.projection.iter().any(|t| &t.expression == key) && !hidden_keys.contains(&key) {
+                hidden_keys.push(key);
+            }
+        }
+    }
     let grouped = if project_windows {
         let targets = query.projection.iter().map(|t| &t.expression).chain(hidden_keys.iter().copied());
         let mut keys = Vec::new();

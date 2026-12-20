@@ -86,7 +86,38 @@ fn integer(expr: &Expr) -> Option<String> {
     Some(select::constant_value(expr)?.as_i64().ok()??.to_string())
 }
 
+struct Tree {
+    lines: Vec<String>,
+    pad: String,
+    verbose: bool,
+}
+
+impl Tree {
+    fn node(&mut self, name: &str, output: &[String]) {
+        if self.lines.is_empty() {
+            self.lines.push(name.to_owned());
+        } else {
+            self.lines.push(format!("{}  ->  {name}", self.pad));
+            self.pad.push_str("      ");
+        }
+        if self.verbose && !output.is_empty() {
+            self.attr("Output", &output.join(", "));
+        }
+    }
+    fn attr(&mut self, name: &str, value: &str) {
+        self.lines.push(format!("{}  {name}: {value}", self.pad));
+    }
+    fn filter(&mut self, name: &str, values: &[String]) {
+        match values {
+            [] => {}
+            [value] => self.attr(name, value),
+            items => self.attr(name, &format!("({})", items.join(" AND "))),
+        }
+    }
+}
+
 mod functions;
+mod function_group;
 mod extrema;
 mod ordered;
 pub(super) mod partial;
@@ -111,6 +142,7 @@ pub(super) enum Terms {
     Sets(sets::Labels),
     ConstantLists(Vec<String>),
     Functions(functions::Labels),
+    FunctionGroup(function_group::Labels),
     Records(super::records::Records),
     FunctionScan { name: String, alias: String, output: String, call: String },
     Append(Vec<Range>),
@@ -196,6 +228,9 @@ impl Terms {
         }
         if let Some(labels) = window::Labels::capture(resolver, q, verbose) {
             return Some(Self::Window(labels));
+        }
+        if let Some(labels) = function_group::Labels::capture(resolver, q, verbose) {
+            return Some(Self::FunctionGroup(labels));
         }
         if let Some(labels) = derived::Labels::capture(resolver, q, verbose) {
             return Some(Self::Derived(labels));
@@ -592,6 +627,7 @@ impl Terms {
             }
             Self::Ordered(labels) => return labels.render(access, node),
             Self::Functions(labels) => return labels.render(node),
+            Self::FunctionGroup(labels) => return labels.render(node),
             Self::Records(records) => return records.render(node),
             Self::FunctionScan { name, alias, output, call } => {
                 if !matches!(node, Node::FunctionScan { .. }) { return None; }

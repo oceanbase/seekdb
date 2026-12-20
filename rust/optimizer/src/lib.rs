@@ -558,7 +558,10 @@ fn plan_probes<'sql>(
         // The set owns its branch projections and duplicate elimination.
         // A row probe needs a target. A zero-column EXISTS still produces
         // rows, so keep its complete input just as for runtime paging.
-        if child.set.is_some() || limit.is_err() || child.projection.is_empty()
+        // Grouping and HAVING must see the complete child row stream
+        // before the enclosing probe consumes its result.
+        if child.set.is_some() || child.grouping.is_some() || !child.having.is_empty()
+            || limit.is_err() || child.projection.is_empty()
             || kind == SubqueryKind::Scalar && child.projection.len() > 1
             || child.limit.as_ref().is_some_and(|limit| limit.with_ties)
         {
