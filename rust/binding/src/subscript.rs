@@ -233,6 +233,14 @@ pub(super) fn read(
     if let Some(element) = array.enum_element().filter(|_| !spec.is_slice() && axes.len()==1) {
         return crate::overload::call(query::Function::ArrayElement, arguments, element.clone());
     }
+    if let Some(oid) = array.record_element() {
+        let result = if spec.is_slice() {
+            array.clone()
+        } else {
+            catalog.domain_type(oid)?.or_else(|| SqlType::composite(oid)).ok_or_else(sql_error::unsupported)?
+        };
+        return crate::overload::call(query::Function::ArraySubscript(spec), arguments, result);
+    }
     let Some(element) = array.oid().subscript_element() else {
         let label = catalog.type_label(array.oid())?;
         return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,

@@ -1120,13 +1120,21 @@ peg::parser! {
             }
             / expr(level)
         rule subscripted(level: usize) -> Node = value:field_operand(level)
-            keys:(enabled(mode.postgres) "[" _ key:array_index(level+1) "]" _ { key })* end:position!() {?
-                if keys.is_empty() { Ok(value) } else {
+            parts:(enabled(mode.postgres)
+                keys:("[" _ key:array_index(level+1) "]" _ { key })+ end:position!()
+                field:("." _ name:ident() { Node::name(name) })? { (keys,end,field) })* {?
+                parts.into_iter().try_fold(value, |value, (keys,end,field)| {
                     let start = value.start;
                     let mut children = vec![value];
                     children.extend(keys);
-                    Node::new(Kind::ArraySubscript,children).expression(start,end)
-                }
+                    let array = Node::new(Kind::ArraySubscript,children).expression(start,end)?;
+                    if let Some(name) = field {
+                        let end = name.end;
+                        Node::new(Kind::FieldSelect,vec![array,name]).expression(start,end)
+                    } else {
+                        Ok(array)
+                    }
+                })
             }
         rule typed_atom(level: usize) -> Node = value:subscripted(level) casts:(pos:position!() "::" _ target:pg_cast_type() { (pos,target) })* {?
             casts.into_iter().try_fold(value, |value, (pos,target)| {

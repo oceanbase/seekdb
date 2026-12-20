@@ -1419,7 +1419,9 @@ impl PhysicalExpr {
                     let Some(index) = child(bound)?.as_i64()? else { return Ok(ScalarValue::NULL); };
                     keys.push(index);
                 }
-                subscript::read(&value, array.result_type().base_type().oid(), spec, &keys)
+                let ty = array.result_type().base_type().clone();
+                let storage = if ty.record_element().is_some() { Oid::TEXT_ARRAY } else { ty.oid() };
+                subscript::read(&value, storage, spec, &keys)
             }
             PhysicalExprKind::ArrayAccess { array, key, ty, membership } => {
                 let value = child(array)?;

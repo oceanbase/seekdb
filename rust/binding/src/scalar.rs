@@ -573,8 +573,12 @@ impl<'sql> OperandInput<'sql> {
                     return Ok(None);
                 };
                 let ty = value.sql_type().ok_or_else(sql_error::unsupported)?;
-                if ty.builtin().is_some() {
-                    return Err(sql_error::unsupported());
+                if ty.builtin().is_some() || ty.record_element().is_some() {
+                    let catalog = parameters.builtins().ok_or_else(sql_error::unsupported)?;
+                    let label = catalog.type_label(ty.oid())?;
+                    return Err(sql_error::Diagnostic::error(sql_error::SqlState::WRONG_OBJECT_TYPE,
+                        format!("column notation .{name} applied to type {label}, which is not a composite type"))
+                        .at_offset(*offset).into());
                 }
                 let missing = || {
                     let message = if ty.record_fields().is_some() {
