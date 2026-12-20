@@ -40,6 +40,11 @@ pub(super) struct Frontier {
 }
 
 impl Transaction {
+    pub fn writer_id(&self) -> TxId {
+        self.exposed_id();
+        TxId(self.writer_id.load(Ordering::Acquire))
+    }
+
     pub fn id_is_exposed(&self) -> bool {
         self.operation.visibility.exposed.load(Ordering::Acquire)
     }
@@ -68,17 +73,30 @@ impl State {
         Arc::new(Frontier { upper, active })
     }
 
+    pub(super) fn remember_xid(&mut self, id: TxId, outcome: Outcome) {
+        const RETAINED_IDS: usize = 4096;
+        self.live.exposed_outcomes.insert(id, outcome);
+        if self.live.exposed_outcomes.len() > RETAINED_IDS {
+            self.live.exposed_outcomes.pop_first();
+        }
+    }
+
     /// Invalidate before deciding the owner. Only readers that will outlive
     /// the publication need a frozen copy of the old active set.
     pub(super) fn finish_xid(&mut self, id: TxId, outcome: Outcome) {
         // The storage directory can release a read-only decision immediately.
         // Retain only recent IDs published to clients, without pinning rows,
         // workspaces or the WAL history required for a full transaction handle.
-        const RETAINED_IDS: usize = 4096;
-        if self.transactions.get(&id).is_some_and(|entry| entry.visibility.exposed.load(Ordering::Acquire)) {
-            self.live.exposed_outcomes.insert(id, outcome);
-            if self.live.exposed_outcomes.len() > RETAINED_IDS {
-                self.live.exposed_outcomes.pop_first();
+        let mut highest = id.0;
+        if let Some(entry) = self.transactions.get(&id).filter(|entry| entry.visibility.exposed.load(Ordering::Acquire)) {
+            let children = entry.workspace.get().and_then(|ws| {
+                let mut read = ws.read.lock().unwrap();
+                read.savepoints.as_mut().map(|points| std::mem::take(&mut points.children))
+            });
+            self.remember_xid(id, outcome);
+            for child in children.into_iter().flat_map(|ids| ids.into_values()) {
+                highest = highest.max(child.0);
+                self.remember_xid(child, outcome);
             }
         }
         let mut old = None;
@@ -94,7 +112,7 @@ impl State {
                     .get_or_init(|| Arc::clone(old.get_or_insert_with(|| self.xid_frontier())));
             }
         }
-        self.live.highest_completed = self.live.highest_completed.max(id.0);
+        self.live.highest_completed = self.live.highest_completed.max(highest);
     }
 }
 
@@ -122,7 +140,13 @@ impl Snapshot {
         let outcome = state.transactions.get(&id)
             .filter(|entry| entry.visibility.exposed.load(Ordering::Acquire))
             .map(|entry| entry.outcome())
-            .or_else(|| state.live.exposed_outcomes.get(&id).copied());
+            .or_else(|| state.live.exposed_outcomes.get(&id).copied())
+            .or_else(|| state.transactions.active_entries().find_map(|(_, entry)| {
+                if !entry.visibility.exposed.load(Ordering::Acquire) { return None; }
+                let read = entry.workspace.get()?.read.lock().unwrap();
+                read.savepoints.as_ref()?.children.values().any(|&child| child == id)
+                    .then_some(Outcome::Active)
+            }));
         Ok(match outcome {
             Some(Outcome::Active) => TransactionStatus::InProgress,
             Some(Outcome::Committed { .. }) => TransactionStatus::Committed,

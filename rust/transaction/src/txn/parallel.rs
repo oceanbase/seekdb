@@ -592,6 +592,7 @@ impl Engine {
                 isolation: tx.isolation,
                 read_only: tx.read_only,
                 read_only_scope: std::sync::atomic::AtomicU64::new(u64::MAX),
+                writer_id: std::sync::atomic::AtomicU64::new(tx.writer_id.load(std::sync::atomic::Ordering::Acquire)),
                 deadline: tx.deadline,
                 lock_timeout: tx.lock_timeout,
                 cancelled: tx.cancelled.clone(),

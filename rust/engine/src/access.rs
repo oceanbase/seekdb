@@ -299,7 +299,7 @@ pub struct StatementWrites<'a> {
 
 impl storage_row::StatementWrite for StatementWrites<'_> {
     fn writer_xid(&self) -> u32 {
-        self.tx.exposed_id() as u32
+        self.tx.0.writer_id().0 as u32
     }
 
     fn write(

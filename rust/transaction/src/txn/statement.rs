@@ -17,7 +17,7 @@ use std::sync::{atomic::Ordering, Arc};
 
 use super::{
     insert_range, log, validate_savepoint_name, Engine, Error, Event, Outcome, OwnWrites, Result,
-    Savepoint, SavepointEntry, SavepointScope, Snapshot, State, Statement, Transaction,
+    Savepoint, SavepointEntry, SavepointScope, Snapshot, State, Statement, Transaction, TxId,
 };
 
 impl Engine {
@@ -260,6 +260,7 @@ impl Engine {
         points
             .boundaries
             .retain(|id, point| *id < scope.index || point.name.is_none());
+        points.restore_writer(tx);
         Ok(())
     }
 
@@ -286,7 +287,11 @@ impl Engine {
         {
             return Ok(());
         }
-        self.create_savepoint(&state, tx, Some(name)).map(|_| ())
+        drop(state);
+        let writer = TxId(self.allocate_object_id()?.get());
+        let state = self.reader.state.read().unwrap();
+        state.running()?;
+        self.create_savepoint(&state, tx, Some((name, writer))).map(|_| ())
     }
 
     pub fn rollback_to_named(&self, tx: &Transaction, name: &[u8]) -> Result<()> {
@@ -328,6 +333,7 @@ impl Engine {
         points
             .boundaries
             .retain(|id, point| *id < index || point.name.is_none());
+        points.restore_writer(tx);
         tx.leave_read_only_scope(index);
         Ok(())
     }
@@ -336,7 +342,7 @@ impl Engine {
         &self,
         state: &State,
         tx: &Transaction,
-        name: Option<&[u8]>,
+        named: Option<(&[u8], TxId)>,
     ) -> Result<Savepoint> {
         let entry = &state.transactions[&tx.id];
         if entry.outcome() != Outcome::Active {
@@ -368,9 +374,13 @@ impl Engine {
                     .effects
                     .as_deref()
                     .map_or(0, log::EffectBatch::len),
-                name: name.map(Box::from),
+                name: named.map(|(name, _)| Box::from(name)),
             },
         );
+        if let Some((_, writer)) = named {
+            points.children.insert(index, writer);
+            tx.writer_id.store(writer.0, Ordering::Release);
+        }
         Ok(Savepoint {
             owner: Arc::clone(&self.reader.owner),
             tx: tx.id,
@@ -398,6 +408,7 @@ impl Engine {
             advisory_lock_count,
             effect_count,
             next_view_clock,
+            restart_child,
         ) = {
             let state = self.reader.state.read().unwrap();
             state.running()?;
@@ -425,8 +436,10 @@ impl Engine {
                 point.advisory_lock_count,
                 point.effect_count,
                 next_view_clock,
+                !release && point.name.is_some(),
             )
         };
+        let replacement = if restart_child { Some(TxId(self.allocate_object_id()?.get())) } else { None };
         let (part, apply) = if after == through {
             // A rollback with no row changes leaves the current durable part.
             (None, None)
@@ -476,7 +489,17 @@ impl Engine {
         points
             .boundaries
             .retain(|id, _| *id < index || (!release && *id == index));
+        let discarded = points.children.split_off(&index);
+        if let Some(writer) = replacement {
+            points.children.insert(index, writer);
+        }
+        if !discarded.is_empty() {
+            points.restore_writer(tx);
+        }
         drop(read);
+        for writer in discarded.into_values() {
+            state.remember_xid(writer, Outcome::Aborted);
+        }
         if discarded_effects {
             state
                 .live

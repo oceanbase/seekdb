@@ -309,6 +309,9 @@ pub struct Transaction {
     read_only: bool,
     // A subtransaction can tighten access until its named boundary ends.
     read_only_scope: AtomicU64,
+    // Row headers identify the writing subtransaction. Visibility, locks
+    // and the decision record remain owned by the top-level transaction.
+    writer_id: AtomicU64,
     deadline: Option<Instant>,
     statement_deadline: Option<Instant>,
     lock_timeout: Option<std::time::Duration>,
@@ -1296,12 +1299,22 @@ struct SavepointEntry {
 #[derive(Default)]
 struct Savepoints {
     boundaries: BTreeMap<u64, SavepointEntry>,
+    // RELEASE restores the parent writer but the child's outcome still
+    // follows the enclosing savepoint, even after its boundary disappears.
+    children: BTreeMap<u64, TxId>,
     invalid_views: BTreeMap<u64, u64>,
     scopes: Vec<u64>,
     view_clock: u64,
 }
 
 impl Savepoints {
+    fn restore_writer(&self, tx: &Transaction) {
+        let writer = self.boundaries.iter().rev().find_map(|(index, point)| {
+            point.name.as_ref().and_then(|_| self.children.get(index))
+        }).unwrap_or(&tx.id);
+        tx.writer_id.store(writer.0, Ordering::Release);
+    }
+
     fn named_point(&self, name: &[u8]) -> Option<u64> {
         let start = self.scopes.last().copied().unwrap_or(0);
         self.boundaries
@@ -3965,6 +3978,7 @@ impl Engine {
             isolation,
             read_only,
             read_only_scope: AtomicU64::new(u64::MAX),
+            writer_id: AtomicU64::new(id.0),
             deadline,
             statement_deadline: None,
             lock_timeout: None,
