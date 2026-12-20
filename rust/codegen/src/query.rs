@@ -22,6 +22,7 @@ mod window;
 mod window_join;
 mod extrema;
 mod anti;
+mod computed_semi;
 mod parameterized;
 mod parallel;
 mod partition;
@@ -117,6 +118,10 @@ pub trait PlanCatalog {
     }
     fn estimated_groups(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
+    /// Integer key scan for a positive test where an absent key and
+    /// UNKNOWN have identical effects. NULL entries need not be present.
+    fn positive_key_index(&self, _table: &Self::Table, _slot: usize)
+        -> Result<Option<Self::Index>, Self::Error> { Ok(None) }
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
         -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
         self.distinct_index(table, keys, required)
@@ -1115,6 +1120,14 @@ fn generate_input<'sql, C: PlanCatalog>(
                 node => (node, Vec::new()),
             };
             let mut parameters = Default::default();
+            let estimate = if parents.is_empty() && probes.len() > 1
+                && matches!(filters.as_slice(), [query::Predicate::Truth(query::Expr::Call {
+                    function: query::Function::ArrayMember, ..
+                })])
+                && spec.projection.iter().all(|e| matches!(e.expression, query::Expr::Column(_)))
+            {
+                computed_semi::estimate(&outer, &probes, catalog)?
+            } else { None };
             let target = take_lock(&mut outer);
             if !parents.is_empty() && target.is_some() { return Err(Unsupported.into()); }
             let mut scopes = parents.to_vec();
@@ -1171,7 +1184,19 @@ fn generate_input<'sql, C: PlanCatalog>(
                         *build_outer = true;
                     }
                 }
-                root = PhysicalNode::ScalarApply { outer: Box::new(root), probes: plans };
+                let apply = |input, probes| PhysicalNode::ScalarApply { outer: Box::new(input), probes };
+                root = if let (Some(cost), [filter], [columns]) = (estimate, filters.as_slice(), slots.as_slice()) {
+                    let predicate = lower.predicate(filter)?;
+                    filters.clear();
+                    match computed_semi::prepare(catalog, cost, columns.len(), &mut plans, &predicate)? {
+                        Some(join) => join.apply(root, plans),
+                        None => PhysicalNode::Filter {
+                            input: Box::new(apply(root, plans)), predicates: vec![predicate],
+                        },
+                    }
+                } else {
+                    apply(root, plans)
+                };
             }
             if !filters.is_empty() {
                 let predicates = filters.iter().map(|p| lower.predicate(p)).collect::<Result<_, _>>()?;

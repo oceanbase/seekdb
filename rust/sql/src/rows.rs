@@ -829,6 +829,36 @@ impl ReadCatalog for &Access<'_> {
         -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
         tuple::ordered_index(self, table, keys, required, true)
     }
+    fn positive_key_index(&self, table: &BindingId, slot: usize) -> error::Result<Option<Oid>> {
+        if table.is_virtual() || self.settings.is_some_and(|(_, s)|
+            !s.boolean(variables::Key::EnableIndexscan) || !s.boolean(variables::Key::EnableIndexonlyscan))
+        {
+            return Ok(None);
+        }
+        let relation = self.resolve(table)?;
+        let codec = relation.codec();
+        if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned()
+            || codec.has_virtual_columns() {
+            return Ok(None);
+        }
+        let Some(key) = codec.columns().get(slot) else { return Ok(None) };
+        // Compare heap tuple width with a locator and signed key, allowing
+        // for index page overhead and the cost of decoding both values.
+        let bytes: i32 = codec.columns().iter().map(|c| {
+            let width = c.column_type.sql_type.oid().len_bytes();
+            if width > 0 { i32::from(width) } else { 32 }
+        }).sum();
+        if bytes + 28 < 3 * 24 && self.settings.is_none_or(|(_, s)| s.boolean(variables::Key::EnableSeqscan)) {
+            return Ok(None);
+        }
+        for index in relation.indexes().iter().rev().filter(|i| !i.partial) {
+            let target = relation.index_target(index.oid)?;
+            if target.column == key.id && target.encoding == row_store::IndexEncoding::Signed {
+                return Ok(Some(index.oid));
+            }
+        }
+        Ok(None)
+    }
 
     fn aggregation_partitions(&self, table: &BindingId) -> error::Result<Vec<(BindingId, f32)>> {
         if table.is_virtual() || !self.settings.is_some_and(|(_, settings)|

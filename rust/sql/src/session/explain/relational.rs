@@ -130,6 +130,7 @@ mod group_keys;
 mod quantified;
 mod derived;
 mod membership;
+mod computed_semi;
 mod window;
 
 pub(super) enum Terms {
@@ -188,6 +189,7 @@ pub(super) enum Terms {
         condition: String,
         filters: String,
     },
+    ComputedSemi(computed_semi::Labels),
     Membership(membership::Labels),
 }
 
@@ -238,6 +240,9 @@ impl Terms {
         }
         if let Some(labels) = derived::Labels::capture(resolver, q, verbose) {
             return Some(Self::Derived(labels));
+        }
+        if let Some(labels) = computed_semi::Labels::capture(q, verbose) {
+            return Some(Self::ComputedSemi(labels));
         }
         if let Some(values) = quantified::ValueRows::capture(q, verbose) {
             return Some(Self::ValueRows(values));
@@ -928,6 +933,7 @@ impl Terms {
                     lines.push(format!("              Filter: {filters}"))
                 }
             }
+            Self::ComputedSemi(labels) => return labels.render(access,root,node),
             Self::Membership(labels) => return labels.render(access,node),
         }
         Some(lines)

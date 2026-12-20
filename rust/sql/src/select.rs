@@ -146,6 +146,8 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
         self.distinct_index(table, keys, required)
     }
+    fn positive_key_index(&self, _table: &Self::Table, _slot: usize)
+        -> error::Result<Option<Self::Index>> { Ok(None) }
     fn aggregation_partitions(&self, _table: &Self::Table)
         -> error::Result<Vec<(Self::Table, f32)>> { Ok(Vec::new()) }
     fn extremum_leaves(&self, _table: &Self::Table, _column: u64)
@@ -1146,6 +1148,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
         self.catalog.covering_index(table, keys, required)
+    }
+    fn positive_key_index(&self, table: &Self::Table, slot: usize)
+        -> error::Result<Option<Self::Index>> {
+        self.catalog.positive_key_index(table, slot)
     }
 
     fn aggregation_partitions(&self, table: &Self::Table)
