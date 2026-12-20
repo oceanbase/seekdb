@@ -206,6 +206,7 @@ impl Request {
             *path = ScanAccess::Secondary {
                 index,
                 key: IndexSearch::Outer {
+                    covered: false,
                     slot: InputSlot(slot),
                     position,
                 },

@@ -55,7 +55,7 @@ pub enum HeapFetch {
     /// Keep the complete regular expression as a filter.
     NamePrefix(usize),
     /// Check a non-leading tuple key before following the row locator.
-    Member(usize),
+    Member { position: usize, covered: bool },
     Ordered,
 }
 
@@ -70,7 +70,7 @@ pub struct TupleSearch {
 
 pub enum IndexSearch {
     /// Equality parameter supplied by the current outer join row.
-    Outer { slot: InputSlot, position: usize },
+    Outer { slot: InputSlot, position: usize, covered: bool },
     Tuple(TupleSearch),
     Point(scalar::ScalarValue),
     SignedRange { lower: i64, upper: i64 },

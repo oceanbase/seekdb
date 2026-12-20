@@ -337,7 +337,7 @@ impl<'m, S> Prepared<'m, S> {
         control: ExecContext<'_>,
         memory: &'m MemoryBudget,
     ) -> Result<Self, R::Error> {
-        let Self::Table(storage) = &self else {
+        if !matches!(self, Self::Table(_) | Self::Rows { .. }) {
             return Ok(self);
         };
         let mut entries = Vec::new();
@@ -345,14 +345,14 @@ impl<'m, S> Prepared<'m, S> {
         let mut reservation = memory.reserve();
         let mut retained = 0usize;
         let mut complete = true;
-        let mut rows = reader.scan(storage, ScanBounds::Full)?;
+        let mut rows = self.scan(reader, ScanBounds::Full, None)?;
         while let Some(row) = rows.advance()? {
             control.check()?;
             let key = match row.value(inner.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(scalar::Error::from)? {
                 Some(n) => n,
                 None => continue,
             };
-            let columns = layout.get_or_insert_with(|| R::layout(storage).clone());
+            let columns = layout.get_or_insert_with(|| self.layout::<R>().clone());
             let values=row.into_row_values(columns).map_err(scalar::Error::from)?;
             retained = retained.saturating_add(row_bytes(&values));
             if entries.len() == entries.capacity() && entries.try_reserve(1).is_err() {

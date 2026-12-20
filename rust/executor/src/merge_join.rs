@@ -99,7 +99,10 @@ where
         push::<E>(&mut rhs, keys, false, row, &mut reserved)?;
     }
     for rows in [&mut lhs, &mut rhs] {
-        rows.sort_unstable_by(|a, b| (a.0.is_none(), &a.0, a.1).cmp(&(b.0.is_none(), &b.0, b.1)));
+        // A covering path can already supply the merge key in order.
+        if !rows.is_sorted_by(|a,b| (a.0.is_none(), &a.0) <= (b.0.is_none(), &b.0)) {
+            rows.sort_unstable_by(|a, b| (a.0.is_none(), &a.0, a.1).cmp(&(b.0.is_none(), &b.0, b.1)));
+        }
         control.check()?;
     }
     let mut sorted = lhs.into_iter();

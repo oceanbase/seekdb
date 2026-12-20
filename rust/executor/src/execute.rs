@@ -1185,16 +1185,16 @@ fn scan<R: StatementReader>(
             let storage = prepare()?;
             let probe = reader.prepare_index(&storage, index)?;
             let bound;
-            let key = if let IndexSearch::Outer { slot, position } = key {
+            let key = if let IndexSearch::Outer { slot, position, covered } = key {
                 let value = outer.and_then(|row| row.get(slot.0)).ok_or(Error::MissingInput)?;
                 if value.is_null() {
                     return run(&mut |_| Ok(None));
                 }
-                bound = if *position == 0 {
+                bound = if *position == 0 && !covered {
                     IndexSearch::Point(value.clone())
                 } else {
                     IndexSearch::Tuple(crate::plan::TupleSearch {
-                        heap: Some(crate::plan::HeapFetch::Member(*position)),
+                        heap: Some(crate::plan::HeapFetch::Member { position: *position, covered: *covered }),
                         bound: vec![value.clone()], comparison: scalar::Comparison::Eq, bitmap: false,
                     })
                 };

@@ -29,7 +29,7 @@ impl Range {
         &self, access: &Access<'_>, node: &Node, outer: &Range, input: &catalog::Relation,
     ) -> Option<(String, String)> {
         let Node::Scan {
-            table, access: ScanAccess::Secondary { index, key: IndexSearch::Outer { slot, position } },
+            table, access: ScanAccess::Secondary { index, key: IndexSearch::Outer { slot, position, covered: false } },
         } = node else { return None };
         let relation = self.relation(access, table, false)?;
         let binding = access.binding(table).ok()?;
@@ -51,13 +51,14 @@ impl Range {
         let relation = self.relation(access, table, verbose)?;
         let name = match path {
             ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => format!("Seq Scan on {relation}"),
-            ScanAccess::Secondary { index, key: IndexSearch::Tuple(key) }
-                if key.bound.len() == usize::from(equality) && !key.bitmap => {
+            ScanAccess::Secondary { index, key }
+                if matches!(key, IndexSearch::Tuple(t) if t.bound.len() == usize::from(equality) && !t.bitmap)
+                    || matches!(key, IndexSearch::Outer { covered: true, .. }) => {
                 let binding = access.binding(table).ok()?;
                 let (_, leaf) = binding.leaves().next()?;
                 let index = leaf.indexes().iter().find(|i| i.oid == *index)?;
                 let name = quote(String::from_utf8(index.name.clone()).ok()?);
-                let method = if key.heap.is_some() { "Index Scan" } else { "Index Only Scan" };
+                let method = if matches!(key,IndexSearch::Tuple(t) if t.heap.is_some()) { "Index Scan" } else { "Index Only Scan" };
                 format!("{method} using {name} on {relation}")
             }
             _ => return None,
