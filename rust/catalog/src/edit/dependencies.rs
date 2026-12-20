@@ -65,10 +65,10 @@ fn drop_dependents(
             continue;
         }
         let object = edge.dependent;
-        // A SELECT rule records a column edge instead of a redundant table
-        // edge. A whole-table DROP covers every such edge of the same rule.
+        // A whole-table DROP covers dependencies on individual attributes
+        // even when no redundant edge to the relation was recorded.
         if edge.referenced != root && object.class_id != Rewrite::DEF.oid
-            && object.class_id != Constraint::DEF.oid {
+            && object.class_id != Constraint::DEF.oid && object.class_id != Policy::DEF.oid {
             continue;
         }
         let id = object.object_id;
@@ -104,6 +104,13 @@ fn drop_dependents(
                 } else {
                     format!("constraint {} on table {}", quote(constraint.conname), name(constraint.conrelid)?)
                 }
+            }
+            oid if oid == Policy::DEF.oid => {
+                let policy = read.require::<Policy>(id)?;
+                if dropping(ObjectAddress::relation(policy.polrelid)) || policy.polrelid == root.object_id {
+                    continue;
+                }
+                format!("policy {} on table {}", quote(policy.polname), name(policy.polrelid)?)
             }
             oid if oid == Statistics::DEF.oid => {
                 let stats = read.require::<Statistics>(id)?;

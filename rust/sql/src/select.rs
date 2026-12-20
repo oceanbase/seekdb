@@ -489,10 +489,15 @@ pub(crate) enum SelectPurpose<'a> {
     View,
 }
 
+enum StoredAccess {
+    Caller,
+    Owner(catalog_types::Oid),
+}
+
 pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     pub(crate) query: query::Query<'sql>,
     pub(crate) write_input: Option<crate::write::WriteInput>,
-    stored_owner: Option<catalog_types::Oid>,
+    stored_access: Option<StoredAccess>,
     views: std::collections::BTreeSet<catalog_types::Oid>,
     catalog: C,
     tables: Vec<ReadTable<C::Metadata>>,
@@ -621,7 +626,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     Ok(AnalyzedSelect {
         query: bound,
         write_input: None,
-        stored_owner: None,
+        stored_access: None,
         views,
         catalog,
         tables,
@@ -657,11 +662,23 @@ impl<C: ReadCatalog> AnalyzedSelect<'_, C> {
 pub(crate) fn plan_stored<C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>, catalog: C, owner: catalog_types::Oid, query: query::Query<'static>,
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
+    plan_definition(resolver, catalog, StoredAccess::Owner(owner), query)
+}
+
+pub(crate) fn plan_policy<C: ReadCatalog>(
+    resolver: ::catalog::Resolver<'_, '_>, catalog: C, query: query::Query<'static>,
+) -> error::Result<CompiledQuery<C::Table, C::Index>> {
+    plan_definition(resolver, catalog, StoredAccess::Caller, query)
+}
+
+fn plan_definition<C: ReadCatalog>(
+    resolver: ::catalog::Resolver<'_, '_>, catalog: C, access: StoredAccess, query: query::Query<'static>,
+) -> error::Result<CompiledQuery<C::Table, C::Index>> {
     for oid in query.called_functions() {
         resolver.require_execute(oid)?;
     }
     AnalyzedSelect {
-        query, catalog, write_input: None, stored_owner: Some(owner), views: Default::default(), tables: Vec::new(),
+        query, catalog, write_input: None, stored_access: Some(access), views: Default::default(), tables: Vec::new(),
         parallel: false, index_scan: true, joins: codegen::JoinMethods::default(), timeout_hint_us: None,
     }.plan(resolver)
 }
@@ -792,7 +809,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     let AnalyzedSelect {
         query: mut bound,
         write_input,
-        stored_owner,
+        stored_access,
         views,
         mut catalog,
         mut tables,
@@ -801,12 +818,13 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
         joins,
         timeout_hint_us,
     } = analyzed;
-    let expanded = stored_owner.is_some() || !views.is_empty();
+    let stored_owner = match stored_access { Some(StoredAccess::Owner(oid)) => Some(oid), _ => None };
+    let expanded = stored_access.is_some() || !views.is_empty();
     if expanded {
         let mut references = 0usize;
         let mut checks = ColumnChecks::default();
         rewrite::expand::<error::Error>(&mut bound, &mut |reference, stack| {
-            if stored_owner.is_none() && stack.is_empty() && !views.contains(&reference.id) {
+            if stored_access.is_none() && stack.is_empty() && !views.contains(&reference.id) {
                 return Ok(None);
             }
             if stack.contains(&reference.id) {

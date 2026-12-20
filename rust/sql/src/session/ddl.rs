@@ -456,10 +456,10 @@ impl Session {
                 }
                 "DROP PUBLICATION"
             }
-            Policy(name, action) => {
+            Policy(target, action, source) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                let relation = resolver.relation(opclass::object_name(&name)?)?.ok_or(catalog::Error::TableNotFound)?;
+                let relation = resolver.relation(opclass::object_name(&target)?)?.ok_or(catalog::Error::TableNotFound)?;
                 let name = relation.name();
                 match action {
                     parser::PolicyAction::Enable(enabled) => {
@@ -491,8 +491,19 @@ impl Session {
                         }
                         if ids.is_empty() { ids.push(catalog::Oid::INVALID); }
                         let bind = |node| self.bind_row_expression(name, resolver, table.metadata(), node, ::ddl::ExpressionUse::Policy);
+                        let query;
+                        let check = if let Some(node) = check.filter(|n| n.contains_subquery()) {
+                            query = node.policy_query(target).ok_or_else(sql_error::unsupported)?;
+                            let input = crate::QuerySource { node: &query, source, settings: self.compile_settings() };
+                            let access = self.access_for(Some(tx), None)?;
+                            let tree = crate::select::analyze_select(resolver, b"", input,
+                                crate::select::SelectPurpose::View, || Ok(&access))?.query;
+                            Some(catalog::PolicyCheck::Query(Box::new(tree)))
+                        } else {
+                            check.map(bind).transpose()?.map(catalog::PolicyCheck::Expression)
+                        };
                         ddl.create_policy(name, std::str::from_utf8(policy)?, &ids, command, permissive,
-                            using.map(bind).transpose()?, check.map(bind).transpose()?)?;
+                            using.map(bind).transpose()?, check)?;
                         "CREATE POLICY"
                     }
                 }

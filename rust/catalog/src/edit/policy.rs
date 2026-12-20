@@ -40,7 +40,7 @@ impl CatalogEdit<'_> {
         command: &str,
         permissive: bool,
         using: Option<query::Expr>,
-        check: Option<query::Expr>,
+        check: Option<crate::PolicyCheck<'_>>,
     ) -> Result<(), Error> {
         let class = self.lock_definition(table, &["r", "p"], AccessExclusive)?;
         let w = self.writer();
@@ -55,13 +55,13 @@ impl CatalogEdit<'_> {
         let oid = w.oid()?;
         let object = ObjectAddress::whole(Policy::DEF.oid, oid);
         let mut dependencies = std::collections::BTreeSet::new();
-        let mut encode = |expr: Option<query::Expr>| -> Result<String, Error> {
-            let Some(expr) = expr else {
-                return Ok(String::new());
-            };
-            let (bytes, refs) =
-                codec::encode_expressions(class.oid, vec![expr], &w.read.resolver())
-                    .map_err(|_| Error::UnsupportedConstraint)?;
+        let mut encode = |check: Option<crate::PolicyCheck<'_>>| -> Result<String, Error> {
+            let (bytes, refs) = match check {
+                None => return Ok(String::new()),
+                Some(crate::PolicyCheck::Expression(expr)) =>
+                    codec::encode_expressions(class.oid, vec![expr], &w.read.resolver()),
+                Some(crate::PolicyCheck::Query(query)) => codec::encode_definition(*query, &w.read.resolver()),
+            }.map_err(|_| Error::UnsupportedConstraint)?;
             self.lock_references(&refs)?;
             for edge in DependencyEdge::references(object, &refs, Some(class.oid))? {
                 dependencies.insert(edge.referenced);
@@ -82,7 +82,7 @@ impl CatalogEdit<'_> {
                     .collect::<Vec<_>>()
                     .join(",")
             ),
-            polqual: encode(using)?,
+            polqual: encode(using.map(crate::PolicyCheck::Expression))?,
             polwithcheck: encode(check)?,
         })?;
         let members = roles

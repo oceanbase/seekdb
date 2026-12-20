@@ -59,7 +59,7 @@ pub(crate) enum DropKind {
 }
 
 pub(crate) enum DdlStatement<'sql> {
-    Policy(parser::TableNameSyntax<'sql>, parser::PolicyAction<'sql>),
+    Policy(parser::TableNameSyntax<'sql>, parser::PolicyAction<'sql>, &'sql [u8]),
     Privileges(parser::RelationPrivileges<'sql>),
     Support(parser::SupportSyntax<'sql>),
     StatementRule(parser::StatementRuleSyntax<'sql>),
@@ -308,7 +308,7 @@ pub(crate) fn prepare_ddl<'a>(
         },
         NodeKind::CreatePolicy | NodeKind::RowSecurity | NodeKind::DropPolicy => {
             let (name, action) = node.row_security().ok_or_else(sql_error::syntax)?;
-            DdlStatement::Policy(name, action)
+            DdlStatement::Policy(name, action, source)
         }
         NodeKind::PgGrant | NodeKind::PgRevoke =>
             DdlStatement::Privileges(node.relation_privileges().ok_or_else(sql_error::syntax)?),

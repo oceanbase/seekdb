@@ -24,7 +24,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn create_policy(&self, table: catalog::TableName<'_>, name: &str, roles: &[catalog::Oid], command: &str, permissive: bool,
-        using: Option<query::Expr>, check: Option<query::Expr>) -> error::Result<()> {
+        using: Option<query::Expr>, check: Option<catalog::PolicyCheck<'_>>) -> error::Result<()> {
         self.execute(|edit| Ok(edit.create_policy(table, name, roles, command, permissive, using, check)?))
     }
 

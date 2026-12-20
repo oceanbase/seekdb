@@ -680,9 +680,17 @@ impl Reader<'_> {
             let mut references = BTreeSet::new();
             for text in [&p.polqual, &p.polwithcheck] {
                 if text.is_empty() { continue; }
-                let (exprs, refs) = query::codec::decode_expressions(p.polrelid, text.as_bytes(), &self.resolver())
-                    .map_err(|_| Error::InvalidCatalog)?;
-                ensure(exprs.len() == 1)?;
+                let refs = if query::codec::is_query_definition(text.as_bytes()) {
+                    let (query, refs) = query::codec::decode_definition(text.as_bytes(), &self.resolver())
+                        .map_err(|_| Error::InvalidCatalog)?;
+                    ensure(text == &p.polwithcheck && query.relations.len() == 1 && !query.filter.is_empty())?;
+                    refs
+                } else {
+                    let (exprs, refs) = query::codec::decode_expressions(p.polrelid, text.as_bytes(), &self.resolver())
+                        .map_err(|_| Error::InvalidCatalog)?;
+                    ensure(exprs.len() == 1)?;
+                    refs
+                };
                 for dep in DependencyEdge::references(address, &refs, Some(p.polrelid))? {
                     references.insert(dep.referenced);
                 }

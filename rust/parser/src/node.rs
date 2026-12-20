@@ -398,6 +398,21 @@ impl Node {
         None
     }
 
+    /// Bind the candidate row in the outer namespace, leaving correlated
+    /// names and shadowing to normal SELECT resolution.
+    pub fn policy_query(&self, target: crate::TableNameSyntax<'_>) -> Option<Self> {
+        let mut read = Box::<Select>::default();
+        let mut relation = Self::new(Kind::Relation, vec![
+            target.schema.map_or_else(Self::missing, Self::copy_subtree),
+            target.table.copy_subtree(),
+        ]);
+        relation.text = target.table.text.clone();
+        read.from.push(Self::table(relation, None).ok()?);
+        read.projection.push(Self::projection(Self::number("1", 0, 0).ok()?, None));
+        read.filter = Some(self.copy_subtree());
+        Self::select(read).ok()
+    }
+
     pub fn contains_subquery(&self) -> bool {
         let mut pending = vec![self];
         while let Some(node) = pending.pop() {

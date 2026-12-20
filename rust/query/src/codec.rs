@@ -124,6 +124,10 @@ pub fn decode<C: Catalog>(data: &[u8], catalog: &C) -> Result<Query<'static>, Er
     decode_definition(data, catalog).map(|(query, _)| query)
 }
 
+pub fn is_query_definition(data: &[u8]) -> bool {
+    data.starts_with(FORMAT)
+}
+
 pub fn decode_definition<C: Catalog>(
     data: &[u8],
     catalog: &C,

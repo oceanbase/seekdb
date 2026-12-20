@@ -1122,6 +1122,25 @@ impl Session {
         Ok(result)
     }
 
+    /// CHECK subqueries use the statement snapshot and the caller's
+    /// privileges. Only the candidate row is supplied by the writer.
+    pub(crate) fn policy_check(
+        &self, writer: &Writer<'_>, target: &catalog::Relation, row: &[ScalarValue], definition: &str,
+    ) -> error::Result<bool> {
+        let access = self.access_for(Some(writer.tx), Some(writer.statement))?;
+        let resolver = access.resolver()?;
+        let (query, args) = resolver.policy_predicate(target, row, definition)?;
+        let plan = crate::select::plan_policy(resolver, &access, query)?;
+        let probe = self.cancellation_probe();
+        let functions = super::functions::Calls::new(self, &access);
+        let mut allowed = false;
+        functions.evaluate(|eval| plan.execute(&args, &access, self.read_control(&probe), eval, |mut batches| {
+            allowed = batches.next_batch(std::num::NonZeroUsize::MIN)?.is_some();
+            Ok(())
+        }))?;
+        Ok(allowed)
+    }
+
     fn execute_action(
         &self, access: &Access<'_>, writer: &mut Writer<'_>, control: ExecContext<'_>,
         pending: &mut crate::rows::DeferredChecks, after: &mut AfterQueue, plan: &mut WritePlan, relation: Option<&catalog::Relation>, input: MutationInput<'_>,

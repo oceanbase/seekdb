@@ -58,6 +58,11 @@ pub struct Relation {
     pub schema_name: Arc<str>,
 }
 
+pub enum PolicyCheck<'a> {
+    Expression(query::Expr),
+    Query(Box<query::Query<'a>>),
+}
+
 pub enum PolicyDecision<'a> {
     Allowed,
     Denied,
@@ -65,6 +70,7 @@ pub enum PolicyDecision<'a> {
 }
 
 pub(crate) struct RowPolicy {
+    pub check_query: Option<String>,
     pub name: String,
     pub permissive: bool,
     pub using: Option<row_store::RowExpression>,
@@ -432,12 +438,18 @@ impl Relation {
     pub fn has_row_security(&self) -> bool { self.policies.is_some() }
 
     pub fn policy_allows(&self, row: &[values::ScalarValue], new: bool) -> error::Result<bool> {
-        Ok(matches!(self.policy_decision(row, new)?, PolicyDecision::Allowed))
+        let decision = self.policy_decision(row, new, |_| Err(Error::UnsupportedConstraint.into()))?;
+        Ok(matches!(decision, PolicyDecision::Allowed))
     }
 
-    pub fn policy_decision(&self, row: &[values::ScalarValue], new: bool) -> error::Result<PolicyDecision<'_>> {
+    pub fn policy_decision(
+        &self, row: &[values::ScalarValue], new: bool, evaluate: impl Fn(&str) -> error::Result<bool>,
+    ) -> error::Result<PolicyDecision<'_>> {
         let Some(policies) = &self.policies else { return Ok(PolicyDecision::Allowed) };
         let accepts = |policy: &RowPolicy| -> error::Result<bool> {
+            if new {
+                if let Some(query) = &policy.check_query { return evaluate(query); }
+            }
             let expression = if new { policy.check.as_ref().or(policy.using.as_ref()) } else { policy.using.as_ref() };
             let Some(expression) = expression else { return Ok(true) };
             Ok(expression.evaluate(row)? == values::ScalarValue::boolean(true))

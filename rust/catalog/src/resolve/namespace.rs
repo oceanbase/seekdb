@@ -177,6 +177,27 @@ impl<'s, 'p> Resolver<'s, 'p> {
         self.reader.view_definition(&class).map(|(query, _)| query)
     }
 
+    pub fn policy_predicate(
+        self, table: &Relation, row: &[values::ScalarValue], definition: &str,
+    ) -> error::Result<(query::Query<'static>, Vec<values::ScalarValue>)> {
+        let mut query = query::codec::decode(definition.as_bytes(), &self).map_err(|_| Error::InvalidCatalog)?;
+        let [query::RangeTableEntry::Table(source)] = query.relations.as_slice() else {
+            return Err(Error::InvalidCatalog.into());
+        };
+        if source.id != table.oid() || query.filter.is_empty() { return Err(Error::InvalidCatalog.into()); }
+        let slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
+        let mut args = Vec::new();
+        for mut expr in crate::view::update::parameterize_filter(&mut query) {
+            table.virtual_columns().expand_row(&mut expr);
+            let input = self.reader.compiler.ok_or(Error::UnsupportedConstraint)?(&expr, &slots)?;
+            args.push(input.evaluate(row)?);
+        }
+        query.relations.clear();
+        query.sources.nodes.clear();
+        query.sources.roots.clear();
+        Ok((query, args))
+    }
+
     pub fn view_predicate(self, view: Oid) -> Result<query::Query<'static>> {
         let mut query = self.view_source(view)?;
         crate::view::update::parameterize_filter(&mut query);
@@ -434,9 +455,14 @@ impl<'s, 'p> Resolver<'s, 'p> {
                 }
             }
             if applies {
+                let (check, check_query) = if query::codec::is_query_definition(policy.polwithcheck.as_bytes()) {
+                    (None, Some(policy.polwithcheck))
+                } else {
+                    (compile(&policy.polwithcheck)?, None)
+                };
                 policies.push(crate::relation::RowPolicy {
                     name: policy.polname, permissive: policy.polpermissive != 0,
-                    using: compile(&policy.polqual)?, check: compile(&policy.polwithcheck)?,
+                    using: compile(&policy.polqual)?, check, check_query,
                 });
             }
         }
