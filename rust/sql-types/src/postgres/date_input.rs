@@ -154,6 +154,14 @@ impl DateValue {
         if date.starts_with(['-', '+', '.']) {
             return Err(DateError::Syntax);
         }
+        // A three-digit number following a year denotes the day of year.
+        // It completes the date, so a third numeric date field is invalid.
+        if (a.len() >= 3 || order == DateOrder::Ymd)
+            && a.bytes().all(|ch| ch.is_ascii_digit()) && b.len() == 3
+            && number(b).is_ok_and(|day| (1..=366).contains(&day))
+        {
+            return Err(DateError::Syntax);
+        }
         let compact = !date.contains(char::is_whitespace);
         // In a delimited date the month name is recognized before either
         // number. A standalone word can instead displace an earlier month.
