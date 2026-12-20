@@ -199,7 +199,7 @@ mod sql_type;
 pub use sql_type::common as common_result_type;
 
 mod function;
-pub use function::{input_collation, ComparisonOperator, Function, ProcedureRef, SubjectComparison, Candidate, AtomicUpdate, FunctionBody, FunctionNotice, SqlFunction};
+pub use function::{input_collation, ComparisonOperator, Function, ProcedureRef, SubjectComparison, Candidate, AtomicSelect, AtomicUpdate, FunctionBody, FunctionNotice, SqlFunction};
 
 mod generated;
 pub use generated::{VirtualColumns, VirtualDependency};

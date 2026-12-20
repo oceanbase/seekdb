@@ -875,6 +875,10 @@ impl<C: Catalog> Context<'_, C> {
             // Query execution supplies transaction time, just as the writer
             // does for defaults. Store the clock expression, never its value.
             Expr::StatementTimestamp { .. } => return Ok(()),
+            Expr::Parameter(crate::BoundParameter::Prepare { index, sql_type: Some(ty) }) if !self.parameters.is_empty() => {
+                return if self.parameters.get(*index) == Some(ty) { Ok(()) }
+                    else { Err(Error::InvalidDefinition) };
+            }
             Expr::Literal(literal) => self.validate_literal(literal)?,
             Expr::Column(c) => return self.column(c, 0),
             Expr::OuterColumn { levels, value } if *levels > 0 => return self.column(value, *levels),

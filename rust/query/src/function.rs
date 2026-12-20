@@ -98,11 +98,21 @@ pub enum FunctionBody {
         outputs: Vec<(String, Oid)>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         updates: Vec<AtomicUpdate>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        select: Option<AtomicSelect>,
     },
     /// A PostgreSQL V1 entry point. The link symbol is stored in prosrc.
     Native { result: Oid, library: String },
     /// The PL/pgSQL program in prosrc is parsed and bound at execution.
     Block { result: Oid, outputs: Vec<(String, Oid)> },
+}
+
+/// A bound SQL-standard SELECT with its argument mapping.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtomicSelect {
+    pub query: String,
+    /// The parser numbers occurrences of named parameters, not arguments.
+    pub slots: Vec<usize>,
 }
 
 /// The encoded query stores SET values before RETURNING entries, with

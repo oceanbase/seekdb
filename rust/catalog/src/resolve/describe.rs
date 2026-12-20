@@ -293,6 +293,8 @@ impl Resolver<'_, '_> {
                     if function.atomic { format!("BEGIN ATOMIC\n SELECT {value};\nEND") }
                     else { format!("RETURN {value}") }
                 }
+                query::FunctionBody::SqlQuery { select: Some(select), .. } =>
+                    format!("BEGIN ATOMIC\n {};\nEND", self.atomic_select(select, &function.args)?),
                 query::FunctionBody::SqlQuery { updates, .. } if !updates.is_empty() =>
                     format!("BEGIN ATOMIC\n{};\nEND", self.atomic_statement(updates)?),
                 _ => return Err(Error::InvalidCatalog),

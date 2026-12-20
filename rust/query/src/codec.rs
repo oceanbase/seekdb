@@ -105,6 +105,31 @@ impl References {
     }
 }
 
+pub fn encode_atomic_select<C: Catalog>(
+    mut query: Query<'_>, slots: Vec<usize>, args: &[SqlType], catalog: &C,
+) -> Result<crate::AtomicSelect, Error<C::Error>> {
+    let mut context = Context::new(catalog, Direction::Store);
+    context.parameters = slots.iter().map(|&slot| args.get(slot).cloned()
+        .ok_or(Error::InvalidDefinition)).collect::<Result<_, _>>()?;
+    context.query(&mut query)?;
+    let mut bytes = FORMAT.to_vec();
+    format::write(&mut bytes, &query).map_err(Error::InvalidEncoding)?;
+    let query = String::from_utf8(bytes).map_err(|_| Error::InvalidDefinition)?;
+    Ok(crate::AtomicSelect { query, slots })
+}
+
+pub fn decode_atomic_select<C: Catalog>(
+    select: &crate::AtomicSelect, args: &[SqlType], catalog: &C,
+) -> Result<(Query<'static>, References), Error<C::Error>> {
+    let data = select.query.as_bytes().strip_prefix(FORMAT).ok_or(Error::UnknownFormat)?;
+    let mut query = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
+    let mut context = Context::new(catalog, Direction::Load);
+    context.parameters = select.slots.iter().map(|&slot| args.get(slot).cloned()
+        .ok_or(Error::InvalidDefinition)).collect::<Result<_, _>>()?;
+    context.query(&mut query)?;
+    Ok((query, context.references))
+}
+
 pub fn encode<C: Catalog>(query: Query<'_>, catalog: &C) -> Result<Vec<u8>, Error<C::Error>> {
     encode_definition(query, catalog).map(|(bytes, _)| bytes)
 }
@@ -156,6 +181,7 @@ struct Scope {
 }
 
 struct Context<'a, C> {
+    parameters: Vec<SqlType>,
     catalog: &'a C,
     direction: Direction,
     row_expression: bool,
@@ -173,6 +199,7 @@ impl<'a, C: Catalog> Context<'a, C> {
             catalog,
             direction,
             row_expression: false,
+            parameters: Vec::new(),
             trigger_type: None,
             column_map: None,
             relations: BTreeMap::new(),
@@ -567,6 +594,14 @@ impl<C: Catalog> Context<'_, C> {
     fn routine_body(self, value: &mut RoutineBody, args: &[SqlType]) -> Result<References, Error<C::Error>> {
         match &mut value.result {
             FunctionBody::Expression(expr) => self.body(expr, args),
+            FunctionBody::SqlQuery { select: Some(select), updates, outputs, .. } => {
+                if !value.atomic || !updates.is_empty() { return Err(Error::InvalidDefinition); }
+                let (tree, refs) = decode_atomic_select(select, args, self.catalog)?;
+                if !outputs.is_empty() && tree.projection.len() != outputs.len() {
+                    return Err(Error::InvalidDefinition);
+                }
+                Ok(refs)
+            }
             FunctionBody::SqlQuery { result, updates, .. } if !updates.is_empty() => {
                 if !value.atomic || *result != sql_types::Oid::VOID || !args.is_empty() {
                     return Err(Error::InvalidDefinition);

@@ -119,6 +119,7 @@ impl Resolver<'_, '_> {
         if matches!(function.body, query::FunctionBody::Expression(_)) { return Err(Error::InvalidCatalog); }
         let source = match &function.body {
             query::FunctionBody::SqlQuery { updates, .. } if !updates.is_empty() => self.atomic_statement(updates)?,
+            query::FunctionBody::SqlQuery { select: Some(select), .. } => self.atomic_select(select, &function.args)?,
             _ => proc.prosrc,
         };
         Ok((source, names, function))

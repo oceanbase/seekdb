@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Bind SQL-standard UPDATE statements while the creating transaction
+//! Bind SQL-standard statements while the creating transaction
 //! still owns the namespace and relation locks.
 use super::Notices;
 use crate::{
@@ -22,6 +22,25 @@ use crate::{
 use binding::state::Parameters;
 use error::Result;
 use query::{AtomicUpdate, codec::Catalog};
+
+pub(super) fn bind_select(
+    access: &Access<'_>, name: catalog::TableName<'_>, source: crate::QuerySource<'_>,
+    types: &[Option<sql_types::SqlType>], slots: Vec<usize>, args: &[sql_types::SqlType], messages: &mut Notices,
+) -> Result<query::AtomicSelect> {
+    let resolver = access.resolver()?;
+    let purpose = crate::select::SelectPurpose::Execute(Parameters::Prepared(types));
+    let tree = crate::select::analyze_select(resolver, b"", source, purpose, || Ok(access))?.query;
+    if let Some((_, kind, relation)) = resolver.temporary_view_dependency(name.schema, &tree)? {
+        let mut note = Notice::new("NOTICE", sql_error::SqlState::SUCCESSFUL_COMPLETION,
+            format!(r#"function "{}" will be effectively temporary"#, name.table));
+        note.detail = Some(format!("It depends on temporary {kind} {relation}."));
+        messages.0.push(note);
+    }
+    query::codec::encode_atomic_select(tree, slots, args, &resolver).map_err(|e| match e {
+        query::codec::Error::Catalog(err) => err.into(),
+        _ => sql_error::unsupported(),
+    })
+}
 
 pub(super) fn bind(
     access: &Access<'_>,

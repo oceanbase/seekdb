@@ -700,7 +700,7 @@ impl Session {
             if !matches!(parsed.classify()?, crate::Statement::Select { explain: None, .. }) {
                 return Err(sql_error::unsupported());
             }
-            query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new(), updates: Vec::new() }
+            query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new(), updates: Vec::new(), select: None }
         } else if query_body || row_query || (!body.plpgsql && !outputs.is_empty()) {
             let tx = ddl.storage().transaction();
             let access = crate::session::Access {
@@ -717,8 +717,17 @@ impl Session {
                 snapshot: self.instance.engine().catalog_snapshot(tx)?,
             };
             let mut updates = Vec::new();
+            let mut select = None;
             if !outputs.is_empty() {
                 self.record_query(&access, body.source, &names, &args, &outputs, volatility, None)?;
+                if body.atomic {
+                    let (parsed, slots) = self.routine_statement(body.source, &names, &args)?;
+                    let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
+                        return Err(sql_error::unsupported());
+                    };
+                    let types = slots.iter().map(|&slot| Some(args[slot].clone())).collect::<Vec<_>>();
+                    select = Some(atomic::bind_select(&access, name, query, &types, slots, &args, messages)?);
+                }
             } else if result.oid() == Oid::VOID {
                 let parsed = crate::session::parse(body.source, self.compile_settings())?;
                 match parsed.classify()? {
@@ -746,7 +755,7 @@ impl Session {
             } else {
                 self.function_query(&access, body.source, &names, &args, &result, None, None)?;
             }
-            query::FunctionBody::SqlQuery { result: result.oid(), outputs, updates }
+            query::FunctionBody::SqlQuery { result: result.oid(), outputs, updates, select }
         } else if block {
             query::FunctionBody::Block { result: result.oid(), outputs }
         } else {
@@ -824,7 +833,7 @@ impl Session {
             if !body.plpgsql && !body.standard && !body.returns_set && result.builtin().is_some()
                 && invokes_routine(&expr)
             {
-                query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new(), updates: Vec::new() }
+                query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new(), updates: Vec::new(), select: None }
             } else {
                 query::FunctionBody::Expression(Box::new(expr))
             }

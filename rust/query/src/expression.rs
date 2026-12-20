@@ -41,7 +41,6 @@ pub enum Expr {
     #[serde(skip)]
     UserVariable(Vec<u8>),
     Boolean(bool),
-    #[serde(skip)]
     Parameter(BoundParameter),
     Column(ColumnRef),
     #[serde(skip)]
@@ -195,7 +194,7 @@ pub struct CaseExpr {
     pub display_width: catalog_types::ColumnWidth,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum BoundParameter {
     Prepare {
         index: usize,

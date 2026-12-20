@@ -352,6 +352,17 @@ impl<'s> Resolver<'s, '_> {
         self.render_view(&query, pretty).map(Some)
     }
 
+    pub(super) fn atomic_select(self, select: &query::AtomicSelect, args: &[sql_types::SqlType]) -> Result<String> {
+        let (query, _) = query::codec::decode_atomic_select(select, args, &self).map_err(|error| match error {
+            query::codec::Error::Catalog(error) => error,
+            _ => Error::InvalidCatalog,
+        })?;
+        let parameters = select.slots.iter().map(|i| format!("${}", i + 1)).collect::<Vec<_>>();
+        let mut out = Definition::new(self, None);
+        out.write_params = Some(&parameters);
+        out.select(&query, None)
+    }
+
     pub(crate) fn render_view(self, query: &Query<'_>, pretty: bool) -> Result<String> {
         let mut out = Definition::new(self, None);
         out.pretty = pretty;

@@ -38,7 +38,7 @@ impl Session {
             .collect::<Vec<_>>();
         let mode = Parameters::Prepared(&types);
         let statement = parsed.classify()?;
-        let (columns, rows) = if let Some((args, pending)) = call {
+        let (columns, mut rows) = if let Some((args, pending)) = call {
             let values = slots
                 .iter()
                 .map(|&slot| args[slot].clone())
@@ -90,16 +90,39 @@ impl Session {
             };
             (columns, Vec::new())
         };
-        if columns
-            .iter()
-            .map(|c| c.descriptor.sql_type.oid())
-            .ne(outputs.iter().map(|(_, ty)| *ty))
-        {
-            return Err(sql_error::Diagnostic::error(
-                sql_error::SqlState::DATATYPE_MISMATCH,
-                "return type mismatch in function declared to return record",
-            )
-            .into());
+        let mismatch = || sql_error::Diagnostic::error(
+            sql_error::SqlState::DATATYPE_MISMATCH,
+            "return type mismatch in function declared to return record",
+        );
+        if columns.len() != outputs.len() {
+            return Err(mismatch().into());
+        }
+        // A RETURNS TABLE column is an assignment destination. In particular
+        // the wider accumulator of sum(int) can feed an integer field, with
+        // overflow checked on the actual result after the window is complete.
+        let mut assignments = Vec::new();
+        for (index, (column, (_, oid))) in columns.iter().zip(outputs).enumerate() {
+            let source = &column.descriptor.sql_type;
+            if source.oid() == *oid { continue; }
+            let integer = |ty| matches!(ty, Oid::INT2 | Oid::INT4 | Oid::INT8);
+            if !integer(source.oid()) || !integer(*oid) {
+                return Err(mismatch().into());
+            }
+            let input = scalar::PhysicalExpr::input(scalar::InputSlot(index), source.clone());
+            let target = oid.sql_type();
+            let kind = scalar::PhysicalExprKind::assignment(input, &target, scalar::OverflowPolicy::Error)
+                .ok_or_else(mismatch)?;
+            assignments.push((index, scalar::PhysicalExpr::try_new(kind, target)?));
+        }
+        if !assignments.is_empty() && !rows.is_empty() {
+            crate::session::functions::Calls::new(self, access).evaluate(|eval| {
+                for row in &mut rows {
+                    for (index, expr) in &assignments {
+                        row[*index] = expr.evaluate_with_values(row, &[], eval)?;
+                    }
+                }
+                Ok(())
+            })?;
         }
         Ok(rows)
     }
