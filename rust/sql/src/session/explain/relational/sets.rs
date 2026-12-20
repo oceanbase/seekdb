@@ -27,6 +27,7 @@ enum Source {
     Table(Range),
     Values(String),
     Function(String),
+    Subquery { alias: String, child: Box<Labels> },
     Filtered { alias: String, child: Box<Labels> },
     Result,
     Empty(String),
@@ -47,25 +48,95 @@ impl Labels {
             ..
         }] = query.relations.as_slice()
         {
-            if matches!(child.set.as_deref().map(|s| &s.input), Some(query::SetInput::Compound(_)))
+            let prefix = query.projection.iter().enumerate().all(|(index, item)| {
+                matches!(&item.expression, query::Expr::Column(query::ColumnRef::Column(var))
+                    if var.relation.0 == 0 && var.identity == query::ColumnIdentity::Output(query::OutputOrdinal(index)))
+            });
+            if prefix
+                && query.options.distinct
+                && query.filter.is_empty()
+                && query.projection.len() < child.projection.len()
+                && child
+                    .set
+                    .as_ref()
+                    .is_some_and(|s| s.operator == sql_types::query::SetOperator::UnionAll)
+            {
+                let labels = Self::branch(resolver, child, &mut BTreeSet::new(), verbose)?;
+                let Source::Set(branches) = labels.source else {
+                    return None;
+                };
+                let mut names = BTreeSet::new();
+                let mut streams = Vec::new();
+                for branch in branches {
+                    let alias =
+                        sql_types::postgres::identifier::unique("unnamed_subquery", &mut names);
+                    let targets = child
+                        .projection
+                        .iter()
+                        .take(query.projection.len())
+                        .map(|target| {
+                            let column =
+                                quote(String::from_utf8(target.display_name.to_vec()).ok()?);
+                            Some(format!("{alias}.{column}"))
+                        })
+                        .collect::<Option<_>>()?;
+                    streams.push(Self {
+                        verbose,
+                        targets,
+                        filters: Vec::new(),
+                        source: Source::Subquery {
+                            alias,
+                            child: Box::new(branch),
+                        },
+                    });
+                }
+                return Some(Self {
+                    verbose,
+                    targets: streams.first()?.targets.clone(),
+                    filters: Vec::new(),
+                    source: Source::Set(streams),
+                });
+            }
+            if prefix
                 && query.projection.len() == child.projection.len()
-                && query.projection.iter().enumerate().all(|(index, item)| {
-                    matches!(&item.expression, query::Expr::Column(query::ColumnRef::Column(var))
-                        if var.relation.0 == 0 && var.identity == query::ColumnIdentity::Output(query::OutputOrdinal(index)))
-                })
+                && matches!(
+                    child.set.as_deref().map(|s| &s.input),
+                    Some(query::SetInput::Compound(_))
+                )
             {
                 let inner = Self::branch(resolver, child, &mut BTreeSet::new(), verbose)?;
                 if query.filter.is_empty() {
                     return Some(inner);
                 }
                 let alias = quote(String::from_utf8(alias.to_vec()).ok()?);
-                let targets = query.projection.iter()
+                let targets = query
+                    .projection
+                    .iter()
                     .map(|item| resolver.plan_term(None, query, &item.expression, true).ok())
                     .collect::<Option<_>>()?;
-                let filters = query.filter.iter().map(|p| {
-                    resolver.plan_term(None, query, &query::Expr::Predicate(Box::new(p.clone())), true).ok()
-                }).collect::<Option<_>>()?;
-                return Some(Self { verbose, targets, filters, source: Source::Filtered {alias, child: Box::new(inner)} });
+                let filters = query
+                    .filter
+                    .iter()
+                    .map(|p| {
+                        resolver
+                            .plan_term(
+                                None,
+                                query,
+                                &query::Expr::Predicate(Box::new(p.clone())),
+                                true,
+                            )
+                            .ok()
+                    })
+                    .collect::<Option<_>>()?;
+                return Some(Self {
+                    verbose,
+                    targets,
+                    filters,
+                    source: Source::Filtered {
+                        alias,
+                        child: Box::new(inner),
+                    },
+                });
             }
         }
         let query = match query.relations.as_slice() {
@@ -177,7 +248,14 @@ impl Labels {
                         if verbose {
                             term(&query::Expr::Predicate(Box::new(p.clone()))).ok()
                         } else {
-                            super::super::filter(resolver, q, &range.alias, p).ok()
+                            resolver
+                                .plan_term(
+                                    None,
+                                    q,
+                                    &query::Expr::Predicate(Box::new(p.clone())),
+                                    false,
+                                )
+                                .ok()
                         }
                     })
                     .collect::<Option<_>>()?;
@@ -272,6 +350,23 @@ impl Labels {
         } else {
             format!("{}->  ", " ".repeat(depth * 6 - 4))
         };
+        if let Source::Subquery { alias, child } = &self.source {
+            let Node::Projection {
+                input,
+                expressions: plan::Projection::Prefix(width),
+            } = node
+            else {
+                return None;
+            };
+            if *width != self.targets.len() {
+                return None;
+            }
+            lines.push(format!("{prefix}Subquery Scan on {alias}"));
+            if self.verbose {
+                lines.push(format!("{pad}  Output: {}", self.targets.join(", ")));
+            }
+            return child.node(access, input, depth + 1, lines);
+        }
         while let Node::Projection { input, .. } = node {
             node = input;
         }

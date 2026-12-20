@@ -49,7 +49,7 @@ fn push_filters(q: &mut Query<'_>) {
         if !predicate.is_immutable()
             || !matches!(
                 predicate,
-                Predicate::Compare { .. } | Predicate::NullTest { .. }
+                Predicate::Compare { .. } | Predicate::NullTest { .. } | Predicate::Logical { .. }
             )
         {
             return true;
@@ -76,13 +76,91 @@ fn push_filters(q: &mut Query<'_>) {
             return true;
         };
         for (branch, pushed) in branches.iter_mut().zip(replacements) {
-            let expr = Expr::Predicate(Box::new(pushed.clone()));
-            if constant_value(&expr).and_then(|v| v.truth().ok()) != Some(scalar::Truth::True) {
-                branch.query.filter.push(pushed);
-            }
+            add_filter(&mut branch.query.filter, pushed);
         }
         false
     });
+}
+
+// Simplify the translated predicate, not the parent expression. An OR
+// can become a conjunction in only one branch. UNKNOWN is not FALSE when
+// the value is still nested below another boolean operation.
+fn simplify(expr: Expr) -> Expr {
+    if let Some(value) = constant_value(&expr).and_then(|v| v.truth().ok()) {
+        return match value {
+            scalar::Truth::True => Expr::Boolean(true),
+            scalar::Truth::False => Expr::Boolean(false),
+            _ => expr,
+        };
+    }
+    let Expr::Predicate(test) = expr else {
+        return expr;
+    };
+    let Predicate::Logical { operator, operands } = *test else {
+        return Expr::Predicate(test);
+    };
+    let identity = match operator {
+        query::LogicalOperator::And => true,
+        query::LogicalOperator::Or => false,
+        _ => return Expr::Predicate(Box::new(Predicate::Logical { operator, operands })),
+    };
+    let mut kept = Vec::new();
+    for operand in operands {
+        match simplify(operand) {
+            Expr::Boolean(b) if b == identity => {}
+            Expr::Boolean(b) => return Expr::Boolean(b),
+            other => kept.push(other),
+        }
+    }
+    match kept.len() {
+        0 => Expr::Boolean(identity),
+        1 => kept.remove(0),
+        _ => Expr::Predicate(Box::new(Predicate::Logical {
+            operator,
+            operands: kept,
+        })),
+    }
+}
+
+fn add_filter(filters: &mut Vec<Predicate>, predicate: Predicate) {
+    let expr = simplify(Expr::Predicate(Box::new(predicate)));
+    let predicate = match expr {
+        Expr::Boolean(true) => return,
+        Expr::Predicate(p) => *p,
+        other => Predicate::Truth(other),
+    };
+    match predicate {
+        Predicate::Logical {
+            operator: query::LogicalOperator::And,
+            operands,
+        } => {
+            for expr in operands {
+                filters.push(match expr {
+                    Expr::Predicate(p) => *p,
+                    other => Predicate::Truth(other),
+                });
+            }
+        }
+        // In a WHERE clause a strict reflexive comparison discards NULL.
+        Predicate::Compare {
+            left,
+            operator,
+            right,
+            ..
+        } if matches!(left, Expr::Column(ColumnRef::Column(_)))
+            && left == right
+            && left
+                .try_return_type()
+                .is_some_and(|t| t.is_signed_integer())
+            && codegen::key_comparison(operator) == Some(query::Comparison::Eq) =>
+        {
+            filters.push(Predicate::NullTest {
+                operand: left,
+                negated: true,
+            });
+        }
+        other => filters.push(other),
+    }
 }
 
 fn safe_projection(q: &Query<'_>) -> bool {

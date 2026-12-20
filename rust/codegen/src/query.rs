@@ -1047,7 +1047,8 @@ fn generate_input<'sql, C: PlanCatalog>(
         LogicalPlan::Inline { .. } => {
             ordered_subquery(&mut node, &mut spec);
             let mut parameters = Default::default();
-            let child = input(node, &[], &[], catalog, &mut parameters)?;
+            let mut child = input(node, &[], &[], catalog, &mut parameters)?;
+            set_cost::merge_ordered_prefix(&mut spec, &mut child);
             let mut plan = lower::project_query(spec, Lowering::new(&child.slots), outer_node(child.source), limit)?;
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(vec![child.origin])))

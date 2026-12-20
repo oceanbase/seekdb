@@ -1704,6 +1704,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     if let Some(oid) = p.operator {
                         let op = self.resolver.reader.require::<Operator>(oid)?.oprname;
                         match operands.as_ref() {
+                            [a] if self.plan_aliases.is_some() => format!("({op} {})", self.expr(a)?),
                             [a] => format!("({op}{})", self.expr(a)?),
                             [a, b] if (self.plan_aliases.is_some() || self.write_range.is_some()) && matches!(p.oid,
                                 procedure::ANYTEXTCAT | procedure::TEXTANYCAT | procedure::TEXTCAT) => {
