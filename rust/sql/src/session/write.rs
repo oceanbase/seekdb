@@ -217,6 +217,7 @@ impl Returning {
         };
         let images = query.node.as_query().into_iter().flat_map(|q| q.sources())
             .filter_map(|table| table.returning_image()).collect::<Vec<_>>();
+        let version = |alias: &[u8]| images.iter().find(|(name, _)| *name == alias).map(|(_, new)| usize::from(*new));
         let mut analyzed = crate::select::analyze_select(access.resolver()?, b"", query, purpose, || Ok(access))?;
         // RETURNING expressions run on captured row images. Lift singleton
         // subqueries before planning so the scan planner never has to reopen
@@ -269,7 +270,7 @@ impl Returning {
                 }
                 let presence = |relation: query::RelationIndex| {
                     let alias = query.relations.get(relation.0)?.visible_name();
-                    images.contains(&alias).then_some(target_width.saturating_sub(2) + usize::from(alias == b"new"))
+                    version(alias).map(|i| target_width - 2 + i)
                 };
                 let whole = match &expression {
                     query::Expr::Call { function: query::Function::WholeRow(r, _), .. } => presence(*r),
@@ -278,7 +279,7 @@ impl Returning {
                 let mut invalid = false;
                 expression.substitute_columns(&mut |var, level| {
                     let source = query.relations.get(var.relation.0)?;
-                    if level != 0 || (var.relation.0 != 0 && !images.contains(&source.visible_name())) {
+                    if level != 0 || (var.relation.0 != 0 && version(source.visible_name()).is_none()) {
                         return None;
                     }
                     let flag = presence(var.relation);
@@ -299,9 +300,8 @@ impl Returning {
                     }
                     if let Some(source) = query.relations.get(var.relation.0) {
                         let alias = source.visible_name();
-                        if images.contains(&alias) {
+                        if let Some(version) = version(alias) {
                             let id = var.catalog_id()?.0;
-                            let version = usize::from(alias == b"new");
                             let slot = match id {
                                 catalog::TABLE_OID_COLUMN => target_width - 6 + version * 2,
                                 catalog::CTID_COLUMN => target_width - 5 + version * 2,
@@ -394,6 +394,25 @@ impl WritePlan {
         capture: Option<&mut Vec<query::Expr>>,
     ) -> error::Result<Self> {
         if let Some((mutation, projection)) = write.node.returning_projection() {
+            let mut aliases = [None, None];
+            for (new, name, offset) in write.node.returning_aliases() {
+                use sql_error::{Diagnostic, SqlState};
+                let version = usize::from(new);
+                if aliases[version].is_some() {
+                    let label = if new { "NEW" } else { "OLD" };
+                    return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                        format!("{label} cannot be specified multiple times")).at_offset(offset).into());
+                }
+                let duplicate = projection.as_query().into_iter().flat_map(|q| q.sources())
+                    .filter(|node| node.returning_image().is_none()).filter_map(|node| node.as_named_table())
+                    .any(|table| table.alias.unwrap_or(table.name).as_text() == name);
+                if duplicate || aliases.contains(&Some(name)) {
+                    return Err(Diagnostic::error(SqlState::DUPLICATE_ALIAS,
+                        format!(r#"table name "{}" specified more than once"#, std::str::from_utf8(name)?))
+                        .at_offset(offset).into());
+                }
+                aliases[version] = Some(name);
+            }
             let mutation = crate::WriteSource { node: &mutation, ..write };
             let query = crate::QuerySource { node: &projection, source: write.source, settings: write.settings };
             if let Some(target) = mutation.node.joined_write_target() {

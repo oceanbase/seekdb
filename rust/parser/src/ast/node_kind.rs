@@ -36,6 +36,7 @@ pub enum NodeKind {
     ConflictTarget,
     ConflictPredicate,
     Returning,
+    ReturningAlias,
     DeleteTargets,
     TableAlias,
     DerivedColumns,

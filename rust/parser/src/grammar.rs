@@ -2108,11 +2108,22 @@ peg::parser! {
         }
         rule identity_override() -> u64 = kw("overriding")
             kind:(kw("system") { 1u64 } / kw("user") { 2u64 }) kw("value") { kind }
+        rule image_alias() -> Node
+            = start:position!() image:(kw("old") { 0 } / kw("new") { 1 }) kw("as") alias:ident() end:position!() {
+                Node::new(Kind::ReturningAlias, vec![Node::name(alias)]).value(image).at(start,end)
+            }
+        rule returning_items() -> Vec<Node>
+            = kw("returning") aliases:(kw("with") "(" _ list:(image_alias() ++ ("," _)) ")" _ { list })?
+              items:(item(0) ++ ("," _)) {
+                let mut items = items;
+                items.extend(aliases.unwrap_or_default());
+                items
+            }
         rule merge_statement() -> Node = enabled(mode.postgres) with:with_clause(0)? kw("merge") kw("into")
             only:kw("only")? name:relation_name() alias:(!kw("using") value:table_alias() { value })?
             kw("using") source:table(0) kw("on") predicate:expr(0)
             branches:merge_branch()+
-            output:(kw("returning") items:(item(0) ++ ("," _)) { items })? {?
+            output:returning_items()? {?
                 let target = Node::relation(name)?;
                 let table = Node::table(target.copy_subtree(), alias)?.value(only.is_some().into());
                 let mut merge = Node::merge(target, table, source, predicate, branches, output)?;
@@ -2138,7 +2149,7 @@ peg::parser! {
         rule write_statement() -> Node
             = merge_statement()
             / write:(insert() / update() / delete())
-              output:(enabled(mode.postgres) kw("returning") items:(item(0) ++ ("," _)) { items })? {
+              output:(enabled(mode.postgres) items:returning_items() { items })? {
                 let mut write = write;
                 if let Some(items) = output { write.children.push(Node::new(Kind::Returning, items)); }
                 write

@@ -700,9 +700,15 @@ impl Node {
     /// Bind RETURNING as a projection over the write target. Its input is
     /// supplied by the writer, so evaluating it never re-reads the table.
     /// Extra names in a RETURNING projection are qualified-only aliases.
-    pub fn returning_image(&self) -> Option<&[u8]> {
+    pub fn returning_image(&self) -> Option<(&[u8], bool)> {
         (self.kind == Kind::Table && self.value & 2 != 0)
-            .then(|| crate::query::table_alias(self).as_text())
+            .then(|| (crate::query::table_alias(self).as_text(), self.value & 4 != 0))
+    }
+
+    pub fn returning_aliases(&self) -> impl Iterator<Item = (bool, &[u8], usize)> {
+        self.children.iter().filter(|n| n.kind == Kind::Returning)
+            .flat_map(|items| items.children.iter().filter(|n| n.kind == Kind::ReturningAlias))
+            .map(|n| (n.value == 1, n.children[0].as_text(), n.start))
     }
 
     pub fn returning_projection(&self) -> Option<(Self, Self)> {
@@ -717,7 +723,9 @@ impl Node {
         if let Some(sources) = self.children.iter().find(|n| n.kind == Kind::WriteSources) {
             read.from.extend(sources.children.iter().map(Self::copy_subtree));
         }
-        for image in ["old", "new"] {
+        for (new, default) in [(false, "old"), (true, "new")] {
+            let image = self.returning_aliases().find(|(kind, _, _)| *kind == new)
+                .map(|(_, name, _)| std::str::from_utf8(name).ok()).unwrap_or(Some(default))?;
             let mut nodes = vec![items];
             let mut used = false;
             while let Some(node) = nodes.pop() {
@@ -741,10 +749,11 @@ impl Node {
             alias.children.retain(|part| part.kind != Kind::TableAlias);
             let name = Self::new(Kind::Ident, vec![]).text(image.into()).value(1);
             alias.children.push(Self::new(Kind::TableAlias, vec![name]));
-            alias.value |= 2;
+            alias.value |= if new { 6 } else { 2 };
             read.from.push(alias);
         }
-        read.projection = items.children.iter().map(Self::copy_subtree).collect();
+        read.projection = items.children.iter().filter(|n| n.kind != Kind::ReturningAlias)
+            .map(Self::copy_subtree).collect();
         let mut write = self.copy_subtree();
         write.children.retain(|n| n.kind != Kind::Returning);
         Some((write, Self::select(read).ok()?))
