@@ -68,7 +68,7 @@ pub(crate) fn whole_row(
                 oid
             }
             RangeTableEntry::Generator { function_source: true, argument, ordinality: false, .. }
-                if !table.null_extended && argument.sql_type().is_some_and(|ty| ty.is_composite()) =>
+                if !table.null_extended && argument.sql_type().is_some_and(|ty| ty.base_type().is_composite()) =>
             {
                 argument.sql_type().ok_or_else(sql_error::unsupported)?.oid()
             }
@@ -91,6 +91,11 @@ pub(crate) fn whole_row(
             .map(|column| Expr::Column(query::ColumnRef::Column(table.column_ref(column))))
             .collect();
         let mut row = construct(Function::WholeRow(table.id, 0), fields, oid)?;
+        if let RangeTableEntry::Generator { argument, .. } = &table.relation {
+            if let Expr::Call { return_type, .. } = &mut row {
+                *return_type = argument.sql_type().ok_or_else(sql_error::unsupported)?;
+            }
+        }
         if oid == Oid::RECORD {
             let fields = table.columns.iter().filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible)
                 .map(|c| Ok((String::from_utf8(c.name.clone())?, c.column_type.sql_type.clone())))

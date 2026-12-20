@@ -48,6 +48,18 @@ fn decode(bytes: Option<Vec<u8>>, ty: SqlType) -> Result<ScalarValue, Error> {
     postgres::input(s, target, ty.typmod())
 }
 
+pub(super) fn expand(value: &ScalarValue, types: Vec<SqlType>) -> Result<Vec<ScalarValue>, Error> {
+    if value.is_null() {
+        return Ok(vec![ScalarValue::NULL; types.len()]);
+    }
+    let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
+    let fields = parse(bytes)?;
+    if fields.len() != types.len() {
+        return Err(Error::InvalidText);
+    }
+    fields.into_iter().zip(types).map(|(raw, ty)| decode(raw, ty)).collect()
+}
+
 pub fn field(value: ScalarValue, slot: usize, ty: SqlType) -> Result<ScalarValue, Error> {
     if value.is_null() {
         return Ok(ScalarValue::NULL);

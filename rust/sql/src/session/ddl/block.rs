@@ -840,6 +840,16 @@ impl Session {
                 self.function_query(access, source.as_bytes(), &names, &def.args, &def.result, Some((args, control)), None)
             };
             self.block_depth.set(depth);
+            // A row constructor is non-strict. It cannot be inlined across
+            // a STRICT function boundary, so keep the SQL call context.
+            if def.strict && def.result.base_type().is_composite() {
+                if let Err(error) = result {
+                    let mut report = crate::diagnostic::into_diagnostic(error)?;
+                    let name = resolver.object_name(Oid::REGPROC, oid)?;
+                    report.context.get_or_insert_with(|| format!(r#"SQL function "{name}" statement 1"#));
+                    return Err(report.into());
+                }
+            }
             return result?.ok_or_else(sql_error::invalid_row);
         }
         let variables = block_parameters(resolver, &names, &def.args, args)?;

@@ -286,7 +286,7 @@ impl<'a> Calls<'a> {
         system_view::text(key.show(&value))
     }
 
-    fn invoke(&self, function: SessionFunction, arguments: &[ScalarValue]) -> error::Result<ScalarValue> {
+    pub(super) fn invoke(&self, function: SessionFunction, arguments: &[ScalarValue]) -> error::Result<ScalarValue> {
         use SessionFunction::*;
         use sql_types::postgres::Oid;
         use system_view::text;

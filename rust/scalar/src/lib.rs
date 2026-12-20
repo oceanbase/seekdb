@@ -1243,6 +1243,15 @@ impl PhysicalExpr {
         parameters: &[ScalarValue],
         context: EvalContext<'_>,
     ) -> Result<SetRows, Error> {
+        // A scalar function in FROM contributes one tuple even if it is
+        // strict and a NULL argument suppresses the call.
+        let result = self.result_type();
+        if result.is_domain() && result.base_type().is_composite() {
+            let fields = context.functions.services.composite_types(result.base_type().oid())?;
+            let value = self.evaluate_with_values(context.outer.unwrap_or_default(), parameters, context)?;
+            let row = record::expand(&value, fields)?;
+            return Ok(Box::new(std::iter::once(Ok(row))));
+        }
         self.evaluate_set_with_values(context.outer.unwrap_or_default(), parameters, context)
     }
 

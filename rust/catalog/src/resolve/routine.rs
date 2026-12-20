@@ -213,11 +213,19 @@ impl Resolver<'_, '_> {
             return Err(Error::InvalidCatalog);
         }
         let result = match &body {
-            query::FunctionBody::Block { result, .. } if p.proretset == 0 && !result.is_builtin() => {
+            query::FunctionBody::Block { result, .. } | query::FunctionBody::SqlQuery { result, .. }
+                if p.proretset == 0 && !result.is_builtin() => {
                 self.domain_type(*result)?.ok_or(Error::InvalidCatalog)?
             }
             _ => body.sql_type().ok_or(Error::InvalidCatalog)?,
         };
+        if let query::FunctionBody::SqlQuery { outputs, .. } = &mut body {
+            if result.is_domain() && result.base_type().is_composite() {
+                *outputs = self.composite_fields(result.base_type().oid())?.into_iter()
+                    .map(|(name, ty)| Ok((name, ty.builtin().ok_or(Error::UnsupportedConstraint)?)))
+                    .collect::<Result<_>>()?;
+            }
+        }
         Ok((Arc::new(SqlFunction {
             plpgsql: p.prolang == Proc::PLPGSQL,
             notices, defaults, atomic, cost: cost.unwrap_or(100.0), leakproof: p.proleakproof != 0,

@@ -233,6 +233,14 @@ impl Session {
                 Ok(())
             })
         })?;
+        // The first row (or NULL for no rows) crosses the result domain
+        // once. A table-function scan expands it only after this check.
+        if result.is_domain() {
+            functions.invoke(
+                sql_types::postgres::routines::SessionFunction::DomainInput(result.oid(), None),
+                std::slice::from_ref(&value),
+            )?;
+        }
         Ok(Some(value))
     }
 
@@ -433,7 +441,8 @@ impl Session {
                 crate::ddl::resolve_column_type(resolver, body.result, &mut output)?;
                 let result = output.sql_type.ok_or_else(sql_error::unsupported)?;
                 if result.builtin().is_some_and(|t| t.pseudo())
-                    || (result.is_domain() && (!body.plpgsql || body.returns_set || result.base_type().builtin().is_none()))
+                    || (result.is_domain() && (body.returns_set || body.language_c || body.internal || body.standard
+                        || (result.base_type().builtin().is_none() && (body.plpgsql || !result.base_type().is_composite()))))
                 {
                     return Err(sql_error::unsupported());
                 }
@@ -653,12 +662,13 @@ impl Session {
         };
         let row_query = !body.language_c && !body.plpgsql && !body.internal && !body.standard
             && body.returns_set && (result.is_composite() || result.builtin().is_some());
-        let query_body = !body.language_c && !body.plpgsql && !body.returns_set && result.builtin().is_some()
+        let query_body = !body.language_c && !body.plpgsql && !body.returns_set
+            && (result.builtin().is_some() || result.is_domain())
             && parser::parse(body.source, crate::statement::postgres_mode(self.compile_settings()),
                 parser::ParseMode::Sql, parser::StackBounds { low: 0, high: usize::MAX }).ok().is_some_and(|p| {
                     (result.oid() == Oid::VOID && (p.root().kind() == parser::NodeKind::CreateTable
                         || (body.atomic && p.root().kind() == parser::NodeKind::Update)))
-                        || p.root().as_query().is_some_and(|query| result.oid() == Oid::VOID || !query.sources().is_empty()
+                        || p.root().as_query().is_some_and(|query| result.oid() == Oid::VOID || result.is_domain() || !query.sources().is_empty()
                         || query.projections().any(|item| item.node().contains_subquery()))
                 });
         let value = if let Some(native) = native { native } else if polymorphic_sql {
