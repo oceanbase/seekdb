@@ -1,0 +1,16 @@
+--disable_query_log
+select row(1,2);
+select array[row(1,2),null,row(3,null)];
+select pg_typeof(array[row(1,2),row(3,4)]);
+select x from (values(row(1,2)),(row(3,4))) v(x);
+select array_agg(x) from (values(row(1,2)),(row(3,4))) v(x);
+SELECT
+    array_position(ids, (1, 1)),
+    array_positions(ids, (1, 1))
+        FROM
+(VALUES
+    (ARRAY[(0, 0), (1, 1)]),
+    (ARRAY[(1, 1)])
+) AS f (ids);
+SELECT array_agg(x) || array_agg(x) FROM (VALUES (ROW(1,2)), (ROW(3,4))) v(x);
+SELECT ROW(1,2) || array_agg(x) FROM (VALUES (ROW(3,4)), (ROW(5,6))) v(x);

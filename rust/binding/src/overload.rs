@@ -508,6 +508,11 @@ pub(crate) fn coerce(
     }
     // Anonymous rows share RECORDOID but carry their own field layout.
     // An identical layout needs no lookup of a named composite.
+    if target.builtin() == Some(Oid::RECORD)
+        && value.sql_type().is_some_and(|ty| ty.record_fields().is_some())
+    {
+        return Ok(value);
+    }
     if target.record_fields().is_some() && value.sql_type().as_ref() == Some(&target) {
         return Ok(value);
     }
@@ -1099,7 +1104,13 @@ pub(crate) fn array_constructor(catalog: &dyn Builtins, mut values: Vec<Expr>, o
     }
     let record = values.iter().filter_map(Expr::try_return_type)
         .find(|ty| ty.is_composite()).map(SqlType::oid);
-    let return_type = if let Some(element) = record {
+    let anonymous = |expr: &Expr| expr.sql_type().is_some_and(|ty| ty.record_fields().is_some());
+    let return_type = if values.iter().any(anonymous)
+        && values.iter().all(|v| matches!(v, Expr::Null) || anonymous(v))
+    {
+        // RECORD[] carries a descriptor on each row, not a single named element type.
+        Oid::RECORD_ARRAY.sql_type()
+    } else if let Some(element) = record {
         // Named records have no static built-in array OID. Keep NULLs and
         // unknown literals in the same element type as the typed operands.
         let array = catalog.array_type_oid(element)?.ok_or_else(sql_error::unsupported)?;

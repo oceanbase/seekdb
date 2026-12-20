@@ -319,6 +319,7 @@ types! {
     LANGUAGE_HANDLER = 2280, "language_handler", 4, catalog_only;
     INTERNAL = 2281, "internal", size_of::<usize>() as i16, catalog_only;
     ANYELEMENT = 2283, "anyelement", 4;
+    RECORD_ARRAY = 2287, "_record", -1;
     ANYNONARRAY = 2776, "anynonarray", 4;
     PG_LSN = 3220, "pg_lsn", 8;
     ANYENUM = 3500, "anyenum", 4;
@@ -489,6 +490,7 @@ impl Oid {
                 | Self::ANY
                 | Self::ANYARRAY
                 | Self::RECORD
+                | Self::RECORD_ARRAY
                 | Self::VOID
                 | Self::TRIGGER
                 | Self::ANYELEMENT
@@ -514,6 +516,7 @@ impl Oid {
             Self::INT4 => "integer",
             Self::INT8 => "bigint",
             Self::INT2_VECTOR_ARRAY => "int2vector[]",
+            Self::RECORD_ARRAY => "record[]",
             Self::XID_ARRAY => "xid[]",
             Self::OID_VECTOR_ARRAY => "oidvector[]",
             Self::TIMESTAMPTZ_ARRAY => "timestamp with time zone[]",

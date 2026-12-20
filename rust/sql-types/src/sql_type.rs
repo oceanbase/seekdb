@@ -135,7 +135,7 @@ impl SqlType {
                 | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::INET_ARRAY | Oid::CIDR_ARRAY
                 | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
                 | Oid::INT4_RANGE | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT | Oid::INET | Oid::CIDR | Oid::POINT | Oid::CIRCLE | Oid::BOX | Oid::LINE | Oid::LSEG | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::XML | Oid::PATH
-                | Oid::POLYGON | Oid::JSONB | Oid::JSON | Oid::INTERVAL | Oid::CSTRING | Oid::RECORD | Oid::VOID
+                | Oid::POLYGON | Oid::JSONB | Oid::JSON | Oid::INTERVAL | Oid::CSTRING | Oid::RECORD | Oid::RECORD_ARRAY | Oid::VOID
         ) && !self.is_lob()
     }
     pub fn is_varbinary(&self) -> bool {

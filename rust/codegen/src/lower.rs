@@ -496,7 +496,8 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         argument
                     }
                     (AggregateFunction::ArrayAgg, [argument]) => {
-                        let element = argument.sql_type().and_then(|t| t.builtin())
+                        let element = argument.sql_type().map(|t| t.oid())
+                            .filter(|oid| oid.array_type().is_some() || oid.is_true_array())
                             .ok_or(LoweringError::Unsupported)?;
                         let mut order = Vec::new();
                         if !aggregate.distinct {

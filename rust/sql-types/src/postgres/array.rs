@@ -36,6 +36,7 @@ impl Oid {
     pub fn array_element(self) -> Option<Self> {
         Some(match self {
             Self::BOOL_ARRAY => Self::BOOL,
+            Self::RECORD_ARRAY => Self::RECORD,
             Self::NUMERIC_ARRAY => Self::NUMERIC,
             Self::INT2_VECTOR_ARRAY => Self::INT2_VECTOR,
             Self::XID_ARRAY => Self::XID,

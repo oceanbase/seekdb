@@ -268,21 +268,21 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
             conversions.push(match source {
                 _ if target == Oid::ANYCOMPATIBLE && is_operator => {
                     let Some(ty) = source else { continue 'candidate };
-                    if ty.category() == "A" { continue 'candidate; }
+                    if ty.array_element().is_some() { continue 'candidate; }
                     ArgumentConversion::Any
                 }
                 _ if matches!(target, Oid::ANY | Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) => {
                     ArgumentConversion::Any
                 }
                 _ if target == Oid::ANYNONARRAY => {
-                    if source.is_some_and(|ty| ty.category() == "A") {
+                    if source.is_some_and(|ty| ty.array_element().is_some()) {
                         continue 'candidate;
                     }
                     ArgumentConversion::Any
                 }
                 _ if matches!(target, Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) => {
                     if let Some(ty) = source {
-                        if ty.category() != "A"
+                        if ty.array_element().is_none()
                             || (target == Oid::ANYARRAY && array.replace(ty).is_some_and(|previous| previous != ty))
                         {
                             continue 'candidate;
