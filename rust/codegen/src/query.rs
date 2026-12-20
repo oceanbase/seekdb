@@ -369,6 +369,11 @@ fn input<C: PlanCatalog>(
     }
 }
 
+fn references_prefix(expr: &query::Expr, end: usize) -> bool {
+    matches!(expr, query::Expr::Column(query::ColumnRef::Column(v)) if v.relation.0 < end)
+        || expr.any_child(|e| references_prefix(e, end))
+}
+
 fn join_inputs<C: PlanCatalog>(
     node: LogicalPlan<'_>,
     parents: &[&[Vec<u64>]],
@@ -518,6 +523,29 @@ fn join_tree<C: PlanCatalog>(
             }
             input(right, &restrictions, &slots, parents, catalog, parameters)?
         };
+        // Test right-only restrictions after the lateral projection (and
+        // its LIMIT/OFFSET), before copying results into the join buffer.
+        // A nullable right side must still be tested after null extension.
+        if lateral && !nullable_prefix && kind == query::JoinKind::Inner
+            && conditions.is_empty() && on_probes.is_empty() && parents.is_empty()
+        {
+            if let Inner::Query(plan) = &mut inner.source {
+                let local: Vec<_> = filters.extract_if(.., |p|
+                    p.is_immutable() && access::prefix_filter(p, relation.0 + 1)
+                    && !access::prefix_filter(p, relation.0)
+                    && !p.any_child(|e| references_prefix(e, relation.0))
+                ).collect();
+                if !local.is_empty() {
+                    let mut layout = vec![&[][..]; relation.0];
+                    layout.push(inner.slots.as_slice());
+                    let mut lower = Lowering::join(layout);
+                    let predicates = local.iter().map(|p| lower.predicate(p)).collect::<Result<_, _>>()?;
+                    parameters.extend(lower.parameter_types());
+                    let child = std::mem::replace(&mut plan.root, PhysicalNode::OneRow);
+                    plan.root = PhysicalNode::Filter { input: Box::new(child), predicates };
+                }
+            }
+        }
         let mut pushed = false;
         if kind == query::JoinKind::Left && !lateral && subtree.is_none() {
             (inner, pushed) = anti::restrict_right(inner, relation, &mut conditions, &mut on_probes,
@@ -698,6 +726,22 @@ fn probe_kind(kind: query::SubqueryKind, output: &sql_types::RowLayout) -> Resul
     })
 }
 
+// ScalarApply owns its constants for one invocation. References two or
+// more levels up are fixed for that invocation, even though they must be
+// rebound on the next rescan of the enclosing LATERAL query.
+fn fixed_for_scan(probe: &optimizer::RowProbe<'_>) -> bool {
+    fn current_row(expr: &query::Expr) -> bool {
+        matches!(expr, query::Expr::OuterColumn { levels: 1, .. }
+            | query::Expr::OuterOutput { .. } | query::Expr::Subquery { .. })
+            || expr.any_child(current_row)
+    }
+    probe.kind == query::SubqueryKind::Scalar
+        && matches!(probe.input, LogicalPlan::OneRow)
+        && probe.children.is_empty() && probe.order.is_empty()
+        && !current_row(&probe.target.expression)
+        && !probe.predicates.iter().any(|p| p.any_child(current_row))
+}
+
 fn lower_probes<C: PlanCatalog>(
     probes: Vec<optimizer::ScalarProbe<'_>>,
     parents: &[&[Vec<u64>]],
@@ -743,6 +787,9 @@ fn lower_probes<C: PlanCatalog>(
                 continue;
             }
         };
+        if cached_probes && parents.len() > 1 && fixed_for_scan(&probe) {
+            probe.independent = true;
+        }
         let policy = match &mut probe.input {
             LogicalPlan::Scan { lock, .. } => lock.take(),
             _ => None,
