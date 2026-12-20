@@ -299,11 +299,7 @@ impl CatalogEdit<'_> {
                 if dep.classid == Rewrite::DEF.oid {
                     if requires_value {
                         let rule = r.require::<Rewrite>(dep.objid)?;
-                        let view = r.require::<Class>(rule.ev_class)?;
-                        return Err(record_in_use(
-                            class,
-                            format!("rule {} on view {}", rule.rulename, view.relname),
-                        ));
+                        return Err(record_in_use(class, rule.description(r)?));
                     }
                     continue;
                 }
@@ -403,8 +399,7 @@ impl Reader<'_> {
             id if id == Statistics::DEF.oid => format!("statistics object {}", self.require::<Statistics>(dep.objid)?.stxname),
             id if id == Rewrite::DEF.oid => {
                 let rule = self.require::<Rewrite>(dep.objid)?;
-                let view = self.require::<Class>(rule.ev_class)?;
-                format!("rule {} on view {}", rule.rulename, view.relname)
+                rule.description(self)?
             }
             id if id == Constraint::DEF.oid => {
                 let key = self.require::<Constraint>(dep.objid)?;

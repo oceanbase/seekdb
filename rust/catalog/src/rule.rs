@@ -96,6 +96,8 @@ pub(crate) struct StoredViewRule {
     pub attributes: Vec<i64>,
     pub values: Option<String>,
     pub output: RuleOutput<i64>,
+    // The expansion of RETURNING * belongs to the creation-time row type.
+    pub expanded: Vec<i64>,
     pub exists_alias: Option<String>,
 }
 
@@ -150,6 +152,10 @@ impl StoredViewRule {
             assignments.push((field(num)?, expr));
         }
         let mut attributes = stored.attributes;
+        for num in stored.expanded {
+            field(num)?;
+            if !attributes.contains(&num) { attributes.push(num); }
+        }
         if let RuleOutput::Columns(output) = &stored.output {
             for &id in output {
                 if !attributes.contains(&id) { attributes.push(id); }

@@ -95,7 +95,11 @@ impl CatalogEdit<'_> {
         let condition = crate::expression::store_expressions(&w.read.resolver(), owner.oid,
             action.condition.into_iter().collect(), &mut refs)?;
         self.lock_references(&refs)?;
-        let stored = crate::rule::StoredViewRule { target: dest.oid, attributes, key, values, output: action.output.map_fields(field)?, exists_alias: action.exists_alias };
+        let expanded = if action.output == crate::RuleOutput::Row {
+            dest_fields.iter().filter(|a| a.attnum > 0 && a.attisdropped == 0).map(|a| a.attnum).collect()
+        } else { Vec::new() };
+        let stored = crate::rule::StoredViewRule { target: dest.oid, attributes, key, values,
+            output: action.output.map_fields(field)?, expanded, exists_alias: action.exists_alias };
         let json = serde_json::to_string(&stored).map_err(|_| Error::InvalidCatalog)?;
         let rule = Rewrite {
             oid: match &previous { Some(old) => old.oid, None => w.oid()? },
