@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TEMP TABLE unused_input(k int);
+INSERT INTO unused_input VALUES (0),(1);
+SELECT * FROM unused_input l LEFT JOIN (SELECT 10/k AS x FROM unused_input r) s ON false ORDER BY l.k;
+SELECT * FROM unused_input l LEFT JOIN (SELECT coalesce(k,5) AS x FROM unused_input r) s ON false ORDER BY l.k;
+EXPLAIN (VERBOSE,COSTS OFF) SELECT * FROM unused_input l LEFT JOIN (SELECT coalesce(k,5) AS x FROM unused_input r) s ON false;
+--error 22012
+SELECT * FROM unused_input l LEFT JOIN (SELECT 10/k AS x FROM unused_input r) s ON true;
+DROP TABLE unused_input;

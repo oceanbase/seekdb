@@ -267,7 +267,14 @@ impl Terms {
                     return None;
                 };
                 let left = Range::new(l)?;
-                let right = Range::new(r)?;
+                let (right, derived) = match r {
+                    RangeTableEntry::Derived { query: child, lateral: false, .. }
+                        if matches!(conditions.as_slice(), [Predicate::Truth(Expr::Boolean(false))]) => {
+                        let [source] = child.relations.as_slice() else { return None };
+                        (Range::new(source)?, Some(child.as_ref()))
+                    }
+                    _ => (Range::new(r)?, None),
+                };
                 let condition = conditions
                     .iter()
                     .map(predicate)
@@ -351,8 +358,22 @@ impl Terms {
                             let Expr::Column(query::ColumnRef::Column(var)) = e else {
                                 return None;
                             };
-                            if var.relation.0 != 1 {
-                                return None;
+                            if var.relation.0 == 0 {
+                                output.push(term(e, true)?);
+                                continue;
+                            }
+                            if var.relation.0 != 1 { return None; }
+                            if let Some(child) = derived {
+                                let query::ColumnIdentity::Output(slot) = var.identity else { return None };
+                                let expr = &child.projection.get(slot.0)?.expression;
+                                let text = resolver.plan_term(None, child, expr, true).ok()?;
+                                if matches!(expr, Expr::Column(_)) {
+                                    output.push(text.clone());
+                                } else {
+                                    output.push(format!("({text})"));
+                                }
+                                inner.push(text);
+                                continue;
                             }
                             let text = term(e, true)?;
                             inner.push(text.clone());
@@ -636,7 +657,7 @@ impl Terms {
                 }
                 let Node::Join {
                     outer: lhs,
-                    inner: Inner::Table(rhs),
+                    inner: input,
                     method,
                     condition: join,
                 } = node
@@ -649,6 +670,11 @@ impl Terms {
                     _ => return None,
                 };
                 let empty = join.reuse == InnerReuse::Empty;
+                let rhs = match input {
+                    Inner::Table(table) => table,
+                    Inner::Query(plan) if empty => base(&plan.root)?,
+                    _ => return None,
+                };
                 let verbose = !output.is_empty();
                 if verbose && !empty || !hash && join.reuse == InnerReuse::Scan {
                     return None;

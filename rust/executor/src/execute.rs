@@ -595,7 +595,14 @@ fn instantiate_node<R: StatementReader>(
         PhysicalNode::Join { outer, inner, method, condition } => {
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
                 use crate::plan::InnerReuse;
-                let storage = inner::prepare(inner, params, reader, control, eval, memory)?;
+                // Preparing a subquery normally executes it. A proven-empty
+                // inner needs its row layout only, even for volatile projections.
+                let storage = match (inner, condition.reuse) {
+                    (crate::plan::Inner::Query(plan), InnerReuse::Empty) => inner::Prepared::Rows {
+                        layout: &plan.output, values: Vec::new(), _memory: memory.reserve(),
+                    },
+                    _ => inner::prepare(inner, params, reader, control, eval, memory)?,
+                };
                 let storage = match condition.reuse {
                     InnerReuse::Filtered { outer_width } => {
                         storage.reuse(reader, InnerReuse::Materialize, control, memory, |row| {

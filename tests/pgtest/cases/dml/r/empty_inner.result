@@ -1,0 +1,16 @@
+k	x
+0	NULL
+1	NULL
+k	x
+0	NULL
+1	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Output: l.k, (COALESCE(r.k, 5))
+  Join Filter: false
+  ->  Seq Scan on pg_temp.unused_input l
+        Output: l.k
+  ->  Result
+        Output: COALESCE(r.k, 5)
+        Replaces: Scan on r
+        One-Time Filter: false
