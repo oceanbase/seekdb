@@ -163,7 +163,14 @@ impl Ordered {
             .iter()
             .map(|key| key.slot.0 + 1)
             .fold(slot.0 + program.arity, usize::max);
-        let tuple = row.get(slot.0..end).ok_or(Error::InvalidRow)?;
+        self.store(row.get(slot.0..end).ok_or(Error::InvalidRow)?, memory)
+    }
+
+    pub(super) fn store<E: From<Error> + From<MemoryLimit>>(
+        &mut self,
+        tuple: &[ScalarValue],
+        memory: &mut Reservation<'_>,
+    ) -> Result<(), E> {
         let entry = SortRow::new(tuple.to_vec(), self.rows.len(), false)?;
         memory.grow(entry.retained_bytes())?;
         super::array::reserve(&mut self.rows, memory)?;
@@ -182,6 +189,35 @@ impl Ordered {
         memory: &mut Reservation<'_>,
         check: &dyn Fn() -> Result<(), E>,
     ) -> Result<Accumulator, E> {
+        let mut acc = Accumulator::new(program);
+        memory.grow(acc.bytes())?;
+        self.visit(
+            slot,
+            order,
+            distinct,
+            layout,
+            memory,
+            check,
+            |values, memory| {
+                memory.release(acc.bytes());
+                acc.advance(program, values, InputSlot(0), None, eval)?;
+                memory.grow(acc.bytes())?;
+                Ok(())
+            },
+        )?;
+        Ok(acc)
+    }
+
+    pub(super) fn visit<E: From<Error> + From<MemoryLimit>>(
+        &mut self,
+        slot: InputSlot,
+        order: &[SortKey],
+        distinct: bool,
+        layout: &RowLayout,
+        memory: &mut Reservation<'_>,
+        check: &dyn Fn() -> Result<(), E>,
+        mut advance: impl FnMut(&[ScalarValue], &mut Reservation<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
         let mut keys = SortKey::bind_all(order, layout)?;
         for key in &mut keys {
             key.key.slot.0 = key
@@ -192,7 +228,6 @@ impl Ordered {
                 .ok_or(Error::InvalidProgram)?;
         }
         crate::operators::sort(&mut self.rows, &keys, check)?;
-        let mut acc = Accumulator::new(program);
         let mut retained = self.rows.capacity().saturating_mul(size_of::<SortRow>());
         for (i, row) in self.rows.iter().enumerate() {
             if i.is_multiple_of(1024) {
@@ -206,13 +241,9 @@ impl Ordered {
             {
                 continue;
             }
-            if i > 0 {
-                memory.release(acc.bytes());
-            }
-            acc.advance(program, values, InputSlot(0), None, eval)?;
-            memory.grow(acc.bytes())?;
+            advance(values, memory)?;
         }
         memory.release(retained);
-        Ok(acc)
+        Ok(())
     }
 }

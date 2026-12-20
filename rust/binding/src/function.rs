@@ -199,6 +199,9 @@ impl<'sql> CallInput<'sql> {
                 "MERGE_ACTION() can only be used in the RETURNING list of a MERGE command");
             return Err(crate::diagnostic::locate(report.into(), self.offset));
         }
+        // DISTINCT matches ORDER BY against the expressions as written.
+        // A function's implicit argument casts are applied only afterwards.
+        let written = (self.distinct && !self.order.is_empty()).then(|| arguments.clone());
         let call = overload::bind_function(builtins, self, arguments).map_err(|error| {
             let Some(offset) = self.offset else { return error };
             match error.downcast::<Diagnostic>() {
@@ -354,9 +357,16 @@ impl<'sql> CallInput<'sql> {
                     return Ok(None);
                 }
                 if self.distinct {
-                    if order.iter().any(|key| !arguments.contains(&key.expression)) {
-                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_COLUMN_REFERENCE,
-                            "in an aggregate with DISTINCT, ORDER BY expressions must appear in argument list").into());
+                    if let Some(written) = &written {
+                        for (key, source) in order.iter_mut().zip(&self.order) {
+                            let Some(input) = written.iter().position(|expr| expr == &key.expression)
+                                .and_then(|index| arguments.get(index)) else {
+                                return Err(Diagnostic::error(SqlState::INVALID_COLUMN_REFERENCE,
+                                    "in an aggregate with DISTINCT, ORDER BY expressions must appear in argument list")
+                                    .at_offset(source.offset).into());
+                            };
+                            key.expression = input.clone();
+                        }
                     }
                     if arguments.iter().any(|value| value.sql_type().is_some_and(|ty| ty.oid() == sql_types::Oid::JSON)) {
                         return Err(sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_FUNCTION,

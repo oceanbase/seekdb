@@ -262,6 +262,26 @@ pub(super) fn generate_scalar_subquery<'sql, T, I>(
     Ok(LoweredQuery { plan: PhysicalPlan { root: plan, output: layout }, parameter_types: child.parameter_types, output_columns: projection })
 }
 
+// Explicit ORDER BY keys lead, followed by every unused argument.
+fn distinct_keys(aggregate: &query::Aggregate, start: usize) -> Result<Vec<PhysicalSortKey>, LoweringError> {
+    let mut keys = Vec::with_capacity(aggregate.arguments.len());
+    for order in &aggregate.order {
+        let i = aggregate.arguments.iter().position(|arg| arg == &order.expression)
+            .ok_or(LoweringError::Unsupported)?;
+        keys.push(PhysicalSortKey {
+            comparison: order.comparison, slot: scalar::InputSlot(start + i),
+            descending: order.descending, nulls_first: order.nulls_first,
+        });
+    }
+    for i in 0..aggregate.arguments.len() {
+        let slot = scalar::InputSlot(start + i);
+        if !keys.iter().any(|key| key.slot == slot) {
+            keys.push(PhysicalSortKey { comparison: Default::default(), slot, descending: false, nulls_first: false });
+        }
+    }
+    Ok(keys)
+}
+
 // Share the filter result with the aggregate step and skip evaluation of
 // both arguments and ordering expressions for rejected input rows.
 fn filtered_value(
@@ -567,12 +587,6 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         }
                     }
                 };
-                if aggregate.distinct && kind != AggregateFunction::JsonObjectAgg
-                    && (!matches!(kind, AggregateFunction::Count | AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg
-                    | AggregateFunction::BoolAnd | AggregateFunction::BoolOr | AggregateFunction::Every)
-                    || aggregate.arguments.len() != 1) {
-                    return Err(LoweringError::Unsupported);
-                }
                 let filter_slot = if let Some(test) = &aggregate.filter {
                     let slot = scalar::InputSlot(slots.len());
                     let expr = lowering.expression(test)?;
@@ -586,6 +600,51 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     slot_expressions.push(test);
                     Some(slot)
                 } else { None };
+                // A single presorted count can stream. Other builtins
+                // deduplicate complete tuples before their ordinary call.
+                let presorted_count = kind == AggregateFunction::Count && query.presort_aggregates
+                    && distinct_order.is_none() && aggregate.order.iter()
+                        .all(|key| key.comparison == sql_types::query::SortComparison::Default);
+                if aggregate.distinct && !presorted_count && !matches!(kind,
+                    AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg | AggregateFunction::JsonObjectAgg)
+                {
+                    let start = scalar::InputSlot(slots.len());
+                    let first = scalar::InputSlot(0);
+                    let call = match (kind, aggregate.arguments.len()) {
+                        (AggregateFunction::Count, 1) => AggregateExpr::Count(first),
+                        (AggregateFunction::StringAgg, 2) => AggregateExpr::StringAgg {
+                            slot: first, delimiter: scalar::InputSlot(1),
+                        },
+                        (AggregateFunction::Min | AggregateFunction::Max | AggregateFunction::BoolAnd
+                            | AggregateFunction::BoolOr | AggregateFunction::Every, 1) =>
+                            AggregateExpr::Extremum {slot: first, maximum: matches!(kind,
+                                AggregateFunction::Max | AggregateFunction::BoolOr)},
+                        (_, 0) => return Err(LoweringError::Unsupported),
+                        (_, arity) => {
+                            let proc = aggregate.function.ok_or(LoweringError::Unsupported)?;
+                            let def = query.definitions.get(&proc.oid).ok_or(LoweringError::Unsupported)?;
+                            AggregateExpr::Call(executor::plan::AggregateCall::with_arguments(
+                                def.clone(), first, arity).ok_or(LoweringError::Unsupported)?)
+                        }
+                    };
+                    let keys = distinct_keys(aggregate, start.0)?;
+                    for input in &aggregate.arguments {
+                        let mut value = lowering.expression(input)?;
+                        let mut column = output_column(input)?;
+                        if let Some(test) = &condition {
+                            value = filtered_value(test, value)?;
+                            column.nullable = true;
+                        }
+                        slots.push(value);
+                        columns.push(column);
+                        slot_expressions.push(input);
+                    }
+                    let layout = sql_types::RowLayout::new(columns[start.0..].to_vec());
+                    aggregates.push(AggregateExpr::Distinct {
+                        call: Box::new(call), start, keys, filter: filter_slot, layout,
+                    });
+                    continue;
+                }
                 // A second independent ordering needs its own sort. Image
                 // comparisons also need their operator during deduplication.
                 let local_distinct = aggregate.distinct && kind == AggregateFunction::ArrayAgg
@@ -593,24 +652,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         aggregate.order.iter().any(|key| key.comparison != sql_types::query::SortComparison::Default));
                 if aggregate.distinct && !local_distinct && matches!(kind, AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg
                     | AggregateFunction::JsonObjectAgg | AggregateFunction::Count) {
-                    // DISTINCT compares the complete argument tuple. Explicit
-                    // ORDER BY terms lead, then any remaining arguments.
-                    let mut keys = Vec::with_capacity(aggregate.arguments.len());
-                    for order in &aggregate.order {
-                        let i = aggregate.arguments.iter().position(|arg| arg == &order.expression)
-                            .ok_or(LoweringError::Unsupported)?;
-                        keys.push(PhysicalSortKey {
-                            comparison: order.comparison,
-                            slot: scalar::InputSlot(slots.len() + i),
-                            descending: order.descending, nulls_first: order.nulls_first,
-                        });
-                    }
-                    for i in 0..aggregate.arguments.len() {
-                        let slot = scalar::InputSlot(slots.len() + i);
-                        if !keys.iter().any(|k| k.slot == slot) {
-                            keys.push(PhysicalSortKey { comparison: sql_types::query::SortComparison::Default, slot, descending: false, nulls_first: false });
-                        }
-                    }
+                    let keys = distinct_keys(aggregate, slots.len())?;
                     if distinct_order.replace(keys).is_some() {
                         return Err(LoweringError::Unsupported);
                     }
