@@ -635,6 +635,10 @@ impl<'s, 'p> Resolver<'s, 'p> {
 }
 
 impl<'n> ResolvedRelation<'_, 'n> {
+    pub fn is_temporary(&self) -> bool {
+        temporary_schema(self.name.schema)
+    }
+
     pub fn name(&self) -> TableName<'n> {
         self.name
     }

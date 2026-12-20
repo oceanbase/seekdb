@@ -91,7 +91,9 @@ impl Access<'_> {
         let layout = table.codec().layout();
         let has_tid = super::has_heap_locator(&table);
         let xid_slot = layout.len() + 1 + usize::from(has_tid);
-        let need_xid = slots.is_none_or(|s| s.contains(&xid_slot));
+        let need_cid = has_tid && table.is_temporary()
+            && slots.is_none_or(|s| s.iter().any(|&slot| slot > xid_slot));
+        let need_xid = need_cid || slots.is_none_or(|s| s.contains(&xid_slot));
         let extended = slots.is_none_or(|s| s.iter().any(|&i| i >= layout.len())).then(|| {
             let mut columns: Vec<_> = (0..layout.len()).map(|i| layout.column(i).unwrap().clone()).collect();
             columns.push(sql_types::ColumnDesc { sql_type: sql_types::Oid::OID.sql_type(), nullable: false });
@@ -100,6 +102,9 @@ impl Access<'_> {
             }
             if need_xid {
                 columns.push(sql_types::ColumnDesc { sql_type: sql_types::Oid::XID.sql_type(), nullable: false });
+            }
+            if need_cid {
+                columns.extend((0..2).map(|_| sql_types::ColumnDesc::new(sql_types::Oid::CID.sql_type(), false)));
             }
             RowLayout::new(columns)
         });
@@ -172,7 +177,7 @@ pub(super) fn scan<'a>(
 }
 
 pub(crate) enum QueryCursor<'a> {
-    Stored(std::vec::IntoIter<LeafCursor<'a>>, Option<&'a RowLayout>),
+    Stored(std::vec::IntoIter<LeafCursor<'a>>, Option<&'a RowLayout>, Option<&'a std::cell::RefCell<super::commands::HeapCommands>>),
     Virtual { layout: &'a RowLayout, rows: std::slice::Iter<'a, Vec<ScalarValue>> },
 }
 
@@ -197,7 +202,7 @@ fn heap_tid(values: &[ScalarValue]) -> Result<i64, values::Error> {
 /// stored row or growing its value buffer.
 struct ScanRow<'a> {
     data: values::Row,
-    origin: Option<(&'a RowLayout, Oid, Option<u32>)>,
+    origin: Option<(&'a RowLayout, Oid, Option<u32>, Option<u32>)>,
 }
 
 impl RowAccess for ScanRow<'_> {
@@ -209,7 +214,10 @@ impl RowAccess for ScanRow<'_> {
         slot: usize,
         ty: &'a sql_types::SqlType,
     ) -> Result<values::ScalarValueView<'a>, values::Error> {
-        if let Some((layout, oid, writer)) = self.origin {
+        if let Some((layout, oid, writer, command)) = self.origin {
+            if slot > self.data.column_count() && layout.column(slot).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::CID) {
+                return values::ScalarValueView::signed_with_type(ty, i64::from(command.ok_or(values::Error::InvalidRow)?));
+            }
             if slot == self.data.column_count() {
                 return values::ScalarValueView::signed_with_type(ty, oid.into());
             }
@@ -227,17 +235,33 @@ impl RowAccess for ScanRow<'_> {
     }
 }
 
+fn has_command(layout: &RowLayout) -> bool {
+    layout.columns().last().is_some_and(|column| column.sql_type.oid() == sql_types::Oid::CID)
+}
+
+fn command_word(
+    commands: Option<&std::cell::RefCell<super::commands::HeapCommands>>,
+    table: &Relation, row: &[ScalarValue],
+) -> error::Result<u32> {
+    let key = row[table.codec().primary_slot()].as_i64().map_err(scalar::Error::from)?
+        .ok_or_else(sql_error::invalid_row)?;
+    Ok(commands.ok_or_else(sql_error::unsupported)?.borrow().raw(table.leaf()?.base.tablet, key))
+}
+
 impl Cursor for QueryCursor<'_> {
     type Error = error::Error;
 
     fn advance(&mut self) -> error::Result<Option<impl RowAccess + '_>> {
         match self {
-            Self::Stored(cursors, extended) => {
+            Self::Stored(cursors, extended, commands) => {
                 while let Some(cursor) = cursors.as_mut_slice().first_mut() {
                     if let Some((row, writer)) = cursor.advance_with_writer()? {
+                        let command = if extended.is_some_and(has_command) {
+                            Some(command_word(*commands, cursor.table, row.values())?)
+                        } else { None };
                         return Ok(Some(ScanRow {
                             data: row,
-                            origin: extended.map(|layout| (layout, cursor.table.oid(), writer)),
+                            origin: extended.map(|layout| (layout, cursor.table.oid(), writer, command)),
                         }));
                     }
                     cursors.next();
@@ -329,7 +353,7 @@ impl ScanReader for Access<'_> {
                 let cursors = reads.iter()
                     .map(|(i, read)| scan(table, &table.leaves()[*i], read, selection))
                     .collect::<error::Result<Vec<_>>>()?;
-                Ok(QueryCursor::Stored(cursors.into_iter(), extended.as_ref()))
+                Ok(QueryCursor::Stored(cursors.into_iter(), extended.as_ref(), self.commands))
             }
             BaseRead::Virtual { layout, rows } if matches!(selection, ScanBounds::Full) => {
                 Ok(QueryCursor::Virtual {
@@ -376,7 +400,8 @@ impl<'tx> IndexReader for Access<'tx> {
         let Probe::Secondary(index, encoding, id) = probe else { return Err(sql_error::invalid_row()) };
         let lower = (!key.bound.is_empty() && key.comparison != Comparison::Le).then_some(key.bound.as_slice());
         let upper = (!key.bound.is_empty() && key.comparison != Comparison::Ge).then_some(key.bound.as_slice());
-        let need_xid = extended.as_ref().is_some_and(|layout| {
+        let need_cid = extended.as_ref().is_some_and(has_command);
+        let need_xid = need_cid || extended.as_ref().is_some_and(|layout| {
             layout.column(layout.len() - 1).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::XID)
         });
         let finish = move |mut values: Vec<ScalarValue>, writer: Option<u32>| -> error::Result<_> {
@@ -388,6 +413,10 @@ impl<'tx> IndexReader for Access<'tx> {
             }
             if need_xid {
                 values.push(ScalarValue::bigint(i64::from(writer.ok_or_else(sql_error::invalid_row)?)));
+            }
+            if need_cid {
+                let word = command_word(self.commands, leaf, &values)?;
+                values.extend([ScalarValue::bigint(word.into()), ScalarValue::bigint(word.into())]);
             }
             Ok(values)
         };
@@ -560,7 +589,7 @@ impl PartitionReader for WorkerRead<'_> {
                 Ok(LeafCursor { parent: self.table, table, rows })
             })
             .collect::<error::Result<Vec<_>>>()?;
-        Ok(QueryCursor::Stored(cursors.into_iter(), self.extended))
+        Ok(QueryCursor::Stored(cursors.into_iter(), self.extended, None))
     }
 
     fn ordered(&self) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + '_>> {

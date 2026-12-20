@@ -672,7 +672,7 @@ impl Session {
         &self, tx: &engine::Transaction, oid: Oid, args: &[ScalarValue], pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<ScalarValue> {
         let access = Access {
-            statement: None, path: self.search_path(), prepared: Some(&self.statements), cursors: Some(&self.cursors),
+            statement: None, path: self.search_path(), prepared: Some(&self.statements), cursors: Some(&self.cursors), commands: Some(&self.commands),
             settings: Some((self.config.as_ref(), self.execution_settings())), statement_settings: None,
             bindings: Default::default(), common: &[], transition_tables: &[], owner: Some(tx), reads: None,
             instance: &self.instance, snapshot: self.instance.engine().catalog_snapshot(tx)?,

@@ -690,6 +690,19 @@ impl Node {
         (filter.kind == Kind::PgCurrentOf).then(|| filter.as_text())
     }
 
+    /// Carry a physical identity through a non-grouped cursor projection.
+    pub fn with_cursor_column(&self, key: &str) -> Option<Self> {
+        let query = self.as_query()?;
+        if !query.options().is_empty() || query.grouping().is_some() || query.sources().len() != 1 {
+            return None;
+        }
+        let mut read = self.copy_subtree();
+        let targets = read.children.iter_mut().find(|n| n.kind == Kind::ProjectList)?;
+        let name = Self::new(Kind::Ident, vec![]).text(key.to_owned()).value(1);
+        targets.children.push(Self::projection(Self::new(Kind::Column, vec![name]), None));
+        Some(read)
+    }
+
     pub fn positioned_write(&self, key: &str, value: i64) -> Option<Self> {
         self.current_of()?;
         let mut write = self.copy_subtree();

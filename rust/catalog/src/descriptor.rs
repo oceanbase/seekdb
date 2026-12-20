@@ -23,15 +23,17 @@ pub const CTID_NAME: &str = "ctid";
 pub const CTID_COLUMN: u64 = (-1_i16) as u64;
 pub const XMIN_NAME: &str = "xmin";
 pub const XMIN_COLUMN: u64 = (-2_i16) as u64;
+pub const CMIN_COLUMN: u64 = (-3_i16) as u64;
+pub const CMAX_COLUMN: u64 = (-5_i16) as u64;
 pub const XMAX_COLUMN: u64 = (-4_i16) as u64;
 pub const TABLE_OID_NAME: &str = "tableoid";
 pub const TABLE_OID_ATTRIBUTE: i16 = -6;
 pub const TABLE_OID_COLUMN: u64 = TABLE_OID_ATTRIBUTE as u64;
 const SYSTEM_ATTRIBUTES: &[(i16, &str, Oid)] = &[
     (TABLE_OID_ATTRIBUTE, TABLE_OID_NAME, Oid::OID),
-    (-5, "cmax", Oid::CID),
+    (CMAX_COLUMN as i16, "cmax", Oid::CID),
     (XMAX_COLUMN as i16, "xmax", Oid::XID),
-    (-3, "cmin", Oid::CID),
+    (CMIN_COLUMN as i16, "cmin", Oid::CID),
     (XMIN_COLUMN as i16, XMIN_NAME, Oid::XID),
     (CTID_COLUMN as i16, CTID_NAME, Oid::TID),
 ];

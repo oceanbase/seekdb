@@ -230,6 +230,7 @@ pub struct Session {
     config: Arc<dyn Configuration>,
     active: Option<Transaction>,
     cursors: RefCell<cursor::Portals>,
+    pub(crate) commands: RefCell<crate::rows::commands::HeapCommands>,
     deferred: crate::rows::DeferredChecks,
     sequences: std::cell::RefCell<catalog::SequenceSession>,
     transaction_timestamp: i64,
@@ -293,6 +294,7 @@ impl Session {
             config,
             active: None,
             cursors: Default::default(),
+            commands: Default::default(),
             deferred: Default::default(),
             sequences: Default::default(),
             transaction_timestamp: 0,
@@ -632,7 +634,7 @@ impl Session {
         };
         Ok(Access {
             statement,
-            prepared: Some(&self.statements), cursors: Some(&self.cursors),
+            prepared: Some(&self.statements), cursors: Some(&self.cursors), commands: Some(&self.commands),
             settings: Some((self.config.as_ref(), self.execution_settings())),
             path: self.search_path(),
             statement_settings: None,
@@ -1117,7 +1119,7 @@ impl Session {
             let reads = RefCell::new(catalog::StatementReads::default());
             let access = Access {
                 statement: None,
-                prepared: Some(&self.statements), cursors: Some(&self.cursors),
+                prepared: Some(&self.statements), cursors: Some(&self.cursors), commands: Some(&self.commands),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),
@@ -1162,7 +1164,7 @@ impl Session {
         let result = (|| {
             let mut access = Access {
                 statement: None,
-                prepared: Some(&self.statements), cursors: Some(&self.cursors),
+                prepared: Some(&self.statements), cursors: Some(&self.cursors), commands: Some(&self.commands),
                 settings: Some((self.config.as_ref(), &self.settings)),
                 path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
                     .with_temporary(self.temporary.get()),

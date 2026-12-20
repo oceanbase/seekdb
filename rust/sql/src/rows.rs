@@ -25,6 +25,7 @@ use sql_types::postgres::acl::Privileges;
 
 mod exclusion;
 mod scan;
+pub(crate) mod commands;
 pub(crate) use scan::append_system_columns;
 mod tuple;
 pub(crate) use tuple::{bitmap_probe, path_probe, trigram_probe};
@@ -112,6 +113,7 @@ pub(crate) struct Access<'a> {
     /// the statements executed to materialize WITH definitions.
     pub statement_settings: Option<&'a RefCell<Option<Box<variables::SessionSettings>>>>,
     pub prepared: Option<&'a crate::session::prepared::Statements>,
+    pub commands: Option<&'a RefCell<commands::HeapCommands>>,
     pub cursors: Option<&'a RefCell<crate::session::cursor::Portals>>,
     pub common: &'a [CommonRows],
     pub transition_tables: &'a [CommonRows],
@@ -208,7 +210,7 @@ impl Access<'_> {
     /// view. Only the preceding definitions are visible in the namespace.
     pub(crate) fn with_common<'a>(&'a self, common: &'a [CommonRows]) -> Access<'a> {
         Access {
-            prepared: self.prepared, cursors: self.cursors,
+            prepared: self.prepared, cursors: self.cursors, commands: self.commands,
             statement_settings: self.statement_settings,
             statement: self.statement,
             common, transition_tables: self.transition_tables, bindings: Default::default(), settings: self.settings,
@@ -890,7 +892,7 @@ impl ReadCatalog for &Access<'_> {
 
 // Only heap leaves have an independent physical locator. Never expose
 // user-supplied clustered keys as tuple identifiers.
-fn has_heap_locator(table: &Relation) -> bool {
+pub(crate) fn has_heap_locator(table: &Relation) -> bool {
     !table.has_descendants() && table.codec().columns().first().is_some_and(|column| {
         column.id == 1 && column.visibility == catalog_types::ColumnVisibility::Hidden
     })
@@ -949,6 +951,7 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, 
     require_populated(&relation)?;
     let name = relation.name().table.as_bytes().to_vec();
     let policy = relation.policy_actor(actor, via)?;
+    let temporary = relation.is_temporary();
     let catalog::ScanDefinition { mut columns, mut slots, virtuals, primary_key, hidden_key, source } = relation.scan_definition()?;
     // Explicit names can resolve system attributes. Star expansion and
     // NATURAL joins only use user attributes.
@@ -975,6 +978,10 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, 
         system(catalog::CTID_COLUMN, catalog::CTID_NAME, sql_types::Oid::TID)?;
     }
     system(catalog::XMIN_COLUMN, catalog::XMIN_NAME, sql_types::Oid::XID)?;
+    if locator.as_ref().is_some_and(|c| c.id == 1) && temporary {
+        system(catalog::CMIN_COLUMN, "cmin", sql_types::Oid::CID)?;
+        system(catalog::CMAX_COLUMN, "cmax", sql_types::Oid::CID)?;
+    }
     // The locator already has a storage slot.
     columns.columns.extend(locator);
     Ok(ReadTable {

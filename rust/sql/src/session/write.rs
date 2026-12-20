@@ -1235,6 +1235,7 @@ impl Session {
             Some(txn) => txn,
             None => self.begin_transaction(!implicit)?,
         };
+        self.commands.get_mut().begin(txn.id())?;
         let instance = self.instance.clone();
         let engine = instance.engine();
         let can_rebind = super::can_rebind_statement(txn.isolation(), implicit);
