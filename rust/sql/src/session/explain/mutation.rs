@@ -352,6 +352,63 @@ fn conflict(
     Ok(())
 }
 
+fn delete_rule(
+    resolver: Resolver<'_, '_>, table: &Relation, plan: &WritePlan,
+    join: &crate::write::DeleteRuleJoin, rule: &catalog::ViewRule, filters: &[Predicate], verbose: bool,
+) -> Result<Tree> {
+    let base = relation(table, verbose);
+    let label = |range: &str| if range == table.name { base.clone() }
+        else { format!("{base} {}", quote(range.to_owned())) };
+    let dest = label(&join.target);
+    let mut root = Tree::node(format!("Update on {}", if join.inherited { &base } else { &dest }));
+    if verbose && !plan.output().is_empty() {
+        root.detail(format!("Output: {}", plan.output().join(", ")));
+    }
+    if join.inherited { root.detail(format!("Update on {dest}")); }
+    let mut nested = Tree::node("Nested Loop");
+    let predicate = equality(filters, join.key.column)?;
+    let scan = |range: &str| -> Result<Scan> {
+        let alias = quote(range.to_owned());
+        let names = fields(table, if verbose { &alias } else { "" })?;
+        let term = render(resolver, &names, &[], &predicate)?;
+        let index = join.index.as_ref().map(|(name, _)| ident(name)).transpose()?;
+        let (keys, filters) = if index.is_some() { (vec![term], vec![]) } else { (vec![], vec![term]) };
+        Ok(Scan { label: label(range), output: Vec::new(), index, equal: true, keys, filters })
+    };
+    let mut target = scan(&join.target)?;
+    let mut original = scan(&join.source)?;
+    if verbose {
+        let t = quote(join.target.clone());
+        let s = quote(join.source.clone());
+        let names = fields(table, &t)?;
+        let mut output = Vec::new();
+        let mut reads = std::collections::BTreeSet::new();
+        for (id, value) in &rule.assignments {
+            let column = table.codec().columns().iter().find(|c| c.id == *id).ok_or_else(sql_error::invalid_row)?;
+            output.push(assigned_value(resolver, &t, &names, column.column_type.sql_type.oid(), value)?);
+            value.read_columns(&mut reads);
+        }
+        target.output.extend(reads.iter().filter_map(|id| names.get(id).cloned()));
+        let key = names.get(&join.key.column).ok_or_else(sql_error::invalid_row)?;
+        let old_key = fields(table, &s)?.remove(&join.key.column).ok_or_else(sql_error::invalid_row)?;
+        original.output.extend([format!("{s}.ctid"), old_key]);
+        if !join.inherited { target.output.push(format!("{t}.ctid")); }
+        if !target.output.contains(key) { target.output.push(key.clone()); }
+        if join.inherited {
+            target.output.extend([format!("{t}.tableoid"), format!("{t}.ctid")]);
+            original.output.push(format!("{s}.tableoid"));
+            output.extend([format!("{s}.ctid"), format!("{s}.tableoid"), format!("{t}.tableoid"), format!("{t}.ctid")]);
+        } else {
+            output.extend([format!("{t}.ctid"), format!("{s}.ctid")]);
+        }
+        nested.detail(format!("Output: {}", output.join(", ")));
+    }
+    nested.child(target.tree());
+    nested.child(original.tree());
+    root.child(nested);
+    Ok(root)
+}
+
 /// A trigger may issue any number of SQL commands. EXPLAIN describes
 /// only the view scan that supplies OLD, never a guessed function body.
 fn triggered(
@@ -468,6 +525,7 @@ fn render_write(
         && target.views.is_empty()
         && terms.inheritance_range.is_none()
         && plan.output().is_empty()
+        && target.delete_join.is_none()
         && target.delete_key.is_some()
     {
         return super::describe_delete(access, query, types).map(Tree);
@@ -568,15 +626,8 @@ fn render_write(
         }
     }
     if let Some(rule) = resolver.table_update_rule(table.oid(), event)? {
-        let key = rule.key.ok_or_else(sql_error::invalid_row)?.0;
-        let equal = equality(&filters, key)?;
-        let dest = format!("{label} {name}_1");
-        root = Tree::node(format!("Update on {dest}"));
-        let mut join = Tree::node("Nested Loop");
-        join.child(Scan::bind(resolver, &table, dest, range, &[equal])?.tree());
-        join.child(Scan::bind(resolver, &table, label, range, &filters)?.tree());
-        root.child(join);
-        return finish(root);
+        let join = target.delete_join.as_deref().ok_or_else(sql_error::unsupported)?;
+        return finish(delete_rule(resolver, &table, plan, join, &rule, &filters, verbose)?);
     }
     if let Some(view) = target
         .views

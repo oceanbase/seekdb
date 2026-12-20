@@ -1,0 +1,17 @@
+--disable_query_log
+begin;
+create temp table item (id int, note text, qty int, seq bigint);
+create unique index item_key on item(id);
+insert into item values (1,'a',3,10),(2,'b',4,11);
+create rule change as on delete to item do instead update item set note = note || '!', qty = -2, seq = -3 where id = old.id returning *;
+explain(verbose, costs off) delete from item where id=1 returning old.*,new.*,*;
+delete from item where id=1 returning old.*,new.*,*;
+delete from item where id=8 returning note;
+create temp table item_archive() inherits(item);
+drop table item_archive;
+explain(verbose, costs off) delete from item where id=1 returning old.*,new.*,*;
+explain(costs off) delete from item where id=1 returning old.*,new.*,*;
+explain(verbose, costs off) delete from item where id=2 returning note;
+delete from item where id=2 returning old.*,new.*,*;
+select * from item order by id;
+rollback;

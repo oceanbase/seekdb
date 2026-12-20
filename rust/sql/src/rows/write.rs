@@ -288,6 +288,7 @@ pub(crate) struct StatementRows<'w, 'a> {
     pub(crate) probing_conflict: bool,
     pub(crate) source_leaf: Option<catalog::Oid>,
     pub(crate) delete_key: Option<crate::write::PrimaryKeyLookup>,
+    pub(crate) delete_join: Option<&'w crate::write::DeleteRuleJoin>,
     pub(crate) writer: &'w mut Writer<'a>,
     view: Option<(&'w [crate::write::ViewCheck], scalar::EvalContext<'w>)>,
 }
@@ -298,11 +299,11 @@ impl<'a> Writer<'a> {
         checks: &'w [crate::write::ViewCheck],
         eval: scalar::EvalContext<'w>,
     ) -> StatementRows<'w, 'a> {
-        StatementRows { writer: self, probing_conflict: false, source_leaf: None, delete_key: None, view: (!checks.is_empty()).then_some((checks, eval)) }
+        StatementRows { writer: self, probing_conflict: false, source_leaf: None, delete_key: None, delete_join: None, view: (!checks.is_empty()).then_some((checks, eval)) }
     }
 
     pub(crate) fn direct(&mut self) -> StatementRows<'_, 'a> {
-        StatementRows { writer: self, probing_conflict: false, source_leaf: None, delete_key: None, view: None }
+        StatementRows { writer: self, probing_conflict: false, source_leaf: None, delete_key: None, delete_join: None, view: None }
     }
 }
 
@@ -493,14 +494,42 @@ impl StatementWriter for StatementRows<'_, '_> {
         } else {
             self.writer.snapshot
         };
+        let probe_bound = |probe: &row_store::UniqueProbe, value: i64| -> error::Result<Option<ScanBounds>> {
+            let index = self.writer.engine.read(probe.tablet, snapshot, None)?;
+            let value = probe.key(&[ScalarValue::bigint(value)])?;
+            let Some(row) = index.get_many(&[&value])?.pop().flatten() else { return Ok(None) };
+            let locator = probe.locator(storage.leaf()?.base.tablet, &value, &row.value)?;
+            Ok(Some(ScanBounds::PrimaryKey(row_store::LocatorBitmap::locator(locator)?)))
+        };
+        if let Some(join) = self.delete_join {
+            let bounds = || match &join.index {
+                Some((_, probe)) => probe_bound(probe, join.key.value),
+                None => Ok(Some(ScanBounds::Full)),
+            };
+            let matches = |row: &Row| -> error::Result<bool> {
+                Ok(row.values()[join.slot].as_i64().map_err(scalar::Error::from)? == Some(join.key.value))
+            };
+            let Some(outer) = bounds()? else { return Ok(()) };
+            let read = self.writer.engine.read(storage.leaf()?.base.tablet, snapshot, None)?;
+            let mut targets = scan(storage, storage, &read, outer)?;
+            while let Some(target) = targets.advance()? {
+                if !matches(&target)? { continue; }
+                let Some(inner) = bounds()? else { continue };
+                let mut originals = scan(storage, storage, &read, inner)?;
+                while let Some(old) = originals.advance()? {
+                    if matches(&old)? {
+                        consume(target)?;
+                        break;
+                    }
+                }
+            }
+            return Ok(());
+        }
         let mut selection = selection;
         if let Some(key) = self.delete_key {
             if let Some((_, probe)) = key.index(storage) {
-                let index = self.writer.engine.read(probe.tablet, snapshot, None)?;
-                let value = probe.key(&[ScalarValue::bigint(key.value)])?;
-                let Some(row) = index.get_many(&[&value])?.pop().flatten() else { return Ok(()) };
-                let locator = probe.locator(storage.leaf()?.base.tablet, &value, &row.value)?;
-                selection = ScanBounds::PrimaryKey(row_store::LocatorBitmap::locator(locator)?);
+                let Some(bounds) = probe_bound(&probe, key.value)? else { return Ok(()) };
+                selection = bounds;
             }
         }
         for leaf in storage.leaves() {

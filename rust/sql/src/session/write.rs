@@ -388,8 +388,9 @@ impl Returning {
                             ModifyTarget::Table(id) => access.resolve(id)?.has_descendants(),
                             ModifyTarget::View(_) => true,
                         };
-                    let member = target.terms.as_ref().and_then(|terms| terms.inheritance_range.as_ref())
-                        .map(|name| sql_types::postgres::identifier::quote(format!("{name}_1")));
+                    let member = target.delete_join.as_ref().map(|join| sql_types::postgres::identifier::quote(join.target.clone()))
+                        .or_else(|| target.terms.as_ref().and_then(|terms| terms.inheritance_range.as_ref())
+                            .map(|name| sql_types::postgres::identifier::quote(format!("{name}_1"))));
                     output.push(access.resolver()?.returning_term(query, &expression, qualified, member.as_deref())?);
                 }
                 let presence = |relation: query::RelationIndex| {
@@ -597,6 +598,12 @@ impl WritePlan {
                 }
             }
             let mut root = crate::write::lower_action(resolver, write, target.kind, table, bound, false)?;
+            if let (Some(key), ModifyTarget::Table(id)) = (root.delete_key, &root.table) {
+                if root.views.is_empty() {
+                    let alias = target.source.alias.unwrap_or(target.source.name).as_text();
+                    root.delete_join = crate::write::DeleteRuleJoin::bind(resolver, &access.resolve(id)?, key, alias, target.source.only)?;
+                }
+            }
             if let Some(terms) = &mut root.terms {
                 if root.views.is_empty() && !target.source.only && !matches!(root.kind, crate::WriteKind::Insert) {
                     if let ModifyTarget::Table(id) = &root.table {

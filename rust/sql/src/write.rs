@@ -105,6 +105,7 @@ pub(crate) struct CompiledWrite<T> {
     pub(crate) operation: WriteOperation,
     pub(crate) also: Vec<(catalog::Relation, WriteOperation)>,
     pub(crate) delete_key: Option<PrimaryKeyLookup>,
+    pub(crate) delete_join: Option<Box<DeleteRuleJoin>>,
     pub(crate) checks: Vec<ViewCheck>,
     pub(crate) visibility: Vec<ViewCheck>,
     pub(crate) views: Vec<WriteView>,
@@ -121,11 +122,53 @@ pub(crate) struct PrimaryKeyLookup {
 /// In a self-rewriting DELETE, equality on an immediate unique key
 /// matches exactly the scanned row when the key is non-NULL.
 pub(crate) fn unique_rule_key(table: &catalog::Relation, id: u64) -> bool {
-    table.indexes().iter().any(|index| {
-        !index.exclusion && !index.partial && index.timing == catalog::ConstraintTiming::Immediate
-            && table.index_target(index.oid).is_ok_and(|target| target.unique
-                && table.leaf().is_ok_and(|leaf| leaf.unique_probe(Some(target), &[id]).is_ok()))
+    rule_index(table, id).is_some()
+}
+
+fn rule_index(table: &catalog::Relation, id: u64) -> Option<(&[u8], row_store::UniqueProbe)> {
+    table.indexes().iter().find_map(|index| {
+        if index.exclusion || index.partial || index.timing != catalog::ConstraintTiming::Immediate {
+            return None;
+        }
+        let target = table.index_target(index.oid).ok().filter(|target| target.unique)?;
+        let probe = table.leaf().ok()?.unique_probe(Some(target), &[id]).ok()?;
+        Some((index.name.as_slice(), probe))
     })
+}
+
+/// For DELETE ... WHERE key = constant rewritten as UPDATE ... WHERE
+/// key = OLD.key the equality restricts both sides of the join.
+pub(crate) struct DeleteRuleJoin {
+    pub key: PrimaryKeyLookup,
+    pub slot: usize,
+    pub index: Option<(Vec<u8>, row_store::UniqueProbe)>,
+    pub source: String,
+    pub target: String,
+    pub inherited: bool,
+}
+
+impl DeleteRuleJoin {
+    pub fn bind(resolver: catalog::Resolver<'_, '_>, table: &catalog::Relation, key: PrimaryKeyLookup,
+        alias: &[u8], only: bool) -> error::Result<Option<Box<Self>>> {
+        if !table.has_rules || table.has_descendants() { return Ok(None); }
+        // The catalog already checked that OLD and the target have the
+        // same attribute number. Only the target is a physical column ID.
+        let rule = resolver.table_update_rule(table.oid(), catalog::TriggerEvent::Delete)?;
+        if rule.and_then(|r| r.key).map(|(id, _)| id) != Some(key.column) { return Ok(None); }
+        let (name, probe) = rule_index(table, key.column).ok_or_else(sql_error::unsupported)?;
+        let slot = table.codec().columns().iter().position(|c| c.id == key.column).ok_or_else(sql_error::invalid_row)?;
+        let relation = catalog::TableName { schema: &table.schema_name, table: &table.name };
+        let inherited = !only && resolver.relation(relation)?.is_some_and(|r| r.inheritance_target());
+        let alias = std::str::from_utf8(alias)?;
+        let source = if inherited { format!("{alias}_1") } else { alias.to_owned() };
+        let target = match (inherited, alias == table.name) {
+            (true, true) => format!("{}_2", table.name),
+            (false, false) => table.name.clone(),
+            _ => format!("{}_1", table.name),
+        };
+        let index = (!inherited).then(|| (name.to_vec(), probe));
+        Ok(Some(Box::new(Self { key, slot, index, source, target, inherited })))
+    }
 }
 
 impl PrimaryKeyLookup {
@@ -275,6 +318,7 @@ pub(crate) fn lower_action<T>(
         terms,
         also,
         delete_key,
+        delete_join: None,
         visibility: visibility.unwrap_or_default().compile(&table.columns, &table.virtuals, resolver)?,
         checks,
         details,
@@ -452,6 +496,7 @@ impl<T> CompiledWrite<T> {
     ) -> error::Result<(u64, u64)> {
         let mut rows = writer.statement(&self.checks, eval);
         rows.delete_key = self.delete_key;
+        rows.delete_join = self.delete_join.as_deref();
         executor::execute_write_batch(&self.operation, parameters, &mut rows, storage, eval, control, batch, |_, _| Ok(true))
     }
 }
