@@ -39,10 +39,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_domain(name, base, default, checks)?))
     }
 
-    pub fn comment_domain_constraint(
-        &self, oid: Oid, constraint: &str, text: Option<&str>,
+    pub fn comment_domain(
+        &self, oid: Oid, constraint: Option<&str>, text: Option<&str>,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_domain_constraint_comment(oid, constraint, text)?))
+        self.execute(|catalog| Ok(catalog.stage_domain_comment(oid, constraint, text)?))
     }
 
     pub fn drop_domain_not_null(&self, oid: Oid) -> error::Result<()> {
@@ -52,6 +52,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             }
             Ok(())
         })
+    }
+
+    pub fn change_domain_default(&self, oid: Oid, value: Option<query::Expr>) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.stage_domain_default(oid, value)?))
     }
 
     pub fn add_domain_check(&self, oid: Oid, check: catalog::DomainCheck) -> error::Result<()> {

@@ -1,0 +1,14 @@
+--disable_query_log
+create domain unit_amount integer default 3;
+create table unit_samples(a unit_amount, b unit_amount default 11);
+insert into unit_samples default values;
+alter domain unit_amount set default '42';
+insert into unit_samples default values;
+--error 22P02
+alter domain unit_amount set default 'bad';
+insert into unit_samples default values;
+alter domain unit_amount drop default;
+insert into unit_samples default values;
+select * from unit_samples;
+drop table unit_samples;
+drop domain unit_amount;

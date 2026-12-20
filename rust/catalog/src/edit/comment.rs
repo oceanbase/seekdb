@@ -27,14 +27,17 @@ pub enum CommentTarget<'a> {
 }
 
 impl CatalogEdit<'_> {
-    pub fn stage_domain_constraint_comment(
-        &self, oid: Oid, constraint: &str, text: Option<&str>,
+    pub fn stage_domain_comment(
+        &self, oid: Oid, constraint: Option<&str>, text: Option<&str>,
     ) -> Result<(), Error> {
         let domain = self.owned_scalar_type(oid, true).map_err(|e| match e {
             Error::NotOwner(_, name) => Error::NotOwner("type", name),
             other => other,
         })?;
         let w = self.writer();
+        let Some(constraint) = constraint else {
+            return w.set_comment(ObjectAddress::row_type(domain.oid), text);
+        };
         let row = match self.domain_constraint(&domain, constraint) {
             Err(Error::DomainConstraintNotFound(name, _)) => {
                 let label = w.read.resolver().with_search_path(self.path).format_type(oid, None)?;

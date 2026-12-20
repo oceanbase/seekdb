@@ -196,7 +196,7 @@ impl<'a> NestedSql<'a> {
             | CreateExtension { .. }
             | DropExtension { .. }
             | Comment(..)
-            | CommentDomainConstraint(..)
+            | CommentDomain(..)
             | CreateDomain(..) => {}
             _ => return Err(sql_error::unsupported()),
         }

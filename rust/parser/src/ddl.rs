@@ -2829,6 +2829,7 @@ impl Node {
 }
 
 pub enum CommentTarget<'a> {
+    Domain,
     Table,
     View,
     Sequence,
@@ -2851,6 +2852,7 @@ impl Node {
             4 => CommentTarget::Sequence,
             1 => CommentTarget::Column(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             2 => CommentTarget::Index,
+            8 => CommentTarget::Domain,
             5 => CommentTarget::DomainConstraint(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             3 => CommentTarget::Constraint(std::str::from_utf8(nodes.next()?.as_text()).ok()?),
             _ => return None,

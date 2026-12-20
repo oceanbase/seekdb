@@ -158,11 +158,32 @@ impl CatalogEdit<'_> {
         let mut domain = row.domain(w.oid()?, name.table, ns.oid, base.typmod().into());
         domain.typowner = self.actor;
         domain.typnotnull = checks.iter().any(|c| c.expression.is_none()).into();
-        let mut refs = query::codec::References::default();
         let default = match default {
             None if base.is_domain() => w.read.resolver().domain_default(base.oid())?,
             other => other,
         };
+        let refs = self.bind_type_default(&mut domain, &base, default)?;
+        w.insert_type_pair(domain.clone(), super::type_name::TypeOrigin::Declared)?;
+        for check in checks {
+            self.insert_domain_check(&domain, base.base_type(), check)?;
+        }
+        for dep in crate::DependencyEdge::references(ObjectAddress::row_type(domain.oid), &refs, None)? {
+            w.record_dependency(dep.dependent, dep.referenced, dep.kind)?;
+        }
+        w.record_dependency(
+            ObjectAddress::row_type(domain.oid),
+            ObjectAddress::namespace(ns.oid),
+            DependencyKind::Normal,
+        )
+    }
+
+    fn bind_type_default(
+        &self, domain: &mut TypeDefinition, base: &SqlType, default: Option<query::Expr>,
+    ) -> Result<query::codec::References, Error> {
+        let w = self.writer();
+        let mut refs = query::codec::References::default();
+        domain.typdefault = None;
+        domain.typdefaultbin = None;
         if let Some(value) = default {
             if !value.sql_type().is_some_and(|ty| ty.oid() == base.base_type().oid()) {
                 return Err(Error::UnsupportedConstraint);
@@ -179,18 +200,29 @@ impl CatalogEdit<'_> {
             refs.row_types.insert(base.oid());
         }
         self.lock_references(&refs)?;
-        w.insert_type_pair(domain.clone(), super::type_name::TypeOrigin::Declared)?;
-        for check in checks {
-            self.insert_domain_check(&domain, base.base_type(), check)?;
+        Ok(refs)
+    }
+
+    pub fn stage_domain_default(&self, oid: Oid, value: Option<query::Expr>) -> Result<(), Error> {
+        let domain = self.owned_scalar_type(oid, true)?;
+        let w = self.writer();
+        let resolver = w.read.resolver().with_search_path(self.path);
+        let base = resolver.resolve_type(domain.typbasetype, domain.typtypmod as i32, domain.typcollation)?;
+        let mut next = domain.clone();
+        let refs = self.bind_type_default(&mut next, &base, value)?;
+        let object = ObjectAddress::row_type(oid);
+        // A domain's normal dependencies are its namespace, declared base,
+        // and expression references. Constraints have their own addresses.
+        for old in w.read.outgoing(object)? {
+            if old.deptype == "n" && old.refclassid != Namespace::DEF.oid {
+                w.remove(&old)?;
+            }
         }
-        for dep in crate::DependencyEdge::references(ObjectAddress::row_type(domain.oid), &refs, None)? {
+        for dep in crate::DependencyEdge::references(object, &refs, None)? {
             w.record_dependency(dep.dependent, dep.referenced, dep.kind)?;
         }
-        w.record_dependency(
-            ObjectAddress::row_type(domain.oid),
-            ObjectAddress::namespace(ns.oid),
-            DependencyKind::Normal,
-        )
+        w.change(Some(&domain), Some(&next))?;
+        w.invalidate_domain_users(oid)
     }
 
     pub fn stage_enum(&self, name: TableName<'_>, labels: &[&str]) -> Result<(), Error> {

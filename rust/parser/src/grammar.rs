@@ -3991,6 +3991,7 @@ peg::parser! {
                         (if domain.is_some() { 5 } else { 3 }, Some(Node::name(constraint)))
                     }
                     / kw("sequence") { (4,None) }
+                    / kw("domain") { (8,None) }
                     / kw("view") { (6,None) }
                     / kw("trigger") trigger:ident() kw("on") { (7, Some(Node::name(trigger))) }
                     / kw("index") { (2,None) } / kw("column") { (1,None) } / kw("table") { (0,None) })
@@ -4191,6 +4192,10 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("alter") kw("domain") name:relation_name()
                 change:(domain_add_check() / validate_constraint() / drop_constraint()
+                    / kw("set") kw("default") start:position!() expr:expr(0) end:position!() {
+                        Node::new(Kind::ColumnDefault,vec![expr.at(start,end)])
+                    }
+                    / kw("drop") kw("default") { Node::new(Kind::ColumnDefault,vec![]) }
                     / kw("set") kw("not") kw("null") { Node::new(Kind::NotNull,vec![]) }
                     / kw("drop") kw("not") kw("null") { Node::new(Kind::Nullable,vec![]) }
                     / kw("add") name:(kw("constraint") n:ident() { n.text })? kw("not") kw("null") {

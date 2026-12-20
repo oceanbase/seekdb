@@ -109,7 +109,7 @@ pub(crate) enum DdlStatement<'sql> {
         bound: &'sql Node,
     },
     Comment(TableReference<'sql>, catalog::CommentTarget<'sql>, Option<&'sql str>),
-    CommentDomainConstraint(TableReference<'sql>, &'sql str, Option<&'sql str>),
+    CommentDomain(TableReference<'sql>, Option<&'sql str>, Option<&'sql str>),
     Cast(parser::CastSyntax<'sql>, DropBehavior),
     BinaryOperator(parser::OperatorSyntax<'sql>, DropBehavior),
     OperatorClass(parser::OperatorClassSyntax<'sql>, DropBehavior),
@@ -389,8 +389,9 @@ pub(crate) fn prepare_ddl<'a>(
             let owner = TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() };
             let text = text.map(std::str::from_utf8).transpose().map_err(|_| sql_error::syntax())?;
             let object = match target {
+                parser::CommentTarget::Domain => return Ok(Some(DdlStatement::CommentDomain(owner, None, text))),
                 parser::CommentTarget::DomainConstraint(name) => {
-                    return Ok(Some(DdlStatement::CommentDomainConstraint(owner, name, text)));
+                    return Ok(Some(DdlStatement::CommentDomain(owner, Some(name), text)));
                 }
                 parser::CommentTarget::Table => catalog::CommentTarget::Table,
                 parser::CommentTarget::View => catalog::CommentTarget::View,

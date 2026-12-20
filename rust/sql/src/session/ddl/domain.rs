@@ -111,7 +111,28 @@ impl Session {
         if !ty.supports_value() && (default.is_some() || !checks.is_empty()) {
             return Err(sql_error::unsupported());
         }
-        let default = default
+        let default = self.bind_domain_default(name, resolver, &ty, default)?;
+
+        let checks = checks
+            .iter()
+            .map(|node| {
+                if node.kind() == parser::NodeKind::NotNull {
+                    let name = std::str::from_utf8(node.as_text())?;
+                    let name = (!name.is_empty()).then(|| name.to_owned());
+                    return Ok(catalog::DomainCheck { name, expression: None, validated: true });
+                }
+                let check = node.check_constraint().ok_or_else(sql_error::syntax)?;
+                self.bind_domain_check(name, resolver, &ty, check)
+            })
+            .collect::<error::Result<Vec<_>>>()?;
+        ddl.create_domain(name, ty, default, checks)
+    }
+
+    fn bind_domain_default(
+        &self, name: TableName<'_>, resolver: Resolver<'_, '_>,
+        ty: &sql_types::SqlType, default: Option<&parser::Node>,
+    ) -> error::Result<Option<query::Expr>> {
+        default
             .map(|expr| {
                 let scope = catalog_types::Table {
                     id: catalog::Oid::INVALID,
@@ -135,21 +156,7 @@ impl Session {
                 }
                 Ok::<_, error::Error>(value)
             })
-            .transpose()?;
-
-        let checks = checks
-            .iter()
-            .map(|node| {
-                if node.kind() == parser::NodeKind::NotNull {
-                    let name = std::str::from_utf8(node.as_text())?;
-                    let name = (!name.is_empty()).then(|| name.to_owned());
-                    return Ok(catalog::DomainCheck { name, expression: None, validated: true });
-                }
-                let check = node.check_constraint().ok_or_else(sql_error::syntax)?;
-                self.bind_domain_check(name, resolver, &ty, check)
-            })
-            .collect::<error::Result<Vec<_>>>()?;
-        ddl.create_domain(name, ty, default, checks)
+            .transpose()
     }
 
     pub(super) fn alter_domain(
@@ -165,6 +172,11 @@ impl Session {
         let (schema, ty) = resolver.resolve_domain(name)?;
         let name = TableName { schema: &schema, ..name };
         let oid = ty.oid();
+        if action.kind() == parser::NodeKind::ColumnDefault {
+            let default = action.domain_default().filter(|n| n.kind() != parser::NodeKind::Null);
+            let value = self.bind_domain_default(name, resolver, ty.base_type(), default)?;
+            return ddl.change_domain_default(oid, value);
+        }
         if action.kind() == parser::NodeKind::NotNull {
             let name = std::str::from_utf8(action.as_text())?;
             return ddl.add_domain_check(oid, catalog::DomainCheck {
