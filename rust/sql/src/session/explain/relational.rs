@@ -208,6 +208,7 @@ pub(super) enum Terms {
     JoinedMembership(joined_membership::Labels),
     ComputedSemi(computed_semi::Labels),
     Membership(membership::Labels),
+    GroupedMembership([Range; 2]),
 }
 
 impl Terms {
@@ -646,6 +647,9 @@ impl Terms {
                             filters: local.join(" AND "),
                         })
                     }
+                    [Predicate::Compare { right: Expr::Quantified { any: true, .. }, .. }]
+                        if !child.filter.is_empty() && child.filter.iter().all(|p| p.any_child(Expr::references_outer)) =>
+                        Some(Self::GroupedMembership([left, right])),
                     _ => membership::Labels::capture(resolver,q,child,left,right).map(Self::Membership),
                 }
             }
@@ -1012,6 +1016,8 @@ impl Terms {
             Self::PairMembership(labels) => return labels.render(access, node),
             Self::JoinedMembership(labels) => return labels.render(access, node),
             Self::ComputedSemi(labels) => return labels.render(access,root,node),
+            Self::GroupedMembership([left, right]) =>
+                return membership::grouped(access, &left, &right, node, "", ""),
             Self::Membership(labels) => return labels.render(access,node),
         }
         Some(lines)

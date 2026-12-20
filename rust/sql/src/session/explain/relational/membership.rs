@@ -344,8 +344,13 @@ impl OnProbe {
     pub(super) fn render_right(
         &self, access: &Access<'_>, side: &Range, node: &Node, pad: &str, lines: &mut Vec<String>,
     ) -> Option<()> {
-        if !self.negated || !self.filters.is_empty() { return None; }
         let pad = format!("{pad}      ");
+        if !self.negated {
+            let Node::Projection { input, expressions: plan::Projection::Prefix(_) } = node else { return None };
+            lines.extend(grouped(access, side, &self.range, input, &format!("{pad}->  "), &format!("{pad}    "))?);
+            return Some(());
+        }
+        if !self.filters.is_empty() { return None; }
         match node {
             Node::Join { outer, inner: Inner::Table(table), method: JoinMethod::Hash { .. }, condition }
                 if condition.output == JoinOutput::Anti && condition.predicates.len() == 1 => {
@@ -434,4 +439,41 @@ fn inner_path(
     };
     lines.push(format!("{indent}->  {}", range.scan(access, table, false)?));
     Some(lines)
+}
+
+/// Follow each probe slot through the build projection to the original
+/// input column. The grouping order can differ from either table's layout.
+pub(super) fn grouped(
+    access: &Access<'_>, left: &Range, right: &Range, node: &Node, prefix: &str, pad: &str,
+) -> Option<Vec<String>> {
+    use super::joined_membership::column;
+    let Node::Join {
+        outer, inner: Inner::Query(plan), condition,
+        method: JoinMethod::HashPairs { keys, build_left: false, .. },
+    } = node else { return None };
+    if condition.output != JoinOutput::Matches || condition.left_nulls.is_some()
+        || keys.len() != condition.predicates.len() { return None; }
+    let Node::Scan { table: lhs, .. } = &**outer else { return None };
+    let Node::Aggregate { hashed: true, input, keys: groups, expressions, .. } = &plan.root
+        else { return None };
+    let Node::Scan { table: rhs, .. } = &**input else { return None };
+    if groups.len() != keys.len() || expressions.len() != groups.len() { return None; }
+    let mut conditions = Vec::new();
+    let mut group_keys = Vec::new();
+    for (i, (l, r)) in keys.iter().enumerate() {
+        let plan::AggregateExpr::GroupKey(slot) = expressions.get(r.0)? else { return None };
+        let a = column(left, access, lhs, l.0)?;
+        let b = column(right, access, rhs, slot.0)?;
+        conditions.push(format!("({a} = {b})"));
+        group_keys.push(column(right, access, rhs, groups[i].slot.0)?);
+    }
+    Some(vec![
+        format!("{prefix}Hash Join"),
+        format!("{pad}  Hash Cond: {}", and(&conditions)),
+        format!("{pad}  ->  {}", left.scan(access, lhs, false)?),
+        format!("{pad}  ->  Hash"),
+        format!("{pad}        ->  HashAggregate"),
+        format!("{pad}              Group Key: {}", group_keys.join(", ")),
+        format!("{pad}              ->  {}", right.scan(access, rhs, false)?),
+    ])
 }

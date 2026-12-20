@@ -24,6 +24,7 @@ mod extrema;
 mod anti;
 mod joined_membership;
 mod computed_semi;
+mod correlated_semi;
 mod parameterized;
 mod memoize;
 mod parallel;
@@ -556,8 +557,14 @@ fn join_tree<C: PlanCatalog>(
         }
         let mut pushed = false;
         if kind == query::JoinKind::Left && !lateral && subtree.is_none() {
-            (inner, pushed) = anti::restrict_right(inner, relation, &mut conditions, &mut on_probes,
-                catalog, parameters)?;
+            if catalog.join_methods().hash {
+                (inner, pushed) = correlated_semi::restrict_right(inner, relation, &mut conditions,
+                    &mut on_probes, catalog, parameters)?;
+            }
+            if !pushed {
+                (inner, pushed) = anti::restrict_right(inner, relation, &mut conditions, &mut on_probes,
+                    catalog, parameters)?;
+            }
         }
         if base != 0 && !anti {
             if preserve_right(kind) {
@@ -1348,6 +1355,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             } else {
                 join_inputs(outer, &[], &mut spec.filter, catalog, &mut parameters)?
             };
+            let allow_semi = !negated && target.is_none() && slots.len() == 1 && catalog.join_methods().hash;
             bind_lock(&mut spec, target, &origins, &slots)?;
             let mut outer = outer;
             let mut inner = input(*inner, &[], &[], &[], catalog, &mut parameters)?;
@@ -1364,6 +1372,14 @@ fn generate_input<'sql, C: PlanCatalog>(
                         c.not_null_for_read && v.catalog_id().is_some_and(|id| id.0 == c.id)
                     })
                 });
+            }
+            if allow_semi && matches!(inner.source, Inner::Table(_)) && matches!(outer, PhysicalNode::Scan { .. }) {
+                if let Some(keys) = correlated_semi::Keys::filter(&test, &predicates) {
+                    let root = keys.join(outer, &slots[0], inner)?;
+                    let mut plan = lower::project_query(spec, lowering, root, limit)?;
+                    plan.parameter_types.extend(parameters);
+                    return Ok((plan, ColumnOrigins::Relations(origins)));
+                }
             }
             let mut anti = anti::method(catalog.join_methods(), &columns, &slots, &inner, &predicates, &mut test, negated);
             let computed = if anti.is_none() && !negated && predicates.is_empty() {

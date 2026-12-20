@@ -26,7 +26,7 @@ pub(in crate::session::explain) struct Labels {
     projected: String,
 }
 
-fn column(range: &Range, access: &Access<'_>, table: &BindingId, slot: usize) -> Option<String> {
+pub(super) fn column(range: &Range, access: &Access<'_>, table: &BindingId, slot: usize) -> Option<String> {
     let binding = access.binding(table).ok()?;
     let (_, leaf) = binding.leaves().next()?;
     let name = &leaf.codec().columns().get(slot)?.name;
