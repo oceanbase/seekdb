@@ -450,7 +450,7 @@ fn filter(
 
 /// A DO ALSO delete joins the original scan to the rule target. Equality
 /// with OLD propagates a constant into the inner scan's filter.
-fn describe_delete(access: &Access<'_>, query: crate::QuerySource<'_>, types: Parameters<'_>) -> error::Result<QueryRows> {
+fn describe_delete(access: &Access<'_>, query: crate::QuerySource<'_>, types: Parameters<'_>) -> error::Result<Vec<String>> {
     use sql_types::postgres::identifier::quote;
     let plan = super::compile_write(access, crate::WriteSource {
         node: query.node, source: query.source, settings: query.settings,
@@ -490,5 +490,5 @@ fn describe_delete(access: &Access<'_>, query: crate::QuerySource<'_>, types: Pa
         ]);
     }
     lines.extend([format!("Delete on {name}"),format!("  ->  {scan}"),format!("        {filter}")]);
-    Ok((columns(),lines.into_iter().map(|s| vec![system_view::text(s)]).collect()))
+    Ok(lines)
 }

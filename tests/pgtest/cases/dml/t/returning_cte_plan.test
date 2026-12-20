@@ -1,0 +1,23 @@
+--disable_query_log
+begin;
+create temp table accounts(id int, balance int);
+create temp table charges(id int, amount int);
+insert into accounts values (1, 5);
+insert into charges values (2, 5);
+explain (verbose, costs off)
+with changed as (update charges set amount = amount + 1 returning with (old as prior) prior.id)
+update accounts set balance = balance + 1 returning with (old as before_row, new as after_row)
+ before_row.balance, (select count(*) from charges where amount = before_row.balance),
+ (select count(*) from charges where amount = after_row.balance);
+explain (verbose, costs off)
+with changed as (update charges set amount = amount + 1 returning with (old as prior) prior.id, prior.amount as initial)
+update accounts set balance = balance + 1 returning with (old as before_row)
+ before_row.balance, (select count(*) from changed where initial = before_row.balance);
+select * from accounts;
+select * from charges;
+with changed as (update charges set amount = amount + 1 returning with (old as prior) prior.id, prior.amount as initial)
+update accounts set balance = balance + 1 returning with (old as before_row)
+ before_row.balance, (select count(*) from changed where initial = before_row.balance);
+select * from accounts;
+select * from charges;
+rollback;

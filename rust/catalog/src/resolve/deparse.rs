@@ -401,6 +401,20 @@ impl<'s> Resolver<'s, '_> {
         sql.expr(expr)
     }
 
+    /// Resolve materialized WITH columns from their bound output slots.
+    /// These relations have no pg_attribute rows.
+    pub fn scan_aggregate(self, parent: &Query<'_>, query: &Query<'_>, expr: &Expr,
+        alias: &str, columns: &[String]) -> Result<(String, String)> {
+        let mut sql = Definition::new(self, None);
+        sql.scopes.extend([parent, query]);
+        sql.show_operators = true;
+        sql.plan_aliases = Some(true);
+        sql.target_member = Some(alias);
+        sql.columns.insert(Oid::INVALID, columns.iter().enumerate()
+            .map(|(i, name)| (i as u64 + 1, name.clone())).collect());
+        Ok((sql.expr(expr)?, sql.conditions(&query.filter)?))
+    }
+
     pub fn returning_term(self, query: &Query<'_>, expr: &Expr, qualify_target: bool, member: Option<&str>) -> Result<String> {
         let mut sql = Definition::new(self, None);
         sql.scopes.push(query);

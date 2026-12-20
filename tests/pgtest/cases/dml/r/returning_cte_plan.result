@@ -1,0 +1,48 @@
+QUERY PLAN
+Update on pg_temp.accounts
+  Output: before_row.balance, (SubPlan expr_1), (SubPlan expr_2)
+  CTE changed
+    ->  Update on pg_temp.charges
+          Output: prior.id
+          ->  Seq Scan on pg_temp.charges
+                Output: (charges.amount + 1), charges.ctid
+  ->  Seq Scan on pg_temp.accounts
+        Output: (accounts.balance + 1), accounts.ctid
+  SubPlan expr_1
+    ->  Aggregate
+          Output: count(*)
+          ->  Seq Scan on pg_temp.charges charges_1
+                Output: charges_1.id, charges_1.amount
+                Filter: (charges_1.amount = before_row.balance)
+  SubPlan expr_2
+    ->  Aggregate
+          Output: count(*)
+          ->  Seq Scan on pg_temp.charges charges_2
+                Output: charges_2.id, charges_2.amount
+                Filter: (charges_2.amount = after_row.balance)
+QUERY PLAN
+Update on pg_temp.accounts
+  Output: before_row.balance, (SubPlan expr_1)
+  CTE changed
+    ->  Update on pg_temp.charges
+          Output: prior.id, prior.amount
+          ->  Seq Scan on pg_temp.charges
+                Output: (charges.amount + 1), charges.ctid
+  ->  Seq Scan on pg_temp.accounts
+        Output: (accounts.balance + 1), accounts.ctid
+  SubPlan expr_1
+    ->  Aggregate
+          Output: count(*)
+          ->  CTE Scan on changed
+                Output: changed.id, changed.initial
+                Filter: (changed.initial = before_row.balance)
+id	balance
+1	5
+id	amount
+2	5
+balance	count
+5	1
+id	balance
+1	6
+id	amount
+2	6

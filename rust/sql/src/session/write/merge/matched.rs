@@ -51,6 +51,7 @@ impl WritePlan {
                 WriteSource { node, ..write },
                 types,
                 capture.as_mut(),
+                &[],
             )?;
             inputs.push(capture);
             Ok::<_, error::Error>(action)

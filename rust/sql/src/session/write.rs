@@ -263,7 +263,7 @@ impl Returning {
     fn bind(
         access: &Access<'_>, query: crate::QuerySource<'_>, types: binding::state::Parameters<'_>,
         target: &crate::CompiledWrite<crate::rows::BindingId>, inputs: &mut Vec<query::TargetEntry<'_>>,
-        missing_source: bool,
+        missing_source: bool, ranges: &[String],
     ) -> error::Result<Self> {
         let kind = &target.kind;
         if let Some(view) = target.views.iter().rev().find(|view| view.rule.as_ref()
@@ -345,7 +345,7 @@ impl Returning {
             }
             if needs_query {
                 if explain {
-                    if let Some(labels) = ReturningSubplan::capture(access.resolver()?, query) {
+                    if let Some(labels) = ReturningSubplan::capture(access, query, ranges) {
                         for entry in &query.projection {
                             output.push(match &entry.expression {
                                 query::Expr::Subquery { index, .. } => format!("(SubPlan expr_{})", index + 1),
@@ -519,15 +519,22 @@ impl WritePlan {
         write: crate::WriteSource<'_>,
         types: binding::state::Parameters<'_>,
     ) -> error::Result<Self> {
+        Self::compile_scoped(access, write, types, &[])
+    }
+
+    pub(super) fn compile_scoped(
+        access: &Access<'_>, write: crate::WriteSource<'_>, types: binding::state::Parameters<'_>,
+        ranges: &[String],
+    ) -> error::Result<Self> {
         if let Some((first, rest)) = write.node.merge_actions() {
             return Self::compile_merge(access, write, types, first, rest);
         }
-        Self::compile_action(access, write, types, None)
+        Self::compile_action(access, write, types, None, ranges)
     }
 
     fn compile_action(
         access: &Access<'_>, write: crate::WriteSource<'_>, types: binding::state::Parameters<'_>,
-        capture: Option<&mut Vec<query::Expr>>,
+        capture: Option<&mut Vec<query::Expr>>, ranges: &[String],
     ) -> error::Result<Self> {
         if let Some((mutation, projection)) = write.node.returning_projection() {
             let mut aliases = [None, None];
@@ -558,7 +565,7 @@ impl WritePlan {
                 return Self::insert_query(access, mutation, types, Some(query));
             }
             let mut plan = Self::compile(access, mutation, types)?;
-            plan.returning = Some(Returning::bind(access, query, types, &plan.target, &mut Vec::new(), false)?);
+            plan.returning = Some(Returning::bind(access, query, types, &plan.target, &mut Vec::new(), false, ranges)?);
             return Ok(plan);
         }
         if let Some((keys, insert)) = write.node.conflict_target() {
@@ -768,7 +775,7 @@ impl WritePlan {
             }
         }
         let returning = if let Some(query) = returning {
-            Some(Returning::bind(access, query, types, &target, output, missing_source)?)
+            Some(Returning::bind(access, query, types, &target, output, missing_source, &[])?)
         } else {
             None
         };

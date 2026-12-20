@@ -361,7 +361,7 @@ fn triggered(
     command: &str,
     merge: bool,
     verbose: bool,
-) -> Result<QueryRows> {
+) -> Result<Tree> {
     let alias = quote(view.name.clone());
     let label = if verbose {
         format!("{}.{alias}", ident(&view.metadata.schema)?)
@@ -369,7 +369,7 @@ fn triggered(
     if !merge && matches!(plan.target.kind, WriteKind::Insert) {
         let mut root = Tree::node(format!("{command} on {label}"));
         root.child(Tree::node("Result"));
-        return Ok(root.rows());
+        return Ok(root);
     }
     let mut root = Tree::node(format!("{command} on {label} {alias}_1"));
     let mut scan = Tree::node(format!("Subquery Scan on {alias}"));
@@ -402,7 +402,7 @@ fn triggered(
         _ => {}
     }
     root.child(joined(plan, &alias, scan, &filters)?);
-    Ok(root.rows())
+    Ok(root)
 }
 
 pub(super) fn describe(
@@ -411,14 +411,44 @@ pub(super) fn describe(
     types: Parameters<'_>,
     verbose: bool,
 ) -> Result<QueryRows> {
-    let mut settings = query.settings;
-    settings.explain_write = true;
-    let source = crate::WriteSource {
-        node: query.node,
-        settings,
-        source: query.source,
+    let mut query = query;
+    query.settings.explain_write = true;
+    let compile = |scope: &Access<'_>, part: crate::QuerySource<'_>, ranges: &[String]| {
+        WritePlan::compile_scoped(scope, crate::WriteSource {
+            node: part.node, settings: part.settings, source: part.source,
+        }, types, ranges)
     };
-    let plan = WritePlan::compile(access, source, types)?;
+    if !query.node.requires_cte_materialization() {
+        let plan = compile(access, query, &[])?;
+        return Ok(render_write(access, query, types, verbose, &plan, false, &[])?.rows());
+    }
+    // Bind the same namespaces as execution with empty results. Even an
+    // unreferenced modifying definition is part of the statement plan.
+    let mut definitions = Vec::new();
+    let mut ranges = Vec::new();
+    let common = crate::session::write::cte::walk_definitions(
+        access, query, types, Default::default(), &[], |scope, part| {
+            if part.node.as_query().is_some() { return Err(sql_error::unsupported()); }
+            let plan = compile(scope, part, &ranges)?;
+            let tree = render_write(scope, part, types, verbose, &plan, true, &[])?;
+            if let ModifyTarget::Table(id) = &plan.target.table {
+                ranges.push(scope.resolve(id)?.name.clone());
+            }
+            definitions.push(tree);
+            Ok((plan.columns().to_vec(), Vec::new()))
+        },
+    )?;
+    let scope = access.with_common(&common);
+    let body = query.node.without_with_clause();
+    let main = crate::QuerySource { node: &body, ..query };
+    let plan = compile(&scope, main, &ranges)?;
+    Ok(render_write(&scope, main, types, verbose, &plan, true, &definitions)?.rows())
+}
+
+fn render_write(
+    access: &Access<'_>, query: crate::QuerySource<'_>, types: Parameters<'_>,
+    verbose: bool, plan: &WritePlan, scoped: bool, definitions: &[Tree],
+) -> Result<Tree> {
     let target = &plan.target;
     let terms = target.terms.as_deref().ok_or_else(sql_error::invalid_row)?;
     let resolver = access.resolver()?;
@@ -431,7 +461,7 @@ pub(super) fn describe(
     let command = if merge { "Merge" } else { command };
     let table = match &target.table {
         ModifyTarget::Table(id) => access.resolve(id)?,
-        ModifyTarget::View(view) => return triggered(resolver, &plan, view, command, merge, verbose),
+        ModifyTarget::View(view) => return triggered(resolver, plan, view, command, merge, verbose),
     };
     if !merge
         && matches!(event, TriggerEvent::Delete)
@@ -440,29 +470,32 @@ pub(super) fn describe(
         && plan.output().is_empty()
         && target.delete_key.is_some()
     {
-        return super::describe_delete(access, query, types);
+        return super::describe_delete(access, query, types).map(Tree);
     }
     if let (Some(assignment), Some(input)) = (&plan.assignment, &plan.source) {
         if let Some(tree) = assignment.render(access, input.root(), command, verbose) {
-            return Ok(tree.rows());
+            return Ok(tree);
         }
     }
     let label = relation(&table, verbose);
     let name = quote(table.name.clone());
     let range = if verbose { name.as_str() } else { "" };
-    if let Some(tree) = membership::describe(resolver, &plan, &table, command, verbose)? {
-        return Ok(tree.rows());
+    if let Some(tree) = membership::describe(resolver, plan, &table, command, verbose)? {
+        return Ok(tree);
     }
     let finish = |mut root: Tree| {
         for (i, subplan) in plan.returning_subplans().iter().enumerate() {
             root.subplan(&format!("SubPlan expr_{}", i + 1), &subplan.render(verbose));
         }
-        Ok(root.rows())
+        Ok(root)
     };
     let mut root = Tree::node(format!("{command} on {label}"));
     let attrs = fields(&table, range)?;
     if verbose && !plan.output().is_empty() {
         root.detail(format!("Output: {}", plan.output().join(", ")));
+    }
+    for (cte, tree) in access.common.iter().zip(definitions) {
+        root.subplan(&format!("CTE {}", ident(&cte.name)?), tree);
     }
     if !merge && matches!(event, TriggerEvent::Insert) {
         if let Some(rule) = resolver.table_update_rule(table.oid(), event)? {
@@ -502,7 +535,7 @@ pub(super) fn describe(
             root.0.extend(update.0);
             return finish(root);
         }
-        conflict(resolver, &plan, &table, &mut root)?;
+        conflict(resolver, plan, &table, &mut root)?;
         let multiple = terms.input_rows > 1;
         let mut input = Tree::node(if multiple { r#"Values Scan on "*VALUES*""# } else { "Result" });
         if verbose && terms.input_rows != 0 {
@@ -709,7 +742,7 @@ pub(super) fn describe(
         scan.filters = filters.iter().map(|p| render(resolver, &attrs, &[], p)).collect::<Result<_>>()?;
     }
     if verbose {
-        let qualify = plan.join.is_some() || !target.views.is_empty() || !plan.returning_subplans().is_empty();
+        let qualify = scoped || plan.join.is_some() || !target.views.is_empty() || !plan.returning_subplans().is_empty();
         let prefix = if qualify { range } else { "" };
         let values = fields(&table, prefix)?;
         for (id, e) in &terms.values {
@@ -718,7 +751,7 @@ pub(super) fn describe(
         }
         scan.output.push(if qualify { format!("{name}.ctid") } else { "ctid".into() });
     }
-    root.child(joined(&plan, &name, scan.tree(), &filters)?);
+    root.child(joined(plan, &name, scan.tree(), &filters)?);
     finish(root)
 }
 
