@@ -139,21 +139,22 @@ impl Labels {
                     sets,
                     ..
                 } if sets.is_empty() => {
-                    let phase =
+                    let phase = if expressions
+                        .iter()
+                        .any(|e| matches!(e, Agg::PartialString { .. } | Agg::PartialArray { .. }))
+                    {
+                        "Partial "
+                    } else {
+                        current = Some(levels.next()?);
                         if expressions.iter().any(|e| {
-                            matches!(e, Agg::PartialString { .. } | Agg::PartialArray { .. })
+                            matches!(e, Agg::CombineString(_) | Agg::CombineArray { .. })
+                                || matches!(e, Agg::Call(call) if call.is_combine())
                         }) {
-                            "Partial "
+                            "Finalize "
                         } else {
-                            current = Some(levels.next()?);
-                            if expressions.iter().any(|e| {
-                                matches!(e, Agg::CombineString(_) | Agg::CombineArray { .. })
-                            }) {
-                                "Finalize "
-                            } else {
-                                ""
-                            }
-                        };
+                            ""
+                        }
+                    };
                     let names = &current?.keys;
                     if names.len() != keys.len() {
                         return None;
@@ -193,6 +194,49 @@ impl Labels {
                     let labels = ordered::Labels::keys(&current?.source, &order)?;
                     lines.push(format!("{prefix}Sort"));
                     lines.push(format!("{pad}Sort Key: {labels}"));
+                }
+                Node::Append { children }
+                    if !parallel && !children.is_empty() && levels.next().is_none() =>
+                {
+                    lines.push(format!("{prefix}Append"));
+                    let partial = matches!(children.first(), Some(Node::Aggregate { .. }));
+                    for (i, child) in children.iter().enumerate() {
+                        let mut range = Range {
+                            schema: self.range.schema.clone(),
+                            alias: self.range.alias.clone(),
+                        };
+                        let ordinal = i + usize::from(!partial);
+                        if ordinal > 0 {
+                            range.alias.push_str(&format!("_{ordinal}"));
+                        }
+                        let (source, indent) = if partial {
+                            let Node::Aggregate {
+                                input,
+                                expressions,
+                                keys,
+                                sets,
+                                ..
+                            } = child
+                            else {
+                                return None;
+                            };
+                            if !keys.is_empty()
+                                || !sets.is_empty()
+                                || !expressions
+                                    .iter()
+                                    .all(|e| matches!(e, Agg::Call(call) if call.is_partial()))
+                            {
+                                return None;
+                            }
+                            lines.push(format!("{pad}->  Partial Aggregate"));
+                            (&**input, format!("{pad}      "))
+                        } else {
+                            (child, pad.clone())
+                        };
+                        let name = range.scan(access, super::base(source)?, false)?;
+                        lines.push(format!("{indent}->  {name}"));
+                    }
+                    return Some(lines);
                 }
                 Node::Scan { .. } if parallel && levels.next().is_none() => {
                     let name = self.range.path(access, node, false)?;

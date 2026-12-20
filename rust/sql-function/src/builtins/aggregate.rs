@@ -84,6 +84,8 @@ enum Program {
     Unary(Transition, Finalize),
     Scalar(Box<crate::FunctionInfo>),
     Moments(Oid),
+    PartialMoments { paired: bool },
+    CombineMoments { paired: bool, finish: Oid },
     CountPair,
 }
 
@@ -233,6 +235,22 @@ impl FunctionManager {
 }
 
 impl AggregateInfo {
+    /// Transfer the transition array across a partition boundary, delaying
+    /// the final function until all counts and centered sums are combined.
+    pub fn split_moments(&self, paired: bool) -> Option<(Self, Self)> {
+        let Program::Moments(finish) = self.program else { return None };
+        let prepare = |program| Self { initial: self.initial.clone(), strict: true, program };
+        Some((prepare(Program::PartialMoments { paired }), prepare(Program::CombineMoments { paired, finish })))
+    }
+
+    pub fn is_partial(&self) -> bool {
+        matches!(self.program, Program::PartialMoments { .. })
+    }
+
+    pub fn is_combine(&self) -> bool {
+        matches!(self.program, Program::CombineMoments { .. })
+    }
+
     pub fn advance(
         &self,
         state: AggregateState,
@@ -263,7 +281,12 @@ impl AggregateInfo {
                 Ok(AggregateState::Scalar(result))
             }
             Program::CountPair => change_count(state, 1),
-            Program::Moments(_) => {
+            Program::CombineMoments { paired, .. } => {
+                let AggregateState::Moments(moments) = state else { return Err(FunctionError::InvalidRow) };
+                let next = moments.combine_array(value.ok_or(FunctionError::MissingInput)?, paired)?;
+                Ok(AggregateState::Moments(Box::new(next)))
+            }
+            Program::Moments(_) | Program::PartialMoments { .. } => {
                 let AggregateState::Moments(mut moments) = state else { return Err(FunctionError::InvalidRow) };
                 moments.advance(value.ok_or(FunctionError::MissingInput)?, second)?;
                 Ok(AggregateState::Moments(moments))
@@ -280,7 +303,11 @@ impl AggregateInfo {
                 _ => Err(FunctionError::InvalidRow),
             },
             Program::CountPair => int8_result(state),
-            Program::Moments(oid) => {
+            Program::PartialMoments { paired } => {
+                let AggregateState::Moments(moments) = state else { return Err(FunctionError::InvalidRow) };
+                moments.output(paired)
+            }
+            Program::Moments(oid) | Program::CombineMoments { finish: oid, .. } => {
                 let AggregateState::Moments(moments) = state else { return Err(FunctionError::InvalidRow) };
                 moments.finish(oid)
             }

@@ -1,0 +1,23 @@
+enable_partitionwise_aggregate
+off
+QUERY PLAN
+Aggregate
+  ->  Append
+        ->  Seq Scan on scatter_a s_1
+        ->  Seq Scan on scatter_b s_2
+        ->  Seq Scan on scatter_c s_3
+QUERY PLAN
+Finalize Aggregate
+  ->  Append
+        ->  Partial Aggregate
+              ->  Seq Scan on scatter_a s
+        ->  Partial Aggregate
+              ->  Seq Scan on scatter_b s_1
+        ->  Partial Aggregate
+              ->  Seq Scan on scatter_c s_2
+avg	var_pop	regr_sxx	regr_slope	covar_samp	corr
+19	144.09090909090907	6192.6511627906975	2	294.8881506090808	1
+avg	var_pop	regr_sxx	regr_slope	covar_samp	corr
+NULL	NULL	NULL	NULL	NULL	NULL
+avg	var_pop	regr_sxx	regr_slope	covar_samp	corr
+19	144.09090909090907	6192.651162790698	2	294.88815060908087	1

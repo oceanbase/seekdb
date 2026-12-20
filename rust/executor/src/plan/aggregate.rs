@@ -40,6 +40,17 @@ impl AggregateCall {
         })
     }
 
+    pub fn partition_calls(&self, state: InputSlot) -> Option<(Self, Self)> {
+        let (partial, combine) = self.function.split_moments(self.second.is_some())?;
+        Some((
+            Self { input: self.input, second: self.second, function: partial },
+            Self { input: Some(state), second: None, function: combine },
+        ))
+    }
+
+    pub fn is_partial(&self) -> bool { self.function.is_partial() }
+    pub fn is_combine(&self) -> bool { self.function.is_combine() }
+
     pub(crate) fn initial(&self) -> AggregateState {
         self.function.initial.clone()
     }

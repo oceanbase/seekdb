@@ -146,6 +146,8 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
         self.distinct_index(table, keys, required)
     }
+    fn aggregation_partitions(&self, _table: &Self::Table)
+        -> error::Result<Vec<(Self::Table, f32)>> { Ok(Vec::new()) }
     fn ordered_leaves(&self, _table: &Self::Table, _key: &query::Expr)
         -> error::Result<Vec<(Self::Table, Option<Self::Index>)>> { Ok(Vec::new()) }
     fn parameter_index(&self, _table: &Self::Table, _key: &query::Expr)
@@ -1098,6 +1100,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
         self.catalog.covering_index(table, keys, required)
+    }
+
+    fn aggregation_partitions(&self, table: &Self::Table)
+        -> error::Result<Vec<(Self::Table, f32)>> {
+        self.catalog.aggregation_partitions(table)
     }
 
     fn ordered_leaves(&self, table: &Self::Table, key: &query::Expr)

@@ -1,0 +1,18 @@
+--disable_query_log
+create table scatter(k int,x float8,y float8) partition by range(k);
+create table scatter_a partition of scatter for values from (0) to (2);
+create table scatter_b partition of scatter for values from (2) to (4);
+create table scatter_c partition of scatter default;
+insert into scatter values (0,1,2),(1,null,7),(2,3,6),(3,5,10),(3,7,null);
+analyze scatter;
+show enable_partitionwise_aggregate;
+set enable_partitionwise_aggregate=on;
+explain (costs off) select corr(y,x),var_pop(x) from scatter s;
+insert into scatter select g%4,g,g*2 from generate_series(1,40) g;
+analyze scatter;
+explain (costs off) select corr(y,x),var_pop(x) from scatter s;
+select avg(x),var_pop(x),regr_sxx(y,x),regr_slope(y,x),covar_samp(y,x),corr(y,x) from scatter;
+select avg(x),var_pop(x),regr_sxx(y,x),regr_slope(y,x),covar_samp(y,x),corr(y,x) from only scatter;
+reset enable_partitionwise_aggregate;
+select avg(x),var_pop(x),regr_sxx(y,x),regr_slope(y,x),covar_samp(y,x),corr(y,x) from scatter;
+drop table scatter;

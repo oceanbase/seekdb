@@ -24,6 +24,7 @@ mod extrema;
 mod anti;
 mod parameterized;
 mod parallel;
+mod partition;
 
 use query::{RelationRef, FulltextMatch, RelationIndex};
 use catalog_types::{FulltextIndex, name_matches};
@@ -102,6 +103,9 @@ pub trait PlanCatalog {
         -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
         self.distinct_index(table, keys, required)
     }
+    /// Selected leaf scan handles and row estimates for partitionwise aggregation.
+    fn aggregation_partitions(&self, _table: &Self::Table)
+        -> Result<Vec<(Self::Table, f32)>, Self::Error> { Ok(Vec::new()) }
     /// A separate scan handle for each selected leaf, paired with an
     /// ascending, NULLS LAST index on the requested expression if available.
     fn ordered_leaves(&self, _table: &Self::Table, _key: &query::Expr)
@@ -703,6 +707,7 @@ pub fn generate<'sql, C: PlanCatalog>(
 ) -> Result<GeneratedQuery<'sql, C::Table, C::Index>, C::Error> {
     let mut result = generate_block(node, catalog, parallel, &[])?;
     if !parallel {
+        partition::rewrite(&mut result.0.plan.root, catalog)?;
         parallel::collections(&mut result.0.plan.root, catalog)?;
     }
     Ok(result)
