@@ -518,8 +518,10 @@ fn bind_rows<'sql, C: BindingCatalog>(
                 prefix: Vec::new(),
                 error: {
                     let report = crate::diagnostic::insert_width(columns.len(), values.len());
-                    match values.get(columns.len()) {
-                        Some(extra) if context.catalog_types => report.at_offset(extra.span().start).into(),
+                    let unmatched = values.get(columns.len())
+                        .or_else(|| targets.get(values.len()).map(|(field, _)| *field));
+                    match unmatched {
+                        Some(node) if context.catalog_types => report.at_offset(node.span().start).into(),
                         _ => report.into(),
                     }
                 },

@@ -28,6 +28,7 @@ pub enum NodeKind {
     InsertQuery,
     Merge,
     MergeInput,
+    InsertInput,
     InsertAliasedRows,
     InsertAssignments,
     DuplicateKeyAssignments,

@@ -856,6 +856,26 @@ impl Node {
             return (width == slot.max(1)).then_some(insert);
         }
         let slot = self.children.iter().position(|n| n.kind == Kind::InsertQuery)?;
+        if let Some(rows) = self.children[slot].children.get(1) {
+            // Projected VALUES retain their row boundaries and DEFAULT
+            // entries. Only internal slots receive the query results.
+            let mut insert = self.copy_subtree();
+            insert.children[slot] = rows.copy_subtree();
+            let mut pending: Vec<_> = insert.children.iter_mut()
+                .filter(|n| matches!(n.kind, Kind::InsertRows | Kind::InsertColumns)).collect();
+            let mut used = 0;
+            while let Some(item) = pending.pop() {
+                if item.kind == Kind::InsertInput {
+                    let slot = item.value as usize;
+                    if slot >= width { return None; }
+                    *item = parameter(slot).at(item.start, item.end);
+                    used += 1;
+                } else {
+                    pending.extend(&mut item.children);
+                }
+            }
+            return (used == width).then_some(insert);
+        }
         let parameters = (0..width).map(parameter).collect();
         let mut children = self.children.iter().filter(|n| n.kind != Kind::InsertQuery)
             .map(Self::copy_subtree).collect::<Vec<_>>();
@@ -906,15 +926,32 @@ impl Node {
             Self::new(Kind::InsertAliasedRows, vec![Self::select(outer)?])
         } else {
             match values.kind {
-                // A single VALUES tuple with scalar subqueries needs a query
-                // input. The ordinary INSERT projection binds parameters to
-                // the target columns and enforces scalar cardinality.
-                Kind::ValueList if values.children.len() == 1 && values.contains_subquery() => {
-                    let row = values.into_children().pop().unwrap();
+                // Use a single query input to enforce scalar subquery
+                // cardinality. The assignment plan still owns defaults
+                // and all VALUES rows, including repeated target columns.
+                Kind::ValueList if values.contains_subquery() || columns.iter().any(Self::contains_subquery) => {
                     let mut input = Box::<Select>::default();
-                    input.projection = row.into_children().into_iter()
-                        .map(|value| Self::projection(value, None)).collect();
-                    Self::new(Kind::InsertQuery, vec![Self::select(input)?])
+                    let mut project = |node: &mut Self| {
+                        let slot = input.projection.len();
+                        let placeholder = Self::new(Kind::InsertInput, vec![]).value(slot as u64)
+                            .at(node.start, node.end);
+                        let value = std::mem::replace(node, placeholder);
+                        input.projection.push(Self::projection(value, None));
+                    };
+                    for column in &mut columns {
+                        if column.kind == Kind::ArrayTarget {
+                            project(&mut column.children[1]);
+                        }
+                    }
+                    let mut rows = values.into_children();
+                    for value in rows.iter_mut().flat_map(|row| &mut row.children) {
+                        if value.kind != Kind::Default {
+                            project(value);
+                        }
+                    }
+                    Self::new(Kind::InsertQuery, vec![
+                        Self::select(input)?, Self::new(Kind::InsertRows, rows),
+                    ])
                 }
                 Kind::ValueList => Self::new(Kind::InsertRows, values.into_children()),
                 Kind::AssignList => Self::new(Kind::InsertAssignments, values.into_children()),

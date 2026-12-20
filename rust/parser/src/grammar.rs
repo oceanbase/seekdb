@@ -2057,7 +2057,10 @@ peg::parser! {
         rule insert_column() -> Node = start:position!() names:column_name() wildcard:("." _ "*" end:position!() _ { end })? {?
             let end = wildcard.unwrap_or_else(|| names.last().unwrap().end); Node::column(names, wildcard.is_some(), start, end)
         }
-        rule expr_or_default() -> Node = kw("default") !"(" { Node::new(Kind::Default, vec![]) } / expr(0)
+        rule expr_or_default() -> Node
+            = start:position!() keyword("default") end:position!() _ !"(" {
+                Node::new(Kind::Default, vec![]).at(start, end)
+            } / expr(0)
         rule array_target() -> Node = enabled(mode.postgres) start:position!()
             column:column() "[" _ key:expr(0) "]" end:position!() _ {
                 Node::new(Kind::ArrayTarget, vec![column, key]).at(start, end)
