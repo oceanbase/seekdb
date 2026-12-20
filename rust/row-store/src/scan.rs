@@ -230,6 +230,20 @@ impl<I: Iterator<Item = error::Result<storage_row::ScannedRow>>> Iterator for In
     }
 }
 
+/// A clustered two-column catalog key stores the OID in the high
+/// bits and the complete signed attribute number in the low 16 bits.
+pub fn packed_column<R: RowRead>(read: &R, values: &[ScalarValue]) -> Result<IndexCursor<R::Rows>, Error> {
+    let [rel, number] = values else {return Err(Error::InvalidRow)};
+    let integer = |v: &ScalarValue| v.as_i64().ok().flatten().ok_or(Error::InvalidRow);
+    let oid = u32::try_from(integer(rel)?).map_err(|_| Error::InvalidRow)?;
+    let number = i16::try_from(integer(number)?).map_err(|_| Error::InvalidRow)?;
+    let bytes = key((i64::from(oid) << 16) | i64::from(number as u16));
+    let rows = read.scan(ScanRange {
+        lower: Included(&bytes), upper: Included(&bytes), reverse: false, limit: 1,
+    }).map_err(Error::Engine)?;
+    Ok(IndexCursor {rows, encoding:IndexEncoding::PackedColumn})
+}
+
 /// Catalog names sort by UTF-8 bytes. In a composite index the name
 /// ends with a zero byte, followed by the remaining key components.
 pub fn name_range<R: RowRead>(read: &R, bounds: &[ScalarValue]) -> Result<R::Rows, Error> {

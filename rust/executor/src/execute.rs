@@ -1448,13 +1448,15 @@ fn join_rows<R: StatementReader>(
             outer,
             Some(join.outer_slot),
             |_, key| {
-                index_rows(
-                    reader,
-                    &inner,
-                    &index,
-                    &IndexSearch::Point(key.ok_or_else(R::invalid_row)?.clone()),
-                    control,
-                )
+                let value = key.ok_or_else(R::invalid_row)?.clone();
+                let search = match join.suffix {
+                    Some(n) if !value.is_null() => IndexSearch::Tuple(crate::plan::TupleSearch {
+                        bound: vec![value, ScalarValue::bigint(i64::from(n))],
+                        heap: None, comparison: scalar::Comparison::Eq, bitmap: false,
+                    }),
+                    _ => IndexSearch::Point(value),
+                };
+                index_rows(reader, &inner, &index, &search, control)
             },
             memory,
             run,

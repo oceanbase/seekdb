@@ -1046,6 +1046,14 @@ impl ReadCatalog for &Access<'_> {
         tuple::choose(self, table, filters, order, bounded)
     }
 
+    fn catalog_index(&self, table: &BindingId, encoding: row_store::IndexEncoding, slots: &[usize])
+        -> error::Result<Option<Oid>>
+    {
+        if table.is_virtual() || table.version.oid >= Oid::FIRST_USER {return Ok(None);}
+        let relation = self.resolve(table)?;
+        Ok(relation.catalog_index(encoding, slots))
+    }
+
     fn find_index<V>(
         &mut self,
         table: &BindingId,

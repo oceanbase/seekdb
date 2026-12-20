@@ -555,6 +555,28 @@ impl Relation {
         self.defaults.values.get(slot)?.clone()
     }
 
+    /// Physical key fields of a bootstrap index bound to this relation.
+    pub fn catalog_index_keys(&self, oid: Oid) -> Option<&'static [&'static str]> {
+        let definition = crate::TABLES.iter().find(|d| d.oid == self.version().oid)?;
+        definition.indexes.iter().find(|index| index.oid == oid).map(|index| index.keys)
+    }
+
+    /// Match a leading sequence of physical slots to a bootstrap index.
+    /// The descriptor exposes its first column only, so verify the entire
+    /// requested prefix against the catalog definition.
+    pub fn catalog_index(&self, encoding: IndexEncoding, slots: &[usize]) -> Option<Oid> {
+        let definition = crate::TABLES.iter().find(|d| d.oid == self.version().oid)?;
+        definition.indexes.iter().find_map(|index| {
+            if slots.is_empty() || slots.len() > index.keys.len() || !slots.iter().zip(index.keys).all(|(&slot,name)|
+                self.codec().columns().get(slot).is_some_and(|c| c.name == name.as_bytes()))
+            {
+                return None;
+            }
+            let target = self.index_target(index.oid).ok()?;
+            (target.encoding == encoding).then_some(index.oid)
+        })
+    }
+
     pub fn indexes(&self) -> &[IndexDescriptor] {
         &self.indexes
     }

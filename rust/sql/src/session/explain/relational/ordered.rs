@@ -201,7 +201,7 @@ pub(super) fn input_names(access: &Access<'_>, node: &Node, keys: &[SortKey]) ->
     Some(labels)
 }
 
-fn input_name(access: &Access<'_>, node: &Node, mut index: usize) -> Option<String> {
+pub(super) fn input_name(access: &Access<'_>, node: &Node, mut index: usize) -> Option<String> {
     use executor::plan::{Projection, ProjectionItem};
     let mut child = node;
     while let Node::Projection { input, expressions } = child {

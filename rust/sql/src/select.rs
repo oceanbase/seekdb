@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod catalog_paths;
 use catalog_types::Table;
 use executor::{ExecContext, StatementReader};
 pub use executor::QueryBatches;
@@ -137,6 +138,8 @@ pub(crate) trait ReadCatalog {
     ) -> error::Result<ReadSource<Self::Metadata, Box<query::Query<'static>>>> {
         Err(sql_error::unsupported())
     }
+    fn catalog_index(&self, _table: &Self::Table, _encoding: row_store::IndexEncoding, _slots: &[usize])
+        -> error::Result<Option<Self::Index>> { Ok(None) }
     fn authorize_select(&mut self, _metadata: &Self::Metadata) -> error::Result<()> { Ok(()) }
     fn prepare_scan(&mut self, metadata: Self::Metadata, only: bool,
         filters: &[query::Predicate], virtuals: query::VirtualColumns, parameters: ScanParameters<'_>) -> error::Result<Self::Table>;
@@ -1016,6 +1019,9 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     let (physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
     let mut plan = make_plan(physical, origins)?;
+    if index_scan && joins.nested_loop {
+        catalog_paths::restrict(&catalog, plan.root_mut())?;
+    }
     plan.requires_transaction = requires_transaction;
     plan.locks_rows = locks_rows;
     plan.expanded = expanded;

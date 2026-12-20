@@ -1,0 +1,20 @@
+QUERY PLAN
+Nested Loop
+  ->  Index Scan using pg_class_relname_nsp_index on pg_class d
+        Index Cond: (relname = 'demo_obj'::name)
+  ->  Index Scan using pg_attribute_relid_attnum_index on pg_attribute a
+        Index Cond: ((attrelid = d.oid) AND (attnum = 2))
+n	attname
+demo_obj	two
+n	attname
+demo_obj	one
+relname	attname
+app_obj	beta
+relname	attname
+app_obj	ctid
+count
+0
+count
+0
+relname	attname
+NULL	beta

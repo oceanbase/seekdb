@@ -700,7 +700,7 @@ fn join_tree<C: PlanCatalog>(
         root = match (inner.source, index_probe) {
             (Inner::Table(table), Some((index, outer_slot))) =>
                 PhysicalNode::IndexNestedLoopJoin(IndexNestedLoopJoin {
-                    outer: Box::new(root), inner: IndexProbe { table, index }, outer_slot, condition,
+                    outer: Box::new(root), inner: IndexProbe { table, index }, outer_slot, condition, suffix: None,
                 }),
             (inner, _) => PhysicalNode::Join {
                 outer: Box::new(root), inner, condition,

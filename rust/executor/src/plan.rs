@@ -338,6 +338,8 @@ pub struct IndexNestedLoopJoin<T, I> {
     pub outer: Box<PhysicalNode<T, I>>,
     pub inner: IndexProbe<T, I>,
     pub outer_slot: InputSlot,
+    /// An equality constraint on the second field of a packed index.
+    pub suffix: Option<i16>,
 }
 
 #[derive(Clone)]

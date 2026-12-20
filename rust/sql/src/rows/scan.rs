@@ -623,6 +623,8 @@ impl<'tx> IndexReader for Access<'tx> {
         use executor::plan::IndexSearch;
         let cursor = match key {
             IndexSearch::Point(value) => row_store::lookup(read, encoding, value)?,
+            IndexSearch::Tuple(search) if encoding == IndexEncoding::PackedColumn
+                && search.comparison == scalar::Comparison::Eq => row_store::packed_column(read, &search.bound)?,
             IndexSearch::SignedRange { lower, upper } if encoding == IndexEncoding::Signed =>
                 row_store::signed_range(read, *lower, *upper)?,
             _ => return Err(sql_error::invalid_row()),

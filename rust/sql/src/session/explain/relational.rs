@@ -128,6 +128,7 @@ mod group_join;
 mod recursive_join;
 mod scalar_values;
 mod lateral_result;
+mod catalog_loop;
 mod group_probe;
 mod group_keys;
 mod quantified;
@@ -146,6 +147,7 @@ pub(super) enum Terms {
     RecursiveJoin(recursive_join::Labels),
     ScalarValues(scalar_values::Labels),
     LateralResult(lateral_result::Labels),
+    CatalogLoop(catalog_loop::Labels),
     ExtremumProbe(extrema::Probe),
     GroupProbe(group_probe::Labels),
     GroupKeys(group_keys::Labels),
@@ -287,6 +289,9 @@ impl Terms {
         }
         if let Some(labels) = group_keys::Labels::capture(resolver, q, verbose) {
             return Some(Self::GroupKeys(labels));
+        }
+        if let Some(labels) = catalog_loop::Labels::capture(q, verbose) {
+            return Some(Self::CatalogLoop(labels));
         }
         if let Some(labels) = lateral_result::Labels::capture(resolver, q, verbose) {
             return Some(Self::LateralResult(labels));
@@ -661,6 +666,7 @@ impl Terms {
             Self::RecursiveJoin(labels) => return labels.render(access, node),
             Self::ScalarValues(labels) => return labels.render(root),
             Self::LateralResult(labels) => return labels.render(access, node),
+            Self::CatalogLoop(labels) => return labels.render(access, node),
             Self::ExtremumProbe(probe) => return probe.render(access, node),
             Self::GroupProbe(labels) => return labels.render(access, node),
             Self::GroupKeys(labels) => return labels.render(access, node),
