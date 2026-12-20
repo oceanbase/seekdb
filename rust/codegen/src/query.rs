@@ -1416,7 +1416,22 @@ fn scan<C: PlanCatalog>(
             let Expr::Column(ColumnRef::Column(var)) = expr else { return None };
             Some(var.catalog_id()?.0)
         };
-        let projected = spec.projection.iter().map(|item| column(&item.expression)).collect::<Option<Vec<_>>>();
+        let projected = if spec.projection.iter().any(|item| matches!(item.expression, Expr::Window(_)))
+            && spec.projection.iter().all(|item| matches!(item.expression, Expr::Window(_) | Expr::Column(_)))
+        {
+            // A window also needs the argument and partition columns that
+            // do not appear as ordinary output columns.
+            let mut required = std::collections::BTreeSet::new();
+            for item in &spec.projection {
+                item.expression.read_columns(&mut required);
+            }
+            for key in &spec.order {
+                key.expression.read_columns(&mut required);
+            }
+            Some(required.into_iter().collect())
+        } else {
+            spec.projection.iter().map(|item| column(&item.expression)).collect::<Option<Vec<_>>>()
+        };
         let keys = spec.order.iter().map(|key| {
             if key.descending || key.nulls_first { return None; }
             match &key.expression {

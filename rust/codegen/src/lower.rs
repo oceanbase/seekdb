@@ -1015,7 +1015,16 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
         }
         let window_order = !window_plans.is_empty();
+        // The index may deliver more keys than the first window needs.
+        // Keep all of them until an actual sort replaces the ordering.
         let mut sorted_by = Vec::<PhysicalSortKey>::new();
+        if window_order && !project_windows {
+            if let Some(keys) = &ordering {
+                for &position in &query.input_order {
+                    sorted_by.push(*keys.get(position).ok_or(LoweringError::Unsupported)?);
+                }
+            }
+        }
         for (rows, expressions, outputs, partition, keys, frame) in window_plans {
             let peers = keys[partition.len()..].to_vec();
             // Each window preserves its input ordering. A later clause

@@ -14,7 +14,7 @@
 
 //! Bind SQL labels to window output slots before lowering. The physical
 //! tree supplies the operator order, sort directions and stopping predicates.
-use super::{base, integer, quote, Access, Expr, Node, Query, Range, RangeTableEntry};
+use super::{integer, quote, Access, Expr, Node, Query, Range, RangeTableEntry};
 use sql_types::postgres::builtins::procedure as proc;
 use sql_types::query::{FrameBound, FrameExclusion, FrameUnit};
 
@@ -325,7 +325,7 @@ impl Labels {
             push(&mut lines, depth, format!("Subquery Scan on {name}"));
             depth += 1;
         }
-        let binding = base(node)?;
+        let scan = self.range.path(access, node, self.verbose)?;
         let mut targets = self.targets.clone();
         let mut lower = self.inputs.clone();
         let mut outputs = Vec::new();
@@ -453,11 +453,7 @@ impl Labels {
                 depth += 1;
             }
         }
-        push(
-            &mut lines,
-            depth,
-            self.range.scan(access, binding, self.verbose)?,
-        );
+        push(&mut lines, depth, scan);
         if self.verbose {
             attr(&mut lines, depth, "Output", &self.inputs.join(", "));
         }
