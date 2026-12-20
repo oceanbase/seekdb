@@ -98,7 +98,23 @@ impl Writer<'_> {
                 &self.details, self.date_style, e, table, row,
             ))?
         } else { table };
-        self.before_row(table, leaf, None, Some(row), &[])
+        let candidate = self.before_row(table, leaf, None, Some(row), &[])?;
+        // A leaf-local BEFORE trigger cannot redirect an INSERT. Check
+        // the final tuple against the originally selected partition, even
+        // if another child would accept it.
+        if let Some(image) = candidate.as_deref().filter(|_| table.oid() != leaf.oid() && leaf.has_triggers()) {
+            let moved = match table.route(image) {
+                Ok(dest) => dest.oid() != leaf.oid(),
+                Err(e) if matches!(e.downcast_ref::<catalog::Error>(),
+                    Some(catalog::Error::NoPartition { .. } | catalog::Error::PartitionViolation)) => true,
+                Err(e) => return Err(e),
+            };
+            if moved {
+                return Err(crate::diagnostic::check_failure(&self.details, self.date_style,
+                    catalog::Error::PartitionViolation.into(), leaf, &leaf.leaf_values(image)?));
+            }
+        }
+        Ok(candidate)
     }
 
     /// OLD and NEW use the routed leaf's column order and type. Return
