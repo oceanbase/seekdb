@@ -57,6 +57,7 @@ impl ColumnOrigins {
 }
 
 pub struct ScanTable<T> {
+    pub columns: Vec<catalog_types::Column>,
     pub handle: T,
     pub slots: Vec<u64>,
     pub origin: ColumnOrigin,
@@ -121,9 +122,25 @@ pub trait PlanCatalog {
 
 type GeneratedQuery<'sql, T, I> = (LoweredQuery<'sql, T, I>, ColumnOrigins);
 struct Input<T, I> {
+    columns: Vec<catalog_types::Column>,
     source: Inner<T, I>,
     slots: Vec<u64>,
     origin: ColumnOrigin,
+}
+
+impl<T, I> Input<T, I> {
+    fn append_columns(&self, output: &mut Vec<sql_types::ColumnDesc>) -> Result<(), Unsupported> {
+        match &self.source {
+            Inner::Table(_) => {
+                for id in &self.slots {
+                    let column = self.columns.iter().find(|c| c.id == *id).ok_or(Unsupported)?;
+                    output.push(column.column_type.clone());
+                }
+            }
+            Inner::Query(plan) => output.extend_from_slice(plan.output.columns()),
+        }
+        Ok(())
+    }
 }
 
 fn outer_node<T, I>(source: Inner<T, I>) -> PhysicalNode<T, I> {
@@ -184,11 +201,12 @@ fn input<C: PlanCatalog>(
             let table = catalog.take_table(&table, &[])?;
             if !table.ordinary { return Err(Unsupported.into()); }
             catalog.require_base(&table.handle)?;
-            Ok(Input { source: Inner::Table(table.handle), slots: table.slots, origin: table.origin })
+            Ok(Input { columns: table.columns, source: Inner::Table(table.handle), slots: table.slots, origin: table.origin })
         }
         // A quantified SELECT without FROM has a single candidate with
         // no input columns. Its predicate and comparison run on that row.
         LogicalPlan::OneRow => Ok(Input {
+            columns: Vec::new(),
             source: Inner::Query(Box::new(executor::plan::PhysicalPlan {
                 root: PhysicalNode::OneRow,
                 output: sql_types::RowLayout::new(Vec::new()),
@@ -228,6 +246,7 @@ fn input<C: PlanCatalog>(
                 });
             }
             Ok(Input {
+                columns: Vec::new(),
                 slots: (0..output.len() as u64).collect(),
                 source: Inner::Query(Box::new(executor::plan::PhysicalPlan {
                     root: PhysicalNode::FunctionScan { source: None, input, function, ordinality },
@@ -248,6 +267,7 @@ fn input<C: PlanCatalog>(
             };
             parameters.extend(child.parameter_types);
             Ok(Input {
+                columns: Vec::new(),
                 slots: (1..=child.plan.output.len() as u64).collect(),
                 source: Inner::Query(Box::new(child.plan)),
                 origin: ColumnOrigin { schema, alias, table: name, primary_key: None },
@@ -258,11 +278,25 @@ fn input<C: PlanCatalog>(
 }
 
 fn join_inputs<C: PlanCatalog>(
+    node: LogicalPlan<'_>,
+    parents: &[&[Vec<u64>]],
+    filters: &mut Vec<query::Predicate>,
+    catalog: &mut C,
+    parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
+) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
+    join_tree(node, parents, filters, catalog, parameters, 0, &mut Vec::new())
+}
+
+// A subtree keeps the range table's absolute relation indices. Empty
+// leading slot lists consume no physical columns and prevent accidental
+// references to relations outside this side of the join.
+fn join_tree<C: PlanCatalog>(
     mut node: LogicalPlan<'_>,
     parents: &[&[Vec<u64>]],
     filters: &mut Vec<query::Predicate>,
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
+    base: usize, output_columns: &mut Vec<sql_types::ColumnDesc>,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
     if matches!(node, LogicalPlan::OneRow) {
         return Ok((PhysicalNode::OneRow, Vec::new(), Vec::new()));
@@ -274,9 +308,11 @@ fn join_inputs<C: PlanCatalog>(
         inputs.push((*right, kind, conditions, exists));
         node = *left;
     }
-    let outer = input(node, &[], parents, catalog, parameters)?;
+    let mut slots = vec![Vec::new(); base];
+    let outer = input(node, &slots, parents, catalog, parameters)?;
+    if base != 0 { outer.append_columns(output_columns)?; }
     let mut root = outer_node(outer.source);
-    let mut slots = vec![outer.slots];
+    slots.push(outer.slots);
     let mut origins = vec![outer.origin];
     let preserve_right = |kind| matches!(kind, query::JoinKind::Full | query::JoinKind::Right);
     let nullable_prefix = inputs.iter().any(|(_, kind, _, _)| preserve_right(*kind));
@@ -306,7 +342,34 @@ fn join_inputs<C: PlanCatalog>(
         } else { false };
         let empty = preserve_left && left_nulls.is_none() && !lateral
             && matches!(conditions.as_slice(), [query::Predicate::Truth(query::Expr::Boolean(false))]);
-        let inner = input(right, &slots, parents, catalog, parameters)?;
+        let mut subtree = None;
+        let inner = if matches!(right, LogicalPlan::Join { .. }) {
+            let mut columns = Vec::new();
+            let (root, child_slots, child_origins) = join_tree(
+                right, parents, &mut Vec::new(), catalog, parameters, slots.len(), &mut columns,
+            )?;
+            subtree = Some((child_slots, child_origins));
+            Input {
+                columns: Vec::new(),
+                slots: Vec::new(),
+                origin: ColumnOrigin::default(),
+                source: Inner::Query(Box::new(executor::plan::PhysicalPlan {
+                    root, output: sql_types::RowLayout::new(columns),
+                })),
+            }
+        } else {
+            input(right, &slots, parents, catalog, parameters)?
+        };
+        if base != 0 && !anti {
+            if preserve_right(kind) {
+                for column in output_columns.iter_mut() { column.nullable = true; }
+            }
+            let start = output_columns.len();
+            inner.append_columns(output_columns)?;
+            if preserve_left {
+                for column in &mut output_columns[start..] { column.nullable = true; }
+            }
+        }
         let mut probe = None;
         let mut index_probe = None;
         // A WHERE equality can constrain the inner side of an inner join.
@@ -357,16 +420,24 @@ fn join_inputs<C: PlanCatalog>(
         let output = if anti {
             executor::plan::JoinOutput::Anti
         } else if preserve_left {
-            executor::plan::JoinOutput::PreserveLeft { null_width: inner.slots.len() }
+            let null_width = subtree.as_ref().map_or(inner.slots.len(), |(slots, _)| slots.iter().map(Vec::len).sum());
+            executor::plan::JoinOutput::PreserveLeft { null_width }
         } else {
             executor::plan::JoinOutput::Matches
         };
-        if methods.hash && matches!(inner.source, Inner::Query(_)) && left_nulls.is_none() && !lateral {
+        if subtree.is_none() && methods.hash && matches!(inner.source, Inner::Query(_)) && left_nulls.is_none() && !lateral {
             method = conditions.first().and_then(|p| access::record_keys(p, relation, &slots))
                 .filter(|(_, rhs)| rhs.input.0 < inner.slots.len())
                 .map(|(outer, inner)| JoinMethod::RecordHash { outer, inner });
         }
-        slots.push(inner.slots);
+        let prefix = slots.len();
+        if let Some((child_slots, child_origins)) = subtree {
+            slots.extend(child_slots);
+            if !anti { origins.extend(child_origins); }
+        } else {
+            slots.push(inner.slots);
+            if !anti { origins.push(inner.origin); }
+        }
         let mut lowering = Lowering::correlated(parents, &slots);
         let predicates = conditions.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
         parameters.extend(lowering.parameter_types());
@@ -402,11 +473,10 @@ fn join_inputs<C: PlanCatalog>(
             },
         };
         if anti {
-            slots.pop();
-        } else {
-            origins.push(inner.origin);
+            slots.truncate(prefix);
         }
     }
+    slots.drain(..base);
     Ok((root, slots, origins))
 }
 

@@ -992,6 +992,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         let handle = self.catalog.prepare_scan(table.handle, source.only, filters, table.virtuals, self.scans)?;
         Ok(ScanTable {
             handle, slots: table.slots, ordinary: table.ordinary_columns,
+            columns: table.columns.columns,
             fulltext: table.fulltext_columns,
             origin: ColumnOrigin {
                 schema: table.columns.schema, table: table.name, primary_key: table.primary_key,

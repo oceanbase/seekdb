@@ -338,8 +338,7 @@ fn nested_membership(predicate: &mut Predicate, nested: bool) {
     match predicate {
         Predicate::Not(e) | Predicate::Truth(e) | Predicate::NullTest { operand: e, .. } => visit(e),
         Predicate::Logical { operands, .. } => operands.iter_mut().for_each(visit),
-        Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. }
-            if nested && matches!((operator.operation(), *any), (Some(Comparison::Eq), true) | (Some(Comparison::Ne), false)) =>
+        Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. } if nested =>
         {
             let Expr::Subquery { width: 1, kind, return_type: Some(ty), .. } = query.as_mut() else { return };
             let element = ty.oid();
@@ -348,11 +347,33 @@ fn nested_membership(predicate: &mut Predicate, nested: bool) {
             // compare through oideq. Name resolution is only for display.
             let object_id = |ty| matches!(ty, Oid::OID | Oid::REGCLASS);
             let integer = |ty| matches!(ty, Oid::INT2 | Oid::INT4 | Oid::INT8);
-            if !(object_id(element) && object_id(subject)) && !(integer(element) && integer(subject))
-                && !(subject == element && matches!(element, Oid::UUID | Oid::TEXT)) {
+            let Some(array) = element.array_type() else { return };
+            let membership = matches!((operator.operation(), *any),
+                (Some(Comparison::Eq), true) | (Some(Comparison::Ne), false))
+                && ((object_id(element) && object_id(subject)) || (integer(element) && integer(subject))
+                    || (subject == element && matches!(element, Oid::UUID | Oid::TEXT)));
+            if !membership {
+                // A projected quantified predicate must distinguish NULL from
+                // FALSE and respect empty input even for a NULL left operand.
+                // Keep the resolved operator and its original argument types.
+                let query::ComparisonOperator::Catalog(procedure) = *operator else { return };
+                if element.is_true_array() || !matches!(element, Oid::BOOL | Oid::TEXT | Oid::NAME
+                    | Oid::VARCHAR | Oid::BPCHAR | Oid::UUID | Oid::INT2 | Oid::INT4 | Oid::INT8
+                    | Oid::FLOAT4 | Oid::FLOAT8 | Oid::NUMERIC | Oid::DATE | Oid::TIMESTAMP
+                    | Oid::TIMESTAMPTZ | Oid::OID)
+                {
+                    return;
+                }
+                *kind = SubqueryKind::Array;
+                *ty = array.sql_type();
+                *predicate = Predicate::Truth(Expr::Call {
+                    function: query::Function::ArrayComparison { procedure, all: !*any },
+                    operands: Box::new([std::mem::replace(left, Expr::Null),
+                        std::mem::replace(query.as_mut(), Expr::Null)]),
+                    return_type: Oid::BOOL.sql_type(), nullable: true, sql: None,
+                });
                 return;
             }
-            let Some(array) = element.array_type() else { return };
             *kind = SubqueryKind::Array;
             *ty = array.sql_type();
             let member = Expr::Call {
@@ -661,23 +682,50 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
         let [relation] = std::mem::take(&mut query.relations).try_into().map_err(|_| Unsupported)?;
         scan(*id, relation, &mut definitions)
     } else {
-        // Comma-separated FROM items form a Cartesian product. Append each
-        // left-deep chain in binding order, keeping its own ON clauses.
-        let mut inputs = Vec::new();
+        // Preserve the two inputs of each explicit join. In particular,
+        // null extension applies to the whole nullable subtree. Visit leaves
+        // in range-table order without recursing down long left-deep chains.
+        let mut relations = std::mem::take(&mut query.relations).into_iter().enumerate();
+        let mut plan = None;
         for root in std::mem::take(&mut query.sources.roots) {
-            let start = inputs.len();
-            let mut current = root;
-            loop {
+            // A preceding comma item may supply LATERAL references
+            // along this root's left spine. A RIGHT or FULL join,
+            // however, must not null-extend that preceding item.
+            let mut first = root;
+            while let Some(Source::Join { left, kind, .. }) = query.sources.get(first) {
+                if matches!(kind, JoinKind::Full | JoinKind::Right) { break; }
+                first = *left;
+            }
+            let mut stack = vec![Ok(root)];
+            let mut ready = Vec::new();
+            while let Some(next) = stack.pop() {
+                let current = match next {
+                    Ok(id) => id,
+                    Err((kind, conditions)) => {
+                        let right = ready.pop().ok_or(Unsupported)?;
+                        let left = ready.pop().ok_or(Unsupported)?;
+                        ready.push(LogicalPlan::Join {
+                            lock: None, exists: Vec::new(),
+                            left: Box::new(left), right: Box::new(right), kind, conditions,
+                        });
+                        continue;
+                    }
+                };
                 let pos = query.sources.nodes.iter().position(|(id,_)| *id == current).ok_or(Unsupported)?;
                 match query.sources.nodes.swap_remove(pos).1 {
                     Source::Table(id) => {
-                        inputs.push((id, JoinKind::Inner, Vec::new()));
-                        break;
+                        let (index, relation) = relations.next().ok_or(Unsupported)?;
+                        if id.0 != index { return Err(Unsupported); }
+                        let input = scan(id, relation, &mut definitions)?;
+                        let input = if current == first && plan.is_some() {
+                            LogicalPlan::Join {
+                                left: Box::new(plan.take().ok_or(Unsupported)?), right: Box::new(input),
+                                lock: None, exists: Vec::new(), kind: JoinKind::Inner, conditions: Vec::new(),
+                            }
+                        } else { input };
+                        ready.push(input);
                     }
                     Source::Join { left, right, kind, conditions, keys, .. } => {
-                        if start != 0 && matches!(kind, JoinKind::Full | JoinKind::Right) {
-                            return Err(Unsupported);
-                        }
                         // USING on a full join returns the surviving side's
                         // value. Qualified columns still refer to each input.
                         for key in keys.into_iter().filter_map(|k| k.coalesced) {
@@ -710,28 +758,22 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
                                 }
                             }
                         }
-                        let Some(Source::Table(id)) = query.sources.get(right) else {return Err(Unsupported)};
-                        inputs.push((*id, kind, conditions));
-                        current = left;
+                        stack.push(Err((kind, conditions)));
+                        stack.push(Ok(right));
+                        stack.push(Ok(left));
                     }
                 }
             }
-            inputs[start..].reverse();
-        }
-        if inputs.len() != query.relations.len() { return Err(Unsupported); }
-        let mut plan = None;
-        for (n, ((id, kind, conditions), relation)) in inputs.into_iter()
-            .zip(std::mem::take(&mut query.relations)).enumerate() {
-            if id != RelationIndex(n) { return Err(Unsupported); }
-            let right = scan(id, relation, &mut definitions)?;
+            let right = ready.pop().ok_or(Unsupported)?;
             plan = Some(match plan {
                 None => right,
                 Some(left) => LogicalPlan::Join {
-                    lock: None, exists: Vec::new(),
-                    left: Box::new(left), right: Box::new(right), kind, conditions,
+                    lock: None, exists: Vec::new(), kind: JoinKind::Inner, conditions: Vec::new(),
+                    left: Box::new(left), right: Box::new(right),
                 },
             });
         }
+        if relations.next().is_some() { return Err(Unsupported); }
         plan.ok_or(Unsupported)
     }
 }
