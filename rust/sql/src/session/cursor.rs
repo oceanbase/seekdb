@@ -34,6 +34,7 @@ struct PendingRead {
 }
 
 pub(super) struct Cursor {
+    relations: Vec<catalog::Oid>,
     pending: Option<Box<PendingRead>>,
     columns: Vec<crate::SelectColumn>,
     rows: Vec<Vec<ScalarValue>>,
@@ -46,6 +47,13 @@ pub(super) struct Cursor {
 }
 
 impl Cursor {
+    fn pinned_page(&self) -> Option<(engine::TabletId, u32)> {
+        let (tablet, _) = self.command_source.as_ref()?;
+        let row = self.rows.get(self.at.checked_sub(1)?)?;
+        let tid = sql_types::postgres::TupleId::unpack(row.last()?.as_i64().ok()??)?;
+        Some((*tablet, tid.block()))
+    }
+
     fn fetch(&mut self, count: usize, backward: bool) -> error::Result<Vec<Vec<ScalarValue>>> {
         if backward && !self.scroll && count != 0 {
             let mut report = Diagnostic::error(SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
@@ -111,6 +119,26 @@ pub(crate) struct Portals {
 }
 
 impl Portals {
+    pub(super) fn uses(&self, oid: catalog::Oid) -> bool {
+        self.entries.values().filter_map(Portal::cursor).any(|c| c.relations.contains(&oid))
+    }
+
+    fn advance(&mut self, name: &str, count: u64, backward: bool, limit: usize) -> error::Result<Vec<Vec<ScalarValue>>> {
+        let cursor = self.entries.get_mut(name).and_then(Portal::cursor_mut).ok_or_else(|| missing(name))?;
+        let rows = cursor.fetch(usize::try_from(count).unwrap_or(usize::MAX), backward)?;
+        // Positions belong to portals. CLOSE, rollback and end-of-scan release
+        // their page automatically. Readers on the same block share a buffer.
+        if cursor.pinned_page().is_some() {
+            let pages = self.entries.values().filter_map(Portal::cursor).filter_map(Cursor::pinned_page)
+                .collect::<std::collections::BTreeSet<_>>();
+            if pages.len() > limit {
+                self.entries.get_mut(name).unwrap().state = State::Failed;
+                return Err(Diagnostic::error(SqlState::INSUFFICIENT_RESOURCES, "no empty local buffer available").into());
+            }
+        }
+        Ok(rows)
+    }
+
     pub(super) fn is_empty(&self) -> bool { self.entries.is_empty() }
 
     pub(super) fn clear(&mut self) { *self = Self::default(); }
@@ -180,7 +208,7 @@ impl Portals {
 
     pub(super) fn finish_query(&mut self, name: &str, rows: error::Result<super::QueryRows>) -> error::Result<()> {
         self.finish(name, rows.map(|(columns, rows)| Cursor {
-            pending: None, columns, rows, at: 0, scroll: false, position: None, command_source: None, current: None,
+            relations: Vec::new(), pending: None, columns, rows, at: 0, scroll: false, position: None, command_source: None, current: None,
         }))
     }
 
@@ -291,10 +319,9 @@ impl Session {
                 self.deferred.finish_command(checks.into_inner(), &self.activity.constraints);
                 self.publish_read(changes, control)?;
             }
-            let cursor = self.cursors.get_mut().entries.get_mut(name)
-                .and_then(Portal::cursor_mut).ok_or_else(|| missing(name))?;
-            let count = usize::try_from(count).unwrap_or(usize::MAX);
-            let mut rows = cursor.fetch(count, command.fetch_backward())?;
+            let limit = self.buffer_limit()?;
+            let mut rows = self.cursors.get_mut().advance(name, count, command.fetch_backward(), limit)?;
+            let cursor = self.cursors.get_mut().entries.get(name).and_then(Portal::cursor).ok_or_else(|| missing(name))?;
             // The cursor keeps its visible row versions. The physical command
             // word of each version can still change after DECLARE.
             if let Some((tablet, slots)) = &cursor.command_source {
@@ -316,18 +343,7 @@ impl Session {
     }
 
     fn declare_cursor(&mut self, node: &Node, source: &[u8], scroll: Option<bool>) -> error::Result<Cursor> {
-        let tracked = node.as_query().and_then(|q| {
-            if !q.projections().any(|p| p.expression().as_node().column_path()
-                .and_then(|path| path.last()).is_some_and(|name| matches!(name.as_text(), b"cmin" | b"cmax")))
-            {
-                return None;
-            }
-            let table = self.cursor_table(q.sources()).ok()?;
-            if !table.is_temporary() || table.has_descendants() || !crate::rows::has_heap_locator(&table) {
-                return None;
-            }
-            Some((table.leaf().ok()?.base.tablet, node.with_cursor_column(catalog::CTID_NAME)?))
-        });
+        let tracked = Self::track_heap(&self.read_access()?, node);
         let query = crate::QuerySource {
             node: tracked.as_ref().map_or(node, |(_, read)| read), source, settings: self.compile_settings(),
         };
@@ -352,15 +368,8 @@ impl Session {
             columns.extend_from_slice(read.plan.columns());
             Some(read)
         };
-        let command_source = tracked.map(|(tablet, _)| {
-            columns.pop();
-            let slots = columns.iter().enumerate().filter_map(|(slot, column)| {
-                let name = if column.original_name.is_empty() { &column.name } else { &column.original_name };
-                (!column.computed && column.descriptor.sql_type.oid() == sql_types::Oid::CID
-                    && matches!(name.as_slice(), b"cmin" | b"cmax")).then_some(slot)
-            }).collect();
-            (tablet, slots)
-        });
+        let mut cursor = Self::ready_cursor(node, scroll, tracked.map(|(tablet, _)| tablet), pending, columns, rows);
+        let columns = &cursor.columns;
         let mut position = None;
         if node.contains_query_lock() {
             let select = node.as_query().ok_or_else(sql_error::unsupported)?;
@@ -384,9 +393,84 @@ impl Session {
                 }
             }
         }
+        cursor.position = position;
+        Ok(cursor)
+    }
+
+    fn track_heap(access: &super::Access<'_>, node: &Node) -> Option<(engine::TabletId, Node)> {
+        let q = node.as_query()?;
+        if !q.projections().all(|p| p.expression().as_node().column_path().is_some()) { return None; }
+        let [source] = q.sources() else { return None };
+        let name = source.as_named_query_table()?;
+        let table = access.table(crate::TableReference {
+            name: name.name.as_text(), schema: name.schema.map(Node::as_text),
+        }).ok()?;
+        if !table.is_temporary() || table.has_descendants() || !crate::rows::has_heap_locator(&table) {
+            return None;
+        }
+        Some((table.leaf().ok()?.base.tablet, node.with_cursor_column(catalog::CTID_NAME)?))
+    }
+
+    fn ready_cursor(
+        node: &Node, scroll: Option<bool>, tracked: Option<engine::TabletId>, pending: Option<Box<PendingRead>>,
+        mut columns: Vec<crate::SelectColumn>, rows: Vec<Vec<ScalarValue>>,
+    ) -> Cursor {
+        let relations = pending.iter().flat_map(|r| r.bindings.iter().map(|b| b.table.oid())).collect();
+        let command_source = tracked.map(|tablet| {
+            columns.pop();
+            let slots = columns.iter().enumerate().filter_map(|(slot, column)| {
+                let name = if column.original_name.is_empty() { &column.name } else { &column.original_name };
+                (!column.computed && column.descriptor.sql_type.oid() == sql_types::Oid::CID
+                    && matches!(name.as_slice(), b"cmin" | b"cmax")).then_some(slot)
+            }).collect();
+            (tablet, slots)
+        });
         let scroll = scroll.unwrap_or_else(|| !node.contains_query_lock() && node.as_query().is_some_and(|q|
             q.order().len() != 0 || matches!(q.sources(), [source] if source.as_named_query_table().is_some())));
-        Ok(Cursor { pending, columns, rows, at: 0, scroll, position, command_source, current: None })
+        Cursor { relations, pending, columns, rows, at: 0, scroll, position: None, command_source, current: None }
+    }
+
+    fn buffer_limit(&self) -> error::Result<usize> {
+        match self.execution_settings().get(variables::Key::TempBuffers) {
+            Some(variables::Value::Integer(n)) => Ok(*n as usize),
+            _ => Err(sql_error::invalid_row()),
+        }
+    }
+
+    pub(super) fn nested_cursor(
+        &self, command: &Node, source: &[u8], access: &super::Access<'_>, control: executor::ExecContext<'_>,
+        checks: Option<&std::cell::RefCell<crate::rows::DeferredChecks>>,
+        settings: &mut Option<Box<variables::SessionSettings>>,
+    ) -> error::Result<u64> {
+        let name = std::str::from_utf8(command.as_text())?;
+        if let Some(node) = command.cursor_query() {
+            if node.contains_query_lock() { return Err(sql_error::unsupported()); }
+            self.cursors.borrow_mut().begin(name, source)?;
+            let result = (|| {
+                let tracked = Self::track_heap(access, node);
+                let query = crate::QuerySource {
+                    node: tracked.as_ref().map_or(node, |(_, read)| read), source, settings: self.compile_settings(),
+                };
+                let view = access.with_common(&[]);
+                let plan = super::compile_read(&view, query, super::Parameters::Simple)?;
+                let columns = plan.columns().to_vec();
+                let read = PendingRead { plan, bindings: view.bindings.take(), snapshot: view.snapshot.clone() };
+                Ok(Self::ready_cursor(node, command.cursor_scroll(), tracked.map(|(tablet, _)| tablet),
+                    Some(Box::new(read)), columns, Vec::new()))
+            })();
+            self.cursors.borrow_mut().finish(name, result)?;
+        } else if let Some(count) = command.fetch_count() {
+            if count != 0 {
+                if let Some(changed) = self.start_cursor(name, access, control, checks)? {
+                    *settings = Some(changed);
+                }
+            }
+            let rows = self.cursors.borrow_mut().advance(name, count, command.fetch_backward(), self.buffer_limit()?)?;
+            return Ok(rows.len() as u64);
+        } else {
+            self.cursors.borrow_mut().close(name)?;
+        }
+        Ok(0)
     }
 
     pub(super) fn start_cursor(

@@ -49,13 +49,13 @@ impl Session {
     }
 }
 
-impl ddl::RelationUse for RelationActivity {
+impl ddl::RelationUse for Session {
     fn is_active(&self, oid: catalog::Oid) -> bool {
-        self.active.borrow().contains(&oid)
+        self.activity.active.borrow().contains(&oid) || self.cursors.borrow().uses(oid)
     }
 
     fn has_pending(&self, oid: catalog::Oid) -> bool {
-        self.constraints.contains(oid)
+        self.activity.constraints.contains(oid)
     }
 }
 

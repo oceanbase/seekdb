@@ -1341,10 +1341,8 @@ impl Session {
                                     .map_err(|err| parsed.locate(err))?;
                                 0
                             }
-                            crate::Statement::Session(crate::SessionCommand::Cursor(node))
-                                if node.cursor_query().is_none() && node.fetch_count().is_none() => {
-                                self.cursors.borrow_mut().close(std::str::from_utf8(node.as_text())?)?;
-                                0
+                            crate::Statement::Session(crate::SessionCommand::Cursor(node)) => {
+                                self.nested_cursor(node, sql, &access, control, frame.checks.as_ref(), settings)?
                             }
                             crate::Statement::Session(crate::SessionCommand::SetConstraints { names, deferred }) => {
                                 let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
