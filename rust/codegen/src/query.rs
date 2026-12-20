@@ -20,6 +20,7 @@ mod set_cost;
 mod ordered_union;
 mod window;
 mod window_join;
+mod extrema;
 mod anti;
 mod parameterized;
 mod parallel;
@@ -962,6 +963,19 @@ fn generate_input<'sql, C: PlanCatalog>(
             if let Some(policy) = lock {
                 if parallel || !input.ordinary { return Err(Unsupported.into()); }
                 spec.lock = Some(scan_lock(policy, &input.origin, &input.slots, 0)?);
+            }
+            if !parallel && table.index_hints.is_none() && table.sampling.is_none()
+                && table.snapshot.is_none() && limit.count.is_none() && limit.offset == 0 {
+                if input.ordinary {
+                    if let Some(value) = extrema::constant(&spec) {
+                        let plan = extrema::first_row(spec, input.handle, value)?;
+                        return Ok((plan, ColumnOrigins::SingleTable(input.origin)));
+                    }
+                }
+                if let Some(access) = extrema::choose(&spec, &input, catalog)? {
+                    let plan = extrema::project(spec, input.handle, access, catalog.hash_aggregation_enabled())?;
+                    return Ok((plan, ColumnOrigins::SingleTable(input.origin)));
+                }
             }
             let mut access = scan(
                 &mut spec, relation, &table, &mut input, catalog, parallel, limit,

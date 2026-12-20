@@ -87,6 +87,7 @@ fn integer(expr: &Expr) -> Option<String> {
 }
 
 mod functions;
+mod extrema;
 mod ordered;
 mod sets;
 pub(super) mod page;
@@ -128,9 +129,11 @@ pub(super) enum Terms {
         input: Vec<String>,
         verbose: bool,
     },
+    ValuesAggregate,
     PlainAggregate {
         source: Range,
         filters: Vec<String>,
+        extrema: Option<extrema::Labels>,
     },
     Groups {
         source: Range,
@@ -178,6 +181,15 @@ impl Terms {
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
+        if !verbose && q.filter.is_empty() && q.having.is_empty() && q.order.is_empty()
+            && !q.options.distinct && q.subqueries.is_empty() && q.limit.is_none()
+            && q.projection.iter().all(|t| matches!(t.expression, Expr::Aggregate(_)))
+            && q.grouping.as_ref().is_none_or(|g| g.keys.is_empty())
+            && (matches!(&q.relations[..], [RangeTableEntry::Values { .. }])
+                || matches!(&q.relations[..], [RangeTableEntry::Derived { query, .. }] if query.options.values_list))
+        {
+            return Some(Self::ValuesAggregate);
+        }
         if let Some(labels) = window::Labels::capture(resolver, q, verbose) {
             return Some(Self::Window(labels));
         }
@@ -417,7 +429,7 @@ impl Terms {
                 let filters = q.filter.iter()
                     .map(|p| term(&Expr::Predicate(Box::new(p.clone())), false))
                     .collect::<Option<_>>()?;
-                Some(Self::PlainAggregate { source, filters })
+                Some(Self::PlainAggregate { source, filters, extrema: extrema::Labels::capture(resolver,q) })
             }
             [l] if q.grouping.is_some() && verbose && q.filter.is_empty() => {
                 let g = q.grouping.as_ref()?;
@@ -723,7 +735,19 @@ impl Terms {
                     ));
                 }
             }
-            Self::PlainAggregate { source, filters } => {
+            Self::ValuesAggregate => {
+                let Node::Aggregate { input, keys, sets, .. } = node else {return None};
+                if !keys.is_empty() || sets.len()>1 {return None;}
+                let mut child=&**input;
+                while let Node::Projection {input,..}=child {child=input;}
+                if !matches!(child,Node::Values{..}){return None;}
+                lines.push("Aggregate".into());
+                lines.push(r#"  ->  Values Scan on "*VALUES*""#.into());
+            }
+            Self::PlainAggregate { source, filters, extrema } => {
+                if let Some(labels) = extrema {
+                    if let Some(plan) = labels.render(access, &source, node, &filters) {return Some(plan);}
+                }
                 let Node::Aggregate { input, keys, sets, .. } = node else { return None };
                 if !keys.is_empty() || sets.len() > 1 {
                     return None;

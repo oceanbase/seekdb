@@ -1,0 +1,221 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Display a physical one-row index probe using the original aggregate key.
+use super::{plan, quote, Access, Expr, Node, Query, Range, ScanAccess};
+const OUTPUT: &str = "(InitPlan minmax_1).col1";
+pub(super) struct Labels {
+    key: String,
+    order: Vec<String>,
+}
+impl Labels {
+    pub(super) fn capture(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let target = &q.projection.first()?.expression;
+        let Expr::Aggregate(agg) = target else {
+            return None;
+        };
+        let [arg] = &agg.arguments[..] else {
+            return None;
+        };
+        let term = |e| resolver.plan_term(None, q, e, false).ok();
+        let key = term(arg).or_else(|| super::integer(arg)).or_else(|| {
+            crate::select::constant_value(arg)
+                .filter(|v| v.is_null())
+                .map(|_| "NULL".to_owned())
+        })?;
+        let mut order = vec![];
+        for k in &q.order {
+            let e = if let Expr::OutputRef { index, .. } = &k.expression {
+                &q.projection.get(index.0)?.expression
+            } else {
+                &k.expression
+            };
+            let label = if e == target {
+                OUTPUT.into()
+            } else if e.contains_aggregate() {
+                term(e)?.replace(&term(target)?, OUTPUT)
+            } else {
+                term(e)?
+            };
+            order.push(label);
+        }
+        Some(Self { key, order })
+    }
+
+    pub(super) fn render(
+        &self,
+        access: &Access<'_>,
+        source: &Range,
+        mut node: &Node,
+        filters: &[String],
+    ) -> Option<Vec<String>> {
+        let mut head = vec![];
+        let mut result = String::from("Result");
+        match node {
+            Node::Sort { input, keys, .. } if keys.len() == self.order.len() => {
+                let keys = keys
+                    .iter()
+                    .zip(&self.order)
+                    .map(|(k, label)| {
+                        let direction = if k.descending { " DESC" } else { "" };
+                        let nulls = match (k.descending, k.nulls_first) {
+                            (true, false) => " NULLS LAST",
+                            (false, true) => " NULLS FIRST",
+                            _ => "",
+                        };
+                        format!("({label}){direction}{nulls}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                head.extend(["Sort".into(), format!("  Sort Key: {keys}")]);
+                node = input;
+            }
+            Node::Aggregate {
+                input,
+                hashed: true,
+                keys,
+                ..
+            } if keys.len() == 1 => {
+                head.extend(["HashAggregate".into(), format!("  Group Key: {OUTPUT}")]);
+                node = input;
+            }
+            _ => {}
+        }
+        while let Node::Projection { input, .. } = node {
+            node = input;
+        }
+        let project = if let Node::ProjectSet { input, .. } = node {
+            node = input;
+            true
+        } else {
+            false
+        };
+        while let Node::Projection { input, .. } = node {
+            node = input;
+        }
+        let Node::ScalarSubquery { input, .. } = node else {
+            return None;
+        };
+        let Node::Limit {
+            input,
+            count: 1,
+            offset: 0,
+        } = &**input
+        else {
+            return None;
+        };
+        if let Node::Projection {
+            input,
+            expressions: plan::Projection::Expressions { items, .. },
+        } = &**input
+        {
+            let [plan::ProjectionItem::Constant(value)] = items.as_slice() else {
+                return None;
+            };
+            if !head.is_empty() || project || !filters.is_empty() {
+                return None;
+            }
+            let mut lines = vec![
+                "Result".into(),
+                "  Replaces: MinMaxAggregate".into(),
+                "  InitPlan minmax_1".into(),
+                "    ->  Limit".into(),
+            ];
+            if value.is_null() {
+                let Node::Filter { input, predicates } = &**input else {
+                    return None;
+                };
+                let [guard] = predicates.as_slice() else {
+                    return None;
+                };
+                if !matches!(guard.kind(),scalar::PhysicalExprKind::Constant(v) if v.truth().ok()==Some(scalar::Truth::False))
+                {
+                    return None;
+                }
+                let ty = if let Node::ScalarSubquery { result_type, .. } = node {
+                    result_type.oid()
+                } else {
+                    return None;
+                };
+                let name = access.resolver().ok()?.format_type(ty, None).ok()?;
+                lines.push("          ->  Result".into());
+                lines.push(format!(
+                    "                One-Time Filter: (NULL::{name} IS NOT NULL)"
+                ));
+                lines.push(format!(
+                    "                ->  {}",
+                    source.path(access, input, false)?
+                ));
+            } else {
+                lines.push(format!(
+                    "          ->  {}",
+                    source.path(access, input, false)?
+                ));
+            }
+            return Some(lines);
+        }
+        let Node::Scan {
+            table,
+            access:
+                ScanAccess::Secondary {
+                    index,
+                    key: plan::IndexSearch::Endpoint(bounds),
+                },
+        } = &**input
+        else {
+            return None;
+        };
+        let binding = access.binding(table).ok()?;
+        let (_, leaf) = binding.leaves().next()?;
+        let meta = leaf.indexes().iter().find(|i| i.oid == *index)?;
+        let name = quote(String::from_utf8(meta.name.clone()).ok()?);
+        let relation = source.relation(access, table, false)?;
+        let direction = if bounds.reverse { " Backward" } else { "" };
+        let mut terms = filters.to_owned();
+        if bounds.prefix.len() > terms.len() {
+            return None;
+        }
+        terms.insert(bounds.prefix.len(), format!("({} IS NOT NULL)", self.key));
+        let condition = if terms.len() == 1 {
+            terms.pop()?
+        } else {
+            format!("({})", terms.join(" AND "))
+        };
+        let mut tail = vec![];
+        if project && head.is_empty() {
+            return None;
+        }
+        if !head.is_empty() {
+            if project {
+                tail.push("  ->  ProjectSet".into());
+                result = format!("        ->  {result}");
+            } else {
+                result = format!("  ->  {result}");
+            }
+        }
+        let indent = " ".repeat(result.len() - "Result".len() + 2);
+        tail.extend([result, format!("{indent}Replaces: MinMaxAggregate")]);
+        if head.is_empty() {
+            head.append(&mut tail);
+        }
+        head.extend([
+            "  InitPlan minmax_1".into(),
+            "    ->  Limit".into(),
+            format!("          ->  Index Only Scan{direction} using {name} on {relation}"),
+            format!("                Index Cond: {condition}"),
+        ]);
+        head.extend(tail);
+        Some(head)
+    }
+}

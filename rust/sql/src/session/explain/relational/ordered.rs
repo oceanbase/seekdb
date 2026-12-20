@@ -69,7 +69,7 @@ impl Range {
 
 impl Labels {
     pub(super) fn capture(resolver: catalog::Resolver<'_, '_>, query: &Query<'_>) -> Option<Self> {
-        if !query.options.distinct { return None; }
+        if !query.options.distinct || query.projection.iter().any(|t|t.expression.contains_aggregate()) { return None; }
         let [entry] = query.relations.as_slice() else { return None };
         let (range, derived) = match entry {
             query::RangeTableEntry::Derived { query: child, alias, .. }

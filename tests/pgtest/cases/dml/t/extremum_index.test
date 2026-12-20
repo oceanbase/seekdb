@@ -1,0 +1,25 @@
+--disable_query_log
+BEGIN;
+CREATE TABLE extremum_values (k integer, a bigint, b bigint);
+CREATE INDEX extrema_a ON extremum_values(a);
+CREATE INDEX extrema_kb ON extremum_values(k,b);
+SELECT max(a) FROM extremum_values;
+SELECT max(7) FROM extremum_values;
+INSERT INTO extremum_values VALUES (0,NULL,NULL), (1,NULL,NULL), (1,-9223372036854775808,-9223372036854775808), (1,9223372036854775807,9223372036854775807), (1,4,6), (1,4,7), (2,5,-5);
+SELECT min(a) FROM extremum_values;
+SELECT max(a) FROM extremum_values;
+SELECT max(a) FROM extremum_values WHERE a < 5;
+SELECT min(a) FROM extremum_values WHERE a > 5;
+SELECT min(b) FROM extremum_values WHERE k = 0;
+SELECT min(b) FROM extremum_values WHERE k = 1;
+SELECT max(b) FROM extremum_values WHERE k = 1;
+SELECT max(b) FROM extremum_values WHERE k = 1 AND b <= 6;
+SELECT max(b) FROM extremum_values WHERE k = 3;
+SELECT max(a) FROM extremum_values WHERE a > 2 AND a < 0;
+SELECT max(a) FROM extremum_values WHERE k = 2;
+SELECT max(a) FILTER (WHERE k = 2) FROM extremum_values;
+SELECT min(a) FROM extremum_values ORDER BY min(a);
+SELECT DISTINCT max(a) FROM extremum_values;
+SELECT max(7) FROM extremum_values;
+SELECT max(NULL) FROM extremum_values;
+ROLLBACK;
