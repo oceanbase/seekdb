@@ -25,7 +25,16 @@ struct Position {
     slot: usize,
 }
 
+// Keep the plan, its binding slots and its MVCC view together. DECLARE
+// resolves names and takes relation locks without evaluating projections.
+struct PendingRead {
+    plan: super::ReadPlan,
+    bindings: Vec<crate::rows::Binding>,
+    snapshot: engine::Snapshot,
+}
+
 pub(super) struct Cursor {
+    pending: Option<Box<PendingRead>>,
     columns: Vec<crate::SelectColumn>,
     rows: Vec<Vec<ScalarValue>>,
     // Zero is before the first row, len + 1 is after the last row.
@@ -74,6 +83,8 @@ struct Portal {
 
 enum State {
     Opening,
+    Running,
+    Failed,
     Ready(Cursor),
     Bound,
     Executing,
@@ -169,7 +180,7 @@ impl Portals {
 
     pub(super) fn finish_query(&mut self, name: &str, rows: error::Result<super::QueryRows>) -> error::Result<()> {
         self.finish(name, rows.map(|(columns, rows)| Cursor {
-            columns, rows, at: 0, scroll: false, position: None, command_source: None, current: None,
+            pending: None, columns, rows, at: 0, scroll: false, position: None, command_source: None, current: None,
         }))
     }
 
@@ -181,10 +192,10 @@ impl Portals {
 
     pub(super) fn close(&mut self, name: &str) -> error::Result<()> {
         if name.is_empty() {
-            self.remove_where(|portal| matches!(portal.state, State::Ready(_) | State::Bound));
+            self.remove_where(|portal| matches!(portal.state, State::Ready(_) | State::Failed | State::Bound));
         } else {
             let portal = self.entries.get(name).ok_or_else(|| missing(name))?;
-            if matches!(portal.state, State::Opening | State::Executing) {
+            if matches!(portal.state, State::Opening | State::Running | State::Executing) {
                 return Err(Diagnostic::error(SqlState::INVALID_CURSOR_STATE,
                     format!(r#"cannot drop portal "{name}" while it is being set up"#)).into());
             }
@@ -272,6 +283,14 @@ impl Session {
             self.cursors.get_mut().finish(name, result)?;
             Ok(Reply::Command("DECLARE CURSOR", None))
         } else if let Some(count) = command.fetch_count() {
+            if count != 0 {
+                let probe = self.cancellation_probe();
+                let control = self.read_control(&probe).with_sort_target(self.sort_target());
+                let checks = std::cell::RefCell::default();
+                let changes = self.start_cursor(name, &self.read_access()?, control, Some(&checks))?;
+                self.deferred.finish_command(checks.into_inner(), &self.activity.constraints);
+                self.publish_read(changes, control)?;
+            }
             let cursor = self.cursors.get_mut().entries.get_mut(name)
                 .and_then(Portal::cursor_mut).ok_or_else(|| missing(name))?;
             let count = usize::try_from(count).unwrap_or(usize::MAX);
@@ -312,13 +331,27 @@ impl Session {
         let query = crate::QuerySource {
             node: tracked.as_ref().map_or(node, |(_, read)| read), source, settings: self.compile_settings(),
         };
+        self.mode_fixed = true;
         let mut columns = Vec::new();
         let mut rows = Vec::new();
-        self.read(query, None, None, &mut |fields, batch, _| {
-            if columns.is_empty() { columns.extend_from_slice(fields); }
-            rows.extend(batch);
-            Ok(())
-        })?;
+        let pending = if node.contains_query_lock() {
+            // Positioned updates still require a locking statement and key.
+            self.read(query, None, None, &mut |fields, batch, _| {
+                if columns.is_empty() { columns.extend_from_slice(fields); }
+                rows.extend(batch);
+                Ok(())
+            })?;
+            None
+        } else {
+            let read = self.with_read_access(
+                |access, _| super::compile_read(access, query, super::Parameters::Simple),
+                |_, access, plan| Ok(Box::new(PendingRead {
+                    plan, bindings: access.bindings.take(), snapshot: access.snapshot.clone(),
+                })),
+            )?;
+            columns.extend_from_slice(read.plan.columns());
+            Some(read)
+        };
         let command_source = tracked.map(|(tablet, _)| {
             columns.pop();
             let slots = columns.iter().enumerate().filter_map(|(slot, column)| {
@@ -353,7 +386,51 @@ impl Session {
         }
         let scroll = scroll.unwrap_or_else(|| !node.contains_query_lock() && node.as_query().is_some_and(|q|
             q.order().len() != 0 || matches!(q.sources(), [source] if source.as_named_query_table().is_some())));
-        Ok(Cursor { columns, rows, at: 0, scroll, position, command_source, current: None })
+        Ok(Cursor { pending, columns, rows, at: 0, scroll, position, command_source, current: None })
+    }
+
+    pub(super) fn start_cursor(
+        &self, name: &str, access: &super::Access<'_>, control: executor::ExecContext<'_>,
+        checks: Option<&std::cell::RefCell<crate::rows::DeferredChecks>>,
+    ) -> error::Result<Option<Box<variables::SessionSettings>>> {
+        // Release the registry borrow before calling user code. An executing
+        // cursor stays visible to pg_cursors but is protected from CLOSE ALL.
+        let mut cursor = {
+            let mut portals = self.cursors.borrow_mut();
+            let portal = portals.entries.get_mut(name).ok_or_else(|| missing(name))?;
+            match &portal.state {
+                State::Ready(cursor) if cursor.pending.is_none() => return Ok(None),
+                State::Ready(_) => {}
+                State::Failed | State::Running => return Err(Diagnostic::error(
+                    SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
+                    format!(r#"portal "{name}" cannot be run"#)).into()),
+                _ => return Err(missing(name)),
+            }
+            let State::Ready(cursor) = std::mem::replace(&mut portal.state, State::Running) else { unreachable!() };
+            cursor
+        };
+        let result = (|| {
+            let read = cursor.pending.take().ok_or_else(sql_error::invalid_row)?;
+            let mut view = access.with_common(&[]);
+            view.snapshot = read.snapshot;
+            view.bindings.replace(read.bindings);
+            let mut functions = super::functions::Calls::new(self, &view);
+            if let Some(checks) = checks { functions = functions.with_checks(checks); }
+            let limit = super::output_batch_size(&read.plan, &view)?;
+            functions.evaluate(|eval| {
+                read.plan.execute(&[], &view, control, eval, |mut batches| {
+                    while let Some(batch) = batches.next_batch(limit)? {
+                        cursor.rows.extend(batch);
+                    }
+                    Ok(())
+                })
+            })?;
+            Ok(functions.changes())
+        })();
+        let mut portals = self.cursors.borrow_mut();
+        let portal = portals.entries.get_mut(name).ok_or_else(|| missing(name))?;
+        portal.state = if result.is_ok() { State::Ready(cursor) } else { State::Failed };
+        result
     }
 
     pub(super) fn positioned_write(&self, node: &Node) -> error::Result<Option<Node>> {

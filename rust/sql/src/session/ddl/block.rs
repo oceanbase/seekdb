@@ -1060,6 +1060,9 @@ impl Session {
                 }
                 BlockStatement::FetchCursor { name, targets } => {
                     let portal = frame.open_cursor_name(name)?;
+                    if let Some(changes) = self.start_cursor(&portal, &access, control, frame.checks.as_ref())? {
+                        *settings = Some(changes);
+                    }
                     let mut rows = BlockRows::from_query(self.cursors.borrow_mut().fetch_one(&portal)?)?;
                     let first = rows.rows.next();
                     frame.row_count = u64::from(first.is_some());
