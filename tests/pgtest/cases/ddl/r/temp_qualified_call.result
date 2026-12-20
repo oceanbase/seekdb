@@ -1,0 +1,4 @@
+qualprobe	qualprobe
+pub	local
+must_fill	pg_typeof
+x	must_fill

@@ -1425,8 +1425,19 @@ pub(super) fn bind_function(
                 target != Oid::ANYENUM || input(value).is_none() || value.try_return_type().is_some_and(SqlType::is_named_enum)
             })
         }).map(Signature).collect();
+    if candidates.is_empty() && inputs.as_slice() == [None] && array_arg.is_none() {
+        if let Some(oid) = catalog.call_type_oid(syntax.schema, name)? {
+            if !oid.is_builtin() {
+                if let Some(domain) = catalog.domain_type(oid)?.filter(|t| t.is_domain()) {
+                    let value = values.into_iter().next().ok_or_else(sql_error::invalid_row)?;
+                    let input = coerce(catalog, value, domain.base_type().clone(), Coercion::Explicit)?;
+                    return call(Function::DomainCast(oid), vec![input], domain).map(BoundCall::Scalar);
+                }
+            }
+        }
+    }
     let range = if candidates.is_empty() && matches!(values.len(), 0 | 2 | 3) {
-        match catalog.type_oid(syntax.schema, name)? {
+        match catalog.call_type_oid(syntax.schema, name)? {
             Some(oid) => catalog.range_type(oid)?,
             None => None,
         }

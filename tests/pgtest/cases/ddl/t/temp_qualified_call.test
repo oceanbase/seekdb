@@ -1,0 +1,17 @@
+--disable_query_log
+begin;
+create temp table holder(k int);
+create function public.qualprobe() returns text language sql as $$ select 'pub'::text $$;
+create function pg_temp.qualprobe() returns text language sql as $$ select 'local'::text $$;
+set local search_path=pg_temp,public;
+select qualprobe(),pg_temp.qualprobe();
+create domain pg_temp.must_fill as text check(value<>'');
+savepoint s;
+--error 42883
+select must_fill('');
+rollback to s;
+--error 23514
+select pg_temp.must_fill('');
+rollback to s;
+select pg_temp.must_fill('x'),pg_typeof(pg_temp.must_fill('x'));
+rollback;

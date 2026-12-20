@@ -101,6 +101,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
         match schema {
             None => Ok(true),
             Some(name) => {
+                let name = self.path.accessible(name).ok_or(Error::SchemaNotFound)?;
                 Ok(self.reader.namespace(name)?.ok_or(Error::SchemaNotFound)? == PG_CATALOG)
             }
         }
@@ -520,6 +521,12 @@ impl<'s, 'p> Resolver<'s, 'p> {
     pub fn enum_position(self, oid: Oid, label: &str) -> Result<Option<u64>> {
         Ok(self.reader.lookup::<EnumMember>(Oid(3503), &relation_name_key(oid, label))?
             .map(|row| row.enumsortorder.value() as u64))
+    }
+
+    /// Function notation uses the routine search path, including when a
+    /// one-argument call resolves to a type coercion.
+    pub fn call_type_oid(self, schema: Option<&str>, name: &str) -> Result<Option<Oid>> {
+        self.find_in_path(schema, |ns| self.named_type(ns, name))
     }
 
     pub fn type_oid(self, schema: Option<&str>, name: &str) -> Result<Option<Oid>> {

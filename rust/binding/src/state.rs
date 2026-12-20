@@ -133,6 +133,10 @@ impl crate::catalog::Builtins for Binder<'_> {
         Ok(self.resolver.is_enum(oid)?)
     }
 
+    fn call_type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
+        Ok(self.resolver.call_type_oid(schema, name)?)
+    }
+
     fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
         Ok(self.resolver.type_oid(schema, name)?)
     }

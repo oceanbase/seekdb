@@ -66,6 +66,9 @@ pub trait Builtins: FunctionCatalog<Error = error::Error> {
     }
     fn is_enum(&self, _oid: Oid) -> error::Result<bool> { Ok(false) }
     fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>>;
+    fn call_type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
+        self.type_oid(schema, name)
+    }
     fn procedure_by_signature(&self, schema: Option<&str>, name: &str, args: &[Oid])
         -> error::Result<Option<Oid>>;
     fn procedure_oids(&self, schema: Option<&str>, name: &str) -> error::Result<Vec<Oid>>;
