@@ -298,6 +298,24 @@ fn exception_state(name: &str) -> error::Result<sql_error::SqlState> {
         sql_error::SqlState::UNDEFINED_OBJECT, format!("unrecognized exception condition \"{name}\"")).into())
 }
 
+/// The catalog retains the polymorphic declaration. Specialize only this
+/// invocation, even when multiple calls share a cached function definition.
+fn specialize_array(
+    def: &mut std::sync::Arc<query::SqlFunction>, array: Option<Oid>,
+) -> error::Result<()> {
+    let Some(array) = array else { return Ok(()) };
+    let element = array.array_element().ok_or_else(sql_error::invalid_row)?;
+    let def = std::sync::Arc::make_mut(def);
+    for ty in def.args.iter_mut().chain(std::iter::once(&mut def.result)) {
+        match ty.oid() {
+            Oid::ANYARRAY => *ty = array.sql_type(),
+            Oid::ANYELEMENT => *ty = element.sql_type(),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 struct Variable {
     tableoid: Option<Oid>,
     ty: Oid,
@@ -723,7 +741,7 @@ impl Session {
             let columns = (1..=args.len() as u64).collect::<Vec<_>>();
             return crate::compile_row_expression(expr, &columns)?.evaluate(args);
         }
-        self.call_block(&access, oid, args, Some(pending))
+        self.call_block(&access, oid, args, None, Some(pending))
     }
 
     fn sql_utility(
@@ -764,6 +782,7 @@ impl Session {
         access: &Access<'_>,
         oid: Oid,
         args: &[ScalarValue],
+        array: Option<Oid>,
         pending: Option<&mut crate::rows::DeferredChecks>,
     ) -> error::Result<ScalarValue> {
         let owner = access.owner.ok_or_else(sql_error::unsupported)?;
@@ -776,7 +795,8 @@ impl Session {
             .into());
         }
         let resolver = access.resolver()?;
-        let (source, names, def) = resolver.block_function(oid)?;
+        let (source, names, mut def) = resolver.block_function(oid)?;
+        specialize_array(&mut def, array)?;
         if matches!(def.body, query::FunctionBody::SqlQuery { .. }) {
             let probe = self.cancellation_probe();
             let control = self.nested_control(owner, &probe)?;
@@ -825,7 +845,7 @@ impl Session {
     }
 
     pub(in crate::session) fn block_rows(
-        &self, access: &Access<'_>, oid: Oid, args: &[ScalarValue],
+        &self, access: &Access<'_>, oid: Oid, args: &[ScalarValue], array: Option<Oid>,
     ) -> error::Result<Vec<Vec<ScalarValue>>> {
         let depth = self.block_depth.get();
         if depth >= 16 {
@@ -834,7 +854,8 @@ impl Session {
             ).into());
         }
         let resolver = access.resolver()?;
-        let (source, names, def) = resolver.block_function(oid)?;
+        let (source, names, mut def) = resolver.block_function(oid)?;
+        specialize_array(&mut def, array)?;
         if matches!(def.body, query::FunctionBody::SqlQuery { .. }) && def.returns_set {
             let probe = self.cancellation_probe();
             let control = self.nested_control(access.owner.ok_or_else(sql_error::unsupported)?, &probe)?;

@@ -76,7 +76,7 @@ impl CatalogEdit<'_> {
         if (matches!(&def.body, query::FunctionBody::Block { outputs, .. } if
                 !def.plpgsql || def.returns_set != (!outputs.is_empty() || def.result.is_composite()) || !def.notices.is_empty()))
             || matches!(&def.body, query::FunctionBody::SqlQuery { .. } if
-                def.plpgsql || def.returns_set != def.result.is_composite() || !def.notices.is_empty())
+                def.plpgsql || (!def.returns_set && def.result.is_composite()) || !def.notices.is_empty())
             || def.args.len() != def.names.len()
             || !query::SqlFunction::valid_defaults(&def.args, &def.defaults)
             || (def.standard && def.plpgsql) || (def.atomic && !def.standard)

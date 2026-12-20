@@ -408,7 +408,13 @@ impl Session {
             let ty = signature_type(resolver, node)?.builtin().ok_or_else(sql_error::unsupported)?;
             outputs.push((std::str::from_utf8(name)?.to_string(), ty));
         }
+        let array_signature = args.iter().any(|ty| ty.oid() == Oid::ANYARRAY);
+        let sql_array = array_signature && !body.language_c && !body.internal && !body.plpgsql && !body.standard;
+        if array_signature && !sql_array {
+            return Err(sql_error::unsupported());
+        }
         let result = match declared {
+            Some(oid @ (Oid::ANYELEMENT | Oid::ANYARRAY)) if sql_array && outputs.is_empty() => oid.sql_type(),
             Some(Oid::ANYELEMENT) if body.language_c && outputs.is_empty() => {
                 if !args.iter().any(|ty| ty.oid() == Oid::ANYELEMENT) {
                     return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
@@ -644,7 +650,7 @@ impl Session {
             None
         };
         let row_query = !body.language_c && !body.plpgsql && !body.internal && !body.standard
-            && body.returns_set && result.is_composite();
+            && body.returns_set && (result.is_composite() || result.builtin().is_some());
         let query_body = !body.language_c && !body.plpgsql && !body.returns_set && result.builtin().is_some()
             && parser::parse(body.source, crate::statement::postgres_mode(self.compile_settings()),
                 parser::ParseMode::Sql, parser::StackBounds { low: 0, high: usize::MAX }).ok().is_some_and(|p| {
@@ -653,7 +659,15 @@ impl Session {
                         || p.root().as_query().is_some_and(|query| result.oid() == Oid::VOID || !query.sources().is_empty()
                         || query.projections().any(|item| item.node().contains_subquery()))
                 });
-        let value = if let Some(native) = native { native } else if query_body || row_query {
+        let value = if let Some(native) = native { native } else if sql_array {
+            // A polymorphic SQL body can only be analyzed once the call
+            // supplies concrete parameter types. Check the statement syntax now.
+            let parsed = crate::session::parse(body.source, self.compile_settings())?;
+            if !matches!(parsed.classify()?, crate::Statement::Select { explain: None, .. }) {
+                return Err(sql_error::unsupported());
+            }
+            query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new(), updates: Vec::new() }
+        } else if query_body || row_query {
             let tx = ddl.storage().transaction();
             let access = crate::session::Access {
                 statement: None,

@@ -387,8 +387,16 @@ pub(super) fn sql_call(
 ) -> error::Result<Expr> {
     catalog.require_execute(def.oid)?;
     let supplied = values.len();
-    let mut element = None;
-    if matches!(def.body, query::FunctionBody::Native { .. }) {
+    let array = def.args.iter().zip(&values).find_map(|(ty, value)| {
+        (ty.oid() == Oid::ANYARRAY).then(|| value.sql_type()).flatten()
+            .map(|t| t.base_type().oid()).filter(|id| id.array_element().is_some())
+    });
+    if array.is_none() && def.args.iter().any(|ty| ty.oid() == Oid::ANYARRAY) {
+        return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+            "could not determine polymorphic type because input has type unknown").into());
+    }
+    let mut element = array.and_then(Oid::array_element).map(Oid::sql_type);
+    if array.is_some() || matches!(def.body, query::FunctionBody::Native { .. }) {
         for (arg, ty) in values.iter().zip(&def.args) {
             if ty.oid() == Oid::ANYELEMENT {
                 let actual = Some(arg.argument_type()).filter(|t| t.oid() != Oid::UNKNOWN)
@@ -411,6 +419,8 @@ pub(super) fn sql_call(
                 let actual = enum_type.clone().ok_or_else(|| Diagnostic::error(
                     SqlState::DATATYPE_MISMATCH, "could not determine polymorphic type because input has type unknown"))?;
                 coerce(catalog, v, actual, Coercion::Implicit)
+            } else if ty.oid() == Oid::ANYARRAY {
+                coerce(catalog, v, array.ok_or_else(sql_error::unsupported)?.sql_type(), Coercion::Implicit)
             } else if ty.oid() == Oid::ANYELEMENT && v.sql_type().is_some() { Ok(v) }
             else { coerce(catalog, v, ty.clone(), Coercion::Implicit) }
         })
@@ -426,7 +436,9 @@ pub(super) fn sql_call(
         }
     }
     operands.extend_from_slice(defaults);
-    let result = if def.result.oid() == Oid::ANYELEMENT {
+    let result = if def.result.oid() == Oid::ANYARRAY {
+        array.ok_or_else(sql_error::unsupported)?.sql_type()
+    } else if def.result.oid() == Oid::ANYELEMENT {
         element.ok_or_else(sql_error::unsupported)?
     } else {
         def.result.clone()

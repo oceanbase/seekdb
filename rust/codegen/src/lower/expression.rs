@@ -410,7 +410,10 @@ impl<'a> Lowering<'a> {
                             .and_then(|(_, arg)| arg.sql_type()).map(|ty| ty.oid());
                         SessionFunction::Native { oid: def.oid, strict: def.strict, element }
                     } else {
-                        SessionFunction::Block { oid: def.oid, strict: def.strict, returns_set: def.returns_set }
+                        let array = def.args.iter().zip(operands.iter())
+                            .find(|(ty, _)| ty.oid() == Oid::ANYARRAY)
+                            .and_then(|(_, arg)| arg.sql_type()).map(|ty| ty.base_type().oid());
+                        SessionFunction::Block { oid: def.oid, strict: def.strict, returns_set: def.returns_set, array }
                     };
                     return Self::build(
                         PhysicalExprKind::SessionCall {

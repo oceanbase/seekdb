@@ -203,7 +203,7 @@ impl Resolver<'_, '_> {
         if (matches!(&body, query::FunctionBody::Block { outputs, .. } if
                 p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || !notices.is_empty()))
             || matches!(&body, query::FunctionBody::SqlQuery { outputs, .. } if
-                p.prolang != Proc::SQL || (p.proretset != 0) == outputs.is_empty() || !notices.is_empty())
+                p.prolang != Proc::SQL || (p.proretset == 0 && !outputs.is_empty()) || !notices.is_empty())
             || matches!(&body, query::FunctionBody::Native { .. }) != (p.prolang == Proc::C)
             || matches!(&body, query::FunctionBody::Native { library, .. } if
                 library.is_empty() || Some(library) != p.probin.as_ref() || p.proretset != 0 || !notices.is_empty())
