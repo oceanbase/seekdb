@@ -604,7 +604,9 @@ impl<'a> Lowering<'a> {
                 let [input, array] = operands.as_ref() else { return Err(LoweringError::Unsupported) };
                 let declaration = array.sql_type().ok_or(LoweringError::Unsupported)?;
                 let mut types = procedure.argument_types(operands);
-                types[1] = if let Some(element) = declaration.enum_element() {
+                types[1] = if let Some(element) = declaration.record_element() {
+                    sql_types::SqlType::composite(element).ok_or(LoweringError::Unsupported)?
+                } else if let Some(element) = declaration.enum_element() {
                     element.clone()
                 } else if let Some(element) = declaration.base_type().oid().array_element() {
                     element.sql_type()

@@ -43,7 +43,7 @@ mod records;
 pub use records::{AggregateFinalModify, TypeDefinition};
 pub const RELATION_CATALOG: Oid = <records::Class as records::Record>::DEF.oid;
 mod opclass;
-pub use opclass::{IndexAccess, IndexMethod, TEXT_PATTERN_OPS};
+pub use opclass::{IndexAccess, IndexMethod, RECORD_IMAGE_OPS, TEXT_PATTERN_OPS};
 mod resolve;
 pub use resolve::{ILiteralOutput, Resolver, SearchPath, ResolvedRelation, ScanDefinition, ScanSource};
 mod storage;

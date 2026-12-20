@@ -123,7 +123,8 @@ impl crate::IndexAccess {
             for (attr, part) in keys.iter().zip(parts) {
                 if let Some(ColumnKey { opclass: Some(oid), .. }) = part.options() {
                     let class = reader.require::<OperatorClass>(*oid)?;
-                    if class.opcmethod != self.oid() || !class.accepts(attr.atttypid) {
+                    let record_image = *oid == crate::RECORD_IMAGE_OPS && attr.type_ref(reader)?.is_composite();
+                    if class.opcmethod != self.oid() || !(record_image || class.accepts(attr.atttypid)) {
                         return Err(Error::UnsupportedConstraint);
                     }
                     classes.push(oid.0.to_string());
@@ -212,12 +213,14 @@ pub fn compile_parts(
         .map(|part| match part {
             IndexPart::Included(id) if ids.contains(id) => Ok(KeyPart::Included(*id)),
             IndexPart::Included(_) => Err(Error::InvalidCatalog),
-            IndexPart::Column(id, key) => Ok(KeyPart::Column(
-                ids.iter()
-                    .position(|v| v == id)
-                    .ok_or(Error::InvalidCatalog)?,
-                key.order,
-            )),
+            IndexPart::Column(id, key) => {
+                let slot = ids.iter().position(|v| v == id).ok_or(Error::InvalidCatalog)?;
+                Ok(if key.opclass == Some(crate::RECORD_IMAGE_OPS) {
+                    KeyPart::RecordImage(slot, key.order)
+                } else {
+                    KeyPart::Column(slot, key.order)
+                })
+            }
             IndexPart::Expression(expr, options) => {
                 let mut expanded = expr.value.clone();
                 virtuals.expand_row(&mut expanded);
@@ -395,7 +398,7 @@ impl Reader<'_> {
                 let options = ColumnKey {
                     order: *orders.get(slot).ok_or(Error::InvalidCatalog)?,
                     collation: (collation != ty.collation_oid()).then_some(collation),
-                    opclass: (class == crate::TEXT_PATTERN_OPS || class >= Oid(FIRST)).then_some(class),
+                    opclass: (matches!(class, crate::TEXT_PATTERN_OPS | crate::RECORD_IMAGE_OPS) || class >= Oid(FIRST)).then_some(class),
                 };
                 parts.push(IndexPart::expression(self, entry.indrelid, value, options)?);
             } else {
@@ -413,7 +416,7 @@ impl Reader<'_> {
                     IndexPart::Column(id, ColumnKey {
                         order: orders[slot],
                         collation,
-                        opclass: (class == crate::TEXT_PATTERN_OPS || class >= Oid(FIRST)).then_some(class),
+                        opclass: (matches!(class, crate::TEXT_PATTERN_OPS | crate::RECORD_IMAGE_OPS) || class >= Oid(FIRST)).then_some(class),
                     })
                 } else {
                     IndexPart::Included(id)

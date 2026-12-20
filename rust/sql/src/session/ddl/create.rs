@@ -275,7 +275,8 @@ impl Session {
             }
             if let Some(class) = &key.class {
                 let ty = if let Some(column_name) = key.plain_name {
-                    column(column_name, key.expression)?.column_type.sql_type.builtin()
+                    let ty = &column(column_name, key.expression)?.column_type.sql_type;
+                    if ty.is_composite() { Some(sql_types::Oid::RECORD) } else { ty.builtin() }
                 } else {
                     expression_type.and_then(|ty| ty.builtin())
                 }.ok_or_else(sql_error::unsupported)?;

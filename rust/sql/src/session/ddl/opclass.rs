@@ -94,7 +94,7 @@ pub(super) fn btree_class(
     let name = object_name(class)?;
     let method = catalog::IndexMethod::Btree;
     let oid = resolve_class(resolver, method, ty, Some(name))?;
-    if oid == catalog::TEXT_PATTERN_OPS || resolver.native_btree_order(oid)? {
+    if matches!(oid, catalog::TEXT_PATTERN_OPS | catalog::RECORD_IMAGE_OPS) || resolver.native_btree_order(oid)? {
         return Ok(Some(oid));
     }
     if resolver.operator_class(method, ty, None)? != Some((oid, true)) {

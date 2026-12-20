@@ -1259,6 +1259,18 @@ pub(crate) fn array_comparison(
 ) -> error::Result<Expr> {
     let [left, mut array] = <[_; 2]>::try_from(operands).map_err(|_| sql_error::unsupported())?;
     infer_comparison_array(catalog, &mut array, &left)?;
+    if let Some(element) = array.sql_type().and_then(|ty| ty.record_element()) {
+        if !left.sql_type().is_some_and(|ty| ty.oid() == element) {
+            return Err(sql_error::unsupported());
+        }
+        let selected = resolve_operator(catalog, symbol, &[Some(Oid::RECORD); 2])?;
+        if selected.routine.args != [Oid::RECORD, Oid::RECORD]
+            || selected.routine.result != Oid::BOOL {
+            return Err(sql_error::unsupported());
+        }
+        return call(Function::ArrayComparison { procedure: selected.routine.into(), all },
+            vec![left, array], Oid::BOOL.sql_type());
+    }
     if let Some(element) = array.sql_type().and_then(|ty| ty.enum_element().cloned()) {
         let selected = resolve_operator(catalog, symbol, &[input(&left), Some(element.oid())])?;
         if selected.routine.args != [Oid::ANYENUM, Oid::ANYENUM] || selected.routine.comparison.is_none() {

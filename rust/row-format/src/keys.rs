@@ -42,6 +42,7 @@ impl KeyOrder {
 
 pub enum KeyPart {
     Column(usize, KeyOrder),
+    RecordImage(usize, KeyOrder),
     Included(u64),
     Expression(super::RowExpression, KeyOrder),
     Record(super::RowExpression, RecordKey, KeyOrder),
@@ -85,7 +86,7 @@ impl IndexTarget {
                 .parts
                 .iter()
                 .map(|part| match part {
-                    KeyPart::Column(..) | KeyPart::Included(_) => 0,
+                    KeyPart::Column(..) | KeyPart::RecordImage(..) | KeyPart::Included(_) => 0,
                     KeyPart::Expression(expr, _) => expr.heap_bytes(),
                     KeyPart::Record(expr, layout, _) => expr.heap_bytes() + layout.heap_bytes(),
                 })
@@ -256,6 +257,24 @@ impl IndexTarget {
                     continue;
                 }
                 KeyPart::Column(slot, order) => (row.get(*slot).ok_or(Error::InvalidRow)?, order),
+                KeyPart::RecordImage(slot, order) => {
+                    // Image equality compares the stored fields. Discard
+                    // record quoting but retain scale and null field tags.
+                    let start = key.len();
+                    let field = row.get(*slot).ok_or(Error::InvalidRow)?;
+                    if let Some(bytes) = field.as_bytes().map_err(|_| Error::InvalidRow)? {
+                        key.push(0);
+                        for component in values::record::parse(bytes).map_err(|_| Error::InvalidRow)? {
+                            key.push(u8::from(component.is_none()));
+                            if let Some(value) = component { append_bytes(&mut key, &value); }
+                        }
+                    } else {
+                        key.push(1);
+                        has_null = true;
+                    }
+                    order.apply(&mut key[start..]);
+                    continue;
+                }
                 KeyPart::Record(eval, layout, order) => {
                     let start = key.len();
                     let record = eval.evaluate_with_notice(row, notice).map_err(Error::Engine)?;
@@ -591,6 +610,7 @@ impl IndexTarget {
         let mut included = Vec::new();
         for part in &self.parts {
             match part {
+                KeyPart::RecordImage(..) => return None,
                 KeyPart::Column(slot, order) => {
                     // The covering decoder consumes ascending marker/value pairs.
                     if *order != KeyOrder::default() {

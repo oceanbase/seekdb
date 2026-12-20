@@ -1410,6 +1410,7 @@ impl PhysicalExpr {
             PhysicalExprKind::ArrayComparison { input, array, function, all } => {
                 let mut arguments = [child(input)?, ScalarValue::NULL];
                 let enum_type = array.result_type().enum_element();
+                let record = array.result_type().record_element().is_some();
                 let element_type = array.result_type().base_type().oid().array_element();
                 let array = child(array)?;
                 let Some(bytes) = array.as_bytes()? else { return Ok(ScalarValue::NULL) };
@@ -1420,6 +1421,7 @@ impl PhysicalExpr {
                     context.check_iteration(index)?;
                     arguments[1] = match (enum_type, element) {
                         (_, None) => ScalarValue::NULL,
+                        (None, Some(text)) if record => postgres::text(text),
                         (None, Some(text)) => match element_type.ok_or(Error::InvalidProgram)? {
                             Oid::TEXT => postgres::text(text),
                             ty => postgres::input(text, ty, -1)?,
