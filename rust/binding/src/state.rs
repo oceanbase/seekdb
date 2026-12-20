@@ -184,6 +184,10 @@ impl crate::catalog::Builtins for Binder<'_> {
 }
 
 impl FunctionCatalog for Binder<'_> {
+    fn named_array_element(&self, array: Oid) -> error::Result<Option<Oid>> {
+        crate::catalog::Builtins::record_element(self, array)
+    }
+
     type Error = error::Error;
 
     fn lookup_type(&self, name: &str) -> error::Result<Option<Oid>> {

@@ -1013,8 +1013,14 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
             strict: self.resolver.routine_strict(def.step)?,
             inverse: (def.inverse != Oid::INVALID).then(|| program(def.inverse, &args)).transpose()?,
             finish: (def.finish != Oid::INVALID).then(|| program(def.finish, &args[..1])).transpose()?,
-            initial: def.initial.map(|s| crate::postgres_input(s, state.oid(), -1))
-                .transpose()?.unwrap_or(values::ScalarValue::NULL),
+            initial: match def.initial {
+                Some(s) if state.record_element().is_some() => {
+                    let expr = binding::aggregate_seed(&binder, s, state)?;
+                    codegen::row_expression(&expr, &[])?.evaluate(&[])?
+                }
+                Some(s) => crate::postgres_input(s, state.oid(), -1)?,
+                None => values::ScalarValue::NULL,
+            },
         }))
     }
 

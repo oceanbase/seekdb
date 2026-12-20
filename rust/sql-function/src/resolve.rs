@@ -36,6 +36,9 @@ pub trait FunctionCatalog {
     /// pg_type.typcategory and pg_type.typispreferred.
     fn preference(&self, oid: Oid) -> Result<(u8, bool), Self::Error>;
     fn lookup_type(&self, name: &str) -> Result<Option<Oid>, Self::Error>;
+    fn named_array_element(&self, _array: Oid) -> Result<Option<Oid>, Self::Error> {
+        Ok(None)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -288,7 +291,8 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                 }
                 _ if matches!(target, Oid::ANYARRAY | Oid::ANYCOMPATIBLEARRAY) => {
                     if let Some(ty) = source {
-                        if ty.array_element().is_none()
+                        if (ty.array_element().is_none()
+                                && (target == Oid::ANYARRAY || catalog.named_array_element(ty)?.is_none()))
                             || (target == Oid::ANYARRAY && array.replace(ty).is_some_and(|previous| previous != ty))
                         {
                             continue 'candidate;

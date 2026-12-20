@@ -514,7 +514,7 @@ impl<C: Catalog> Context<'_, C> {
                 let mut array_type = None;
                 use sql_types::postgres::Oid;
                 let expected = if routine.result == Oid::ANYCOMPATIBLEARRAY {
-                    result.oid().array_element().ok_or(Error::InvalidDefinition)?;
+                    result.oid().array_element().or(result.record_element()).ok_or(Error::InvalidDefinition)?;
                     result.oid()
                 } else {
                     routine.result
@@ -533,10 +533,11 @@ impl<C: Catalog> Context<'_, C> {
                             return false;
                         }
                         if *ty == Oid::ANYCOMPATIBLEARRAY {
-                            return actual() != Some(expected);
+                            return v.sql_type().is_none_or(|t| t.base_type().oid() != expected);
                         }
                         if *ty == Oid::ANYCOMPATIBLE {
-                            return actual() != expected.array_element();
+                            return v.sql_type().map(|t| t.base_type().oid())
+                                != expected.array_element().or(result.record_element());
                         }
                         if *ty == sql_types::postgres::Oid::ANYNONARRAY {
                             // The binder inserts a text assignment cast on the

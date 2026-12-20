@@ -385,6 +385,13 @@ pub(crate) fn object_literal(oid: sql_types::postgres::Oid, target: SqlType) -> 
     call(function, vec![number], target)
 }
 
+pub fn aggregate_seed(catalog: &dyn Builtins, text: String, target: SqlType) -> error::Result<Expr> {
+    let literal = Expr::Literal(Box::new(query::Literal {
+        bytes: text.into_bytes().into(), form: LiteralForm::Text, return_type: Oid::TEXT.sql_type(),
+    }));
+    coerce(catalog, literal, target, Coercion::Explicit)
+}
+
 /// Bind a catalog-resolved support function over a (state, input) row.
 /// Final functions receive only the first column.
 pub fn aggregate_callback(
@@ -1705,7 +1712,7 @@ fn apply_signature(
 ) -> error::Result<BoundCall> {
     let source = syntax.map_or(&[][..], |call| call.source);
     let proc = selected.routine;
-    use sql_types::postgres::builtins::procedure::{RECORD_IMAGE_EQ, RECORD_IMAGE_NE};
+    use sql_types::postgres::builtins::procedure::{ARRAY_APPEND, ARRAY_PREPEND, RECORD_IMAGE_EQ, RECORD_IMAGE_NE};
     if matches!(proc.oid, RECORD_IMAGE_EQ | RECORD_IMAGE_NE) {
         if let [left, right] = values.as_slice() {
             if let (Some(a), Some(b)) = (left.sql_type(), right.sql_type()) {
@@ -1735,6 +1742,19 @@ fn apply_signature(
     let compatible = if proc.args.contains(&Oid::ANYCOMPATIBLEARRAY) {
         resolve::compatible_array(catalog, proc.args, inputs)?.ok_or_else(sql_error::unsupported)?
     } else { Oid::INVALID };
+    if compatible != Oid::INVALID && !compatible.is_builtin() {
+        if !matches!(proc.oid, ARRAY_APPEND | ARRAY_PREPEND) {
+            return Err(sql_error::unsupported());
+        }
+        let item = catalog.record_element(compatible)?.ok_or_else(sql_error::unsupported)?;
+        let array = SqlType::record_array(compatible, item).ok_or_else(sql_error::unsupported)?;
+        let element = SqlType::composite(item).ok_or_else(sql_error::unsupported)?;
+        let operands = values.into_iter().zip(proc.args).map(|(v, &kind)| {
+            let ty = if kind == Oid::ANYCOMPATIBLEARRAY { &array } else { &element };
+            coerce(catalog, v, ty.clone(), Coercion::Implicit)
+        }).collect::<error::Result<Vec<_>>>()?;
+        return call(proc.into(), operands, array).map(BoundCall::Scalar);
+    }
     let enum_array = if proc.result == Oid::ANYARRAY && proc.args.contains(&Oid::ANYENUM) {
         let element = values.iter().filter_map(Expr::sql_type).find(SqlType::is_named_enum)
             .ok_or_else(sql_error::unsupported)?;

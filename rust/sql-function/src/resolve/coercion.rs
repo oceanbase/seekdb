@@ -96,6 +96,19 @@ pub fn compatible_array<C: FunctionCatalog + ?Sized>(
     args: &[Oid],
     inputs: &[Option<Oid>],
 ) -> Result<Option<Oid>, C::Error> {
+    // A named composite array has no built-in reverse mapping. Keep
+    // its catalog identity when every known argument already agrees.
+    for (&declared, &actual) in args.iter().zip(inputs) {
+        let Some(array) = actual.filter(|oid| !oid.is_builtin()) else { continue };
+        if declared != Oid::ANYCOMPATIBLEARRAY { continue; }
+        let Some(item) = catalog.named_array_element(array)? else { return Ok(None) };
+        let agrees = args.iter().zip(inputs).all(|(&kind, &input)| match kind {
+            Oid::ANYCOMPATIBLEARRAY => input.is_none_or(|ty| ty == array),
+            Oid::ANYCOMPATIBLE => input.is_none_or(|ty| ty == item),
+            _ => true,
+        });
+        return Ok(agrees.then_some(array));
+    }
     let mut element = None;
     for (&declared, &actual) in args.iter().zip(inputs) {
         let Some(actual) = actual else { continue };

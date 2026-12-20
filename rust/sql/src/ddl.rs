@@ -1052,7 +1052,10 @@ pub(crate) fn signature_type(resolver: catalog::Resolver<'_, '_>, node: &parser:
         if t.pseudo() || t != ty.oid() { return Err(sql_error::unsupported()); }
         return Ok(t.sql_type());
     }
-    if ty.enum_members().is_none() && !ty.is_domain() { resolver.composite_fields(ty.oid())?; }
+    if ty.enum_members().is_none() && !ty.is_domain() && ty.record_element().is_none()
+        && ty.enum_element().is_none() {
+        resolver.composite_fields(ty.oid())?;
+    }
     Ok(ty)
 }
 

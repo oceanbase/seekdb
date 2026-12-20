@@ -15,7 +15,7 @@
 mod diagnostic;
 pub use diagnostic::suggest_column;
 mod overload;
-pub use overload::aggregate_callback;
+pub use overload::{aggregate_callback, aggregate_seed};
 mod function;
 pub use overload::{can_assign, column_type, input_type, procedure_input, regtype_input, type_input};
 mod case;

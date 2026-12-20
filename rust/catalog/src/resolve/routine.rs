@@ -175,8 +175,12 @@ impl Resolver<'_, '_> {
                 let oid = Oid(s.parse().map_err(|_| Error::InvalidCatalog)?);
                 if let Some(ty) = Oid::as_builtin(oid) { return Ok(ty.sql_type()); }
                 let ty = self.reader.require::<TypeDefinition>(oid)?;
-                if !matches!(ty.typtype.as_str(), "c" | "e" | "d") && !ty.is_base_definition() { return Err(Error::InvalidCatalog); }
-                self.resolve_type(oid, -1, ty.typcollation)
+                let resolved = self.resolve_type(oid, -1, ty.typcollation)?;
+                if !matches!(ty.typtype.as_str(), "c" | "e" | "d") && !ty.is_base_definition()
+                    && resolved.record_element().is_none() && resolved.enum_element().is_none() {
+                    return Err(Error::InvalidCatalog);
+                }
+                Ok(resolved)
             })
             .collect::<Result<Vec<_>>>()?;
         let (defaults, default_refs) = self.parameter_defaults(p)?;

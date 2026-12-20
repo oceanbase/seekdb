@@ -88,6 +88,17 @@ impl ScalarEntry {
             if description.return_type.enum_element().map(SqlType::oid) != enum_type.map(SqlType::oid) {
                 return Err(PrepareError::ReturnType);
             }
+        } else if signature.result == Oid::ANYCOMPATIBLEARRAY && description.return_type.record_element().is_some() {
+            let element = description.return_type.record_element().unwrap();
+            for (index, (argument, &declared)) in arguments.iter().zip(signature.args).enumerate() {
+                let expected = match declared {
+                    Oid::ANYCOMPATIBLEARRAY => result,
+                    Oid::ANYCOMPATIBLE => element,
+                    _ => declared,
+                };
+                if argument.oid() != expected { return Err(PrepareError::ArgumentType(index)); }
+            }
+            return Ok(());
         } else if !shared_cast && !matches_type(result, signature.result) {
             return Err(PrepareError::ReturnType);
         }

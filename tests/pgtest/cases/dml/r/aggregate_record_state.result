@@ -1,0 +1,6 @@
+collect_present	collect_all
+{"(5,1,red)","(2,2,\"one,two\")"}	{"(5,1,red)","(8,,blue)","(2,2,\"one,two\")","(7,1,)"}
+collect_all
+{}
+array_prepend
+{"(1,2,before)","(2,3,after)"}

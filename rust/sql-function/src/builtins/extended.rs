@@ -368,7 +368,7 @@ pub fn make_interval(
 }
 
 fn array_push(
-    ty: Oid,
+    result: &sql_types::SqlType,
     prepend: bool,
     left: &ScalarValue,
     right: &ScalarValue,
@@ -380,6 +380,9 @@ fn array_push(
     };
     let raw =
         std::str::from_utf8(input.as_bytes()?.unwrap_or(b"{}")).map_err(|_| Error::InvalidText)?;
+    // Named records are already in PostgreSQL output syntax, including
+    // quoting of individual fields. Only array-level escaping remains.
+    let ty = if result.record_element().is_some() { Oid::TEXT_ARRAY } else { result.oid() };
     let mut array = Array::parse(raw, ty).ok_or(Error::InvalidText)?;
     let element = ty.array_element().ok_or(Error::InvalidProgram)?;
     let value = if item.is_null() {
@@ -696,7 +699,7 @@ pub(crate) fn timezone_utc(call: &FunctionCall<'_>) -> Result<ScalarValue, Error
 
 pub(crate) fn array_append(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     array_push(
-        call.return_type().oid(),
+        call.return_type(),
         false,
         call.value(0)?,
         call.value(1)?,
@@ -705,7 +708,7 @@ pub(crate) fn array_append(call: &FunctionCall<'_>) -> Result<ScalarValue, Error
 
 pub(crate) fn array_prepend(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     array_push(
-        call.return_type().oid(),
+        call.return_type(),
         true,
         call.value(0)?,
         call.value(1)?,
