@@ -170,28 +170,63 @@ pub(super) fn push_conditions<T, I>(
         let Some((condition, exact)) = condition(predicate, directions) else {
             return true;
         };
-        // Only the last WindowAgg may discard rows. Earlier windows must
-        // still supply every row to the operators above them.
         let slot = condition.slot;
-        let conditions = match node {
+        let (own, input, conditions) = match node {
             Node::WindowRows {
                 outputs,
                 frame,
+                input,
                 conditions,
                 ..
-            } if outputs.iter().any(|(out, _)| *out == slot)
-                || frame.as_ref().is_some_and(|f| f.outputs.contains(&slot)) =>
-            {
-                conditions
-            }
+            } => (
+                outputs.iter().any(|(out, _)| *out == slot)
+                    || frame.as_ref().is_some_and(|f| f.outputs.contains(&slot)),
+                input,
+                conditions,
+            ),
             Node::WindowAggregates {
                 outputs,
+                input,
                 conditions,
                 ..
-            } if outputs.contains(&slot) => conditions,
+            } => (outputs.contains(&slot), input, conditions),
             _ => return true,
         };
-        conditions.push(condition);
+        if own {
+            conditions.stop.push(condition);
+        } else {
+            // The next window can reorder rows and form different partitions.
+            // Carry this bound as a row filter at the final window as well.
+            let mut child = &mut **input;
+            loop {
+                match child {
+                    Node::Sort {
+                        input,
+                        window_order: true,
+                        ..
+                    }
+                    | Node::WindowAggregates { input, .. } => child = input,
+                    Node::WindowRows {
+                        outputs,
+                        frame,
+                        input,
+                        conditions: lower,
+                        ..
+                    } => {
+                        if outputs.iter().any(|(out, _)| *out == slot)
+                            || frame.as_ref().is_some_and(|f| f.outputs.contains(&slot))
+                        {
+                            lower.pass_through = true;
+                            lower.stop.push(condition);
+                            conditions.recheck.push(condition);
+                            break;
+                        }
+                        child = input;
+                    }
+                    _ => return true,
+                }
+            }
+        }
         !exact
     });
 }

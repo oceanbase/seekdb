@@ -354,7 +354,7 @@ impl Labels {
                 parts.push(w.frame.clone());
             }
             let mut runs = Vec::new();
-            for c in *conditions {
+            for c in &conditions.stop {
                 let lhs = format!("{} OVER {name}", get(c.slot.0)?.call);
                 let op = c.operator.symbol();
                 runs.push(if c.bound_first {
@@ -399,6 +399,16 @@ impl Labels {
                 sort.map_or(0, |(_, n)| n),
             ));
         }
+        let mut recheck = Vec::new();
+        for c in &layers.first()?.1.recheck {
+            let lhs = targets.get(c.slot.0)?;
+            let op = c.operator.symbol();
+            recheck.push(if c.bound_first {
+                format!("({} {op} {lhs})", c.bound)
+            } else {
+                format!("({lhs} {op} {})", c.bound)
+            });
+        }
         for final_node in final_nodes {
             if let Some((sort, prefix)) = final_node {
                 let mut keys = Vec::new();
@@ -433,6 +443,9 @@ impl Labels {
             attr(&mut lines, depth, "Window", &clause);
             if !runs.is_empty() {
                 attr(&mut lines, depth, "Run Condition", &condition(&runs));
+            }
+            if i + 1 == layers.len() && !recheck.is_empty() {
+                attr(&mut lines, depth, "Filter", &condition(&recheck));
             }
             if i == 0 {
                 for n in 1..=initplans {

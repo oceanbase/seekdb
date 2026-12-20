@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE TEMP TABLE layer_values (g int, a int, v int);
+INSERT INTO layer_values SELECT x%3, x, x%4 FROM generate_series(1,30) s(x);
+SELECT * FROM (
+ SELECT g,a,row_number() OVER (PARTITION BY g ORDER BY a) n,
+ count(*) OVER (PARTITION BY v) total FROM layer_values
+) q WHERE n<=2 ORDER BY a;
+SELECT * FROM (
+ SELECT g,a,count(*) OVER (PARTITION BY v) total,
+ row_number() OVER (PARTITION BY g ORDER BY a) n,
+ ntile(3) OVER (PARTITION BY g ORDER BY a) tile FROM layer_values
+) q WHERE n=3 AND tile<=2 AND total<=8 ORDER BY a;
+SELECT * FROM (
+ SELECT g,a,sum(a) OVER () s,
+ row_number() OVER (PARTITION BY g ORDER BY a) n FROM layer_values
+) q WHERE n<=2 ORDER BY a;
+SELECT * FROM (
+ SELECT g,a,rank() OVER (ORDER BY g,a) r, count(*) OVER () t
+ FROM layer_values
+) q WHERE r<4 ORDER BY a;

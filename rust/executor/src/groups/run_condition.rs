@@ -18,17 +18,42 @@ use super::{
     group_keys, row_bytes, same_group, Error, MemoryBudget, MemoryLimit, Pull, RowLayout, Run,
     SortKey,
 };
-use crate::plan::WindowCondition;
+use crate::plan::{WindowCondition, WindowConditions};
+
+pub(super) fn accepts(
+    row: &[values::ScalarValue],
+    conditions: &[WindowCondition],
+) -> Result<bool, Error> {
+    for condition in conditions {
+        let Some(value) = row
+            .get(condition.slot.0)
+            .ok_or(Error::MissingInput)?
+            .as_i64()
+            .map_err(Error::from)?
+        else {
+            return Ok(false);
+        };
+        let order = value.cmp(&condition.bound);
+        if !condition.operator.test(if condition.bound_first {
+            order.reverse()
+        } else {
+            order
+        }) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 
 pub(crate) fn apply<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
     partition: &[SortKey],
     layout: &RowLayout,
-    conditions: &[WindowCondition],
+    conditions: &WindowConditions,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    if conditions.is_empty() {
+    if conditions.pass_through || (conditions.stop.is_empty() && conditions.recheck.is_empty()) {
         return run(child);
     }
     let keys = SortKey::bind_all(partition, layout)?;
@@ -50,31 +75,10 @@ pub(crate) fn apply<E: From<Error> + From<MemoryLimit>>(
                 stopped = None;
                 memory.resize(0)?;
             }
-            let mut emit = true;
-            for condition in conditions {
-                let Some(value) = row
-                    .get(condition.slot.0)
-                    .ok_or(Error::MissingInput)?
-                    .as_i64()
-                    .map_err(Error::from)?
-                else {
-                    // A strict comparison cannot accept a NULL result (e.g.
-                    // ntile(NULL) produces NULL throughout its partition).
-                    emit = false;
-                    break;
-                };
-                let order = value.cmp(&condition.bound);
-                if !condition.operator.test(if condition.bound_first {
-                    order.reverse()
-                } else {
-                    order
-                }) {
-                    emit = false;
-                    break;
+            if accepts(&row, &conditions.stop)? {
+                if accepts(&row, &conditions.recheck)? {
+                    keep.push(row);
                 }
-            }
-            if emit {
-                keep.push(row);
             } else {
                 let key = group_keys(&row, partition)?;
                 memory.resize(row_bytes(&key))?;

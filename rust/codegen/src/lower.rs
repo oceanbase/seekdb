@@ -1036,7 +1036,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
             if !expressions.is_empty() {
                 root = PhysicalNode::WindowAggregates {
-                    conditions: Vec::new(),
+                    conditions: Default::default(),
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
                     partition: partition.clone(), peers: peers.clone(),
@@ -1045,7 +1045,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
             if !rows.is_empty() || frame.is_some() {
                 root = PhysicalNode::WindowRows {
-                    conditions: Vec::new(),
+                    conditions: Default::default(),
                     frame,
                     input: Box::new(root),
                     input_layout: input_layout.clone(),

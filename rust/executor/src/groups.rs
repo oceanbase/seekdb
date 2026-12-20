@@ -265,12 +265,14 @@ fn streaming_rows<E: From<Error> + From<MemoryLimit>>(
     keys: &[SortKey],
     layout: &RowLayout,
     outputs: &[(InputSlot, crate::plan::WindowValue)],
+    pass: &[crate::plan::WindowCondition],
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
     let bound_keys = SortKey::bind_all(keys, layout)?;
     use crate::plan::WindowValue;
     let mut number = 0_i64;
+    let mut stopped = false;
     // The state survives pull boundaries, but never a partition change.
     let mut prior = vec![ScalarValue::NULL; outputs.len()];
     let mut retained = budget.reserve();
@@ -293,7 +295,14 @@ fn streaming_rows<E: From<Error> + From<MemoryLimit>>(
                 memory.resize(row_bytes(&key))?;
                 previous = Some(key);
                 number = 0;
+                stopped = false;
                 prior.fill(ScalarValue::NULL);
+            }
+            if stopped {
+                for c in pass {
+                    *row.get_mut(c.slot.0).ok_or(Error::MissingInput)? = ScalarValue::NULL;
+                }
+                continue;
             }
             number = number
                 .checked_add(1)
@@ -309,6 +318,7 @@ fn streaming_rows<E: From<Error> + From<MemoryLimit>>(
                 };
                 *row.get_mut(output.0).ok_or(Error::MissingInput)? = value;
             }
+            stopped = !run_condition::accepts(row, pass)?;
             retained.resize(row_bytes(&prior))?;
         }
         Ok(Some(rows))

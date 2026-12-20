@@ -484,6 +484,15 @@ pub struct WindowCondition {
     pub bound_first: bool,
 }
 
+/// Lower windows can stop computing their own results, but must supply
+/// all input rows to later frames. Only the final window may discard rows.
+#[derive(Default)]
+pub struct WindowConditions {
+    pub stop: Vec<WindowCondition>,
+    pub pass_through: bool,
+    pub recheck: Vec<WindowCondition>,
+}
+
 pub struct WindowFrame {
     pub unit: sql_types::query::FrameUnit,
     pub start: sql_types::query::FrameBound,
@@ -541,7 +550,7 @@ pub enum PhysicalNode<T, I> {
         expressions: Vec<AggregateExpr>,
     },
     WindowAggregates {
-        conditions: Vec<WindowCondition>,
+        conditions: WindowConditions,
         input: Box<Self>,
         input_layout: Arc<RowLayout>,
         partition: Vec<SortKey>,
@@ -550,7 +559,7 @@ pub enum PhysicalNode<T, I> {
         outputs: Vec<InputSlot>,
     },
     WindowRows {
-        conditions: Vec<WindowCondition>,
+        conditions: WindowConditions,
         input: Box<Self>,
         input_layout: Arc<RowLayout>,
         partition: Vec<SortKey>,

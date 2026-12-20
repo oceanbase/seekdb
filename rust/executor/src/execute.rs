@@ -836,7 +836,7 @@ fn instantiate_node<R: StatementReader>(
         }
         PhysicalNode::WindowRows { input, input_layout, partition, peers, conditions, outputs, frame } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                crate::groups::window_rows(child, partition, peers, input_layout, outputs, frame.as_deref(), eval, &check, memory,
+                crate::groups::window_rows(child, partition, peers, input_layout, outputs, frame.as_deref(), conditions, eval, &check, memory,
                     &mut |rows| crate::groups::run_condition::apply(rows, partition, input_layout, conditions, memory, run))
             })
         }

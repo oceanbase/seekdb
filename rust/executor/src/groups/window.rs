@@ -283,23 +283,26 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
     layout: &RowLayout,
     outputs: &[(InputSlot, WindowValue)],
     frame: Option<&WindowFrame>,
+    conditions: &crate::plan::WindowConditions,
     eval: scalar::EvalContext<'_>,
     check: &dyn Fn() -> Result<(), E>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
+    let pass = if conditions.pass_through {conditions.stop.as_slice()} else {&[]};
     if frame.is_none()
         && outputs
             .iter()
             .all(|(_, op)| matches!(op, WindowValue::RowNumber | WindowValue::Lag(_)))
     {
-        return super::streaming_rows(child, keys, layout, outputs, budget, run);
+        return super::streaming_rows(child, keys, layout, outputs, pass, budget, run);
     }
     let bound_keys = SortKey::bind_all(keys, layout)?;
     let bound_peers = SortKey::bind_all(peers, layout)?;
     let mut rows = Vec::<Row>::new();
     let mut pending = Vec::<Row>::new().into_iter();
     let mut position = Position::default();
+    let mut stopped = false;
     let mut end = false;
     let mut memory = budget.reserve();
     let mut key_memory = budget.reserve();
@@ -319,6 +322,7 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                 memory.release(bytes(&row));
             }
             position = Position::default();
+            stopped = false;
             aggregate = None;
             state_memory.resize(0)?;
             groups.clear();
@@ -386,6 +390,15 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
         let count = max.get().min(rows.len() - position.row);
         let mut batch = Vec::with_capacity(count);
         for _ in 0..count {
+            if stopped {
+                let mut row = rows[position.row].clone();
+                for c in pass {
+                    *row.get_mut(c.slot.0).ok_or(Error::MissingInput)? = ScalarValue::NULL;
+                }
+                batch.push(row);
+                position.row += 1;
+                continue;
+            }
             if position.row == position.peer_end {
                 position.peer_start = position.row;
                 position.dense_rank += 1;
@@ -455,6 +468,7 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                 *row.get_mut(slot.0).ok_or(Error::MissingInput)? =
                     position.evaluate(&rows, &selected, op, eval, &non_nulls)?;
             }
+            stopped = !super::run_condition::accepts(&row,pass)?;
             position.row += 1;
             batch.push(row);
         }
