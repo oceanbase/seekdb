@@ -466,6 +466,7 @@ macro_rules! builtin_procedures {
             AVG_FLOAT4 = 2104: avg(FLOAT4) -> FLOAT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             AVG_FLOAT8 = 2105: avg(FLOAT8) -> FLOAT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             AVG_INTERVAL = 2106: avg(INTERVAL) -> INTERVAL, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            ARRAY_AGG_ARRAY = 4053: array_agg(ANYARRAY) -> ANYARRAY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             ARRAY_AGG = 2335: array_agg(ANYNONARRAY) -> ANYARRAY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             STRING_AGG = 3538: string_agg(TEXT, TEXT) -> TEXT, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             PG_INPUT_IS_VALID = 6210: pg_input_is_valid(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::InputIsValid);
@@ -699,7 +700,9 @@ macro_rules! builtin_procedures {
             ENUM_SMALLER = 3524: enum_smaller(ANYENUM, ANYENUM) -> ANYENUM, null Strict, Immutable, Propagate, support;
             MIN_INT2 = 2133: min(INT2) -> INT2, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             INT2SMALLER = 771: int2smaller(INT2, INT2) -> INT2, null Strict, Immutable, Propagate, support;
+            MIN_ANYARRAY = 2051: min(ANYARRAY) -> ANYARRAY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             MIN_INT4 = 2132: min(INT4) -> INT4, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            ARRAY_SMALLER = 516: array_smaller(ANYARRAY, ANYARRAY) -> ANYARRAY, null Strict, Immutable, Propagate, support;
             INT4SMALLER = 769: int4smaller(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, support;
             MIN_INT8 = 2131: min(INT8) -> INT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             INT8SMALLER = 1237: int8smaller(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, support;
@@ -735,7 +738,9 @@ macro_rules! builtin_procedures {
             ENUM_LARGER = 3525: enum_larger(ANYENUM, ANYENUM) -> ANYENUM, null Strict, Immutable, Propagate, support;
             MAX_INT2 = 2117: max(INT2) -> INT2, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             INT2LARGER = 770: int2larger(INT2, INT2) -> INT2, null Strict, Immutable, Propagate, support;
+            MAX_ANYARRAY = 2050: max(ANYARRAY) -> ANYARRAY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             MAX_INT4 = 2116: max(INT4) -> INT4, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            ARRAY_LARGER = 515: array_larger(ANYARRAY, ANYARRAY) -> ANYARRAY, null Strict, Immutable, Propagate, support;
             INT4LARGER = 768: int4larger(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, support;
             MAX_INT8 = 2115: max(INT8) -> INT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             INT8LARGER = 1236: int8larger(INT8, INT8) -> INT8, null Strict, Immutable, Propagate, support;
@@ -769,10 +774,15 @@ macro_rules! builtin_procedures {
             BYTEA_LARGER = 6393: bytea_larger(BYTEA, BYTEA) -> BYTEA, null Strict, Immutable, Propagate, support;
 
             // Aggregate support procedures
+            ARRAY_AGG_ARRAY_TRANSFN = 4051: array_agg_array_transfn(INTERNAL, ANYARRAY) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
             ARRAY_AGG_TRANSFN = 2333: array_agg_transfn(INTERNAL, ANYNONARRAY) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
+            ARRAY_AGG_ARRAY_FINALFN = 4052: array_agg_array_finalfn(INTERNAL, ANYARRAY) -> ANYARRAY, null CalledOnNullInput, Immutable, Always, support;
             ARRAY_AGG_FINALFN = 2334: array_agg_finalfn(INTERNAL, ANYNONARRAY) -> ANYARRAY, null CalledOnNullInput, Immutable, Always, support;
+            ARRAY_AGG_ARRAY_COMBINE = 6296: array_agg_array_combine(INTERNAL, INTERNAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
             ARRAY_AGG_COMBINE = 6293: array_agg_combine(INTERNAL, INTERNAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
+            ARRAY_AGG_ARRAY_SERIALIZE = 6297: array_agg_array_serialize(INTERNAL) -> BYTEA, null Strict, Immutable, Always, support;
             ARRAY_AGG_SERIALIZE = 6294: array_agg_serialize(INTERNAL) -> BYTEA, null Strict, Immutable, Always, support;
+            ARRAY_AGG_ARRAY_DESERIALIZE = 6298: array_agg_array_deserialize(BYTEA, INTERNAL) -> INTERNAL, null Strict, Immutable, Always, support;
             ARRAY_AGG_DESERIALIZE = 6295: array_agg_deserialize(BYTEA, INTERNAL) -> INTERNAL, null Strict, Immutable, Always, support;
             STRING_AGG_TRANSFN = 3535: string_agg_transfn(INTERNAL, TEXT, TEXT) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
             STRING_AGG_FINALFN = 3536: string_agg_finalfn(INTERNAL) -> TEXT, null CalledOnNullInput, Immutable, Always, support;
@@ -1567,11 +1577,11 @@ builtin_procedures!(procedures);
 /// Return the order selected by a minimum or maximum transition function.
 pub const fn extremum(transition: Oid) -> Option<bool> {
     match transition {
-        ENUM_SMALLER | INT2SMALLER | INT4SMALLER | INT8SMALLER | FLOAT4SMALLER
+        ARRAY_SMALLER | ENUM_SMALLER | INT2SMALLER | INT4SMALLER | INT8SMALLER | FLOAT4SMALLER
         | FLOAT8SMALLER | NUMERIC_SMALLER | TEXT_SMALLER | BPCHAR_SMALLER
         | OIDSMALLER | DATE_SMALLER | TIMESTAMP_SMALLER | TIMESTAMPTZ_SMALLER
         | CASHSMALLER | PG_LSN_SMALLER | XID8_SMALLER | OID8_SMALLER | TIDSMALLER | BYTEA_SMALLER => Some(false),
-        ENUM_LARGER | INT2LARGER | INT4LARGER | INT8LARGER | FLOAT4LARGER
+        ARRAY_LARGER | ENUM_LARGER | INT2LARGER | INT4LARGER | INT8LARGER | FLOAT4LARGER
         | FLOAT8LARGER | NUMERIC_LARGER | TEXT_LARGER | BPCHAR_LARGER
         | OIDLARGER | DATE_LARGER | TIMESTAMP_LARGER | TIMESTAMPTZ_LARGER
         | CASHLARGER | PG_LSN_LARGER | XID8_LARGER | OID8_LARGER | TIDLARGER | BYTEA_LARGER => Some(true),

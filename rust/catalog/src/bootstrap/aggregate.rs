@@ -147,7 +147,7 @@ fn numeric_statistic(function: Oid, finalize: Oid) -> Aggregate {
     }
 }
 
-pub(super) fn entries() -> [Aggregate; 66] {
+pub(super) fn entries() -> [Aggregate; 69] {
     [
         boolean(BOOL_AND, BOOLAND_STATEFUNC, BOOL_ALLTRUE, Oid(58)),
         boolean(BOOL_OR, BOOLOR_STATEFUNC, BOOL_ANYTRUE, Oid(59)),
@@ -198,6 +198,16 @@ pub(super) fn entries() -> [Aggregate; 66] {
         extremum(MAX_OID8, OID8_LARGER, Oid::OID8, Oid(6446)),
         extremum(MAX_XID8, XID8_LARGER, Oid::XID8, Oid(5074)),
         extremum(MAX_BYTEA, BYTEA_LARGER, Oid::BYTEA, Oid(1959)),
+        extremum(MIN_ANYARRAY, ARRAY_SMALLER, Oid::ANYARRAY, Oid(1072)),
+        extremum(MAX_ANYARRAY, ARRAY_LARGER, Oid::ANYARRAY, Oid(1073)),
+        Aggregate {
+            aggfinalfn: ARRAY_AGG_ARRAY_FINALFN,
+            aggfinalextra: 1,
+            aggserialfn: ARRAY_AGG_ARRAY_SERIALIZE,
+            aggdeserialfn: ARRAY_AGG_ARRAY_DESERIALIZE,
+            aggtransspace: -1,
+            ..ordinary(ARRAY_AGG_ARRAY, ARRAY_AGG_ARRAY_TRANSFN, ARRAY_AGG_ARRAY_COMBINE, Oid::INTERNAL)
+        },
         Aggregate {
             aggfinalfn: ARRAY_AGG_FINALFN,
             aggfinalextra: 1,

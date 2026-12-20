@@ -54,6 +54,38 @@ pub fn diagnostic_value(value: &ScalarValue, source: Oid) -> Result<String, Erro
     Ok(result)
 }
 
+/// Both array_agg and ARRAY(subquery) add a leading dimension when
+/// their input rows are arrays. Keep vector types as scalar elements.
+pub fn collect_array(items: Vec<Option<String>>, ty: Oid) -> Result<ScalarValue, Error> {
+    use sql_error::{Diagnostic, SqlState};
+    use sql_types::postgres::ArrayDimension;
+    if !ty.is_true_array() || items.is_empty() {
+        return Ok(text_array(items));
+    }
+    let error = |state, message: &'static str| Error::Function(Box::new(Diagnostic::error(state, message)));
+    let rows = i32::try_from(items.len()).map_err(|_| Error::ProgramLimit)?;
+    let mut dimensions = Vec::new();
+    let mut elements = Vec::new();
+    for item in items {
+        let raw = item.ok_or_else(|| error(SqlState::NULL_VALUE_NOT_ALLOWED, "cannot accumulate null arrays"))?;
+        let part = Array::parse(&raw, ty).ok_or(Error::InvalidText)?;
+        if part.dimensions.is_empty() {
+            return Err(error(SqlState::ARRAY_SUBSCRIPT_ERROR, "cannot accumulate empty arrays"));
+        }
+        if dimensions.is_empty() {
+            if part.dimensions.len() >= Array::MAX_DIMENSIONS {
+                return Err(error(SqlState::PROGRAM_LIMIT_EXCEEDED, "number of array dimensions (7) exceeds the maximum allowed (6)"));
+            }
+            dimensions.push(ArrayDimension { lower: 1, len: rows });
+            dimensions.extend(part.dimensions);
+        } else if dimensions[1..] != part.dimensions {
+            return Err(error(SqlState::ARRAY_SUBSCRIPT_ERROR, "cannot accumulate arrays of different dimensionality"));
+        }
+        elements.extend(part.elements);
+    }
+    Ok(text(Array { dimensions, elements }.to_string()))
+}
+
 pub fn text_array(elements: Vec<Option<String>>) -> ScalarValue {
     text(Array::vector(1, elements).to_string())
 }

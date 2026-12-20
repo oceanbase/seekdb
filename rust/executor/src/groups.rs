@@ -466,7 +466,11 @@ impl Group {
                     row.push(scalar::postgres_input(out, Oid::JSONB, -1)?);
                     continue;
                 }
-                State::Array { array, .. } => { row.push(scalar::text_array(array.items)); continue; },
+                State::Array { array, .. } => {
+                    let AggregateExpr::ArrayAgg { element, .. } = expr else { return Err(Error::InvalidProgram) };
+                    row.push(scalar::collect_array(array.items, *element)?);
+                    continue;
+                }
                 State::Text(bytes)=>{row.push(ScalarValue::binary(bytes.into()));continue;},
             };
             let value = match expr {

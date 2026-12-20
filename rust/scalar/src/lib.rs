@@ -27,7 +27,7 @@ use sql_types::postgres::routines::SessionFunction;
 mod postgres;
 mod subscript;
 pub mod record;
-pub use postgres::{assign_array, type_output, diagnostic_value, input as postgres_input, render as postgres_text, text_array};
+pub use postgres::{collect_array, assign_array, type_output, diagnostic_value, input as postgres_input, render as postgres_text, text_array};
 mod state;
 pub use state::ExpressionState;
 mod diagnostic;

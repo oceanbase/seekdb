@@ -1220,8 +1220,8 @@ fn evaluate_probe<R: StatementReader>(
         }
         Ok(())
     })?;
-    Ok(if matches!(probe.kind, ProbeKind::Array(_)) {
-        scalar::text_array(elements)
+    Ok(if let ProbeKind::Array(ty) = probe.kind {
+        scalar::collect_array(elements, ty)?
     } else {
         result.unwrap_or(ScalarValue::NULL)
     })
