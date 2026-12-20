@@ -806,7 +806,29 @@ fn generate_input<'sql, C: PlanCatalog>(
         // The child receives the completed FROM prefix, just like a scalar
         // subquery. Bind it before evaluating local filters and aggregates.
         let mut parameters = Default::default();
-        let (source, slots, origins) = join_inputs(node, parents, &mut Vec::new(), catalog, &mut parameters)?;
+        let count_only = matches!(&node, LogicalPlan::Scan { table, lock: None, .. }
+            if table.sampling.is_none() && table.index_hints.is_none())
+            && catalog.index_scans_enabled() && spec.order.is_empty() && spec.filter.is_empty()
+            && spec.group_keys.is_empty() && spec.group_sets.is_empty() && spec.having.is_empty()
+            && spec.projection.iter().all(|t| matches!(t.expression, query::Expr::OuterColumn { .. }));
+        let (mut source, slots, origins) = join_inputs(node, parents, &mut Vec::new(), catalog, &mut parameters)?;
+        // A lateral projection of only outer values needs the multiplicity
+        // of the inner relation, including NULLs and duplicate keys.
+        if count_only {
+            if let PhysicalNode::Scan { table, access } = &mut source {
+                if let Some(index) = catalog.covering_index(table, &[], &[])? {
+                    *access = ScanAccess::Secondary {
+                        index: index.storage,
+                        key: executor::plan::IndexSearch::Tuple(executor::plan::TupleSearch {
+                            heap: None, comparison: query::Comparison::Eq, bound: Vec::new(), bitmap: false,
+                        }),
+                    };
+                    source = PhysicalNode::Projection {
+                        input: Box::new(source), expressions: executor::plan::Projection::Prefix(0),
+                    };
+                }
+            }
+        }
         let lowering = Lowering::correlated(parents, &slots);
         let root = PhysicalNode::BindOuter { input: Box::new(source) };
         let mut plan = lower::project_query(spec, lowering, root, limit)?;

@@ -31,6 +31,7 @@ enum Source {
     Filtered { alias: String, child: Box<Labels> },
     Result,
     Convert(Box<Labels>),
+    Lateral(Range, Box<Labels>),
     Empty(String),
     Set(Vec<Labels>),
 }
@@ -41,6 +42,35 @@ impl Labels {
         query: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
+        if let [outer, RangeTableEntry::Derived { query: child, lateral: true, .. }] = query.relations.as_slice() {
+            let query::Source::Join { kind: query::JoinKind::Left, conditions, .. } = query.sources.single_root()? else {
+                return None;
+            };
+            if verbose || !query.filter.is_empty() || !conditions.iter().all(|p|
+                matches!(p, query::Predicate::Truth(query::Expr::Boolean(true))))
+            {
+                return None;
+            }
+            let set = child.set.as_ref()?;
+            if set.operator != sql_types::query::SetOperator::UnionAll { return None; }
+            let query::SetInput::Compound(branches) = &set.input else { return None };
+            let mut inputs = Vec::new();
+            for branch in branches {
+                let q = &branch.query;
+                if branch.execution != query::SetBranchExecution::Read || !q.filter.is_empty() { return None; }
+                let source = match q.relations.as_slice() {
+                    [entry] => Source::Table(Range::new(entry)?, Vec::new()),
+                    [] if q.set.is_none() => Source::Result,
+                    _ => return None,
+                };
+                inputs.push(Self { verbose, source, filters: Vec::new(), targets: Vec::new() });
+            }
+            let child = Self { verbose, source: Source::Set(inputs), targets: Vec::new(), filters: Vec::new() };
+            return Some(Self {
+                verbose, targets: Vec::new(), filters: Vec::new(),
+                source: Source::Lateral(Range::new(outer)?, Box::new(child)),
+            });
+        }
         // A simple SELECT * may keep a filter above a set operation when
         // one of its projections is volatile or returns a set of rows.
         if let [RangeTableEntry::Derived {
@@ -449,6 +479,15 @@ impl Labels {
             }
         };
         match node {
+            Node::BindOuter { input } => self.node(access, input, depth, lines),
+            Node::Join { outer, inner: plan::Inner::Query(inner), condition, method: plan::JoinMethod::NestedLoop { .. } }
+                if condition.lateral && matches!(condition.output, plan::JoinOutput::PreserveLeft { .. }) =>
+            {
+                let Source::Lateral(range, child) = &self.source else { return None };
+                lines.push(format!("{prefix}Nested Loop Left Join"));
+                lines.push(format!("{pad}  ->  {}", range.path(access, outer, self.verbose)?));
+                child.node(access, &inner.root, depth + 1, lines)
+            }
             Node::Values { rows } if rows.is_empty() => {
                 let Source::Empty(replaces) = &self.source else {
                     return None;
