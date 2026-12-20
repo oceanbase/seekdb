@@ -877,7 +877,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn alias(&self, levels: usize, index: usize) -> Result<Option<String>> {
         let q = self.scope(levels)?;
         if let Some(qualified) = self.plan_aliases {
-            return qualified.then(|| display_name(q.relations[index].visible_name(), true)).transpose();
+            return (qualified || levels > 0).then(|| display_name(q.relations[index].visible_name(), true)).transpose();
         }
         if self.pretty {
             return (q.relations.len() > 1 || self.scopes.len() > 1
@@ -1604,7 +1604,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         match proc.proname.as_str() {
                             "current_user" | "session_user" | "user" | "system_user" | "current_role"
                             | "current_catalog" | "current_schema" | "current_date" | "current_time" | "localtime"
-                                if self.pretty && operands.is_empty() => proc.proname.to_ascii_uppercase(),
+                                if (self.pretty || self.plan_aliases.is_some()) && operands.is_empty() => proc.proname.to_ascii_uppercase(),
                             "current_time" | "localtime" => format!("{}({})", proc.proname.to_ascii_uppercase(), self.args(operands)?),
                             "pg_collation_for" => format!("COLLATION FOR ({})", self.args(operands)?),
                             "current_user" | "session_user" => proc.proname,

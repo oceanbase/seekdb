@@ -30,7 +30,7 @@ pub(super) struct Range {
 }
 
 impl Range {
-    fn new(entry: &RangeTableEntry<'_>) -> Option<Self> {
+    pub(super) fn new(entry: &RangeTableEntry<'_>) -> Option<Self> {
         let RangeTableEntry::Table(table) = entry else {
             return None;
         };
@@ -40,11 +40,11 @@ impl Range {
         })
     }
 
-    fn scan(&self, access: &Access<'_>, binding: &BindingId, verbose: bool) -> Option<String> {
+    pub(super) fn scan(&self, access: &Access<'_>, binding: &BindingId, verbose: bool) -> Option<String> {
         Some(format!("Seq Scan on {}", self.relation(access, binding, verbose)?))
     }
 
-    fn relation(&self, access: &Access<'_>, binding: &BindingId, verbose: bool) -> Option<String> {
+    pub(super) fn relation(&self, access: &Access<'_>, binding: &BindingId, verbose: bool) -> Option<String> {
         let binding = access.binding(binding).ok()?;
         let mut leaves = binding.leaves();
         let (_, leaf) = leaves.next()?;

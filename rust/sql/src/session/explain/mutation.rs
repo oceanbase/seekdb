@@ -16,6 +16,8 @@
 //! target, its OLD scan and any rule actions distinct: they may name the
 //! same physical relation with different range aliases.
 mod membership;
+mod assignment;
+pub(in crate::session) use assignment::Assignment;
 
 use super::{Access, Parameters, QueryRows, system_view};
 use crate::{WriteKind, session::write::WritePlan, write::WriteView};
@@ -409,6 +411,11 @@ pub(super) fn describe(
         && target.delete_key.is_some()
     {
         return super::describe_delete(access, query, types);
+    }
+    if let (Some(assignment), Some(input)) = (&plan.assignment, &plan.source) {
+        if let Some(tree) = assignment.render(access, input.root(), command, verbose) {
+            return Ok(tree.rows());
+        }
     }
     let label = relation(&table, verbose);
     let name = quote(table.name.clone());

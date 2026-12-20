@@ -41,6 +41,8 @@ use conflict::Conflict;
 /// feed separate internal slots of the target's assignment plan.
 pub(super) struct WritePlan {
     pub(super) join: Option<super::explain::mutation::Join>,
+    pub(super) assignment: Option<Box<super::explain::mutation::Assignment>>,
+    startup: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
     pub(super) target: crate::CompiledWrite<crate::rows::BindingId>,
     pub(super) source: Option<super::ReadPlan>,
     actions: Vec<WritePlan>,
@@ -426,7 +428,7 @@ impl WritePlan {
             // Bind against each physical layout before writing anything. Child
             // columns need not share the parent's IDs, order, or primary key.
             let children = Self::compile_children(access, &root, family, write, types, false)?;
-            return Ok(Self { join: None, target: root, conflict: None, returning: None, actions: Vec::new(), matched: None, key_width: 0, source: None, children });
+            return Ok(Self { join: None, assignment: None, startup: Vec::new(), target: root, conflict: None, returning: None, actions: Vec::new(), matched: None, key_width: 0, source: None, children });
         }
         Self::insert_query(access, write, types, None)
     }
@@ -600,8 +602,28 @@ impl WritePlan {
         let join = if input.settings.explain_write {
             super::explain::mutation::Join::capture(access, resolver, &analyzed.query, &target, missing_source)
         } else { None };
+        // Stable conjuncts independent of the joined row guard the whole
+        // source. A false or unknown result must not open its subplans.
+        let mut startup = Vec::new();
+        let mut conditions = Vec::new();
+        if key_width > 0 {
+            analyzed.query.filter.retain(|predicate| {
+                let expr = query::Expr::Predicate(Box::new(predicate.clone()));
+                if expr.depends_on_row() || expr.references_outer() || expr.uses_parameter()
+                    || expr.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable) {
+                    return true;
+                }
+                let Ok(test) = codegen::row_expression(&expr, &[]) else { return true };
+                startup.push(test);
+                if input.settings.explain_write { conditions.push(expr); }
+                false
+            });
+        }
+        let assignment = if input.settings.explain_write && key_width > 0 {
+            super::explain::mutation::Assignment::capture(resolver, &analyzed.query, &conditions)
+        } else { None };
         let source = analyzed.plan(resolver)?;
-        Ok(Self {join, target, conflict: None, returning, actions: Vec::new(), matched: None, key_width, source: Some(source), children: Vec::new()})
+        Ok(Self {join, assignment, startup, target, conflict: None, returning, actions: Vec::new(), matched: None, key_width, source: Some(source), children: Vec::new()})
     }
 
     pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
@@ -633,6 +655,7 @@ impl WritePlan {
     ) -> error::Result<std::collections::BTreeMap<catalog::Oid, Vec<Vec<ScalarValue>>>> {
         let source = self.source.as_ref().ok_or_else(sql_error::invalid_row)?;
         let mut routed = std::collections::BTreeMap::<catalog::Oid, Vec<Vec<ScalarValue>>>::new();
+        if !self.opens_source(parameters, eval)? { return Ok(routed); }
         let mut seen = std::collections::HashSet::new();
         // Drain the join against its statement snapshot before
         // modifying any family member, including self joins.
@@ -683,6 +706,12 @@ impl WritePlan {
         })
     }
 
+    fn opens_source(&self, params: &[ScalarValue], eval: scalar::EvalContext<'_>) -> error::Result<bool> {
+        Ok(self.startup.is_empty() || scalar::matches_filter(
+            &self.startup, &values::Row::from_values(Vec::new()), params, eval,
+        )?)
+    }
+
     /// A rule action uses the original query inputs, including joins.
     /// Keep source iteration and duplicate-target handling in one place.
     fn for_inputs(
@@ -703,6 +732,7 @@ impl WritePlan {
         let Some(source) = &self.source else {
             return apply(parameters).map(|counts| self.target.affected(counts));
         };
+        if !self.opens_source(parameters, eval)? { return Ok(0); }
         // A join can emit the same target more than once. Finish the scan
         // before changing its inputs, including for self joins.
         let mut seen = std::collections::HashSet::new();

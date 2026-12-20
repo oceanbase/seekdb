@@ -1,0 +1,56 @@
+QUERY PLAN
+Update on public.paired t
+  ->  Result
+        Output: (SubPlan multiexpr_1).col1, (SubPlan multiexpr_1).col2, (rescan SubPlan multiexpr_1), t.ctid
+        One-Time Filter: (CURRENT_USER = SESSION_USER)
+        ->  Seq Scan on public.paired t
+              Output: t.a, t.ctid
+        SubPlan multiexpr_1
+          ->  Seq Scan on public.paired s
+                Output: s.b, s.a
+                Filter: (s.a = t.a)
+QUERY PLAN
+Update on public.paired tgt
+  ->  Seq Scan on public.paired tgt
+        Output: (SubPlan multiexpr_1).col1, (SubPlan multiexpr_1).col2, (rescan SubPlan multiexpr_1), tgt.ctid
+        SubPlan multiexpr_1
+          ->  Seq Scan on public.paired src
+                Output: src.a, src.c
+                Filter: (src.b = tgt.b)
+QUERY PLAN
+Update on paired t
+  ->  Result
+        One-Time Filter: (CURRENT_USER = SESSION_USER)
+        ->  Seq Scan on paired t
+        SubPlan multiexpr_1
+          ->  Seq Scan on paired s
+                Filter: (a = t.a)
+QUERY PLAN
+Update on public.paired t
+  ->  Seq Scan on public.paired t
+        Output: (SubPlan multiexpr_1).col1, (SubPlan multiexpr_1).col2, (rescan SubPlan multiexpr_1), t.ctid
+        Filter: (t.b > 0)
+        SubPlan multiexpr_1
+          ->  Seq Scan on public.paired s
+                Output: s.b, s.a
+                Filter: (s.a = t.a)
+a	b	c
+1	1	abc
+2	2	def
+is_called
+f
+currval
+3
+k	v	x
+1	5	1
+2	0	0
+3	5	3
+k	v	x
+1	5	1
+2	0	0
+3	5	3
+currval
+1
+a	b
+1	1
+2	1
