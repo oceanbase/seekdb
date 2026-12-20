@@ -476,6 +476,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
     let mut order_filters = Some(Vec::new());
     let mut filter_count = 0;
     let mut distinct_order = None;
+    let mut transitions: Vec<(&query::Aggregate, usize)> = Vec::new();
     for (idx,target) in targets.into_iter().enumerate() {
         let descriptor=if grouped.is_some(){output_column(target)?}else{output[idx].clone()};
         let mut condition = None;
@@ -561,6 +562,24 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         .collect::<Result<Vec<_>,LoweringError>>()?;
                     let key = (proc.oid,types,false);
                     let program = query.user_aggregates.get(&key).ok_or(LoweringError::Unsupported)?.clone();
+                    // Final functions receive a read-only state. Share only if
+                    // both calls feed the same inputs in the same order.
+                    if !target.is_volatile() {
+                        let shared = transitions.iter().find(|(prev, index)| {
+                            let Some(AggregateExpr::User { program: prior, .. }) = aggregates.get(*index) else {
+                                return false;
+                            };
+                            program.step_oid == prior.step_oid && program.state_oid == prior.state_oid
+                                && program.initial == prior.initial && aggregate.arguments == prev.arguments
+                                && aggregate.order == prev.order && aggregate.filter == prev.filter
+                                && aggregate.distinct == prev.distinct
+                        });
+                        if let Some(&(_, source)) = shared {
+                            aggregates.push(AggregateExpr::SharedFinal { source, program });
+                            continue;
+                        }
+                        transitions.push((aggregate, aggregates.len()));
+                    }
                     let filter = if let Some(test) = &aggregate.filter {
                         let slot = scalar::InputSlot(slots.len());
                         let expr = lowering.expression(test)?;

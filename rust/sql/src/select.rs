@@ -1009,6 +1009,8 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         let mut args = vec![state.clone()];
         args.extend_from_slice(inputs);
         Ok(std::sync::Arc::new(executor::plan::Transition {
+            step_oid: def.step,
+            state_oid: state.oid(),
             arity: inputs.len(),
             step: program(def.step, &args)?,
             strict: self.resolver.routine_strict(def.step)?,

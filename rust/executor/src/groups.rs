@@ -392,6 +392,7 @@ impl Group {
         for (index,(expr, state)) in expressions.iter().zip(&mut self.states).enumerate() {
             if retained.get(index) == Some(&true) {continue;}
             let value = match expr {
+                AggregateExpr::SharedFinal { .. } => continue,
                 AggregateExpr::OrderedSet(call) => {
                     if let Some(test) = call.filter {
                         if row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)? != scalar::Truth::True {
@@ -676,22 +677,29 @@ impl Group {
         self.emit_with_context(keys,expressions,None)
     }
 
-    fn emit_with_context(self, keys: &[SortKey], expressions:&[AggregateExpr], eval:Option<scalar::EvalContext<'_>>)->Result<Vec<ScalarValue>,Error> {
+    fn emit_with_context(mut self, keys: &[SortKey], expressions:&[AggregateExpr], eval:Option<scalar::EvalContext<'_>>)->Result<Vec<ScalarValue>,Error> {
         let mut row = Vec::with_capacity(expressions.len());
-        for (expr, state) in expressions.iter().zip(self.states) {
+        for (index, expr) in expressions.iter().enumerate() {
             let expr = match expr {
                 AggregateExpr::Ordered {call, ..} => call.as_ref(),
                 other => other,
             };
-            if let AggregateExpr::User {program,..} = expr {
-                let acc=match state {
-                    State::User(acc)=>acc,
-                    State::Empty=>transition::Accumulator::new(program),
-                    _=>return Err(Error::InvalidProgram),
+            let user = match expr {
+                AggregateExpr::User { program, .. } => Some((index, program)),
+                AggregateExpr::SharedFinal { source, program } if *source < index => Some((*source, program)),
+                _ => None,
+            };
+            if let Some((source, program)) = user {
+                let eval = eval.ok_or(Error::InvalidProgram)?;
+                let value = match self.states.get(source) {
+                    Some(State::User(acc)) => acc.finish(program, eval)?,
+                    Some(State::Empty) => transition::Accumulator::new(program).finish(program, eval)?,
+                    _ => return Err(Error::InvalidProgram),
                 };
-                row.push(acc.finish(program,eval.ok_or(Error::InvalidProgram)?)?);
+                row.push(value);
                 continue;
             }
+            let state = std::mem::take(self.states.get_mut(index).ok_or(Error::InvalidProgram)?);
             if let AggregateExpr::Call(call) = expr {
                 let state = match state {
                     State::Empty => call.initial(),
@@ -719,7 +727,7 @@ impl Group {
                 State::Text(bytes)=>{row.push(ScalarValue::binary(bytes.into()));continue;},
             };
             let value = match expr {
-                AggregateExpr::Call(_) | AggregateExpr::OrderedSet(_) | AggregateExpr::User {..} => return Err(Error::InvalidProgram),
+                AggregateExpr::Call(_) | AggregateExpr::OrderedSet(_) | AggregateExpr::SharedFinal {..} | AggregateExpr::User {..} => return Err(Error::InvalidProgram),
                 AggregateExpr::PartialString { .. } | AggregateExpr::PartialArray { .. }
                 | AggregateExpr::CombineString(_) | AggregateExpr::CombineArray { .. }
                 | AggregateExpr::NumericSum(_) | AggregateExpr::JsonAgg { .. }|AggregateExpr::ArrayAgg{..}|AggregateExpr::StringAgg{..}|AggregateExpr::Extremum{..}=>ScalarValue::NULL,

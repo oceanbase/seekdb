@@ -155,6 +155,8 @@ pub use aggregate::AggregateCall;
 
 #[derive(Debug)]
 pub struct Transition {
+    pub step_oid: sql_types::Oid,
+    pub state_oid: sql_types::Oid,
     /// Number of contiguous argument slots before prepending the state.
     pub arity: usize,
     pub step: Arc<PhysicalExpr>,
@@ -188,6 +190,11 @@ pub enum AggregateExpr {
         keys: Vec<SortKey>,
         filter: Option<InputSlot>,
         layout: RowLayout,
+    },
+    /// Read an earlier user transition without advancing it a second time.
+    SharedFinal {
+        source: usize,
+        program: Arc<Transition>,
     },
     User {
         program: Arc<Transition>,
