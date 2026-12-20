@@ -70,7 +70,7 @@ impl<'sql> WindowSpecInput<'sql> {
         let Some(specification) = self.bind(None, true, scope, context, location, catalog)? else {
             return Ok(None);
         };
-        let return_type = if routine.result == sql_types::Oid::ANYELEMENT {
+        let return_type = if matches!(routine.result, sql_types::Oid::ANYELEMENT | sql_types::Oid::ANYCOMPATIBLE) {
             arguments.first().and_then(Expr::sql_type).ok_or_else(sql_error::unsupported)?
         } else {
             routine.result.sql_type()

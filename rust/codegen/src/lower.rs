@@ -242,7 +242,7 @@ fn sum_expression(
 struct WindowGroup<'a> {
     partition: &'a [Expr],
     order: &'a [SortKey],
-    rows: Vec<(scalar::InputSlot, Option<&'a Expr>)>,
+    rows: Vec<(scalar::InputSlot, &'a query::Window)>,
     aggregates: Vec<(scalar::InputSlot, &'a query::Window)>,
 }
 
@@ -350,7 +350,12 @@ pub(super) fn project_with_probes<'sql, T, I>(
         let mut condition = None;
         let (expression,column) = match target {
             Expr::Window(expression) => {
-                if expression.frame_written {
+                use sql_types::postgres::builtins::procedure as proc;
+                let positional = matches!(expression.function.oid,
+                    proc::ROW_NUMBER | proc::RANK | proc::DENSE_RANK | proc::PERCENT_RANK |
+                    proc::CUME_DIST | proc::NTILE | proc::LAG | proc::LAG_OFFSET | proc::LAG_DEFAULT |
+                    proc::LEAD | proc::LEAD_OFFSET | proc::LEAD_DEFAULT);
+                if expression.frame_written && !positional {
                     return Err(LoweringError::Unsupported);
                 }
                 let spec = &expression.specification;
@@ -364,14 +369,10 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         windows.len() - 1
                     });
                 let group = &mut windows[index];
-                match expression.function.oid {
-                    sql_types::postgres::builtins::procedure::ROW_NUMBER if expression.arguments.is_empty() => {
-                        group.rows.push((slot, None));
-                    }
-                    sql_types::postgres::builtins::procedure::LAG if expression.arguments.len() == 1 => {
-                        group.rows.push((slot, expression.arguments.first()));
-                    }
-                    _ => group.aggregates.push((slot, expression)),
+                if positional || matches!(expression.function.oid, proc::FIRST_VALUE | proc::LAST_VALUE | proc::NTH_VALUE) {
+                    group.rows.push((slot, expression));
+                } else {
+                    group.aggregates.push((slot, expression));
                 }
                 // The window operator fills this output slot after sorting.
                 slots.push(scalar::PhysicalExpr::constant(
@@ -663,11 +664,31 @@ pub(super) fn project_with_probes<'sql, T, I>(
             keys.push(compile_key(&order.expression, order.descending, order.nulls_first)?);
         }
         let mut rows = Vec::with_capacity(group.rows.len());
-        for (slot, argument) in group.rows {
+        for (slot, window) in group.rows {
             use executor::plan::WindowValue;
-            let operation = match argument {
-                Some(value) => WindowValue::Lag(compile_key(value, false, false)?.slot),
-                None => WindowValue::RowNumber,
+            use sql_types::postgres::builtins::procedure as proc;
+            let mut args = window.arguments.iter().map(|arg| compile_key(arg, false, false).map(|key| key.slot));
+            let mut required = || args.next().ok_or(LoweringError::Unsupported)?;
+            let operation = match window.function.oid {
+                proc::ROW_NUMBER => WindowValue::RowNumber,
+                proc::RANK => WindowValue::Rank,
+                proc::DENSE_RANK => WindowValue::DenseRank,
+                proc::PERCENT_RANK => WindowValue::PercentRank,
+                proc::CUME_DIST => WindowValue::CumeDist,
+                proc::NTILE => WindowValue::Ntile(required()?),
+                proc::FIRST_VALUE => WindowValue::First(required()?),
+                proc::LAST_VALUE => WindowValue::Last(required()?),
+                proc::NTH_VALUE => WindowValue::Nth(required()?, required()?),
+                proc::LAG => WindowValue::Lag(required()?),
+                oid @ (proc::LEAD | proc::LEAD_OFFSET | proc::LEAD_DEFAULT | proc::LAG_OFFSET | proc::LAG_DEFAULT) => {
+                    WindowValue::Offset {
+                        value: required()?,
+                        offset: args.next().transpose()?,
+                        default: args.next().transpose()?,
+                        lead: matches!(oid, proc::LEAD | proc::LEAD_OFFSET | proc::LEAD_DEFAULT),
+                    }
+                }
+                _ => return Err(LoweringError::Unsupported),
             };
             rows.push((slot, operation));
         }
@@ -849,7 +870,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 root = PhysicalNode::WindowAggregates {
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
-                    partition: partition.clone(), peers,
+                    partition: partition.clone(), peers: peers.clone(),
                     expressions, outputs,
                 };
             }
@@ -857,7 +878,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 root = PhysicalNode::WindowRows {
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
-                    partition,
+                    partition, peers,
                     outputs: rows,
                 };
             }

@@ -256,7 +256,10 @@ pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
     })
 }
 
-pub(super) fn window_rows<E: From<Error> + From<MemoryLimit>>(
+mod window;
+pub(super) use window::window_rows;
+
+fn streaming_rows<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
     keys: &[SortKey],
     layout: &RowLayout,
@@ -301,6 +304,7 @@ pub(super) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                         let current = row.get(source.0).ok_or(Error::MissingInput)?;
                         std::mem::replace(previous_value, current.clone())
                     }
+                    _ => return Err(Error::InvalidProgram.into()),
                 };
                 *row.get_mut(output.0).ok_or(Error::MissingInput)? = value;
             }

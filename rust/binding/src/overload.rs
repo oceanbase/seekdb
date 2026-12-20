@@ -1647,6 +1647,12 @@ fn apply_signature(
             .iter()
             .zip(inputs)
             .find_map(|(arg, input)| if *arg == Oid::ANYARRAY { *input } else { None });
+    let mut values = values;
+    if proc.result == Oid::ANYCOMPATIBLE {
+        let args = values.iter_mut().enumerate().filter_map(|(i, arg)|
+            (proc.argument_type(i) == Oid::ANYCOMPATIBLE).then_some(arg));
+        common(catalog, args, proc.name)?;
+    }
     let compatible = if proc.args.contains(&Oid::ANYCOMPATIBLEARRAY) {
         resolve::compatible_array(catalog, proc.args, inputs)?.ok_or_else(sql_error::unsupported)?
     } else { Oid::INVALID };
@@ -1671,6 +1677,9 @@ fn apply_signature(
         Oid::ANYELEMENT if proc.args.first() == Some(&Oid::ANYELEMENT) => inputs[0].unwrap_or(Oid::UNKNOWN),
         Oid::ANYELEMENT => inputs[0].and_then(Oid::array_element).ok_or_else(sql_error::unsupported)?,
         Oid::ANYCOMPATIBLEARRAY => compatible,
+        Oid::ANYCOMPATIBLE => values.iter().enumerate().find_map(|(i, arg)|
+            (proc.argument_type(i) == Oid::ANYCOMPATIBLE).then(|| arg.sql_type().map(|ty| ty.oid())).flatten()
+        ).ok_or_else(sql_error::unsupported)?,
         ty => ty,
     };
     let result_type = if proc.result == Oid::ANYELEMENT && matches!(proc.implementation,
@@ -1694,7 +1703,9 @@ fn apply_signature(
     let mut arguments: Vec<_> = values.into_iter().enumerate()
         .map(|(i, value)| {
             let target = &proc.argument_type(i);
-            if *target == Oid::ANYCOMPATIBLE {
+            if *target == Oid::ANYCOMPATIBLE && proc.result == Oid::ANYCOMPATIBLE {
+                Ok(value)
+            } else if *target == Oid::ANYCOMPATIBLE {
                 let element = compatible.array_element().ok_or_else(sql_error::unsupported)?;
                 coerce(catalog, value, element.sql_type(), Coercion::Implicit)
             } else if *target == Oid::ANYCOMPATIBLEARRAY {

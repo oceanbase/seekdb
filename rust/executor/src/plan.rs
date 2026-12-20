@@ -457,7 +457,16 @@ pub struct RowMark {
 #[derive(Clone, Copy, Debug)]
 pub enum WindowValue {
     RowNumber,
+    Rank,
+    DenseRank,
+    PercentRank,
+    CumeDist,
+    Ntile(InputSlot),
     Lag(InputSlot),
+    Offset { value: InputSlot, offset: Option<InputSlot>, default: Option<InputSlot>, lead: bool },
+    First(InputSlot),
+    Last(InputSlot),
+    Nth(InputSlot, InputSlot),
 }
 
 pub enum PhysicalNode<T, I> {
@@ -518,6 +527,7 @@ pub enum PhysicalNode<T, I> {
         input: Box<Self>,
         input_layout: Arc<RowLayout>,
         partition: Vec<SortKey>,
+        peers: Vec<SortKey>,
         outputs: Vec<(InputSlot, WindowValue)>,
     },
     LockRows { input: Box<Self>, marks: Box<[RowMark]>, policy: LockPolicy },
