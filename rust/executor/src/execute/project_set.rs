@@ -63,14 +63,13 @@ impl Expansion {
                 produced = true;
             }
         }
-        if !produced {
-            return Ok(None);
-        }
+        // PostgreSQL evaluates scalar targets on every expansion attempt,
+        // including the call that discovers that all sets are exhausted.
         for (slot, expr) in targets.iter().enumerate() {
             if !expr.returns_set() {
                 row[slot] = expr.evaluate_with_values(&self.input, params, eval)?;
             }
         }
-        Ok(Some(row))
+        Ok(produced.then_some(row))
     }
 }

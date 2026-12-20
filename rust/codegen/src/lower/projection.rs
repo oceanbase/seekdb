@@ -29,7 +29,7 @@ pub(super) fn defer_outputs(
     columns: &mut Vec<ColumnDesc>,
     output: &[ColumnDesc],
     delayed: Vec<usize>,
-) -> Result<Projection, Error> {
+) -> Result<Vec<Arc<PhysicalExpr>>, Error> {
     fn rebase(
         expression: Arc<PhysicalExpr>,
         slots: &mut Vec<Arc<PhysicalExpr>>,
@@ -57,7 +57,7 @@ pub(super) fn defer_outputs(
         let expression = std::mem::replace(&mut slots[index], placeholder);
         targets[index] = rebase(expression, slots, columns)?;
     }
-    share_projection(targets, output)
+    Ok(targets)
 }
 
 /// Each child was already interned using its own operation and inputs.

@@ -714,12 +714,20 @@ pub(super) fn project_with_probes<'sql, T, I>(
         has_hidden_columns = true;
         (marks.into_boxed_slice(), policy)
     });
+    // Expand all set targets together. A set that provides a sort key
+    // forces the expansion below Sort; otherwise sort the input rows first.
+    let expand = slots.iter().any(|expr| expr.returns_set());
+    let late_set = expand && query.input_order.len() < query.order.len()
+        && window_plans.is_empty() && slots.iter().enumerate().all(|(i, expr)| {
+            !expr.returns_set() || query.final_outputs.contains(&i)
+        });
     let deferred = if !query.final_outputs.is_empty() && grouped.is_none() && lock.is_none()
-        && !slots.iter().any(|expr| expr.returns_set()) {
-        Some(projection::defer_outputs(&mut slots, &mut columns, &output, query.final_outputs)?)
+        && (!expand || late_set) {
+        let layout = if window_plans.is_empty() { columns.clone() } else { output.clone() };
+        let targets = projection::defer_outputs(&mut slots, &mut columns, &layout, query.final_outputs)?;
+        Some((targets, layout))
     } else { None };
     root = if slots.iter().any(|expr| expr.returns_set()) {
-        // Set functions expand after filtering and before sorting or LIMIT.
         // A record-valued set needs a composite result slot of its own.
         if !aggregates.is_empty() || !window_plans.is_empty() || lock.is_some()
             || slots.iter().any(|expr| matches!(expr.kind(),
@@ -851,11 +859,16 @@ pub(super) fn project_with_probes<'sql, T, I>(
     if let Some((marks, policy)) = lock {
         root = PhysicalNode::LockRows { input: Box::new(root), marks, policy };
     }
+    if let Some((targets, layout)) = deferred {
+        root = if late_set {
+            PhysicalNode::ProjectSet { input: Box::new(root), targets }
+        } else {
+            let expressions = share_projection(targets, &layout)?;
+            PhysicalNode::Projection { input: Box::new(root), expressions }
+        };
+    }
     root = apply_limit(root, limit);
-    if let Some(expressions) = deferred {
-        root = PhysicalNode::Projection { input: Box::new(root), expressions };
-        output = RowLayout::new(output.columns()[..visible_width].to_vec());
-    } else if has_hidden_columns {
+    if has_hidden_columns {
         if output.columns().len() > visible_width {
             output = RowLayout::new(output.columns()[..visible_width].to_vec());
         }

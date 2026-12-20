@@ -613,14 +613,15 @@ fn generate_block<'sql, C: PlanCatalog>(
         let mut target = &mut plan.plan.root;
         let ties = if let Some(order) = order {
             // Keep hidden ORDER BY columns until the peer group ends.
-            while matches!(target, PhysicalNode::Projection { input, .. }
-                if matches!(**input, PhysicalNode::Sort { .. } | PhysicalNode::LockRows { .. }))
+            if matches!(target, PhysicalNode::Projection { expressions: executor::plan::Projection::Prefix(_), .. })
             {
                 let PhysicalNode::Projection { input, .. } = target else { unreachable!() };
                 target = input;
             }
             let ordered = match &*target {
                 PhysicalNode::LockRows { input, .. } => &**input,
+                PhysicalNode::ProjectSet { input, .. } | PhysicalNode::Projection { input, .. }
+                    if matches!(**input, PhysicalNode::Sort { .. }) => &**input,
                 node => node,
             };
             if let PhysicalNode::Sort { keys, input_layout, .. } = ordered {
