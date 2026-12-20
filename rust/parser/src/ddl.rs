@@ -3083,6 +3083,7 @@ pub struct SqlBodySyntax<'a> {
     pub defaults: Vec<Option<&'a Node>>,
     pub standard: bool,
     pub atomic: bool,
+    pub source_offset: usize,
     pub outputs: Vec<(&'a [u8], &'a Node)>,
     pub replace: bool,
     pub strict: bool,
@@ -3139,6 +3140,7 @@ impl Node {
                     .map(|arg| arg.children.get(2)).collect(),
                 standard: self.children[3].value != 0,
                 atomic: self.children[3].value == 2,
+                source_offset: self.children[3].start,
                 outputs: self.children[1].children.iter().filter(|arg| arg.value == 1)
                     .map(|arg| (arg.children[1].as_text(), &arg.children[0])).collect(),
                 replace: self.value & 64 != 0,

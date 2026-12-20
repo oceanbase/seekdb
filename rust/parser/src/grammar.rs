@@ -3395,11 +3395,10 @@ peg::parser! {
                 arg
             }
 
-        // SQL routines currently support a single result projection. Capture
-        // it separately so $n belongs to the routine, not the outer command.
+        // Parse the statement separately so $n belongs to the routine.
         rule standard_sql_body() -> Node
-            = kw("begin") kw("atomic") source:$(select(0)) ";" _ kw("end") {
-                Node::new(Kind::String, vec![]).bytes(source.to_vec()).value(2)
+            = kw("begin") kw("atomic") start:position!() source:$(write_statement() / select(0)) end:position!() ";" _ kw("end") {
+                Node::new(Kind::String, vec![]).bytes(source.to_vec()).value(2).at(start,end)
             }
             / kw("return") value:$(expr(0)) {
                 Node::new(Kind::String, vec![]).bytes([b"SELECT ".as_slice(),value].concat()).value(1)

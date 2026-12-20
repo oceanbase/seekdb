@@ -243,14 +243,15 @@ impl Resolver<'_, '_> {
         let security = if p.prosecdef != 0 { "\n SECURITY DEFINER" } else { "" };
         let body = if p.prosqlbody.is_some() {
             let function = self.load_function(p.clone())?;
-            let query::FunctionBody::Expression(expr) = &function.body else {
-                return Err(Error::InvalidCatalog);
-            };
-            let value = self.render_function_expression(expr, &p.argument_names()?, function.args.len())?;
-            if function.atomic {
-                format!("BEGIN ATOMIC\n SELECT {value};\nEND")
-            } else {
-                format!("RETURN {value}")
+            match &function.body {
+                query::FunctionBody::Expression(expr) => {
+                    let value = self.render_function_expression(expr, &p.argument_names()?, function.args.len())?;
+                    if function.atomic { format!("BEGIN ATOMIC\n SELECT {value};\nEND") }
+                    else { format!("RETURN {value}") }
+                }
+                query::FunctionBody::SqlQuery { updates, .. } if !updates.is_empty() =>
+                    format!("BEGIN ATOMIC\n{};\nEND", self.atomic_statement(updates)?),
+                _ => return Err(Error::InvalidCatalog),
             }
         } else if let Some(library) = p.probin {
             let mut delimiter = String::from("$function");

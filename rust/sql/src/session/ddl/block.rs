@@ -732,6 +732,15 @@ impl Session {
         pending: Option<&mut crate::rows::DeferredChecks>,
     ) -> error::Result<ScalarValue> {
         let parsed = parse(source, self.compile_settings())?;
+        if let crate::Statement::Write(write) = parsed.classify()? {
+            if volatility != sql_types::postgres::routines::Volatility::Volatile {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                    "UPDATE is not allowed in a non-volatile function").into());
+            }
+            NestedSql::new(self, owner, control).write(pending.ok_or_else(sql_error::unsupported)?,
+                write, (Parameters::Simple, &[]))?;
+            return Ok(ScalarValue::NULL);
+        }
         let crate::Statement::Ddl(command @ crate::DdlStatement::CreateAs { .. }) = parsed.classify()? else {
             return Err(sql_error::unsupported());
         };
@@ -782,7 +791,7 @@ impl Session {
                 access
             };
             let utility = def.result.oid() == Oid::VOID && matches!(
-                parse(source.as_bytes(), self.compile_settings())?.classify()?, crate::Statement::Ddl(_));
+                parse(source.as_bytes(), self.compile_settings())?.classify()?, crate::Statement::Ddl(_) | crate::Statement::Write(_));
             self.block_depth.set(depth + 1);
             let result = if utility {
                 self.sql_utility(owner, source.as_bytes(), def.volatility, control, pending).map(Some)

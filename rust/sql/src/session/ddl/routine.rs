@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod atomic;
 use super::{table_name, Ddl, Notices, Session};
 use catalog::{FunctionDefinition, Oid, Resolver};
 use ddl::DropBehavior;
@@ -646,7 +647,8 @@ impl Session {
         let query_body = !body.language_c && !body.plpgsql && !body.returns_set && result.builtin().is_some()
             && parser::parse(body.source, crate::statement::postgres_mode(self.compile_settings()),
                 parser::ParseMode::Sql, parser::StackBounds { low: 0, high: usize::MAX }).ok().is_some_and(|p| {
-                    (result.oid() == Oid::VOID && p.root().kind() == parser::NodeKind::CreateTable)
+                    (result.oid() == Oid::VOID && (p.root().kind() == parser::NodeKind::CreateTable
+                        || (body.atomic && p.root().kind() == parser::NodeKind::Update)))
                         || p.root().as_query().is_some_and(|query| result.oid() == Oid::VOID || !query.sources().is_empty()
                         || query.projections().any(|item| item.node().contains_subquery()))
                 });
@@ -665,9 +667,21 @@ impl Session {
                 instance: &self.instance,
                 snapshot: self.instance.engine().catalog_snapshot(tx)?,
             };
+            let mut updates = Vec::new();
             if result.oid() == Oid::VOID {
                 let parsed = crate::session::parse(body.source, self.compile_settings())?;
                 match parsed.classify()? {
+                    crate::Statement::Write(write) if body.atomic && args.is_empty() => {
+                        updates = atomic::bind(&access, name, write, messages).map_err(|err| {
+                            match err.downcast::<sql_error::LocatedDiagnostic>() {
+                                Ok(mut located) => {
+                                    located.offset += body.source_offset;
+                                    located.into()
+                                }
+                                Err(err) => err,
+                            }
+                        })?;
+                    }
                     crate::Statement::Ddl(crate::DdlStatement::CreateAs { query, .. }) => {
                         // Validate without creating the target or running the source.
                         crate::session::plan_read(&access, query, binding::state::Parameters::Simple,
@@ -681,7 +695,7 @@ impl Session {
             } else {
                 self.function_query(&access, body.source, &names, &args, &result, None, None)?;
             }
-            query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new() }
+            query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new(), updates }
         } else if block {
             query::FunctionBody::Block { result: result.oid(), outputs }
         } else {
@@ -759,7 +773,7 @@ impl Session {
             if !body.plpgsql && !body.standard && !body.returns_set && result.builtin().is_some()
                 && invokes_routine(&expr)
             {
-                query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new() }
+                query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new(), updates: Vec::new() }
             } else {
                 query::FunctionBody::Expression(Box::new(expr))
             }

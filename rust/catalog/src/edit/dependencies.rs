@@ -308,6 +308,9 @@ impl CatalogEdit<'_> {
                         pending.push_back((owner, Some(label.clone())));
                         label
                     }
+                } else if row.classid == Proc::DEF.oid {
+                    if !seen.insert(edge.dependent) { continue; }
+                    format!("function {}", resolver.object_name(Oid::REGPROCEDURE, row.objid)?)
                 } else if row.classid == DefaultExpr::DEF.oid {
                     let expr = read.require::<DefaultExpr>(row.objid)?;
                     let column = ObjectAddress::column(expr.adrelid, expr.adnum)?;

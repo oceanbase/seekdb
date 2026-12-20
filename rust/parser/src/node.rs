@@ -722,6 +722,17 @@ impl Node {
             .map(|n| (n.value == 1, n.children[0].as_text(), n.start))
     }
 
+    /// Give a stored UPDATE a range table even without a RETURNING list.
+    /// Its SET targets supply the initial projection for name resolution.
+    pub fn update_scope(&self) -> Option<Self> {
+        let update = self.as_update()?;
+        let mut read = Box::<Select>::default();
+        read.from = self.children.iter().find(|n| n.kind == Kind::FromList)?
+            .children.iter().map(Self::copy_subtree).collect();
+        read.projection = update.assignments().map(|(target, _)| Self::projection(target.copy_subtree(), None)).collect();
+        Self::select(read).ok()
+    }
+
     pub fn returning_projection(&self) -> Option<(Self, Self)> {
         let items = self.children.iter().find(|n| n.kind == Kind::Returning)?;
         let target = self.children.iter().find(|n| matches!(n.kind, Kind::InsertTarget | Kind::FromList))?;

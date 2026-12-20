@@ -22,6 +22,7 @@ use query::{
 use sql_types::{postgres::builtins::procedure, query::SetOperator};
 use std::collections::BTreeMap;
 
+mod atomic;
 mod join;
 use join::JoinNames;
 
@@ -678,7 +679,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         text.push_str(&format!("::{}", self.resolver.format_type(ty.oid(), Some(ty.typmod()))?));
                     }
                 }
-                if self.pretty && (matches!(&target.expression, Expr::Collate { .. }
+                if self.pretty && !self.keep_predicate_parens && (matches!(&target.expression, Expr::Collate { .. }
                     | Expr::Call { function: Function::ArrayMember | Function::ArrayComparison { .. }, .. })
                     || matches!(&target.expression, Expr::Call { function: Function::Procedure(p), .. } if p.operator.is_some())
                     || matches!(&target.expression, Expr::Predicate(p)
@@ -946,7 +947,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn alias(&self, levels: usize, index: usize) -> Result<Option<String>> {
         let q = self.scope(levels)?;
         if index == 0 && levels == 0 {
-            if let Some(member) = self.target_member { return Ok(Some(member.to_owned())); }
+            if let Some(member) = self.target_member.filter(|_| !self.keep_predicate_parens || self.scopes.len() == 1) { return Ok(Some(member.to_owned())); }
             if self.omit_target && self.scopes.len() == 1 { return Ok(None); }
         }
         if let Some(qualified) = self.plan_aliases {

@@ -86,11 +86,28 @@ pub enum FunctionBody {
     Expression(Box<crate::Expr>),
     /// Rebind prosrc on invocation. The live result layout follows the
     /// named composite and is reconstructed from the caller's snapshot.
-    SqlQuery { result: Oid, #[serde(skip)] outputs: Vec<(String, Oid)> },
+    SqlQuery {
+        result: Oid,
+        #[serde(skip)]
+        outputs: Vec<(String, Oid)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        updates: Vec<AtomicUpdate>,
+    },
     /// A PostgreSQL V1 entry point. The link symbol is stored in prosrc.
     Native { result: Oid, library: String },
     /// The PL/pgSQL program in prosrc is parsed and bound at execution.
     Block { result: Oid, outputs: Vec<(String, Oid)> },
+}
+
+/// The encoded query stores SET values before RETURNING entries, with
+/// the target as its first range. SET destinations retain pg_attribute
+/// numbers, independent of physical slots and column renames.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtomicUpdate {
+    pub cte: Option<String>,
+    pub columns: Vec<i16>,
+    pub aliases: Vec<(bool, String)>,
+    pub query: String,
 }
 
 impl FunctionBody {

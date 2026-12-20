@@ -555,6 +555,29 @@ impl<C: Catalog> Context<'_, C> {
     fn routine_body(self, value: &mut RoutineBody, args: &[SqlType]) -> Result<References, Error<C::Error>> {
         match &mut value.result {
             FunctionBody::Expression(expr) => self.body(expr, args),
+            FunctionBody::SqlQuery { result, updates, .. } if !updates.is_empty() => {
+                if !value.atomic || *result != sql_types::Oid::VOID || !args.is_empty() {
+                    return Err(Error::InvalidDefinition);
+                }
+                let mut refs = self.references;
+                for (i, update) in updates.iter().enumerate() {
+                    let (tree, read) = decode_definition(update.query.as_bytes(), self.catalog)?;
+                    let Some(RangeTableEntry::Table(target)) = tree.relations.first() else {
+                        return Err(Error::InvalidDefinition);
+                    };
+                    if update.cte.is_some() != (i+1 < updates.len()) || update.columns.is_empty()
+                        || update.columns.len() > tree.projection.len() {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    let relation = self.catalog.relation_by_oid(target.id).map_err(Error::Catalog)?;
+                    if update.columns.iter().any(|n| *n <= 0 || !relation.attributes.contains_key(n)) {
+                        return Err(Error::StaleDefinition);
+                    }
+                    refs.merge(read);
+                    refs.relations.entry(target.id).or_default().extend(&update.columns);
+                }
+                Ok(refs)
+            }
             _ => Ok(self.references),
         }
     }

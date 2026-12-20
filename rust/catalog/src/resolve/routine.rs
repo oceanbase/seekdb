@@ -117,7 +117,11 @@ impl Resolver<'_, '_> {
         let names = proc.argument_names()?;
         let function = self.load_function(proc.clone())?;
         if matches!(function.body, query::FunctionBody::Expression(_)) { return Err(Error::InvalidCatalog); }
-        Ok((proc.prosrc, names, function))
+        let source = match &function.body {
+            query::FunctionBody::SqlQuery { updates, .. } if !updates.is_empty() => self.atomic_statement(updates)?,
+            _ => proc.prosrc,
+        };
+        Ok((source, names, function))
     }
 
     pub(crate) fn load_function(self, p: Proc) -> Result<Arc<SqlFunction>> {
@@ -188,7 +192,7 @@ impl Resolver<'_, '_> {
         }
         // Named result types follow the relation's current live attributes.
         if let query::FunctionBody::Block { result, outputs }
-            | query::FunctionBody::SqlQuery { result, outputs } = &mut body
+            | query::FunctionBody::SqlQuery { result, outputs, .. } = &mut body
         {
             if result.as_builtin().is_none() && p.proretset != 0 {
                 if !outputs.is_empty() { return Err(Error::InvalidCatalog); }
