@@ -36,6 +36,7 @@ pub struct RowLimit {
 
 pub enum ScalarProbe<'sql> {
     Rows(Box<RowProbe<'sql>>),
+    RowTest { input: Box<LogicalPlan<'sql>>, test: Box<SubqueryTest>, correlated:bool },
     Query { kind: query::SubqueryKind, input: Box<LogicalPlan<'sql>>, independent: bool },
 }
 

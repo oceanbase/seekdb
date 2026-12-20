@@ -32,7 +32,7 @@ enum Term {
     },
 }
 
-pub(super) struct Labels {
+pub(in crate::session::explain) struct Labels {
     range: Option<Range>,
     output: Vec<Term>,
     filters: Vec<Term>,

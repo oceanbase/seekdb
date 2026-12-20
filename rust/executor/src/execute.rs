@@ -611,14 +611,14 @@ fn instantiate_node<R: StatementReader>(
                     }
                     JoinMethod::RecordHash { outer, inner } =>
                         (storage.with_record_lookup::<R>(outer, *inner, control)?, None),
-                    JoinMethod::Merge { outer, inner } => {
+                    JoinMethod::Merge { keys } => {
                         let layout = storage.layout::<R>();
                         let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;
                         return crate::merge_join::execute(
                             child, || cursor.advance()?.map(|row| {
                                 row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
                             }).transpose(),
-                            (*outer, *inner), control, memory, run, condition.output,
+                            keys, control, memory, run, condition.output,
                             |row| qualify(row, condition, params, eval, reader, control, memory),
                         );
                     }
@@ -1269,6 +1269,24 @@ fn evaluate_probe<R: StatementReader>(
         while let Some(batch) = inner(NonZeroUsize::MIN)? {
             for mut right in batch {
                 control.check()?;
+                if let ProbeKind::RowTest {comparison,any}=&probe.kind {
+                    let left=context.outer.ok_or_else(R::invalid_row)?;
+                    let truth=comparison.evaluate_with_borrowed_input(|slot,ty| {
+                        let value=if slot.0<left.len() {&left[slot.0]} else {
+                            right.get(slot.0-left.len()).ok_or(scalar::Error::MissingInput)?
+                        };
+                        Ok(value.view(ty)?)
+                    },parameters,context)?.truth().map_err(scalar::Error::from)?;
+                    match truth {
+                        scalar::Truth::Unknown => result=Some(ScalarValue::NULL),
+                        t if (t==scalar::Truth::True)==*any => {
+                            result=Some(ScalarValue::bigint(i64::from(*any)));
+                            return Ok(());
+                        }
+                        _=>{}
+                    }
+                    continue;
+                }
                 let value = if let ProbeKind::Row(types) = &probe.kind {
                     if types.len() != right.len() {
                         return Err(scalar::Error::InvalidRow.into());
@@ -1288,7 +1306,9 @@ fn evaluate_probe<R: StatementReader>(
         }
         Ok(())
     })?;
-    Ok(if let ProbeKind::Array(ty) = probe.kind {
+    Ok(if let ProbeKind::RowTest{any,..}=probe.kind {
+        result.unwrap_or_else(||ScalarValue::bigint(i64::from(!any)))
+    } else if let ProbeKind::Array(ty) = probe.kind {
         scalar::collect_array(elements, ty)?
     } else {
         result.unwrap_or(ScalarValue::NULL)

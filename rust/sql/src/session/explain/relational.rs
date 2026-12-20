@@ -91,6 +91,7 @@ mod ordered;
 mod sets;
 pub(super) mod page;
 mod row_compare;
+mod membership;
 
 pub(super) enum Terms {
     RowCompare(row_compare::Labels),
@@ -136,11 +137,7 @@ pub(super) enum Terms {
         condition: String,
         filters: String,
     },
-    Membership {
-        left: Range,
-        right: Range,
-        value: String,
-    },
+    Membership(membership::Labels),
 }
 
 impl Terms {
@@ -483,18 +480,7 @@ impl Terms {
                             filters: local.join(" AND "),
                         })
                     }
-                    [
-                        Predicate::Compare {
-                            left: expr,
-                            right: Expr::Quantified { .. },
-                            ..
-                        },
-                    ] if child.filter.is_empty() => Some(Self::Membership {
-                        left,
-                        right,
-                        value: term(expr, false)?,
-                    }),
-                    _ => None,
+                    _ => membership::Labels::capture(resolver,q,child,left,right).map(Self::Membership),
                 }
             }
             _ => None,
@@ -773,32 +759,7 @@ impl Terms {
                     lines.push(format!("              Filter: {filters}"))
                 }
             }
-            Self::Membership { left, right, value } => {
-                let Node::SubqueryFilter {
-                    outer,
-                    inner,
-                    test:
-                        SubqueryTest::Quantified {
-                            membership: Some(_),
-                            any,
-                            ..
-                        },
-                    ..
-                } = node
-                else {
-                    return None;
-                };
-                let rhs = match inner {
-                    Inner::Table(t) => t,
-                    Inner::Query(p) => base(&p.root)?,
-                };
-                lines.push(left.scan(access, base(outer)?, false)?);
-                let test = format!("(ANY ({value} = (hashed SubPlan any_1).col1))");
-                let test = if *any { test } else { format!("(NOT {test})") };
-                lines.push(format!("  Filter: {test}"));
-                lines.push("  SubPlan any_1".into());
-                lines.push(format!("    ->  {}", right.scan(access, rhs, false)?));
-            }
+            Self::Membership(labels) => return labels.render(access,node),
         }
         Some(lines)
     }

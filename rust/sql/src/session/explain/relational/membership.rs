@@ -1,0 +1,192 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Preserve the difference between a three-valued membership test and
+//! a two-valued anti join. The selected physical method decides the node.
+use super::*;
+use executor::plan::{JoinMethod, JoinOutput};
+use query::Comparison;
+
+pub(in crate::session::explain) struct Labels {
+    sides: [Range; 2],
+    keys: [Vec<String>; 2],
+    filters: [Vec<String>; 2],
+}
+fn and(terms: &[String]) -> String {
+    if terms.len() == 1 {
+        terms[0].clone()
+    } else {
+        format!("({})", terms.join(" AND "))
+    }
+}
+impl Labels {
+    pub(super) fn capture(
+        resolver: catalog::Resolver<'_, '_>,
+        q: &Query<'_>,
+        child: &Query<'_>,
+        left: Range,
+        right: Range,
+    ) -> Option<Self> {
+        let mut outer = Vec::new();
+        let mut keys = Vec::new();
+        let filter = |q: &Query<'_>, p: &Predicate| {
+            resolver
+                .plan_term(None, q, &Expr::Predicate(Box::new(p.clone())), false)
+                .ok()
+        };
+        for p in &q.filter {
+            if let Predicate::Compare {
+                left,
+                operator,
+                right: Expr::Quantified { any, .. },
+                ..
+            } = p
+            {
+                if !keys.is_empty()
+                    || codegen::key_comparison(*operator)
+                        != Some(if *any { Comparison::Eq } else { Comparison::Ne })
+                {
+                    return None;
+                }
+                let items = match left {
+                    Expr::Row(items) => items.as_slice(),
+                    other => std::slice::from_ref(other),
+                };
+                for item in items {
+                    keys.push(
+                        integer(item).or_else(|| resolver.plan_term(None, q, item, false).ok())?,
+                    );
+                }
+            } else {
+                outer.push(filter(q, p)?);
+            }
+        }
+        if keys.len() != child.projection.len() || keys.is_empty() {
+            return None;
+        }
+        let columns = child
+            .projection
+            .iter()
+            .map(|item| {
+                resolver
+                    .plan_term(None, child, &item.expression, false)
+                    .ok()
+            })
+            .collect::<Option<_>>()?;
+        let inner = child
+            .filter
+            .iter()
+            .map(|p| filter(child, p))
+            .collect::<Option<_>>()?;
+        Some(Self {
+            sides: [left, right],
+            keys: [keys, columns],
+            filters: [outer, inner],
+        })
+    }
+
+    pub(super) fn render(mut self, access: &Access<'_>, mut node: &Node) -> Option<Vec<String>> {
+        while let Node::Filter { input, .. } = node {
+            node = input;
+        }
+        let [left, right] = &self.sides;
+        match node {
+            Node::SubqueryFilter {
+                outer,
+                inner,
+                test:
+                    SubqueryTest::Quantified {
+                        membership: Some(_),
+                        any,
+                        ..
+                    },
+                ..
+            } => {
+                let [value] = self.keys[0].as_slice() else {
+                    return None;
+                };
+                let rhs = match inner {
+                    Inner::Table(t) => t,
+                    Inner::Query(p) => base(&p.root)?,
+                };
+                let test = format!("(ANY ({value} = (hashed SubPlan any_1).col1))");
+                self.filters[0].push(if *any { test } else { format!("(NOT {test})") });
+                let mut lines = vec![
+                    left.scan(access, base(outer)?, false)?,
+                    format!("  Filter: {}", and(&self.filters[0])),
+                    "  SubPlan any_1".into(),
+                    format!("    ->  {}", right.scan(access, rhs, false)?),
+                ];
+                if !self.filters[1].is_empty() {
+                    lines.push(format!("          Filter: {}", and(&self.filters[1])));
+                }
+                Some(lines)
+            }
+            Node::Join {
+                outer,
+                inner: Inner::Table(rhs),
+                method,
+                condition,
+            } if condition.output == JoinOutput::Anti => {
+                let scans = [
+                    left.scan(access, base(outer)?, false)?,
+                    right.scan(access, rhs, false)?,
+                ];
+                let keys = |i: usize| {
+                    self.keys[i]
+                        .iter()
+                        .map(|name| format!("{}.{name}", quote(self.sides[i].alias.clone())))
+                        .collect::<Vec<_>>()
+                };
+                let keys = [keys(0), keys(1)];
+                let terms = keys[0]
+                    .iter()
+                    .zip(&keys[1])
+                    .map(|(a, b)| format!("({a} = {b})"))
+                    .collect::<Vec<_>>();
+                let mut lines = Vec::new();
+                let scan = |lines: &mut Vec<String>, i: usize, indent: &str| {
+                    lines.push(format!("{indent}->  {}", scans[i]));
+                    if !self.filters[i].is_empty() {
+                        lines.push(format!("{indent}      Filter: {}", and(&self.filters[i])));
+                    }
+                };
+                match method {
+                    JoinMethod::Merge { keys: slots } if slots.len() == terms.len() => {
+                        lines.push("Merge Anti Join".into());
+                        lines.push(format!("  Merge Cond: {}", and(&terms)));
+                        for (i, labels) in keys.iter().enumerate() {
+                            lines.push("  ->  Sort".into());
+                            lines.push(format!("        Sort Key: {}", labels.join(", ")));
+                            scan(&mut lines, i, "        ");
+                        }
+                    }
+                    JoinMethod::Hash { .. } => {
+                        lines.push("Hash Anti Join".into());
+                        lines.push(format!("  Hash Cond: {}", terms.first()?));
+                        if terms.len() > 1 {
+                            lines.push(format!("  Join Filter: {}", and(&terms[1..])));
+                        }
+                        scan(&mut lines, 0, "  ");
+                        lines.push("  ->  Hash".into());
+                        scan(&mut lines, 1, "        ");
+                    }
+                    _ => return None,
+                }
+                Some(lines)
+            }
+            _ => None,
+        }
+    }
+}

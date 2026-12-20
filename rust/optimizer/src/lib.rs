@@ -68,6 +68,12 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             projected_membership(&mut item.expression);
         }
     }
+    let mut row_tests = std::collections::BTreeMap::new();
+    if !query.subqueries.is_empty() {
+        for item in &mut query.projection {
+            projected_row_test(&mut item.expression, &mut row_tests);
+        }
+    }
     let mut targets = probe_kinds(&query);
     for (_, source) in &query.sources.nodes {
         if let Source::Join { conditions, .. } = source {
@@ -108,7 +114,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             && query.filter.iter().any(|p| matches!(p, Predicate::Exists { .. }));
         if targets.iter().all(Option::is_some) && !simple_exists {
             let mut outer = source(&mut query)?;
-            let probes = plan_probes(&mut query, targets)?;
+            let probes = plan_probes(&mut query, targets, row_tests)?;
             let probes = attach_source_probes(&mut outer, probes)?;
             if probes.is_empty() {
                 outer
@@ -499,12 +505,46 @@ fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
         && query.subqueries.iter().all(|child| independent_probe(child, depth + 1))
 }
 
+// Unlike a WHERE test, a row-valued IN in a projection must preserve
+// UNKNOWN. Replace it with one lazy boolean slot, retaining its operands
+// for evaluation against the child output.
+fn projected_row_test(expr:&mut Expr, tests:&mut std::collections::BTreeMap<usize,(Expr,query::ComparisonOperator,bool)>) {
+    if let Expr::Predicate(p)=expr {
+        if let Predicate::Compare {left: left @ Expr::Row(_),operator,right:Expr::Quantified{query,any},..}=p.as_ref() {
+            if let Expr::Subquery{index,width,..}=query.as_ref() {
+                if *width>1 && matches!(operator.operation(),Some(query::Comparison::Eq | query::Comparison::Ne))
+                    && left.is_immutable() && !left.contains_aggregate() {
+                    tests.insert(*index,(left.clone(),*operator,*any));
+                    *expr=Expr::Subquery{index:*index,width:1,kind:SubqueryKind::Scalar,
+                        return_type:Some(sql_types::Oid::BOOL.sql_type()),nullable:true,display_width:expr.width()};
+                    return;
+                }
+            }
+        }
+    }
+    expr.for_each_child_mut(|child|projected_row_test(child,tests));
+}
+
 fn plan_probes<'sql>(
     query: &mut Query<'sql>,
     kinds: Vec<Option<SubqueryKind>>,
+    mut row_tests:std::collections::BTreeMap<usize,(Expr,query::ComparisonOperator,bool)>,
 ) -> Result<Vec<ScalarProbe<'sql>>, Unsupported> {
-    std::mem::take(&mut query.subqueries).into_iter().zip(kinds).map(|(mut child, kind)| {
+    std::mem::take(&mut query.subqueries).into_iter().zip(kinds).enumerate().map(|(index,(mut child, kind))| {
         let kind = kind.ok_or(Unsupported)?;
+        if let Some((left,operator,any))=row_tests.remove(&index) {
+            let fields=child.projection.iter().enumerate().map(|(i,c)| {
+                let ty=c.sql_type.clone().or_else(||c.expression.sql_type()).ok_or(Unsupported)?;
+                Ok(Expr::Column(query::ColumnRef::Column(query::Var {
+                    relation:RelationIndex(0), identity:query::ColumnIdentity::Output(query::OutputOrdinal(i)),
+                    column_type:sql_types::ColumnDesc::new(ty,c.expression.nullable()),width:c.expression.width(),generated:false,
+                })))
+            }).collect::<Result<Vec<_>,Unsupported>>()?;
+            let correlated=!independent_probe(&child,0);
+            let input=Box::new(optimize_block(child,correlated)?);
+            let test=Box::new(SubqueryTest::Quantified{left,operator,right:Expr::Row(fields),any});
+            return Ok(ScalarProbe::RowTest{input,test,correlated});
+        }
         let limit = child.limit.as_ref().map(row_limit).transpose();
         // The set owns its branch projections and duplicate elimination.
         // A row probe needs a target. A zero-column EXISTS still produces
@@ -532,7 +572,7 @@ fn plan_probes<'sql>(
         }
         let independent = (child.subqueries.is_empty() || policy.is_some()) && independent_probe(&child, 0);
         let nested = probe_kinds(&child);
-        let children = plan_probes(&mut child, nested)?;
+        let children = plan_probes(&mut child, nested, Default::default())?;
         let order = std::mem::take(&mut child.order);
         child.limit = None;
         let limit = limit?.unwrap_or_default();

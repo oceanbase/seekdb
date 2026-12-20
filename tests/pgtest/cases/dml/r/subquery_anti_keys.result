@@ -1,0 +1,62 @@
+QUERY PLAN
+Hash Anti Join
+  Hash Cond: (lhs.x = rhs.a)
+  ->  Seq Scan on lhs
+  ->  Hash
+        ->  Seq Scan on rhs
+x	y
+4	3
+QUERY PLAN
+Merge Anti Join
+  Merge Cond: ((lhs.x = rhs.a) AND (lhs.y = rhs.b))
+  ->  Sort
+        Sort Key: lhs.x, lhs.y
+        ->  Seq Scan on lhs
+  ->  Sort
+        Sort Key: rhs.a, rhs.b
+        ->  Seq Scan on rhs
+x	y
+1	2
+3	4
+4	3
+QUERY PLAN
+Seq Scan on lhs
+  Filter: (NOT (ANY (x = (hashed SubPlan any_1).col1)))
+  SubPlan any_1
+    ->  Seq Scan on may_null
+x	y
+QUERY PLAN
+Hash Anti Join
+  Hash Cond: (lhs.x = may_null.a)
+  ->  Seq Scan on lhs
+  ->  Hash
+        ->  Seq Scan on may_null
+              Filter: (a IS NOT NULL)
+x	y
+3	4
+4	3
+QUERY PLAN
+Seq Scan on may_null
+  Filter: ((a IS NOT NULL) AND (NOT (ANY (a = (hashed SubPlan any_1).col1))))
+  SubPlan any_1
+    ->  Seq Scan on lhs
+a	b
+QUERY PLAN
+Hash Anti Join
+  Hash Cond: (lhs.x = lhs_1.x)
+  ->  Seq Scan on lhs
+  ->  Hash
+        ->  Seq Scan on lhs lhs_1
+QUERY PLAN
+Seq Scan on lhs
+  Filter: (NOT (ANY (x = (hashed SubPlan any_1).col1)))
+  SubPlan any_1
+    ->  Seq Scan on may_null
+x	y
+x	y	absent
+1	1	f
+1	2	t
+1	3	NULL
+1	3	NULL
+3	4	t
+4	3	NULL

@@ -17,6 +17,7 @@
 mod product;
 mod set_cost;
 mod ordered_union;
+mod anti;
 mod parameterized;
 mod parallel;
 
@@ -482,7 +483,7 @@ fn join_tree<C: PlanCatalog>(
                     if methods.hash {
                         method = Some(JoinMethod::Hash { outer: outer_slots, inner });
                     } else if let (true, [outer]) = (methods.merge, outer_slots.as_slice()) {
-                        method = Some(JoinMethod::Merge { outer: *outer, inner });
+                        method = Some(JoinMethod::Merge { keys: vec![(*outer, inner)] });
                     }
                 }
             }
@@ -574,6 +575,19 @@ fn lower_probes<C: PlanCatalog>(
     for probe in probes {
         let mut probe = match probe {
             optimizer::ScalarProbe::Rows(row) => *row,
+            optimizer::ScalarProbe::RowTest{input,test,correlated}=>{
+                let (plan,_) = generate_block(*input,catalog,false,if correlated {parents}else{&[]})?;
+                parameters.extend(plan.parameter_types);
+                let output=vec![0;plan.plan.output.len()];
+                let (local,ancestors)=parents.split_last().ok_or(Unsupported)?;
+                let mut lower=Lowering::correlated(ancestors,local);
+                let (_,executor::plan::SubqueryTest::Quantified{comparison,any,..})=
+                    lower.subquery(&output,&[],&test)? else {return Err(Unsupported.into())};
+                parameters.extend(lower.parameter_types());
+                let kind=ProbeKind::RowTest{comparison,any};
+                plans.push(executor::plan::ScalarProbe{input:plan.plan.root,kind,independent:false});
+                continue;
+            }
             optimizer::ScalarProbe::Query { kind, input, independent } => {
                 let scopes = if independent { &[][..] } else { parents };
                 let (plan, _) = generate_block(*input, catalog, false, scopes)?;
@@ -954,6 +968,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             let (post_ids, post): (Vec<_>, Vec<_>) = post.into_iter().unzip();
             if post.iter().any(|probe| match probe {
                 optimizer::ScalarProbe::Rows(row) => !row.independent,
+                optimizer::ScalarProbe::RowTest{..} => true,
                 optimizer::ScalarProbe::Query { independent, .. } => !independent,
             }) {
                 return Err(Unsupported.into());
@@ -999,14 +1014,34 @@ fn generate_input<'sql, C: PlanCatalog>(
             let mut parameters = Default::default();
             let mut outer = *outer;
             let target = take_lock(&mut outer);
-            let (outer, slots, origins) = join_inputs(outer, &[], &mut spec.filter, catalog, &mut parameters)?;
+            let mut columns = Vec::new();
+            let (outer, slots, origins) = if matches!(outer, LogicalPlan::Scan { .. }) {
+                let scan = input(outer, &[], &[], &[], catalog, &mut parameters)?;
+                columns = scan.columns;
+                (outer_node(scan.source),vec![scan.slots],vec![scan.origin])
+            } else {
+                join_inputs(outer, &[], &mut spec.filter, catalog, &mut parameters)?
+            };
             bind_lock(&mut spec, target, &origins, &slots)?;
             let inner = input(*inner, &[], &[], &[], catalog, &mut parameters)?;
             let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
-            let (predicates, test) = lowering.subquery(&inner.slots, &predicates, &test)?;
-            let root = PhysicalNode::SubqueryFilter {
-                outer: Box::new(outer),
-                inner: inner.source, predicates, test,
+            let mut test = *test;
+            let anti = anti::method(catalog.join_methods(), &columns, &slots, &inner, &predicates, &mut test);
+            let (mut predicates, test) = lowering.subquery(&inner.slots, &predicates, &test)?;
+            let root = if let Some(method) = anti {
+                let executor::plan::SubqueryTest::Quantified {comparison,..}=test else {return Err(Unsupported.into())};
+                predicates.push(comparison);
+                PhysicalNode::Join {
+                    outer: Box::new(outer), inner:inner.source, method,
+                    condition: executor::plan::JoinCondition {
+                        reuse:executor::plan::InnerReuse::Scan,exists:Vec::new(),lateral:false,parent_width:0,
+                        predicates,output:executor::plan::JoinOutput::Anti,left_nulls:None,
+                    },
+                }
+            } else {
+                PhysicalNode::SubqueryFilter {
+                    outer: Box::new(outer), inner: inner.source, predicates, test,
+                }
             };
             let mut plan = lower::project_query(spec, lowering, root, limit)?;
             plan.parameter_types.extend(parameters);

@@ -198,7 +198,7 @@ pub enum JoinMethod {
     Hash { outer: Vec<InputSlot>, inner: InputSlot },
     RecordHash { outer: RecordKey, inner: RecordKey },
     FullHash { left: InputSlot, right: InputSlot, build_left: bool },
-    Merge { outer: InputSlot, inner: InputSlot },
+    Merge { keys: Vec<(InputSlot, InputSlot)> },
 }
 
 pub struct JoinCondition<T, I> {
@@ -384,6 +384,7 @@ pub enum Inner<T, I> {
 pub enum ProbeKind {
     Scalar,
     Row(Vec<SqlType>),
+    RowTest { comparison: Arc<PhysicalExpr>, any: bool },
     Array(sql_types::Oid),
     Exists,
     /// EXISTS over a single table with one direct correlated equality.
