@@ -41,7 +41,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     // Keep distinct UNION branches independently plannable. Real VALUES
     // lists and literal UNION ALL can still use the compact row storage.
     let values = union
-        && (!context.catalog_types || query.values_list() || set.operator == SetOperator::UnionAll)
+        && (!context.catalog_types || query.values_list() || (set.operator == SetOperator::UnionAll && query.order().len() == 0))
         && context.allow_union_values
         && !query.has_into()
         && set.operands.len() >= 2
@@ -245,6 +245,55 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     }))
 }
 
+// ORDER BY resolves against the leftmost output. Other branch labels
+// remain available for diagnostics, never for binding an expression.
+fn hidden_columns(input: &SetInput<'_>, name: &[u8], catalog: &impl BindingCatalog) -> usize {
+    let SetInput::Compound(branches) = input else { return 0 };
+    branches.iter().map(|branch| {
+        if let Some(set) = &branch.query.set {
+            if matches!(set.input, SetInput::Compound(_)) {
+                return hidden_columns(&set.input, name, catalog);
+            }
+        }
+        usize::from(branch.query.projection.iter()
+            .any(|item| catalog.identifier_names_equal(&item.display_name, name)))
+    }).sum()
+}
+
+// Sortable immutable constants do not affect the grouping order.
+pub(super) fn group_key_type(expr: &Expr) -> Option<&SqlType> {
+    let ty = expr.try_return_type()?;
+    let oid = ty.base_type().oid();
+    if matches!(oid.array_element().unwrap_or(oid), Oid::XID | Oid::ACLITEM)
+        || expr.depends_on_row() || !expr.is_immutable() || expr.uses_parameter() {
+        Some(ty)
+    } else {
+        None
+    }
+}
+
+// A single group operation must be able to compare every key by the
+// same method. For array keys this also depends on the element operator.
+pub(super) fn check_group_keys<'a>(operation: &str, keys: impl Iterator<Item = &'a SqlType>) -> error::Result<()> {
+    let mut hash = true;
+    let mut sort = true;
+    for ty in keys {
+        let oid = ty.base_type().oid();
+        match oid.array_element().unwrap_or(oid) {
+            Oid::XID | Oid::ACLITEM => sort = false,
+            Oid::TSVECTOR | Oid::BIT | Oid::VARBIT => hash = false,
+            _ => {}
+        }
+    }
+    if !hash && !sort {
+        let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            format!("could not implement {operation}"));
+        report.detail = Some("Some of the datatypes only support hashing, while others only support sorting.".into());
+        return Err(report.into());
+    }
+    Ok(())
+}
+
 pub(crate) fn finish_set<'sql, C: BindingCatalog>(
     set: SetOperation<'sql>,
     projection: Vec<TargetEntry<'sql>>,
@@ -277,8 +326,43 @@ pub(crate) fn finish_set<'sql, C: BindingCatalog>(
                 _ => return Err(error),
             }
         }
+        Err(error) if context.catalog_types => {
+            let Some(LookupError::UnknownColumn(name, crate::ColumnScope::Order, offset)) =
+                error.downcast_ref::<LookupError>() else { return Err(error) };
+            let matches = hidden_columns(&set.input, name, catalog);
+            if matches == 0 {
+                return Err(error);
+            }
+            let mut report = crate::diagnostic::unknown_column(name);
+            let label = String::from_utf8_lossy(name);
+            if matches == 1 {
+                report.detail = Some(format!(
+                    r#"There is a column named "{label}" in table "unnamed_subquery", but it cannot be referenced from this part of the query."#,
+                ));
+            } else {
+                report.detail = Some(format!(
+                    r#"There are columns named "{label}", but they are in tables that cannot be referenced from this part of the query."#,
+                ));
+                report.hint = Some("Try using a table-qualified name.".into());
+            }
+            return Err(match offset {
+                Some(offset) => report.at_offset(*offset).into(),
+                None => report.into(),
+            });
+        }
         result => result?,
     };
+    if context.catalog_types {
+        let operation = match set.operator {
+            SetOperator::Union => Some("UNION"),
+            SetOperator::Intersect | SetOperator::IntersectAll => Some("INTERSECT"),
+            SetOperator::Except | SetOperator::ExceptAll => Some("EXCEPT"),
+            _ => None,
+        };
+        if let Some(operation) = operation {
+            check_group_keys(operation, projection.iter().filter_map(|item| item.sql_type.as_ref()))?;
+        }
+    }
     let Some(tail) = tail else {
         return Ok(None);
     };

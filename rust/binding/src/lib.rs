@@ -865,6 +865,12 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         if let Some(builtins) = catalog.builtins() {
             grouping::check_columns(query, &output, grouping.as_mut(), &having, &order, builtins)?;
         }
+        if let Some(group) = &grouping {
+            set::check_group_keys("GROUP BY", group.keys.iter().filter_map(|key| set::group_key_type(output.target(&key.expression))))?;
+        }
+        if options.distinct && options.distinct_on == 0 {
+            set::check_group_keys("DISTINCT", projection.iter().filter_map(|item| set::group_key_type(&item.expression)))?;
+        }
     }
     let lock_targets = lock::check_targets(query, &from.scope, context)?;
     Ok(Some(Query {
