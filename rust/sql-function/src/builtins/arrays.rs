@@ -244,3 +244,110 @@ pub(crate) fn array_fill(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> 
     }
     Ok(text(body))
 }
+
+// Sort the first axis. Nested arrays order their NULL cells last before
+// direction is applied. Only scalar rows honor the explicit NULL placement.
+pub(crate) fn array_sort(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    use std::cmp::Ordering;
+    let mut array = read(call, 0)?;
+    let rows = array.dimensions.first().map_or(0, |d| d.len as usize);
+    if rows < 2 {
+        return Ok(text(array.to_string()));
+    }
+    let ty = call.argument_type(0)?.base_type().oid();
+    let element = ty.array_element().ok_or(Error::InvalidProgram)?;
+    let descending = call.arguments().len() >= 2 && call.int4(1)? != 0;
+    let nulls_first = if call.arguments().len() == 3 {
+        call.int4(2)? != 0
+    } else {
+        descending
+    };
+    let nulls = if array.dimensions.len() == 1 && (nulls_first != descending) {
+        values::NullOrder::First
+    } else {
+        values::NullOrder::Last
+    };
+    let stride = array.elements.len() / rows;
+    let mut order: Vec<_> = (0..rows).collect();
+    if !Array::supports_order(ty)
+        && !matches!(
+            element,
+            Oid::NUMERIC
+                | Oid::BOOL
+                | Oid::VARCHAR
+                | Oid::BPCHAR
+                | Oid::NAME
+                | Oid::INT2_VECTOR
+                | Oid::OID_VECTOR
+        )
+    {
+        return Err(failure(
+            SqlState::FEATURE_NOT_SUPPORTED,
+            format!(
+                "could not identify a comparison function for type {}",
+                element.display_name()
+            ),
+        ));
+    }
+    let declaration = element.sql_type();
+    let keys = array
+        .elements
+        .iter()
+        .map(|value| match value {
+            Some(raw) => super::cast::postgres_input(raw.clone(), element, -1),
+            None => Ok(ScalarValue::NULL),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let views = keys
+        .iter()
+        .map(|v| v.view(&declaration))
+        .collect::<Result<Vec<_>, _>>()?;
+    let vectors = if matches!(element, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
+        Some(
+            array
+                .elements
+                .iter()
+                .map(|v| {
+                    v.as_ref()
+                        .map(|s| Array::parse(s, element).ok_or(Error::InvalidText))
+                        .transpose()
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        )
+    } else {
+        None
+    };
+    let mut failure = None;
+    order.sort_by(|&left, &right| {
+        for offset in 0..stride {
+            let (i, j) = (left * stride + offset, right * stride + offset);
+            let comparison = match &vectors {
+                Some(v) if v[i].is_some() && v[j].is_some() => v[i]
+                    .as_ref()
+                    .and_then(|a| a.compare(v[j].as_ref()?, element))
+                    .ok_or(Error::InvalidText),
+                _ => views[i]
+                    .compare_for_ordering(views[j], nulls)
+                    .map_err(Error::from),
+            };
+            match comparison {
+                Ok(Ordering::Equal) => continue,
+                Ok(ord) => return if descending { ord.reverse() } else { ord },
+                Err(err) => {
+                    failure = Some(err);
+                    return Ordering::Equal;
+                }
+            }
+        }
+        Ordering::Equal
+    });
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    array.elements = order
+        .into_iter()
+        .flat_map(|i| i * stride..(i + 1) * stride)
+        .map(|n| array.elements[n].take())
+        .collect();
+    Ok(text(array.to_string()))
+}

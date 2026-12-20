@@ -601,6 +601,9 @@ macro_rules! builtin_procedures {
             ARRAY_LOWER = 2091: array_lower(ANYARRAY, INT4) -> INT4, null Strict, Immutable, Always, scalar(array_shape);
             ARRAY_SHUFFLE = 6215: array_shuffle(ANYARRAY) -> ANYARRAY, null Strict, Volatile, Propagate, scalar(array_reorder);
             ARRAY_SAMPLE = 6216: array_sample(ANYARRAY, INT4) -> ANYARRAY, null Strict, Volatile, Propagate, scalar(array_reorder);
+            ARRAY_SORT = 6388: array_sort(ANYARRAY) -> ANYARRAY, null Strict, Immutable, Propagate, scalar(array_sort);
+            ARRAY_SORT_ORDER = 6389: array_sort(ANYARRAY, BOOL) -> ANYARRAY, null Strict, Immutable, Propagate, scalar(array_sort);
+            ARRAY_SORT_ORDER_NULLS = 6390: array_sort(ANYARRAY, BOOL, BOOL) -> ANYARRAY, null Strict, Immutable, Propagate, scalar(array_sort);
             ARRAY_REVERSE = 6381: array_reverse(ANYARRAY) -> ANYARRAY, null Strict, Immutable, Propagate, scalar(array_reorder);
             TRIM_ARRAY = 6172: trim_array(ANYARRAY, INT4) -> ANYARRAY, null Strict, Immutable, Propagate, scalar(array_reorder);
             ARRAY_FILL = 1193: array_fill(ANYELEMENT, INT4_ARRAY) -> ANYARRAY, null CalledOnNullInput, Immutable, Always, scalar(array_fill);
