@@ -285,8 +285,11 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                 self.memory.release(first.retained_bytes());
                 self.retain(&mut rows, first)?;
             }
-            // Pull at most one row across a group boundary. The next group
-            // stays unread if a parent LIMIT has seen enough rows.
+            // Batch small window groups as in PG incremental sort. Sort
+            // on all keys when a batch spans multiple prefixes: sorting
+            // each prefix separately would also change peer permutations.
+            // Non-window scans stay demand driven for an enclosing LIMIT.
+            let minimum = if self.window_order { 32 } else { 1 };
             let demand = if self.prefix == 0 { max_rows } else { NonZeroUsize::MIN };
             'group: while let Some(batch) = input(demand)? {
                 if batch.len() > demand.get() { return Err(Error::InvalidRow.into()); }
@@ -296,8 +299,8 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                         return Err(Error::InvalidRow.into());
                     }
                     let mut next = SortRow::new(row, rows.len(), self.signed)?;
-                    if self.prefix > 0 && !rows.is_empty()
-                        && compare(&rows[0], &next, &self.keys[..self.prefix])? != Ordering::Equal
+                    if self.prefix > 0 && rows.len() >= minimum
+                        && compare(&rows[minimum - 1], &next, &self.keys[..self.prefix])? != Ordering::Equal
                     {
                         next.ordinal = 0;
                         self.memory.grow(next.retained_bytes())?;
@@ -307,11 +310,10 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                     self.retain(&mut rows, next)?;
                 }
             }
-            let keys = &self.keys[self.prefix..];
             if self.window_order {
-                peer_sort::sort(&mut rows, keys, self.check)?;
+                peer_sort::sort(&mut rows, &self.keys, self.check)?;
             } else {
-                sort(&mut rows, keys, self.check)?;
+                sort(&mut rows, &self.keys[self.prefix..], self.check)?;
             }
             self.sorted = rows.into_iter();
         }

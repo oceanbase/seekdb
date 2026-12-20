@@ -262,6 +262,12 @@ struct WindowGroup<'a> {
     aggregates: Vec<(scalar::InputSlot, &'a query::Window)>,
 }
 
+fn matching_order(available: &[PhysicalSortKey], requested: &[PhysicalSortKey]) -> usize {
+    available.iter().zip(requested).take_while(|(a, b)|
+        a.slot == b.slot && a.descending == b.descending && a.nulls_first == b.nulls_first
+    ).count()
+}
+
 // Window specifications with a common prefix must see the same peer order.
 // Plan the most specific first, giving the final ORDER BY keys the lowest
 // reference numbers so they are sorted last.
@@ -1014,11 +1020,10 @@ pub(super) fn project_with_probes<'sql, T, I>(
             let peers = keys[partition.len()..].to_vec();
             // Each window preserves its input ordering. A later clause
             // needing just a prefix can reuse it, even with a different frame.
-            let ordered = sorted_by.len() >= keys.len() && sorted_by.iter().zip(&keys).all(|(a, b)|
-                a.slot == b.slot && a.descending == b.descending && a.nulls_first == b.nulls_first);
-            if !ordered {
+            let presorted = matching_order(&sorted_by, &keys);
+            if presorted < keys.len() {
                 sorted_by.clone_from(&keys);
-                root = PhysicalNode::Sort { presorted: 0, window_order: true, input: Box::new(root), input_layout: input_layout.clone(), keys };
+                root = PhysicalNode::Sort { presorted, window_order: true, input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
             if !expressions.is_empty() {
                 root = PhysicalNode::WindowAggregates {
@@ -1041,6 +1046,8 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
         }
         if let Some((_, expressions, predicates)) = post_group {
+            // This projection may renumber or replace the ordering slots.
+            sorted_by.clear();
             if !predicates.is_empty() {
                 root = PhysicalNode::Filter { input: Box::new(root), predicates };
             }
@@ -1076,8 +1083,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     expressions,
                 };
             }
-            let presorted = query.input_order.len();
-            let mut order = query.input_order;
+            // The scan order can only survive window processing if it
+            // also satisfies each intervening window sort.
+            let mut order = if window_order { Vec::new() } else { query.input_order };
+            let presorted = if window_order && !hash {
+                let prefix = matching_order(&sorted_by, &keys);
+                order.extend(0..prefix);
+                prefix
+            } else { order.len() };
             order.extend((0..keys.len()).filter(|i| !order[..presorted].contains(i)).collect::<Vec<_>>());
             let restore = order.iter().take(query.requested_order)
                 .enumerate().any(|(i, &position)| i != position);

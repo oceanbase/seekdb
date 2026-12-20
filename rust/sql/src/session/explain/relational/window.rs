@@ -222,6 +222,7 @@ impl Labels {
         let mut layers = Vec::new();
         let mut initplans = 0;
         let mut projected = false;
+        let mut final_nodes = Vec::new();
 
         loop {
             match node {
@@ -263,16 +264,21 @@ impl Labels {
                 Node::Filter { input, predicates } if predicates.len() == self.filters.len() => {
                     node = input
                 }
+                Node::Distinct { input, .. } if layers.is_empty() => {
+                    final_nodes.push(None);
+                    node = input;
+                }
                 Node::Sort {
                     input,
                     keys,
+                    presorted,
                     window_order: true,
                     ..
                 } => {
                     if let Some((_, _, sort)) = layers.last_mut() {
-                        *sort = Some(keys.as_slice());
+                        *sort = Some((keys.as_slice(), *presorted));
                     } else {
-                        return None;
+                        final_nodes.push(Some((keys.as_slice(), *presorted)));
                     }
                     node = input;
                 }
@@ -349,23 +355,12 @@ impl Labels {
                 });
             }
             let mut keys = Vec::new();
-            if let Some(sort) = sort {
+            if let Some((sort, _)) = sort {
                 if sort.len() != w.partition.len() + w.order.len() {
                     return None;
                 }
                 for (key, label) in sort.iter().zip(w.partition.iter().chain(&w.order)) {
-                    let mut keytext = label.clone();
-                    if key.descending {
-                        keytext.push_str(" DESC");
-                    }
-                    if key.nulls_first != key.descending {
-                        keytext.push_str(if key.nulls_first {
-                            " NULLS FIRST"
-                        } else {
-                            " NULLS LAST"
-                        });
-                    }
-                    keys.push(keytext);
+                    keys.push(sort_key(key, label.clone()));
                 }
             }
             ordered.push(lower.clone());
@@ -388,9 +383,40 @@ impl Labels {
                 }
             }
             outputs.push(out);
-            labels.push((format!("{name} AS ({})", parts.join(" ")), runs, keys));
+            labels.push((
+                format!("{name} AS ({})", parts.join(" ")),
+                runs,
+                keys,
+                sort.map_or(0, |(_, n)| n),
+            ));
         }
-        for (i, (clause, runs, keys)) in labels.into_iter().enumerate().rev() {
+        for final_node in final_nodes {
+            if let Some((sort, prefix)) = final_node {
+                let mut keys = Vec::new();
+                for key in sort {
+                    let slot = key.slot.0;
+                    let mut label = targets.get(slot)?.clone();
+                    if self.windows.get(slot)?.is_some() && !label.starts_with('(') {
+                        label = format!("({label})");
+                    }
+                    keys.push(sort_key(key, label));
+                }
+                render_sort(
+                    &mut lines,
+                    depth,
+                    &keys,
+                    prefix,
+                    self.verbose.then_some(&targets),
+                );
+            } else {
+                push(&mut lines, depth, "Unique".into());
+                if self.verbose {
+                    attr(&mut lines, depth, "Output", &targets.join(", "));
+                }
+            }
+            depth += 1;
+        }
+        for (i, (clause, runs, keys, prefix)) in labels.into_iter().enumerate().rev() {
             push(&mut lines, depth, "WindowAgg".into());
             if self.verbose {
                 attr(&mut lines, depth, "Output", &outputs[i].join(", "));
@@ -408,11 +434,13 @@ impl Labels {
             }
             depth += 1;
             if !keys.is_empty() {
-                push(&mut lines, depth, "Sort".into());
-                if self.verbose {
-                    attr(&mut lines, depth, "Output", &ordered[i].join(", "));
-                }
-                attr(&mut lines, depth, "Sort Key", &keys.join(", "));
+                render_sort(
+                    &mut lines,
+                    depth,
+                    &keys,
+                    prefix,
+                    self.verbose.then_some(&ordered[i]),
+                );
                 depth += 1;
             }
         }
@@ -428,6 +456,46 @@ impl Labels {
             attr(&mut lines, depth, "Filter", &condition(&self.filters));
         }
         Some(lines)
+    }
+}
+
+fn sort_key(key: &executor::plan::SortKey, mut label: String) -> String {
+    if key.descending {
+        label.push_str(" DESC");
+    }
+    if key.nulls_first != key.descending {
+        label.push_str(if key.nulls_first {
+            " NULLS FIRST"
+        } else {
+            " NULLS LAST"
+        });
+    }
+    label
+}
+
+fn render_sort(
+    lines: &mut Vec<String>,
+    depth: usize,
+    keys: &[String],
+    prefix: usize,
+    output: Option<&Vec<String>>,
+) {
+    push(
+        lines,
+        depth,
+        if prefix == 0 {
+            "Sort"
+        } else {
+            "Incremental Sort"
+        }
+        .into(),
+    );
+    if let Some(output) = output {
+        attr(lines, depth, "Output", &output.join(", "));
+    }
+    attr(lines, depth, "Sort Key", &keys.join(", "));
+    if prefix > 0 {
+        attr(lines, depth, "Presorted Key", &keys[..prefix].join(", "));
     }
 }
 
