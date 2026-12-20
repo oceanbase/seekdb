@@ -219,7 +219,7 @@ impl Labels {
                     .collect::<Option<Vec<_>>>()?
                     .join(", ")
             };
-            let name = resolver.function_label(w.function.oid).ok()?;
+            let name = resolver.function_label(w.alias.unwrap_or(w.function.oid)).ok()?;
             let nulls = if w.ignore_nulls { " IGNORE NULLS" } else { "" };
             let call = format!("{name}({args}){nulls}");
             let reference = w
@@ -417,7 +417,7 @@ impl Labels {
             }
             let mut keys = Vec::new();
             if let Some((sort, _)) = sort {
-                if sort.len() != w.partition.len() + w.order.len() {
+                if sort.len() < w.partition.len() || sort.len() > w.partition.len() + w.order.len() {
                     return None;
                 }
                 for (key, label) in sort.iter().zip(w.partition.iter().chain(&w.order)) {

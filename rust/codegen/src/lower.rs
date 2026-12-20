@@ -283,6 +283,20 @@ struct WindowGroup<'a> {
     aggregates: Vec<(scalar::InputSlot, &'a query::Window)>,
 }
 
+// Equality with a partition key makes this ordering term constant for
+// the sort, but not dispensable as an input to a RANGE offset comparison.
+fn partition_constant(key:&Expr, partition:&[Expr], filters:&[Predicate]) -> bool {
+    if !matches!(key,Expr::Column(_)) { return false; }
+    if partition.contains(key) { return true; }
+    filters.iter().any(|test| {
+        let Predicate::Compare {left,right,operator,..}=test else {return false};
+        crate::access::key_comparison(*operator) == Some(query::Comparison::Eq)
+            && [left,right].iter().all(|e| matches!(e,Expr::Column(_))
+                && e.sql_type().is_some_and(|t|t.is_signed_integer()))
+            && ((left==key && partition.contains(right)) || (right==key && partition.contains(left)))
+    })
+}
+
 fn matching_order(available: &[PhysicalSortKey], requested: &[PhysicalSortKey]) -> usize {
     available.iter().zip(requested).take_while(|(a, b)|
         a.slot == b.slot && a.descending == b.descending && a.nulls_first == b.nulls_first
@@ -795,6 +809,10 @@ pub(super) fn project_with_probes<'sql, T, I>(
         for order in group.order {
             keys.push(compile_key(&order.expression, order.descending, order.nulls_first)?);
         }
+        let peers = keys[partition.len()..].to_vec();
+        let redundant = group.order.iter().rev().take_while(|key|
+            partition_constant(&key.expression,group.partition,&query.filter)).count();
+        keys.truncate(keys.len()-redundant);
         let mut rows = Vec::with_capacity(group.rows.len());
         for ((slot, window), (deferred_value, default)) in group.rows.into_iter().zip(deferred) {
             use executor::plan::{WindowInput, WindowValue};
@@ -962,7 +980,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             frame.expressions = std::mem::take(&mut expressions);
             frame.outputs = std::mem::take(&mut outputs);
         }
-        window_plans.push((rows, expressions, outputs, partition, keys, frame));
+        window_plans.push((rows, expressions, outputs, partition, peers, keys, frame));
     }
     let mut group_order = group_keys.clone();
     // Sort within each group so DISTINCT needs just the previous value,
@@ -1101,8 +1119,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 }
             }
         }
-        for (rows, expressions, outputs, partition, keys, frame) in window_plans {
-            let peers = keys[partition.len()..].to_vec();
+        for (rows, expressions, outputs, partition, peers, keys, frame) in window_plans {
             // Each window preserves its input ordering. A later clause
             // needing just a prefix can reuse it, even with a different frame.
             let presorted = matching_order(&sorted_by, &keys);

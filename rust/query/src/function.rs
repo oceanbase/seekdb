@@ -88,6 +88,8 @@ pub struct SqlFunction {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FunctionBody {
+    /// Validated internal window entry point and declared argument names.
+    Window { implementation: Oid, names: Vec<String> },
     Expression(Box<crate::Expr>),
     /// Rebind prosrc on invocation. The live result layout follows the
     /// named composite and is reconstructed from the caller's snapshot.
@@ -129,6 +131,8 @@ pub struct AtomicUpdate {
 impl FunctionBody {
     pub fn sql_type(&self) -> Option<sql_types::SqlType> {
         match self {
+            Self::Window {implementation,..} => sql_types::postgres::routines::routine(*implementation)
+                .map(|r|r.result.sql_type()),
             Self::Expression(expr) => expr.try_return_type().cloned(),
             Self::Native { result, .. } => result.as_builtin().map(Oid::sql_type),
             Self::SqlQuery { result, .. } | Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type).or_else(|| SqlType::composite(*result)),

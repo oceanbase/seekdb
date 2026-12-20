@@ -3582,7 +3582,8 @@ peg::parser! {
             ) { action }
 
         rule sql_function_option() -> (u8, Option<Node>)
-            = kw("language") language_name("sql") { (0,None) }
+            = kw("window") { (16,None) }
+            / kw("language") language_name("sql") { (0,None) }
             / kw("language") language_name("plpgsql") { (5,None) }
             / kw("language") language_name("internal") { (9,None) }
             / kw("language") language_name("c") { (10,None) }
@@ -4215,6 +4216,7 @@ peg::parser! {
                 let mut parallel = None;
                 let mut cost = None;
                 let mut leakproof = false;
+                let mut window = false;
                 let mut settings = Vec::new();
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
                 for (key, value) in options {
@@ -4227,6 +4229,7 @@ peg::parser! {
                         11 if cost.is_none() => cost = value,
                         12 if !leakproof => leakproof = true,
                         15 => settings.extend(value),
+                        16 if !window => window = true,
                         _ => return Err("conflicting or redundant options"),
                     }
                 }
@@ -4241,7 +4244,7 @@ peg::parser! {
                 let mut children = vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body];
                 children.extend(cost);
                 children.extend(settings);
-                Ok(Node::new(Kind::CreateSqlFunction, children).value(mode | u64::from(leakproof) << 9 | parallel << 10))
+                Ok(Node::new(Kind::CreateSqlFunction, children).value(mode | u64::from(leakproof) << 9 | parallel << 10 | u64::from(window) << 12))
             }
             / enabled(mode.postgres) kw("alter") kw("function") name:relation_name()
                 "(" _ args:(sql_argument() ** ("," _)) ")" _

@@ -87,6 +87,7 @@ impl<'sql> WindowSpecInput<'sql> {
     pub(super) fn bind_call(
         &self,
         function: query::ProcedureRef,
+        alias: Option<sql_types::Oid>,
         arguments: Vec<Expr>,
         return_type: sql_types::SqlType,
         nullable: bool,
@@ -120,7 +121,7 @@ impl<'sql> WindowSpecInput<'sql> {
             return Ok(None);
         };
         Ok(Some(Expr::Window(Box::new(Window {
-            function, nullable, filter,
+            function, alias, nullable, filter,
             arguments,
             display_width: ColumnWidth::Default,
             return_type: Some(return_type),

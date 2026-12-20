@@ -1836,7 +1836,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 call
             }
             Expr::Window(w) => {
-                let n = self.resolver.function_label(w.function.oid)?;
+                let n = self.resolver.function_label(w.alias.unwrap_or(w.function.oid))?;
                 let mut parts = Vec::new();
                 if !w.specification.partition.is_empty() {
                     parts.push(format!("PARTITION BY {}", self.args(&w.specification.partition)?));

@@ -1,0 +1,17 @@
+--disable_query_log
+BEGIN;
+CREATE FUNCTION choose_w(val anyelement,n integer DEFAULT 1) RETURNS anyelement
+ LANGUAGE internal WINDOW IMMUTABLE STRICT AS 'window_nth_value';
+CREATE FUNCTION prior_w(val anyelement,n integer DEFAULT 2) RETURNS anyelement
+ LANGUAGE internal WINDOW IMMUTABLE AS 'window_lag_with_offset';
+CREATE TEMP TABLE wa(g int, pos bigint, label text);
+INSERT INTO wa VALUES (1,1,'a'), (1,1,'b'), (1,3,'c'), (2,2,'d'), (2,3,'e');
+SELECT label,choose_w(label) OVER w,choose_w(n=>2,val=>label) OVER w,prior_w(g) OVER w
+ FROM wa WINDOW w AS (PARTITION BY g ORDER BY label) ORDER BY label;
+SELECT g,pos,sum(g) OVER (PARTITION BY g ORDER BY pos RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING)
+ FROM wa WHERE g=pos ORDER BY g;
+SELECT g,pos,sum(g) OVER (PARTITION BY g ORDER BY pos RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING)
+ FROM wa WHERE g<=pos ORDER BY g,pos;
+DROP FUNCTION choose_w(anyelement, integer);
+DROP FUNCTION prior_w(anyelement, integer);
+ROLLBACK;

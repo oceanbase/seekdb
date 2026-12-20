@@ -310,6 +310,9 @@ pub struct LimitValue {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Window {
+    /// An internal WINDOW alias retains its own catalog dependencies.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub alias: Option<sql_types::Oid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<Box<Expr>>,
     pub function: super::ProcedureRef,

@@ -156,6 +156,7 @@ impl Resolver<'_, '_> {
     /// ALTER has determined which uses require a stable record layout.
     pub(crate) fn function_program(self, p: &Proc) -> Result<(Arc<SqlFunction>, query::codec::References, query::codec::References)> {
         if !p.user_defined() || !(p.prokind == ProcedureKind::Function
+            || (p.prokind == ProcedureKind::Window && p.prolang == Oid(12) && p.proretset == 0)
             || (p.prokind == ProcedureKind::Procedure && p.prorettype == Oid::VOID && p.proretset == 0))
             || p.prosrc.is_empty() != p.prosqlbody.is_some()
             || (p.prosqlbody.is_some() && (p.prolang != Proc::SQL || !p._body.is_empty())) {
@@ -183,6 +184,17 @@ impl Resolver<'_, '_> {
                 query::codec::Error::Catalog(err) => err,
                 _ => Error::InvalidCatalog,
             })?;
+        match &body {
+            query::FunctionBody::Window {implementation,names} => {
+                let routine = sql_types::postgres::routines::routine(*implementation).ok_or(Error::InvalidCatalog)?;
+                if p.prokind!=ProcedureKind::Window || routine.kind!=ProcedureKind::Window ||
+                    p.proargtypes!=argument_vector(routine.args) || p.prorettype!=routine.result || names.len()!=args.len() {
+                    return Err(Error::InvalidCatalog);
+                }
+            }
+            _ if p.prokind==ProcedureKind::Window => return Err(Error::InvalidCatalog),
+            _=>{}
+        }
         for notice in &mut notices {
             for arg in &mut notice.arguments {
                 if let sql_types::postgres::NoticeArgument::RowJson { input, fields } = arg {

@@ -946,6 +946,7 @@ impl<C: Catalog> Context<'_, C> {
                 }
             }
             Expr::Window(w) => {
+                if let Some(oid)=w.alias {self.references.procedures.insert(oid);}
                 self.call(w.function, &w.arguments, w.return_type.as_ref(), ProcedureKind::Window)?;
             }
             Expr::Case(case) => {

@@ -466,6 +466,7 @@ pub(super) fn sql_call(
         .collect::<error::Result<Vec<_>>>()?;
     let defaults = def.omitted_arguments(supplied).ok_or_else(sql_error::unsupported)?;
     let body = match &def.body {
+        query::FunctionBody::Window { .. } => return Err(sql_error::unsupported()),
         query::FunctionBody::Expression(expr) => Some(expr.as_ref()),
         query::FunctionBody::Block { .. } | query::FunctionBody::SqlQuery { .. } | query::FunctionBody::Native { .. } => None,
     };
@@ -1392,7 +1393,7 @@ pub(crate) fn qualified_operator(
 pub(super) enum BoundCall {
     Scalar(Expr),
     Aggregate(query::ProcedureRef, Vec<Expr>, SqlType, bool),
-    Window(Routine, Vec<Expr>),
+    Window(Routine, Vec<Expr>, Option<Oid>),
 }
 
 #[derive(Clone)]
@@ -1496,6 +1497,33 @@ fn interval_arguments(values: Vec<Expr>, source: &[parser::Node]) -> error::Resu
     })).collect())
 }
 
+fn bind_window_alias(
+    catalog:&dyn Builtins, syntax:&crate::function::CallInput<'_>,
+    def:&query::SqlFunction, values:Vec<Expr>,
+) -> error::Result<BoundCall> {
+    let query::FunctionBody::Window {implementation,names} = &def.body else {return Err(sql_error::unsupported())};
+    catalog.require_execute(def.oid)?;
+    let kernel=sql_types::postgres::routines::routine(*implementation).ok_or_else(sql_error::unsupported)?;
+    let names=names.iter().map(String::as_str).collect::<Vec<_>>();
+    let args=argument_slots(syntax.name,&names,values,syntax.source)?;
+    let first=def.args.len()-def.defaults.len();
+    let mut bound=Vec::with_capacity(def.args.len());
+    for (i,(value,ty)) in args.into_iter().zip(&def.args).enumerate(){
+        let value=value.or_else(||def.defaults.get(i.checked_sub(first)?).cloned()).ok_or_else(||
+            Diagnostic::error(SqlState::UNDEFINED_FUNCTION,format!("function {} with the given arguments does not exist",syntax.name)))?;
+        if ty.oid()==Oid::ANYELEMENT {
+            if input(&value).is_none(){
+                return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                    "could not determine polymorphic type because input has type unknown").into());
+            }
+            bound.push(value);
+        }else{
+            bound.push(coerce(catalog,value,ty.clone(),Coercion::Implicit)?);
+        }
+    }
+    Ok(BoundCall::Window(kernel,bound,Some(def.oid)))
+}
+
 pub(super) fn bind_function(
     catalog: &dyn Builtins,
     syntax: &crate::function::CallInput<'_>,
@@ -1532,6 +1560,12 @@ pub(super) fn bind_function(
         slots.into_iter().flatten().collect()
     } else {
         if syntax.source.iter().any(|node| node.named_argument().is_some()) {
+            let candidates = catalog.function_candidates(syntax.schema,name,&vec![None;values.len()])?;
+            if let [Candidate::Sql(def)] = candidates.as_slice() {
+                if matches!(def.body,query::FunctionBody::Window{..}) {
+                    return bind_window_alias(catalog,syntax,def,values);
+                }
+            }
             return Err(sql_error::unsupported());
         }
         values
@@ -1553,6 +1587,11 @@ pub(super) fn bind_function(
     let inputs = values.iter().map(input).collect::<Vec<_>>();
     let array_arg = syntax.source.last().and_then(parser::Node::variadic_argument);
     let available = catalog.function_candidates(syntax.schema, name, &inputs)?;
+    if let [Candidate::Sql(def)] = available.as_slice() {
+        if matches!(def.body,query::FunctionBody::Window{..}) {
+            return bind_window_alias(catalog,syntax,def,values);
+        }
+    }
     let wrong_arity = array_arg.is_some() && available.iter().any(|candidate| {
         matches!(candidate, Candidate::Builtin(r) if r.variadic != Oid::INVALID && r.args.len() != inputs.len())
     });
@@ -1803,7 +1842,7 @@ fn apply_signature(
             let nullable = nullable(proc, &arguments);
             BoundCall::Aggregate(proc.into(), arguments, result_type, nullable)
         }
-        ProcedureKind::Window => BoundCall::Window(proc, arguments),
+        ProcedureKind::Window => BoundCall::Window(proc, arguments, None),
         ProcedureKind::Function => BoundCall::Scalar(Expr::Call {
             function: Function::Procedure(query::ProcedureRef {
                 variadic_array: array_arg.is_some(),

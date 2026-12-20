@@ -435,6 +435,9 @@ impl Session {
             let ty = signature_type(resolver, node)?.builtin().ok_or_else(sql_error::unsupported)?;
             outputs.push((std::str::from_utf8(name)?.to_string(), ty));
         }
+        if body.window && (!body.internal || procedure || body.returns_set || !outputs.is_empty()) {
+            return Err(sql_error::unsupported());
+        }
         let array_signature = args.iter().any(|ty| ty.oid() == Oid::ANYARRAY);
         let polymorphic_sql = (array_signature || args.iter().any(|ty| ty.oid() == Oid::ANYELEMENT))
             && !body.language_c && !body.internal && !body.plpgsql && !body.standard;
@@ -443,7 +446,7 @@ impl Session {
         }
         let result = match declared {
             Some(oid @ (Oid::ANYELEMENT | Oid::ANYARRAY)) if polymorphic_sql && outputs.is_empty() => oid.sql_type(),
-            Some(Oid::ANYELEMENT) if body.language_c && outputs.is_empty() => {
+            Some(Oid::ANYELEMENT) if (body.language_c || body.window) && outputs.is_empty() => {
                 if !args.iter().any(|ty| ty.oid() == Oid::ANYELEMENT) {
                     return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
                         "cannot determine result data type").into());
@@ -590,7 +593,37 @@ impl Session {
         };
         let mut native = None;
         let mut source = body.source;
-        let scalar = if body.language_c {
+        let scalar = if body.window {
+            if !self.execution_settings().superuser() {
+                return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
+                    "permission denied for language internal").into());
+            }
+            use sql_types::postgres::builtins::procedure as proc;
+            let oid = match body.source {
+                b"window_nth_value" => proc::NTH_VALUE,
+                b"window_first_value" => proc::FIRST_VALUE,
+                b"window_last_value" => proc::LAST_VALUE,
+                b"window_row_number" => proc::ROW_NUMBER,
+                b"window_rank" => proc::RANK,
+                b"window_dense_rank" => proc::DENSE_RANK,
+                b"window_percent_rank" => proc::PERCENT_RANK,
+                b"window_cume_dist" => proc::CUME_DIST,
+                b"window_ntile" => proc::NTILE,
+                b"window_lag" => proc::LAG,
+                b"window_lag_with_offset" => proc::LAG_OFFSET,
+                b"window_lead" => proc::LEAD,
+                b"window_lead_with_offset" => proc::LEAD_OFFSET,
+                _ => return Err(Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
+                    format!(r#"there is no built-in function named "{}""#,std::str::from_utf8(body.source)?)).into()),
+            };
+            let kernel = sql_types::postgres::routines::routine(oid).ok_or_else(sql_error::unsupported)?;
+            if kernel.result != result.oid() || !args.iter().map(|t|t.oid()).eq(kernel.args.iter().copied()) {
+                return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
+                    "window function signature does not match internal implementation").into());
+            }
+            native = Some(query::FunctionBody::Window { implementation:oid,names:names.clone() });
+            None
+        } else if body.language_c {
             if !self.execution_settings().superuser() {
                 return Err(Diagnostic::error(SqlState::INSUFFICIENT_PRIVILEGE,
                     "permission denied for language c").into());
@@ -851,7 +884,8 @@ impl Session {
         ddl.create_function(
             name,
             FunctionDefinition {
-                kind: if procedure { ProcedureKind::Procedure } else { ProcedureKind::Function },
+                kind: if procedure { ProcedureKind::Procedure } else if body.window { ProcedureKind::Window }
+                    else { ProcedureKind::Function },
                 replace: body.replace,
                 defaults,
                 standard: body.standard,

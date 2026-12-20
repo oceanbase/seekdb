@@ -31,7 +31,7 @@ impl Expr {
                 _ => None,
             },
             Self::Aggregate(aggregate) => return aggregate.function.map(|f| f.oid),
-            Self::Window(window) => return Some(window.function.oid),
+            Self::Window(window) => return Some(window.alias.unwrap_or(window.function.oid)),
             Self::Call { function, operands, return_type, .. } => (function, operands, return_type),
             _ => return None,
         };
