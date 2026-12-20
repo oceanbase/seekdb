@@ -148,6 +148,7 @@ pub(super) enum Terms {
     RecursiveJoin(recursive_join::Labels),
     ScalarValues(scalar_values::Labels),
     ValuesJoin(values_join::Labels),
+    ProbeFilter(values_join::ProbeFilter),
     LateralResult(lateral_result::Labels),
     CatalogLoop(catalog_loop::Labels),
     ExtremumProbe(extrema::Probe),
@@ -267,6 +268,9 @@ impl Terms {
             return Some(Self::RowFilter(labels));
         }
         if !verbose {
+            if let Some(labels) = values_join::ProbeFilter::capture(resolver, q) {
+                return Some(Self::ProbeFilter(labels));
+            }
             if let Some(labels) = values_join::Labels::capture(resolver, q) {
                 return Some(Self::ValuesJoin(labels));
             }
@@ -690,6 +694,7 @@ impl Terms {
         }
         match self {
             Self::ValuesJoin(labels) => return labels.render(access, node),
+            Self::ProbeFilter(labels) => return labels.render(access, node),
             Self::Window(labels) => return labels.render(access, root),
             Self::RowCompare(labels) => return labels.render(access, root),
             Self::GroupedJoin(labels) => return labels.render(access, root),

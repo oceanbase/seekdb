@@ -261,3 +261,84 @@ impl Labels {
         Some(lines)
     }
 }
+
+pub(super) struct ProbeFilter {
+    probe: Range,
+    build: Range,
+    term: String,
+}
+
+impl ProbeFilter {
+    pub(super) fn capture(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let [a, b] = q.relations.as_slice() else {
+            return None;
+        };
+        let [filter @ Predicate::Truth(Expr::Call {
+            function: query::Function::ArrayComparison { .. },
+            operands,
+            ..
+        })] = q.filter.as_slice()
+        else {
+            return None;
+        };
+        let [Expr::Column(query::ColumnRef::Column(v)), Expr::Literal(_)] = operands.as_ref()
+        else {
+            return None;
+        };
+        let (probe, build) = if v.relation.0 == 0 { (a, b) } else { (b, a) };
+        let probe = Range::new(probe)?;
+        let term = super::super::filter(resolver, q, &probe.alias, filter).ok()?;
+        Some(Self {
+            probe,
+            build: Range::new(build)?,
+            term,
+        })
+    }
+
+    pub(super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let Node::Join {
+            outer,
+            inner: plan::Inner::Table(b),
+            method:
+                plan::JoinMethod::Hash {
+                    outer: keys,
+                    inner: key,
+                },
+            condition,
+        } = node
+        else {
+            return None;
+        };
+        let Node::Filter { input, predicates } = outer.as_ref() else {
+            return None;
+        };
+        if predicates.len() != 1
+            || condition.predicates.len() != 1
+            || condition.output != plan::JoinOutput::Matches
+            || condition.left_nulls.is_some()
+        {
+            return None;
+        }
+        let a = super::base(input)?;
+        let [left] = keys.as_slice() else { return None };
+        let qualified = |table, slot: usize, range: &Range| {
+            let binding = access.binding(table).ok()?;
+            let col = binding.table.codec().columns().get(slot)?;
+            Some(format!(
+                "{}.{}",
+                quote(range.alias.clone()),
+                quote(String::from_utf8(col.name.clone()).ok()?)
+            ))
+        };
+        let lhs = qualified(a, left.0, &self.probe)?;
+        let rhs = qualified(b, key.0, &self.build)?;
+        Some(vec![
+            "Hash Join".into(),
+            format!("  Hash Cond: ({lhs} = {rhs})"),
+            format!("  ->  {}", self.probe.scan(access, a, false)?),
+            format!("        Filter: {}", self.term),
+            "  ->  Hash".into(),
+            format!("        ->  {}", self.build.scan(access, b, false)?),
+        ])
+    }
+}

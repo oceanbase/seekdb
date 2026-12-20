@@ -1544,9 +1544,12 @@ fn generate_input<'sql, C: PlanCatalog>(
                 spec.window_presorted = window.is_some_and(|request| request.ordered);
                 result
             };
-            let root = if let Some(path) = direct {
+            let mut root = if let Some(path) = direct {
                 path.apply(catalog, root, &slots)?
             } else { root };
+            if target.is_none() && !spec.window_presorted {
+                values_join::filter_probe(&mut root, &slots, &mut spec.filter)?;
+            }
             bind_lock(&mut spec, target, &origins, &slots)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let mut plan = lower::project_query(spec, lowering, root, limit)?;

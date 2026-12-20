@@ -1,0 +1,15 @@
+--disable_query_log
+create temp table source_rows (n int,k int,grp int);
+create temp table match_rows (m int,k int);
+insert into source_rows select i,i%10,i%4 from generate_series(1,1000) i;
+insert into match_rows select i*2,i%10 from generate_series(1,100) i;
+insert into source_rows values(4000,NULL,3);
+insert into match_rows values (8000,NULL);
+analyze source_rows;
+analyze match_rows;
+select sum(s.n),sum(m.m),count(*) from source_rows s join match_rows m using (k) where m.k in (values (1),(2),(null));
+select sum(s.n),sum(m.m),count(*) from source_rows s join match_rows m using (k) where s.k in (values (1),(2),(null));
+select s.n,s.grp,m.m,s.k from source_rows s join match_rows m using(k) where m.k in (values (1),(2)) order by 1,3 limit 8;
+select s.n,s.grp,m.m,s.k from source_rows s join match_rows m using(k) where s.k in (values (1),(2)) order by 1,3 limit 8;
+select s.n,s.grp,m.m,s.k from source_rows s left join match_rows m using(k) where m.k in (values (1),(2)) order by 1,3 limit 8;
+select s.n,s.grp,m.m,s.k from source_rows s join match_rows m on m.k=s.k where s.grp in (values (1),(2)) order by 1,3 limit 8;

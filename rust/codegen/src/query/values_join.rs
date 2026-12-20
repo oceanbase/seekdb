@@ -494,3 +494,116 @@ impl Direct {
         })
     }
 }
+
+/// Apply an immutable scan restriction before joining. When filtering
+/// the right input, use it as the streaming probe side so the rejected
+/// rows never enter a hash bucket. Restore FROM order for the caller.
+pub(super) fn filter_probe<T, I>(
+    root: &mut Node<T, I>,
+    slots: &[Vec<u64>],
+    filters: &mut Vec<query::Predicate>,
+) -> Result<(), crate::LoweringError> {
+    use executor::plan::JoinMethod;
+    let [left, right] = slots else { return Ok(()) };
+    let Node::Join {
+        outer,
+        inner: Inner::Table(_),
+        method: JoinMethod::Hash {
+            outer: build_keys, ..
+        },
+        condition,
+    } = root
+    else {
+        return Ok(());
+    };
+    if !matches!(
+        outer.as_ref(),
+        Node::Scan {
+            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+            ..
+        }
+    ) || condition.output != JoinOutput::Matches
+        || condition.left_nulls.is_some()
+        || condition.lateral
+        || !condition.on_probes.is_empty()
+        || build_keys.len() != 1
+        || condition.predicates.len() != 1
+    {
+        return Ok(());
+    }
+    let [filter] = filters.as_slice() else {
+        return Ok(());
+    };
+    if !filter.is_immutable() {
+        return Ok(());
+    }
+    let mut local = filter.clone();
+    let query::Predicate::Truth(Expr::Call {
+        function: query::Function::ArrayComparison { .. },
+        operands,
+        ..
+    }) = &mut local
+    else {
+        return Ok(());
+    };
+    let [Expr::Column(ColumnRef::Column(v)), Expr::Literal(_)] = operands.as_mut() else {
+        return Ok(());
+    };
+    let side = v.relation.0;
+    if side > 1 {
+        return Ok(());
+    }
+    v.relation.0 = 0;
+    let predicate = super::Lowering::join(vec![slots[side].as_slice()]).predicate(&local)?;
+    if side == 0 {
+        let scan = std::mem::replace(outer.as_mut(), Node::OneRow);
+        **outer = Node::Filter {
+            input: Box::new(scan),
+            predicates: vec![predicate],
+        };
+        filters.clear();
+        return Ok(());
+    }
+    let Some(equality) = rebind(&condition.predicates[0], left.len(), right.len()) else {
+        return Ok(());
+    };
+    let Node::Join {
+        outer,
+        inner: Inner::Table(table),
+        method: JoinMethod::Hash { outer: keys, inner },
+        mut condition,
+    } = std::mem::replace(root, Node::OneRow)
+    else {
+        unreachable!()
+    };
+    let Node::Scan { table: build, .. } = *outer else {
+        unreachable!()
+    };
+    condition.predicates[0] = equality;
+    let probe = Node::Filter {
+        input: Box::new(super::outer_node(Inner::Table(table))),
+        predicates: vec![predicate],
+    };
+    let join = Node::Join {
+        outer: Box::new(probe),
+        inner: Inner::Table(build),
+        method: JoinMethod::Hash {
+            outer: vec![inner],
+            inner: keys[0],
+        },
+        condition,
+    };
+    let items = (right.len()..right.len() + left.len())
+        .chain(0..right.len())
+        .map(|i| ProjectionItem::Forward(InputSlot(i)))
+        .collect();
+    *root = Node::Projection {
+        input: Box::new(join),
+        expressions: Projection::Expressions {
+            items,
+            memo_slots: 0,
+        },
+    };
+    filters.clear();
+    Ok(())
+}
