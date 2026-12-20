@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TEMP TABLE trips(day date, arrival timestamp, note text);
+SET DateStyle TO 'Postgres, MDY';
+INSERT INTO trips VALUES ('2007-01-19','2017-02-28 02:03:04.002','2001-01-02'),(NULL,NULL,'') RETURNING trips.*, day IS NULL AS missing;
+SELECT t, t.day, t.arrival FROM trips t ORDER BY 2 NULLS LAST;
+UPDATE trips t SET day=DATE '2026-12-15' WHERE day IS NOT NULL RETURNING old, new, t;
+SET DateStyle TO 'SQL, DMY';
+SELECT t,ROW(day,arrival,note) FROM trips t;
+SET DateStyle TO 'ISO, MDY';
+SELECT t FROM trips t;
+SET TIME ZONE 'Asia/Shanghai';
+CREATE TEMP TABLE timeline(a timestamp with time zone, d date, c text, tag text);
+INSERT INTO timeline VALUES ('2024-02-28 00:00:00+00','2024-02-28','test,"quote"',NULL),('infinity','infinity','', '2000-03-04') RETURNING timeline;
+SET DateStyle TO 'Postgres, MDY';
+SELECT timeline, a, d FROM timeline;
+SET DateStyle TO 'German, DMY';
+UPDATE timeline AS x SET tag = 'a,b' WHERE d=DATE '2024-02-28' RETURNING old,new;
+SET DateStyle TO 'ISO, MDY';
+SELECT * FROM timeline ORDER BY a;

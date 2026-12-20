@@ -122,17 +122,24 @@ struct WriteResult {
 pub(super) fn returning_labels(
     access: &Access<'_>,
     returned: Option<&super::QueryRows>,
-) -> error::Result<std::collections::BTreeMap<(sql_types::Oid, u32), String>> {
+) -> error::Result<super::SavedLabels> {
     use sql_types::Oid;
-    let mut labels = std::collections::BTreeMap::new();
+    let mut labels = super::SavedLabels::default();
     let Some((columns, rows)) = returned else { return Ok(labels) };
     let mut save = |kind, id| -> error::Result<()> {
-        if let std::collections::btree_map::Entry::Vacant(entry) = labels.entry((kind, id)) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = labels.objects.entry((kind, id)) {
             entry.insert(access.resolver()?.object_name(kind, catalog::Oid(id))?);
         }
         Ok(())
     };
     for (slot, column) in columns.iter().enumerate() {
+        let ty = column.descriptor.sql_type.base_type();
+        if ty.is_composite() {
+            if let std::collections::btree_map::Entry::Vacant(entry) = labels.records.entry(ty.oid()) {
+                entry.insert(access.resolver()?.composite_fields(ty.oid())?.iter()
+                    .map(|(_, ty)| ty.base_type().oid()).collect());
+            }
+        }
         let Some(kind) = column.descriptor.sql_type.builtin() else { continue };
         match kind {
             Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC

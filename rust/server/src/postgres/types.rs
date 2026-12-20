@@ -166,6 +166,7 @@ struct ColumnEncoding {
     format: FieldFormat,
     text: TextOutput,
     procedure_label: bool,
+    record: std::cell::OnceCell<Vec<Oid>>,
 }
 
 #[derive(Clone, Copy)]
@@ -205,6 +206,7 @@ impl ColumnEncoding {
             base: base.clone(),
             format,
             text,
+            record: Default::default(),
             procedure_label: ty.oid() == Oid::REGPROC && format == FieldFormat::Text,
         }
     }
@@ -245,6 +247,65 @@ impl RowEncoder {
         }
         Ok(self.row.take_row())
     }
+}
+
+fn timestamp_text(
+    text: String, zoned: bool, style: sql_types::postgres::DateStyle, zone: &dyn values::TimestampTimeZone,
+) -> error::Result<String> {
+    // Compound values store ISO timestamps normalized to UTC.
+    if values::Temporal::parse_timestamp_infinity(text.as_bytes()).is_some() { return Ok(text); }
+    let instant = sql::postgres_input(text, Oid::TIMESTAMP, -1).map_err(|_| sql_error::invalid_row())?;
+    let micros = instant.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)?;
+    let seconds = sql_types::postgres::timestamp::unix_seconds(micros);
+    let name;
+    let offset = if zoned {
+        name = zone.abbreviation_at_utc(seconds).unwrap_or_default();
+        Some((zone.offset_at_utc(seconds).map_err(|_| sql_error::invalid_row())?, name.as_str()))
+    } else { None };
+    style.timestamp(micros, offset).ok_or_else(sql_error::invalid_row)
+}
+
+fn record_text<'a>(
+    text: &'a str, encoding: &ColumnEncoding, names: Option<sql::ObjectNames<'_>>, zone: &dyn values::TimestampTimeZone,
+) -> error::Result<std::borrow::Cow<'a, str>> {
+    use sql_types::postgres::{DateStyle, DateValue};
+    let ty = &encoding.base;
+    if !ty.is_composite() && ty.record_fields().is_none() { return Ok(text.into()); }
+    let Some(names) = names else { return Ok(text.into()) };
+    if encoding.record.get().is_none() {
+        let types = names.record_types(ty)?;
+        let _ = encoding.record.set(types);
+    }
+    let types = encoding.record.get().ok_or_else(sql_error::invalid_row)?;
+    let style = DateStyle::parse(&encoding.options.date_style);
+    if !types.iter().any(|t| *t == Oid::TIMESTAMPTZ ||
+        (!matches!(style, DateStyle::Iso) && matches!(*t, Oid::DATE | Oid::TIMESTAMP))) {
+        return Ok(text.into());
+    }
+    let fields = values::record::parse(text.as_bytes()).map_err(|_| sql_error::invalid_row())?;
+    if fields.len() != types.len() { return Err(sql_error::invalid_row()); }
+    let mut out = vec![b'('];
+    for (i, (field, &oid)) in fields.into_iter().zip(types).enumerate() {
+        if i > 0 { out.push(b','); }
+        let Some(field) = field else { continue };
+        let formatted = match oid {
+            Oid::DATE => {
+                let day = sql::postgres_input(String::from_utf8(field)?, oid, -1)?;
+                day.as_i64().ok().flatten().and_then(|n| i32::try_from(n).ok()).and_then(DateValue::from_days)
+                    .ok_or_else(sql_error::invalid_row)?.text(style)
+            }
+            Oid::TIMESTAMP | Oid::TIMESTAMPTZ => {
+                timestamp_text(String::from_utf8(field)?, oid == Oid::TIMESTAMPTZ, style, zone)?
+            }
+            _ => {
+                values::record::append(&mut out, &field);
+                continue;
+            }
+        };
+        values::record::append(&mut out, formatted.as_bytes());
+    }
+    out.push(b')');
+    Ok(String::from_utf8(out)?.into())
 }
 
 fn encode_value(
@@ -345,7 +406,8 @@ fn encode_value(
                     if format != FieldFormat::Text {
                         return Err(sql_error::unsupported());
                     }
-                    encoder.encode_field_with_type_and_format(&text, &Type::TEXT, format, &Default::default())
+                    let rendered = record_text(text, encoding, names, zone)?;
+                    encoder.encode_field_with_type_and_format(&rendered.as_ref(), &Type::TEXT, format, &Default::default())
                 }
                 TextOutput::Array => {
                     let resolved;
@@ -362,17 +424,8 @@ fn encode_value(
                             if oid == Oid::INTERVAL_ARRAY {
                                 let duration = sql::interval::parse(item).map_err(|_| sql_error::invalid_row())?;
                                 *item = sql::interval::format(duration, &options.interval_style);
-                            } else if values::Temporal::parse_timestamp_infinity(item.as_bytes()).is_none() {
-                                // Stored timestamp fields are ISO values normalized to UTC.
-                                let instant = sql::postgres_input(std::mem::take(item), Oid::TIMESTAMP, -1)
-                                    .map_err(|_| sql_error::invalid_row())?;
-                                let micros = instant.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)?;
-                                let seconds = sql_types::postgres::timestamp::unix_seconds(micros);
-                                let name = zone.abbreviation_at_utc(seconds).unwrap_or_default();
-                                let offset = if oid == Oid::TIMESTAMPTZ_ARRAY {
-                                    Some((zone.offset_at_utc(seconds).map_err(|_| sql_error::invalid_row())?, name.as_str()))
-                                } else { None };
-                                *item = style.timestamp(micros, offset).ok_or_else(sql_error::invalid_row)?;
+                            } else {
+                                *item = timestamp_text(std::mem::take(item), oid == Oid::TIMESTAMPTZ_ARRAY, style, zone)?;
                             }
                         }
                         resolved = array.to_string();

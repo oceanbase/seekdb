@@ -57,13 +57,34 @@ use point_reads::PointReads;
 #[derive(Clone, Copy)]
 pub struct ObjectNames<'a>(Option<Labels<'a>>);
 
+#[derive(Default)]
+struct SavedLabels {
+    objects: std::collections::BTreeMap<(Oid, u32), String>,
+    records: std::collections::BTreeMap<Oid, Vec<Oid>>,
+}
+
 #[derive(Clone, Copy)]
 enum Labels<'a> {
     Live(&'a Session, &'a Access<'a>),
-    Saved(&'a std::collections::BTreeMap<(Oid, u32), String>),
+    Saved(&'a SavedLabels),
 }
 
 impl ObjectNames<'_> {
+    /// Materialized RETURNING results may be encoded after their statement
+    /// snapshot closes. Use the same tuple descriptor as the execution.
+    pub fn record_types(self, ty: &SqlType) -> error::Result<Vec<Oid>> {
+        if let Some(fields) = ty.record_fields() {
+            return Ok(fields.iter().map(|(_, ty)| ty.base_type().oid()).collect());
+        }
+        if !ty.is_composite() { return Ok(Vec::new()); }
+        match self.0 {
+            Some(Labels::Live(_, access)) => Ok(access.resolver()?.composite_fields(ty.oid())?
+                .iter().map(|(_, ty)| ty.base_type().oid()).collect()),
+            Some(Labels::Saved(saved)) => Ok(saved.records.get(&ty.oid()).cloned().unwrap_or_default()),
+            None => Ok(Vec::new()),
+        }
+    }
+
     fn output_function(self, ty: &SqlType) -> error::Result<Option<catalog::TypeIo>> {
         if ty.native_size().is_none() { return Ok(None); }
         let Some(Labels::Live(_, access)) = self.0 else { return Err(sql_error::unsupported()) };
@@ -90,7 +111,7 @@ impl ObjectNames<'_> {
         }
         match self.0.ok_or_else(sql_error::invalid_row)? {
             Labels::Live(_, access) => Ok(access.resolver()?.object_name(kind, catalog::Oid(id))?),
-            Labels::Saved(map) => map.get(&(kind, id)).cloned().ok_or_else(sql_error::invalid_row),
+            Labels::Saved(map) => map.objects.get(&(kind, id)).cloned().ok_or_else(sql_error::invalid_row),
         }
     }
 }
