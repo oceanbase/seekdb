@@ -1550,7 +1550,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                     match input {
                         Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. }
-                            if self.write_range.is_some() && result.builtin() == Some(sql_types::Oid::FLOAT8) =>
+                            if self.write_range.is_some() && matches!(result.builtin(), Some(sql_types::Oid::FLOAT8 | sql_types::Oid::NUMERIC)) =>
                             format!("'{text}'::{ty}"),
                         Expr::Null => format!("NULL::{ty}"),
                         Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. }

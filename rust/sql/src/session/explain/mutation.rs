@@ -563,6 +563,36 @@ pub(super) fn describe(
             return Ok(root.rows());
         }
     }
+    if table.is_partitioned() && plan.source.is_none() && !merge && !table.leaves().is_empty() {
+        // StatementRows visits each physical leaf in bound order. Predicates
+        // and assignments use the root layout even for reordered children.
+        let alias = binding::write_target(query.node).and_then(|t| t.source.alias)
+            .map(|n| ident(n.as_text())).transpose()?;
+        if let Some(alias) = &alias { root.0[0].push_str(&format!(" {alias}")); }
+        let base = alias.as_deref().unwrap_or(&name);
+        let mut scans = Tree::node("Append");
+        for (i, leaf) in table.leaves().iter().enumerate() {
+            let alias = format!("{base}_{}", i + 1);
+            let label = format!("{} {alias}", relation(leaf, verbose));
+            root.detail(format!("{command} on {label}"));
+            let prefix = if verbose { alias.as_str() } else { "" };
+            let names = fields(&table, prefix)?;
+            let mut scan = Tree::node(format!("Seq Scan on {label}"));
+            if verbose {
+                let mut output = terms.values.iter().map(|(_, expr)| resolver.write_term(prefix, &names, &[], expr))
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                output.extend([format!("{alias}.tableoid"), format!("{alias}.ctid")]);
+                scan.detail(format!("Output: {}", output.join(", ")));
+            }
+            if !filters.is_empty() {
+                let conditions = filters.iter().map(|p| render(resolver, &names, &[], p)).collect::<Result<Vec<_>>>()?;
+                scan.detail(format!("Filter: {}", and(&conditions)));
+            }
+            scans.child(scan);
+        }
+        root.child(scans);
+        return Ok(root.rows());
+    }
     let mut scan = Scan::bind(resolver, &table, label, range, &filters)?;
     if verbose {
         for (_, e) in &terms.values {

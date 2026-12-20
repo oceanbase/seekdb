@@ -1,0 +1,29 @@
+QUERY PLAN
+Update on measurements
+  Update on m_low measurements_1
+  Update on m_high measurements_2
+  ->  Append
+        ->  Seq Scan on m_low measurements_1
+              Filter: (n > '43'::numeric)
+        ->  Seq Scan on m_high measurements_2
+              Filter: (n > '43'::numeric)
+QUERY PLAN
+Update on public.measurements
+  Update on public.m_low measurements_1
+  Update on public.m_high measurements_2
+  ->  Append
+        ->  Seq Scan on public.m_low measurements_1
+              Output: (measurements_1.n + '1'::numeric), measurements_1.tableoid, measurements_1.ctid
+              Filter: (measurements_1.n > '43'::numeric)
+        ->  Seq Scan on public.m_high measurements_2
+              Output: (measurements_2.n + '1'::numeric), measurements_2.tableoid, measurements_2.ctid
+              Filter: (measurements_2.n > '43'::numeric)
+QUERY PLAN
+Update on measurements m
+  Update on m_low m_1
+  Update on m_high m_2
+  ->  Append
+        ->  Seq Scan on m_low m_1
+              Filter: (n > '0'::numeric)
+        ->  Seq Scan on m_high m_2
+              Filter: (n > '0'::numeric)

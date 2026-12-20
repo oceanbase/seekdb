@@ -42,7 +42,7 @@ use conflict::Conflict;
 pub(super) struct WritePlan {
     pub(super) join: Option<super::explain::mutation::Join>,
     pub(super) target: crate::CompiledWrite<crate::rows::BindingId>,
-    source: Option<super::ReadPlan>,
+    pub(super) source: Option<super::ReadPlan>,
     actions: Vec<WritePlan>,
     matched: Option<Box<merge::MatchedJoin>>,
     key_width: usize,
