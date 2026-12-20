@@ -188,4 +188,47 @@ pub(super) fn unresolved(block: &Query<'_>) -> bool {
         }
     }
     block.projection.iter().any(|target| external(&target.expression))
+        || block.subqueries.iter().any(unresolved)
+}
+
+/// A nested SELECT does not necessarily introduce a new aggregate level.
+/// Record calls at the closest scope supplying their arguments, ORDER BY
+/// or FILTER. Only calls bound inside this argument list can be nested.
+pub(super) fn register(
+    mut frame: crate::namespace::QueryScope<'_, '_>,
+    aggregate: &Expr,
+    offset: Option<usize>,
+    start: usize,
+) -> error::Result<()> {
+    if let Some(&inner) = frame.state.correlated_aggregates.borrow().get(start) {
+        return Err(crate::diagnostic::locate(
+            sql_error::Diagnostic::error(
+                sql_error::SqlState::GROUPING_ERROR,
+                "aggregate function calls cannot be nested",
+            )
+            .into(),
+            inner,
+        ));
+    }
+    if !aggregate.references_outer() || aggregate.references_local_input() {
+        return Ok(());
+    }
+    fn inspect(e: &Expr, nearest: &mut usize) {
+        match e {
+            Expr::OuterColumn { levels, .. } | Expr::OuterOutput { levels, .. } => {
+                *nearest = (*nearest).min(*levels);
+            }
+            _ => e.for_each_child(|child| inspect(child, nearest)),
+        }
+    }
+    let mut nearest = usize::MAX;
+    inspect(aggregate, &mut nearest);
+    for _ in 0..nearest {
+        let Some(parent) = frame.parent.and_then(|p| p.namespace.query) else {
+            return Ok(());
+        };
+        frame = parent;
+    }
+    frame.state.correlated_aggregates.borrow_mut().push(offset);
+    Ok(())
 }

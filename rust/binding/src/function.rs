@@ -178,6 +178,7 @@ impl<'sql> CallInput<'sql> {
         } else {
             location
         };
+        let prior_aggregates = scope.query.map(|q| q.state.correlated_aggregates.borrow().len());
         let mut arguments = Vec::with_capacity(self.arguments.len());
         for argument in &self.arguments {
             let Some(value) = argument.bind(scope, context, argument_scope, catalog)? else {
@@ -422,7 +423,7 @@ impl<'sql> CallInput<'sql> {
                     }
                     Some(crate::boolean::coerce(builtins, test, "FILTER", self.filter_offset)?)
                 } else { None };
-                Ok(Some(Expr::Aggregate(Box::new(query::Aggregate {
+                let aggregate = Expr::Aggregate(Box::new(query::Aggregate {
                     ordered_alias: None,
                     function: Some(function), filter, nullable,
                     arguments,
@@ -430,7 +431,13 @@ impl<'sql> CallInput<'sql> {
                     order,
                     return_type: Some(result_type),
                     display_width: ColumnWidth::Default,
-                }))))
+                }));
+                if context.catalog_types {
+                    if let (Some(frame), Some(start)) = (scope.query, prior_aggregates) {
+                        crate::outer_aggregate::register(frame, &aggregate, self.offset, start)?;
+                    }
+                }
+                Ok(Some(aggregate))
             }
             BoundCall::Window(function, arguments, alias) => {
                 let Some(window) = &self.window else {

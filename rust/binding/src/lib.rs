@@ -403,7 +403,12 @@ fn bind_root_query<'sql, C: BindingCatalog>(
         syntax, original_sql, context, catalog, 0, &deferred_child_checks, None, None,
         ViewScope::root(context.view_definitions), QueryUse::Select, insert, output_target,
     );
-    if result.is_err() && deferred_child_checks.get() {
+    // Once both aggregates have resolved to the same query level, the
+    // grouping error belongs to the binder even across a scalar subquery.
+    let grouping_error = context.catalog_types && result.as_ref().err()
+        .and_then(sql_error::Diagnostic::from_error)
+        .is_some_and(|d| d.state == sql_error::SqlState::GROUPING_ERROR);
+    if result.is_err() && deferred_child_checks.get() && !grouping_error {
         // Preserve diagnostics that the host can raise before the bound error.
         Ok(None)
     } else {
@@ -887,7 +892,11 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             set::check_group_keys("DISTINCT", projection.iter().filter_map(|item| set::group_key_type(&item.expression)))?;
         }
     }
-    if context.catalog_types && state.subqueries.borrow().iter().any(outer_aggregate::unresolved) {
+    // A nested probe can carry an aggregate owned by a grandparent.
+    // Give that parent a chance to diagnose nesting before falling back.
+    if context.catalog_types && parent.is_none()
+        && state.subqueries.borrow().iter().any(outer_aggregate::unresolved)
+    {
         return Ok(None);
     }
     let lock_targets = lock::check_targets(query, &from.scope, context)?;
@@ -1005,6 +1014,7 @@ struct ParseState<'sql> {
     deferred_fulltext_checks: Cell<bool>,
     fulltext: Cell<namespace::FulltextMatches>,
     subqueries: RefCell<Vec<Query<'sql>>>,
+    correlated_aggregates: RefCell<Vec<Option<usize>>>,
 }
 
 impl<'sql> ParseState<'sql> {
