@@ -591,7 +591,7 @@ fn generate_block<'sql, C: PlanCatalog>(
                     (index, sql_type.unwrap_or_else(|| sql_types::Oid::INT8.sql_type())),
                 Expr::Parameter(BoundParameter::Value { index, parameter_type }) => (index, parameter_type),
                 expr => {
-                    let mut lower = Lowering::new(&[]);
+                    let mut lower = Lowering::correlated(parents, &[]);
                     let bound = lower.expression(&expr)?;
                     for (index, ty) in lower.parameter_types() {
                         if plan.parameter_types.insert(index, ty.clone()).is_some_and(|prev| prev != ty) {

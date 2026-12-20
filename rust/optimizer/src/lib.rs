@@ -445,6 +445,9 @@ fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
         SetInput::Recursive(_) => false,
     }) && !query.projection.iter().any(|item| outside(&item.expression))
         && !query.order.iter().any(|key| outside(&key.expression))
+        && query.limit.as_ref().is_none_or(|limit| {
+            !limit.count.iter().chain(&limit.offset).any(|bound| outside(&bound.expression))
+        })
         && !query.filter.iter().any(|p| p.any_child(outside))
         && query.sources.nodes.iter().all(|(_, source)| match source {
             Source::Table(_) => true,
@@ -470,7 +473,9 @@ fn plan_probes<'sql>(
         // The set owns its branch projections and duplicate elimination.
         // A row probe needs a target. A zero-column EXISTS still produces
         // rows, so keep its complete input just as for runtime paging.
-        if child.set.is_some() || limit.is_err() || child.projection.is_empty() {
+        if child.set.is_some() || limit.is_err() || child.projection.is_empty()
+            || child.limit.as_ref().is_some_and(|limit| limit.with_ties)
+        {
             if kind != SubqueryKind::Set && child.projection.len() != 1 { return Err(Unsupported); }
             let independent = independent_probe(&child, 0);
             let input = optimize_block(child, !independent)?;

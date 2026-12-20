@@ -301,7 +301,7 @@ fn bind_page_value<'sql>(
             return Err(Diagnostic::error(SqlState::GROUPING_ERROR,
                 format!("aggregate functions are not allowed in {clause}")).into());
         }
-        if input.references_column() {
+        if expression.references_local_input() {
             return Err(Diagnostic::error(SqlState::INVALID_COLUMN_REFERENCE,
                 format!("argument of {clause} must not contain variables")).into());
         }

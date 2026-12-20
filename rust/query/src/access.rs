@@ -90,6 +90,10 @@ impl Expr {
         used || self.any_child(|expr| expr.any_column(visit))
     }
 
+    pub fn references_local_input(&self) -> bool {
+        self.any_column(&mut |_, levels| levels == 0)
+    }
+
     pub fn references_input(&self) -> bool {
         self.any_column(&mut |_, _| true)
     }

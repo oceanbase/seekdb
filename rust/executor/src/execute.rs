@@ -817,7 +817,9 @@ fn instantiate_node<R: StatementReader>(
                 let value = match bound {
                     RowBound::Constant(n) => return Ok(*n),
                     RowBound::Parameter(slot) => params.get(*slot).ok_or(Error::MissingInput)?.as_i64()?,
-                    RowBound::Expression(expr) => expr.evaluate_without_row(params, eval)?.as_i64()?,
+                    RowBound::Expression(expr) => expr.evaluate_with_values(
+                        eval.outer.unwrap_or_default(), params, eval,
+                    )?.as_i64()?,
                 };
                 match value {
                     None => Ok(default),
