@@ -93,6 +93,10 @@ pub trait ExecutionServices {
     fn date_style(&self) -> sql_types::postgres::DateStyle {
         sql_types::postgres::DateStyle::Iso
     }
+    fn text_search_config(&self) -> sql_types::postgres::SearchConfig {
+        sql_types::postgres::SearchConfig::English
+    }
+
     fn max_stack_depth_kb(&self) -> usize {
         2048
     }

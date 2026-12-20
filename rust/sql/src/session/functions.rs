@@ -1452,6 +1452,17 @@ impl ExecutionServices for Calls<'_> {
         sql_types::postgres::DateStyle::parse(style)
     }
 
+    fn text_search_config(&self) -> sql_types::postgres::SearchConfig {
+        use sql_types::postgres::SearchConfig;
+        let pending = self.pending().borrow();
+        let settings = pending.as_deref().unwrap_or(&self.session.settings);
+        let Some(variables::Value::Text(name)) = settings.get(Key::DefaultTextSearchConfig) else { unreachable!() };
+        match name.as_ref() {
+            "pg_catalog.simple" => SearchConfig::Simple,
+            _ => SearchConfig::English,
+        }
+    }
+
     fn max_stack_depth_kb(&self) -> usize {
         let pending = self.pending().borrow();
         let settings = pending.as_deref().unwrap_or(&self.session.settings);

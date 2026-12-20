@@ -123,6 +123,13 @@ casts! {
     10094: REGTYPE => INT4, Assignment, Oid::INVALID;
     10109: TEXT => REGCLASS, Implicit, procedure::REGCLASS;
     10110: VARCHAR => REGCLASS, Implicit, procedure::REGCLASS;
+    10095: OID => REGCONFIG, Implicit, Oid::INVALID;
+    10096: REGCONFIG => OID, Implicit, Oid::INVALID;
+    10097: INT8 => REGCONFIG, Implicit, procedure::OID_FROM_INT8;
+    10098: INT2 => REGCONFIG, Implicit, procedure::INT4_FROM_INT2;
+    10099: INT4 => REGCONFIG, Implicit, Oid::INVALID;
+    10100: REGCONFIG => INT8, Assignment, procedure::INT8_FROM_OID;
+    10101: REGCONFIG => INT4, Assignment, Oid::INVALID;
     10111: OID => REGROLE, Implicit, Oid::INVALID;
     10112: REGROLE => OID, Implicit, Oid::INVALID;
     10113: INT8 => REGROLE, Implicit, procedure::OID_FROM_INT8;

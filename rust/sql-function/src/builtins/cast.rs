@@ -413,6 +413,8 @@ fn render(
             None => sql_types::postgres::routines::procedure_label(Oid(n as u32)).into_owned(),
         },
         ScalarValueView::NamedEnum { .. } => value.named_enum_label()?.to_owned(),
+        ScalarValueView::Signed { value, .. } if source == Oid::REGCONFIG =>
+            sql_types::postgres::SearchConfig::label(value as u32),
         ScalarValueView::Signed { value: 0, .. } if source == Oid::REGTYPE => "-".into(),
         ScalarValueView::Signed { value: n, .. } if source == Oid::REGTYPE => Oid(n as u32)
             .as_builtin()
@@ -954,6 +956,18 @@ fn convert_representation(
             .parse::<sql_types::postgres::acl::AclItem>()
             .map(|item| text(item.to_string()))
             .map_err(FunctionError::InvalidAclItem),
+        Oid::REGCONFIG if value.as_bytes().is_ok() => {
+            let raw = render(context, view, source)?;
+            let oid = sql_types::postgres::SearchConfig::parse_oid(&raw).ok_or_else(||
+                FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+                    sql_error::SqlState::UNDEFINED_OBJECT,
+                    format!(r#"text search configuration "{raw}" does not exist"#),
+                )))
+            )?;
+            Ok(ScalarValue::bigint(oid.into()))
+        }
+        Oid::TSQUERY if source == Oid::TSQUERY => Ok(value),
+        Oid::TSQUERY => super::search::query_input(&render(context, view, source)?).map(text),
         Oid::TSVECTOR if source == Oid::TSVECTOR => Ok(value),
         Oid::TSVECTOR => {
             use sql_types::postgres::{TsVector, VectorError};
@@ -1067,7 +1081,7 @@ fn convert_representation(
                             | Oid::REGTYPE
                             | Oid::REGCLASS
                             | Oid::REGROLE
-                            | Oid::REGNAMESPACE
+                            | Oid::REGNAMESPACE | Oid::REGCONFIG
                             | Oid::XID
                             | Oid::CID
                     ) && target == Oid::INT4 =>
@@ -1102,7 +1116,7 @@ fn convert_representation(
         | Oid::REGTYPE
         | Oid::REGCLASS
         | Oid::REGROLE
-        | Oid::REGNAMESPACE
+        | Oid::REGNAMESPACE | Oid::REGCONFIG
         | Oid::XID
         | Oid::CID => {
             if let ScalarValueView::Signed { value: n, .. } = view {

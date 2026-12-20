@@ -64,7 +64,7 @@ impl SqlType {
             Some(Oid::BOOL) => Some(IntegerWidth::I8),
             Some(Oid::INT2) => Some(IntegerWidth::I16),
             Some(Oid::INT4) => Some(IntegerWidth::I32),
-            Some(Oid::INT8 | Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE | Oid::REGCLASS | Oid::REGROLE | Oid::REGNAMESPACE
+            Some(Oid::INT8 | Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE | Oid::REGCLASS | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGCONFIG
                 | Oid::XID | Oid::XID8 | Oid::OID8 | Oid::PG_LSN | Oid::CID | Oid::TID | Oid::MONEY | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ) => Some(IntegerWidth::I64),
             _ => None,
         }
@@ -137,7 +137,7 @@ impl SqlType {
                 | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::INET_ARRAY | Oid::CIDR_ARRAY
                 | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
                 | Oid::INT4_RANGE | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT | Oid::INET | Oid::CIDR | Oid::POINT | Oid::CIRCLE | Oid::BOX | Oid::LINE | Oid::LSEG | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::XML | Oid::PATH
-                | Oid::POLYGON | Oid::TSVECTOR | Oid::JSONB | Oid::JSON | Oid::INTERVAL | Oid::CSTRING | Oid::RECORD | Oid::RECORD_ARRAY | Oid::JSON_ARRAY | Oid::JSONB_ARRAY | Oid::VOID
+                | Oid::POLYGON | Oid::TSVECTOR | Oid::TSQUERY | Oid::JSONB | Oid::JSON | Oid::INTERVAL | Oid::CSTRING | Oid::RECORD | Oid::RECORD_ARRAY | Oid::JSON_ARRAY | Oid::JSONB_ARRAY | Oid::VOID
         ) && !self.is_lob()
     }
     pub fn is_varbinary(&self) -> bool {

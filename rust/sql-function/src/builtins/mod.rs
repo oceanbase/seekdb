@@ -67,5 +67,7 @@ pub(crate) use numeric::*;
 pub(crate) use string::*;
 pub(crate) use system::*;
 
+mod search;
+pub(crate) use search::{document_vector, headline};
 pub(crate) mod extended;
 pub(crate) use extended::*;

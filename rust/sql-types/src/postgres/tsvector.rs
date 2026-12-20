@@ -34,6 +34,15 @@ pub enum VectorError {
 impl TsVector {
     const LAST: u16 = 16383;
 
+    /// Append an occurrence in document order. PostgreSQL stores 14 bits
+    /// per position and at most 256 distinct positions per lexeme.
+    pub fn push(&mut self, word: String, position: usize) {
+        let positions = self.words.entry(word).or_default();
+        if positions.len() < 256 {
+            positions.insert(position.clamp(1, usize::from(Self::LAST)) as u16, 0);
+        }
+    }
+
     pub fn parse(input: &str) -> Result<Self, VectorError> {
         let mut chars = input.chars().peekable();
         let mut vector = Self::default();
@@ -126,7 +135,7 @@ impl TsVector {
         Ok(vector)
     }
 
-    fn data_len(&self) -> usize {
+    pub fn data_len(&self) -> usize {
         self.words.iter().fold(0, |offset, (word, positions)| {
             let end = offset + word.len();
             if positions.is_empty() {

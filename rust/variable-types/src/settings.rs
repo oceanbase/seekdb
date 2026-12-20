@@ -115,6 +115,7 @@ settings! {
     DebugParallelQuery => debug_parallel_query: SessionDefault, Text(Cow::Borrowed("off")), "parallel query testing mode";
     DefaultCollationForUtf8mb4 => default_collation_for_utf8mb4: SessionDefault, Collation(TextCollation::DEFAULT), "default collation for utf8mb4";
     DefaultStatisticsTarget => default_statistics_target: SessionDefault, Integer(100) { min: 1, max: 10000, bytes: false }, "default number of statistics entries per column";
+    DefaultTextSearchConfig => default_text_search_config: SessionDefault, Text(Cow::Borrowed("pg_catalog.english")), "default text search configuration";
     DefaultToastCompression => default_toast_compression: SessionDefault, Text(Cow::Borrowed("pglz")), "compression method for new values";
     DefaultDeferrable => default_transaction_deferrable: SessionDefault, Bool(false), "defer snapshot acquisition in new serializable read-only transactions";
     DefaultIsolation => default_transaction_isolation: SessionDefault, Isolation(Isolation::ReadCommitted), "isolation level for new transactions";
@@ -388,6 +389,15 @@ impl Key {
                 .find(|value| value.eq_ignore_ascii_case(text))
                 .map(|value| Value::Text(Cow::Borrowed(value)))
                 .ok_or_else(invalid);
+        }
+        if self == Self::DefaultTextSearchConfig {
+            let lower = text.trim().to_ascii_lowercase();
+            let name = lower.strip_prefix("pg_catalog.").unwrap_or(&lower);
+            return match name {
+                "english" => Ok(Value::Text(Cow::Borrowed("pg_catalog.english"))),
+                "simple" => Ok(Value::Text(Cow::Borrowed("pg_catalog.simple"))),
+                _ => Err(invalid()),
+            };
         }
         if self == Self::ClientEncoding {
             return match text.to_ascii_uppercase().replace('-', "").as_str() {

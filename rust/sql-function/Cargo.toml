@@ -19,6 +19,8 @@ pg_interval = { version = "0.6", default-features = false }
 fastrand = "2.5"
 regex = "1"
 fancy-regex = "0.20"
+rust-stemmers = "1.2.0"
+serde_json = "=1.0.151"
 # Match PostgreSQL 19 Unicode 17.0 data for both normalization and assignment.
 unicode-normalization = "=0.1.25"
 unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }

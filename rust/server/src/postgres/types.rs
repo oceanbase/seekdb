@@ -345,6 +345,10 @@ fn encode_value(
             let label=if format==FieldFormat::Text {names.ok_or_else(sql_error::invalid_row)?.label(oid,id)?}else{String::new()};
             encoder.encode_field(&Object(id,label))
         }
+        ScalarValueView::Signed { value, .. } if oid == Oid::REGCONFIG => {
+            let id = u32::try_from(value).map_err(|_| sql_error::invalid_row())?;
+            encoder.encode_field(&Object(id, sql_types::postgres::SearchConfig::label(id)))
+        }
         ScalarValueView::Signed{value,..} if oid==Oid::MONEY=>encoder.encode_field(&super::catalog_value::MoneyField(value)),
         ScalarValueView::Signed{value:days,..} if oid==Oid::DATE=>{
             let date = i32::try_from(days).ok().and_then(sql_types::postgres::DateValue::from_days)

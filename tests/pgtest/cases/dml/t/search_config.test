@@ -1,0 +1,24 @@
+--disable_query_log
+SELECT 'english'::regconfig,'pg_catalog.simple'::regconfig,'simple'::regconfig::oid;
+SELECT 3748::regconfig, 3748::oid::regconfig, 'english'::regconfig::text, 'english'::regconfig::int;
+SELECT 'abc & (def | xyz) | !foo:*AD <-> aaa'::tsquery;
+SELECT 'fat <2> cat & foo:*B'::tsquery;
+--error 22023
+SELECT ts_headline('simple','"foo"'::json, 'foo'::tsquery,'BadOption=x');
+--error 42704
+SELECT 'not_a_config'::regconfig;
+--error 42601
+SELECT 'foo &'::tsquery;
+SELECT 'a | !b & c'::tsquery;
+SELECT to_tsvector(NULL::json),ts_headline('simple','{}'::json,NULL::tsquery);
+SHOW default_text_search_config;
+SET default_text_search_config = simple;
+SHOW default_text_search_config;
+SELECT to_tsvector('{"value":"The jumping frogs"}'::json);
+BEGIN;
+SET LOCAL default_text_search_config = 'pg_catalog.english';
+SELECT to_tsvector('{"value":"The jumping frogs"}'::json);
+ROLLBACK;
+SELECT to_tsvector('the jumping frogs'::text);
+RESET default_text_search_config;
+SHOW default_text_search_config;
