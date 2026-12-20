@@ -23,6 +23,7 @@ use crate::session::trigger::{Modification, RowEvent, Target};
 
 pub(crate) struct Writer<'a> {
     pub(crate) nested_command: u64,
+    pub(crate) with_start: Option<engine::WritePosition>,
     pub(crate) can_rebind: bool,
     pub details: crate::diagnostic::RowDetails,
     pub(crate) session: &'a crate::Session,
@@ -176,6 +177,19 @@ impl Writer<'_> {
         Ok(())
     }
 
+    // Writable CTEs share their input snapshot. A sibling can therefore
+    // find the old version even after its physical tuple was retired.
+    // Do not confuse a triggered change with a sibling command's write.
+    fn modified_in_with(&self, leaf: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
+        let Some(start) = self.with_start else { return Ok(false) };
+        if !self.same_command() || self.merge {
+            return Ok(false);
+        }
+        let values = leaf.leaf_values(row)?;
+        let key = row_store::row_key(leaf.codec(), &values)?;
+        Ok(self.snapshot.changed_since(leaf.leaf()?.base.tablet, &key, start)?)
+    }
+
     pub(crate) fn reserve_old_key(&self, table: &Relation, row: &[ScalarValue]) -> error::Result<()> {
         self.lock_old(table, row, engine::RowLockMode::Update)
     }
@@ -223,6 +237,7 @@ impl Writer<'_> {
     pub(crate) fn nested(&self) -> Self {
         Self {
             nested_command: self.nested_command,
+            with_start: self.with_start,
             can_rebind: self.can_rebind,
             session: self.session,
             trigger_checks: Default::default(),
@@ -565,6 +580,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             return Ok(false);
         }
         let leaf = storage.route(row)?;
+        if self.writer.modified_in_with(leaf, row)? { return Ok(false); }
         self.writer.lock_before_trigger(leaf, row, None)?;
         if self.writer.before_row(storage, leaf, Some(row), None, &[])?.is_none() {
             return Ok(false);
@@ -628,6 +644,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
         }
         let source = storage.route(before)?;
+        if self.writer.modified_in_with(source, before)? { return Ok(false); }
         self.writer.lock_before_trigger(source, before, Some(assigned))?;
         let Some(candidate) = self.writer.before_row(storage, source, Some(before), Some(after), assigned)? else {
             return Ok(false);

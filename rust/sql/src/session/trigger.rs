@@ -436,6 +436,10 @@ pub(crate) enum Modification {
 }
 
 impl Writer<'_> {
+    pub(crate) fn same_command(&self) -> bool {
+        self.nested_command == self.session.nested_command.get()
+    }
+
     /// A nested command may have replaced this exact tuple while we
     /// were evaluating a row expression or a BEFORE trigger. Reusing the
     /// old version would update stale index entries or revive a deleted row.
@@ -445,7 +449,7 @@ impl Writer<'_> {
         old: &[ScalarValue],
         operation: Modification,
     ) -> error::Result<()> {
-        if self.nested_command == self.session.nested_command.get() {
+        if self.same_command() {
             return Ok(());
         }
         let key = row_store::row_key(leaf.codec(), old)?;

@@ -434,6 +434,9 @@ impl Session {
         query: QuerySource<'_>,
         params: (Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<Output> {
+        let mut group = writer.nested();
+        group.with_start = Some(writer.snapshot.current_write_position()?);
+        let writer = &group;
         let mut commands = Vec::new();
         let common =
             super::cte::walk_definitions(access, query, params.0, control, &[], |scope, part| {

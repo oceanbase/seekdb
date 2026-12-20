@@ -1136,6 +1136,7 @@ impl Session {
         Ok(Writer {
             can_rebind,
             nested_command: self.nested_command.get(),
+            with_start: None,
             details: Default::default(),
             session: self,
             trigger_checks: Default::default(),
