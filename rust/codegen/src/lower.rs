@@ -53,6 +53,7 @@ pub(super) struct ProjectionSpec<'sql> {
     pub order: Vec<SortKey>,
     pub distinct: bool,
     pub hash_distinct: bool,
+    pub hash_group: bool,
     pub set_member: bool,
     pub distinct_on: usize,
     pub requested_order: usize,
@@ -763,7 +764,11 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
             let ordered_groups = !group_keys.is_empty() && query.input_order.len() == group_keys.len()
                 && group_order.len() == group_keys.len();
-            if sets.is_empty() && !group_order.is_empty() && !ordered_groups {
+            let hashed = query.hash_group && !ordered_groups && sets.is_empty()
+                && !group_keys.is_empty() && group_order.len() == group_keys.len()
+                && group_keys.iter().all(|k| input_layout.column(k.slot.0)
+                    .is_some_and(|c| executor::plan::hashable_group_column(&c.sql_type)));
+            if !hashed && sets.is_empty() && !group_order.is_empty() && !ordered_groups {
                 root = PhysicalNode::Sort {
                     presorted: 0,
                     input: Box::new(root),
@@ -772,6 +777,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 };
             }
             root = PhysicalNode::Aggregate {
+                hashed,
                 input: Box::new(root),
                 input_layout: input_layout.clone(),
                 keys: group_keys,
@@ -836,6 +842,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     AggregateExpr::GroupKey(key.slot)
                 }).collect();
                 root = PhysicalNode::Aggregate {
+                    hashed: false,
                     input: Box::new(root), input_layout: input_layout.clone(), keys: groups.clone(),
                     sets: vec![executor::plan::GroupingSet { key_count: groups.len(), order: groups }],
                     expressions,

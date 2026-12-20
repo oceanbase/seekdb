@@ -300,7 +300,7 @@ fn join_inputs<C: PlanCatalog>(
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
-    join_tree(node, parents, filters, catalog, parameters, 0, &mut Vec::new(), false)
+    join_tree(node, parents, filters, catalog, parameters, 0, &mut Vec::new(), false, false)
 }
 
 // A subtree keeps the range table's absolute relation indices. Empty
@@ -312,7 +312,7 @@ fn join_tree<C: PlanCatalog>(
     filters: &mut Vec<query::Predicate>,
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
-    base: usize, output_columns: &mut Vec<sql_types::ColumnDesc>, first_row: bool,
+    base: usize, output_columns: &mut Vec<sql_types::ColumnDesc>, first_row: bool, grouped:bool,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
     if matches!(node, LogicalPlan::OneRow) {
         return Ok((PhysicalNode::OneRow, Vec::new(), Vec::new()));
@@ -330,7 +330,17 @@ fn join_tree<C: PlanCatalog>(
     }
     // With statistics, hash the smaller side of a binary full join.
     // The physical orientation never changes the SQL column layout.
-    let full_build = match (&node, inputs.as_slice()) {
+    // For grouped output, a narrow preserved side can be the hash build
+    // input too. Keep match bits and emit its unmatched rows on drain.
+    let outer_build = match (&node, inputs.as_slice()) {
+        (LogicalPlan::Scan { table: left, .. },
+         [(LogicalPlan::Scan { table: right, .. }, query::JoinKind::Left, _, _)])
+            if grouped && base == 0 && catalog.join_methods().hash => {
+            match (catalog.estimated_rows(left)?, catalog.estimated_rows(right)?) {
+                (Some(l), Some(r)) if l <= r && r > 16.0 => Some(true),
+                _ => None,
+            }
+        }
         (LogicalPlan::Scan { table: left, .. },
          [(LogicalPlan::Scan { table: right, .. }, query::JoinKind::Full, _, _)])
             if base == 0 && catalog.join_methods().hash => {
@@ -381,7 +391,7 @@ fn join_tree<C: PlanCatalog>(
         let inner = if matches!(right, LogicalPlan::Join { .. }) {
             let mut columns = Vec::new();
             let (root, child_slots, child_origins) = join_tree(
-                right, parents, &mut Vec::new(), catalog, parameters, slots.len(), &mut columns, false,
+                right, parents, &mut Vec::new(), catalog, parameters, slots.len(), &mut columns, false, false,
             )?;
             subtree = Some((child_slots, child_origins));
             Input {
@@ -443,15 +453,15 @@ fn join_tree<C: PlanCatalog>(
             .filter(|_| left_nulls.is_none()).find_map(|p| access::join_keys(p, relation));
         use executor::plan::JoinMethod;
         let methods = catalog.join_methods();
-        let mut method = full_build.and_then(|build_left| {
+        let mut method = outer_build.and_then(|build_left| {
             let (var, id) = conditions.iter().find_map(|p| access::join_equality(p, relation))?;
             if var.column_type.sql_type.builtin() != Some(sql_types::Oid::INT4) { return None; }
             let key = var.catalog_id()?.0;
             let left = InputSlot(slots[0].iter().position(|n| *n == key)?);
             let right = InputSlot(inner.slots.iter().position(|n| *n == id)?);
-            Some(JoinMethod::FullHash { left, right, build_left })
+            Some(JoinMethod::OuterHash { left, right, build_left, left_width: slots[0].len() })
         });
-        if let (Inner::Table(handle), Some((outer_keys, key))) = (&inner.source, keys) {
+        if let (Inner::Table(handle), Some((outer_keys, key))) = (&inner.source, keys.filter(|_| method.is_none())) {
             let outer_slots = outer_keys.iter().map(|outer_key| {
                 let pos = outer_key.relation.0;
                 let offset = slots[..pos].iter().map(Vec::len).sum::<usize>();
@@ -851,6 +861,9 @@ fn generate_input<'sql, C: PlanCatalog>(
         _ => return Err(Unsupported.into()),
     }
     spec.resolve_aggregates(catalog)?;
+    spec.hash_group = catalog.hash_aggregation_enabled()
+        && matches!(node, LogicalPlan::Join { .. })
+        && (!spec.order.is_empty() || !catalog.sort_enabled());
     if spec.distinct && spec.distinct_on == 0 && spec.order.is_empty() && catalog.hash_aggregation_enabled() {
         spec.hash_distinct |= !catalog.sort_enabled();
     }
@@ -1061,7 +1074,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                 let startup = (first_row || limit.count == Some(1) && limit.offset == 0)
                     && spec.order.is_empty() && !spec.distinct && spec.group_keys.is_empty()
                     && spec.filter.is_empty() && target.is_none();
-                join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, 0, &mut Vec::new(), startup)?
+                join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, 0, &mut Vec::new(), startup, !spec.group_keys.is_empty())?
             };
             bind_lock(&mut spec, target, &origins, &slots)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());

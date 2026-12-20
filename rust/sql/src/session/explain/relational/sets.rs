@@ -589,6 +589,7 @@ impl Labels {
                 self.node(access, input, depth + 1, lines)
             }
             Node::Aggregate {
+                hashed:false,
                 input,
                 input_layout,
                 keys,

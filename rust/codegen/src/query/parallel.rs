@@ -111,6 +111,7 @@ impl Gather {
                     let Node::Sort { input: source, .. } = &mut **input else { return };
                     let expressions = (0..keys.len()).map(|i| AggregateExpr::GroupKey(scalar::InputSlot(i))).collect();
                     let group = Node::Aggregate {
+                        hashed: false,
                         input: std::mem::replace(source, Box::new(Node::OneRow)),
                         input_layout: input_layout.clone(), keys: keys.clone(),
                         sets: vec![GroupingSet { key_count: keys.len(), order: keys.clone() }], expressions,

@@ -144,7 +144,7 @@ pub(crate) fn finish_set<T, I>(
         let order = keys[..query.order.len()].to_vec();
         let expressions = (0..output.len()).map(|i| executor::plan::AggregateExpr::GroupKey(InputSlot(i))).collect();
         let sets = vec![executor::plan::GroupingSet { key_count: keys.len(), order: keys.clone() }];
-        root = PhysicalNode::Aggregate {
+        root = PhysicalNode::Aggregate { hashed:false,
             input: Box::new(root), input_layout: Arc::new(output.clone()), keys, sets, expressions,
         };
         if !order.is_empty() {

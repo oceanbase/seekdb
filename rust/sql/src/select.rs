@@ -462,7 +462,10 @@ fn describe_node<'a, T, I>(
         PhysicalNode::Sort { keys, .. } => write!(description, "Sort {keys:?}"),
         PhysicalNode::SetOp { operator, hashed, .. } => write!(description, "{}SetOp {}", if *hashed { "Hash" } else { "" }, operator.command()),
         PhysicalNode::Distinct { keys, .. } => write!(description, "Distinct {keys:?}"),
-        PhysicalNode::Aggregate { keys, expressions, .. } => write!(description, "Aggregate {expressions:?} by {keys:?}"),
+        PhysicalNode::Aggregate { keys, expressions, hashed, .. } => {
+            let strategy = if *hashed { "HashAggregate" } else { "Aggregate" };
+            write!(description, "{strategy} {expressions:?} by {keys:?}")
+        }
         PhysicalNode::WindowAggregates { partition, expressions, outputs, .. } => write!(description, "Window aggregates {expressions:?} into {outputs:?} by {partition:?}"),
         PhysicalNode::WindowRows { partition, outputs, .. } => match outputs.as_slice() {
             [(slot, executor::plan::WindowValue::RowNumber)] => write!(description, "Row number into slot {} by {partition:?}", slot.0),
@@ -483,12 +486,12 @@ fn describe_node<'a, T, I>(
             describe_node(description, outer, indent + 2, table_name, index_name)?;
             inner_plan(description, inner, false)
         }
-        PhysicalNode::Join { outer, inner, method, .. } => {
+        PhysicalNode::Join { outer, inner, method, condition } => {
             use executor::plan::JoinMethod;
             let (label, probe) = match method {
                 JoinMethod::NestedLoop { probe } => ("Nested loop join", probe.is_some()),
                 JoinMethod::Hash { .. } | JoinMethod::RecordHash { .. } => ("Hash Join", false),
-                JoinMethod::FullHash { .. } => ("Hash Full Join", false),
+                JoinMethod::OuterHash { .. } => (if condition.left_nulls.is_some() { "Hash Full Join" } else { "Hash Right Join" }, false),
                 JoinMethod::Merge { .. } => ("Merge Join", false),
             };
             writeln!(description, "{label}")?;

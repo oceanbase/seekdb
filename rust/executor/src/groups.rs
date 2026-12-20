@@ -694,7 +694,11 @@ fn distinct_tuples<E: From<Error> + From<MemoryLimit>>(
             while let Some(batch) = child(max)? {
                 for row in batch {
                     check()?;
-                    groups.add::<E>(&row, layout, keys)?;
+                    groups.get_or_insert::<E>(&row, layout, keys, || {
+                        let values=group_keys(&row,keys)?;
+                        let bytes=row_bytes(&values);
+                        Ok((values,bytes))
+                    })?;
                 }
             }
             pending = Some(groups.into_groups());
@@ -832,6 +836,49 @@ pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
                 set += 1;
                 cursor = 0;
             }
+        }
+        Ok((!out.is_empty()).then_some(out))
+    })
+}
+
+/// Unordered grouped aggregates retain one transition state per key.
+/// Input order within each bucket is unchanged.
+pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
+    child: &mut Pull<'_, E>,
+    keys: &[SortKey],
+    layout: &RowLayout,
+    exprs: &[AggregateExpr],
+    eval: scalar::EvalContext<'_>,
+    check: &dyn Fn() -> Result<(), E>,
+    budget: &MemoryBudget,
+    run: &mut Run<'_, E>,
+) -> Result<(), E> {
+    let mut pending = None;
+    let mut payload = budget.reserve();
+    run(&mut |max| {
+        if pending.is_none() {
+            let mut groups = tuple_hash::Table::new(budget);
+            while let Some(batch) = child(max)? {
+                for row in batch {
+                    check()?;
+                    let group = groups.get_or_insert::<E>(&row, layout, keys, || {
+                        let group = Group::new(&row, keys, exprs)?;
+                        let bytes = group.bytes();
+                        Ok((group, bytes))
+                    })?;
+                    group.accumulate::<E>(&row, exprs, layout, eval, &mut payload)?;
+                }
+            }
+            pending = Some(groups.into_groups());
+        }
+        let mut out = Vec::new();
+        for group in pending
+            .as_mut()
+            .ok_or(Error::InvalidProgram)?
+            .take(max.get())
+        {
+            check()?;
+            out.push(group.finish(keys, exprs, layout, check)?);
         }
         Ok((!out.is_empty()).then_some(out))
     })

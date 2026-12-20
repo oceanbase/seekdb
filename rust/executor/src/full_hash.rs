@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Full joins must keep a match bit per build row, including duplicate keys.
+//! Outer joins must keep a match bit per build row, including duplicate keys.
 //! Preserve logical output positions independently of the physical build side.
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
@@ -101,6 +101,7 @@ pub(super) fn execute<E>(
     slots: (InputSlot, InputSlot),
     widths: (usize, usize),
     build_left: bool,
+    preserve_probe: bool,
     control: ExecContext<'_>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
@@ -194,7 +195,7 @@ where
                     batch.push(row);
                 }
             } else {
-                if !matched {
+                if preserve_probe && !matched {
                     batch.push(combine(None, Some(probe)));
                 }
                 current = None;

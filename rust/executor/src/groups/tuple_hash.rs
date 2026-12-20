@@ -14,7 +14,7 @@
 
 //! Hash grouping of SQL keys. Keep the original tuple for output and a
 //! length-delimited equality key for comparing colliding entries.
-use super::{row_bytes, Error, MemoryBudget, MemoryLimit, Oid, RowLayout, ScalarValue, SortKey};
+use super::{Error, MemoryBudget, MemoryLimit, Oid, RowLayout, ScalarValue, SortKey};
 use crate::memory::Reservation;
 use sql_types::postgres::{hash_bytes_extended, hash_int4, Array};
 
@@ -70,14 +70,14 @@ fn tuple_hash(row: &[ScalarValue], layout: &RowLayout, keys: &[SortKey]) -> Resu
     Ok(hash ^ (hash >> 16))
 }
 
-struct Entry {
+struct Entry<V> {
     hash: u32,
     key: Vec<u8>,
-    values: Vec<ScalarValue>,
+    values: V,
 }
 
-pub(super) struct Table<'a> {
-    slots: Vec<Option<Entry>>,
+pub(super) struct Table<'a, V> {
+    slots: Vec<Option<Entry<V>>>,
     members: usize,
     retained: Reservation<'a>,
     key: Vec<u8>,
@@ -85,32 +85,32 @@ pub(super) struct Table<'a> {
 
 // Robin Hood probing keeps the longest collision chains short. The first
 // bucket with a shorter displacement proves a key is not in the table.
-fn probe(slots: &[Option<Entry>], hash: u32, key: &[u8]) -> Option<usize> {
+fn probe<V>(slots: &[Option<Entry<V>>], hash: u32, key: &[u8]) -> Result<usize, usize> {
     let mask = slots.len() - 1;
     let start = hash as usize & mask;
     for distance in 0..slots.len() {
         let index = (start + distance) & mask;
         let Some(other) = &slots[index] else {
-            return Some(index);
+            return Err(index);
         };
         if other.hash == hash && other.key == key {
-            return None;
+            return Ok(index);
         }
         if (index.wrapping_sub(other.hash as usize) & mask) < distance {
-            return Some(index);
+            return Err(index);
         }
     }
     unreachable!("the table grows before its last empty slot is filled")
 }
 
-fn insert(slots: &mut [Option<Entry>], mut index: usize, mut entry: Entry) {
+fn insert<V>(slots: &mut [Option<Entry<V>>], mut index: usize, mut entry: Entry<V>) {
     while let Some(next) = slots[index].replace(entry) {
         entry = next;
         index = (index + 1) & (slots.len() - 1);
     }
 }
 
-impl<'a> Table<'a> {
+impl<'a, V: 'a> Table<'a, V> {
     pub(super) fn new(budget: &'a MemoryBudget) -> Self {
         Self {
             slots: Vec::new(),
@@ -122,49 +122,57 @@ impl<'a> Table<'a> {
 
     fn grow(&mut self) -> Result<(), MemoryLimit> {
         let size = (self.slots.len() * 2).max(2);
-        self.retained.grow(size * size_of::<Option<Entry>>())?;
+        self.retained.grow(size * size_of::<Option<Entry<V>>>())?;
         let mut slots = Vec::with_capacity(size);
         slots.resize_with(size, || None);
         let old = std::mem::replace(&mut self.slots, slots);
         let old_bytes = std::mem::size_of_val(old.as_slice());
         for entry in old.into_iter().flatten() {
             let index =
-                probe(&self.slots, entry.hash, &entry.key).expect("previously distinct key");
+                probe(&self.slots, entry.hash, &entry.key).expect_err("previously distinct key");
             insert(&mut self.slots, index, entry);
         }
         self.retained.release(old_bytes);
         Ok(())
     }
 
-    pub(super) fn add<E: From<Error> + From<MemoryLimit>>(
+    pub(super) fn get_or_insert<E: From<Error> + From<MemoryLimit>>(
         &mut self,
         row: &[ScalarValue],
         layout: &RowLayout,
         keys: &[SortKey],
-    ) -> Result<(), E> {
+        create: impl FnOnce() -> Result<(V, usize), Error>,
+    ) -> Result<&mut V, E> {
         if self.members >= self.slots.len() * 9 / 10 {
             self.grow()?;
         }
         super::tuple_key(&mut self.key, keys, row)?;
         let hash = tuple_hash(row, layout, keys)?;
-        if let Some(index) = probe(&self.slots, hash, &self.key) {
-            let values = super::group_keys(row, keys)?;
-            self.retained.grow(row_bytes(&values) + self.key.len())?;
-            insert(
-                &mut self.slots,
-                index,
-                Entry {
-                    hash,
-                    key: self.key.clone(),
-                    values,
-                },
-            );
-            self.members += 1;
-        }
-        Ok(())
+        let index = match probe(&self.slots, hash, &self.key) {
+            Ok(found) => found,
+            Err(vacant) => {
+                let (values, bytes) = create()?;
+                self.retained.grow(bytes + self.key.len())?;
+                insert(
+                    &mut self.slots,
+                    vacant,
+                    Entry {
+                        hash,
+                        key: self.key.clone(),
+                        values,
+                    },
+                );
+                self.members += 1;
+                vacant
+            }
+        };
+        Ok(&mut self.slots[index]
+            .as_mut()
+            .ok_or(Error::InvalidProgram)?
+            .values)
     }
 
-    pub(super) fn into_groups(self) -> impl Iterator<Item = Vec<ScalarValue>> + 'a {
+    pub(super) fn into_groups(self) -> impl Iterator<Item = V> + 'a {
         // Iterate backwards starting at the first empty bucket, so a probe
         // chain that wraps around bucket zero stays contiguous.
         let start = self.slots.iter().position(Option::is_none).unwrap_or(0);

@@ -91,10 +91,12 @@ mod ordered;
 mod sets;
 pub(super) mod page;
 mod row_compare;
+mod group_join;
 mod membership;
 
 pub(super) enum Terms {
     RowCompare(row_compare::Labels),
+    GroupedJoin(group_join::Labels),
     Ordered(ordered::Labels),
     Sets(sets::Labels),
     ConstantLists(Vec<String>),
@@ -170,6 +172,9 @@ impl Terms {
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
+        if let Some(labels) = group_join::Labels::capture(resolver, q, verbose) {
+            return Some(Self::GroupedJoin(labels));
+        }
         if let Some(labels) = row_compare::Labels::capture(resolver, q, verbose) {
             return Some(Self::RowCompare(labels));
         }
@@ -495,6 +500,7 @@ impl Terms {
         }
         match self {
             Self::RowCompare(labels) => return labels.render(access, root),
+            Self::GroupedJoin(labels) => return labels.render(access, root),
             Self::Sets(labels) => return labels.render(access, root),
             Self::ConstantLists(subjects) => {
                 let Node::Projection { expressions: plan::Projection::Expressions { items, .. }, input } = root
@@ -534,7 +540,7 @@ impl Terms {
                 if !keys.is_empty() || !sets.is_empty() { return None; }
                 node = input;
                 while let Node::Projection { input, .. } = node { node = input; }
-                let Node::Aggregate { input, input_layout, keys, sets, expressions } = node else { return None };
+                let Node::Aggregate { input, input_layout, keys, sets, expressions, .. } = node else { return None };
                 if !plan::hash_group_keys(sets, input_layout, expressions) || sets.len() != 1 { return None; }
                 let groups = keys.iter().map(|k| labels.get(k.slot.0).map(String::as_str))
                     .collect::<Option<Vec<_>>>()?;
@@ -560,7 +566,7 @@ impl Terms {
             }
             Self::FullHash { left, right, mut keys, filters } => {
                 let Node::Join { outer, inner: Inner::Table(rhs),
-                    method: plan::JoinMethod::FullHash { build_left, .. }, .. } = node else { return None };
+                    method: plan::JoinMethod::OuterHash { build_left, .. }, .. } = node else { return None };
                 let mut scans = [left.scan(access, base(outer)?, false)?, right.scan(access, rhs, false)?];
                 if *build_left {
                     keys.swap(0, 1);

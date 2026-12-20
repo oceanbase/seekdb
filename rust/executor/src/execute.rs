@@ -599,14 +599,14 @@ fn instantiate_node<R: StatementReader>(
                     JoinMethod::NestedLoop { probe } => (storage, *probe),
                     JoinMethod::Hash { outer, inner } =>
                         (storage.with_lookup(reader, outer, *inner, control, memory)?, None),
-                    JoinMethod::FullHash { left, right, build_left } => {
-                        let (Some(width), crate::plan::JoinOutput::PreserveLeft { null_width }) =
-                            (condition.left_nulls, condition.output) else { return Err(R::invalid_row()) };
+                    JoinMethod::OuterHash { left, right, build_left, left_width } => {
+                        let crate::plan::JoinOutput::PreserveLeft { null_width } =
+                            condition.output else { return Err(R::invalid_row()) };
                         let layout = storage.layout::<R>();
                         let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;
                         return crate::full_hash::execute(child, || cursor.advance()?.map(|row| {
                             row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
-                        }).transpose(), (*left, *right), (width, null_width), *build_left, control, memory, run,
+                        }).transpose(), (*left, *right), (*left_width, null_width), *build_left, condition.left_nulls.is_some(), control, memory, run,
                             |row| qualify(row, condition, params, eval, reader, control, memory));
                     }
                     JoinMethod::RecordHash { outer, inner } =>
@@ -961,10 +961,12 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::MemoryLimit>>(
                 crate::groups::distinct(child, keys, &layout, memory, run)
             })
         }
-        PhysicalNode::Aggregate { input_layout, keys, sets, expressions, .. } => {
+        PhysicalNode::Aggregate { input_layout, keys, sets, expressions, hashed, .. } => {
             open(&mut |child| {
                 let layout = crate::groups::comparison_layout(input_layout, keys, eval)?;
-                if sets.is_empty() {
+                if *hashed {
+                    crate::groups::hash_aggregate(child, keys, &layout, expressions, eval, &check, memory, run)
+                } else if sets.is_empty() {
                     crate::groups::aggregate(child, keys, &layout, expressions, eval, &check, memory, run)
                 } else {
                     crate::groups::grouping_sets(child, sets, &layout, expressions, eval, &check, memory, run)
