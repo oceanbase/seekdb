@@ -670,7 +670,12 @@ impl Reader<'_> {
         for p in self.all::<Policy>()? {
             let address = Address::whole(Policy::DEF.oid, p.oid);
             let owner = Address::relation(p.polrelid);
-            ensure(classes.contains_key(&p.polrelid) && (p.polcmd == "*" || (p.polcmd == "r" && p.polwithcheck.is_empty())) && p.polpermissive == 1
+            ensure(classes.contains_key(&p.polrelid) && match p.polcmd.as_str() {
+                "*" | "w" => true,
+                "r" | "d" => p.polwithcheck.is_empty(),
+                "a" => p.polqual.is_empty(),
+                _ => false,
+            } && matches!(p.polpermissive, 0 | 1)
                 && edges.remove(&edge(address, owner, Auto)))?;
             let mut references = BTreeSet::new();
             for text in [&p.polqual, &p.polwithcheck] {

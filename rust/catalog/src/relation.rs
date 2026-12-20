@@ -58,7 +58,15 @@ pub struct Relation {
     pub schema_name: Arc<str>,
 }
 
+pub enum PolicyDecision<'a> {
+    Allowed,
+    Denied,
+    Restricted(&'a str),
+}
+
 pub(crate) struct RowPolicy {
+    pub name: String,
+    pub permissive: bool,
     pub using: Option<row_store::RowExpression>,
     pub check: Option<row_store::RowExpression>,
 }
@@ -424,13 +432,26 @@ impl Relation {
     pub fn has_row_security(&self) -> bool { self.policies.is_some() }
 
     pub fn policy_allows(&self, row: &[values::ScalarValue], new: bool) -> error::Result<bool> {
-        let Some(policies) = &self.policies else { return Ok(true) };
-        for policy in policies.iter() {
+        Ok(matches!(self.policy_decision(row, new)?, PolicyDecision::Allowed))
+    }
+
+    pub fn policy_decision(&self, row: &[values::ScalarValue], new: bool) -> error::Result<PolicyDecision<'_>> {
+        let Some(policies) = &self.policies else { return Ok(PolicyDecision::Allowed) };
+        let accepts = |policy: &RowPolicy| -> error::Result<bool> {
             let expression = if new { policy.check.as_ref().or(policy.using.as_ref()) } else { policy.using.as_ref() };
             let Some(expression) = expression else { return Ok(true) };
-            if expression.evaluate(row)? == values::ScalarValue::boolean(true) { return Ok(true); }
+            Ok(expression.evaluate(row)? == values::ScalarValue::boolean(true))
+        };
+        // A restrictive policy never grants access on its own.
+        let mut granted = false;
+        for policy in policies.iter().filter(|p| p.permissive) {
+            if accepts(policy)? { granted = true; break; }
         }
-        Ok(false)
+        if !granted { return Ok(PolicyDecision::Denied); }
+        for policy in policies.iter().filter(|p| !p.permissive) {
+            if !accepts(policy)? { return Ok(PolicyDecision::Restricted(&policy.name)); }
+        }
+        Ok(PolicyDecision::Allowed)
     }
 
     pub fn triggers(&self) -> &[TriggerDescriptor] {

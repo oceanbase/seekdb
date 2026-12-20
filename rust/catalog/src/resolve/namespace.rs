@@ -353,7 +353,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
     /// Attach policies only to this statement's relation, never to a
     /// shared descriptor. RI actions use the owner's unfiltered relation.
     pub fn secure_rows(self, table: Relation, actor: Option<Oid>) -> Result<Relation> {
-        self.attach_policies(table, actor, true)
+        self.attach_policies(table, actor, "r")
     }
 
     /// A failed dispatch may be several levels below the statement
@@ -384,11 +384,18 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(true)
     }
 
-    pub fn secure_write(self, table: Relation, actor: Option<Oid>) -> Result<Relation> {
-        self.attach_policies(table, actor, false)
+    pub fn secure_write(self, table: Relation, actor: Option<Oid>, action: sql_types::postgres::acl::Privileges) -> Result<Relation> {
+        use sql_types::postgres::acl::Privileges;
+        let command = match action {
+            Privileges::UPDATE => "w",
+            Privileges::INSERT => "a",
+            Privileges::DELETE => "d",
+            _ => "*",
+        };
+        self.attach_policies(table, actor, command)
     }
 
-    fn attach_policies(self, mut table: Relation, actor: Option<Oid>, read: bool) -> Result<Relation> {
+    fn attach_policies(self, mut table: Relation, actor: Option<Oid>, command: &str) -> Result<Relation> {
         let Some(actor) = actor else { return Ok(table) };
         let mut policies = Vec::new();
         let slots = table.codec().columns().iter().map(|c| c.id).collect::<Vec<_>>();
@@ -417,7 +424,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
             Ok(Some(self.reader.compiler.ok_or(Error::UnsupportedConstraint)?(&expr, &slots)?))
         };
         for policy in self.reader.children::<Policy>(Oid(3258), table.oid())? {
-            if policy.polcmd != "*" && !(read && policy.polcmd == "r") { continue; }
+            if policy.polcmd != "*" && policy.polcmd != command { continue; }
             let mut applies = false;
             for id in policy.polroles.trim_matches(['{', '}']).split(',') {
                 let role = Oid(id.parse().map_err(|_| Error::InvalidCatalog)?);
@@ -428,10 +435,12 @@ impl<'s, 'p> Resolver<'s, 'p> {
             }
             if applies {
                 policies.push(crate::relation::RowPolicy {
+                    name: policy.polname, permissive: policy.polpermissive != 0,
                     using: compile(&policy.polqual)?, check: compile(&policy.polwithcheck)?,
                 });
             }
         }
+        policies.sort_by(|a, b| a.name.cmp(&b.name));
         table.policies = Some(policies.into());
         Ok(table)
     }

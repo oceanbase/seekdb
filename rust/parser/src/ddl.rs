@@ -2928,7 +2928,7 @@ pub enum PolicyAction<'a> {
     Enable(bool),
     Force(bool),
     Drop(&'a [u8]),
-    Create { select_only: bool, name: &'a [u8], roles: &'a [Node], using: Option<&'a Node>, check: Option<&'a Node> },
+    Create { command: &'static str, permissive: bool, name: &'a [u8], roles: &'a [Node], using: Option<&'a Node>, check: Option<&'a Node> },
 }
 
 impl Node {
@@ -2938,7 +2938,8 @@ impl Node {
             Kind::RowSecurity => PolicyAction::Enable(self.value != 0),
             Kind::DropPolicy => PolicyAction::Drop(self.children[1].as_text()),
             Kind::CreatePolicy => PolicyAction::Create {
-                select_only: self.value != 0,
+                command: match self.value & 7 { 0 => "*", 1 => "r", 2 => "w", 3 => "a", 4 => "d", _ => return None },
+                permissive: self.value & 8 == 0,
                 name: self.children[1].as_text(), roles: &self.children[2].children,
                 using: self.children.get(3).filter(|n| n.kind != Kind::Missing),
                 check: self.children.get(4).filter(|n| n.kind != Kind::Missing),

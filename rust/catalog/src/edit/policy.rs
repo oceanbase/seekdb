@@ -37,7 +37,8 @@ impl CatalogEdit<'_> {
         table: TableName<'_>,
         name: &str,
         roles: &[Oid],
-        select_only: bool,
+        command: &str,
+        permissive: bool,
         using: Option<query::Expr>,
         check: Option<query::Expr>,
     ) -> Result<(), Error> {
@@ -71,8 +72,8 @@ impl CatalogEdit<'_> {
             oid,
             polname: name.into(),
             polrelid: class.oid,
-            polcmd: if select_only { "r" } else { "*" }.into(),
-            polpermissive: 1,
+            polcmd: command.into(),
+            polpermissive: permissive.into(),
             polroles: format!(
                 "{{{}}}",
                 roles

@@ -23,9 +23,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|edit| Ok(edit.force_row_security(table, forced)?))
     }
 
-    pub fn create_policy(&self, table: catalog::TableName<'_>, name: &str, roles: &[catalog::Oid], select_only: bool,
+    pub fn create_policy(&self, table: catalog::TableName<'_>, name: &str, roles: &[catalog::Oid], command: &str, permissive: bool,
         using: Option<query::Expr>, check: Option<query::Expr>) -> error::Result<()> {
-        self.execute(|edit| Ok(edit.create_policy(table, name, roles, select_only, using, check)?))
+        self.execute(|edit| Ok(edit.create_policy(table, name, roles, command, permissive, using, check)?))
     }
 
     pub fn drop_policy(&self, table: catalog::TableName<'_>, name: &str) -> error::Result<()> {

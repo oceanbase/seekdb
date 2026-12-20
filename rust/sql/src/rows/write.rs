@@ -429,11 +429,14 @@ impl StatementRows<'_, '_> {
 }
 
 fn check_policy(target: &Relation, leaf: &Relation, row: &[ScalarValue]) -> error::Result<()> {
-    if target.has_row_security() && !target.policy_allows(&leaf.parent_values(row)?, true)? {
-        return Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
-            format!(r#"new row violates row-level security policy for table "{}""#, target.name)).into());
-    }
-    Ok(())
+    if !target.has_row_security() { return Ok(()); }
+    let name = match target.policy_decision(&leaf.parent_values(row)?, true)? {
+        catalog::PolicyDecision::Allowed => return Ok(()),
+        catalog::PolicyDecision::Denied => String::new(),
+        catalog::PolicyDecision::Restricted(name) => format!(r#" "{name}""#),
+    };
+    Err(sql_error::Diagnostic::error(sql_error::SqlState::INSUFFICIENT_PRIVILEGE,
+        format!(r#"new row violates row-level security policy{name} for table "{}""#, target.name)).into())
 }
 
 impl StatementWriter for StatementRows<'_, '_> {
