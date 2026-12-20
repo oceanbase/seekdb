@@ -241,6 +241,7 @@ pub struct Session {
     failed_mode: Option<TransactionOverrides>,
     implicit_block: bool,
     temporary: std::sync::OnceLock<catalog::TemporaryNamespace>,
+    local_buffers: std::sync::OnceLock<u64>,
     delete_rows: Vec<catalog::Oid>,
     point_reads: PointReads,
     statements: prepared::Statements,
@@ -344,6 +345,7 @@ impl Session {
             failed_mode: None,
             implicit_block: false,
             temporary: Default::default(),
+            local_buffers: Default::default(),
             delete_rows: Vec::new(),
             point_reads: PointReads::default(),
             statements: Default::default(),
@@ -1400,10 +1402,30 @@ impl Session {
         Ok(())
     }
 
+    pub(crate) fn local_buffer_limit(&self) -> error::Result<usize> {
+        let Some(Setting::Integer(n)) = self.execution_settings().get(Key::TempBuffers) else {
+            return Err(sql_error::invalid_row());
+        };
+        Ok(*self.local_buffers.get_or_init(|| *n) as usize)
+    }
+
+    fn check_local_buffers(&self, value: &Setting) -> error::Result<()> {
+        if let (Some(limit), Setting::Integer(requested)) = (self.local_buffers.get(), value) {
+            if limit != requested {
+                let mut error = sql_error::Diagnostic::error(sql_error::SqlState::INVALID_PARAMETER_VALUE,
+                    format!(r#"invalid value for parameter "temp_buffers": {requested}"#));
+                error.detail = Some(r#""temp_buffers" cannot be changed after any temporary tables have been accessed in the session."#.into());
+                return Err(error.into());
+            }
+        }
+        Ok(())
+    }
+
     fn apply_setting(&mut self, key: Key, change: Option<Setting>, local: bool) -> error::Result<()> {
         self.check_parameter_access(key)?;
         if local && self.active.is_none() { return Ok(()); }
         let value = change.as_ref().unwrap_or_else(|| self.settings.reset_value(key)).clone();
+        if key == Key::TempBuffers { self.check_local_buffers(&value)?; }
         if key == Key::Autocommit && value == Setting::Bool(true) && !self.autocommit() {
             self.transaction(TransactionCommand::Commit)?;
         }

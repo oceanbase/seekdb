@@ -431,6 +431,10 @@ impl Session {
     }
 
     fn buffer_limit(&self) -> error::Result<usize> {
+        // An ordinary cursor must not initialize the temporary buffer pool.
+        if let Some(limit) = self.local_buffers.get() {
+            return Ok(*limit as usize);
+        }
         match self.execution_settings().get(variables::Key::TempBuffers) {
             Some(variables::Value::Integer(n)) => Ok(*n as usize),
             _ => Err(sql_error::invalid_row()),

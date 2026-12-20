@@ -74,6 +74,7 @@ impl crate::Session {
         }
         let tablet = table.leaf()?.base.tablet;
         Ok(Some(move |id: u64, size| {
+            self.local_buffer_limit()?;
             let block = self.commands.borrow_mut().tables.entry(tablet).or_default().heap.place(size, 100);
             let first = block * u64::from(u16::MAX) + 1;
             if let Some(count) = std::num::NonZeroU64::new(first.saturating_sub(id)) {
