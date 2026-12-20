@@ -164,6 +164,7 @@ pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
 pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
     keys: &[SortKey],
+    peers: &[SortKey],
     layout: &RowLayout,
     expressions: &[AggregateExpr],
     outputs: &[InputSlot],
@@ -176,7 +177,14 @@ pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
     if expressions.len() != outputs.len() {
         return Err(Error::InvalidProgram.into());
     }
+    // The default frame ends at the last peer of the current row. Keep
+    // transition state across peer groups, resetting at partition boundaries.
+    let bound_peers = SortKey::bind_all(peers, layout)?;
+    let mut partition = None::<Vec<ScalarValue>>;
+    let mut partition_memory = budget.reserve();
+    let mut group = Group::new(&[], &[], expressions)?;
     let mut totals = Vec::new();
+    let mut result_memory = budget.reserve();
     let mut state_memory = budget.reserve();
     let mut pending = Vec::<Vec<ScalarValue>>::new().into_iter();
     let mut ready = Vec::<Vec<ScalarValue>>::new().into_iter();
@@ -186,8 +194,7 @@ pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
     run(&mut |max| {
         if ready.len() == 0 {
             totals.clear();
-            let mut group = Group::new(&[], &[], expressions)?;
-            state_memory.resize(group.bytes())?;
+            result_memory.resize(0)?;
             let mut rows = Vec::new();
             let mut key: Option<Vec<ScalarValue>> = None;
             let mut key_memory = budget.reserve();
@@ -208,12 +215,21 @@ pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
                     continue;
                 }
                 let row = &pending.as_slice()[0];
+                let same_partition = match &partition {
+                    Some(previous) => same_group(previous, row, &bound_keys)?,
+                    None => false,
+                };
                 if let Some(previous) = &key {
-                    if !same_group(previous, row, &bound_keys)? {
-                        break;
-                    }
+                    if !same_partition || !same_group(previous, row, &bound_peers)? { break; }
                 } else {
-                    let values = group_keys(row, keys)?;
+                    if !same_partition {
+                        let values = group_keys(row, keys)?;
+                        partition_memory.resize(row_bytes(&values))?;
+                        partition = Some(values);
+                        group = Group::new(&[], &[], expressions)?;
+                        state_memory.resize(group.bytes())?;
+                    }
+                    let values = group_keys(row, peers)?;
                     key_memory.resize(row_bytes(&values))?;
                     key = Some(values);
                 }
@@ -223,8 +239,8 @@ pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
             if rows.is_empty() {
                 return Ok(None);
             }
-            totals = group.emit(&[], expressions)?;
-            state_memory.resize(row_bytes(&totals))?;
+            totals = group.window_result(expressions)?;
+            result_memory.resize(row_bytes(&totals))?;
             ready = rows.into_iter();
         }
         check()?;
@@ -515,6 +531,19 @@ impl Group {
         Ok(self.emit(keys, expressions)?)
     }
 
+    /// Read the cumulative frame without consuming its transition values.
+    fn window_result(&self, expressions: &[AggregateExpr]) -> Result<Vec<ScalarValue>, Error> {
+        expressions.iter().zip(&self.states).map(|(expr, state)| match state {
+            State::Json { data, .. } => data.finish(expr),
+            State::NumericSum(value) | State::Extremum(value) => Ok(value.clone()),
+            State::Number(n) => number_result(expr, Some(*n)),
+            State::Empty if matches!(expr, AggregateExpr::Count(_) | AggregateExpr::CountAll) =>
+                Ok(ScalarValue::bigint(0)),
+            State::Empty => Ok(ScalarValue::NULL),
+            _ => Err(Error::InvalidProgram),
+        }).collect()
+    }
+
     fn emit(self, keys: &[SortKey], expressions: &[AggregateExpr]) -> Result<Vec<ScalarValue>, Error> {
         let mut row = Vec::with_capacity(expressions.len());
         for (expr, state) in expressions.iter().zip(self.states) {
@@ -558,25 +587,32 @@ impl Group {
                     });
                     ScalarValue::bigint(mask)
                 }
-                AggregateExpr::CountAll | AggregateExpr::Count(_) | AggregateExpr::CountDistinct(_) => ScalarValue::bigint(
-                    i64::try_from(state.unwrap_or_default())
-                        .map_err(|_| Error::IntegerDomainOutOfRange)?,
-                ),
-                AggregateExpr::Sum { result_type, .. } => match state {
-                    Some(n) if result_type == &Oid::INT8.sql_type() => ScalarValue::bigint(
-                        i64::try_from(n).map_err(|_| Error::IntegerDomainOutOfRange)?,
-                    ),
-                    Some(n) => {
-                        let value = Decimal::from_integer(n).cast(result_type).map_err(Error::Decimal)?;
-                        ScalarValue::decimal_with_type(result_type, value)?
-                    }
-                    None => ScalarValue::NULL,
-                },
+                _ => number_result(expr, state)?,
             };
             row.push(value);
         }
         Ok(row)
     }
+}
+
+fn number_result(expr: &AggregateExpr, state: Option<i128>) -> Result<ScalarValue, Error> {
+    Ok(match expr {
+        AggregateExpr::CountAll | AggregateExpr::Count(_) | AggregateExpr::CountDistinct(_) => ScalarValue::bigint(
+            i64::try_from(state.unwrap_or_default())
+                .map_err(|_| Error::IntegerDomainOutOfRange)?,
+        ),
+        AggregateExpr::Sum { result_type, .. } => match state {
+            Some(n) if result_type == &Oid::INT8.sql_type() => ScalarValue::bigint(
+                i64::try_from(n).map_err(|_| Error::IntegerDomainOutOfRange)?,
+            ),
+            Some(n) => {
+                let value = Decimal::from_integer(n).cast(result_type).map_err(Error::Decimal)?;
+                ScalarValue::decimal_with_type(result_type, value)?
+            }
+            None => ScalarValue::NULL,
+        },
+        _ => return Err(Error::InvalidProgram),
+    })
 }
 
 // Equality ignores display scale. Retain scale on the tuple itself for

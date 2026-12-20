@@ -510,6 +510,7 @@ pub enum PhysicalNode<T, I> {
         input: Box<Self>,
         input_layout: Arc<RowLayout>,
         partition: Vec<SortKey>,
+        peers: Vec<SortKey>,
         expressions: Vec<AggregateExpr>,
         outputs: Vec<InputSlot>,
     },

@@ -828,9 +828,9 @@ fn instantiate_node<R: StatementReader>(
         PhysicalNode::IndexNestedLoopJoin(join) => {
             join_rows(join, inputs, reader, control, eval, memory, run)
         }
-        PhysicalNode::WindowAggregates { input, input_layout, partition, expressions, outputs } => {
+        PhysicalNode::WindowAggregates { input, input_layout, partition, peers, expressions, outputs } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
-                crate::groups::window_aggregates(child, partition, input_layout, expressions, outputs, eval, &check, memory, run)
+                crate::groups::window_aggregates(child, partition, peers, input_layout, expressions, outputs, eval, &check, memory, run)
             })
         }
         PhysicalNode::WindowRows { input, input_layout, partition, outputs } => {

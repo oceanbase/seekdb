@@ -238,13 +238,12 @@ fn sum_expression(
     }
 }
 
-/// Aggregates without ORDER BY use the whole partition.
-/// They can use the same stream as ROW_NUMBER with the same partition keys.
+/// Calls with matching partition and order keys can share a sorted stream.
 struct WindowGroup<'a> {
     partition: &'a [Expr],
     order: &'a [SortKey],
     rows: Vec<(scalar::InputSlot, Option<&'a Expr>)>,
-    aggregates: Vec<(scalar::InputSlot, AggregateFunction, Option<&'a Expr>)>,
+    aggregates: Vec<(scalar::InputSlot, &'a query::Window)>,
 }
 
 pub(super) fn project_query<'sql, T, I>(
@@ -372,12 +371,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     sql_types::postgres::builtins::procedure::LAG if expression.arguments.len() == 1 => {
                         group.rows.push((slot, expression.arguments.first()));
                     }
-                    oid
-                        if spec.order.is_empty() && expression.arguments.len() <= 1 => {
-                        let function = aggregate_kind(oid)?;
-                        group.aggregates.push((slot, function, expression.arguments.first()));
-                    }
-                    _ => return Err(LoweringError::Unsupported),
+                    _ => group.aggregates.push((slot, expression)),
                 }
                 // The window operator fills this output slot after sorting.
                 slots.push(scalar::PhysicalExpr::constant(
@@ -679,8 +673,26 @@ pub(super) fn project_with_probes<'sql, T, I>(
         }
         let mut expressions = Vec::with_capacity(group.aggregates.len());
         let mut outputs = Vec::with_capacity(group.aggregates.len());
-        for (output, function, argument) in group.aggregates {
-            let expr = if let Some(value) = argument {
+        for (output, window) in group.aggregates {
+            let function = aggregate_kind(window.function.oid)?;
+            let expr = if let Some(kind) = sql_types::postgres::builtins::procedure::json_aggregate(window.function.oid) {
+                let (key, argument) = match window.arguments.as_slice() {
+                    [value] if !kind.object => (None, value),
+                    [name, value] if kind.object => {
+                        let key = scalar::InputSlot(slots.len());
+                        slots.push(lowering.expression(name)?);
+                        columns.push(output_column(name)?);
+                        (Some(key), value)
+                    }
+                    _ => return Err(LoweringError::Unsupported),
+                };
+                let slot = scalar::InputSlot(slots.len());
+                slots.push(lowering.expression(argument)?);
+                columns.push(output_column(argument)?);
+                AggregateExpr::JsonAgg {
+                    kind, key, slot, filter: None, distinct: false, structured: json_structured(argument),
+                }
+            } else if let [value] = window.arguments.as_slice() {
                 let slot = scalar::InputSlot(slots.len());
                 let column = output_column(value)?;
                 let expr = match function {
@@ -691,7 +703,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 slots.push(lowering.expression(value)?);
                 columns.push(column);
                 expr
-            } else if function == AggregateFunction::Count {
+            } else if function == AggregateFunction::Count && window.arguments.is_empty() {
                 AggregateExpr::CountAll
             } else {
                 return Err(LoweringError::Unsupported);
@@ -829,6 +841,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
         }
         for (rows, expressions, outputs, partition, keys) in window_plans {
+            let peers = keys[partition.len()..].to_vec();
             if !keys.is_empty() {
                 root = PhysicalNode::Sort { presorted: 0, input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
@@ -836,7 +849,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 root = PhysicalNode::WindowAggregates {
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
-                    partition: partition.clone(),
+                    partition: partition.clone(), peers,
                     expressions, outputs,
                 };
             }
