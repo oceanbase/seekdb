@@ -32,8 +32,8 @@ pub(crate) fn anonymous(fields: Vec<Expr>) -> error::Result<Expr> {
     })
 }
 
-fn named(oid: Oid) -> SqlType {
-    SqlType::composite(oid).expect("catalog composite type")
+fn named(oid: Oid) -> error::Result<SqlType> {
+    SqlType::composite(oid).ok_or_else(sql_error::unsupported)
 }
 
 fn construct(function: Function, fields: Vec<Expr>, oid: Oid) -> error::Result<Expr> {
@@ -41,7 +41,7 @@ fn construct(function: Function, fields: Vec<Expr>, oid: Oid) -> error::Result<E
         sql: None,
         function,
         operands: fields.into(),
-        return_type: if oid == Oid::RECORD { oid.sql_type() } else { named(oid) },
+        return_type: if oid == Oid::RECORD { oid.sql_type() } else { named(oid)? },
         nullable:false,
     })
 }
@@ -185,12 +185,13 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
     // INSERT SELECT parameters can carry a domain over this row type.
     // The representation is already the base record. Keep the expression
     // intact so that source domain checks still run.
-    if value.sql_type().is_some_and(|ty| ty.base_type() == &named(oid)) {
+    let target = named(oid)?;
+    if value.sql_type().is_some_and(|ty| ty.base_type() == &target) {
         return Ok(value);
     }
     let fields = catalog.composite_fields(oid)?;
     match value {
-        Expr::Null => super::call(Function::Cast, vec![Expr::Null], named(oid)),
+        Expr::Null => super::call(Function::Cast, vec![Expr::Null], target),
         Expr::Call {
             function: Function::Record | Function::RecordLiteral,
             operands,
@@ -245,7 +246,7 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
         }
         value if context == Coercion::Explicit && matches!(value.sql_type().and_then(|t| t.builtin()),
             Some(Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR)) => {
-            super::call(Function::RecordInput(oid), vec![value], named(oid))
+            super::call(Function::RecordInput(oid), vec![value], target)
         }
         value if input(&value).is_some() => {
             let state = if context == Coercion::Assignment {

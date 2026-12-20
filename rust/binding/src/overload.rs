@@ -506,6 +506,11 @@ pub(crate) fn coerce(
             value = *inner;
         }
     }
+    // Anonymous rows share RECORDOID but carry their own field layout.
+    // An identical layout needs no lookup of a named composite.
+    if target.record_fields().is_some() && value.sql_type().as_ref() == Some(&target) {
+        return Ok(value);
+    }
     if target.range_subtype().is_some() {
         if value.sql_type().as_ref() == Some(&target) { return Ok(value); }
         if matches!(value, Expr::Null) { return Ok(value); }
