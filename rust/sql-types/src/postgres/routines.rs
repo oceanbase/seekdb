@@ -132,6 +132,13 @@ impl TransactionIdFormat {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PopulateMode {
+    One,
+    Set,
+    Validate,
+}
+
 /// Resolved at bind time, evaluated against the executing session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionFunction {
@@ -153,6 +160,7 @@ pub enum SessionFunction {
     JsonKey(Oid),
     JsonBuild { object: bool, binary: bool },
     JsonRecord,
+    JsonPopulate { mode: PopulateMode, target: Oid, scan: bool },
     JsonArray { absent: bool, binary: bool },
     Strpos,
     SplitPart,
@@ -345,12 +353,12 @@ impl SessionFunction {
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::NumericSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonArrayElements | Self::JsonArrayElementsText | Self::JsonEach | Self::JsonEachText | Self::JsonObjectKeys
+        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::NumericSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonPopulate { mode: PopulateMode::Set, .. } | Self::JsonArrayElements | Self::JsonArrayElementsText | Self::JsonEach | Self::JsonEachText | Self::JsonObjectKeys
             | Self::JsonbArrayElementsText | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::RegexpMatches | Self::StringToTable | Self::RegexpSplitTable | Self::Keywords | Self::AvailableExtensions)
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::ViewPredicate(_) | Self::UserComparison(_) | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonArray { .. } | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::Native { strict: false, .. })
+        !matches!(self, Self::ViewPredicate(_) | Self::UserComparison(_) | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonPopulate { .. } | Self::JsonArray { .. } | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::Native { strict: false, .. })
     }
 }
 
@@ -440,7 +448,7 @@ pub struct Routine {
 pub fn trailing_boolean_default(oid: Oid) -> Option<bool> {
     match oid {
         procedure::PARSE_IDENT | procedure::JSONB_SET => Some(true),
-        procedure::JSONB_STRIP_NULLS => Some(false),
+        procedure::JSONB_STRIP_NULLS | procedure::JSON_POPULATE_RECORD | procedure::JSON_POPULATE_RECORDSET => Some(false),
         _ => None,
     }
 }

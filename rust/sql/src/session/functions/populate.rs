@@ -1,0 +1,366 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Convert JSON object members using the target row's catalog declaration.
+//! An absent key inherits a base field. An explicit null replaces it.
+use super::{system_view::text, text_arg, Calls, Diagnostic, ScalarValue, SqlState};
+use ::json::postgres::{array_elements, object_entries, ObjectOutput};
+use sql_types::{
+    postgres::{
+        routines::{PopulateMode, SessionFunction},
+        Array, ArrayDimension,
+    },
+    Oid, SqlType,
+};
+use std::collections::HashMap;
+
+type Fields = Vec<(String, SqlType)>;
+
+fn output(value: &ScalarValue, ty: &SqlType) -> error::Result<Option<String>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let oid = ty.base_type().builtin().unwrap_or(Oid::TEXT);
+    Ok(Some(scalar::postgres_text(value, oid)?))
+}
+
+fn record(row: &[ScalarValue], fields: &Fields) -> error::Result<ScalarValue> {
+    let mut data = vec![b'('];
+    for (i, (value, (_, ty))) in row.iter().zip(fields).enumerate() {
+        if i != 0 {
+            data.push(b',');
+        }
+        if let Some(raw) = output(value, ty)? {
+            values::record::append(&mut data, raw.as_bytes());
+        }
+    }
+    data.push(b')');
+    Ok(ScalarValue::binary(data.into()))
+}
+
+fn invalid(message: impl Into<String>) -> error::Error {
+    Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, message).into()
+}
+
+fn malformed() -> error::Error {
+    let mut error = Diagnostic::error(
+        SqlState::INVALID_TEXT_REPRESENTATION,
+        "malformed JSON array",
+    );
+    error.detail =
+        Some("Multidimensional arrays must have sub-arrays with matching dimensions.".into());
+    error.into()
+}
+
+fn expected_array(key: &str, path: &[usize]) -> error::Error {
+    let mut error = Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, "expected JSON array");
+    let at = if path.is_empty() {
+        "value".to_owned()
+    } else {
+        let indices = path.iter().map(|n| format!("[{n}]")).collect::<String>();
+        format!("array element {indices}")
+    };
+    error.hint = Some(format!(r#"See the {at} of key "{key}"."#));
+    error.into()
+}
+
+impl Calls<'_> {
+    fn populate_type(
+        &self,
+        oid: Oid,
+        mode: PopulateMode,
+        binary: bool,
+    ) -> error::Result<(SqlType, Fields)> {
+        let name = if binary { "jsonb" } else { "json" };
+        let suffix = if mode == PopulateMode::Set { "set" } else { "" };
+        let ty = self
+            .access
+            .resolver()?
+            .resolve_type(oid, -1, Oid::INVALID)?;
+        if oid == Oid::RECORD {
+            let mut error = Diagnostic::error(
+                SqlState::FEATURE_NOT_SUPPORTED,
+                format!(
+                    "could not determine row type for result of {name}_populate_record{suffix}"
+                ),
+            );
+            error.hint = Some("Provide a non-null record argument, or call the function in the FROM clause using a column definition list.".into());
+            return Err(error.into());
+        }
+        if !ty.base_type().is_composite() {
+            return Err(Diagnostic::error(
+                SqlState::DATATYPE_MISMATCH,
+                format!("first argument of {name}_populate_record{suffix} must be a row type"),
+            )
+            .into());
+        }
+        let fields = self
+            .access
+            .resolver()?
+            .composite_fields(ty.base_type().oid())?;
+        Ok((ty, fields))
+    }
+
+    pub(super) fn populate_scalar(
+        &self,
+        oid: Oid,
+        mode: PopulateMode,
+        args: &[ScalarValue],
+    ) -> error::Result<ScalarValue> {
+        let (ty, fields) = self.populate_type(oid, mode, args.len() == 2)?;
+        let [base, doc, ..] = args else {
+            return Err(sql_error::invalid_row());
+        };
+        if doc.is_null() {
+            return Ok(if mode == PopulateMode::Validate {
+                ScalarValue::NULL
+            } else {
+                base.clone()
+            });
+        }
+        let row = self.populate_object(&ty, &fields, base, text_arg(doc)?.trim());
+        if mode == PopulateMode::Validate {
+            return match row {
+                Ok(_) => Ok(ScalarValue::boolean(true)),
+                Err(err) => {
+                    let report = crate::into_diagnostic(err)?;
+                    if matches!(&report.state.code()[..2], "22" | "23") {
+                        Ok(ScalarValue::boolean(false))
+                    } else {
+                        Err(report.into())
+                    }
+                }
+            };
+        }
+        record(&row?, &fields)
+    }
+
+    pub(super) fn populate_rows(
+        &self,
+        oid: Oid,
+        mode: PopulateMode,
+        args: &[ScalarValue],
+    ) -> error::Result<Vec<Vec<ScalarValue>>> {
+        let binary = args.len() == 2;
+        let (ty, fields) = self.populate_type(oid, mode, binary)?;
+        let [base, doc, ..] = args else {
+            return Err(sql_error::invalid_row());
+        };
+        if mode != PopulateMode::Set {
+            let input = if doc.is_null() {
+                "{}"
+            } else {
+                text_arg(doc)?.trim()
+            };
+            return Ok(vec![self.populate_object(&ty, &fields, base, input)?]);
+        }
+        if doc.is_null() {
+            return Ok(Vec::new());
+        }
+        let input = text_arg(doc)?.trim();
+        let name = if binary {
+            "jsonb_populate_recordset"
+        } else {
+            "json_populate_recordset"
+        };
+        if !input.starts_with('[') {
+            let what = if binary {
+                "a non-array"
+            } else if input.starts_with('{') {
+                "an object"
+            } else {
+                "a scalar"
+            };
+            return Err(invalid(format!("cannot call {name} on {what}")));
+        }
+        array_elements(input)
+            .map_err(|_| scalar::Error::InvalidText)?
+            .into_iter()
+            .map(|item| {
+                if !item.starts_with('{') {
+                    return Err(invalid(format!(
+                        "argument of {name} must be an array of objects"
+                    )));
+                }
+                // ProjectSet packs these fields into a single composite slot.
+                self.populate_object(&ty, &fields, base, item)
+            })
+            .collect()
+    }
+
+    fn populate_object(
+        &self,
+        ty: &SqlType,
+        fields: &Fields,
+        base: &ScalarValue,
+        raw: &str,
+    ) -> error::Result<Vec<ScalarValue>> {
+        if !raw.starts_with('{') {
+            return Err(invalid(if raw.starts_with('[') {
+                "cannot call populate_composite on an array"
+            } else {
+                "cannot call populate_composite on a scalar"
+            }));
+        }
+        let members = object_entries(raw, ObjectOutput::Jsonb)
+            .map_err(|_| scalar::Error::InvalidText)?
+            .into_iter()
+            .collect::<HashMap<_, _>>();
+        let mut row = Vec::with_capacity(fields.len());
+        for (slot, (key, target)) in fields.iter().enumerate() {
+            let old = scalar::record::field(base.clone(), slot, target.clone())?;
+            let value = match members.get(key) {
+                None if !base.is_null() => old,
+                raw => self.populate_field(
+                    target,
+                    key,
+                    &old,
+                    raw.and_then(|v| v.as_deref()).unwrap_or("null"),
+                )?,
+            };
+            row.push(value);
+        }
+        if ty.is_domain() {
+            self.invoke(
+                SessionFunction::DomainInput(ty.oid(), None),
+                &[record(&row, fields)?],
+            )?;
+        }
+        Ok(row)
+    }
+
+    fn populate_field(
+        &self,
+        ty: &SqlType,
+        key: &str,
+        old: &ScalarValue,
+        raw: &str,
+    ) -> error::Result<ScalarValue> {
+        let base = ty.base_type();
+        let value = if raw == "null" {
+            ScalarValue::NULL
+        } else if !raw.starts_with('"') && base.is_composite() {
+            let fields = self.access.resolver()?.composite_fields(base.oid())?;
+            let row = self.populate_object(base, &fields, old, raw)?;
+            record(&row, &fields)?
+        } else if !raw.starts_with('"')
+            && (base.oid().is_true_array() || base.record_element().is_some())
+        {
+            let element = if let Some(record) = base.record_element() {
+                SqlType::composite(record).ok_or_else(sql_error::invalid_row)?
+            } else {
+                let oid = base
+                    .oid()
+                    .array_element()
+                    .ok_or_else(sql_error::invalid_row)?;
+                SqlType::from_catalog(oid, base.typmod(), oid.default_collation())
+                    .unwrap_or_else(|| oid.sql_type())
+            };
+            let mut elements = Vec::new();
+            let mut dimensions = Vec::new();
+            self.populate_array(
+                key,
+                &element,
+                raw,
+                &mut Vec::new(),
+                &mut dimensions,
+                &mut elements,
+            )?;
+            if elements.is_empty() {
+                dimensions.clear();
+            }
+            text(
+                &Array {
+                    elements,
+                    dimensions,
+                }
+                .to_string(),
+            )
+        } else {
+            let decoded;
+            let input = if raw.starts_with('"') && !matches!(base.oid(), Oid::JSON | Oid::JSONB) {
+                decoded =
+                    serde_json::from_str::<String>(raw).map_err(|_| scalar::Error::InvalidText)?;
+                &decoded
+            } else {
+                raw
+            };
+            if let Some(element) = base.record_element() {
+                // Quoted array literals use PostgreSQL record input for each
+                // item. Parse array escaping before parsing record escaping.
+                let mut array = Array::parse(input, Oid::TEXT_ARRAY).ok_or_else(|| {
+                    Diagnostic::error(
+                        SqlState::INVALID_TEXT_REPRESENTATION,
+                        format!(r#"malformed array literal: "{input}""#),
+                    )
+                })?;
+                let record = SqlType::composite(element).ok_or_else(sql_error::invalid_row)?;
+                for item in array.elements.iter_mut().flatten() {
+                    let value = self.read_input(&text(item.as_str()), &record)?;
+                    *item = text_arg(&value)?.to_owned();
+                }
+                text(&array.to_string())
+            } else {
+                self.read_input(&text(input), base)?
+            }
+        };
+        if ty.is_domain() {
+            self.invoke(
+                SessionFunction::DomainInput(ty.oid(), None),
+                std::slice::from_ref(&value),
+            )?;
+        }
+        Ok(value)
+    }
+
+    fn populate_array(
+        &self,
+        key: &str,
+        ty: &SqlType,
+        raw: &str,
+        path: &mut Vec<usize>,
+        dimensions: &mut Vec<ArrayDimension>,
+        elements: &mut Vec<Option<String>>,
+    ) -> error::Result<()> {
+        if !raw.starts_with('[') {
+            return Err(expected_array(key, path));
+        }
+        let depth = path.len();
+        if depth >= Array::MAX_DIMENSIONS {
+            return Err(malformed());
+        }
+        let values = array_elements(raw).map_err(|_| scalar::Error::InvalidText)?;
+        let len = i32::try_from(values.len()).map_err(|_| malformed())?;
+        if depth == dimensions.len() {
+            dimensions.push(ArrayDimension { lower: 1, len });
+        } else if dimensions[depth].len != len {
+            return Err(malformed());
+        }
+        let nested = values.first().is_some_and(|v| v.starts_with('['));
+        for (i, raw) in values.into_iter().enumerate() {
+            if nested {
+                path.push(i);
+                self.populate_array(key, ty, raw, path, dimensions, elements)?;
+                path.pop();
+            } else {
+                if dimensions.len() != depth + 1 {
+                    return Err(malformed());
+                }
+                let value = self.populate_field(ty, key, &ScalarValue::NULL, raw)?;
+                elements.push(output(&value, ty)?);
+            }
+        }
+        Ok(())
+    }
+}

@@ -202,8 +202,12 @@ impl From<Routine> for Function {
 
 impl crate::Expr {
     pub fn output_fields(&self) -> Vec<(&str, Oid)> {
-        if let Self::Call { function, sql, .. } = self {
+        if let Self::Call { function, sql, return_type, .. } = self {
             if let Some(Implementation::Session(f)) = function.implementation() {
+                if matches!(f, sql_types::postgres::routines::SessionFunction::JsonPopulate { .. }) {
+                    return return_type.record_fields().unwrap_or_default().iter()
+                        .map(|(name, ty)| (name.as_str(), ty.oid())).collect();
+                }
                 return f.output_fields().to_vec();
             }
             if let Some(FunctionBody::Block { outputs, .. } | FunctionBody::SqlQuery { outputs, .. }) = sql.as_ref().map(|f| &f.body) {

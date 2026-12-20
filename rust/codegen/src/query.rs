@@ -180,7 +180,8 @@ fn project_arguments<T, I>(
             if function.row_function().is_some_and(|f| f.returns_set() || !f.output_fields().is_empty()) =>
                 (arguments.to_vec(), function.row_function()),
         PhysicalExprKind::SessionCall { function, arguments }
-            if function.returns_set() || !function.output_fields().is_empty() =>
+            if function.returns_set() || !function.output_fields().is_empty()
+                || matches!(function, sql_types::postgres::routines::SessionFunction::JsonPopulate { scan: true, .. }) =>
                 (arguments.clone(), Some(*function)),
         _ => (vec![function.clone()], None),
     };
@@ -250,6 +251,10 @@ fn input<C: PlanCatalog>(
             let fields = argument.output_fields();
             let mut output = if fields.is_empty() {
                 vec![lower::output_column(&argument)?]
+            } else if let Some(columns) = argument.try_return_type().and_then(|t| t.record_fields()) {
+                columns.iter().map(|(_, ty)| sql_types::ColumnDesc {
+                    sql_type: ty.clone(), nullable: true,
+                }).collect()
             } else {
                 fields.iter().map(|(_, ty)| sql_types::ColumnDesc {
                     sql_type: ty.sql_type(), nullable: true,

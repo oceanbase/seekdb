@@ -1,0 +1,13 @@
+a	b
+last	9
+a	b
+NULL	9
+a	b
+one	1
+true	2
+composite
+("red,blue",42)
+bad	good
+f	t
+n	x	children	s	raw	packed
+{{1,2},{3,NULL}}	(ok,7)	{"(child,)",NULL}	xy 	"q"	{"a": 4, "z": 3}

@@ -128,7 +128,7 @@ impl Calls<'_> {
         }
     }
 
-    fn read_input(&self, value: &ScalarValue, target: &SqlType) -> error::Result<ScalarValue> {
+    pub(super) fn read_input(&self, value: &ScalarValue, target: &SqlType) -> error::Result<ScalarValue> {
         let raw = text_arg(value)?;
         let args = std::slice::from_ref(value);
         let base = target.base_type();

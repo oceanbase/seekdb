@@ -365,6 +365,17 @@ impl<'a> Lowering<'a> {
                 return Err(LoweringError::Unsupported);
             }
         }
+        if let Expr::Call { function, operands, .. } = expression {
+            use sql_types::postgres::routines::{Implementation, SessionFunction};
+            if let Some(Implementation::Session(SessionFunction::JsonPopulate { mode, .. })) = function.implementation() {
+                let target = operands.first().and_then(Expr::sql_type).ok_or(LoweringError::Unsupported)?.oid();
+                let arguments = operands.iter().map(|v| self.expression(v)).collect::<Result<Vec<_>, _>>()?;
+                return Self::build(PhysicalExprKind::SessionCall {
+                    function: SessionFunction::JsonPopulate { mode, target, scan: has_output_fields },
+                    arguments,
+                }, result_type);
+            }
+        }
         let node = match expression {
             Expr::OutputRef { index, .. } if index.0 < self.set_width =>
                 PhysicalExprKind::Input(scalar::InputSlot(index.0)),

@@ -29,6 +29,7 @@ use values::ScalarValue;
 mod format;
 mod input;
 mod json;
+mod populate;
 pub(super) use json::json_value;
 mod privilege;
 mod sequence;
@@ -472,6 +473,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                     json::build(args, false, binary)
                 }
             }
+            (JsonPopulate { mode, target, .. }, args) => self.populate_scalar(target, mode, args),
             (JsonRecord, args) => json::record(args).map(text),
             (JsonKey(ty), [value]) => self.json_key(value, ty).map(text),
             (JsonBuild { object, binary }, args) => json::build(args, object, binary),
@@ -1182,6 +1184,10 @@ impl Calls<'_> {
         arguments: &[ScalarValue],
     ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, scalar::Error> {
         match (function, arguments) {
+            (SessionFunction::JsonPopulate { mode, target, .. }, args) => {
+                let rows = self.populate_rows(target, mode, args).map_err(function_error)?;
+                Ok(Box::new(rows.into_iter()))
+            }
             (SessionFunction::Block { oid, polymorphic, .. }, args) => {
                 let rows = self.session.block_rows(self.access, oid, args, polymorphic,
                     self.checks.map(|queue| queue.borrow_mut()).as_deref_mut()).map_err(function_error)?;

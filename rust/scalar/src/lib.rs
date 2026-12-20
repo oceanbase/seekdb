@@ -1280,7 +1280,8 @@ impl PhysicalExpr {
                 function.row_function().map(|function| (function, arguments.as_ref())),
             PhysicalExprKind::SessionCall { function, arguments }
                 if function.returns_set() || !function.output_fields().is_empty()
-                    || matches!(function, SessionFunction::Block { scan_width: 1.., .. }) =>
+                    || matches!(function, SessionFunction::Block { scan_width: 1.., .. }
+                        | SessionFunction::JsonPopulate { scan: true, .. }) =>
                 Some((*function, arguments.as_slice())),
             _ => None,
         };

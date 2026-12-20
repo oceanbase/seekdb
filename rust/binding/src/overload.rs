@@ -1637,7 +1637,10 @@ fn apply_signature(
         Oid::ANYCOMPATIBLEARRAY => compatible,
         ty => ty,
     };
-    let result_type = if let Some(array) = enum_array {
+    let result_type = if proc.result == Oid::ANYELEMENT && matches!(proc.implementation,
+        Implementation::Session(sql_types::postgres::routines::SessionFunction::JsonPopulate { .. })) {
+        values.first().and_then(Expr::sql_type).ok_or_else(sql_error::unsupported)?
+    } else if let Some(array) = enum_array {
         array
     } else if result == Oid::RECORD {
         let Implementation::Session(function) = proc.implementation else { return Err(sql_error::unsupported()) };

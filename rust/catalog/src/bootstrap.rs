@@ -645,6 +645,11 @@ fn procedure(p: &ProcedureSignature) -> Proc {
         provolatile: p.volatility,
         prokind: p.kind,
     };
+    if matches!(p.oid, procedure::JSON_POPULATE_RECORD | procedure::JSON_POPULATE_RECORDSET) {
+        row.proargnames = Some(sql_types::postgres::encode_text_array(
+            ["base", "from_json", "use_json_as_text"].into_iter().map(str::to_owned),
+        ));
+    }
     // proargtypes is the input signature used to resolve calls. The parallel
     // arrays describe *all* parameters when the modes carry extra information.
     let fields = match procedure::implementation(p.oid) {

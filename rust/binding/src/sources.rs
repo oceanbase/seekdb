@@ -623,9 +623,20 @@ impl<'sql> SourceInput<'sql> {
                     // PostgreSQL function arguments can refer to preceding FROM items.
                     let previous = if table.function_source { &scope[..] } else { &[] };
                     let namespace = Namespace { query: Some(frame), ..Namespace::from_tables(previous) };
-                    let Some(argument) = input.bind(&namespace, context, ColumnScope::From, catalog)? else {
+                    let Some(mut argument) = input.bind(&namespace, context, ColumnScope::From, catalog)? else {
                         return Ok(None);
                     };
+                    // A polymorphic record in FROM exposes the named type's
+                    // actual fields, including domains and type modifiers.
+                    if let query::Expr::Call { function, return_type, .. } = &mut argument {
+                        use sql_types::postgres::routines::{Implementation, SessionFunction};
+                        if return_type.base_type().is_composite() && matches!(function.implementation(),
+                            Some(Implementation::Session(SessionFunction::JsonPopulate { .. }))) {
+                            let fields = catalog.builtins().ok_or_else(sql_error::unsupported)?
+                                .composite_fields(return_type.base_type().oid())?;
+                            *return_type = sql_types::SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?;
+                        }
+                    }
                     let sql_type = if table.function_source {
                         argument.sql_type().ok_or_else(sql_error::unsupported)?
                     } else {
@@ -655,8 +666,10 @@ impl<'sql> SourceInput<'sql> {
                         let (name, ty) = if table.ordinality && i + 1 == width {
                             (b"ordinality".as_slice(), sql_types::postgres::Oid::INT8.sql_type())
                         } else {
-                            fields.get(i).map_or((default, sql_type.clone()),
-                                |(name, ty)| (name.as_bytes(), ty.sql_type()))
+                            sql_type.record_fields().and_then(|fields| fields.get(i))
+                                .map(|(name, ty)| (name.as_bytes(), ty.clone()))
+                                .unwrap_or_else(|| fields.get(i).map_or((default, sql_type.clone()),
+                                |(name, ty)| (name.as_bytes(), ty.sql_type())))
                         };
                         columns.push(Column {
                             width:catalog_types::ColumnWidth::Default,
