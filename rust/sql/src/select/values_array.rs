@@ -182,7 +182,13 @@ pub(crate) fn fold(q: &mut Query<'_>, params: &[ScalarValue]) -> Option<()> {
         nullable: true,
         sql: None,
     };
-    q.filter[0] = Predicate::Truth(test);
+    // A constant qualification need not inspect the heap. Only TRUE
+    // survives WHERE, including when a NULL element makes the test UNKNOWN.
+    match evaluate(&test, params).and_then(|v| v.truth().ok()) {
+        Some(values::Truth::True) => q.filter.clear(),
+        Some(_) => q.filter[0] = Predicate::Truth(Expr::Boolean(false)),
+        None => q.filter[0] = Predicate::Truth(test),
+    }
     q.subqueries.clear();
     Some(())
 }

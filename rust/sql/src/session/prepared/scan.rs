@@ -162,7 +162,7 @@ pub(in crate::session) fn plan(
             generic = mode == "auto" && usage.prefer_generic(cost);
             if !generic && select::values_array::fold(q, values).is_some() {
                 sample = Some(cost);
-                if explain && q.order.is_empty() && q.grouping.is_none() && q.limit.is_none() {
+                if explain && !q.filter.is_empty() && q.order.is_empty() && q.grouping.is_none() && q.limit.is_none() {
                     let range = std::str::from_utf8(q.relations[0].visible_name())?;
                     array_filter = crate::session::explain::filter(
                         resolver, q, range, &q.filter[0],
