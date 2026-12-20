@@ -40,7 +40,7 @@ pub mod conversion {
     pub use crate::builtins::timestamp_input::{timestamp_literal, validate_timestamp};
     pub use crate::builtins::encoding::{decode_bytes, encode_text};
     pub use crate::builtins::bits::check_bit_length;
-    pub use crate::builtins::cast::{cast_integer, convert_value, input_value, postgres_input, postgres_text, validate_date};
+    pub use crate::builtins::cast::{cast_integer, convert_value, input_value, postgres_input, postgres_text, validate_array_syntax, validate_date};
 }
 
 #[cfg(any(test, feature = "test-support"))]

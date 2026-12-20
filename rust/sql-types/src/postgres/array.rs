@@ -14,6 +14,8 @@
 
 //! PostgreSQL arrays in row-major order. Rows store canonical text. Element
 //! nullability and the lower bound survive SQL evaluation and wire encoding.
+mod input;
+pub use input::ArrayInputError;
 use super::Oid;
 use std::fmt::{self, Write};
 
@@ -129,16 +131,20 @@ impl Array {
     }
 
     pub fn parse(input: &str, ty: Oid) -> Option<Self> {
-        let element = ty.array_element()?;
+        Self::try_parse(input, ty).ok()
+    }
+
+    pub fn try_parse(input:&str, ty:Oid) -> Result<Self, ArrayInputError> {
+        let element = ty.array_element().ok_or(ArrayInputError::Element)?;
         let mut elements = Vec::new();
-        let dimensions = Self::visit(input, ty, |item| {
+        let dimensions = Self::try_visit(input, ty, |item| {
             elements.push(match item {
                 Some(value) => Some(normalize(value, element)?),
                 None => None,
             });
             Some(())
         })?;
-        Some(Self { dimensions, elements })
+        Ok(Self { dimensions, elements })
     }
 
     /// Visit unescaped elements with a single scratch buffer. The caller
@@ -147,122 +153,9 @@ impl Array {
     pub fn visit(
         input: &str,
         ty: Oid,
-        mut accept: impl FnMut(Option<&str>) -> Option<()>,
+        accept: impl FnMut(Option<&str>) -> Option<()>,
     ) -> Option<Vec<ArrayDimension>> {
-        ty.array_element()?;
-        let mut input = input.trim();
-        if matches!(ty, Oid::INT2_VECTOR | Oid::OID_VECTOR) {
-            let mut len = 0;
-            for item in input.split_ascii_whitespace() {
-                accept(Some(item))?;
-                len += 1;
-            }
-            return Some(if len == 0 { Vec::new() } else { vec![ArrayDimension { lower: 0, len }] });
-        }
-        let mut bounds = Vec::new();
-        while let Some(rest) = input.strip_prefix('[') {
-            if bounds.len() == Self::MAX_DIMENSIONS { return None; }
-            let (range, body) = rest.split_once(']')?;
-            let (lo, hi) = range.split_once(':')?;
-            let lower = lo.parse::<i32>().ok()?;
-            let len = hi.parse::<i32>().ok()?.checked_add(1)?.checked_sub(lower)?;
-            if len <= 0 { return None; }
-            bounds.push(ArrayDimension { lower, len });
-            input = body;
-        }
-        if !bounds.is_empty() {
-            input = input.strip_prefix('=')?;
-        }
-        let mut chars = input.chars().peekable();
-        let mut dimensions = Vec::new();
-        Self::read_level(&mut chars, 0, &mut dimensions, &mut String::new(), &mut accept)?;
-        if chars.next().is_some() { return None; }
-        if bounds.is_empty() { return Some(dimensions); }
-        bounds.iter().map(|d| d.len).eq(dimensions.iter().map(|d| d.len)).then_some(bounds)
-    }
-
-    fn read_level(
-        chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
-        depth: usize,
-        dimensions: &mut Vec<ArrayDimension>,
-        value: &mut String,
-        accept: &mut impl FnMut(Option<&str>) -> Option<()>,
-    ) -> Option<()> {
-        if depth >= Self::MAX_DIMENSIONS { return None; }
-        chars.next_if_eq(&'{')?;
-        while chars.next_if(|c| c.is_whitespace()).is_some() {}
-        if depth == 0 && chars.next_if_eq(&'}').is_some() { return Some(()); }
-        let nested = chars.peek() == Some(&'{');
-        if depth == dimensions.len() {
-            dimensions.push(ArrayDimension { lower: 1, len: 0 });
-        } else if nested != (depth + 1 < dimensions.len()) {
-            return None;
-        }
-        let mut count: i32 = 0;
-        loop {
-            while chars.next_if(|c| c.is_whitespace()).is_some() {}
-            if nested {
-                Self::read_level(chars, depth + 1, dimensions, value, accept)?;
-            } else {
-                Self::read_element(chars, value, accept)?;
-            }
-            count = count.checked_add(1)?;
-            while chars.next_if(|c| c.is_whitespace()).is_some() {}
-            match chars.next()? {
-                '}' => break,
-                ',' => (),
-                _ => return None,
-            }
-        }
-        let len = &mut dimensions[depth].len;
-        if *len != 0 && *len != count { return None; }
-        *len = count;
-        Some(())
-    }
-
-    fn read_element(
-        chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
-        value: &mut String,
-        accept: &mut impl FnMut(Option<&str>) -> Option<()>,
-    ) -> Option<()> {
-        let quoted = chars.next_if_eq(&'"').is_some();
-        let mut escaped = false;
-        value.clear();
-        let mut end = 0;
-        while let Some(&c) = chars.peek() {
-            if quoted && c == '"' || !quoted && matches!(c, ',' | '}') {
-                break;
-            }
-            chars.next();
-            if c == '\\' {
-                escaped = true;
-                value.push(chars.next()?);
-            } else {
-                if !quoted && matches!(c, '"' | '{' | '}') {
-                    return None;
-                }
-                value.push(c);
-                if !quoted && c.is_whitespace() {
-                    continue;
-                }
-            }
-            end = value.len();
-        }
-        if quoted {
-            chars.next_if_eq(&'"')?;
-            while chars.next_if(|c| c.is_whitespace()).is_some() {}
-        } else {
-            value.truncate(end);
-            if value.is_empty() {
-                return None;
-            }
-        }
-        if !quoted && !escaped && value.eq_ignore_ascii_case("NULL") {
-            accept(None)?;
-        } else {
-            accept(Some(value))?;
-        }
-        Some(())
+        Self::try_visit(input, ty, accept).ok()
     }
 
     /// Write one element using the same quoting rules as the stored array.

@@ -159,6 +159,27 @@ pub(super) fn temporal_fields(input: &str) -> &str {
         || (c.is_ascii_punctuation() && !matches!(c, '+' | '-' | '.')))
 }
 
+fn array_input_error(raw: &str, error: sql_types::postgres::ArrayInputError) -> FunctionError {
+    use sql_error::{Diagnostic, SqlState};
+    use sql_types::postgres::ArrayInputError::*;
+    let report = match error {
+        Malformed(detail) => {
+            let mut d = Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
+                format!(r#"malformed array literal: "{raw}""#));
+            d.detail = Some(detail.to_owned());
+            d
+        }
+        Limit(message) => Diagnostic::error(SqlState::PROGRAM_LIMIT_EXCEEDED, message),
+        Bounds => Diagnostic::error(SqlState::ARRAY_SUBSCRIPT_ERROR, "upper bound cannot be less than lower bound"),
+        Element => return FunctionError::InvalidText,
+    };
+    FunctionError::Function(Box::new(report))
+}
+
+pub fn validate_array_syntax(raw: &str, ty: Oid) -> Result<(), FunctionError> {
+    Array::try_visit(raw, ty, |_| Some(())).map(|_| ()).map_err(|e| array_input_error(raw, e))
+}
+
 pub fn postgres_input(
     value: String,
     target: Oid,
@@ -870,17 +891,17 @@ fn convert_representation(
                 let element = ty.array_element().ok_or(FunctionError::InvalidProgram)?;
                 let mut items = Vec::new();
                 let mut failure = None;
-                let dimensions = Array::visit(&input, ty, |item| {
+                let dimensions = Array::try_visit(&input, ty, |item| {
                     match item.map(|raw| postgres_input(raw.to_owned(), element, -1)
                         .and_then(|number| postgres_text(&number, element))).transpose()
                     {
                         Ok(value) => { items.push(value); Some(()) }
                         Err(error) => { failure = Some(error); None }
                     }
-                }).ok_or_else(|| failure.unwrap_or(FunctionError::InvalidText))?;
+                }).map_err(|e| failure.unwrap_or_else(|| array_input_error(&input, e)))?;
                 Array { dimensions, elements: items }
             } else {
-                Array::parse(&input, ty).ok_or(FunctionError::InvalidText)?
+                Array::try_parse(&input, ty).map_err(|e| array_input_error(&input, e))?
             };
             if matches!(target, Oid::BPCHAR_ARRAY | Oid::VARCHAR_ARRAY | Oid::TEXT_ARRAY) {
                 for item in array.elements.iter_mut().flatten() {
