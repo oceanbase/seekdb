@@ -462,7 +462,7 @@ fn nested_membership(predicate: &mut Predicate, nested: bool) {
 // Function arguments need their probes before the scan produces any rows.
 // ON needs its probes before null extension. Leave WHERE and SELECT IDs stable.
 fn attach_source_probes<'sql>(
-    mut node: &mut LogicalPlan<'sql>,
+    node: &mut LogicalPlan<'sql>,
     probes: Vec<ScalarProbe<'sql>>,
 ) -> Result<Vec<(usize, ScalarProbe<'sql>)>, Unsupported> {
     let mut pending = probes.into_iter().map(Some).collect::<Vec<_>>();
@@ -476,8 +476,12 @@ fn attach_source_probes<'sql>(
         }
         Ok::<_, Unsupported>(())
     };
-    while let LogicalPlan::Join { left, right, conditions, on_probes, .. } = node {
-        bind_arguments(right, &mut pending)?;
+    let mut stack = vec![node];
+    while let Some(node) = stack.pop() {
+        let LogicalPlan::Join { left, right, conditions, on_probes, .. } = node else {
+            bind_arguments(node, &mut pending)?;
+            continue;
+        };
         // ON belongs to this particular join. Referencing both inputs
         // must not move a predicate above a null-extending join.
         let mut kinds = vec![None; pending.len()];
@@ -489,9 +493,9 @@ fn attach_source_probes<'sql>(
                 on_probes.push((id, pending[id].take().ok_or(Unsupported)?));
             }
         }
-        node = left;
+        stack.push(right);
+        stack.push(left);
     }
-    bind_arguments(node, &mut pending)?;
     Ok(pending.into_iter().enumerate().filter_map(|(id, p)| Some((id, p?))).collect())
 }
 

@@ -668,7 +668,7 @@ fn probe_kind(kind: query::SubqueryKind, output: &sql_types::RowLayout) -> Resul
 fn lower_probes<C: PlanCatalog>(
     probes: Vec<optimizer::ScalarProbe<'_>>,
     parents: &[&[Vec<u64>]],
-    cache_membership: bool,
+    cached_probes: bool,
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
 ) -> Result<Vec<executor::plan::ScalarProbe<C::Table, C::Index>>, C::Error> {
@@ -723,7 +723,9 @@ fn lower_probes<C: PlanCatalog>(
         };
         let (ids, children): (Vec<_>, Vec<_>) = probe.children.into_iter().unzip();
         let mut child = Lowering::correlated(parents, &slots).with_scalar_ids(ids);
-        if !probe.distinct && lock.is_none() && probe.kind == query::SubqueryKind::Scalar && probe.limit.count != Some(0) && probe.limit.offset == 0
+        // Only ScalarApply has the indexed lookup cache. ON, functions
+        // and post-aggregate probes evaluate their full input directly.
+        if cached_probes && !probe.distinct && lock.is_none() && probe.kind == query::SubqueryKind::Scalar && probe.limit.count != Some(0) && probe.limit.offset == 0
             && children.is_empty() && probe.order.is_empty() && matches!(input, PhysicalNode::Scan { .. })
         {
             if let Some(kind) = child.integer_lookup(&probe.predicates, &probe.target.expression, width, probe.limit.count == Some(1)) {
@@ -732,7 +734,7 @@ fn lower_probes<C: PlanCatalog>(
                 continue;
             }
         }
-        if cache_membership && probe.kind == query::SubqueryKind::Set && children.is_empty()
+        if cached_probes && probe.kind == query::SubqueryKind::Set && children.is_empty()
             && probe.limit.count != Some(0) && probe.limit.offset == 0 && probe.order.is_empty() && matches!(input, PhysicalNode::Scan { .. })
         {
             if let Some((outer, inner)) = child.integer_correlation(&probe.predicates, width) {
