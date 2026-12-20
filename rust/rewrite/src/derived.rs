@@ -47,7 +47,11 @@ fn substitute(child: &Query<'_>, filter: &Predicate) -> Option<Predicate> {
                 return None;
             }
             let expr = &child.projection.get(index.0)?.expression;
-            if !safe(expr) {
+            // A restriction may be evaluated below the windows only if
+            // it retains or removes complete partitions in every clause.
+            if !safe(expr) || child.projection.iter().any(|item| {
+                matches!(&item.expression, Expr::Window(w) if !w.specification.partition.contains(expr))
+            }) {
                 return None;
             }
             if let Some(group) = &child.grouping {
@@ -81,6 +85,25 @@ pub(super) fn push_filters(q: &mut Query<'_>) {
     else {
         return;
     };
+    let windowed = child
+        .projection
+        .iter()
+        .any(|t| t.expression.contains_window());
+    if windowed
+        && (child.grouping.is_some()
+            || child
+                .order
+                .iter()
+                .any(|key| key.expression.contains_window())
+            || child.projection.iter().any(|t| {
+                let e = &t.expression;
+                e.is_volatile()
+                    || e.contains_set_returning_call()
+                    || (e.contains_window() && !matches!(e, Expr::Window(_)))
+            }))
+    {
+        return;
+    }
     if child.limit.is_some()
         || child.set.is_some()
         || child.options.distinct
@@ -91,14 +114,11 @@ pub(super) fn push_filters(q: &mut Query<'_>) {
             .grouping
             .as_ref()
             .is_some_and(|g| !g.sets.is_empty() || g.keys.is_empty())
-        || child
-            .projection
-            .iter()
-            .any(|item| item.expression.contains_window())
     {
         return;
     }
-    if child.grouping.is_none()
+    if !windowed
+        && child.grouping.is_none()
         && (!child
             .projection
             .iter()
@@ -111,11 +131,68 @@ pub(super) fn push_filters(q: &mut Query<'_>) {
         return;
     }
     q.filter.retain(|filter| {
+        if windowed && !filter.is_immutable() {
+            return true;
+        }
         if let Some(value) = substitute(child, filter) {
             child.filter.push(value);
             false
         } else {
             true
         }
-    })
+    });
+    if windowed {
+        for item in &mut child.projection {
+            if let Expr::Window(window) = &mut item.expression {
+                // Preserve ORDER BY even for a fixed key. RANGE offsets
+                // use its value when computing the frame endpoints.
+                window
+                    .specification
+                    .partition
+                    .retain(|key| !child.filter.iter().any(|p| fixes_key(p, key)));
+            }
+        }
+    }
+}
+
+fn fixes_key(predicate: &Predicate, key: &Expr) -> bool {
+    let Predicate::Compare {
+        left,
+        right,
+        operator,
+        ..
+    } = predicate
+    else {
+        return false;
+    };
+    if operator.operation() != Some(query::Comparison::Eq)
+        || !operator.is_immutable()
+        || !matches!(key, Expr::Column(_))
+    {
+        return false;
+    }
+    let literal = |e: &Expr| {
+        matches!(
+            e,
+            Expr::Literal(_) | Expr::SignedInteger { .. } | Expr::Boolean(_)
+        )
+    };
+    let column = |e: &Expr| {
+        if e == key {
+            return true;
+        }
+        let Expr::Call {
+            function: query::Function::Cast,
+            operands,
+            ..
+        } = e
+        else {
+            return false;
+        };
+        operands.len() == 1
+            && &operands[0] == key
+            && e.sql_type()
+                .is_some_and(|ty| key.comparison_relabel(key.sql_type().map(|t| t.oid()), ty.oid()))
+    };
+    column(left) && literal(right) || column(right) && literal(left)
 }

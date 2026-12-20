@@ -137,17 +137,25 @@ impl Labels {
                 windows.push(None);
                 continue;
             };
+            let sort_term = |e: &Expr| {
+                let value = term(e)?;
+                Some(if matches!(e, Expr::Call { .. }) {
+                    format!("({value})")
+                } else {
+                    value
+                })
+            };
             let partition = w
                 .specification
                 .partition
                 .iter()
-                .map(term)
+                .map(sort_term)
                 .collect::<Option<Vec<_>>>()?;
             let order = w
                 .specification
                 .order
                 .iter()
-                .map(|k| term(&k.expression))
+                .map(|k| sort_term(&k.expression))
                 .collect::<Option<Vec<_>>>()?;
             for key in w
                 .specification
@@ -202,13 +210,14 @@ impl Labels {
                 inputs.push(target.clone());
             }
         }
+        let hidden_keys = inputs.iter().any(|key| !targets.contains(key));
         Some(Self {
             range,
             windows,
             targets,
             inputs,
             verbose,
-            project: derived.is_some() && (outer.projection.len() != q.projection.len() ||
+            project: derived.is_some() && (hidden_keys || outer.projection.len() != q.projection.len() ||
                 outer.projection.iter().enumerate().any(|(i,t)| !matches!(&t.expression,
                     Expr::Column(query::ColumnRef::Column(v)) if v.identity == query::ColumnIdentity::Output(query::OutputOrdinal(i))))),
             derived,

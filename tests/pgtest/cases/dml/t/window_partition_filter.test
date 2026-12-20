@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TEMP TABLE w_keys(g int, a int, b int);
+INSERT INTO w_keys VALUES (1,1,7),(2,1,4),(1,2,2),(2,2,3),(3,1,8);
+SELECT * FROM (SELECT g, a, sum(b) OVER (PARTITION BY g) s,
+ min(b) OVER (PARTITION BY g, a) m FROM w_keys) t WHERE g=1 ORDER BY a;
+SELECT * FROM (SELECT g, a, sum(b) OVER (PARTITION BY g) s,
+ min(b) OVER (PARTITION BY a) m FROM w_keys) t WHERE g=1 ORDER BY a;
+SELECT * FROM (SELECT g, a, sum(b) OVER (PARTITION BY g) s,
+ sum(b) OVER () u FROM w_keys) t WHERE g=1 ORDER BY a;
+SELECT * FROM (SELECT g, a, sum(b) OVER (PARTITION BY g) s
+ FROM w_keys ORDER BY g,a LIMIT 3) t WHERE g=2;
