@@ -35,7 +35,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, first_row: bool) -> Option<Request
         right,
         kind: JoinKind::Inner,
         conditions,
-        exists,
+        on_probes,
         lock: None,
     } = node
     else {
@@ -47,7 +47,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, first_row: bool) -> Option<Request
     else {
         return None;
     };
-    if !exists.is_empty() || table.sampling.is_some() || table.index_hints.is_some() {
+    if !on_probes.is_empty() || table.sampling.is_some() || table.index_hints.is_some() {
         return None;
     }
     let (filters, joins): (Vec<_>, Vec<_>) = conditions.iter().cloned().partition(|p| {
@@ -241,7 +241,7 @@ pub(super) fn reverse<T, I>(
         method: JoinMethod::NestedLoop { probe: None },
         condition: JoinCondition {
             reuse: InnerReuse::Scan,
-            exists: Vec::new(),
+            on_probes: Vec::new(),
             predicates: Vec::new(),
             output: JoinOutput::Matches,
             left_nulls: None,

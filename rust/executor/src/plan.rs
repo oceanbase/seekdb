@@ -315,8 +315,8 @@ pub enum JoinMethod {
 
 pub struct JoinCondition<T, I> {
     pub reuse: InnerReuse,
-    /// A true flag negates the correlated existence test.
-    pub exists: Vec<(bool, ScalarProbe<T, I>)>,
+    /// Lazy values after the enclosing and local columns of an ON clause.
+    pub on_probes: Vec<ScalarProbe<T, I>>,
     /// A derived right input must be evaluated for each left row.
     pub lateral: bool,
     /// Enclosing query columns precede the two local inputs only in ON predicates.

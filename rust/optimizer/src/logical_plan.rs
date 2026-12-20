@@ -94,7 +94,7 @@ pub enum LogicalPlan<'sql> {
         right: Box<Self>,
         kind: query::JoinKind,
         conditions: Vec<Predicate>,
-        exists: Vec<(bool, ScalarProbe<'sql>)>,
+        on_probes: Vec<(usize, ScalarProbe<'sql>)>,
     },
     Filter {
         input: Box<Self>,

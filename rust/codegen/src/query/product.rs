@@ -110,11 +110,11 @@ pub(super) fn eligible(mut node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) ->
         right,
         kind: JoinKind::Inner,
         conditions,
-        exists,
+        on_probes,
         lock: None,
     } = node
     {
-        if !conditions.is_empty() || !exists.is_empty() {
+        if !conditions.is_empty() || !on_probes.is_empty() {
             return false;
         }
         let Some(rows) = cardinality(right) else {
@@ -225,7 +225,7 @@ pub(super) fn build<C: PlanCatalog>(
                 } else {
                     InnerReuse::Scan
                 },
-                exists: Vec::new(),
+                on_probes: Vec::new(),
                 predicates: Vec::new(),
                 output: JoinOutput::Matches,
                 left_nulls: None,
@@ -263,7 +263,7 @@ pub(super) fn prefer_left_buffer<C: PlanCatalog>(
         right,
         kind: JoinKind::Inner,
         conditions,
-        exists,
+        on_probes,
         lock: None,
     } = node
     else {
@@ -286,7 +286,7 @@ pub(super) fn prefer_left_buffer<C: PlanCatalog>(
     };
     if a.only != b.only
         || !conditions.is_empty()
-        || !exists.is_empty()
+        || !on_probes.is_empty()
         || [a, b].iter().any(|t| {
             t.sampling.is_some()
                 || t.snapshot.is_some()
@@ -375,7 +375,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
             } else {
                 InnerReuse::Filtered { outer_width }
             },
-            exists: Vec::new(),
+            on_probes: Vec::new(),
             predicates,
             output: JoinOutput::Matches,
             left_nulls: None,

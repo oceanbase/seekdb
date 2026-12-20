@@ -18,7 +18,7 @@ use super::*;
 use plan::{Projection, ProjectionItem};
 use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
 
-pub(super) struct Labels {
+pub(in crate::session::explain) struct Labels {
     left: Range,
     probe: Range,
     right: Range,

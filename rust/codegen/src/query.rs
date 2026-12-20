@@ -373,10 +373,10 @@ fn join_tree<C: PlanCatalog>(
         parameterized::request(&node, first_row)
     } else { None };
     let mut inputs = Vec::new();
-    while let LogicalPlan::Join { left, right, kind, conditions, exists, lock } = node {
+    while let LogicalPlan::Join { left, right, kind, conditions, on_probes, lock } = node {
         // A lock must be lifted above the completed join before lowering its inputs.
         if lock.is_some() { return Err(Unsupported.into()); }
-        inputs.push((*right, kind, conditions, exists));
+        inputs.push((*right, kind, conditions, on_probes));
         node = *left;
     }
     // With statistics, hash the smaller side of a binary full join.
@@ -422,7 +422,7 @@ fn join_tree<C: PlanCatalog>(
     let mut origins = vec![outer.origin];
     let preserve_right = |kind| matches!(kind, query::JoinKind::Full | query::JoinKind::Right);
     let nullable_prefix = inputs.iter().any(|(_, kind, _, _)| preserve_right(*kind));
-    for (right, kind, conditions, exists) in inputs.into_iter().rev() {
+    for (right, kind, conditions, on_probes) in inputs.into_iter().rev() {
         let anti = kind == query::JoinKind::Anti;
         let preserve_left = matches!(kind, query::JoinKind::Left | query::JoinKind::Full);
         let left_nulls = preserve_right(kind).then(|| slots.iter().map(Vec::len).sum());
@@ -577,7 +577,7 @@ fn join_tree<C: PlanCatalog>(
                 .map(|(outer, inner)| JoinMethod::RecordHash { outer, inner });
         }
         if let Some(order) = merge_order.take() {
-            if kind == query::JoinKind::Inner && exists.is_empty() && !lateral && !conditions.is_empty() {
+            if kind == query::JoinKind::Inner && on_probes.is_empty() && !lateral && !conditions.is_empty() {
                 if let Some(chosen) = merge_group::bind(catalog, &mut root, &slots[0], &projected,
                     &mut inner, &conditions, order)? {
                     method = Some(chosen);
@@ -600,21 +600,21 @@ fn join_tree<C: PlanCatalog>(
             slots.push(inner.slots);
             if !anti { origins.push(inner.origin); }
         }
-        let mut lowering = Lowering::correlated(parents, &slots);
+        let (ids, probes): (Vec<_>, Vec<_>) = on_probes.into_iter().unzip();
+        let mut lowering = Lowering::correlated(parents, &slots).with_scalar_ids(ids);
         let predicates = conditions.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
         parameters.extend(lowering.parameter_types());
-        let exists = if exists.is_empty() {
+        let on_probes = if probes.is_empty() {
             Vec::new()
         } else {
             let mut scopes = parents.to_vec();
             scopes.push(&slots);
-            let (negated, probes): (Vec<_>, Vec<_>) = exists.into_iter().unzip();
-            let plans = lower_probes(probes, &scopes, false, catalog, parameters)?;
-            negated.into_iter().zip(plans).collect()
+            lower_probes(probes, &scopes, false, catalog, parameters)?
         };
         let reuse = if empty {
             executor::plan::InnerReuse::Empty
-        } else if method.is_none() && (small || (grouped && !lateral && !anti && !nullable_prefix
+        } else if method.is_none() && ((!on_probes.is_empty() && !lateral && left_nulls.is_none()
+            && probe.is_none() && index_probe.is_none()) || small || (grouped && !lateral && !anti && !nullable_prefix
             && matches!(inner.source, Inner::Table(_)) && probe.is_none() && index_probe.is_none()
             && (conditions.is_empty() || matches!(conditions.as_slice(),
                 [query::Predicate::Truth(query::Expr::Boolean(true))])))) {
@@ -624,7 +624,7 @@ fn join_tree<C: PlanCatalog>(
         };
         let condition = executor::plan::JoinCondition {
             reuse,
-            exists, predicates, output, left_nulls, lateral,
+            on_probes, predicates, output, left_nulls, lateral,
             parent_width: parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum(),
         };
         root = match (inner.source, index_probe) {
@@ -1249,7 +1249,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                 PhysicalNode::Join {
                     outer: Box::new(outer), inner:inner.source, method,
                     condition: executor::plan::JoinCondition {
-                        reuse:executor::plan::InnerReuse::Scan,exists:Vec::new(),lateral:false,parent_width:0,
+                        reuse:executor::plan::InnerReuse::Scan,on_probes:Vec::new(),lateral:false,parent_width:0,
                         predicates,output:executor::plan::JoinOutput::Anti,left_nulls:None,
                     },
                 }

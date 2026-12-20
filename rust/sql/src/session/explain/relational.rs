@@ -156,6 +156,7 @@ pub(super) enum Terms {
         left: Range,
         right: Range,
         condition: String,
+        probe: Option<membership::OnProbe>,
         filters: String,
         partition: String,
         order: String,
@@ -460,6 +461,7 @@ impl Terms {
                     inner.extend(extra);
                 }
                 Some(Self::Left {
+                    probe: membership::OnProbe::capture(resolver, q, conditions),
                     left,
                     right,
                     condition,
@@ -703,6 +705,7 @@ impl Terms {
                 lines.push(format!("        ->  {}", scans[1]));
             }
             Self::Left {
+                probe,
                 left,
                 right,
                 condition,
@@ -773,6 +776,12 @@ impl Terms {
                     lines.push(format!("{pad}Output: {}", output.join(", ")))
                 }
                 let label = if hash { "Hash Cond" } else { "Join Filter" };
+                let mut subplan = Vec::new();
+                let condition = if let Some(probe) = probe {
+                    probe.render(access, join, &mut subplan)?
+                } else {
+                    condition
+                };
                 lines.push(format!("{pad}{label}: {condition}"));
                 if !filters.is_empty() {
                     lines.push(format!("{pad}Filter: {filters}"))
@@ -804,6 +813,7 @@ impl Terms {
                         right.scan(access, rhs, verbose)?
                     ));
                 }
+                lines.extend(subplan.into_iter().map(|line| format!("{pad}{line}")));
             }
             Self::ValuesAggregate => {
                 let Node::Aggregate { input, keys, sets, .. } = node else {return None};

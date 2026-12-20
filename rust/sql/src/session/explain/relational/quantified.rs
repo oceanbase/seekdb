@@ -188,7 +188,7 @@ impl Labels {
 
 /// Non-literal VALUES rows retain local plans. Bind their labels in row
 /// order, without confusing the cell's range table with the outer SELECT.
-pub(super) struct ValueRows {
+pub(in crate::session::explain) struct ValueRows {
     width: usize,
     verbose: bool,
     constants: Vec<Option<String>>,

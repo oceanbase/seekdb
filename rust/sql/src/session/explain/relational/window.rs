@@ -609,7 +609,7 @@ impl Labels {
                 use executor::plan::{IndexSearch, Inner, JoinMethod, JoinOutput, ScanAccess};
                 if let Node::Join { outer, inner: Inner::Query(rhs), method, condition: join } = node {
                     if self.verbose || join.predicates.len() != 1 || join.output != JoinOutput::Matches
-                        || join.left_nulls.is_some() || !join.exists.is_empty() {
+                        || join.left_nulls.is_some() || !join.on_probes.is_empty() {
                         return None;
                     }
                     let lhs = left.path(access, outer, false)?;

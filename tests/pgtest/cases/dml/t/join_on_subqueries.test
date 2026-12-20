@@ -1,0 +1,21 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE lhs(k int not null,v int not null);
+CREATE TEMP TABLE rhs(k int not null,v int not null);
+CREATE TEMP TABLE lookup(k int, v int);
+INSERT INTO lhs VALUES(1,1),(2,2),(3,1);
+INSERT INTO rhs VALUES(1,2),(4,1),(2,2);
+INSERT INTO lookup VALUES(1,1),(2,2),(NULL,2);
+EXPLAIN (COSTS OFF) SELECT * FROM lhs a LEFT JOIN rhs b ON a.k NOT IN (SELECT k FROM lookup);
+SELECT * FROM lhs a LEFT JOIN rhs b ON a.k NOT IN (SELECT k FROM lookup) ORDER BY a.k,b.k;
+SELECT * FROM lhs a LEFT JOIN rhs b ON b.k NOT IN (SELECT k FROM lhs) ORDER BY a.k,b.k;
+SELECT * FROM lhs a LEFT JOIN rhs b ON a.k IN (SELECT k FROM lookup c WHERE c.v=b.v) ORDER BY a.k,b.k;
+SELECT * FROM lhs a LEFT JOIN rhs b ON b.k IN (SELECT k FROM lookup c WHERE c.v=a.v) ORDER BY a.k,b.k;
+SELECT * FROM lhs a LEFT JOIN rhs b ON b.k IN (SELECT min(k) FROM lookup c WHERE c.v=b.v) ORDER BY a.k,b.k;
+SELECT * FROM lhs a LEFT JOIN rhs b ON a.v=b.v AND EXISTS(SELECT 1 FROM lookup c WHERE c.k=a.k) ORDER BY a.k,b.k;
+SELECT * FROM lhs a LEFT JOIN rhs b ON a.k=(SELECT min(k) FROM lookup c WHERE c.v=b.v) ORDER BY a.k,b.k;
+SELECT * FROM lhs a LEFT JOIN rhs b ON CASE WHEN a.k>9 THEN (SELECT k FROM lookup)=1 ELSE a.k=b.k END ORDER BY a.k,b.k;
+SELECT a.k,b.k FROM lhs a LEFT JOIN rhs b ON a.k IN (SELECT k FROM lookup) AND b.v=(SELECT max(v) FROM lookup c WHERE c.k=a.k) ORDER BY 1,2;
+--error 21000
+SELECT a.k FROM lhs a JOIN rhs b ON a.k=(SELECT k FROM lookup);
+ROLLBACK;

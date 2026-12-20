@@ -1,0 +1,48 @@
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: (NOT (ANY (a.k = (hashed SubPlan any_1).col1)))
+  ->  Seq Scan on lhs a
+  ->  Materialize
+        ->  Seq Scan on rhs b
+  SubPlan any_1
+    ->  Seq Scan on lookup
+k	v	k	v
+1	1	NULL	NULL
+2	2	NULL	NULL
+3	1	NULL	NULL
+k	v	k	v
+1	1	4	1
+2	2	4	1
+3	1	4	1
+k	v	k	v
+1	1	4	1
+2	2	1	2
+2	2	2	2
+3	1	NULL	NULL
+k	v	k	v
+1	1	1	2
+2	2	2	2
+3	1	1	2
+k	v	k	v
+1	1	2	2
+2	2	2	2
+3	1	2	2
+k	v	k	v
+1	1	4	1
+2	2	1	2
+2	2	2	2
+3	1	NULL	NULL
+k	v	k	v
+1	1	4	1
+2	2	1	2
+2	2	2	2
+3	1	NULL	NULL
+k	v	k	v
+1	1	1	2
+2	2	2	2
+3	1	NULL	NULL
+k	k
+1	4
+2	1
+2	2
+3	NULL

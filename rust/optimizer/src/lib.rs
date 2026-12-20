@@ -78,16 +78,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             projected_row_test(&mut item.expression, &mut row_tests);
         }
     }
-    let mut targets = probe_kinds(&query);
-    for (_, source) in &query.sources.nodes {
-        if let Source::Join { conditions, .. } = source {
-            for predicate in conditions {
-                if matches!(predicate, Predicate::Exists { .. }) {
-                    collect_predicate(predicate, &mut targets);
-                }
-            }
-        }
-    }
+    let targets = probe_kinds(&mut query);
     let mut root = if let Some(set) = query.set.take() {
         distinct = match set.operator {
             SetOperator::Union => true,
@@ -430,13 +421,18 @@ fn attach_source_probes<'sql>(
         }
         Ok::<_, Unsupported>(())
     };
-    while let LogicalPlan::Join { left, right, conditions, exists, .. } = node {
+    while let LogicalPlan::Join { left, right, conditions, on_probes, .. } = node {
         bind_arguments(right, &mut pending)?;
-        for predicate in conditions.extract_if(.., |p| matches!(p, Predicate::Exists { .. })) {
-            let Predicate::Exists { query: Expr::Subquery { index, kind: SubqueryKind::Set, .. }, negated } = predicate
-                else { return Err(Unsupported) };
-            let probe = pending.get_mut(index).and_then(Option::take).ok_or(Unsupported)?;
-            exists.push((negated, probe));
+        // ON belongs to this particular join. Referencing both inputs
+        // must not move a predicate above a null-extending join.
+        let mut kinds = vec![None; pending.len()];
+        for predicate in conditions {
+            collect_predicate(predicate, &mut kinds);
+        }
+        for (id, kind) in kinds.into_iter().enumerate() {
+            if kind.is_some() {
+                on_probes.push((id, pending[id].take().ok_or(Unsupported)?));
+            }
         }
         node = left;
     }
@@ -446,9 +442,17 @@ fn attach_source_probes<'sql>(
 
 // Only quantified comparisons require the separate set-filter path.
 // Scalar, ARRAY and EXISTS results are lazy slots in the current row.
-fn probe_kinds(query: &Query<'_>) -> Vec<Option<SubqueryKind>> {
+fn probe_kinds(query: &mut Query<'_>) -> Vec<Option<SubqueryKind>> {
     let mut kinds = vec![None; query.subqueries.len()];
     if kinds.is_empty() { return kinds; }
+    for (_, source) in &mut query.sources.nodes {
+        if let Source::Join { conditions, .. } = source {
+            for predicate in conditions {
+                nested_membership(predicate, true);
+                collect_predicate(predicate, &mut kinds);
+            }
+        }
+    }
     for relation in &query.relations {
         if let RangeTableEntry::Generator { argument, .. } = relation {
             collect_expr(argument, &mut kinds);
@@ -594,7 +598,7 @@ fn plan_probes<'sql>(
             return Err(Unsupported);
         }
         let independent = (child.subqueries.is_empty() || policy.is_some()) && independent_probe(&child, 0);
-        let nested = probe_kinds(&child);
+        let nested = probe_kinds(&mut child);
         let children = plan_probes(&mut child, nested, Default::default())?;
         let order = std::mem::take(&mut child.order);
         child.limit = None;
@@ -768,7 +772,7 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
                         let right = ready.pop().ok_or(Unsupported)?;
                         let left = ready.pop().ok_or(Unsupported)?;
                         ready.push(LogicalPlan::Join {
-                            lock: None, exists: Vec::new(),
+                            lock: None, on_probes: Vec::new(),
                             left: Box::new(left), right: Box::new(right), kind, conditions,
                         });
                         continue;
@@ -783,7 +787,7 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
                         let input = if current == first && plan.is_some() {
                             LogicalPlan::Join {
                                 left: Box::new(plan.take().ok_or(Unsupported)?), right: Box::new(input),
-                                lock: None, exists: Vec::new(), kind: JoinKind::Inner, conditions: Vec::new(),
+                                lock: None, on_probes: Vec::new(), kind: JoinKind::Inner, conditions: Vec::new(),
                             }
                         } else { input };
                         ready.push(input);
@@ -818,7 +822,7 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
             plan = Some(match plan {
                 None => right,
                 Some(left) => LogicalPlan::Join {
-                    lock: None, exists: Vec::new(), kind: JoinKind::Inner, conditions: Vec::new(),
+                    lock: None, on_probes: Vec::new(), kind: JoinKind::Inner, conditions: Vec::new(),
                     left: Box::new(left), right: Box::new(right),
                 },
             });

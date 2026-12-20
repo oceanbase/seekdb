@@ -31,48 +31,79 @@ impl<'a> Inputs<'a> {
     }
 }
 
-fn qualify<R: StatementReader>(
+type JoinConstants<'a> = Vec<std::cell::OnceCell<(ScalarValue, crate::memory::Reservation<'a>)>>;
+
+fn join_constants<'a, T, I>(condition: &crate::plan::JoinCondition<T, I>) -> JoinConstants<'a> {
+    condition.on_probes.iter().map(|_| std::cell::OnceCell::new()).collect()
+}
+
+fn qualify<'a, R: StatementReader>(
     row: &[ScalarValue],
     condition: &crate::plan::JoinCondition<R::Table, R::Index>,
     parameters: &[ScalarValue],
     eval: EvalContext<'_>,
     reader: &R,
     control: ExecContext<'_>,
-    memory: &MemoryBudget,
+    memory: &'a MemoryBudget,
+    constants: &JoinConstants<'a>,
 ) -> Result<bool, R::Error> {
     let parent = eval.outer.unwrap_or_default()
         .get(..condition.parent_width).ok_or(Error::MissingInput)?;
+    let slots: Vec<std::cell::OnceCell<Result<ScalarValue, R::Error>>> =
+        condition.on_probes.iter().map(|_| std::cell::OnceCell::new()).collect();
     for expr in &condition.predicates {
         let value = expr.evaluate_with_borrowed_input(
             |slot, declaration| {
-                let input = if slot.0 < parent.len() {
-                    &parent[slot.0]
-                } else {
-                    row.get(slot.0 - parent.len()).ok_or(Error::MissingInput)?
-                };
-                Ok(input.view(declaration)?)
+                if let Some(input) = parent.get(slot.0) {
+                    return Ok(input.view(declaration)?);
+                }
+                let local = slot.0 - parent.len();
+                if let Some(input) = row.get(local) {
+                    return Ok(input.view(declaration)?);
+                }
+                let index = local - row.len();
+                let cell = slots.get(index).ok_or(Error::MissingInput)?;
+                if let Some((value, _)) = constants[index].get() {
+                    return Ok(value.view(declaration)?);
+                }
+                let value = cell.get_or_init(|| {
+                    let probe = &condition.on_probes[index];
+                    let prefixed;
+                    let pair = if parent.is_empty() {
+                        row
+                    } else {
+                        prefixed = [parent, row].concat();
+                        &prefixed
+                    };
+                    let context = EvalContext { outer: Some(pair), ..eval };
+                    let value = evaluate_probe(probe, parameters, reader, control, context, memory)?;
+                    if probe.independent {
+                        let mut held = memory.reserve();
+                        held.grow(size_of::<ScalarValue>() + value.retained_payload_bytes())?;
+                        constants[index].get_or_init(|| (value.clone(), held));
+                    }
+                    Ok(value)
+                });
+                Ok(value.as_ref().map_err(|_| Error::InvalidRow)?.view(declaration)?)
             },
             parameters,
             eval,
-        )?;
+        );
+        let value = match value {
+            Ok(value) => value,
+            Err(error) => {
+                // The expression interface only transports scalar errors.
+                // Prefer the original SQL error, e.g. a cardinality violation.
+                for slot in slots {
+                    if let Some(Err(error)) = slot.into_inner() {
+                        return Err(error);
+                    }
+                }
+                return Err(error.into());
+            }
+        };
         if value.truth().map_err(Error::from)? != scalar::Truth::True {
             return Ok(false);
-        }
-    }
-    if !condition.exists.is_empty() {
-        let prefixed;
-        let pair = if parent.is_empty() {
-            row
-        } else {
-            prefixed = [parent, row].concat();
-            &prefixed
-        };
-        let context = EvalContext { outer: Some(pair), ..eval };
-        for (negated, probe) in &condition.exists {
-            let value = evaluate_probe(probe, parameters, reader, control, context, memory)?;
-            if (value.truth().map_err(Error::from)? == scalar::Truth::True) == *negated {
-                return Ok(false);
-            }
         }
     }
     Ok(true)
@@ -561,6 +592,7 @@ fn instantiate_node<R: StatementReader>(
             })
         }
         PhysicalNode::Join { outer, inner, condition, .. } if condition.lateral => {
+            let constants = join_constants(condition);
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
                 crate::nested_loop::join_where(
                     child,
@@ -591,11 +623,12 @@ fn instantiate_node<R: StatementReader>(
                     memory,
                     run,
                     condition.output,
-                    |row| qualify(row, condition, params, eval, reader, control, memory),
+                    |row| qualify(row, condition, params, eval, reader, control, memory, &constants),
                 )
             })
         }
         PhysicalNode::Join { outer, inner, method, condition } => {
+            let constants = join_constants(condition);
             instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
                 use crate::plan::InnerReuse;
                 // Preparing a subquery normally executes it. A proven-empty
@@ -637,7 +670,7 @@ fn instantiate_node<R: StatementReader>(
                         return crate::full_hash::execute(child, || cursor.advance()?.map(|row| {
                             row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
                         }).transpose(), keys, *widths, *build_left, preserve_build, condition.left_nulls.is_some(), control, memory, run,
-                            |row| qualify(row, condition, params, eval, reader, control, memory));
+                            |row| qualify(row, condition, params, eval, reader, control, memory, &constants));
                     }
                     JoinMethod::RecordHash { outer, inner } =>
                         (storage.with_record_lookup::<R>(outer, *inner, control)?, None),
@@ -649,7 +682,7 @@ fn instantiate_node<R: StatementReader>(
                                 row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
                             }).transpose(),
                             keys, control, memory, run, condition.output,
-                            |row| qualify(row, condition, params, eval, reader, control, memory),
+                            |row| qualify(row, condition, params, eval, reader, control, memory, &constants),
                         );
                     }
                 };
@@ -668,7 +701,7 @@ fn instantiate_node<R: StatementReader>(
                         }).transpose()
                     }, memory, run, width, null_width, |row| {
                         control.check()?;
-                        qualify(row, condition, params, eval, reader, control, memory)
+                        qualify(row, condition, params, eval, reader, control, memory, &constants)
                     });
                 }
                 crate::nested_loop::join_where(
@@ -696,7 +729,7 @@ fn instantiate_node<R: StatementReader>(
                     run,
                     condition.output,
                     |row| if prefiltered { Ok(true) } else {
-                        qualify(row, condition, params, eval, reader, control, memory)
+                        qualify(row, condition, params, eval, reader, control, memory, &constants)
                     },
                 )
             })
@@ -1109,7 +1142,7 @@ fn validate_tables<R: StatementReader>(
         _ => None,
     };
     if let Some(condition) = condition {
-        for (_, probe) in &condition.exists {
+        for probe in &condition.on_probes {
             validate_tables(&probe.input, reader)?;
         }
     }
@@ -1322,6 +1355,7 @@ fn join_rows<R: StatementReader>(
     memory: &MemoryBudget,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
+    let constants = join_constants(&join.condition);
     instantiate(&join.outer, inputs, reader, control, eval, memory, &mut |outer| {
         let inner = reader.prepare(&join.inner.table)?;
         let index = reader.prepare_index(&inner, &join.inner.index)?;
@@ -1340,7 +1374,7 @@ fn join_rows<R: StatementReader>(
             memory,
             run,
             join.condition.output,
-            |row| qualify(row, &join.condition, inputs.parameters, eval, reader, control, memory),
+            |row| qualify(row, &join.condition, inputs.parameters, eval, reader, control, memory, &constants),
         )
     })
 }

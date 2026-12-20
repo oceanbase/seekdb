@@ -77,7 +77,7 @@ pub(super) fn request<C: PlanCatalog>(
         right,
         kind: JoinKind::Inner,
         conditions,
-        exists,
+        on_probes,
         lock: None,
     } = node
     else {
@@ -98,7 +98,7 @@ pub(super) fn request<C: PlanCatalog>(
     else {
         return Ok(None);
     };
-    if !exists.is_empty()
+    if !on_probes.is_empty()
         || [l, r]
             .iter()
             .any(|t| t.sampling.is_some() || t.index_hints.is_some() || t.snapshot.is_some())

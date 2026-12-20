@@ -29,14 +29,14 @@ pub(super) fn outer<C: PlanCatalog>(
         right,
         kind,
         conditions,
-        exists,
+        on_probes,
         lock: None,
     } = node
     else {
         return Ok(false);
     };
     if *kind != JoinKind::Left
-        || !exists.is_empty()
+        || !on_probes.is_empty()
         || !matches!(
             conditions.as_slice(),
             [] | [Predicate::Truth(Expr::Boolean(true))]

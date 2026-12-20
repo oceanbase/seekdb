@@ -224,3 +224,60 @@ impl Labels {
         }
     }
 }
+
+pub(in crate::session::explain) struct OnProbe {
+    range: Range,
+    subject: String,
+    filters: Vec<String>,
+    negated: bool,
+}
+
+impl OnProbe {
+    pub(super) fn capture(
+        resolver: catalog::Resolver<'_, '_>, q: &Query<'_>, conditions: &[Predicate],
+    ) -> Option<Self> {
+        let [Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. }] =
+            conditions else { return None };
+        if codegen::key_comparison(*operator)
+            != Some(if *any { Comparison::Eq } else { Comparison::Ne }) {
+            return None;
+        }
+        let Expr::Subquery { index, width: 1, .. } = &**query else { return None };
+        let child = q.subqueries.get(*index)?;
+        let [entry] = child.relations.as_slice() else { return None };
+        let filters = child.filter.iter().map(|predicate| {
+            resolver.plan_term(Some(q), child, &Expr::Predicate(Box::new(predicate.clone())), false).ok()
+        }).collect::<Option<_>>()?;
+        Some(Self {
+            range: Range::new(entry)?,
+            subject: resolver.plan_term(None, q, left, true).ok()?,
+            filters,
+            negated: !any,
+        })
+    }
+
+    pub(super) fn render(
+        self, access: &Access<'_>, join: &plan::JoinCondition<BindingId, catalog::Oid>,
+        subplan: &mut Vec<String>,
+    ) -> Option<String> {
+        let [probe] = join.on_probes.as_slice() else { return None };
+        if !matches!(probe.kind, plan::ProbeKind::Array(_)) { return None; }
+        let Node::Projection { input, .. } = &probe.input else { return None };
+        let mut node = &**input;
+        if let Node::Filter { input, predicates } = node {
+            if predicates.len() != self.filters.len() { return None; }
+            node = input;
+        } else if !self.filters.is_empty() {
+            return None;
+        }
+        let Node::BindOuter { input } = node else { return None };
+        subplan.push("SubPlan any_1".into());
+        subplan.push(format!("  ->  {}", self.range.path(access, input, false)?));
+        if !self.filters.is_empty() {
+            subplan.push(format!("        Filter: {}", and(&self.filters)));
+        }
+        let hash = if probe.independent { "hashed " } else { "" };
+        let predicate = format!("(ANY ({} = ({hash}SubPlan any_1).col1))", self.subject);
+        Some(if self.negated { format!("(NOT {predicate})") } else { predicate })
+    }
+}
