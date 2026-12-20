@@ -70,8 +70,19 @@ impl Labels {
         verbose: bool,
     ) -> Option<Self> {
         let group = q.grouping.as_ref()?;
+        let computed = |e: &Expr| matches!(e, Expr::Call { .. });
+        let direct_expression = group.keys.iter().any(|k| match &k.expression {
+            Expr::OutputRef { index, .. } => q
+                .projection
+                .get(index.0)
+                .is_some_and(|t| computed(&t.expression)),
+            e => computed(e),
+        });
         if group.keys.is_empty()
-            || (group.keys.len() < 2 && q.having.is_empty() && q.filter.is_empty())
+            || (group.keys.len() < 2
+                && q.having.is_empty()
+                && q.filter.is_empty()
+                && !direct_expression)
             || !group.sets.is_empty()
             || (verbose && q.filter.is_empty())
             || (!q.filter.is_empty()
@@ -112,7 +123,7 @@ impl Labels {
                     Expr::OutputRef { index, .. } => &q.projection.get(index.0)?.expression,
                     e => e,
                 };
-                if !matches!(expr, Expr::Column(_)) {
+                if !matches!(expr, Expr::Column(_)) && !(ranges.len() == 1 && computed(expr)) {
                     return None;
                 }
                 let name = if derived.is_some() {
@@ -623,10 +634,11 @@ impl Labels {
             .keys
             .iter()
             .map(|p| {
-                if self.verbose {
-                    p.1.clone()
+                let name = if self.verbose { &p.1 } else { &p.0 };
+                if !hashed && name.starts_with('(') {
+                    format!("({name})")
                 } else {
-                    p.0.clone()
+                    name.clone()
                 }
             })
             .collect::<Vec<_>>();

@@ -942,6 +942,9 @@ fn generate_input<'sql, C: PlanCatalog>(
     spec.resolve_aggregates(catalog)?;
     spec.hash_group = catalog.hash_aggregation_enabled()
         && (matches!(node, LogicalPlan::Join { .. }) && (!spec.order.is_empty() || !catalog.sort_enabled())
+            || (matches!(node, LogicalPlan::Scan { .. }) && !catalog.sort_enabled()
+                && spec.group_sets.is_empty() && !spec.group_keys.is_empty()
+                && spec.can_hash_group_inputs())
             || spec.groups_expanded_rows()
             || (matches!(node, LogicalPlan::FunctionScan { .. })
                 && !spec.group_keys.is_empty() && spec.can_hash_group_inputs()
