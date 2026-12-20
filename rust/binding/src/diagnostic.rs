@@ -62,10 +62,13 @@ pub(crate) fn unknown_column(name: &[u8]) -> Diagnostic {
 }
 
 pub(crate) fn missing_target(table: &[u8], field: &parser::Node) -> error::Error {
+    missing_target_report(table, field).at_offset(field.span().start).into()
+}
+
+pub(crate) fn missing_target_report(table: &[u8], field: &parser::Node) -> Diagnostic {
     Diagnostic::error(SqlState::UNDEFINED_COLUMN,
         format!(r#"column "{}" of relation "{}" does not exist"#,
             String::from_utf8_lossy(field.as_text()), String::from_utf8_lossy(table)))
-        .at_offset(field.span().start).into()
 }
 
 pub(crate) fn insert_width(targets: usize, expressions: usize) -> Diagnostic {

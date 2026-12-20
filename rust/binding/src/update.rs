@@ -80,17 +80,20 @@ impl<'sql> AssignmentInput<'sql> {
         context: BindingContext<'_>,
         catalog: &C,
     ) -> error::Result<Option<BoundAssignment>> {
-        // In PostgreSQL the first name of a composite target is the
-        // column. Retain qualified-column lookup for other targets.
-        let mut subscript = self.subscript;
+        // In PostgreSQL a dotted assignment starts with a column,
+        // including when a field name happens to match the table alias.
         let mut path = self.target;
         if context.catalog_types && path.len() > 1 {
-            if matches!(bind_catalog_column(&path[..1], scope, context, ColumnScope::FieldList, catalog),
-                Ok(ColumnRef::Column(c)) if c.column_type.sql_type.base_type().is_composite())
-            {
-                path = &path[..1];
-            } else if let Some(parts) = subscript {
-                subscript = parts.without_fields();
+            path = &path[..1];
+            if let [table] = scope.tables {
+                let name = path[0].as_text();
+                if table.relation.visible_name() == name && !table.columns.iter().any(|c| c.name == name) {
+                    if let query::RangeTableEntry::Table(t) | query::RangeTableEntry::View { table: t, .. } = &table.relation {
+                        let mut report = crate::diagnostic::missing_target_report(&t.name, &path[0]);
+                        report.hint = Some("SET target columns cannot be qualified with the relation name.".into());
+                        return Err(report.at_offset(path[0].span().start).into());
+                    }
+                }
             }
         }
         let target = if context.unicode_column_names {
@@ -99,7 +102,7 @@ impl<'sql> AssignmentInput<'sql> {
             bind_column(path, scope, context, ColumnScope::FieldList)
         };
         if context.catalog_types && matches!(target, Err(crate::namespace::LookupError::UnknownColumn(..))) {
-            if let ([field], [table]) = (self.target, scope.tables) {
+            if let ([field], [table]) = (path, scope.tables) {
                 return Err(crate::diagnostic::missing_target(table.relation.visible_name(), field));
             }
         }
@@ -115,7 +118,7 @@ impl<'sql> AssignmentInput<'sql> {
         } else {
             AssignmentValue::Default
         };
-        let value = if let Some(subscript) = subscript {
+        let value = if let Some(subscript) = self.subscript {
             subscript.bind(scope, context, catalog, &target.column_type.sql_type, value, self.value_offset)?
         } else {
             value
@@ -125,7 +128,7 @@ impl<'sql> AssignmentInput<'sql> {
             let name = self.target.last().ok_or_else(sql_error::invalid_row)?.as_text();
             return Err(sql_error::generated_column(name, false).into());
         }
-        if context.catalog_types && subscript.is_none() {
+        if context.catalog_types && self.subscript.is_none() {
             if let AssignmentValue::Scalar(expr) = &assignment.value {
                 crate::overload::validate_literal(expr, assignment.target.column_type.sql_type.base_type().oid(),
                     assignment.target.column_type.sql_type.base_type().typmod(), Some(self.value_offset), context.temporal_converter)?;

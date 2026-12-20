@@ -41,10 +41,6 @@ impl<'sql> Subscript<'sql> {
         (column, partial.then_some(Self { column, fields, tail }))
     }
 
-    pub(crate) fn without_fields(self) -> Option<Self> {
-        (!self.tail.is_empty()).then_some(Self { fields: &[], ..self })
-    }
-
     pub(crate) fn bind(
         self,
         scope: &Namespace<'_, 'sql>,

@@ -2072,7 +2072,19 @@ peg::parser! {
         rule assignment() -> Node = target:(array_target() / column()) "=" _ value:expr_or_default() {
             Node::new(Kind::Assignment, vec![target, value])
         }
-        rule assignments() -> Vec<Node> = values:(assignment() ++ ("," _)) { values }
+        rule assignment_group() -> Vec<Node>
+            = enabled(mode.postgres) "(" _ targets:((array_target() / column()) ++ ("," _)) ")" _ "=" _
+              explicit:kw("row")? "(" _ values:(expr_or_default() ++ ("," _)) ")" _ {?
+                if targets.len() != values.len() || (values.len() == 1 && explicit.is_none()) {
+                    return Err("assignment row");
+                }
+                Ok(targets.into_iter().zip(values).map(|(column, value)|
+                    Node::new(Kind::Assignment, vec![column, value])).collect())
+            }
+            / item:assignment() { vec![item] }
+        rule assignments() -> Vec<Node> = groups:(assignment_group() ++ ("," _)) {
+            groups.into_iter().flatten().collect()
+        }
         rule row() -> Node = "(" _ first:expr_or_default()? rest:("," _ value:expr_or_default() { value })* ")" _ {
             let mut values:Vec<Node>=first.into_iter().collect();
             if values.is_empty() && !rest.is_empty() { values.push(Node::missing()); }

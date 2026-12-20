@@ -1,0 +1,11 @@
+--disable_query_log
+create table scores(a int,b int default 100,c text);
+insert into scores values (1,2,'old');
+--error 42703
+update scores t set t.a=9;
+update scores set (a,b,c)=(b,a,'swapped') returning *;
+update scores set (c,b)=row('reset',default), a=b+10 returning *;
+--error 42601
+update scores set (b,a)=(2,3),a=1;
+select * from scores;
+drop table scores;
