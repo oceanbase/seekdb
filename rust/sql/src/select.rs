@@ -483,7 +483,7 @@ fn describe_node<'a, T, I>(
 }
 
 pub(crate) enum SelectPurpose<'a> {
-    InsertReturning(binding::state::Parameters<'a>),
+    Returning { parameters: binding::state::Parameters<'a>, insert: bool },
     WriteSource(binding::state::Parameters<'a>),
     Execute(binding::state::Parameters<'a>),
     View,
@@ -513,7 +513,7 @@ impl<C: ReadCatalog> AnalyzedSelect<'_, C> {
 
 struct SelectCatalog<'a, C: ReadCatalog> {
     binder: Binder<'a>,
-    insert_returning: bool,
+    returning: bool,
     sources: RefCell<ReadSources<C>>,
 }
 
@@ -541,7 +541,7 @@ impl<C: ReadCatalog> StatementCatalog for SelectCatalog<'_, C> {
         };
         let schema = match source {
             ReadSource::Base(mut table) => {
-                if self.insert_returning {
+                if self.returning {
                     table.columns.columns.push(catalog_types::Column {
                         id: catalog::XMAX_COLUMN,
                         name: b"xmax".to_vec(),
@@ -585,7 +585,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         binding::native_read_options(query).ok_or_else(sql_error::unsupported)?;
     let mut context = settings.binding(schema, parallel);
     let parameters = match purpose {
-        SelectPurpose::InsertReturning(parameters) | SelectPurpose::Execute(parameters)
+        SelectPurpose::Returning { parameters, .. } | SelectPurpose::Execute(parameters)
         | SelectPurpose::WriteSource(parameters) => parameters,
         SelectPurpose::View => {
             context.view_definition = true;
@@ -594,14 +594,14 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     };
     let statement = SelectCatalog {
         binder: Binder::new(resolver, parameters),
-        insert_returning: matches!(purpose, SelectPurpose::InsertReturning(_)),
+        returning: matches!(purpose, SelectPurpose::Returning { .. }),
         sources: RefCell::new(ReadSources {
             catalog: catalog()?,
             tables: Vec::new(),
             views: BTreeSet::new(),
             checks: ColumnChecks {
                 definition: matches!(purpose, SelectPurpose::View),
-                returning: matches!(purpose, SelectPurpose::InsertReturning(_)),
+                returning: matches!(purpose, SelectPurpose::Returning { insert: true, .. }),
                 ..ColumnChecks::default()
             },
         }),

@@ -305,6 +305,12 @@ impl Relation {
         Ok(self)
     }
 
+    /// A changed physical attribute number (including a dropped column)
+    /// requires tuple conversion even when the live fields keep their order.
+    pub fn converts_partition_row(&self) -> bool {
+        self.mapping.as_ref().is_some_and(|m| m.reordered || m.ids.iter().any(|(k, v)| k != v))
+    }
+
     pub fn leaf_slots<'a>(&self, slots: &'a [usize]) -> Result<Cow<'a, [usize]>> {
         let Some(mapping) = self.mapping.as_ref().filter(|m| m.reordered) else {
             return Ok(Cow::Borrowed(slots));

@@ -1,0 +1,8 @@
+tableoid	?column?	?column?
+rev	t	t
+tableoid	?column?	?column?
+same	t	t
+rev	t	t
+tableoid	b	?column?
+same	oneone	t
+rev	twotwo	t

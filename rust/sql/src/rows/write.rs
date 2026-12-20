@@ -46,6 +46,7 @@ pub(crate) struct Writer<'a> {
     pub(crate) merge: bool,
     pub(crate) return_images: bool,
     pub(crate) return_old_xmin: bool,
+    pub(crate) return_xids: bool,
     pub(crate) returned: Option<Vec<ReturnedRow>>,
 }
 
@@ -239,7 +240,7 @@ impl Writer<'_> {
             after_rows: Vec::new(),
             transitions: Default::default(),
             merge: false,
-            returned: None, return_old_xmin: false, return_images: false,
+            returned: None, return_old_xmin: false, return_xids: false, return_images: false,
             snapshot: self.snapshot,
             resolver: self.resolver,
             authorized_functions: Default::default(),
@@ -385,6 +386,9 @@ impl StatementRows<'_, '_> {
         self.writer.transitions.capture(catalog::TriggerEvent::Insert, None, Some(&image))?;
         self.writer.queue_after_row(storage, catalog::TriggerEvent::Insert, None, Some(row), &[])?;
         if let Some(rows) = &mut self.writer.returned {
+            if target.is_partitioned() && self.writer.return_xids {
+                check_routed_tuple(storage)?;
+            }
             let mut values = image.into_owned();
             if super::has_heap_locator(target) {
                 values[0] = ScalarValue::bigint(row_store::LocatorBitmap::locator(&physical_key)?);
@@ -658,6 +662,9 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.queue_after_row(dest, catalog::TriggerEvent::Update, Some(before), Some(after), target_columns)?;
         }
         if let Some(rows) = &mut self.writer.returned {
+            if moved && self.writer.return_xids {
+                check_routed_tuple(dest)?;
+            }
             let mut values = image.to_vec();
             if super::has_heap_locator(storage) {
                 values[0] = ScalarValue::bigint(row_store::LocatorBitmap::locator(&physical_key)?);
@@ -674,4 +681,14 @@ impl StatementWriter for StatementRows<'_, '_> {
         }
         Ok(true)
     }
+}
+
+// Routing a matching row layout keeps the virtual input slot. Conversion
+// materializes a leaf tuple, which also carries transaction attributes.
+fn check_routed_tuple(leaf: &Relation) -> error::Result<()> {
+    if !leaf.converts_partition_row() {
+        return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            "cannot retrieve a system column in this context").into());
+    }
+    Ok(())
 }

@@ -63,6 +63,7 @@ struct MutationInput<'a> {
 struct Returning {
     output: Vec<query::Expr>,
     needs_xmin: bool,
+    needs_xmax: bool,
     images: bool,
     source_width: usize,
     columns: Vec<crate::SelectColumn>,
@@ -207,11 +208,10 @@ impl Returning {
             ModifyTarget::View(view) => (view.metadata.columns.iter().map(|c| c.id).collect(), Some(view.metadata.id)),
         };
         let image_width = slots.len();
-        let purpose = if matches!(kind, crate::WriteKind::Insert) {
-            slots.push(catalog::XMAX_COLUMN);
-            crate::select::SelectPurpose::InsertReturning(types)
-        } else {
-            crate::select::SelectPurpose::Execute(types)
+        slots.push(catalog::XMAX_COLUMN);
+        let purpose = crate::select::SelectPurpose::Returning {
+            parameters: types,
+            insert: matches!(kind, crate::WriteKind::Insert),
         };
         let images = query.node.as_query().into_iter().flat_map(|q| q.sources())
             .filter_map(|table| table.returning_image()).collect::<Vec<_>>();
@@ -238,6 +238,7 @@ impl Returning {
         }
         let target_width = slots.len();
         let mut needs_xmin = false;
+        let mut needs_xmax = false;
         let mut captured = Vec::new();
         let mut expressions = Vec::new();
         let explain = query.settings.explain_write;
@@ -251,7 +252,8 @@ impl Returning {
                 (0..query.projection.len()).any(|i| query.scalar_projection(i).is_none());
             if !images.is_empty() && needs_query { return Err(sql_error::unsupported()); }
             if needs_query {
-                needs_xmin = true;
+                needs_xmin = query.visit_returning_columns(|_, _, id| id == Some(catalog::XMIN_COLUMN));
+                needs_xmax = query.visit_returning_columns(|_, _, id| id == Some(catalog::XMAX_COLUMN));
                 return Ok(());
             }
             for index in 0..query.projection.len() {
@@ -282,6 +284,7 @@ impl Returning {
                 expression.substitute_columns(&mut |mut var, level| {
                     if level != 0 { return None; }
                     if var.relation.0 == 0 {
+                        needs_xmax |= var.catalog_id().is_some_and(|id| id.0 == catalog::XMAX_COLUMN);
                         needs_xmin |= var.catalog_id().is_some_and(|id| id.0 == catalog::XMIN_COLUMN);
                         return None;
                     }
@@ -321,7 +324,7 @@ impl Returning {
         } else {
             ReturningProjection::Row(expressions)
         };
-        Ok(Self { output, columns, projection, needs_xmin, images: !images.is_empty(), source_width: captured.len() })
+        Ok(Self { output, columns, projection, needs_xmin, needs_xmax, images: !images.is_empty(), source_width: captured.len() })
     }
 }
 
@@ -911,6 +914,7 @@ impl Session {
             merge: false,
             returned: None,
             return_old_xmin: false,
+            return_xids: false,
             return_images: false,
             transitions: Default::default(),
             statement,
@@ -1121,6 +1125,7 @@ impl Session {
         let functions = super::functions::Calls::new(self, access).with_checks(&checks);
         writer.returned = plan.returning.as_ref().map(|_| Vec::new());
         writer.return_images = plan.returning.as_ref().is_some_and(|output| output.images || plan.target.rule_image.is_some());
+        writer.return_xids = plan.returning.as_ref().is_some_and(|r| r.needs_xmin || r.needs_xmax);
         writer.return_old_xmin = plan.returning.as_ref().is_some_and(|output| output.needs_xmin);
         let destination = plan.target.table.destination(relation)?;
         let width = destination.columns().len();
@@ -1233,18 +1238,16 @@ impl Session {
                     values[slot] = ScalarValue::bigint(leaf.into());
                     values.push(xmin.clone());
                 }
-                if insert {
-                    let xmax = match action {
-                        catalog::TriggerEvent::Insert => 0,
-                        catalog::TriggerEvent::Update => writer.tx.id() as u32,
-                        _ => return Err(sql_error::invalid_row()),
-                    };
-                    let slot = if system { values.len() } else { width };
-                    values.insert(slot, ScalarValue::bigint(i64::from(xmax)));
-                }
+                let xmax = match action {
+                    catalog::TriggerEvent::Delete => writer.tx.exposed_id() as u32,
+                    catalog::TriggerEvent::Update if insert => writer.tx.id() as u32,
+                    _ => 0,
+                };
+                let slot = if system { values.len() } else { width };
+                values.insert(slot, ScalarValue::bigint(i64::from(xmax)));
                 if !system {
                     // Joined writes append captured source columns after the target.
-                    let slot = width + usize::from(insert);
+                    let slot = width + 1;
                     values.insert(slot, xmin);
                     values.insert(slot + 1, ScalarValue::bigint(leaf.into()));
                     if output.images {
