@@ -17,6 +17,7 @@
 use query::{Expr, LogicalOperator, Predicate, Query, RangeTableEntry, SetInput, Source};
 
 mod generated;
+mod exists;
 pub use generated::{expand_virtuals, expand_write};
 
 /// An inline view retains its physical output width. Do not evaluate an
@@ -114,6 +115,7 @@ pub fn query(block: &mut Query<'_>) {
         }
     }
     conditions(&mut block.filter);
+    exists::lift(block);
     // Simple integer equalities supply fixed grouping keys. As in the
     // planner's equivalence-class pass, append these implied restrictions
     // after the ordinary filters. Never move a call with observable effects.

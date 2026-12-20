@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE TEMP TABLE requests(id int, station int);
+CREATE TEMP TABLE staffed(station int);
+CREATE TEMP TABLE blocked(id int, station int);
+INSERT INTO requests VALUES(1,10),(2,10),(3,20),(4,30),(NULL,10);
+INSERT INTO staffed VALUES(10),(10),(20);
+INSERT INTO blocked VALUES(1,10),(3,10),(NULL,20);
+SELECT r.id FROM requests r WHERE EXISTS (
+  SELECT 1 FROM staffed s WHERE s.station=r.station AND NOT EXISTS (
+    SELECT 1 FROM blocked b WHERE r.id=b.id
+  )
+) ORDER BY r.id;
+SELECT r.id FROM requests r WHERE EXISTS (
+  SELECT 1 FROM staffed s WHERE s.station=r.station AND NOT EXISTS (
+    SELECT 1 FROM blocked b WHERE r.id=b.id AND s.station=b.station
+  )
+) ORDER BY r.id;
+SELECT r.id FROM requests r WHERE NOT EXISTS (
+  SELECT 1 FROM staffed s WHERE s.station=r.station AND NOT EXISTS (
+    SELECT 1 FROM blocked b WHERE r.id=b.id
+  )
+) ORDER BY r.id;
