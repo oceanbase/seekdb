@@ -164,9 +164,23 @@ impl CatalogEdit<'_> {
     }
 
     pub fn publish_cardinality(&self, edit: TableEdit, count: u64) -> Result<(), Error> {
-        let old = edit.before;
+        self.set_cardinality(edit.before, count as f32)
+    }
+
+    /// A direct update of pg_class must follow the same invalidation path
+    /// as ANALYZE, including for relations that are themselves catalogs.
+    pub fn update_cardinality(&self, oid: Oid, before: f32, after: f32) -> Result<(), Error> {
+        let old = self.writer().read.require::<Class>(oid)?;
+        let locked = self.lock_resolved(old, catalog_storage::ObjectLockMode::ShareUpdateExclusive, None)?;
+        if locked.reltuples.value().to_bits() != before.to_bits() {
+            return Err(Error::Transaction(error::transaction::Failure::StaleSchema));
+        }
+        self.set_cardinality(locked, after)
+    }
+
+    fn set_cardinality(&self, old: Class, estimate: f32) -> Result<(), Error> {
         let mut new = old.clone();
-        new.reltuples = (count as f32).into();
+        new.reltuples = estimate.into();
         if old != new {
             let writer = self.writer();
             writer.change(Some(&old), Some(&new))?;

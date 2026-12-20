@@ -485,6 +485,11 @@ impl Access<'_> {
         self.open_write(source, Some(&crate::WriteKind::Delete), None, Some(required), crate::write::ViewCommand::Conflict)
     }
 
+    fn catalog_update(&self, table: Oid, kind: &crate::WriteKind) -> bool {
+        table == catalog::RELATION_CATALOG && matches!(kind, crate::WriteKind::Update)
+            && self.settings.is_some_and(|(_, settings)| settings.superuser())
+    }
+
     fn open_write(
         &self,
         source: TableReference<'_>,
@@ -590,7 +595,8 @@ impl Access<'_> {
                 });
             }
         };
-        if table.is_system() && !(table.oid() == Oid(2608)
+        if table.is_system() && !kind.is_some_and(|k| self.catalog_update(table.oid(), k))
+            && !(table.oid() == Oid(2608)
             && matches!(kind, Some(crate::WriteKind::Delete))
             && self.settings.is_some_and(|(_, settings)| settings.superuser()))
         {

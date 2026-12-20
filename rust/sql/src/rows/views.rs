@@ -179,7 +179,7 @@ impl Access<'_> {
                     )
                     .into());
                 }
-                if relation.is_sequence() || relation.is_system() {
+                if relation.is_sequence() || (relation.is_system() && !self.catalog_update(relation.oid(), kind)) {
                     return Err(denied(catalog::ViewMapping::NO_SOURCE));
                 }
                 let access = if rights == Privileges::UPDATE {

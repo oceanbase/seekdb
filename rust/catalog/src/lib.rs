@@ -41,6 +41,7 @@ pub use descriptor::{is_system_column, CMIN_COLUMN, CMAX_COLUMN, CTID_COLUMN, CT
 mod edit;
 mod records;
 pub use records::TypeDefinition;
+pub const RELATION_CATALOG: Oid = <records::Class as records::Record>::DEF.oid;
 mod opclass;
 pub use opclass::{IndexAccess, IndexMethod, TEXT_PATTERN_OPS};
 mod resolve;

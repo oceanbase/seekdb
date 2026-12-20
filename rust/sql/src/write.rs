@@ -279,6 +279,17 @@ pub(crate) fn lower_action<T>(
             })?);
         }
     }
+    // Validate the base attributes after view projection. Reject even a
+    // zero-row update of catalog fields not exposed by the typed editor.
+    if table.catalog.id == catalog::RELATION_CATALOG {
+        let query::BoundWrite::Update { assignments, .. } = &bound else {
+            return Err(sql_error::unsupported());
+        };
+        if assignments.iter().any(|a| !table.catalog.columns.iter().any(|c|
+            c.id == a.column.0 && c.name == b"reltuples")) {
+            return Err(sql_error::unsupported());
+        }
+    }
     let checks = checks.compile(&table.columns, &table.virtuals, resolver)?;
     let details = table.row_details(|| {
         let assignments = match &bound {

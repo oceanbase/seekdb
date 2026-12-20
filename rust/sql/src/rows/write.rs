@@ -736,7 +736,30 @@ impl StatementWriter for StatementRows<'_, '_> {
         // generated. A new leaf allocates its own hidden locator on insert.
         let replaces_own = !moved && self.writer.references.replaces_own(self.writer.snapshot, source, before)?;
         let place = self.writer.session.heap_placement(self.writer.engine, self.writer.tx, dest)?;
-        let physical_key = if moved || before[source.codec().primary_slot()] != after[dest.codec().primary_slot()] {
+        let physical_key = if source.is_system() {
+            if moved || source.oid() != catalog::RELATION_CATALOG {
+                return Err(sql_error::unsupported());
+            }
+            let codec = source.codec();
+            let slot = codec.columns().iter().position(|c| c.name == b"reltuples")
+                .ok_or_else(sql_error::invalid_row)?;
+            if assigned != [codec.columns()[slot].id]
+                || before.iter().zip(after).enumerate().any(|(i, (a, b))| i != slot && a != b)
+            {
+                return Err(sql_error::unsupported());
+            }
+            let id = before[codec.primary_slot()].as_i64().map_err(scalar::Error::from)?
+                .ok_or_else(sql_error::invalid_row)?;
+            let estimate = |row: &[ScalarValue]| -> error::Result<f32> {
+                Ok(row[slot].as_float().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)? as f32)
+            };
+            let tx = self.writer.engine.catalog_transaction(self.writer.tx);
+            let snapshot = self.writer.engine.catalog_snapshot(self.writer.tx)?;
+            self.writer.session.statement_catalog()?.edit(&tx, &snapshot).update_cardinality(
+                catalog::Oid(id.try_into().map_err(|_| sql_error::invalid_row())?), estimate(before)?, estimate(after)?)?;
+            self.writer.trigger_checks.catalog_changed = true;
+            row_store::row_key(codec, before)?
+        } else if moved || before[source.codec().primary_slot()] != after[dest.codec().primary_slot()] {
             if !moved { self.writer.rows.delete(source.leaf()?, before)?; }
             self.writer.rows.insert_returning_key(dest.leaf()?, after, place.as_ref().map(|f| f as &_))
                 .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, dest, after))?
