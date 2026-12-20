@@ -47,7 +47,7 @@ fn positive(n: i64, state: SqlState, message: &'static str) -> Result<usize, Err
 struct NonNulls(Vec<(InputSlot, Vec<usize>)>);
 
 impl NonNulls {
-    fn register(&mut self, op: WindowValue) {
+    fn register(&mut self, op: &WindowValue) {
         let value = match op {
             WindowValue::First(v)
             | WindowValue::Last(v)
@@ -55,20 +55,69 @@ impl NonNulls {
             | WindowValue::Offset { value: v, .. } => v,
             _ => return,
         };
-        if value.ignore_nulls && self.0.iter().all(|(slot, _)| *slot != value.slot) {
-            self.0.push((value.slot, Vec::new()));
+        if let WindowInput::Column {
+            slot,
+            ignore_nulls: true,
+        } = value
+        {
+            if self.0.iter().all(|(key, _)| key != slot) {
+                self.0.push((*slot, Vec::new()));
+            }
         }
     }
 
-    fn positions(&self, input: WindowInput) -> Result<Option<&[usize]>, Error> {
-        if !input.ignore_nulls {
+    fn positions(&self, input: &WindowInput) -> Result<Option<&[usize]>, Error> {
+        let WindowInput::Column {
+            slot,
+            ignore_nulls: true,
+        } = input
+        else {
             return Ok(None);
-        }
+        };
         self.0
             .iter()
-            .find(|(slot, _)| *slot == input.slot)
+            .find(|(key, _)| key == slot)
             .map(|(_, indices)| Some(indices.as_slice()))
             .ok_or(Error::MissingInput)
+    }
+}
+
+impl WindowInput {
+    fn read(&self, row: &Row, eval: scalar::EvalContext<'_>) -> Result<ScalarValue, Error> {
+        match self {
+            Self::Column { slot, .. } => row.get(slot.0).cloned().ok_or(Error::MissingInput),
+            Self::Deferred { expression, .. } => expression.evaluate_with_values(row, &[], eval),
+        }
+    }
+
+    fn scan(
+        &self,
+        rows: &[Row],
+        indices: impl Iterator<Item = usize>,
+        mut n: usize,
+        eval: scalar::EvalContext<'_>,
+    ) -> Result<Option<ScalarValue>, Error> {
+        for (step, index) in indices.enumerate() {
+            eval.check_iteration(step)?;
+            let value = self.read(&rows[index], eval)?;
+            if !value.is_null() {
+                if n == 0 {
+                    return Ok(Some(value));
+                }
+                n -= 1;
+            }
+        }
+        Ok(None)
+    }
+
+    fn scans_nulls(&self) -> bool {
+        matches!(
+            self,
+            Self::Deferred {
+                ignore_nulls: true,
+                ..
+            }
+        )
     }
 }
 
@@ -77,7 +126,8 @@ impl Position {
         &self,
         rows: &[Row],
         selected: &Selection,
-        operation: WindowValue,
+        operation: &WindowValue,
+        eval: scalar::EvalContext<'_>,
         non_nulls: &NonNulls,
     ) -> Result<ScalarValue, Error> {
         let i = self.row;
@@ -87,7 +137,16 @@ impl Position {
                 .cloned()
                 .ok_or(Error::MissingInput)
         };
-        let frame_value = |input: WindowInput, mut n: usize, last: bool| {
+        let frame_value = |input: &WindowInput, mut n: usize, last: bool| {
+            if input.scans_nulls() {
+                let candidates = selected.0.iter().cloned().flatten();
+                let value = if last {
+                    input.scan(rows, candidates.rev(), n, eval)?
+                } else {
+                    input.scan(rows, candidates, n, eval)?
+                };
+                return Ok(value.unwrap_or(ScalarValue::NULL));
+            }
             let row = if let Some(indices) = non_nulls.positions(input)? {
                 let mut target = None;
                 for range in &selected.0 {
@@ -108,7 +167,7 @@ impl Position {
             } else {
                 selected.nth(n)
             };
-            row.map(|r| get(r, input.slot))
+            row.map(|r| input.read(&rows[r], eval))
                 .transpose()
                 .map(|v| v.unwrap_or(ScalarValue::NULL))
         };
@@ -123,7 +182,7 @@ impl Position {
             }),
             WindowValue::CumeDist => ScalarValue::double(self.peer_end as f64 / rows.len() as f64),
             WindowValue::Ntile(slot) => {
-                let Some(n) = get(0, slot)?.as_i64()? else {
+                let Some(n) = get(0, *slot)?.as_i64()? else {
                     return Ok(ScalarValue::NULL);
                 };
                 let buckets = positive(
@@ -146,7 +205,7 @@ impl Position {
             WindowValue::First(input) => frame_value(input, 0, false)?,
             WindowValue::Last(input) => frame_value(input, 0, true)?,
             WindowValue::Nth(slot, nth) => {
-                let Some(n) = get(i, nth)?.as_i64()? else {
+                let Some(n) = get(i, *nth)?.as_i64()? else {
                     return Ok(ScalarValue::NULL);
                 };
                 let n = positive(
@@ -160,7 +219,7 @@ impl Position {
                 if i == 0 {
                     ScalarValue::NULL
                 } else {
-                    get(i - 1, slot)?
+                    get(i - 1, *slot)?
                 }
             }
             WindowValue::Offset {
@@ -172,13 +231,26 @@ impl Position {
                 let step = match offset {
                     None => 1,
                     Some(slot) => {
-                        let Some(n) = get(i, slot)?.as_i64()? else {
+                        let Some(n) = get(i, *slot)?.as_i64()? else {
                             return Ok(ScalarValue::NULL);
                         };
                         n
                     }
                 };
-                let delta = if lead { step } else { -step };
+                let delta = if *lead { step } else { -step };
+                let missing = || match default {
+                    Some(input) => input.read(&rows[i], eval),
+                    None => Ok(ScalarValue::NULL),
+                };
+                if delta != 0 && value.scans_nulls() {
+                    let n = delta.unsigned_abs() as usize - 1;
+                    let result = if delta > 0 {
+                        value.scan(rows, i + 1..rows.len(), n, eval)?
+                    } else {
+                        value.scan(rows, (0..i).rev(), n, eval)?
+                    };
+                    return result.map_or_else(missing, Ok);
+                }
                 let target = if delta == 0 {
                     Some(i)
                 } else if let Some(indices) = non_nulls.positions(value)? {
@@ -195,11 +267,9 @@ impl Position {
                         .filter(|row| *row < rows.len())
                 };
                 if let Some(target) = target {
-                    get(target, value.slot)?
-                } else if let Some(slot) = default {
-                    get(i, slot)?
+                    value.read(&rows[target], eval)?
                 } else {
-                    ScalarValue::NULL
+                    missing()?
                 }
             }
         })
@@ -234,7 +304,7 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
     let mut memory = budget.reserve();
     let mut key_memory = budget.reserve();
     let mut non_nulls = NonNulls::default();
-    for &(_, op) in outputs {
+    for (_, op) in outputs {
         non_nulls.register(op);
     }
     let mut index_memory = budget.reserve();
@@ -385,9 +455,9 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                 }
                 aggregate = Some((selected.clone(), group));
             }
-            for &(slot, op) in outputs {
+            for (slot, op) in outputs {
                 *row.get_mut(slot.0).ok_or(Error::MissingInput)? =
-                    position.evaluate(&rows, &selected, op, &non_nulls)?;
+                    position.evaluate(&rows, &selected, op, eval, &non_nulls)?;
             }
             position.row += 1;
             batch.push(row);

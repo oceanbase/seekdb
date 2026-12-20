@@ -296,7 +296,7 @@ impl<'sql> Query<'sql> {
         self.any_local(test) || self.any_child(&mut |q, _| q.any_root(test))
     }
 
-    fn any_local(&self, test: &mut impl FnMut(&Expr) -> bool) -> bool {
+    pub(crate) fn any_local(&self, test: &mut impl FnMut(&Expr) -> bool) -> bool {
         self.projection
             .iter()
             .any(|col| test(&col.expression))

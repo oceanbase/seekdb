@@ -45,6 +45,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     {
         return Err(Unsupported);
     }
+    query.inline_window_subqueries();
     grouping::add_dependent_keys(&mut query);
     let single_group = query.options.distinct && query.set.is_none() && fixed_distinct_keys(&query);
     let mut distinct = query.options.distinct;

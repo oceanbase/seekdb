@@ -701,6 +701,20 @@ pub(super) fn project_with_probes<'sql, T, I>(
             return Err(LoweringError::Unsupported);
         }
         let columns_before = slots.len();
+        // Volatile values are evaluated at the candidate row on each
+        // lookup. The default is only evaluated for a missing target.
+        let mut deferred = Vec::with_capacity(group.rows.len());
+        for (_, window) in &group.rows {
+            let mut defer = |arg: &Expr, ignore_nulls| {
+                let expression = projection::rebase(lowering.expression(arg)?, &mut slots, &mut columns)?;
+                Ok::<_, LoweringError>(executor::plan::WindowInput::Deferred { expression, ignore_nulls })
+            };
+            let value = window.arguments.first()
+                .filter(|arg| arg.is_volatile() && window.function.oid != sql_types::postgres::builtins::procedure::NTILE)
+                .map(|arg| defer(arg, window.ignore_nulls)).transpose()?;
+            let default = window.arguments.get(2).map(|arg| defer(arg, false)).transpose()?;
+            deferred.push((value, default));
+        }
         let mut compile_key = |expression: &Expr, descending, nulls_first| {
             let slot = if let Some(slot) = optimizer::key_output(&query.projection, expression) {
                 slot
@@ -719,28 +733,34 @@ pub(super) fn project_with_probes<'sql, T, I>(
             keys.push(compile_key(&order.expression, order.descending, order.nulls_first)?);
         }
         let mut rows = Vec::with_capacity(group.rows.len());
-        for (slot, window) in group.rows {
-            use executor::plan::WindowValue;
+        for ((slot, window), (deferred_value, default)) in group.rows.into_iter().zip(deferred) {
+            use executor::plan::{WindowInput, WindowValue};
             use sql_types::postgres::builtins::procedure as proc;
-            let mut args = window.arguments.iter().map(|arg| compile_key(arg, false, false).map(|key| key.slot));
-            let mut required = || args.next().ok_or(LoweringError::Unsupported)?;
-            let value = |slot| executor::plan::WindowInput { slot, ignore_nulls: window.ignore_nulls };
+            let mut argument = |index| {
+                let arg = window.arguments.get(index).ok_or(LoweringError::Unsupported)?;
+                Ok::<_, LoweringError>(compile_key(arg, false, false)?.slot)
+            };
+            let streaming = !window.ignore_nulls && deferred_value.is_none();
+            let value = || match deferred_value {
+                Some(input) => Ok(input),
+                None => argument(0).map(|slot| WindowInput::Column { slot, ignore_nulls: window.ignore_nulls }),
+            };
             let operation = match window.function.oid {
                 proc::ROW_NUMBER => WindowValue::RowNumber,
                 proc::RANK => WindowValue::Rank,
                 proc::DENSE_RANK => WindowValue::DenseRank,
                 proc::PERCENT_RANK => WindowValue::PercentRank,
                 proc::CUME_DIST => WindowValue::CumeDist,
-                proc::NTILE => WindowValue::Ntile(required()?),
-                proc::FIRST_VALUE => WindowValue::First(value(required()?)),
-                proc::LAST_VALUE => WindowValue::Last(value(required()?)),
-                proc::NTH_VALUE => WindowValue::Nth(value(required()?), required()?),
-                proc::LAG if !window.ignore_nulls => WindowValue::Lag(required()?),
+                proc::NTILE => WindowValue::Ntile(argument(0)?),
+                proc::FIRST_VALUE => WindowValue::First(value()?),
+                proc::LAST_VALUE => WindowValue::Last(value()?),
+                proc::NTH_VALUE => WindowValue::Nth(value()?, argument(1)?),
+                proc::LAG if streaming => WindowValue::Lag(argument(0)?),
                 oid @ (proc::LAG | proc::LEAD | proc::LEAD_OFFSET | proc::LEAD_DEFAULT | proc::LAG_OFFSET | proc::LAG_DEFAULT) => {
                     WindowValue::Offset {
-                        value: value(required()?),
-                        offset: args.next().transpose()?,
-                        default: args.next().transpose()?,
+                        value: value()?,
+                        offset: window.arguments.get(1).map(|_| argument(1)).transpose()?,
+                        default,
                         lead: matches!(oid, proc::LEAD | proc::LEAD_OFFSET | proc::LEAD_DEFAULT),
                     }
                 }

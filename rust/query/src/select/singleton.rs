@@ -26,6 +26,43 @@ impl Query<'_> {
         Some(expr)
     }
 
+    /// A correlated scalar SELECT without a FROM or a row filter can
+    /// be evaluated directly against each candidate row in the frame.
+    /// Uncorrelated SELECTs must retain their once-per-query evaluation.
+    pub fn inline_window_subqueries(&mut self) {
+        if self.subqueries.is_empty() { return; }
+        let mut replaced = Vec::new();
+        for (index, target) in self.projection.iter_mut().enumerate() {
+            let Expr::Window(window) = &mut target.expression else { continue };
+            for (position, arg) in window.arguments.iter_mut().enumerate() {
+                let Expr::Subquery { index: child, kind: SubqueryKind::Scalar, width: 1, .. } = arg
+                    else { continue };
+                let Some(query) = self.subqueries.get(*child) else { continue };
+                if !query.projection.first().is_some_and(|p| p.expression.references_outer()) {
+                    continue;
+                }
+                if let Some(value) = query.single_row(1).and_then(|mut values| values.pop()) {
+                    replaced.push((index, position, std::mem::replace(arg, value)));
+                }
+            }
+        }
+        if replaced.is_empty() { return; }
+        // Probe numbers are local to the block. Avoid renumbering probes
+        // belonging to other expressions when only part can be inlined.
+        fn has_probe(expr: &Expr) -> bool {
+            matches!(expr, Expr::Subquery { .. }) || expr.any_child(has_probe)
+        }
+        if self.any_local(&mut has_probe) {
+            for (index, position, original) in replaced {
+                if let Expr::Window(window) = &mut self.projection[index].expression {
+                    window.arguments[position] = original;
+                }
+            }
+        } else {
+            self.subqueries.clear();
+        }
+    }
+
     fn simple_input(&self) -> bool {
         self.singleton_source() && self.common_tables.is_empty() && self.having.is_empty()
             && self.order.is_empty() && self.grouping.is_none() && self.limit.is_none()
