@@ -25,7 +25,14 @@ fn integer(value: &ScalarValue) -> Result<i64, Error> {
     value.as_i64()?.ok_or(Error::InvalidRow)
 }
 
-pub(crate) fn count_step(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+pub(crate) fn integer_step(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    if matches!(call.info.description.function_oid, INT2_SUM | INT4_SUM) {
+        let state = call.value(0)?;
+        let Some(arg) = call.value(1)?.as_i64()? else { return Ok(state.clone()) };
+        let sum = state.as_i64()?.unwrap_or_default().checked_add(arg)
+            .ok_or(Error::IntegerDomainOutOfRange)?;
+        return Ok(ScalarValue::bigint(sum));
+    }
     let n = integer(call.value(0)?)?;
     let value = match call.info.description.function_oid {
         INT8INC | INT8INC_ANY => n.checked_add(1),

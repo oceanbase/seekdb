@@ -3857,6 +3857,7 @@ peg::parser! {
                 Node::new(Kind::PgRelationOption, vec![Node::name(mode)]).text("parallel".into())
             }
             / key:(kw("support") { "support" } / (kw("sfunc") / kw("sfunc1")) { "sfunc" } / kw("finalfunc") { "finalfunc" }
+                 / kw("combinefunc") { "combinefunc" }
                  / kw("msfunc") { "msfunc" } / kw("minvfunc") { "minvfunc" } / kw("mfinalfunc") { "mfinalfunc" }) "=" _ name:expression_name()
                  ("(" _ (data_type() ** ("," _)) ")" _)? {?
                 Ok(Node::new(Kind::PgRelationOption, vec![Node::relation(name)?]).text(key.into()))

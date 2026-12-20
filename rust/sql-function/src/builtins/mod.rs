@@ -14,7 +14,7 @@
 
 pub(crate) mod aggregate;
 mod integer_state;
-pub(crate) use integer_state::{count_step, integer_state};
+pub(crate) use integer_state::{integer_step, integer_state};
 mod moments;
 pub(crate) use moments::statistics;
 pub(crate) mod cast;

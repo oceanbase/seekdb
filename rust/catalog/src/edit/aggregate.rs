@@ -23,6 +23,7 @@ pub struct TransitionSpec {
     pub state: Oid,
     pub step: Oid,
     pub inverse: Oid,
+    pub combine: Oid,
     pub finish: Oid,
     pub initial: Option<String>,
 }
@@ -53,6 +54,7 @@ impl Aggregate {
             [
                 proc.prosupport,
                 self.aggtransfn,
+                self.aggcombinefn,
                 self.aggfinalfn,
                 self.aggmtransfn,
                 self.aggminvtransfn,
@@ -139,7 +141,7 @@ impl CatalogEdit<'_> {
             aggnumdirectargs: 0,
             aggtransfn: spec.normal.step,
             aggfinalfn: spec.normal.finish,
-            aggcombinefn: Oid::INVALID,
+            aggcombinefn: spec.normal.combine,
             aggserialfn: Oid::INVALID,
             aggdeserialfn: Oid::INVALID,
             aggmtransfn: moving.map_or(Oid::INVALID, |m| m.step),

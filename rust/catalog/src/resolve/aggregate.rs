@@ -58,11 +58,13 @@ impl Resolver<'_, '_> {
         let row = self.reader.require::<Aggregate>(oid)?;
         Ok(if moving && row.aggmtransfn != Oid::INVALID {
             crate::TransitionSpec {
+                combine: Oid::INVALID,
                 state: row.aggmtranstype, step: row.aggmtransfn, inverse: row.aggminvtransfn,
                 finish: row.aggmfinalfn, initial: row.aggminitval,
             }
         } else {
             crate::TransitionSpec {
+                combine: row.aggcombinefn,
                 state: row.aggtranstype, step: row.aggtransfn, inverse: Oid::INVALID,
                 finish: row.aggfinalfn, initial: row.agginitval,
             }

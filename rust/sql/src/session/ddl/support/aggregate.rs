@@ -317,6 +317,7 @@ pub(super) fn bind(
             TransitionSpec {
                 state,
                 step: step.oid,
+                combine: Oid::INVALID,
                 inverse,
                 finish,
                 initial,
@@ -324,11 +325,12 @@ pub(super) fn bind(
             result,
         ))
     };
-    let (normal, result) = if let Some((kernel, _)) = ordered {
+    let (mut normal, result) = if let Some((kernel, _)) = ordered {
         let definition = resolver.aggregate(kernel)?;
         (
             TransitionSpec {
                 step: definition.transition,
+                combine: Oid::INVALID,
                 state: definition.state_type,
                 inverse: Oid::INVALID,
                 finish: definition.final_function,
@@ -339,6 +341,19 @@ pub(super) fn bind(
     } else {
         transition(false)?
     };
+    if let Some(node) = option(b"combinefunc") {
+        let state = normal.state;
+        let function = support(resolver, node, &[state, state])?;
+        if function.result != state {
+            return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                format!("return type of combine function {} is not {}", function.name,
+                    resolver.format_type(state, None)?)).into());
+        }
+        if state == Oid::INTERNAL && function.strict {
+            return Err(invalid("combine function with transition type internal must not be declared STRICT").into());
+        }
+        normal.combine = function.oid;
+    }
     let moving = if options.iter().any(|(key, _)| key.starts_with(b"m")) {
         let (moving, ty) = transition(true)?;
         if ty != result {
