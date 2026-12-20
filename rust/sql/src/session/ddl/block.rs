@@ -177,7 +177,8 @@ struct FunctionSource<'a> {
 impl FunctionSource<'_> {
     fn location(&self, offset: usize, operation: &str) -> String {
         let line = 1 + self.body[..offset].iter().filter(|&&b| b == b'\n').count();
-        format!("PL/pgSQL function {} line {line} at {operation}", self.name)
+        let preposition = if operation == "statement block local variable initialization" { "during" } else { "at" };
+        format!("PL/pgSQL function {} line {line} {preposition} {operation}", self.name)
     }
 }
 
@@ -187,6 +188,7 @@ enum SqlSite<'a> {
     Perform(usize, &'a [u8]),
     Assignment(parser::Span, &'a [u8]),
     Coercion(usize),
+    Initialization(usize),
     Return(usize, &'a [u8]),
 }
 
@@ -223,6 +225,7 @@ impl BlockFrame<'_> {
                 skipped = "SELECT ".len();
                 (pos, sql, "RETURN", "PL/pgSQL expression")
             }
+            SqlSite::Initialization(pos) => (pos, &[][..], "statement block local variable initialization", ""),
             SqlSite::Coercion(pos) => (pos, &[][..], "assignment", ""),
             SqlSite::Assignment(span, query) => {
                 // Only the right hand side is parsed as a SELECT. Positions in
@@ -241,7 +244,10 @@ impl BlockFrame<'_> {
         let location = function.location(offset, operation);
         // A position belongs to this command. Preserve any inner location
         // already attached by a nested routine and add only our call site.
-        let context = if matches!(site, SqlSite::Coercion(_)) {
+        let context = if matches!(site, SqlSite::Initialization(_) | SqlSite::Coercion(_))
+            || (matches!(site, SqlSite::Assignment(..)) && report.position.is_none()
+                && matches!(report.state, sql_error::SqlState::CHECK_VIOLATION | sql_error::SqlState::NOT_NULL_VIOLATION))
+        {
             location
         } else if let Some(position) = report.position.take() {
             let position = prefix + position.saturating_sub(skipped).max(1);
@@ -852,7 +858,13 @@ impl Session {
             tableoid: None, ty: def.result.oid(),
             value: Datum::Null,
         };
-        output.assign(resolver, result?.ok_or_else(sql_error::unsupported)?)?;
+        if let Err(error) = output.assign(resolver, result?.ok_or_else(sql_error::unsupported)?) {
+            if !def.result.is_domain() { return Err(error); }
+            let mut report = crate::diagnostic::into_diagnostic(error)?;
+            let name = resolver.object_name(Oid::REGPROCEDURE, oid)?;
+            report.context = Some(format!("PL/pgSQL function {name} while casting return value to function's return type"));
+            return Err(report.into());
+        }
         Ok(output.value.bind(resolver, output.ty)?.1)
     }
 
@@ -1105,7 +1117,7 @@ impl Session {
                         }
                     }
                 }
-                BlockStatement::Declare { name, schema, ty, modifiers, array, row_type, initial } => {
+                BlockStatement::Declare { offset, name, schema, ty, modifiers, array, row_type, initial } => {
                     // A local refcursor carries a portal name, not its row data.
                     let cursor = ty == "refcursor" && !*array && !*row_type
                         && schema.as_deref().is_none_or(|s| s == "pg_catalog");
@@ -1145,10 +1157,12 @@ impl Session {
                     let mut variable = Variable { modifier, tableoid: None, ty: oid, value };
                     if let Some(query) = initial {
                         let (source, value) = self.block_scalar(&access, query, frame, control)?;
-                        variable.assign(resolver, value.for_assignment(resolver, source, oid)?)?;
+                        variable.assign(resolver, value.for_assignment(resolver, source, oid)?)
+                            .map_err(|err| frame.sql_error(err, SqlSite::Initialization(*offset)))?;
                         if !typed_row { variable.value.bind(resolver, oid)?; }
                     } else if !typed_row && !oid.is_builtin() && resolver.domain_type(oid)?.is_some() {
-                        variable.assign(resolver, Datum::Null)?;
+                        variable.assign(resolver, Datum::Null)
+                            .map_err(|err| frame.sql_error(err, SqlSite::Initialization(*offset)))?;
                     }
                     if frame.variables.insert(name.clone(), variable).is_some() {
                         return Err(sql_error::syntax());

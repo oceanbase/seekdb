@@ -421,6 +421,9 @@ pub(super) fn sql_call(
                 coerce(catalog, v, actual, Coercion::Implicit)
             } else if ty.oid() == Oid::ANYARRAY {
                 coerce(catalog, v, array.ok_or_else(sql_error::unsupported)?.sql_type(), Coercion::Implicit)
+            } else if ty.is_domain() && v.sql_type().as_ref() != Some(ty) {
+                let base = coerce(catalog, v, ty.base_type().clone(), Coercion::Implicit)?;
+                call(Function::DomainCast(ty.oid()), vec![base], ty.clone())
             } else if ty.oid() == Oid::ANYELEMENT && v.sql_type().is_some() { Ok(v) }
             else { coerce(catalog, v, ty.clone(), Coercion::Implicit) }
         })
@@ -1345,6 +1348,13 @@ impl resolve::Signature for Signature {
 
     fn category_type(&self, index: usize) -> Oid {
         self.0.category_type(index)
+    }
+
+    fn coercion_type(&self, index: usize) -> Oid {
+        match &self.0 {
+            Candidate::Builtin(routine) => routine.argument_type(index),
+            Candidate::Sql(def) => def.args[index].base_type().oid(),
+        }
     }
 }
 

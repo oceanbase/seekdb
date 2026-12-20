@@ -184,7 +184,7 @@ impl Candidate {
     pub fn category_type(&self, i: usize) -> Oid {
         match self {
             Self::Builtin(p) => p.argument_type(i),
-            Self::Sql(p) => p.args[i].builtin().unwrap_or(Oid::RECORD),
+            Self::Sql(p) => p.args[i].base_type().builtin().unwrap_or(Oid::RECORD),
         }
     }
 }

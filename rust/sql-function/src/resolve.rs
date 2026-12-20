@@ -62,6 +62,12 @@ pub trait Signature: Clone {
     fn category_type(&self, index: usize) -> Oid {
         self.input_type(index)
     }
+
+    // Exact matches use the declared domain. Implicit conversion checks
+    // use its base, without giving it an exact match score.
+    fn coercion_type(&self, index: usize) -> Oid {
+        self.input_type(index)
+    }
 }
 
 impl Signature for Routine {
@@ -304,6 +310,7 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
                     ArgumentConversion::Exact
                 }
                 Some(from) => {
+                    let target = routine.coercion_type(index);
                     let Some(path) = conversion_path(catalog, from, target, Coercion::Implicit)? else {
                         continue 'candidate;
                     };
