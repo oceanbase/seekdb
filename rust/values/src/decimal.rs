@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod math;
 mod numeric;
 use num_bigint::{BigInt, Sign};
 use std::cmp::Ordering;
@@ -30,6 +31,10 @@ pub enum DecimalError {
     FloatingSourceOutOfRange,
     DivisionByZero,
     NegativeSquareRoot,
+    LogZero,
+    LogNegative,
+    ZeroToNegativePower,
+    ComplexPower,
 }
 
 /// Range handling selected by the caller for the statement being executed.
@@ -458,13 +463,13 @@ impl Decimal {
                 Class::Infinity
             }).cast(result_type);
         }
-        Self::quantize(
-            &self.coefficient * &rhs.coefficient,
-            self.scale
-                .checked_add(rhs.scale)
-                .ok_or(DecimalError::OutOfRange)?,
-            result_type,
-        )
+        let scale = self.scale + rhs.scale;
+        let product = &self.coefficient * &rhs.coefficient;
+        if result_type.is_dynamic_numeric() && scale > MAX_SCALE {
+            Self::numeric(round_quotient(product, &power(scale - MAX_SCALE)), MAX_SCALE)
+        } else {
+            Self::quantize(product, scale, result_type)
+        }
     }
 
     pub fn square_root(&self, result_type: &SqlType) -> Result<Self, DecimalError> {

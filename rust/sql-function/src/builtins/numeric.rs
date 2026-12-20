@@ -501,3 +501,31 @@ fn numeric(
         }
     })
 }
+
+pub(crate) fn numeric_math(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    use sql_error::{Diagnostic, SqlState};
+    use sql_types::postgres::builtins::procedure::*;
+    let op = call.info.description.function_oid;
+    let first = operand(call, 0)?;
+    let result = match op {
+        EXP_NUMERIC | NUMERIC_EXP => first.exponential(),
+        LN_NUMERIC | NUMERIC_LN => first.logarithm(None),
+        LOG_NUMERIC | LOG10_NUMERIC => first.logarithm(Some(&Decimal::from_integer(10))),
+        LOG_NUMERIC2 | NUMERIC_LOG => operand(call, 1)?.logarithm(Some(first)),
+        POW_NUMERIC | POWER_NUMERIC | NUMERIC_POWER => first.raised_to(operand(call, 1)?),
+        NUMERIC_INC => first.add(&Decimal::from_integer(1), call.return_type()),
+        _ => return Err(FunctionError::TypeMismatch),
+    };
+    if matches!(op, LOG_NUMERIC | LOG10_NUMERIC) {
+        let message = match result {
+            Err(DecimalError::LogNegative) => "cannot take logarithm of a negative number",
+            Err(DecimalError::LogZero) => "cannot take logarithm of zero",
+            _ => return numeric_result(result),
+        };
+        let mut error = Diagnostic::error(SqlState::INVALID_ARGUMENT_FOR_LOG, message);
+        let name = if op == LOG_NUMERIC { "log" } else { "log10" };
+        error.context = Some(format!(r#"SQL function "{name}" statement 1"#).into());
+        return Err(FunctionError::Function(Box::new(error)));
+    }
+    numeric_result(result)
+}
