@@ -202,6 +202,7 @@ pub enum AggregateExpr {
         filter: Option<InputSlot>,
         order: Vec<SortKey>,
         distinct: bool,
+        presorted: bool,
     },
     Call(AggregateCall),
     Grouping(Vec<InputSlot>),

@@ -634,7 +634,15 @@ pub(super) fn project_with_probes<'sql, T, I>(
                             }
                         }
                     }
-                    aggregates.push(AggregateExpr::User {program,slot,filter,order,distinct:aggregate.distinct});
+                    let presorted = query.presort_aggregates && query.group_sets.is_empty()
+                        && aggregate_order::request(aggregate, &slot_expressions[..group_keys.len()])
+                            .is_some_and(|order| chosen.starts_with(&order));
+                    if presorted && !aggregate.distinct {
+                        order.clear();
+                    }
+                    aggregates.push(AggregateExpr::User {
+                        program, slot, filter, order, distinct: aggregate.distinct, presorted,
+                    });
                     continue;
                 }
                 let kind = match aggregate.function {
@@ -1092,7 +1100,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     slots.push(value);
                     columns.push(column);
                 }
-                expressions.push(AggregateExpr::User {program,slot,filter,order: Vec::new(),distinct:false});
+                expressions.push(AggregateExpr::User {program,slot,filter,order: Vec::new(),distinct:false,presorted:false});
                 outputs.push(output);
                 continue;
             }

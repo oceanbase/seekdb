@@ -21,6 +21,7 @@ use scalar::EvalContext;
 pub(super) struct Accumulator {
     value: ScalarValue,
     count: usize,
+    previous: Option<SortRow>,
 }
 
 impl Accumulator {
@@ -28,11 +29,42 @@ impl Accumulator {
         Self {
             value: program.initial.clone(),
             count: 0,
+            previous: None,
         }
     }
 
     pub(super) fn bytes(&self) -> usize {
         self.value.retained_payload_bytes()
+            .saturating_add(self.previous.as_ref().map_or(0, SortRow::retained_bytes))
+    }
+
+    /// The input sort already groups duplicate arguments. Keep one accepted
+    /// tuple and advance immediately alongside the unsorted transitions.
+    pub(super) fn advance_distinct(
+        &mut self,
+        program: &Transition,
+        row: &[ScalarValue],
+        slot: InputSlot,
+        filter: Option<InputSlot>,
+        order: &[SortKey],
+        layout: &RowLayout,
+        eval: EvalContext<'_>,
+    ) -> Result<(), Error> {
+        if Self::input(program, row, slot, filter)?.is_none() {
+            return Ok(());
+        }
+        let next = SortRow::new(super::group_keys(row, order)?, 0, false)?;
+        if let Some(previous) = &self.previous {
+            let mut keys = SortKey::bind_all(order, layout)?;
+            for (index, key) in keys.iter_mut().enumerate() {
+                key.key.slot = InputSlot(index);
+            }
+            if crate::operators::compare(previous, &next, &keys)?.is_eq() {
+                return Ok(());
+            }
+        }
+        self.previous = Some(next);
+        self.advance(program, row, slot, None, eval)
     }
 
     fn input<'a>(

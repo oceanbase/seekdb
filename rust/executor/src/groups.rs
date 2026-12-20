@@ -420,8 +420,8 @@ impl Group {
                     buffer.store::<E>(tuple, memory)?;
                     continue;
                 }
-                AggregateExpr::User { program, slot, filter, order, .. } => {
-                    if !order.is_empty() {
+                AggregateExpr::User { program, slot, filter, order, presorted, distinct } => {
+                    if !order.is_empty() && !presorted {
                         if matches!(state, State::Empty) {
                             *state = State::Ordered(transition::Ordered::default());
                         }
@@ -434,7 +434,11 @@ impl Group {
                         State::User(acc) => {memory.release(acc.bytes()); acc}
                         _ => return Err(Error::InvalidProgram.into()),
                     };
-                    acc.advance(program,row,*slot,*filter,eval)?;
+                    if *presorted && *distinct {
+                        acc.advance_distinct(program, row, *slot, *filter, order, layout, eval)?;
+                    } else {
+                        acc.advance(program,row,*slot,*filter,eval)?;
+                    }
                     memory.grow(acc.bytes())?;
                     *state = State::User(acc);
                     continue;
