@@ -16,6 +16,54 @@
 //! comparison procedure, including cross-type operators and SQL NULLs.
 use query::{ComparisonOperator, Expr, Function, Literal, LiteralForm, Predicate, Query, SetInput};
 use sql_types::Oid;
+use values::ScalarValue;
+
+fn evaluate(expr: &Expr, params: &[ScalarValue]) -> Option<ScalarValue> {
+    if !expr.uses_parameter() {
+        return super::constant_value(expr);
+    }
+    if params.is_empty() || expr.depends_on_row() || !expr.is_immutable() {
+        return None;
+    }
+    let program = codegen::row_expression(expr, &[]).ok()?;
+    scalar::with_standalone_context(|eval| program.evaluate_with_values(&[], params, eval)).ok()
+}
+
+// A strict function with a constant NULL argument returns NULL even
+// when its other arguments depend on the current row.
+fn null_subject(expr: &Expr, params: &[ScalarValue]) -> bool {
+    if !expr.depends_on_row() {
+        return evaluate(expr, params).is_some_and(|v| v.is_null());
+    }
+    matches!(expr, Expr::Call {function: Function::Procedure(p), operands, ..}
+        if p.null_behavior.is_strict() && operands.iter().any(|e| null_subject(e, params)))
+}
+
+fn bind_text(expr: &mut Expr, params: &[ScalarValue]) {
+    if let Expr::Parameter(
+        query::BoundParameter::Value {
+            index,
+            parameter_type: ty,
+        }
+        | query::BoundParameter::Prepare {
+            index,
+            sql_type: Some(ty),
+        },
+    ) = expr
+    {
+        if ty.builtin() == Some(Oid::TEXT) {
+            if let Some(raw) = params.get(*index).and_then(|v| v.as_bytes().ok().flatten()) {
+                *expr = Expr::Literal(Box::new(Literal {
+                    form: LiteralForm::Text,
+                    bytes: raw.into(),
+                    return_type: ty.clone(),
+                }));
+            }
+        }
+    } else {
+        expr.for_each_child_mut(|e| bind_text(e, params));
+    }
+}
 
 fn cells(child: &Query<'_>) -> Option<Vec<Expr>> {
     if !child.options.values_list
@@ -57,7 +105,7 @@ fn cells(child: &Query<'_>) -> Option<Vec<Expr>> {
     }
 }
 
-pub(super) fn fold(q: &mut Query<'_>) -> Option<()> {
+pub(crate) fn fold(q: &mut Query<'_>, params: &[ScalarValue]) -> Option<()> {
     let [child] = q.subqueries.as_slice() else {
         return None;
     };
@@ -95,7 +143,7 @@ pub(super) fn fold(q: &mut Query<'_>) -> Option<()> {
                 || e.contains_set_returning_call()
                 || e.contains_aggregate()
                 || e.contains_window()
-                || e.uses_parameter()
+                || (params.is_empty() && e.uses_parameter())
                 || e.depends_on_row()
         })
     {
@@ -109,7 +157,16 @@ pub(super) fn fold(q: &mut Query<'_>) -> Option<()> {
         nullable: false,
         sql: None,
     };
-    let bytes = super::constant_value(&array)?.into_bytes().ok()?;
+    let bytes = evaluate(&array, params)?.into_bytes().ok()?;
+    if procedure.null_behavior.is_strict() && left.is_immutable() && null_subject(left, params) {
+        q.filter[0] = Predicate::Truth(Expr::Boolean(false));
+        q.subqueries.clear();
+        return Some(());
+    }
+    let mut subject = left.clone();
+    if !params.is_empty() {
+        bind_text(&mut subject, params);
+    }
     let literal = Expr::Literal(Box::new(Literal {
         bytes: bytes.to_vec().into_boxed_slice(),
         return_type,
@@ -120,7 +177,7 @@ pub(super) fn fold(q: &mut Query<'_>) -> Option<()> {
             procedure: *procedure,
             all: !*any,
         },
-        operands: vec![left.clone(), literal].into(),
+        operands: vec![subject, literal].into(),
         return_type: Oid::BOOL.sql_type(),
         nullable: true,
         sql: None,

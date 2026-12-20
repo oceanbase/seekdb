@@ -456,7 +456,7 @@ fn describe_output(
     Ok(Some(scan))
 }
 
-fn filter(
+pub(super) fn filter(
     resolver: catalog::Resolver<'_, '_>,
     query: &query::Query<'_>,
     range: &str,

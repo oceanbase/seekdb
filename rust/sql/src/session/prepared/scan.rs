@@ -85,19 +85,54 @@ pub(in crate::session) fn plan(
 ) -> error::Result<(ReadPlan, Option<Vec<String>>, PlanChoice)> {
     let types = Parameters::Prepared(&metadata.parameters);
     let resolver = access.resolver()?;
-    let analyzed = select::analyze_select(resolver, b"", source, select::SelectPurpose::Execute(types), || Ok(access))?;
+    let settings = access.settings.ok_or_else(sql_error::invalid_row)?.1;
+    let Some(Value::Text(mode)) = settings.get(Key::PlanCacheMode) else { return Err(sql_error::invalid_row()) };
+    let usage = &metadata.usage;
+    let mut generic = values.is_empty() || mode == "force_generic_plan";
+    let mut analyzed = select::analyze_select(resolver, b"", source, select::SelectPurpose::Execute(types), || Ok(access))?;
+    let mut sample = None;
+    let mut array_filter = None;
+    if matches!(analyzed.query.subqueries.as_slice(), [q] if q.options.values_list) && !generic {
+        let q = &mut analyzed.query;
+        if let [query::RangeTableEntry::Table(t)] = q.relations.as_slice() {
+            let rows = resolver.estimated_rows(t.id)?.unwrap_or(1000.);
+            let cost = sequential_cost(f64::from(rows));
+            generic = mode == "auto" && usage.prefer_generic(cost);
+            if !generic && select::values_array::fold(q, values).is_some() {
+                sample = Some(cost);
+                if explain && q.order.is_empty() && q.grouping.is_none() && q.limit.is_none() {
+                    let range = std::str::from_utf8(q.relations[0].visible_name())?;
+                    array_filter = crate::session::explain::filter(
+                        resolver, q, range, &q.filter[0],
+                    ).ok().map(|term| (range.to_owned(), term));
+                }
+            }
+        }
+    }
     let mut equality = None;
     let mut plan = select::plan_observing_rewrite(resolver, analyzed, select::ScanParameters::Execute(values), |q| {
         equality = Equality::capture(q);
         Ok(())
     })?;
     metadata.validate_result(plan.columns())?;
-    let settings = access.settings.ok_or_else(sql_error::invalid_row)?.1;
-    let Some(Value::Text(mode)) = settings.get(Key::PlanCacheMode) else { return Err(sql_error::invalid_row()) };
-    let usage = &metadata.usage;
-    let mut generic = values.is_empty() || mode == "force_generic_plan";
     let mut lines = None;
-    let mut sample = None;
+    if let (Some((range, term)), Some(table)) = (array_filter, plan.sequential_scan()) {
+        if !table.is_virtual() {
+            let relation = access.resolve(table)?;
+            let name = if relation.name == range {
+                quote(range)
+            } else {
+                format!("{} {}", quote(relation.name.clone()), quote(range))
+            };
+            let binding = access.binding(table)?;
+            if binding.leaves().next().is_none() {
+                lines = Some(vec!["Result".into(), format!("  Replaces: Scan on {name}"),
+                    "  One-Time Filter: false".into()]);
+            } else if !relation.is_partitioned() && !relation.has_descendants() {
+                lines = Some(vec![format!("Seq Scan on {name}"), format!("  Filter: {term}")]);
+            }
+        }
+    }
     if let Some(predicate) = equality {
         let slots = plan.root().scan_slots();
         if let Some((table, path, aggregate)) = simple_scan(plan.root_mut(), false) {
