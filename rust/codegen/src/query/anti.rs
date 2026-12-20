@@ -74,7 +74,12 @@ pub(super) fn method<T, I>(
         return None;
     };
     let op = access::key_comparison(*operator)?;
-    let ordered = negated && *any && matches!(op, Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge);
+    let ordered = negated
+        && *any
+        && matches!(
+            op,
+            Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge
+        );
     if !(ordered || (!negated && !*any && op == Comparison::Ne))
         || !matches!(inner.source,Inner::Table(_)) || fields(left).len()!=fields(right).len()
         || predicates.iter().any(|p| !matches!(p,Predicate::NullTest{operand,negated:true} if fields(right).contains(operand)))
@@ -108,4 +113,113 @@ pub(super) fn method<T, I>(
     *operator = ComparisonOperator::Native(Comparison::Eq);
     *any = true;
     Some(method)
+}
+
+/// A right-only ON predicate can be applied before materializing the
+/// nullable input. Prove non-nullability there, before null extension.
+/// A left-side reference, even in the subquery, prevents this move.
+pub(super) fn restrict_right<C: super::PlanCatalog>(
+    mut input: Input<C::Table, C::Index>,
+    relation: query::RelationIndex,
+    conditions: &mut Vec<Predicate>,
+    probes: &mut Vec<(usize, optimizer::ScalarProbe<'_>)>,
+    catalog: &mut C,
+    parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
+) -> Result<(Input<C::Table, C::Index>, bool), C::Error> {
+    use executor::plan::{
+        InnerReuse, JoinCondition, JoinOutput, PhysicalNode as Node, PhysicalPlan,
+    };
+    use optimizer::{LogicalPlan, ScalarProbe, Unsupported};
+    let [Predicate::Not(Expr::Call {
+        function: query::Function::ArrayMember,
+        operands,
+        ..
+    })] = conditions.as_slice()
+    else {
+        return Ok((input, false));
+    };
+    let [Expr::Subquery { index, .. }, Expr::Column(ColumnRef::Column(subject))] =
+        operands.as_ref()
+    else {
+        return Ok((input, false));
+    };
+    let [(id, ScalarProbe::Rows(probe))] = probes.as_slice() else {
+        return Ok((input, false));
+    };
+    if index != id
+        || subject.relation != relation
+        || !matches!(input.source, Inner::Table(_))
+        || !subject.column_type.sql_type.is_signed_integer()
+        || !probe.independent
+        || !probe.children.is_empty()
+        || !probe.predicates.is_empty()
+        || probe.limit.count.is_some()
+        || probe.limit.offset != 0
+        || !probe.order.is_empty()
+        || probe.distinct
+        || !matches!(probe.input, LogicalPlan::Scan { lock: None, .. })
+        || !matches!(&probe.target.expression,Expr::Column(ColumnRef::Column(v))
+            if v.column_type.sql_type.is_signed_integer())
+    {
+        return Ok((input, false));
+    }
+    let mut subject = subject.clone();
+    subject.relation = query::RelationIndex(0);
+    let Some((_, ScalarProbe::Rows(probe))) = probes.pop() else {
+        return Err(Unsupported.into());
+    };
+    let rhs = super::input(probe.input, &[], &[], &[], catalog, parameters)?;
+    let mut test = SubqueryTest::Quantified {
+        left: Expr::Column(ColumnRef::Column(subject)),
+        operator: ComparisonOperator::Native(Comparison::Ne),
+        right: probe.target.expression,
+        any: false,
+    };
+    let anti = method(
+        catalog.join_methods(),
+        &input.columns,
+        std::slice::from_ref(&input.slots),
+        &rhs,
+        &[],
+        &mut test,
+        false,
+    );
+    let mut lowering = super::Lowering::join(vec![&input.slots]);
+    let (_, test) = lowering.subquery(&rhs.slots, &[], &test)?;
+    parameters.extend(lowering.parameter_types());
+    let mut columns = Vec::new();
+    input.append_columns(&mut columns)?;
+    let outer = Box::new(super::outer_node(input.source));
+    let root = if let Some(method) = anti {
+        let executor::plan::SubqueryTest::Quantified { comparison, .. } = test else {
+            return Err(Unsupported.into());
+        };
+        Node::Join {
+            outer,
+            inner: rhs.source,
+            method,
+            condition: JoinCondition {
+                reuse: InnerReuse::Scan,
+                on_probes: Vec::new(),
+                lateral: false,
+                parent_width: 0,
+                predicates: vec![comparison],
+                output: JoinOutput::Anti,
+                left_nulls: None,
+            },
+        }
+    } else {
+        Node::SubqueryFilter {
+            outer,
+            inner: rhs.source,
+            predicates: Vec::new(),
+            test,
+        }
+    };
+    input.source = Inner::Query(Box::new(PhysicalPlan {
+        root,
+        output: sql_types::RowLayout::new(columns),
+    }));
+    conditions.clear();
+    Ok((input, true))
 }

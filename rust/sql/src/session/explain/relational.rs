@@ -764,6 +764,17 @@ impl Terms {
                     executor::plan::JoinMethod::NestedLoop { probe: None } => false,
                     _ => return None,
                 };
+                if let (Inner::Query(plan), Some(on)) = (input, &probe) {
+                    if !hash && join.reuse == InnerReuse::Materialize && join.predicates.is_empty()
+                        && join.on_probes.is_empty() && output.is_empty() && filters.is_empty()
+                    {
+                        lines.push(format!("{prefix}Nested Loop Left Join"));
+                        lines.push(format!("{pad}->  {}", left.path(access, lhs, false)?));
+                        lines.push(format!("{pad}->  Materialize"));
+                        on.render_right(access, &right, &plan.root, &pad, &mut lines)?;
+                        return Some(lines);
+                    }
+                }
                 let empty = join.reuse == InnerReuse::Empty;
                 let rhs = match input {
                     Inner::Table(table) => table,

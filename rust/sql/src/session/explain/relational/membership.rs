@@ -276,6 +276,8 @@ impl Labels {
 pub(in crate::session::explain) struct OnProbe {
     range: Range,
     subject: String,
+    local: Option<String>,
+    key: Option<String>,
     filters: Vec<String>,
     negated: bool,
 }
@@ -299,9 +301,42 @@ impl OnProbe {
         Some(Self {
             range: Range::new(entry)?,
             subject: resolver.plan_term(None, q, left, true).ok()?,
+            local: resolver.plan_term(None, q, left, false).ok(),
+            key: child.projection.first().and_then(|col|
+                resolver.plan_term(None, child, &col.expression, true).ok()),
             filters,
             negated: !any,
         })
+    }
+
+    pub(super) fn render_right(
+        &self, access: &Access<'_>, side: &Range, node: &Node, pad: &str, lines: &mut Vec<String>,
+    ) -> Option<()> {
+        if !self.negated || !self.filters.is_empty() { return None; }
+        let pad = format!("{pad}      ");
+        match node {
+            Node::Join { outer, inner: Inner::Table(table), method: JoinMethod::Hash { .. }, condition }
+                if condition.output == JoinOutput::Anti && condition.predicates.len() == 1 => {
+                let key = self.key.as_ref()?;
+                lines.push(format!("{pad}->  Hash Anti Join"));
+                lines.push(format!("{pad}      Hash Cond: ({} = {key})", self.subject));
+                lines.push(format!("{pad}      ->  {}", side.path(access, outer, false)?));
+                lines.push(format!("{pad}      ->  Hash"));
+                lines.push(format!("{pad}            ->  {}", self.range.scan(access, table, false)?));
+            }
+            Node::SubqueryFilter {
+                outer, inner: Inner::Table(table), predicates,
+                test: SubqueryTest::Quantified { any: false, membership: Some(_), .. },
+            } if predicates.is_empty() => {
+                let term = self.local.as_ref()?;
+                lines.push(format!("{pad}->  {}", side.path(access, outer, false)?));
+                lines.push(format!("{pad}      Filter: (NOT (ANY ({term} = (hashed SubPlan any_1).col1)))"));
+                lines.push(format!("{pad}      SubPlan any_1"));
+                lines.push(format!("{pad}        ->  {}", self.range.scan(access, table, false)?));
+            }
+            _ => return None,
+        }
+        Some(())
     }
 
     pub(super) fn render(

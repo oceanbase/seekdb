@@ -422,7 +422,7 @@ fn join_tree<C: PlanCatalog>(
     let mut origins = vec![outer.origin];
     let preserve_right = |kind| matches!(kind, query::JoinKind::Full | query::JoinKind::Right);
     let nullable_prefix = inputs.iter().any(|(_, kind, _, _)| preserve_right(*kind));
-    for (right, kind, conditions, on_probes) in inputs.into_iter().rev() {
+    for (right, kind, mut conditions, mut on_probes) in inputs.into_iter().rev() {
         let anti = kind == query::JoinKind::Anti;
         let preserve_left = matches!(kind, query::JoinKind::Left | query::JoinKind::Full);
         let left_nulls = preserve_right(kind).then(|| slots.iter().map(Vec::len).sum());
@@ -484,6 +484,11 @@ fn join_tree<C: PlanCatalog>(
             }
             input(right, &restrictions, &slots, parents, catalog, parameters)?
         };
+        let mut pushed = false;
+        if kind == query::JoinKind::Left && !lateral && subtree.is_none() {
+            (inner, pushed) = anti::restrict_right(inner, relation, &mut conditions, &mut on_probes,
+                catalog, parameters)?;
+        }
         if base != 0 && !anti {
             if preserve_right(kind) {
                 for column in output_columns.iter_mut() { column.nullable = true; }
@@ -613,7 +618,7 @@ fn join_tree<C: PlanCatalog>(
         };
         let reuse = if empty {
             executor::plan::InnerReuse::Empty
-        } else if method.is_none() && ((!on_probes.is_empty() && !lateral && left_nulls.is_none()
+        } else if method.is_none() && (pushed || (!on_probes.is_empty() && !lateral && left_nulls.is_none()
             && probe.is_none() && index_probe.is_none()) || small || (grouped && !lateral && !anti && !nullable_prefix
             && matches!(inner.source, Inner::Table(_)) && probe.is_none() && index_probe.is_none()
             && (conditions.is_empty() || matches!(conditions.as_slice(),
