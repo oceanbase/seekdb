@@ -285,6 +285,7 @@ impl Writer<'_> {
 /// actions must never inherit checks from the caller's view chain.
 pub(crate) struct StatementRows<'w, 'a> {
     pub(crate) probing_conflict: bool,
+    pub(crate) source_leaf: Option<catalog::Oid>,
     pub(crate) delete_key: Option<crate::write::PrimaryKeyLookup>,
     pub(crate) writer: &'w mut Writer<'a>,
     view: Option<(&'w [crate::write::ViewCheck], scalar::EvalContext<'w>)>,
@@ -296,11 +297,11 @@ impl<'a> Writer<'a> {
         checks: &'w [crate::write::ViewCheck],
         eval: scalar::EvalContext<'w>,
     ) -> StatementRows<'w, 'a> {
-        StatementRows { writer: self, probing_conflict: false, delete_key: None, view: (!checks.is_empty()).then_some((checks, eval)) }
+        StatementRows { writer: self, probing_conflict: false, source_leaf: None, delete_key: None, view: (!checks.is_empty()).then_some((checks, eval)) }
     }
 
     pub(crate) fn direct(&mut self) -> StatementRows<'_, 'a> {
-        StatementRows { writer: self, probing_conflict: false, delete_key: None, view: None }
+        StatementRows { writer: self, probing_conflict: false, source_leaf: None, delete_key: None, view: None }
     }
 }
 
@@ -476,6 +477,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
         }
         for leaf in storage.leaves() {
+            if self.source_leaf.is_some_and(|id| id != leaf.oid()) { continue; }
             let read = self.writer
                 .engine
                 .read(leaf.leaf()?.base.tablet, snapshot, None)?;

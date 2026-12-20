@@ -514,10 +514,12 @@ impl WritePlan {
             }
         }
         let relation;
+        let mut partitioned = false;
         let (key, nulls_not_distinct, locator) = match &table.handle {
             ModifyTarget::View(_) => (vec![], false, None),
             ModifyTarget::Table(id) => {
                 relation = access.resolve(id)?;
+                partitioned = relation.is_partitioned();
                 if let Some(column) = crate::rows::heap_locator(&relation) {
                     table.catalog.columns.push(column.clone());
                     let mut field = column.clone();
@@ -534,7 +536,7 @@ impl WritePlan {
         let inherited = !family.is_empty();
         if inherited && locator.is_none() { return Err(sql_error::unsupported()); }
         let mut children = Vec::new();
-        let mut plan = Self::projected(access, input, types, key.len(), locator.map(|c| (c, inherited)), returning, write.node.missing_merge_source(), capture, |inputs| {
+        let mut plan = Self::projected(access, input, types, key.len(), locator.map(|c| (c, inherited || partitioned)), returning, write.node.missing_merge_source(), capture, |inputs| {
             let source = crate::WriteSource { node: &mutation, ..write };
             let types = binding::state::Parameters::Prepared(inputs);
             let root = crate::prepare_write(access.resolver()?, source, types, |_, _| Ok(table))?;
@@ -637,9 +639,7 @@ impl WritePlan {
         source.execute(parameters, access, control, eval, |mut batches| {
             while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
                 for row in batch {
-                    let (oid, fields) = row.split_last().ok_or_else(sql_error::invalid_row)?;
-                    let oid = catalog::Oid(oid.as_i64().map_err(scalar::Error::from)?
-                        .ok_or_else(sql_error::invalid_row)? as u32);
+                    let (oid, fields) = crate::write::split_routed_input(&row)?;
                     if merging || seen.insert((oid, row_store::not_distinct_key(&fields[..self.key_width])?)) {
                         routed.entry(oid).or_default().push(fields.to_vec());
                     }
@@ -676,7 +676,7 @@ impl WritePlan {
                     |writer, row| conflict.apply(access, writer, table, row, external, eval, control));
             }
             let width = self.returning.as_ref().map_or(0, |output| output.source_width);
-            if width == 0 {
+            if width == 0 && !(self.key_width > 0 && table.is_partitioned()) {
                 return self.target.execute_batch(writer, table, parameters, eval, control, input.batch);
             }
             self.target.execute_joined(writer, table, parameters, width, eval, control)
@@ -708,11 +708,18 @@ impl WritePlan {
         let mut seen = std::collections::HashSet::new();
         let mut pending = Vec::new();
         let mut changed = 0;
+        let source_oid = |row: &[ScalarValue]| {
+            if self.key_width > 0 && matches!(target, Target::Table(table) if table.is_partitioned()) {
+                Ok(crate::write::split_routed_input(row)?.0)
+            } else {
+                Ok::<_, error::Error>(target.oid())
+            }
+        };
         source.execute(parameters, access, control, eval, |mut batches| {
             while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
                 for row in batch {
                     if self.key_width > 0 {
-                        if merge.is_some() || seen.insert(row_store::not_distinct_key(&row[..self.key_width])?) {
+                        if merge.is_some() || seen.insert((source_oid(&row)?, row_store::not_distinct_key(&row[..self.key_width])?)) {
                             pending.push(row);
                         }
                         continue;
@@ -729,7 +736,7 @@ impl WritePlan {
             Ok(())
         })?;
         for row in pending {
-            changed += MergeRows::apply(merge.as_deref_mut(), target.oid(), &row[..self.key_width], || {
+            changed += MergeRows::apply(merge.as_deref_mut(), source_oid(&row)?, &row[..self.key_width], || {
                 Ok(self.target.affected(apply(&row)?))
             })?;
         }

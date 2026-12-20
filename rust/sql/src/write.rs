@@ -400,11 +400,21 @@ impl<T> CompiledWrite<T> {
         parameters: &[values::ScalarValue], source_width: usize,
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
     ) -> error::Result<(u64, u64)> {
-        if source_width == 0 { return self.execute(writer, storage, parameters, eval, control); }
+        let (leaf, parameters) = if storage.is_partitioned() {
+            let (oid, fields) = split_routed_input(parameters)?;
+            (Some(oid), fields)
+        } else {
+            (None, parameters)
+        };
         let split = parameters.len().checked_sub(source_width).ok_or_else(sql_error::invalid_row)?;
         let (mutation, captured) = parameters.split_at(split);
-        let before = writer.returned.as_ref().ok_or_else(sql_error::invalid_row)?.len();
-        let result = self.execute(writer, storage, mutation, eval, control)?;
+        let before = writer.returned.as_ref().map_or(0, Vec::len);
+        let mut rows = writer.statement(&self.checks, eval);
+        rows.source_leaf = leaf;
+        rows.delete_key = self.delete_key;
+        let result = executor::execute_write_batch(&self.operation, mutation, &mut rows, storage, eval, control,
+            executor::WriteBatch::All, |_, _| Ok(true))?;
+        if captured.is_empty() { return Ok(result); }
         let images = writer.returned.as_mut().ok_or_else(sql_error::invalid_row)?;
         for image in &mut images[before..] {
             let mut values = image.row.values().to_vec();
@@ -429,6 +439,14 @@ impl<T> CompiledWrite<T> {
         rows.delete_key = self.delete_key;
         executor::execute_write_batch(&self.operation, parameters, &mut rows, storage, eval, control, batch, |_, _| Ok(true))
     }
+}
+
+/// The heap locator is local to its source relation. Joined writes on a
+/// family or partition tree carry the source OID after all user inputs.
+pub(crate) fn split_routed_input(row: &[values::ScalarValue]) -> error::Result<(catalog::Oid, &[values::ScalarValue])> {
+    let (oid, fields) = row.split_last().ok_or_else(sql_error::invalid_row)?;
+    let id = oid.as_i64().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+    Ok((catalog::Oid(id.try_into().map_err(|_| sql_error::invalid_row())?), fields))
 }
 
 pub(crate) fn locate_target(name: parser::query::NamedTable<'_>, error: error::Error) -> error::Error {
