@@ -1779,3 +1779,45 @@ func TestSnapshotTransfer(t *testing.T) {
 	}
 	exec(reader, "COMMIT")
 }
+
+func TestPartitionErrorDetails(t *testing.T) {
+	ctx, c := connect(t)
+	run := func(sql string) {
+		t.Helper()
+		if _, err := c.Exec(ctx, sql).ReadAll(); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	check := func(sql, detail string) {
+		t.Helper()
+		run("SAVEPOINT before_insert")
+		_, err := c.Exec(ctx, sql).ReadAll()
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "23514" || pg.Detail != detail {
+			t.Fatalf("%s: wanted 23514 detail %q, got %#v", sql, detail, err)
+		}
+		run("ROLLBACK TO before_insert; RELEASE before_insert")
+	}
+	run("BEGIN")
+	defer func() { _, _ = c.Exec(ctx, "ROLLBACK").ReadAll() }()
+	run("CREATE TABLE slots(k int,bucket int) PARTITION BY LIST ((k+0))")
+	run("CREATE TABLE bands PARTITION OF slots FOR VALUES IN (1) PARTITION BY RANGE(bucket)")
+	run("CREATE ROLE app_writer")
+	run("GRANT INSERT ON slots TO app_writer; GRANT SELECT(k) ON bands TO app_writer")
+	run("SET ROLE app_writer")
+	check("INSERT INTO slots VALUES(1,42)", "")
+	check("INSERT INTO slots VALUES(2,43)", "")
+	run("RESET ROLE; GRANT SELECT(bucket) ON bands TO app_writer; GRANT SELECT(k) ON slots TO app_writer")
+	run("SET ROLE app_writer")
+	check("INSERT INTO slots VALUES(1,42)", "Partition key of the failing row contains (bucket) = (42).")
+	check("INSERT INTO slots VALUES(2,43)", "")
+	run("RESET ROLE; GRANT SELECT ON slots TO app_writer; SET ROLE app_writer")
+	check("INSERT INTO slots VALUES(2,44)", "Partition key of the failing row contains ((k + 0)) = (2).")
+	run("RESET ROLE")
+	run("CREATE TABLE event_log(k int) PARTITION BY LIST(k)")
+	run("CREATE TABLE event_first PARTITION OF event_log FOR VALUES IN (1)")
+	run("CREATE TABLE event_second PARTITION OF event_log FOR VALUES IN (2)")
+	run("CREATE FUNCTION change_key() RETURNS trigger AS $$BEGIN NEW.k := 2; RETURN NEW; END$$ LANGUAGE plpgsql")
+	run("CREATE TRIGGER change_key BEFORE INSERT ON event_first FOR EACH ROW EXECUTE FUNCTION change_key()")
+	check("INSERT INTO event_log VALUES(1)", "Failing row contains (2).")
+}

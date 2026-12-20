@@ -88,15 +88,26 @@ impl Writer<'_> {
         Ok(ScalarValue::bigint(self.sequences.borrow_mut().next(sequence, &self.engine.catalog_transaction(self.tx))?))
     }
 
+    fn route<'r>(&self, table: &'r Relation, row: &[ScalarValue]) -> error::Result<&'r Relation> {
+        table.route(row).map_err(|e| {
+            if let Some(catalog::Error::NoPartition { relation, key, values, .. }) = e.downcast_ref() {
+                let mut report = sql_error::Diagnostic::error(sql_error::SqlState::CHECK_VIOLATION, e.to_string());
+                if self.resolver.can_show_partition_key(*relation).unwrap_or(false) {
+                    report.detail = Some(format!("Partition key of the failing row contains ({key}) = ({values})."));
+                }
+                return report.into();
+            }
+            crate::diagnostic::check_failure(&self.details, self.date_style, e, table, row)
+        })
+    }
+
     // BEFORE INSERT runs before conflict arbitration. Its result is also
     // the EXCLUDED image for DO UPDATE.
     pub(crate) fn before_insert<'a>(
         &mut self, table: &Relation, row: &'a [ScalarValue],
     ) -> error::Result<Option<std::borrow::Cow<'a, [ScalarValue]>>> {
         let leaf = if table.is_partitioned() {
-            table.route(row).map_err(|e| crate::diagnostic::check_failure(
-                &self.details, self.date_style, e, table, row,
-            ))?
+            self.route(table, row)?
         } else { table };
         let candidate = self.before_row(table, leaf, None, Some(row), &[])?;
         // A leaf-local BEFORE trigger cannot redirect an INSERT. Check
@@ -298,8 +309,7 @@ impl StatementRows<'_, '_> {
     pub(crate) fn insert_with_arbiters<'a>(
         &mut self, target: &Relation, row: &'a [ScalarValue], arbiters: Option<&[engine::TabletId]>,
     ) -> error::Result<(bool, std::borrow::Cow<'a, [ScalarValue]>)> {
-        let storage = target.route(row)
-            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, target, row))?;
+        let storage = self.writer.route(target, row)?;
         let normalized = self.writer.normalize(storage.leaf_values(row)?, storage, None)?;
         let inserted = self.insert_normalized(target, storage, &normalized, arbiters)?;
         Ok((inserted, normalized))
@@ -570,8 +580,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         let after = candidate.as_ref();
         let target_columns = assigned;
         let old = before;
-        let dest = storage.route(after)
-            .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, after))?;
+        let dest = self.writer.route(storage, after)?;
         let original = source.leaf_values(before)?;
         let before = original.as_ref();
         let moved = source.oid() != dest.oid();

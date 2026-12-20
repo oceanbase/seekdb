@@ -300,6 +300,7 @@ pub struct PartitionMap {
     pub(crate) slots: Vec<usize>,
     sources: Vec<keys::Source>,
     names: Vec<Option<String>>,
+    relation_oid: Oid,
     relation: String,
     key_label: String,
     pub(crate) types: Vec<Oid>,

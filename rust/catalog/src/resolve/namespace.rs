@@ -356,6 +356,34 @@ impl<'s, 'p> Resolver<'s, 'p> {
         self.attach_policies(table, actor, true)
     }
 
+    /// A failed dispatch may be several levels below the statement
+    /// target. Only grants on that particular relation protect its keys.
+    pub fn can_show_partition_key(self, oid: Oid) -> Result<bool> {
+        use sql_types::postgres::acl::Privileges;
+        let class = self.reader.require::<Class>(oid)?;
+        let actor = self.current_role()?;
+        let ns = self.reader.require::<Namespace>(class.relnamespace)?;
+        let name = class.relname.clone();
+        let relation = ResolvedRelation {
+            class, reader: self.reader, name: TableName { schema: &ns.nspname, table: &name },
+        };
+        if relation.policy_actor(actor, None)?.is_some() {
+            return Ok(false);
+        }
+        let Some(grants) = self.reader.column_grants(&relation.class, actor, Privileges::SELECT, false)? else {
+            return Ok(true);
+        };
+        let partitioned = self.reader.require::<crate::records::Partitioned>(oid)?;
+        for key in partitioned.key_definitions(self.reader)? {
+            let crate::partition::KeyDefinition::Column(num) = key.source else { return Ok(false) };
+            let column = self.reader.require::<Attribute>((i64::from(oid) << 16) | i64::from(num))?;
+            if !grants.allows(column._id.try_into()?, Privileges::SELECT) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub fn secure_write(self, table: Relation, actor: Option<Oid>) -> Result<Relation> {
         self.attach_policies(table, actor, false)
     }

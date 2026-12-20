@@ -283,11 +283,9 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::RenameInheritedColumn(_) | Catalog::RenameColumnOnly(_)
             | Catalog::RenameInheritedConstraint(_) | Catalog::RenameConstraintOnly(_) | Catalog::NonInheritableCheck(_) | Catalog::InheritedConstraint(..) | Catalog::InheritedColumn(_) | Catalog::InvalidColumnDefinition | Catalog::InvalidPartition | Catalog::PartitionKeyChange { .. } => Some(SqlState::INVALID_TABLE_DEFINITION),
             Catalog::PartitionOverlap(_) | Catalog::NotPartitioned(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),
-            Catalog::NoPartition { key, values, .. } => {
-                let mut report = Diagnostic::error(SqlState::CHECK_VIOLATION, catalog.to_string());
-                report.detail = Some(format!("Partition key of the failing row contains ({key}) = ({values})."));
-                return Ok(report);
-            }
+            // Only the writer with the active authorization context may
+            // attach the partition key and values.
+            Catalog::NoPartition { .. } => Some(SqlState::CHECK_VIOLATION),
             Catalog::InvalidCheckData { schema, table, constraint } => {
                 let mut report = Diagnostic::error(SqlState::CHECK_VIOLATION, catalog.to_string());
                 report.schema = Some(schema.clone());

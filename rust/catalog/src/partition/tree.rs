@@ -76,6 +76,7 @@ impl PartitionMap {
             .collect::<Vec<_>>()
             .join(", ");
         Error::NoPartition {
+            relation: self.relation_oid,
             table: self.relation.clone(),
             key: self.key_label.clone(),
             values,

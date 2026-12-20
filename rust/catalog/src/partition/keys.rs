@@ -249,6 +249,7 @@ impl PartitionMap {
         slots.extend(expression_slots);
         slots.sort_unstable();
         Ok(Self {
+            relation_oid: class.oid,
             relation: class.relname.clone(),
             key_label: labels.join(", "),
             strategy: p.strategy()?,

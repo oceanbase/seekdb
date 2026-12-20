@@ -244,7 +244,7 @@ pub enum Error {
     #[error("row violates partition constraint")]
     PartitionViolation,
     #[error("no partition of relation \"{table}\" found for row")]
-    NoPartition { table: String, key: String, values: String },
+    NoPartition { relation: Oid, table: String, key: String, values: String },
     #[error("catalog identifier space exhausted")]
     IdExhausted,
     #[error("schema already exists")]
