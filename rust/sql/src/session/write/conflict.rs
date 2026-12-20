@@ -116,13 +116,33 @@ impl Conflict {
                     node, table.metadata(), table.name.as_bytes(),
                     write.settings.binding(table.schema_name.as_bytes(), false), &lookup,
                 );
-                for name in names {
+                let mut required = Vec::new();
+                for node in names {
+                    let element = node.inference_element().map_err(|message|
+                        Diagnostic::error(SqlState::SYNTAX_ERROR, message).at_offset(node.span().start))?;
+                    let name = element.expression;
+                    let mut require = |key, mut ty: sql_types::SqlType| -> error::Result<()> {
+                        use crate::session::ddl::opclass;
+                        let mut options = catalog::ColumnKey::default();
+                        if let Some(collation) = element.collation {
+                            crate::ddl::resolve_collation(resolver, collation, &mut ty)?;
+                            options.collation = Some(ty.collation_oid());
+                        }
+                        if let Some(class) = &element.class {
+                            let name = opclass::object_name(class)?;
+                            options.opclass = Some(opclass::resolve_class(resolver, catalog::IndexMethod::Btree, ty.oid(), Some(name))?);
+                        }
+                        if options != catalog::ColumnKey::default() { required.push((key, options)); }
+                        Ok(())
+                    };
                     let name = if name.kind() == parser::NodeKind::Ident {
                         name
                     } else if let Some([field]) = name.column_path() {
                         field
                     } else {
                         let expr = bind(name)?;
+                        require(catalog::InferenceKey::Expression(Box::new(expr.clone())),
+                            expr.sql_type().ok_or_else(sql_error::unsupported)?)?;
                         if !expressions.contains(&expr) {
                             expressions.push(expr);
                             syntax.push(name);
@@ -145,6 +165,7 @@ impl Conflict {
                             )
                         })?;
                     let id = source_id(input[slot].id).ok_or_else(sql_error::unsupported)?;
+                    require(catalog::InferenceKey::Column(id), input[slot].column_type.sql_type.clone())?;
                     keys.push(columns.iter().position(|c| c.id == id).ok_or_else(sql_error::invalid_row)?);
                 }
                 keys.sort_unstable();
@@ -186,6 +207,7 @@ impl Conflict {
                             || !resolver.index_keys_match(descriptor.oid, &fields, &expressions)? {
                             continue;
                         }
+                        if !resolver.index_accepts_options(descriptor.oid, &required)? { continue; }
                         if index.predicate.is_some() {
                             if inference.is_none() || resolver.index_predicate(descriptor.oid)? != inference {
                                 continue;

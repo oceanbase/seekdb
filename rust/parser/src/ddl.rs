@@ -1846,6 +1846,23 @@ pub struct IndexColumnSyntax<'a> {
     pub nulls_first: bool,
 }
 
+impl Node {
+    /// Inference elements have index syntax, but describe equality rather
+    /// than ordering, and cannot carry operator class parameters.
+    pub fn inference_element(&self) -> Result<IndexColumnSyntax<'_>, &'static str> {
+        if self.children.iter().any(|n| n.kind == Kind::PgRelationOptions) {
+            return Err("operator class options are not allowed in ON CONFLICT clause");
+        }
+        if index_column_has_direction(self) {
+            return Err("ASC/DESC is not allowed in ON CONFLICT clause");
+        }
+        if self.value != 0 {
+            return Err("NULLS FIRST/LAST is not allowed in ON CONFLICT clause");
+        }
+        Ok(index_key_parts(std::slice::from_ref(self)).next().expect("one inference element"))
+    }
+}
+
 fn index_key_parts(columns: &[Node]) -> impl ExactSizeIterator<Item = IndexColumnSyntax<'_>> {
     columns.iter().map(|column| {
         let expression = index_column_expression(column);

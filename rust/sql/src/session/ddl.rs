@@ -148,7 +148,7 @@ mod rule;
 mod trigger;
 mod block;
 mod cast;
-mod opclass;
+pub(super) mod opclass;
 mod range;
 mod domain;
 mod type_drop;

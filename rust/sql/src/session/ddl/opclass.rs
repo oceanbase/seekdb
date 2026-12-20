@@ -18,14 +18,14 @@ use ddl::DropBehavior;
 use parser::{MemberObject, OperatorClassAction, OperatorClassSyntax, TableNameSyntax};
 use sql_error::{Diagnostic, SqlState};
 
-pub(super) fn object_name<'a>(syntax: &TableNameSyntax<'a>) -> error::Result<TableName<'a>> {
+pub(in crate::session) fn object_name<'a>(syntax: &TableNameSyntax<'a>) -> error::Result<TableName<'a>> {
     table_name(crate::TableReference {
         name: syntax.table.as_text(),
         schema: syntax.schema.map(parser::Node::as_text),
     })
 }
 
-pub(super) fn resolve_class(
+pub(in crate::session) fn resolve_class(
     resolver: Resolver<'_, '_>,
     access: catalog::IndexMethod,
     ty: sql_types::postgres::Oid,

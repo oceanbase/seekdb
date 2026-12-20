@@ -2986,9 +2986,22 @@ peg::parser! {
             / read_access()
         rule index_method() -> Node = kw("using") value:(kw("btree") { Node::missing() } / kw("hash") { Node::new(Kind::UsingHash,vec![]) }) { value }
         rule conflict_key() -> Node
-            = &(ident() "(" _) value:atom(0) { value }
-            / "(" _ value:expr(0) ")" _ { value }
-            / name:ident() { Node::name(name) }
+            = start:position!() expression:(
+                &(ident() "(" _) value:atom(0) { value }
+                / "(" _ value:expr(0) ")" _ { value }
+                / name:ident() { Node::name(name) })
+              collation:(kw("collate") value:expression_collation() { value.with_kind(Kind::Collation) })?
+              class:(!(kw("asc") / kw("desc") / kw("nulls")) name:relation_name() {? Node::relation(name) })?
+              options:(enabled(class.is_some()) "(" _ (pg_relation_option() ++ ("," _)) ")" _)?
+              direction:(kw("asc") { Kind::Asc } / kw("desc") { Kind::Desc })?
+              nulls:(kw("nulls") (kw("first") / kw("last")))?
+              end:position!() {
+                let mut parts = vec![expression, Node::missing(), Node::optional(direction.map(|kind| Node::new(kind, vec![])))];
+                parts.extend(class);
+                parts.extend(collation);
+                if options.is_some() { parts.push(Node::new(Kind::PgRelationOptions, vec![])); }
+                Node::new(Kind::IndexColumn, parts).at(start,end).value(nulls.is_some().into())
+            }
         rule index_column(fulltext: bool, allow_opclass: bool) -> Node = value:(
                 enabled(mode.postgres && allow_opclass) &(ident() "(" _) start:position!() value:atom(0) end:position!() &kw("collate") { (value.at(start,end),Node::missing()) }
                 / &(ident() "(" _ ![b'0'..=b'9']) start:position!() value:expr(0) end:position!() { (value.at(start,end),Node::missing()) }

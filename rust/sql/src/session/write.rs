@@ -519,8 +519,11 @@ impl WritePlan {
         self.returning.as_ref().map_or(&[], |r| &r.output)
     }
 
-    pub(super) fn conflict_terms(&self) -> Option<(&[engine::TabletId], bool, &[query::Predicate])> {
-        self.conflict.as_ref().map(|c| (c.arbiters.as_slice(), c.select_lock.is_some(), c.conditions.as_slice()))
+    pub(super) fn conflict_terms(&self) -> Option<(&[engine::TabletId], &'static str, &[query::Predicate])> {
+        let conflict = self.conflict.as_ref()?;
+        let action = if conflict.select_lock.is_some() { "SELECT" }
+            else if conflict.update.is_some() { "UPDATE" } else { "NOTHING" };
+        Some((&conflict.arbiters, action, &conflict.conditions))
     }
 
     pub(super) fn compile(

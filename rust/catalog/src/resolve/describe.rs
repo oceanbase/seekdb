@@ -657,6 +657,43 @@ impl Resolver<'_, '_> {
         })
     }
 
+    pub fn index_accepts_options(
+        self, oid: Oid, required: &[(crate::InferenceKey, crate::ColumnKey)],
+    ) -> Result<bool> {
+        use crate::{IndexPart, InferenceKey};
+        if required.is_empty() { return Ok(true); }
+        let index = self.reader.require::<IndexEntry>(oid)?;
+        let parts = self.reader.index_parts(&index)?.parts;
+        let members: Vec<_> = parts.iter().zip(index.indcollation.split_whitespace())
+            .zip(index.indclass.split_whitespace()).collect();
+        for (key, options) in required {
+            let mut found = false;
+            for ((part, collation), class) in &members {
+                let same = match (key, part) {
+                    (InferenceKey::Column(id), IndexPart::Column(column, _)) => id == column,
+                    (InferenceKey::Expression(expr), IndexPart::Expression(column, _)) => **expr == column.value,
+                    _ => false,
+                };
+                if !same { continue; }
+                let parse = |value: &str| value.parse().map(Oid).map_err(|_| Error::InvalidCatalog);
+                if let Some(oid) = options.collation {
+                    if oid != parse(collation)? { continue; }
+                }
+                if let Some(oid) = options.opclass {
+                    let expected = self.reader.require::<OperatorClass>(oid)?;
+                    let actual = self.reader.require::<OperatorClass>(parse(class)?)?;
+                    if actual.opcfamily != expected.opcfamily || actual.opcintype != expected.opcintype {
+                        continue;
+                    }
+                }
+                found = true;
+                break;
+            }
+            if !found { return Ok(false); }
+        }
+        Ok(true)
+    }
+
     /// ON CONFLICT infers an index by the set of key attributes and bound
     /// expressions. Sort directions, repetitions and included columns do not
     /// identify a different set of uniqueness keys.

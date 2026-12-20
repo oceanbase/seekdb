@@ -375,14 +375,10 @@ fn conflict(
     table: &Relation,
     root: &mut Tree,
 ) -> Result<()> {
-    let Some((indexes, select, predicates)) = plan.conflict_terms() else {
+    let Some((indexes, action, predicates)) = plan.conflict_terms() else {
         return Ok(());
     };
-    root.detail(if select {
-        "Conflict Resolution: SELECT"
-    } else {
-        "Conflict Resolution: UPDATE"
-    });
+    root.detail(format!("Conflict Resolution: {action}"));
     let arbiters = table
         .indexes()
         .iter()

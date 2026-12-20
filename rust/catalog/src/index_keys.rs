@@ -28,6 +28,13 @@ pub struct ColumnKey {
     pub opclass: Option<Oid>,
 }
 
+/// An explicit inference constraint applies to a single index member.
+/// Multiple occurrences of the same key can specify different constraints.
+pub enum InferenceKey {
+    Column(u64),
+    Expression(Box<query::Expr>),
+}
+
 #[derive(Clone, PartialEq)]
 pub enum IndexPart {
     Column(u64, ColumnKey),
