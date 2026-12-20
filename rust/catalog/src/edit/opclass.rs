@@ -234,6 +234,14 @@ impl CatalogEdit<'_> {
                 if !valid || !def.method.accepts_support(input, &function) {
                     return Err(Error::UnsupportedConstraint);
                 }
+                // Partition routing can run bound expressions without an
+                // interpreter, but cannot enter a procedural block.
+                if function.prolang == Proc::PLPGSQL {
+                    let routine = w.read.resolver().load_function(function)?;
+                    if !routine.notices.is_empty() || !matches!(routine.body, query::FunctionBody::Expression(_)) {
+                        return Err(Error::UnsupportedConstraint);
+                    }
+                }
                 Some((id, def.method.partition_support(input).0))
             }
         } else if def.method == IndexMethod::Hash {

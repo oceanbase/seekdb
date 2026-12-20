@@ -331,7 +331,9 @@ impl IndexMethod {
 
     pub(crate) fn accepts_support(self, input: Oid, function: &Proc) -> bool {
         let (_, arguments, result) = self.partition_support(input);
-        (function.prolang == Proc::SQL || Self::native_integer_order(function.oid) || Self::native_array_order(input, function)) && function.proargtypes == argument_vector(&arguments)
+        (matches!(function.prolang, Proc::SQL | Proc::PLPGSQL)
+            || Self::native_integer_order(function.oid) || Self::native_array_order(input, function))
+            && function.proargtypes == argument_vector(&arguments)
             && function.prorettype == result && function.proretset == 0
     }
 

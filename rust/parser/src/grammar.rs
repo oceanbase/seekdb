@@ -3420,11 +3420,16 @@ peg::parser! {
         rule function_strictness() -> bool
             = (kw("strict") / kw("returns") kw("null") kw("on") kw("null") kw("input")) { true }
             / kw("called") kw("on") kw("null") kw("input") { false }
+        rule language_name(word: &'static str) -> ()
+            = kw(word)
+            / enabled(mode.postgres) name:string() {?
+                if name.as_text() == word.as_bytes() { Ok(()) } else { Err("language name") }
+            }
         rule sql_function_option() -> (u8, Option<Node>)
-            = kw("language") kw("sql") { (0,None) }
-            / kw("language") kw("plpgsql") { (5,None) }
-            / kw("language") kw("internal") { (9,None) }
-            / kw("language") kw("c") { (10,None) }
+            = kw("language") language_name("sql") { (0,None) }
+            / kw("language") language_name("plpgsql") { (5,None) }
+            / kw("language") language_name("internal") { (9,None) }
+            / kw("language") language_name("c") { (10,None) }
             / kw("as") body:sql_body() symbol:("," _ s:sql_body() { s })? {
                 let mut body = body;
                 body.children.extend(symbol);
@@ -3770,14 +3775,14 @@ peg::parser! {
             / enabled(mode.postgres) kw("drop") kw("rule") optional:if_exists()? name:ident() kw("on") view:relation_name() {?
                 Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?]).text(name.text).value(u64::from(optional.is_some()) << 1))
             }
-            / enabled(mode.postgres) kw("do") (kw("language") kw("plpgsql"))? body:sql_body() {
+            / enabled(mode.postgres) kw("do") (kw("language") language_name("plpgsql"))? body:sql_body() {
                 body.with_kind(Kind::PgDo)
             }
             / view_definition()
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("function")
                 name:relation_name() "(" _ ")" _ kw("returns") kw("trigger")
                 options:(
-                    kw("language") native:(kw("plpgsql") { false } / kw("c") { true }) { (Some(native), None, None) }
+                    kw("language") native:(language_name("plpgsql") { false } / language_name("c") { true }) { (Some(native), None, None) }
                     / kw("as") source:sql_body() symbol:("," _ s:sql_body() { s })? { (None, Some((source, symbol)), None) }
                     / value:trigger_security() { (None, None, Some(value)) }
                 )+ {?
@@ -3996,8 +4001,8 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("procedure") name:relation_name()
               "(" _ args:(input_parameter() ** ("," _)) ")" _
-              body:(kw("as") body:sql_body() kw("language") kw("plpgsql") { body }
-                  / kw("language") kw("plpgsql") kw("as") body:sql_body() { body }) {?
+              body:(kw("as") body:sql_body() kw("language") language_name("plpgsql") { body }
+                  / kw("language") language_name("plpgsql") kw("as") body:sql_body() { body }) {?
                 Ok(Node::new(Kind::CreateSqlFunction, vec![Node::relation(name)?, Node::new(Kind::ExprList,args),
                     Node::missing(), body]).value(16 | (u64::from(replace.is_some()) << 6)).text("procedure".into()))
             }
@@ -4902,7 +4907,7 @@ peg::parser! {
         }
         rule routine_characteristic(alter: bool) -> Node
             = kw("comment") value:string() { value.with_kind(Kind::ColumnComment) }
-            / kw("language") kw("sql") { Node::missing() }
+            / kw("language") language_name("sql") { Node::missing() }
             / enabled(!alter) kw("not") kw("deterministic") { Node::missing() }
             / enabled(!alter) kw("deterministic") { Node::new(Kind::Deterministic,vec![]) }
             / value:(kw("contains") kw("sql") { 0 } / kw("no") kw("sql") { 1 }
