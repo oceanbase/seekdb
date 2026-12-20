@@ -24,6 +24,11 @@ pub(in super::super) struct Labels {
     conditions: Vec<[String; 2]>,
     having: Option<String>,
     aggregate: bool,
+    derived: Option<Vec<String>>,
+    outputs: Vec<String>,
+    targets: Vec<String>,
+    index_condition: Option<String>,
+    verbose: bool,
 }
 
 // A stored full scan opens one sequential cursor for each selected leaf.
@@ -59,12 +64,18 @@ fn scan(
 }
 
 impl Labels {
-    pub(super) fn capture(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+    pub(super) fn capture(
+        resolver: catalog::Resolver<'_, '_>,
+        q: &Query<'_>,
+        verbose: bool,
+    ) -> Option<Self> {
         let group = q.grouping.as_ref()?;
         if group.keys.is_empty()
             || (group.keys.len() < 2 && q.having.is_empty())
             || !group.sets.is_empty()
-            || !q.filter.is_empty()
+            || (verbose && q.filter.is_empty())
+            || (!q.filter.is_empty()
+                && (q.filter.len() != 1 || q.relations.len() != 1 || !q.having.is_empty()))
             || q.having.len() > 1
             || (q.relations.len() > 1 && (!q.having.is_empty() || !q.order.is_empty()))
             || q.options.distinct
@@ -73,11 +84,25 @@ impl Labels {
         {
             return None;
         }
-        let ranges = q
-            .relations
-            .iter()
-            .map(Range::new)
-            .collect::<Option<Vec<_>>>()?;
+        let (ranges, derived) = match q.relations.as_slice() {
+            [query::RangeTableEntry::Derived { query: child, .. }]
+                if child.filter.is_empty() && q.filter.is_empty() =>
+            {
+                let [entry] = child.relations.as_slice() else {
+                    return None;
+                };
+                let names = child
+                    .projection
+                    .iter()
+                    .map(|t| resolver.plan_term(None, child, &t.expression, true).ok())
+                    .collect::<Option<Vec<_>>>()?;
+                (vec![Range::new(entry)?], Some(names))
+            }
+            entries => (
+                entries.iter().map(Range::new).collect::<Option<Vec<_>>>()?,
+                None,
+            ),
+        };
         let term = |expr: &Expr, qualified| resolver.plan_term(None, q, expr, qualified).ok();
         let keys = group
             .keys
@@ -90,7 +115,12 @@ impl Labels {
                 if !matches!(expr, Expr::Column(_)) {
                     return None;
                 }
-                Some((term(expr, false)?, term(expr, true)?))
+                let name = if derived.is_some() {
+                    resolver.expanded_plan_term(q, expr, true).ok()?
+                } else {
+                    term(expr, false)?
+                };
+                Some((name, term(expr, true)?))
             })
             .collect::<Option<_>>()?;
         let mut conditions = Vec::new();
@@ -150,7 +180,66 @@ impl Labels {
             Some(p) => Some(super::super::filter(resolver, q, &ranges[0].alias, p).ok()?),
             None => None,
         };
+        let index_condition = match q.filter.as_slice() {
+            [] => None,
+            [Predicate::Compare {
+                left,
+                operator,
+                right,
+                ..
+            }] if codegen::key_comparison(*operator) == Some(query::Comparison::Lt) => Some(
+                format!("({} < {})", term(left, verbose)?, term(right, verbose)?),
+            ),
+            _ => return None,
+        };
+        let mut targets = Vec::new();
+        let mut outputs = Vec::new();
+        if verbose || !q.order.is_empty() {
+            for t in &q.projection {
+                targets.push(term(&t.expression, false)?);
+                if verbose {
+                    let mut push = |e: &Expr| -> Option<()> {
+                        if matches!(e, Expr::Column(_)) {
+                            let name = term(e, false)?;
+                            if !outputs.contains(&name) {
+                                outputs.push(name);
+                            }
+                        }
+                        Some(())
+                    };
+                    match &t.expression {
+                        Expr::Aggregate(a) if a.filter.is_none() && a.order.is_empty() => {
+                            for arg in &a.arguments {
+                                push(arg)?;
+                            }
+                        }
+                        e => push(e)?,
+                    }
+                }
+            }
+            let mut hidden = Vec::new();
+            for k in &q.order {
+                let e = &k.expression;
+                if !matches!(e, Expr::OutputRef { .. })
+                    && !q.projection.iter().any(|t| t.expression == *e)
+                    && !hidden.contains(&e)
+                {
+                    hidden.push(e);
+                    let label = term(e, false)?;
+                    targets.push(if matches!(e, Expr::Call { .. }) {
+                        format!("({label})")
+                    } else {
+                        label
+                    });
+                }
+            }
+        }
         Some(Self {
+            targets,
+            outputs,
+            verbose,
+            index_condition,
+            derived,
             ranges,
             keys,
             conditions,
@@ -163,10 +252,38 @@ impl Labels {
     }
 
     pub(super) fn render(&self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
-        if self.ranges.len() == 1
-            && (self.having.is_some() || matches!(node, Node::Aggregate { hashed: false, .. }))
-        {
-            return self.group_scan(access, node);
+        if self.ranges.len() == 1 {
+            let mut root = node;
+            while let Node::Projection { input, .. } = root {
+                root = input;
+            }
+            if let Node::Sort {
+                input,
+                keys,
+                presorted: 0,
+                ..
+            } = root
+            {
+                let mut child = &**input;
+                while let Node::Projection { input, .. } = child {
+                    child = input;
+                }
+                let mut lines = self.group_scan(access, child)?;
+                let first = lines.first_mut()?;
+                *first = format!("->  {first}");
+                let labels = super::ordered::Labels::keys(&self.targets, keys)?;
+                let mut result = vec!["Sort".to_owned(), format!("  Sort Key: {labels}")];
+                for (i, line) in lines.iter().enumerate() {
+                    result.push(format!("{}{line}", if i == 0 { "  " } else { "      " }));
+                }
+                return Some(result);
+            }
+            if self.having.is_some() || matches!(root, Node::Aggregate { hashed: false, .. }) {
+                return self.group_scan(access, root);
+            }
+            if self.index_condition.is_some() || self.derived.is_some() {
+                return None;
+            }
         }
         let Node::Aggregate {
             hashed: true,
@@ -307,7 +424,20 @@ impl Labels {
             "Group"
         };
         let mut lines = vec![kind.to_string()];
-        let names = self.keys.iter().map(|p| p.0.clone()).collect::<Vec<_>>();
+        if self.verbose {
+            lines.push(format!("  Output: {}", self.targets.join(", ")));
+        }
+        let names = self
+            .keys
+            .iter()
+            .map(|p| {
+                if self.verbose {
+                    p.1.clone()
+                } else {
+                    p.0.clone()
+                }
+            })
+            .collect::<Vec<_>>();
         let pushed = filter.is_none() && self.having.is_some();
         if !pushed {
             let labels = keys
@@ -319,7 +449,14 @@ impl Labels {
         if let Some(label) = filter {
             lines.push(format!("  Filter: {label}"));
         }
-        let (mut scan, pad) = match &**input {
+        let mut source = &**input;
+        if self.derived.is_some() {
+            while let Node::Projection { input, .. } = source {
+                source = input;
+            }
+        }
+        let names = self.derived.as_ref().unwrap_or(&names);
+        let (mut scan, pad) = match source {
             Node::Sort {
                 input,
                 keys,
@@ -358,8 +495,22 @@ impl Labels {
             }
             scan = input;
         }
-        let name = self.ranges[0].path(access, scan, false)?;
+        if self.index_condition.is_some()
+            && !matches!(scan, Node::Scan {
+            access: plan::ScanAccess::Secondary { key: plan::IndexSearch::Tuple(t), .. }, ..
+        } if t.comparison == query::Comparison::Lt)
+        {
+            return None;
+        }
+        let name =
+            self.ranges[0].scan_path(access, scan, self.verbose, self.index_condition.is_some())?;
         lines.push(format!("{pad}->  {name}"));
+        if self.verbose {
+            lines.push(format!("{pad}      Output: {}", self.outputs.join(", ")));
+        }
+        if let Some(cond) = &self.index_condition {
+            lines.push(format!("{pad}      Index Cond: {cond}"));
+        }
         if pushed {
             lines.push(format!("{pad}      Filter: {}", self.having.as_ref()?));
         }

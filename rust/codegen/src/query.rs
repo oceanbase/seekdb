@@ -1346,6 +1346,7 @@ fn generate_input<'sql, C: PlanCatalog>(
 /// cannot be moved in front of any remaining group key.
 fn ordered_subquery(node: &mut LogicalPlan<'_>, spec: &mut ProjectionSpec<'_>) {
     use query::{ColumnRef, Expr};
+    grouping::derived_path(node, spec);
     if spec.distinct_on == 0 || !spec.filter.is_empty() || !spec.group_keys.is_empty()
         || !spec.group_sets.is_empty() || !spec.having.is_empty() { return; }
     let LogicalPlan::Inline { input, lateral: false, .. } = node else { return };
@@ -1455,6 +1456,11 @@ fn scan<C: PlanCatalog>(
             }
         }
     }
+    if hint.is_none() && !parallel && !catalog.hash_aggregation_enabled() && catalog.index_scans_enabled() {
+        if let Some(path) = grouping::indexed_path(&input.handle, source, catalog, spec)? {
+            return Ok(path);
+        }
+    }
     // A covering index ordered by the entire group key can feed the
     // streaming aggregate and also satisfy the final ordering.
     if hint.is_none() && !parallel && spec.filter.is_empty() && spec.lock.is_none()
@@ -1547,7 +1553,7 @@ fn scan<C: PlanCatalog>(
         }).collect::<Option<Vec<_>>>();
         if let (Some(keys), Some(projected)) = (keys, projected) {
             if let Some(path) = catalog.distinct_index(&input.handle, &keys, &projected)?
-                .filter(|path| spec.distinct || path.positions.iter().copied().eq(0..keys.len()))
+                .filter(|path| spec.distinct || path.positions.iter().copied().eq(0..path.positions.len()))
             {
                 let storage = path.storage;
                 spec.input_order = path.positions;

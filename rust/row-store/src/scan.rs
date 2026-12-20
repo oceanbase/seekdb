@@ -239,6 +239,20 @@ pub fn tuple_range<R: RowRead>(
     lower: Option<&[ScalarValue]>,
     upper: Option<&[ScalarValue]>,
 ) -> Result<R::Rows, Error> {
+    scan_prefixes(read, lower, upper, true)
+}
+
+/// Stop before all entries whose leading components match the upper bound.
+pub fn tuple_before<R: RowRead>(read: &R, upper: &[ScalarValue]) -> Result<R::Rows, Error> {
+    scan_prefixes(read, None, Some(upper), false)
+}
+
+fn scan_prefixes<R: RowRead>(
+    read: &R,
+    lower: Option<&[ScalarValue]>,
+    upper: Option<&[ScalarValue]>,
+    inclusive: bool,
+) -> Result<R::Rows, Error> {
     fn prefix(values: &[ScalarValue]) -> Result<Vec<u8>, Error> {
         let mut bytes = Vec::new();
         for value in values {
@@ -248,7 +262,7 @@ pub fn tuple_range<R: RowRead>(
     }
     let start = lower.map(prefix).transpose()?;
     let mut end = upper.map(prefix).transpose()?;
-    if let Some(bytes) = &mut end {
+    if let Some(bytes) = end.as_mut().filter(|_| inclusive) {
         while bytes.last() == Some(&255) { bytes.pop(); }
         *bytes.last_mut().ok_or(Error::InvalidRow)? += 1;
     }

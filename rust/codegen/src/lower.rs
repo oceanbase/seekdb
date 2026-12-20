@@ -55,6 +55,9 @@ pub(super) struct ProjectionSpec<'sql> {
     pub having: Vec<Predicate>,
     pub group_keys: Vec<SortKey>,
     pub dependent_keys: Vec<usize>,
+    /// Ordered input expressions, including any keys following GROUP BY.
+    pub group_path: Vec<Expr>,
+    pub group_sequence: Vec<usize>,
     pub fixed_group: bool,
     pub hash_record: bool,
     pub group_sets: Vec<Vec<usize>>,
@@ -1214,6 +1217,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
         }
         window_plans.push((rows, expressions, outputs, partition, peers, keys, frame));
     }
+    // Reorder comparisons only. Aggregate arguments and output references
+    // still address the original projection slots.
+    let path = &query.group_path;
+    if !query.group_sequence.is_empty() {
+        group_keys = query.group_sequence.iter().map(|&i| group_keys[i]).collect();
+    } else if !path.is_empty() {
+        group_keys.sort_by_key(|key| path.iter().position(|e| e == slot_expressions[key.slot.0]).unwrap_or(usize::MAX));
+    }
     let mut group_order = group_keys.clone();
     // Sort within each group so DISTINCT needs just the previous value,
     // leaving the full stream intact for ordinary aggregates.
@@ -1248,6 +1259,10 @@ pub(super) fn project_with_probes<'sql, T, I>(
         };
         group_order.push(PhysicalSortKey { comparison: key.comparison, slot, descending: key.descending, nulls_first: key.nulls_first });
     }
+    let group_presorted = group_order.iter().zip(path).take_while(|(key, expr)| {
+        !key.descending && !key.nulls_first && key.comparison == Default::default()
+            && slot_expressions.get(key.slot.0).is_some_and(|e| e == expr)
+    }).count();
     let mut root = input;
     if !filter.is_empty() {
         root = PhysicalNode::Filter { input: Box::new(root), predicates: filter };
@@ -1311,8 +1326,9 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 order.extend_from_slice(&group_order[group_keys.len()..]);
                 sets.push(executor::plan::GroupingSet { order, key_count: members.len() });
             }
-            let ordered_groups = !group_keys.is_empty() && (query.fixed_group || query.input_order.len() == group_keys.len())
-                && group_order.len() == group_keys.len();
+            let ordered_groups = !group_keys.is_empty() && (
+                group_presorted == group_order.len() || ((query.fixed_group || query.input_order.len() == group_keys.len())
+                    && group_order.len() == group_keys.len()));
             let hashed = query.hash_group && !ordered_groups && sets.is_empty()
                 && !group_keys.is_empty() && group_order.len() == group_keys.len()
                 && group_keys.iter().all(|k| input_layout.column(k.slot.0)
@@ -1332,12 +1348,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 }
                 group_keys.retain(|key| !query.dependent_keys.contains(&key.slot.0));
             }
+            let mut presorted = group_presorted;
             if !hashed && !ordered_groups && sets.is_empty() && !query.distinct && post_group.is_none()
                 && !expand && window_plans.is_empty() && group_order.len() == group_keys.len()
                 && !group_keys.is_empty() && !query.group_keys.is_empty()
             {
                 if let Some(keys) = ordering.as_deref() {
                     if let Some(order) = aggregate_order::group_prefix(&group_keys, keys, &aggregates) {
+                        presorted = matching_order(&group_order[..presorted], &order);
                         group_order = order.clone();
                         group_keys = order;
                         ordering = None;
@@ -1346,7 +1364,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
             if !hashed && sets.is_empty() && !group_order.is_empty() && !ordered_groups {
                 root = PhysicalNode::Sort {
-                    presorted: 0, window_order: false,
+                    presorted, window_order: false,
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
                     keys: group_order,

@@ -530,13 +530,15 @@ impl<'tx> IndexReader for Access<'tx> {
             IndexEncoding::Signed if key.bound.is_empty() =>
                 row_store::tuple_range(index, None, None)?,
             IndexEncoding::TextRange => row_store::tuple_range(index, None, None)?,
+            IndexEncoding::Tuple if key.comparison == Comparison::Lt && !key.bitmap =>
+                row_store::tuple_before(index, &key.bound)?,
             IndexEncoding::Tuple | IndexEncoding::JsonbOps | IndexEncoding::JsonbPath | IndexEncoding::Trigram
             | IndexEncoding::IntArray | IndexEncoding::TextPrefix => row_store::tuple_range(index, lower, upper)?,
             _ => return Err(sql_error::invalid_row()),
         };
         // A subplan can request all system columns. Fetch its writers in
         // index order because a locator bitmap destroys the requested order.
-        if key.heap.is_some() || (need_xid && key.bound.is_empty()) {
+        if key.heap.is_some() || (need_xid && !key.bitmap) {
             let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
             return Ok(Box::new(rows.map(move |row| {
                 let id = row_store::LocatorBitmap::locator(&row?.1)?;
@@ -584,7 +586,7 @@ impl<'tx> IndexReader for Access<'tx> {
                 finish(values, None)
             })));
         }
-        let covering = if key.bound.is_empty() {
+        let covering = if key.bound.is_empty() || key.comparison == Comparison::Lt {
             target.projected_key(table.codec(), &[])
         } else {
             target.covering_key(table.codec())

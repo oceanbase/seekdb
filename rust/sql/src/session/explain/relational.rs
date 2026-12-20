@@ -243,10 +243,8 @@ impl Terms {
         if let Some(labels) = group_probe::Labels::capture(resolver, q, verbose) {
             return Some(Self::GroupProbe(labels));
         }
-        if !verbose {
-            if let Some(labels) = group_keys::Labels::capture(resolver, q) {
-                return Some(Self::GroupKeys(labels));
-            }
+        if let Some(labels) = group_keys::Labels::capture(resolver, q, verbose) {
+            return Some(Self::GroupKeys(labels));
         }
         if let Some(labels) = group_join::Labels::capture(resolver, q, verbose) {
             return Some(Self::GroupedJoin(labels));

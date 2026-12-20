@@ -22,7 +22,7 @@ mod scan;
 
 pub use mutations::RowWriter;
 pub use row_format::{row_key, like_trigram, set_missing_value, equality_key, integer_array, integer_array_key, not_distinct_key, KeyOrder, KeyPart, RecordKey, UniqueProbe, RowCall, RowExpression, RowTransform, key, Error, IndexEncoding, IndexTarget, LeafStorage, RowCodec};
-pub use scan::{signed_endpoint, name_range, range_bitmap, tuple_range, LocatorBitmap, scan, scan_projected, lookup, signed_range, IndexCursor, RowCursor};
+pub use scan::{signed_endpoint, name_range, range_bitmap, tuple_before, tuple_range, LocatorBitmap, scan, scan_projected, lookup, signed_range, IndexCursor, RowCursor};
 
 /// A statement's read handles for a referenced unique key. Each target can
 /// use a different local index and column order.

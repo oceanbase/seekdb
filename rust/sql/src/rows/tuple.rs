@@ -95,17 +95,24 @@ pub(super) fn ordered_index(
                 }));
             }
         }
-        let Some(key) = target.projected_key(codec, required) else { continue };
+        let (key, fetch_heap) = match target.projected_key(codec, required) {
+            Some(key) => (key, false),
+            None if prefer_index => {
+                let Some(key) = target.projected_key(codec, &[]) else { continue };
+                (key, true)
+            }
+            None => continue,
+        };
         let mut permutation = Vec::new();
         for &slot in key.slots().iter().take(keys.len()) {
             let Some(pos) = keys.iter().position(|&id| id == codec.columns()[slot].id) else { break };
             if permutation.contains(&pos) { break; }
             permutation.push(pos);
         }
-        let path = codegen::OrderedIndex { storage: index.oid, positions: permutation, fetch_heap: false };
-        if path.positions.len() == keys.len() { return Ok(Some(path)); }
+        let path = codegen::OrderedIndex { storage: index.oid, positions: permutation, fetch_heap };
+        if !fetch_heap && path.positions.len() == keys.len() { return Ok(Some(path)); }
         if prefer_index && !path.positions.is_empty() && partial.as_ref()
-            .is_none_or(|prev| prev.positions.len() < path.positions.len())
+            .is_none_or(|prev| (prev.positions.len(), !prev.fetch_heap) < (path.positions.len(), !path.fetch_heap))
         {
             partial = Some(path);
         }
