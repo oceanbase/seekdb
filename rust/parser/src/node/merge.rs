@@ -49,18 +49,109 @@ impl Node {
         let (action, _) = self.merge_actions()?;
         let source = if action.kind == Kind::Merge {
             let read = action.children.first()?.children.first()?;
-            let from = read.children.iter().find(|node| node.kind == Kind::FromList)?;
+            let from = read
+                .children
+                .iter()
+                .find(|node| node.kind == Kind::FromList)?;
             let join = from.children.first()?;
-            if join.kind != Kind::JoinedTable { return None; }
+            if join.kind != Kind::JoinedTable {
+                return None;
+            }
             crate::query::join_left(join)
         } else {
             action.write_sources().first()?
         };
-        if source.kind != Kind::JoinedTable { return None; }
+        if source.kind != Kind::JoinedTable {
+            return None;
+        }
         let mut read = Box::<Select>::default();
         read.from = vec![source.copy_subtree()];
         read.projection = vec![Self::projection(Self::new(Kind::Star, vec![]), None)];
         Self::select(read).ok()
+    }
+
+    /// Pull an extra scalar projection through a simple FROM subquery.
+    /// The caller checks volatility on the original bound expressions.
+    /// Require the same range name and qualified references, so copying
+    /// into a deeper, table-free SELECT cannot capture a different column.
+    pub fn inline_source_scalar(&self) -> Option<Self> {
+        let [_, source] = self.as_query()?.sources() else {
+            return None;
+        };
+        let derived = source.as_derived_table()?;
+        let alias = derived.alias?.as_text();
+        let query = derived.query.as_query()?;
+        if derived.lateral
+            || derived.joined
+            || derived.snapshot.is_some()
+            || !derived.columns.is_empty()
+            || !query.has_only_projection_source_filter()
+            || query.filter().is_some()
+        {
+            return None;
+        }
+        let [base] = query.sources() else { return None };
+        let table = base.as_named_table()?;
+        if table.alias.unwrap_or(table.name).as_text() != alias {
+            return None;
+        }
+        let mut output = query.projections();
+        if output.next()?.expression().as_node().kind != Kind::Star {
+            return None;
+        }
+        let extra = output.next()?;
+        if output.next().is_some() {
+            return None;
+        }
+        let name = extra.alias()?.as_text();
+        let scalar = extra.expression().as_node();
+        scalar.scalar_query()?;
+        if self.depth.saturating_add(scalar.depth) >= super::MAX_DEPTH {
+            return None;
+        }
+        // Disallow references that could acquire a new outer binding
+        // visible only after the target and source are in a common scope.
+        let mut check = vec![scalar];
+        while let Some(n) = check.pop() {
+            if n.kind == Kind::Column && n.column_path().is_some_and(|path| path.len() != 2) {
+                return None;
+            }
+            check.extend(&n.children);
+        }
+        let mut result = self.copy_subtree();
+        let mut pending = Vec::new();
+        for node in &mut result.children {
+            if node.kind == Kind::FromList {
+                node.children[1] = base.copy_subtree();
+            } else {
+                pending.push(node);
+            }
+        }
+        let mut replaced = false;
+        while let Some(n) = pending.pop() {
+            if n.kind == Kind::FromList {
+                return None;
+            }
+            if n.kind == Kind::Column {
+                let [range, field] = n.column_path()? else {
+                    return None;
+                };
+                if range.as_text() == alias && field.as_text() == name {
+                    *n = scalar.copy_subtree();
+                    replaced = true;
+                }
+            } else {
+                pending.extend(&mut n.children);
+            }
+        }
+        replaced.then_some(result)
+    }
+
+    /// The action SELECT combines ON and WHEN into one filter. Track
+    /// the boundary when attributing scalar probes to their consumers.
+    pub fn merge_on_terms(&self) -> usize {
+        self.merge_scope()
+            .map_or(0, |scope| (scope.value >> 3) as usize)
     }
 
     pub fn simple_merge_equality(&self) -> bool {
@@ -188,6 +279,16 @@ impl Node {
             labels.into_iter().map(Self::copy_subtree).collect(),
         )
         .value(output.is_some().into());
+        let mut conjuncts = vec![&predicate];
+        while let Some(term) = conjuncts.pop() {
+            if let Some((super::ast::BinaryOperator::LogicalAnd, left, right)) =
+                term.binary_expression()
+            {
+                conjuncts.extend([left, right]);
+            } else {
+                scope.value += 1 << 3;
+            }
+        }
         if matches!(predicate.binary_expression(), Some((super::ast::BinaryOperator::Equal, l, r))
             if l.column_path().is_some() && r.column_path().is_some())
             && !branches

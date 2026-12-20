@@ -52,12 +52,12 @@ impl WritePlan {
                 node.kind(),
                 parser::NodeKind::Update | parser::NodeKind::Delete
             ) && !node.missing_merge_source();
-            let mut capture = super::Capture { fields: Vec::new(), pair, arm: None, joined: joined.clone() };
+            let mut capture = super::Capture { fields: Vec::new(), pair, arm: None, joined: joined.clone(), on_terms: write.node.merge_on_terms(), single: rest.is_empty() };
             let action = Self::compile_action(
                 access,
                 WriteSource { node, ..write },
                 types,
-                (pair || (selection.is_some() && matched)).then_some(&mut capture),
+                (pair || ((selection.is_some() || rest.is_empty() || write.settings.explain_write) && matched)).then_some(&mut capture),
                 &[],
             )?;
             arms.push(capture.arm);

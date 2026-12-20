@@ -859,6 +859,18 @@ impl WritePlan {
         let resolver = access.resolver()?;
         let mut analyzed = crate::select::analyze_select(resolver, b"", input,
             crate::select::SelectPurpose::WriteSource(types), || Ok(access))?;
+        // Validate the original scope first. Rebinding the pulled-up form
+        // gives each occurrence its own subplan and correlation depth.
+        let expanded = (capture.as_ref().is_some_and(|c| c.single) && locator.is_some()
+            && returning.is_none() && !missing_source && merge::can_inline_scalar(&analyzed.query))
+            .then(|| input.node.inline_source_scalar()).flatten();
+        if let Some(node) = &expanded {
+            let source = crate::QuerySource { node, ..input };
+            if let Ok(next) = crate::select::analyze_select(resolver, b"", source,
+                crate::select::SelectPurpose::WriteSource(types), || Ok(access)) {
+                analyzed = next;
+            }
+        }
         if let Some((column, _)) = &locator {
             analyzed.query.projection[0].sql_type = Some(column.column_type.sql_type.clone());
         }
@@ -889,6 +901,7 @@ impl WritePlan {
         } else {
             None
         };
+        let on_terms = capture.as_ref().map_or(0, |c| c.on_terms);
         if let Some(capture) = capture {
             // Heap locators and logical OLD images come from WriteInput.
             capture.fields.extend(output.iter().skip(key_width).map(|entry| entry.expression.clone()));
@@ -897,7 +910,7 @@ impl WritePlan {
             }
         }
         let mut join = if input.settings.explain_write {
-            super::explain::mutation::Join::capture(access, resolver, &analyzed.query, &target, missing_source)
+            super::explain::mutation::Join::capture(access, resolver, &analyzed.query, &target, missing_source, on_terms)
         } else { None };
         if matches!(target.kind, crate::WriteKind::Insert) && target.views.is_empty() {
             if let Some((name, terms)) = merge::inline_values(&mut analyzed.query) {

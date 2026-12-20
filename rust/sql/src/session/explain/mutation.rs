@@ -17,6 +17,7 @@
 //! same physical relation with different range aliases.
 mod membership;
 mod singleton;
+mod probes;
 mod pair;
 use pair::pair_tree;
 mod insert;
@@ -693,6 +694,9 @@ fn render_write(
         }
     }
     if query.node.merge_actions().is_some_and(|(_, rest)| rest.is_empty()) {
+        if let (Some(terms), Some(input)) = (plan.join.as_ref().and_then(|j| j.probes.as_ref()), &plan.source) {
+            if let Some(tree) = terms.render(access, input.root(), verbose) { return Ok(tree); }
+        }
         if let Some(tree) = singleton::describe(access, &table, plan, verbose) {
             return Ok(tree);
         }
@@ -1004,6 +1008,7 @@ pub(in crate::session) struct Join {
     scan: String,
     other: Option<Relation>,
     values: bool,
+    probes: Option<Box<probes::Terms>>,
     pub(in crate::session) singleton: Option<(Vec<u8>, Vec<Predicate>)>,
     keep_target: bool,
     keep_source: bool,
@@ -1016,6 +1021,7 @@ impl Join {
         q: &query::Query<'_>,
         target: &crate::CompiledWrite<crate::rows::BindingId>,
         missing_source: bool,
+        on_terms: usize,
     ) -> Option<Self> {
         use query::RangeTableEntry as Entry;
         let insert = matches!(target.kind, WriteKind::Insert);
@@ -1065,6 +1071,7 @@ impl Join {
             scan: String::new(),
             other: None,
             values: false,
+            probes: probes::Terms::capture(resolver, q, on_terms),
             singleton: None,
             keep_target: missing_source,
             keep_source: insert,

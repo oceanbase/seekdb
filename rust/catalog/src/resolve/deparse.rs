@@ -462,10 +462,11 @@ impl<'s> Resolver<'s, '_> {
 
     /// Resolve materialized WITH columns from their bound output slots.
     /// These relations have no pg_attribute rows.
-    pub fn scan_aggregate(self, parent: &Query<'_>, query: &Query<'_>, expr: &Expr,
+    pub fn scan_aggregate(self, parents: &[&Query<'_>], query: &Query<'_>, expr: &Expr,
         alias: &str, columns: &[String]) -> Result<(String, String)> {
         let mut sql = Definition::new(self, None);
-        sql.scopes.extend([parent, query]);
+        sql.scopes.extend_from_slice(parents);
+        sql.scopes.push(query);
         sql.show_operators = true;
         sql.plan_aliases = Some(true);
         sql.target_member = Some(alias);

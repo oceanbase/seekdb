@@ -75,7 +75,7 @@ impl ReturningSubplan {
                     let base = resolver.stored_relation(table).ok()?.open_for_scan().ok()?;
                     (None, super::relation(&base, true), resolver.plan_attributes(table.id).ok()?)
                 };
-                let (aggregate, filter) = resolver.scan_aggregate(query, child, &target.expression, &alias, &fields).ok()?;
+                let (aggregate, filter) = resolver.scan_aggregate(&[query], child, &target.expression, &alias, &fields).ok()?;
                 let columns = fields.iter().map(|f| format!("{alias}.{f}")).collect::<Vec<_>>().join(", ");
                 result.push(Self::ScanAggregate { oid: table.id, slot, name, qualified, alias, columns, filter, aggregate });
                 continue;
@@ -103,26 +103,28 @@ impl ReturningSubplan {
     pub(in crate::session) fn matches(plans: &[Self], root: &Node) -> bool {
         let Node::Projection { input, .. } = root else { return false };
         let Node::ScalarApply { probes, .. } = input.as_ref() else { return false };
-        probes.len() == plans.len() && probes.iter().zip(plans).all(|(probe, plan)| {
-            if !matches!(probe.kind, ProbeKind::Scalar) || probe.independent { return false; }
-            let mut node = &probe.input;
-            let mut grouped = false;
-            loop {
-                match node {
-                    Node::Aggregate { keys, sets, .. } if !grouped && keys.is_empty() && sets.is_empty() => grouped = true,
-                    Node::Projection { .. } | Node::BindOuter { .. } | Node::ScalarSubquery { .. } => {}
-                    Node::Filter { .. } if grouped && matches!(plan, Self::ScanAggregate { .. }) => {}
-                    Node::Scan { table, access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) } =>
-                        return grouped && matches!(plan, Self::ScanAggregate { oid, slot, .. }
-                            if table.version.oid == *oid && table.common_slot() == *slot),
-                    Node::OneRow => return !grouped && matches!(plan, Self::Result(_)),
-                    Node::FunctionScan { .. } => return grouped && matches!(plan, Self::FunctionAggregate { .. }),
-                    _ => return false,
-                }
-                let Some(input) = node.unary_input() else { return false };
-                node = input;
+        probes.len() == plans.len() && probes.iter().zip(plans).all(|(probe, plan)| plan.matches_probe(probe))
+    }
+
+    pub(super) fn matches_probe(&self, probe: &executor::plan::ScalarProbe<crate::rows::BindingId, catalog::Oid>) -> bool {
+        if !matches!(probe.kind, ProbeKind::Scalar) || probe.independent { return false; }
+        let mut node = &probe.input;
+        let mut grouped = false;
+        loop {
+            match node {
+                Node::Aggregate { keys, sets, .. } if !grouped && keys.is_empty() && sets.is_empty() => grouped = true,
+                Node::Projection { .. } | Node::BindOuter { .. } | Node::ScalarSubquery { .. } => {}
+                Node::Filter { .. } if grouped && matches!(self, Self::ScanAggregate { .. }) => {}
+                Node::Scan { table, access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) } =>
+                    return grouped && matches!(self, Self::ScanAggregate { oid, slot, .. }
+                        if table.version.oid == *oid && table.common_slot() == *slot),
+                Node::OneRow => return !grouped && matches!(self, Self::Result(_)),
+                Node::FunctionScan { .. } => return grouped && matches!(self, Self::FunctionAggregate { .. }),
+                _ => return false,
             }
-        })
+            let Some(input) = node.unary_input() else { return false };
+            node = input;
+        }
     }
 
     pub(super) fn render(&self, verbose: bool) -> Tree {

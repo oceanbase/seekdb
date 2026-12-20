@@ -29,11 +29,27 @@ pub(in crate::session) use pair::SourceInput;
 pub(super) struct Capture {
     pub fields: Vec<query::Expr>,
     pub pair: bool,
+    pub on_terms: usize,
+    pub single: bool,
     pub arm: Option<Arm>,
     pub joined: Option<std::sync::Arc<pair::Joined>>,
 }
 mod matched;
 mod singleton;
+
+pub(super) fn can_inline_scalar(q: &query::Query<'_>) -> bool {
+    use query::{Expr, RangeTableEntry};
+    let [RangeTableEntry::Table(_),RangeTableEntry::Derived{query,..}] = q.relations.as_slice() else {return false};
+    let [child]=query.subqueries.as_slice() else {return false};
+    matches!(query.relations.as_slice(), [RangeTableEntry::Table(_)])
+        && matches!(child.relations.as_slice(), [RangeTableEntry::Table(_)])
+        && child.lock.is_none() && child.limit.is_none() && child.grouping.is_none()
+        && child.having.is_empty() && child.order.is_empty() && child.subqueries.is_empty()
+        && child.common_tables.is_empty() && child.set.is_none()
+        && child.projection.iter().all(|item| matches!(item.expression,Expr::Aggregate(_)) && item.expression.is_immutable())
+        && child.filter.iter().all(query::Predicate::is_immutable)
+}
+
 pub(super) use singleton::inline_values;
 pub(super) use matched::MatchedJoin;
 
