@@ -27,6 +27,7 @@ enum Source {
     Table(Range),
     Values(String),
     Function(String),
+    Filtered { alias: String, child: Box<Labels> },
     Result,
     Empty(String),
     Set(Vec<Labels>),
@@ -38,6 +39,35 @@ impl Labels {
         query: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
+        // A simple SELECT * may keep a filter above a set operation when
+        // one of its projections is volatile or returns a set of rows.
+        if let [RangeTableEntry::Derived {
+            query: child,
+            alias,
+            ..
+        }] = query.relations.as_slice()
+        {
+            if matches!(child.set.as_deref().map(|s| &s.input), Some(query::SetInput::Compound(_)))
+                && query.projection.len() == child.projection.len()
+                && query.projection.iter().enumerate().all(|(index, item)| {
+                    matches!(&item.expression, query::Expr::Column(query::ColumnRef::Column(var))
+                        if var.relation.0 == 0 && var.identity == query::ColumnIdentity::Output(query::OutputOrdinal(index)))
+                })
+            {
+                let inner = Self::branch(resolver, child, &mut BTreeSet::new(), verbose)?;
+                if query.filter.is_empty() {
+                    return Some(inner);
+                }
+                let alias = quote(String::from_utf8(alias.to_vec()).ok()?);
+                let targets = query.projection.iter()
+                    .map(|item| resolver.plan_term(None, query, &item.expression, true).ok())
+                    .collect::<Option<_>>()?;
+                let filters = query.filter.iter().map(|p| {
+                    resolver.plan_term(None, query, &query::Expr::Predicate(Box::new(p.clone())), true).ok()
+                }).collect::<Option<_>>()?;
+                return Some(Self { verbose, targets, filters, source: Source::Filtered {alias, child: Box::new(inner)} });
+            }
+        }
         let query = match query.relations.as_slice() {
             [RangeTableEntry::Derived { query: inner, .. }]
                 if query.filter.is_empty()
@@ -223,7 +253,7 @@ impl Labels {
         })
     }
 
-    pub(super) fn render(&self, access: &Access<'_>, root: &Node) -> Option<Vec<String>> {
+    pub(in super::super) fn render(&self, access: &Access<'_>, root: &Node) -> Option<Vec<String>> {
         let mut lines = Vec::new();
         self.node(access, root, 0, &mut lines)?;
         Some(lines)
@@ -390,6 +420,25 @@ impl Labels {
                 lines.push(format!("{prefix}Values Scan on {name}"));
                 output(lines);
                 Some(())
+            }
+            Node::Filter { input, predicates }
+                if matches!(self.source, Source::Filtered { .. }) =>
+            {
+                let Source::Filtered { alias, child } = &self.source else {
+                    return None;
+                };
+                if predicates.len() != self.filters.len() {
+                    return None;
+                }
+                lines.push(format!("{prefix}Subquery Scan on {alias}"));
+                output(lines);
+                lines.push(format!("{pad}  Filter: {}", self.filters.join(" AND ")));
+                child.node(access, input, depth + 1, lines)
+            }
+            Node::ProjectSet { input, .. } if matches!(self.source, Source::Result) => {
+                lines.push(format!("{prefix}ProjectSet"));
+                output(lines);
+                self.node(access, input, depth + 1, lines)
             }
             Node::OneRow if matches!(self.source, Source::Result) => {
                 lines.push(format!("{prefix}Result"));

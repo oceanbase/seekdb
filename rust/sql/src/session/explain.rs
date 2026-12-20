@@ -86,7 +86,13 @@ pub(super) fn describe(
     }).or_else(|| plan.point_index().filter(|(scan, _)| !scan.is_virtual() && filters.len() == 1).map(|(scan, index)| (scan, index, 0)));
     let ordered_heap = plan.tuple_scan().filter(|(_, _, key, _)|
         matches!(key.heap, Some(executor::plan::HeapFetch::Ordered)));
-    if let Some(rendered) = page.and_then(|labels| labels.render(access, plan.root())) {
+    // Pruning can leave just one scan. Its filters and alias belong to the
+    // surviving branch, not to the original outer SELECT.
+    let set_plan = match &relational {
+        Some(relational::Terms::Sets(labels)) => labels.render(access, plan.root()),
+        _ => None,
+    };
+    if let Some(rendered) = set_plan.or_else(|| page.and_then(|labels| labels.render(access, plan.root()))) {
         lines = rendered;
     } else if let Some((scan, oid, _, limit)) = ordered_heap {
         let root = access.resolve(scan)?;

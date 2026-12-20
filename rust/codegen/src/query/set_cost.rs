@@ -64,6 +64,37 @@ pub(super) fn prefer_unique<C: PlanCatalog>(
     let Some(rows) = projected_groups(first, catalog)? else {
         return Ok(false);
     };
+    Ok(sort_cheaper(rows))
+}
+
+/// A one-row projection contributes at most one tuple unless its target
+/// list includes a set-returning expression.
+pub(super) fn small_constant_union(branches: &[(LogicalPlan<'_>, SetBranchExecution)]) -> bool {
+    let mut rows = 0.0;
+    for (branch, state) in branches {
+        if *state != SetBranchExecution::Read {
+            continue;
+        }
+        let LogicalPlan::Project { columns, input, .. } = branch else {
+            return false;
+        };
+        if !matches!(**input, LogicalPlan::OneRow)
+            || columns.iter().any(|item| {
+                item.expression.contains_set_returning_call()
+                    || item
+                        .sql_type
+                        .as_ref()
+                        .is_some_and(|ty| ty.oid() == sql_types::Oid::XID)
+            })
+        {
+            return false;
+        }
+        rows += 1.0;
+    }
+    sort_cheaper(rows)
+}
+
+fn sort_cheaper(rows: f32) -> bool {
     // The grouping comparisons are common to both paths. Sorting pays
     // two operators per comparison plus one per retrieved tuple. Hash
     // aggregation pays a tuple cost per emitted row.
@@ -71,5 +102,5 @@ pub(super) fn prefer_unique<C: PlanCatalog>(
     const TUPLE: f32 = 0.01;
     let n = rows.max(2.0);
     let sort = OPERATOR * n * (2.0 * n.log2() + 1.0);
-    Ok(sort < TUPLE * n)
+    sort < TUPLE * n
 }

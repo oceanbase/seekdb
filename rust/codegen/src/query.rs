@@ -957,6 +957,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             let live = branches.iter().filter(|(_, state)| *state != Pruned).count();
             if operator == SetOperator::Union && hashable {
                 spec.hash_distinct = spec.order.is_empty() || live == 1;
+                if live > 1 && catalog.sort_enabled() && set_cost::small_constant_union(&branches) {
+                    spec.hash_distinct = false;
+                }
                 if live == 1 && catalog.sort_enabled() {
                     let child = branches.iter().find(|(_, state)| *state == Read).ok_or(Unsupported)?;
                     if set_cost::prefer_unique(&child.0, catalog)? {
