@@ -3520,7 +3520,7 @@ peg::parser! {
             / start:position!() name:ident() (":=" / "=") _ value:$(expr(0) block_from()?) end:position!() {
                 BlockStatement::Read { span:crate::Span { start, end }, name:name.text, query:[b"SELECT ".as_slice(),value].concat() }
             }
-            / offset:position!() value:$(pg_relation_privileges() / pg_set_constraints() / ddl()) { BlockStatement::Utility { offset, query:value.to_vec() } }
+            / offset:position!() value:$(pg_relation_privileges() / pg_set_constraints() / pg_maintenance() / ddl()) { BlockStatement::Utility { offset, query:value.to_vec() } }
         pub rule anonymous_block() -> Vec<BlockStatement>
             = _ declarations:(kw("declare") items:block_declaration()* { items })? kw("begin")
               body:block_body(0) handler:handler(0)? kw("end") (";" _)? {

@@ -164,7 +164,12 @@ impl<'a> NestedSql<'a> {
                 )
                 .into());
             }
-            CreateTable(_)
+            Maintenance { vacuum: true, .. } => {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
+                    "VACUUM cannot be executed from a function or procedure").into());
+            }
+            Maintenance { vacuum: false, .. }
+            | CreateTable(_)
             | CreatePartition { .. }
             | CreateIndex(_)
             | CreateAs { .. }
