@@ -314,6 +314,49 @@ fn operand<'a>(call: &FunctionCall<'a>, index: usize) -> Result<&'a Decimal, Fun
     }
 }
 
+pub(crate) fn width_bucket(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    use std::cmp::Ordering;
+    let invalid = |message: &str| FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::INVALID_ARGUMENT_FOR_WIDTH_BUCKET_FUNCTION, message.to_owned())));
+    let count = call.int4(3)?;
+    if count <= 0 { return Err(invalid("count must be greater than zero")); }
+    let exterior = |direction: Ordering, first: Ordering, last: Ordering| {
+        if direction.is_eq() { return Err(invalid("lower bound cannot equal upper bound")); }
+        if first == direction { return Ok(Some(0)); }
+        if last != direction {
+            return count.checked_add(1).map(Some).ok_or_else(|| numeric_range("integer out of range"));
+        }
+        Ok(None)
+    };
+    let bucket = match call.view(0)? {
+        ScalarValueView::Decimal { value, .. } => {
+            let (a,b) = (operand(call,1)?,operand(call,2)?);
+            if a.is_nan() || b.is_nan() { return Err(invalid("lower and upper bounds cannot be NaN")); }
+            if !a.is_finite() || !b.is_finite() { return Err(invalid("lower and upper bounds must be finite")); }
+            match exterior(a.compare(b),value.compare(a),value.compare(b))? {
+                Some(index) => index,
+                None => value.bucket_index(a,b,count).map_err(FunctionError::Decimal)? + 1,
+            }
+        }
+        ScalarValueView::Float64 { value, .. } => {
+            let (a,b) = (call.view(1)?.to_double()?,call.view(2)?.to_double()?);
+            if a.is_nan() || b.is_nan() { return Err(invalid("lower and upper bounds cannot be NaN")); }
+            if !a.is_finite() || !b.is_finite() { return Err(invalid("lower and upper bounds must be finite")); }
+            let cmp = |x:f64,y:f64| x.partial_cmp(&y).unwrap_or(Ordering::Greater);
+            match exterior(cmp(a,b),cmp(value,a),cmp(value,b))? {
+                Some(index) => index,
+                None => {
+                    let span = b-a;
+                    let ratio = if span.is_infinite() { (value*0.5-a*0.5)/(b*0.5-a*0.5) } else { (value-a)/span };
+                    ((ratio * f64::from(count)) as i32).min(count-1)+1
+                }
+            }
+        }
+        _ => return Err(FunctionError::TypeMismatch),
+    };
+    Ok(ScalarValue::integer(bucket))
+}
+
 pub(crate) fn display_scale(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let n = operand(call, 0)?;
     Ok(if n.is_finite() { ScalarValue::integer(n.scale().into()) } else { ScalarValue::NULL })

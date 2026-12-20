@@ -132,6 +132,17 @@ impl Decimal {
         Self::numeric(a.into(), scale)
     }
 
+    /// The SQL caller has checked the interval and handles outliers.
+    /// Compute the exact floor without rounding the fraction at a typmod.
+    pub fn bucket_index(&self, start: &Self, end: &Self, count: i32) -> Result<i32, DecimalError> {
+        let scale = self.scale.max(start.scale).max(end.scale);
+        let a = start.coefficient_at(scale);
+        let span = end.coefficient_at(scale) - &a;
+        if span.sign() == num_bigint::Sign::NoSign { return Err(DecimalError::DivisionByZero); }
+        let index = (self.coefficient_at(scale) - a) * count / span;
+        index.try_into().map_err(|_| DecimalError::OutOfRange)
+    }
+
     pub fn factorial(n: u32) -> Result<Self, DecimalError> {
         // 32177! is the last factorial within the signed numeric weight.
         if n > 32177 {
