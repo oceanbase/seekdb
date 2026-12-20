@@ -1022,8 +1022,15 @@ impl<'sql> BoundFrom<'sql> {
         // columns from its left input after ON has been bound.
         let tables = match self.sources.single_root() {
             Some(Source::Join { kind: query::JoinKind::Anti, right, .. }) => {
-                let Source::Table(id) = self.sources.get(*right)? else { return None };
-                &self.scope[..id.0]
+                // FROM binds ranges in source order. For a joined probe
+                // input the first table delimits the entire hidden subtree.
+                let mut probe = self.sources.get(*right)?;
+                loop {
+                    match probe {
+                        Source::Table(id) => break &self.scope[..id.0],
+                        Source::Join { left, .. } => probe = self.sources.get(*left)?,
+                    }
+                }
             }
             _ => &self.scope[..],
         };
