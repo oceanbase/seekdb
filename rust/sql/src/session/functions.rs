@@ -158,7 +158,7 @@ pub(super) struct Calls<'a> {
     checks: Option<&'a RefCell<crate::rows::DeferredChecks>>,
     schema: RefCell<Option<ScalarValue>>,
     // Scoped to this execution attempt and its catalog snapshot.
-    domain_checks: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, Vec<catalog::Check>>>,
+    domain_checks: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, std::sync::Arc<[catalog::Check]>>>,
     view_filters: RefCell<std::collections::BTreeMap<Oid, Arc<super::ReadPlan>>>,
     comparisons: RefCell<std::collections::BTreeMap<Oid, Arc<scalar::PhysicalExpr>>>,
     record_fields: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, Vec<sql_types::SqlType>>>,
@@ -841,11 +841,14 @@ Ok(self.access.resolver()?.constraint_definition(
                 let checks = match cache.entry(oid) {
                     std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::btree_map::Entry::Vacant(entry) => {
-                        entry.insert(self.access.resolver()?.domain_input_checks(oid)?)
+                        entry.insert(self.access.resolver()?.domain_input_checks(oid)?.into())
                     }
                 };
-                for check in checks {
-                    check.verify("", arguments, None)?;
+                // A function invoked by a CHECK can itself coerce another domain.
+                let checks = std::sync::Arc::clone(checks);
+                drop(cache);
+                for check in checks.iter() {
+                    check.verify_with_calls("", arguments, None, &|f, args| self.invoke(f, args))?;
                 }
                 Ok(value.clone())
             }

@@ -115,7 +115,7 @@ impl TableCopy {
         };
         let mut count = 0;
         let mut row = plan.row.clone();
-        text::read_rows(self, access, source, session, progress, |values, markers| {
+        text::read_rows(self, access, source, session, progress, eval, |values, markers| {
             for &i in markers {
                 row[i].value.clone_from(plan.defaults[i].as_ref().ok_or_else(sql_error::invalid_row)?);
             }
@@ -526,7 +526,7 @@ impl Session {
                 let mut after = super::trigger::AfterQueue::default();
                 after.begin(writer, target, &events, pending)?;
                 let count = functions.evaluate(|eval| match target {
-                    Target::Table(table) => copy.consume(access, source, &mut writer.direct(), table, eval, control, session, &progress),
+                    Target::Table(table) => copy.consume(access, source, &mut writer.statement(&[], eval), table, eval, control, session, &progress),
                     Target::View(view) => {
                         let mut rows = ViewRows {
                             joined: None, action: None,

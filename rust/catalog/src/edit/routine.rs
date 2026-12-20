@@ -262,7 +262,14 @@ impl CatalogEdit<'_> {
             let object = dep.edge()?.dependent;
             let id = object.object_id;
             let relation = match object.class_id {
-                class if class == Constraint::DEF.oid => w.read.require::<Constraint>(id)?.conrelid,
+                class if class == Constraint::DEF.oid => {
+                    let check = w.read.require::<Constraint>(id)?;
+                    if check.contypid != Oid::INVALID {
+                        w.invalidate_domain_users(check.contypid)?;
+                        continue;
+                    }
+                    check.conrelid
+                }
                 class if class == DefaultExpr::DEF.oid => w.read.require::<DefaultExpr>(id)?.adrelid,
                 class if class == Rewrite::DEF.oid => w.read.require::<Rewrite>(id)?.ev_class,
                 class if class == TypeDefinition::DEF.oid => {

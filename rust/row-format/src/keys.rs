@@ -677,7 +677,7 @@ mod tests {
         let entries = |encoding, id: i32, text: Option<&str>| {
             let layout = RecordKey::new(vec![sql_types::Oid::NUMERIC]).unwrap();
             let layout = if encoding == IndexEncoding::RecordArray { layout.into_array() } else { layout };
-            let eval = crate::RowExpression::new(0, |row, _, _| Ok(row[1].clone()));
+            let eval = crate::RowExpression::new(0, |row, _, _, _| Ok(row[1].clone()));
             let index = IndexTarget {
                 tablet: storage_row::TabletId(1),
                 column: 0,

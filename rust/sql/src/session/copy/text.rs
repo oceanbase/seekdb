@@ -25,6 +25,7 @@ pub(super) fn read_rows(
     source: &mut impl BufRead,
     session: &Session,
     progress: &super::CopyActivity,
+    eval: scalar::EvalContext<'_>,
     mut insert: impl FnMut(&[ScalarValue], &[usize]) -> error::Result<()>,
 ) -> error::Result<u64> {
     let resolver = access.resolver()?;
@@ -100,7 +101,7 @@ pub(super) fn read_rows(
                 session.notices.borrow_mut().push(notice);
             }
         };
-        if let Err(error) = parse(copy, resolver, &io, &line, &mut values, &mut markers, &mut soft_error) {
+        if let Err(error) = parse(copy, resolver, &io, eval, &line, &mut values, &mut markers, &mut soft_error) {
             let mut diagnostic = error.downcast::<Diagnostic>()?;
             let location = format!("COPY {}, line {}", copy.table.target().name(), number);
             let context = diagnostic
@@ -198,9 +199,12 @@ fn input_description(raw: Option<&[u8]>) -> String {
     raw.map_or_else(|| "null input".into(), |v| format!(r#""{}""#, String::from_utf8_lossy(v)))
 }
 
-fn check_input(field: &super::Field, value: &ScalarValue) -> error::Result<()> {
+fn check_input(field: &super::Field, value: &ScalarValue, eval: scalar::EvalContext<'_>) -> error::Result<()> {
+    let calls = |function, args: &[ScalarValue]| {
+        Ok(eval.functions.services.call(function, args).map_err(scalar::Error::from)?)
+    };
     for check in &field.checks {
-        if let Err(err) = check.verify("", std::slice::from_ref(value), None) {
+        if let Err(err) = check.verify_with_calls("", std::slice::from_ref(value), None, &calls) {
             if matches!(err.downcast_ref::<catalog::Error>(), Some(catalog::Error::DomainNull { .. }
                 | catalog::Error::DomainCheckViolation { .. })) {
                 return Err(crate::diagnostic::into_diagnostic(err)?.into());
@@ -234,6 +238,7 @@ fn parse(
     copy: &TableCopy,
     resolver: catalog::Resolver<'_, '_>,
     io: &impl Fn(&catalog::TypeIo, &[u8]) -> error::Result<Vec<u8>>,
+    eval: scalar::EvalContext<'_>,
     line: &[u8],
     values: &mut Vec<ScalarValue>,
     markers: &mut Vec<usize>,
@@ -295,7 +300,7 @@ fn parse(
             continue;
         }
         let converted = input_value(field, resolver, data).and_then(|value| {
-            check_input(field, &value)?;
+            check_input(field, &value, eval)?;
             Ok(value)
         });
         let value = match converted {
@@ -308,7 +313,7 @@ fn parse(
                     return Err(annotate(report).into());
                 }
                 if copy.options.on_error == OnError::SetNull {
-                    if let Err(err) = check_input(field, &ScalarValue::NULL) {
+                    if let Err(err) = check_input(field, &ScalarValue::NULL, eval) {
                         let mut report = err.downcast::<Diagnostic>()?;
                         if let Some(domain) = &report.datatype {
                             report.detail = Some(format!(

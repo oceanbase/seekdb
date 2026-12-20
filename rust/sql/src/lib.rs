@@ -26,12 +26,21 @@ fn compile_row_expression(
 ) -> Result<row_store::RowExpression, ::catalog::Error> {
     let program = codegen::row_expression(expr, columns)
         .map_err(|_| ::catalog::Error::UnsupportedConstraint)?;
-    Ok(row_store::RowExpression::new(program.retained_bytes(), move |row, notice, relation| {
-        sql_function::with_relation_context(relation, |functions| {
+    Ok(row_store::RowExpression::new(program.retained_bytes(), move |row, notice, relation, calls| {
+        let failure = std::cell::RefCell::new(None);
+        let dispatch = |function, args: &[values::ScalarValue]| {
+            let call = calls.ok_or(sql_function::FunctionError::MissingInput)?;
+            call(function, args).map_err(|err| {
+                failure.replace(Some(err));
+                sql_function::FunctionError::Service
+            })
+        };
+        let result = sql_function::with_relation_context(relation, Some(&dispatch), |functions| {
             let state = scalar::ExpressionState::default();
             let context = scalar::EvalContext::new(functions, &state, Default::default());
             Ok(program.evaluate_with_context(row, scalar::EvalContext { notice, ..context })?)
-        })
+        });
+        failure.into_inner().map_or(result, Err)
     }))
 }
 

@@ -548,11 +548,12 @@ impl Resolver<'_, '_> {
                 }
                 class if class == Constraint::DEF.oid => {
                     let check = self.reader.require::<Constraint>(id)?;
-                    format!(
-                        "constraint {} on table {}",
-                        identifier::quote(check.conname),
-                        relation(check.conrelid)?
-                    )
+                    let name = identifier::quote(check.conname);
+                    if check.contypid != Oid::INVALID {
+                        format!("constraint {name}")
+                    } else {
+                        format!("constraint {name} on table {}", relation(check.conrelid)?)
+                    }
                 }
                 _ => return Err(Error::InvalidCatalog),
             };

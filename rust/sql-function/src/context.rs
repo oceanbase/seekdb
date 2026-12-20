@@ -116,7 +116,10 @@ pub trait ExecutionControl {
     fn check(&self) -> Result<(), FunctionError>;
 }
 
+type SessionCall<'a> = dyn Fn(SessionFunction, &[ScalarValue]) -> Result<ScalarValue, FunctionError> + 'a;
+
 struct Standalone<'a> {
+    calls: Option<&'a SessionCall<'a>>,
     relation: Option<(Oid, &'a str)>,
 }
 
@@ -128,7 +131,7 @@ impl ExecutionServices for Standalone<'_> {
                 return Ok(ScalarValue::binary(path.as_bytes().to_vec().into()));
             }
         }
-        Err(FunctionError::MissingInput)
+        self.calls.ok_or(FunctionError::MissingInput)?(function, arguments)
     }
 
     fn relation_reference(&self, value: &ScalarValue) -> Result<ScalarValue, FunctionError> {
@@ -159,13 +162,13 @@ impl ExecutionControl for Standalone<'_> {
 
 /// Session-independent expressions, such as stored row checks.
 pub fn with_standalone_context<T>(run: impl FnOnce(FunctionContext<'_>) -> T) -> T {
-    with_relation_context(None, run)
+    with_relation_context(None, None, run)
 }
 
 pub fn with_relation_context<T>(
-    relation: Option<(Oid, &str)>, run: impl FnOnce(FunctionContext<'_>) -> T,
+    relation: Option<(Oid, &str)>, calls: Option<&SessionCall<'_>>, run: impl FnOnce(FunctionContext<'_>) -> T,
 ) -> T {
-    let services = Standalone { relation };
+    let services = Standalone { relation, calls };
     let state = sql_session::SessionState::new(0);
     let session = state.begin_statement();
     run(FunctionContext {

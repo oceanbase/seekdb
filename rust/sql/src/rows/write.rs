@@ -305,7 +305,7 @@ pub(crate) struct StatementRows<'w, 'a> {
     pub(crate) delete_key: Option<crate::write::PrimaryKeyLookup>,
     pub(crate) delete_join: Option<&'w crate::write::DeleteRuleJoin>,
     pub(crate) writer: &'w mut Writer<'a>,
-    view: Option<(&'w [crate::write::ViewCheck], scalar::EvalContext<'w>)>,
+    statement_checks: Option<(&'w [crate::write::ViewCheck], scalar::EvalContext<'w>)>,
 }
 
 impl<'a> Writer<'a> {
@@ -314,11 +314,11 @@ impl<'a> Writer<'a> {
         checks: &'w [crate::write::ViewCheck],
         eval: scalar::EvalContext<'w>,
     ) -> StatementRows<'w, 'a> {
-        StatementRows { writer: self, probing_conflict: false, source_leaf: None, delete_key: None, delete_join: None, view: (!checks.is_empty()).then_some((checks, eval)) }
+        StatementRows { writer: self, probing_conflict: false, source_leaf: None, delete_key: None, delete_join: None, statement_checks: Some((checks, eval)) }
     }
 
     pub(crate) fn direct(&mut self) -> StatementRows<'_, 'a> {
-        StatementRows { writer: self, probing_conflict: false, source_leaf: None, delete_key: None, delete_join: None, view: None }
+        StatementRows { writer: self, probing_conflict: false, source_leaf: None, delete_key: None, delete_join: None, statement_checks: None }
     }
 }
 
@@ -369,7 +369,7 @@ impl StatementRows<'_, '_> {
                 }
             }
         }
-        storage.check_row(row, self.writer.notice)
+        self.check_constraints(storage, row)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, storage, row))?;
         let leaf = storage.leaf()?;
         check_policy(self.writer, target, storage, row)?;
@@ -447,8 +447,18 @@ impl StatementRows<'_, '_> {
 
     /// Nested writes share the storage statement, never the outer relation's
     /// actions, pending FK changes or transition rows.
+    fn check_constraints(&self, leaf: &Relation, row: &[ScalarValue]) -> error::Result<()> {
+        let Some((_, context)) = self.statement_checks else {
+            return leaf.check_row(row, self.writer.notice, None);
+        };
+        leaf.check_row(row, self.writer.notice, Some(&|function, args| {
+            Ok(context.functions.services.call(function, args).map_err(scalar::Error::from)?)
+        }))
+    }
+
     fn check_view(&self, leaf: &Relation, row: &[ScalarValue]) -> error::Result<()> {
-        let Some((checks, context)) = self.view else { return Ok(()) };
+        let Some((checks, context)) = self.statement_checks else { return Ok(()) };
+        if checks.is_empty() { return Ok(()); }
         let parent = leaf.parent_values(row)?;
         for check in checks {
             if !check.accepts(&parent, context)? {
@@ -699,7 +709,7 @@ impl StatementWriter for StatementRows<'_, '_> {
         let normalized = self.writer.normalize(values, dest, (!moved).then_some(assigned))?;
         let after = normalized.as_ref();
         check_policy(self.writer, storage, dest, after)?;
-        dest.check_row(after, self.writer.notice)
+        self.check_constraints(dest, after)
             .map_err(|e| crate::diagnostic::check_failure(&self.writer.details, self.writer.date_style, e, dest, after))?;
         // A key-share holder allows non-key changes. Use final values
         // after BEFORE triggers and stored generated columns.

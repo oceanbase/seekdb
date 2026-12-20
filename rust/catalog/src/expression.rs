@@ -175,7 +175,14 @@ impl Check {
         row: &[ScalarValue],
         notice: Option<&dyn Fn(String)>,
     ) -> error::Result<()> {
-        self.verify_row(table, row, notice, None)
+        self.verify_row(table, row, notice, None, None)
+    }
+
+    pub fn verify_with_calls(
+        &self, table: &str, row: &[ScalarValue], notice: Option<&dyn Fn(String)>,
+        calls: &row_store::RowCall<'_>,
+    ) -> error::Result<()> {
+        self.verify_row(table, row, notice, None, Some(calls))
     }
 
     pub fn validate_existing(
@@ -184,16 +191,17 @@ impl Check {
         row: &[ScalarValue],
         notice: Option<&dyn Fn(String)>,
     ) -> error::Result<()> {
-        self.verify_row(&table.name, row, notice, Some(&table.schema_name))
+        self.verify_row(&table.name, row, notice, Some(&table.schema_name), None)
     }
 
     pub fn accepts_domain_value(
         &self, value: &ScalarValue, notice: Option<&dyn Fn(String)>,
     ) -> error::Result<bool> {
-        self.accepts(std::slice::from_ref(value), notice, None)
+        self.accepts(std::slice::from_ref(value), notice, None, None)
     }
 
-    fn accepts(&self, input: &[ScalarValue], notice: Option<&dyn Fn(String)>, relation: Option<(Oid, &str)>) -> error::Result<bool> {
+    fn accepts(&self, input: &[ScalarValue], notice: Option<&dyn Fn(String)>, relation: Option<(Oid, &str)>,
+        calls: Option<&row_store::RowCall<'_>>) -> error::Result<bool> {
         let program = match &self.program {
             CheckProgram::Expression(expr) => expr,
             CheckProgram::DomainNotNull { schema } => {
@@ -204,7 +212,7 @@ impl Check {
                 return Ok(true);
             }
         };
-        match program.evaluate_for_relation(input, notice, relation)?.as_i64().map_err(|_| Error::InvalidCatalog)? {
+        match program.evaluate_with_calls(input, notice, relation, calls)?.as_i64().map_err(|_| Error::InvalidCatalog)? {
             Some(1) | None => Ok(true),
             Some(0) => Ok(false),
             _ => Err(Error::InvalidCatalog.into()),
@@ -217,6 +225,7 @@ impl Check {
         row: &[ScalarValue],
         notice: Option<&dyn Fn(String)>,
         existing_schema: Option<&str>,
+        calls: Option<&row_store::RowCall<'_>>,
     ) -> error::Result<()> {
         if let CheckTarget::Domain { slot, name, source: DomainSource::RecordArray } = &self.target {
             let value = row.get(*slot).ok_or(Error::InvalidCatalog)?;
@@ -228,7 +237,7 @@ impl Check {
                 .ok_or(Error::InvalidCatalog)?;
             for item in array.elements {
                 let value = item.map_or(ScalarValue::NULL, |s| ScalarValue::binary(s.into_bytes().into()));
-                if !self.accepts_domain_value(&value, notice)? {
+                if !self.accepts(std::slice::from_ref(&value), notice, None, calls)? {
                     return Err(Error::DomainCheckViolation {
                         domain: name.clone(), constraint: self.name.clone(),
                     }.into());
@@ -243,7 +252,7 @@ impl Check {
             let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?;
             let (lo, hi, _) = sql_types::postgres::range_bounds(text).ok_or(Error::InvalidCatalog)?;
             for endpoint in [lo, hi].into_iter().flatten() {
-                if !self.accepts_domain_value(&ScalarValue::integer(endpoint), notice)? {
+                if !self.accepts(&[ScalarValue::integer(endpoint)], notice, None, calls)? {
                     return Err(Error::DomainCheckViolation {
                         domain: name.clone(), constraint: self.name.clone(),
                     }.into());
@@ -257,7 +266,7 @@ impl Check {
                 (std::slice::from_ref(row.get(*slot).ok_or(Error::InvalidCatalog)?), None)
             }
         };
-        match self.accepts(input, notice, relation)? {
+        match self.accepts(input, notice, relation, calls)? {
             true => Ok(()),
             false if let CheckTarget::Domain { name, .. } = &self.target => {
                 Err(Error::DomainCheckViolation {

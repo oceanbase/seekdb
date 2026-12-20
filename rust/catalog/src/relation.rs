@@ -502,9 +502,13 @@ impl Relation {
     }
     /// Checks are bound to this revision's attribute identities. Adding,
     /// validating or dropping a constraint publishes a new revision.
-    pub fn check_row(&self, row: &[values::ScalarValue], notice: &dyn Fn(String)) -> error::Result<()> {
+    pub fn check_row(&self, row: &[values::ScalarValue], notice: &dyn Fn(String), calls: Option<&row_store::RowCall<'_>>) -> error::Result<()> {
         for check in &self.checks {
-            check.verify(&self.name, row, Some(notice))?;
+            if let Some(call) = calls {
+                check.verify_with_calls(&self.name, row, Some(notice), call)?;
+            } else {
+                check.verify(&self.name, row, Some(notice))?;
+            }
         }
         Ok(())
     }
