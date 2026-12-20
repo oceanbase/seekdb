@@ -16,6 +16,8 @@
 //! target, its OLD scan and any rule actions distinct: they may name the
 //! same physical relation with different range aliases.
 mod membership;
+mod returning;
+pub(in crate::session) use returning::ReturningSubplan;
 mod assignment;
 pub(in crate::session) use assignment::Assignment;
 
@@ -451,6 +453,12 @@ pub(super) fn describe(
     if let Some(tree) = membership::describe(resolver, &plan, &table, command, verbose)? {
         return Ok(tree.rows());
     }
+    let finish = |mut root: Tree| {
+        for (i, subplan) in plan.returning_subplans().iter().enumerate() {
+            root.subplan(&format!("SubPlan expr_{}", i + 1), &subplan.render(verbose));
+        }
+        Ok(root.rows())
+    };
     let mut root = Tree::node(format!("{command} on {label}"));
     let attrs = fields(&table, range)?;
     if verbose && !plan.output().is_empty() {
@@ -492,7 +500,7 @@ pub(super) fn describe(
             }
             root.0.push(String::new());
             root.0.extend(update.0);
-            return Ok(root.rows());
+            return finish(root);
         }
         conflict(resolver, &plan, &table, &mut root)?;
         let multiple = terms.input_rows > 1;
@@ -513,7 +521,7 @@ pub(super) fn describe(
             input.detail(format!("Output: {}", output.join(", ")));
         }
         root.child(input);
-        return Ok(root.rows());
+        return finish(root);
     }
     let mut filters = view_filters(&target.views, 0);
     if plan.join.is_none() && !merge {
@@ -535,7 +543,7 @@ pub(super) fn describe(
         join.child(Scan::bind(resolver, &table, dest, range, &[equal])?.tree());
         join.child(Scan::bind(resolver, &table, label, range, &filters)?.tree());
         root.child(join);
-        return Ok(root.rows());
+        return finish(root);
     }
     if let Some(view) = target
         .views
@@ -570,7 +578,7 @@ pub(super) fn describe(
         );
         join.child(sub);
         root.child(join);
-        return Ok(root.rows());
+        return finish(root);
     }
     if let Some(join) = &plan.join {
         if let Some(value) = &join.value {
@@ -588,7 +596,7 @@ pub(super) fn describe(
                 scan.filters.push(term);
             }
             root.child(scan.tree());
-            return Ok(root.rows());
+            return finish(root);
         }
         if let Some(other) = &join.other {
             let family = std::iter::once(Ok(table.clone()))
@@ -607,7 +615,7 @@ pub(super) fn describe(
                 append(&family, &name, verbose),
                 append(other.leaves(), &quote(other.name.clone()), verbose),
             ));
-            return Ok(root.rows());
+            return finish(root);
         }
     }
     if let Some(parent) = terms.inheritance_range.as_deref().filter(|_| !merge && plan.source.is_none()) {
@@ -659,7 +667,7 @@ pub(super) fn describe(
             scan = projection;
         }
         root.child(scan);
-        return Ok(root.rows());
+        return finish(root);
     }
     if table.is_partitioned() && plan.source.is_none() && !merge && !table.leaves().is_empty() {
         // StatementRows visits each physical leaf in bound order. Predicates
@@ -689,7 +697,7 @@ pub(super) fn describe(
             scans.child(scan);
         }
         root.child(scans);
-        return Ok(root.rows());
+        return finish(root);
     }
     let mut scan = Scan::bind(resolver, &table, label, range, &filters)?;
     // A populated one-page heap cannot save a heap fetch by probing a
@@ -701,7 +709,7 @@ pub(super) fn describe(
         scan.filters = filters.iter().map(|p| render(resolver, &attrs, &[], p)).collect::<Result<_>>()?;
     }
     if verbose {
-        let qualify = plan.join.is_some() || !target.views.is_empty();
+        let qualify = plan.join.is_some() || !target.views.is_empty() || !plan.returning_subplans().is_empty();
         let prefix = if qualify { range } else { "" };
         let values = fields(&table, prefix)?;
         for (id, e) in &terms.values {
@@ -711,7 +719,7 @@ pub(super) fn describe(
         scan.output.push(if qualify { format!("{name}.ctid") } else { "ctid".into() });
     }
     root.child(joined(&plan, &name, scan.tree(), &filters)?);
-    Ok(root.rows())
+    finish(root)
 }
 
 /// Capture the equijoin before joined writes replace it with a locator

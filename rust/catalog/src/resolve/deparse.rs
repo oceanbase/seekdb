@@ -392,6 +392,15 @@ impl<'s> Resolver<'s, '_> {
         sql.expr(expr)
     }
 
+    pub fn scan_term(self, parent: &Query<'_>, query: &Query<'_>, expr: &Expr, alias: &str) -> Result<String> {
+        let mut sql = Definition::new(self, None);
+        sql.scopes.extend([parent, query]);
+        sql.show_operators = true;
+        sql.plan_aliases = Some(true);
+        sql.target_member = Some(alias);
+        sql.expr(expr)
+    }
+
     pub fn returning_term(self, query: &Query<'_>, expr: &Expr, qualify_target: bool, member: Option<&str>) -> Result<String> {
         let mut sql = Definition::new(self, None);
         sql.scopes.push(query);
@@ -893,9 +902,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     // even when a rename introduces a name shared by two different tables.
     fn alias(&self, levels: usize, index: usize) -> Result<Option<String>> {
         let q = self.scope(levels)?;
-        if index == 0 && levels + 1 == self.scopes.len() {
+        if index == 0 && levels == 0 {
             if let Some(member) = self.target_member { return Ok(Some(member.to_owned())); }
-            if self.omit_target && levels == 0 { return Ok(None); }
+            if self.omit_target && self.scopes.len() == 1 { return Ok(None); }
         }
         if let Some(qualified) = self.plan_aliases {
             return (qualified || levels > 0).then(|| display_name(q.relations[index].visible_name(), true)).transpose();

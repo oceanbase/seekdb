@@ -62,7 +62,10 @@ struct MutationInput<'a> {
     source: Option<&'a [ScalarValue]>,
 }
 
+use super::explain::mutation::ReturningSubplan;
+
 struct Returning {
+    subplans: Vec<ReturningSubplan>,
     output: Vec<String>,
     needs_xmin: bool,
     needs_xmax: bool,
@@ -330,6 +333,7 @@ impl Returning {
         let explain = query.settings.explain_write;
         let mut output = Vec::new();
         let mut needs_query = false;
+        let mut subplans = Vec::new();
         let mut read = crate::select::plan_observing_rewrite(access.resolver()?, analyzed, crate::select::ScanParameters::Execute(&[]), |query| {
             if query.grouping.is_some() || query.relations.is_empty() {
                 return Err(sql_error::unsupported());
@@ -340,6 +344,17 @@ impl Returning {
                 return Err(sql_error::unsupported());
             }
             if needs_query {
+                if explain {
+                    if let Some(labels) = ReturningSubplan::capture(access.resolver()?, query) {
+                        for entry in &query.projection {
+                            output.push(match &entry.expression {
+                                query::Expr::Subquery { index, .. } => format!("(SubPlan expr_{})", index + 1),
+                                expr => access.resolver()?.returning_term(query, expr, true, None)?,
+                            });
+                        }
+                        subplans = labels;
+                    }
+                }
                 needs_xmin = query.visit_returning_columns(|_, _, id| id == Some(catalog::XMIN_COLUMN));
                 needs_xmax = query.visit_returning_columns(|_, _, id| id == Some(catalog::XMAX_COLUMN));
                 return Ok(());
@@ -444,12 +459,16 @@ impl Returning {
         let columns = read.columns().to_vec();
         let projection = if needs_query {
             read.returning_input(images.len())?;
+            if !subplans.is_empty() && !ReturningSubplan::matches(&subplans, read.root()) {
+                subplans.clear();
+                output.clear();
+            }
             ReturningProjection::Query(Box::new(read))
         } else {
             ReturningProjection::Row(expressions)
         };
         let versions = images.iter().map(|(_, new)| if *new { RowVersion::New } else { RowVersion::Old }).collect();
-        Ok(Self { output, columns, projection, needs_xmin, needs_xmax, versions, source_width: captured.len() })
+        Ok(Self { subplans, output, columns, projection, needs_xmin, needs_xmax, versions, source_width: captured.len() })
     }
 }
 
@@ -481,6 +500,10 @@ impl WritePlan {
 
     pub(super) fn columns(&self) -> &[crate::SelectColumn] {
         self.returning.as_ref().map_or(&[], |output| &output.columns)
+    }
+
+    pub(super) fn returning_subplans(&self) -> &[ReturningSubplan] {
+        self.returning.as_ref().map_or(&[], |r| &r.subplans)
     }
 
     pub(super) fn output(&self) -> &[String] {
