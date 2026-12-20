@@ -154,8 +154,8 @@ macro_rules! builtin_procedures {
             BOOL_ACCUM_INV = 3497: bool_accum_inv(INTERNAL, BOOL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
             BOOL_ALLTRUE = 3498: bool_alltrue(INTERNAL) -> BOOL, null Strict, Immutable, Always, support;
             BOOL_ANYTRUE = 3499: bool_anytrue(INTERNAL) -> BOOL, null Strict, Immutable, Always, support;
-            BOOLAND_STATEFUNC = 2515: booland_statefunc(BOOL, BOOL) -> BOOL, null Strict, Immutable, Propagate, support;
-            BOOLOR_STATEFUNC = 2516: boolor_statefunc(BOOL, BOOL) -> BOOL, null Strict, Immutable, Propagate, support;
+            BOOLAND_STATEFUNC = 2515: booland_statefunc(BOOL, BOOL) -> BOOL, null Strict, Immutable, Propagate, scalar(boolean_combine);
+            BOOLOR_STATEFUNC = 2516: boolor_statefunc(BOOL, BOOL) -> BOOL, null Strict, Immutable, Propagate, scalar(boolean_combine);
             JSON_AGG_TRANSFN = 3173: json_agg_transfn(INTERNAL, ANYELEMENT) -> INTERNAL, null CalledOnNullInput, Stable, Always, support;
             JSON_AGG_FINALFN = 3174: json_agg_finalfn(INTERNAL) -> JSON, null CalledOnNullInput, Immutable, Always, support;
             JSON_AGG = 3175: json_agg(ANYELEMENT) -> JSON, kind Aggregate, null CalledOnNullInput, Stable, Always, aggregate;
@@ -804,6 +804,22 @@ macro_rules! builtin_procedures {
             INT2SMALLER = 771: int2smaller(INT2, INT2) -> INT2, null Strict, Immutable, Propagate, support;
             MIN_ANYARRAY = 2051: min(ANYARRAY) -> ANYARRAY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             MIN_INT4 = 2132: min(INT4) -> INT4, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            BIT_AND_INT2 = 2236: bit_and(INT2) -> INT2, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            BIT_OR_INT2 = 2237: bit_or(INT2) -> INT2, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            BIT_XOR_INT2 = 6164: bit_xor(INT2) -> INT2, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            BIT_AND_INT4 = 2238: bit_and(INT4) -> INT4, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            BIT_OR_INT4 = 2239: bit_or(INT4) -> INT4, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            BIT_XOR_INT4 = 6165: bit_xor(INT4) -> INT4, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            BIT_AND_INT8 = 2240: bit_and(INT8) -> INT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            BIT_OR_INT8 = 2241: bit_or(INT8) -> INT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            BIT_XOR_INT8 = 6166: bit_xor(INT8) -> INT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            BIT_AND_BIT = 2242: bit_and(BIT) -> BIT, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            BIT_OR_BIT = 2243: bit_or(BIT) -> BIT, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            BIT_XOR_BIT = 6167: bit_xor(BIT) -> BIT, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            MAX_RECORD = 6373: max(RECORD) -> RECORD, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            MIN_RECORD = 6374: min(RECORD) -> RECORD, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            RECORD_LARGER = 6375: record_larger(RECORD, RECORD) -> RECORD, null Strict, Immutable, Propagate, support;
+            RECORD_SMALLER = 6376: record_smaller(RECORD, RECORD) -> RECORD, null Strict, Immutable, Propagate, support;
             ARRAY_SMALLER = 516: array_smaller(ANYARRAY, ANYARRAY) -> ANYARRAY, null Strict, Immutable, Propagate, support;
             INT4SMALLER = 769: int4smaller(INT4, INT4) -> INT4, null Strict, Immutable, Propagate, support;
             MIN_INT8 = 2131: min(INT8) -> INT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
@@ -1778,11 +1794,11 @@ pub fn json_aggregate(oid: Oid) -> Option<JsonAggregate> {
 /// Return the order selected by a minimum or maximum transition function.
 pub const fn extremum(transition: Oid) -> Option<bool> {
     match transition {
-        ARRAY_SMALLER | ENUM_SMALLER | INT2SMALLER | INT4SMALLER | INT8SMALLER | FLOAT4SMALLER
+        RECORD_SMALLER | ARRAY_SMALLER | ENUM_SMALLER | INT2SMALLER | INT4SMALLER | INT8SMALLER | FLOAT4SMALLER
         | FLOAT8SMALLER | NUMERIC_SMALLER | TEXT_SMALLER | BPCHAR_SMALLER
         | OIDSMALLER | DATE_SMALLER | TIMESTAMP_SMALLER | TIMESTAMPTZ_SMALLER
         | CASHSMALLER | PG_LSN_SMALLER | XID8_SMALLER | OID8_SMALLER | TIDSMALLER | BYTEA_SMALLER => Some(false),
-        ARRAY_LARGER | ENUM_LARGER | INT2LARGER | INT4LARGER | INT8LARGER | FLOAT4LARGER
+        RECORD_LARGER | ARRAY_LARGER | ENUM_LARGER | INT2LARGER | INT4LARGER | INT8LARGER | FLOAT4LARGER
         | FLOAT8LARGER | NUMERIC_LARGER | TEXT_LARGER | BPCHAR_LARGER
         | OIDLARGER | DATE_LARGER | TIMESTAMP_LARGER | TIMESTAMPTZ_LARGER
         | CASHLARGER | PG_LSN_LARGER | XID8_LARGER | OID8_LARGER | TIDLARGER | BYTEA_LARGER => Some(true),

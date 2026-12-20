@@ -174,7 +174,7 @@ fn numeric_statistic(function: Oid, finalize: Oid) -> Aggregate {
     }
 }
 
-pub(super) fn entries() -> [Aggregate; 106] {
+pub(super) fn entries() -> [Aggregate; 120] {
     [
         boolean(BOOL_AND, BOOLAND_STATEFUNC, BOOL_ALLTRUE, Oid(58)),
         boolean(BOOL_OR, BOOLOR_STATEFUNC, BOOL_ANYTRUE, Oid(59)),
@@ -227,6 +227,20 @@ pub(super) fn entries() -> [Aggregate; 106] {
             aggfinalfn: JSONB_OBJECT_AGG_FINALFN,
             ..ordinary(JSONB_OBJECT_AGG, JSONB_OBJECT_AGG_TRANSFN, Oid::INVALID, Oid::INTERNAL)
         },
+        ordinary(BIT_AND_INT2, INT2AND, INT2AND, Oid::INT2),
+        ordinary(BIT_OR_INT2, INT2OR, INT2OR, Oid::INT2),
+        ordinary(BIT_XOR_INT2, INT2XOR, INT2XOR, Oid::INT2),
+        ordinary(BIT_AND_INT4, INT4AND, INT4AND, Oid::INT4),
+        ordinary(BIT_OR_INT4, INT4OR, INT4OR, Oid::INT4),
+        ordinary(BIT_XOR_INT4, INT4XOR, INT4XOR, Oid::INT4),
+        ordinary(BIT_AND_INT8, INT8AND, INT8AND, Oid::INT8),
+        ordinary(BIT_OR_INT8, INT8OR, INT8OR, Oid::INT8),
+        ordinary(BIT_XOR_INT8, INT8XOR, INT8XOR, Oid::INT8),
+        ordinary(BIT_AND_BIT, BITAND, BITAND, Oid::BIT),
+        ordinary(BIT_OR_BIT, BITOR, BITOR, Oid::BIT),
+        ordinary(BIT_XOR_BIT, BITXOR, BITXOR, Oid::BIT),
+        extremum(MIN_RECORD, RECORD_SMALLER, Oid::RECORD, Oid(2990)),
+        extremum(MAX_RECORD, RECORD_LARGER, Oid::RECORD, Oid(2991)),
         extremum(MIN_ANYENUM, ENUM_SMALLER, Oid::ANYENUM, Oid(3518)),
         extremum(MIN_INT2, INT2SMALLER, Oid::INT2, Oid(95)),
         extremum(MIN_INT4, INT4SMALLER, Oid::INT4, Oid(97)),

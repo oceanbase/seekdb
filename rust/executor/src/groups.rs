@@ -405,7 +405,8 @@ impl Group {
                     if value.is_null(){continue;}
                     if let State::Extremum(prev)=state {
                         let ty=&layout.column(slot.0).ok_or(Error::InvalidRow)?.sql_type;
-                        let order=value.view(ty).and_then(|v|v.compare(prev.view(ty)?)).map_err(Error::from)?;
+                        let order = scalar::compare_for_ordering(value.view(ty).map_err(Error::from)?,
+                            prev.view(ty).map_err(Error::from)?, scalar::NullOrder::Last)?;
                         if !(if *maximum {order.is_gt()}else{order.is_lt()}) {continue;}
                         memory.release(prev.retained_payload_bytes());
                     }
@@ -513,7 +514,7 @@ impl Group {
                         _ => return Err(Error::InvalidProgram.into()),
                     };
                     memory.release(prev.retained_bytes());
-                    let next = call.advance(prev, row)?;
+                    let next = call.advance(prev, row, &eval.functions)?;
                     memory.grow(next.retained_bytes())?;
                     *state = State::Call(next);
                     continue;

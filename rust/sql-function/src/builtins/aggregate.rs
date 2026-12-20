@@ -41,6 +41,7 @@ pub enum AggregateState {
 impl AggregateState {
     pub fn retained_bytes(&self) -> usize {
         match self {
+            Self::Scalar(value) => value.retained_payload_bytes(),
             Self::Numeric(state) => state.retained_bytes(),
             Self::Moments(state) => std::mem::size_of_val(&**state),
             _ => 0,
@@ -81,6 +82,7 @@ pub struct AggregateInfo {
 #[derive(Debug)]
 enum Program {
     Unary(Transition, Finalize),
+    Scalar(Box<crate::FunctionInfo>),
     Moments(Oid),
     CountPair,
 }
@@ -145,6 +147,19 @@ impl FunctionManager {
             && state == definition.result_type && signature.result == state
             && signature.args == [state, state]
         {
+            use procedure::{INT2AND, INT2OR, INT2XOR, INT4AND, INT4OR, INT4XOR, INT8AND, INT8OR, INT8XOR, BITAND, BITOR, BITXOR};
+            if matches!(definition.transition, INT2AND | INT2OR | INT2XOR | INT4AND | INT4OR | INT4XOR
+                | INT8AND | INT8OR | INT8XOR | BITAND | BITOR | BITXOR) {
+                let call = Self::prepare(crate::CallDescription {
+                    function_oid: definition.transition, operator_oid: None, variadic_array: false,
+                    argument_types: Box::new([state.sql_type(), state.sql_type()]),
+                    return_type: state.sql_type(), input_collation: None, null_behavior: signature.null_behavior,
+                }).ok()?;
+                return Some(AggregateInfo {
+                    initial: AggregateState::Empty, strict: true,
+                    program: Program::Scalar(Box::new(call)),
+                });
+            }
             let transition: Transition = match definition.transition {
                 procedure::ANY_VALUE_TRANSFN => |state,value| match state {
                     AggregateState::Empty => Ok(AggregateState::Scalar(value.ok_or(FunctionError::MissingInput)?.clone())),
@@ -223,16 +238,30 @@ impl AggregateInfo {
         state: AggregateState,
         value: Option<&ScalarValue>,
     ) -> Result<AggregateState, FunctionError> {
-        self.advance_inputs(state, value, None)
+        self.advance_inputs(state, value, None, None)
     }
 
     pub fn advance_inputs(&self, state: AggregateState, value: Option<&ScalarValue>,
-        second: Option<&ScalarValue>) -> Result<AggregateState, FunctionError> {
+        second: Option<&ScalarValue>, context: Option<&crate::FunctionContext<'_>>) -> Result<AggregateState, FunctionError> {
         if self.strict && (value.is_some_and(ScalarValue::is_null) || second.is_some_and(ScalarValue::is_null)) {
             return Ok(state);
         }
         match self.program {
             Program::Unary(step, _) => step(state, value),
+            Program::Scalar(ref call) => {
+                let value = value.ok_or(FunctionError::MissingInput)?;
+                let prior = match state {
+                    AggregateState::Empty => return Ok(AggregateState::Scalar(value.clone())),
+                    AggregateState::Scalar(v) => v,
+                    _ => return Err(FunctionError::InvalidRow),
+                };
+                let args = [prior, value.clone()];
+                let result = match context {
+                    Some(ctx) => call.invoke(&args, ctx),
+                    None => crate::with_standalone_context(|ctx| call.invoke(&args, &ctx)),
+                }?;
+                Ok(AggregateState::Scalar(result))
+            }
             Program::CountPair => change_count(state, 1),
             Program::Moments(_) => {
                 let AggregateState::Moments(mut moments) = state else { return Err(FunctionError::InvalidRow) };
@@ -245,6 +274,11 @@ impl AggregateInfo {
     pub fn finish(&self, state: AggregateState) -> Result<ScalarValue, FunctionError> {
         match self.program {
             Program::Unary(_, finish) => finish(state),
+            Program::Scalar(_) => match state {
+                AggregateState::Empty => Ok(ScalarValue::NULL),
+                AggregateState::Scalar(v) => Ok(v),
+                _ => Err(FunctionError::InvalidRow),
+            },
             Program::CountPair => int8_result(state),
             Program::Moments(oid) => {
                 let AggregateState::Moments(moments) = state else { return Err(FunctionError::InvalidRow) };

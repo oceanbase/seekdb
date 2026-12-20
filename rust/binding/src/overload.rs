@@ -1764,6 +1764,14 @@ fn apply_signature(
         values.first().and_then(Expr::sql_type).ok_or_else(sql_error::unsupported)?
     } else if let Some(array) = enum_array {
         array
+    } else if result == Oid::RECORD && proc.kind == ProcedureKind::Aggregate
+        && matches!(proc.args, [Oid::RECORD] | [Oid::ANYELEMENT]) {
+        if let [v @ Expr::Row(_)] = values.as_mut_slice() {
+            let Expr::Row(fields) = std::mem::replace(v, Expr::Null) else { unreachable!() };
+            *v = anonymous_record(fields)?;
+        }
+        values.first().and_then(Expr::sql_type)
+            .filter(|ty| ty.record_fields().is_some()).ok_or_else(sql_error::unsupported)?
     } else if result == Oid::RECORD {
         let Implementation::Session(function) = proc.implementation else { return Err(sql_error::unsupported()) };
         let fields = function.output_fields().iter().map(|(n, t)| (n.to_string(), t.sql_type())).collect();

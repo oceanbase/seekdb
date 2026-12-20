@@ -190,7 +190,7 @@ fn apply_limit<T, I>(node: PhysicalNode<T, I>, limit: optimizer::RowLimit) -> Ph
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AggregateFunction {
-    Grouping, Count, Sum, Average, Statistic, Min, Max, BoolAnd, BoolOr, Every, ArrayAgg, JsonAgg, StringAgg, JsonObjectAgg,
+    Grouping, Count, Sum, Average, Statistic, ScalarTransition, Min, Max, BoolAnd, BoolOr, Every, ArrayAgg, JsonAgg, StringAgg, JsonObjectAgg,
 }
 
 fn moving_window(window:&query::Window) -> bool {
@@ -216,7 +216,11 @@ fn aggregate_kind(oid: Oid) -> Result<AggregateFunction, LoweringError> {
         | VARIANCE_FLOAT8 | STDDEV_POP_FLOAT4 | STDDEV_POP_FLOAT8 | STDDEV_SAMP_FLOAT4 | STDDEV_SAMP_FLOAT8
         | STDDEV_FLOAT4 | STDDEV_FLOAT8 | REGR_COUNT | REGR_SXX | REGR_SYY
         | REGR_SXY | REGR_AVGX | REGR_AVGY | REGR_R2 | REGR_SLOPE
-        | REGR_INTERCEPT | COVAR_POP | COVAR_SAMP | CORR | ANY_VALUE => Statistic,
+        | REGR_INTERCEPT | COVAR_POP | COVAR_SAMP | CORR => Statistic,
+        ANY_VALUE | BIT_AND_INT2 | BIT_OR_INT2 | BIT_XOR_INT2
+        | BIT_AND_INT4 | BIT_OR_INT4 | BIT_XOR_INT4
+        | BIT_AND_INT8 | BIT_OR_INT8 | BIT_XOR_INT8
+        | BIT_AND_BIT | BIT_OR_BIT | BIT_XOR_BIT => ScalarTransition,
         VARIANCE_NUMERIC | STDDEV_NUMERIC | VAR_SAMP_NUMERIC | STDDEV_SAMP_NUMERIC | VAR_POP_NUMERIC | STDDEV_POP_NUMERIC => Statistic,
         SUM_INT2 | SUM_INT4 | SUM_INT8 | SUM_NUMERIC | SUM_MONEY | SUM_INTERVAL | SUM_FLOAT4 | SUM_FLOAT8 => Sum,
         ARRAY_AGG | ARRAY_AGG_ARRAY => ArrayAgg,
@@ -584,7 +588,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     }
                 }
                 let slot = scalar::InputSlot(slots.len());
-                if matches!(kind, AggregateFunction::Count | AggregateFunction::Sum | AggregateFunction::Average | AggregateFunction::Statistic)
+                if matches!(kind, AggregateFunction::Count | AggregateFunction::Sum | AggregateFunction::Average | AggregateFunction::Statistic | AggregateFunction::ScalarTransition)
                     && !aggregate.distinct && !(condition.is_some() && aggregate.arguments.is_empty()) {
                     let proc = aggregate.function.ok_or(LoweringError::Unsupported)?;
                     let def = query.definitions.get(&proc.oid).ok_or(LoweringError::Unsupported)?;
@@ -947,7 +951,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                             sum_expression(slot, &column.sql_type, columns[output.0].sql_type.clone())?
                         }
                     }
-                    AggregateFunction::Average | AggregateFunction::Statistic => AggregateExpr::Call(
+                    AggregateFunction::Average | AggregateFunction::Statistic | AggregateFunction::ScalarTransition => AggregateExpr::Call(
                         executor::plan::AggregateCall::new(def.clone(), Some(slot)).ok_or(LoweringError::Unsupported)?
                     ),
                     AggregateFunction::Min | AggregateFunction::Max | AggregateFunction::Every

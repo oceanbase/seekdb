@@ -350,8 +350,12 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
     let Some(routine) = selected.routine.builtin() else {
         return Ok(selected);
     };
+    // A unary RECORD aggregate retains its argument's field descriptor.
+    // The binder checks that the caller really supplies such a layout.
+    let record_aggregate = routine.result == Oid::RECORD && routine.args == [Oid::RECORD]
+        && routine.kind == sql_types::postgres::routines::ProcedureKind::Aggregate;
     if !routine.executable
-        || (!routine.result.supports_value()
+        || (!routine.result.supports_value() && !record_aggregate
             && !matches!(routine.implementation,
                 sql_types::postgres::routines::Implementation::Session(function)
                     if routine.result == Oid::RECORD && (!function.output_fields().is_empty()

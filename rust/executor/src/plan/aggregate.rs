@@ -48,13 +48,14 @@ impl AggregateCall {
         &self,
         state: AggregateState,
         row: &[ScalarValue],
+        context: &sql_function::FunctionContext<'_>,
     ) -> Result<AggregateState, Error> {
         let input = self
             .input
             .map(|slot| row.get(slot.0).ok_or(Error::MissingInput))
             .transpose()?;
         let second = self.second.map(|slot| row.get(slot.0).ok_or(Error::MissingInput)).transpose()?;
-        Ok(self.function.advance_inputs(state, input, second)?)
+        Ok(self.function.advance_inputs(state, input, second, Some(context))?)
     }
 
     pub(crate) fn finish(&self, state: AggregateState) -> Result<ScalarValue, Error> {
@@ -111,7 +112,7 @@ fn count_checks_overflow_on_each_row() {
     for (transition, seed) in [(INT8INC, i64::MAX), (INT8DEC, i64::MIN)] {
         let call = AggregateCall::fixture(transition, None, Some(seed)).unwrap();
         assert!(matches!(
-            call.advance(call.initial(), &[]),
+            sql_function::with_standalone_context(|ctx| call.advance(call.initial(), &[], &ctx)),
             Err(Error::IntegerDomainOutOfRange)
         ));
     }

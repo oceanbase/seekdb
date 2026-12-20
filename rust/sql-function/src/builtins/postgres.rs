@@ -120,6 +120,17 @@ fn integer(call: &FunctionCall<'_>, index: usize) -> Result<i64, Error> {
     call.value(index)?.as_i64()?.ok_or(Error::TypeMismatch)
 }
 
+pub(crate) fn boolean_combine(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    use sql_types::postgres::builtins::procedure::{BOOLAND_STATEFUNC, BOOLOR_STATEFUNC};
+    let left = integer(call, 0)? != 0;
+    let right = integer(call, 1)? != 0;
+    Ok(ScalarValue::boolean(match call.info.description.function_oid {
+        BOOLAND_STATEFUNC => left && right,
+        BOOLOR_STATEFUNC => left || right,
+        _ => return Err(Error::InvalidProgram),
+    }))
+}
+
 pub(crate) fn bit_and(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     Ok(ScalarValue::bigint(integer(call, 0)? & integer(call, 1)?))
 }
