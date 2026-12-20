@@ -51,6 +51,9 @@ pub struct FulltextSearch {
 #[derive(Clone, Copy)]
 pub enum HeapFetch {
     Condition(usize),
+    /// The search key contains an exact name or a half-open name range.
+    /// Keep the complete regular expression as a filter.
+    NamePrefix(usize),
     Ordered,
 }
 

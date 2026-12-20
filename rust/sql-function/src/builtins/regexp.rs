@@ -396,3 +396,49 @@ pub fn regexp_matches(
     })?;
     Ok(results)
 }
+
+/// A case-sensitive regexp with a leading absolute anchor can constrain
+/// a byte-sorted name index. Stop at the first variable-width component.
+pub fn regexp_prefix(pattern: &str) -> Option<(String, bool)> {
+    use fancy_regex::{Assertion, Expr};
+    fn append(node: &Expr, prefix: &mut String) -> bool {
+        match node {
+            Expr::Empty => true,
+            Expr::Literal { val, casei: false } if prefix.len() + val.len() <= 64 => {
+                prefix.push_str(val);
+                true
+            }
+            Expr::Group(child) => append(child, prefix),
+            Expr::Concat(parts) => parts.iter().all(|part| append(part, prefix)),
+            Expr::Repeat { child, lo, hi, .. } => {
+                for _ in 0..(*lo).min(64) {
+                    let before = prefix.len();
+                    if !append(child, prefix) || before == prefix.len() {
+                        return false;
+                    }
+                }
+                lo == hi && *lo <= 64
+            }
+            _ => false,
+        }
+    }
+    let tree = Expr::parse_tree(&translate(pattern).ok()?).ok()?;
+    let Expr::Concat(parts) = &tree.expr else {
+        return None;
+    };
+    let [Expr::Assertion(Assertion::StartText), rest @ ..] = parts.as_slice() else {
+        return None;
+    };
+    let mut prefix = String::new();
+    let mut exact = false;
+    for (i, part) in rest.iter().enumerate() {
+        if matches!(part, Expr::Assertion(Assertion::EndText)) {
+            exact = i + 1 == rest.len();
+            break;
+        }
+        if !append(part, &mut prefix) {
+            break;
+        }
+    }
+    (!prefix.is_empty() && !prefix.contains(char::from(0))).then_some((prefix, exact))
+}

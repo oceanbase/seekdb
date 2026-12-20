@@ -102,6 +102,32 @@ pub(super) fn distinct_index(
     Ok(partial)
 }
 
+pub(crate) fn regex_probe(predicate: &Predicate) -> Option<(&Expr, String)> {
+    let Predicate::Truth(Expr::Call { function, operands, .. }) = predicate else { return None };
+    if !matches!(function.implementation(), Some(sql_types::postgres::routines::Implementation::Regex {
+        insensitive: false, negate: false,
+    })) {
+        return None;
+    }
+    let [field, pattern] = operands.as_ref() else { return None };
+    let bytes = crate::select::constant_value(pattern)?.into_bytes().ok()?;
+    Some((field, std::str::from_utf8(&bytes).ok()?.to_owned()))
+}
+
+fn name_bound(predicate: &Predicate) -> Option<(u64, Vec<ScalarValue>)> {
+    use crate::system_view::text;
+    let (Expr::Column(ColumnRef::Column(var)), pattern) = regex_probe(predicate)? else { return None };
+    if var.column_type.sql_type.builtin() != Some(Oid::NAME) { return None; }
+    let (mut prefix, exact) = sql_function::regexp_prefix(&pattern)?;
+    let mut bound = vec![text(&prefix)];
+    if !exact {
+        let last = prefix.pop()?;
+        prefix.push(char::from_u32(last as u32 + 1)?);
+        bound.push(text(prefix));
+    }
+    Some((var.catalog_id()?.0, bound))
+}
+
 pub(super) fn choose(
     access: &Access<'_>,
     table: &BindingId,
@@ -159,6 +185,16 @@ pub(super) fn choose(
         let relation = access.resolve(table)?;
         if !relation.has_descendants() && !relation.is_partitioned() {
             for (slot, predicate) in filter.iter().enumerate() {
+                if let Some((column, bound)) = name_bound(predicate) {
+                    for index in relation.indexes().iter().filter(|i| !i.partial && i.column == column) {
+                        if relation.index_target(index.oid)?.encoding == row_store::IndexEncoding::NamePrefix {
+                            return Ok(Some((index.oid, TupleSearch {
+                                heap: Some(executor::plan::HeapFetch::NamePrefix(slot)), bound,
+                                comparison: Comparison::Eq, bitmap: false,
+                            })));
+                        }
+                    }
+                }
                 let Predicate::Compare { left, right, operator, .. } = predicate else { continue };
                 if codegen::key_comparison(*operator) != Some(Comparison::Eq) { continue; }
                 let Some((column, value)) = fixed_char_bound(left, right)

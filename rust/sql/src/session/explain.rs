@@ -80,7 +80,7 @@ pub(super) fn describe(
     let mut lines = Vec::new();
     let heap_scan = plan.tuple_scan().and_then(|(scan, index, key, _)| {
         match key.heap {
-            Some(executor::plan::HeapFetch::Condition(slot)) => Some((scan, index, slot)),
+            Some(executor::plan::HeapFetch::Condition(slot) | executor::plan::HeapFetch::NamePrefix(slot)) => Some((scan, index, slot)),
             _ => None,
         }
     }).or_else(|| plan.point_index().filter(|(scan, _)| !scan.is_virtual() && filters.len() == 1).map(|(scan, index)| (scan, index, 0)));
@@ -119,9 +119,26 @@ pub(super) fn describe(
             lines.push(format!("Index Scan using {name} on {relation}"));
             &terms[slot]
         };
-        lines.push(format!("  Index Cond: {condition}"));
+        let prefix = plan.tuple_scan().and_then(|(_, _, key, _)|
+            matches!(key.heap, Some(executor::plan::HeapFetch::NamePrefix(_))).then_some(&key.bound));
+        if let Some(bound) = prefix {
+            let field = table.codec().columns().iter().find(|c| c.id == index.column).ok_or_else(sql_error::invalid_row)?;
+            let column = sql_types::postgres::identifier::quote(String::from_utf8(field.name.clone())?);
+            let literal = |value: &values::ScalarValue| -> error::Result<String> {
+                let bytes = value.as_bytes().ok().flatten().ok_or_else(sql_error::invalid_row)?;
+                Ok(format!("'{}'::text", String::from_utf8(bytes.to_vec())?.replace('\'', "''")))
+            };
+            let bounds = match bound.as_slice() {
+                [v] => format!("({column} = {})", literal(v)?),
+                [lo, hi] => format!("(({column} >= {}) AND ({column} < {}))", literal(lo)?, literal(hi)?),
+                _ => return Err(sql_error::invalid_row()),
+            };
+            lines.push(format!("  Index Cond: {bounds}"));
+        } else {
+            lines.push(format!("  Index Cond: {condition}"));
+        }
         let required = if index.partial { resolver.index_predicate(*oid)? } else { None };
-        let residual = terms.iter().enumerate().filter(|(i, _)| *i != slot &&
+        let residual = terms.iter().enumerate().filter(|(i, _)| (prefix.is_some() || *i != slot) &&
             !matches!(&required, Some(Expr::Predicate(p)) if p.as_ref() == &filters[*i]))
             .map(|(_, term)| term.as_str()).collect::<Vec<_>>();
         if !residual.is_empty() {
@@ -411,6 +428,9 @@ fn filter(
         }
         Ok(resolver.plan_filter(query, value)?)
     };
+    if let Some((field, pattern)) = crate::rows::regex_probe(predicate) {
+        return Ok(format!("({} ~ '{}'::text)", expression(field)?, pattern.replace('\'', "''")));
+    }
     match predicate {
         Predicate::Compare {
             left,

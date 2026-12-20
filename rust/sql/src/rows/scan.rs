@@ -439,6 +439,8 @@ impl<'tx> IndexReader for Access<'tx> {
             })));
         }
         let rows = match encoding {
+            IndexEncoding::NamePrefix if matches!(key.heap, Some(executor::plan::HeapFetch::NamePrefix(_))) =>
+                row_store::name_range(index, &key.bound)?,
             IndexEncoding::Signed if key.bound.is_empty() =>
                 row_store::tuple_range(index, None, None)?,
             IndexEncoding::TextRange => row_store::tuple_range(index, None, None)?,

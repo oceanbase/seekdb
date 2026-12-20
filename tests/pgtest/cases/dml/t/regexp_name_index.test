@@ -1,0 +1,20 @@
+--disable_query_log
+begin;
+create function pattern_dog() returns int language sql as 'select 1';
+create function pattern_dog(int) returns int language sql as 'select 2';
+create function pattern_dogwood() returns int language sql as 'select 3';
+create function pattern_doll() returns int language sql as 'select 4';
+create function pattern_dot() returns int language sql as 'select 5';
+create function "pattern_树"() returns int language sql as 'select 6';
+set enable_indexscan = on;
+explain (costs off) select * from pg_proc where proname ~ '^pattern_do(g|t)$';
+select proname from pg_proc where proname ~ '^pattern_do(g|t)$' order by proname;
+select proname from pg_proc where proname ~ '^(pattern_dog)$';
+select proname from pg_proc where proname ~ '^pattern_do.+d$';
+select proname from pg_proc where proname ~ '^pattern_树';
+set enable_indexscan = off;
+select proname from pg_proc where proname ~ '^pattern_do(g|t)$' order by proname;
+select proname from pg_proc where proname ~ '^(pattern_dog)$';
+select proname from pg_proc where proname ~ '^pattern_do.+d$';
+select proname from pg_proc where proname ~ '^pattern_树';
+rollback;

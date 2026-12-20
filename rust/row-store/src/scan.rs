@@ -173,6 +173,28 @@ impl<I: Iterator<Item = error::Result<storage_row::ScannedRow>>> Iterator for In
     }
 }
 
+/// Catalog names sort by UTF-8 bytes. In a composite index the name
+/// ends with a zero byte, followed by the remaining key components.
+pub fn name_range<R: RowRead>(read: &R, bounds: &[ScalarValue]) -> Result<R::Rows, Error> {
+    let bytes = |v: &ScalarValue| v.as_bytes().ok().flatten().map(<[u8]>::to_vec).ok_or(Error::InvalidRow);
+    let (start, end) = match bounds {
+        [name] => {
+            let start = bytes(name)?;
+            let mut end = start.clone();
+            end.push(1);
+            (start, end)
+        }
+        [lo, hi] => (bytes(lo)?, bytes(hi)?),
+        _ => return Err(Error::InvalidRow),
+    };
+    read.scan(ScanRange {
+        lower: Included(&start),
+        upper: std::ops::Bound::Excluded(&end),
+        reverse: false,
+        limit: usize::MAX,
+    }).map_err(Error::Engine)
+}
+
 /// Inclusive prefix bounds include all trailing components and locators.
 pub fn tuple_range<R: RowRead>(
     read: &R,
