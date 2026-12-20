@@ -304,19 +304,20 @@ fn instantiate_node<R: StatementReader>(
                             }
                             let value = cell.get_or_init(|| {
                                 let parent = left.as_slice();
-                                if let crate::plan::ProbeKind::FirstInteger { key, inner, output } =
+                                if let crate::plan::ProbeKind::IntegerLookup { key, inner, output, first_only } =
                                     &probes[index].kind
                                 {
                                     let PhysicalNode::Scan { table, .. } = &probes[index].input else {
                                         return Err(R::invalid_row());
                                     };
-                                    return inner::first_integer(
+                                    return inner::integer_lookup(
                                         &lookups[index],
                                         reader,
                                         table,
                                         || key.evaluate_with_values(parent, params, eval),
                                         *inner,
                                         *output,
+                                        *first_only,
                                         control,
                                         memory,
                                     );

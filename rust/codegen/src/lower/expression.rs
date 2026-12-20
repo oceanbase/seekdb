@@ -725,11 +725,12 @@ impl<'a> Lowering<'a> {
         Self::build(node, result_type)
     }
 
-    pub(crate) fn first_integer(
+    pub(crate) fn integer_lookup(
         &mut self,
         predicates: &[Predicate],
         target: &Expr,
         width: usize,
+        first_only: bool,
     ) -> Option<executor::plan::ProbeKind> {
         use sql_types::postgres::routines::Volatility;
         let [Predicate::Compare { operator, left, right, .. }] = predicates else {
@@ -751,7 +752,7 @@ impl<'a> Lowering<'a> {
         let key = self.expression(key).ok()?;
         let mut outside = true;
         key.visit_inputs(&mut |slot| outside &= slot.0 < width);
-        outside.then_some(executor::plan::ProbeKind::FirstInteger { key, inner, output })
+        outside.then_some(executor::plan::ProbeKind::IntegerLookup { key, inner, output, first_only })
     }
 
     pub(crate) fn integer_correlation(

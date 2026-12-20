@@ -652,10 +652,10 @@ fn lower_probes<C: PlanCatalog>(
         };
         let (ids, children): (Vec<_>, Vec<_>) = probe.children.into_iter().unzip();
         let mut child = Lowering::correlated(parents, &slots).with_scalar_ids(ids);
-        if lock.is_none() && probe.kind == query::SubqueryKind::Scalar && probe.limit.count == Some(1) && probe.limit.offset == 0
+        if !probe.distinct && lock.is_none() && probe.kind == query::SubqueryKind::Scalar && probe.limit.count != Some(0) && probe.limit.offset == 0
             && children.is_empty() && probe.order.is_empty() && matches!(input, PhysicalNode::Scan { .. })
         {
-            if let Some(kind) = child.first_integer(&probe.predicates, &probe.target.expression, width) {
+            if let Some(kind) = child.integer_lookup(&probe.predicates, &probe.target.expression, width, probe.limit.count == Some(1)) {
                 parameters.extend(child.parameter_types());
                 plans.push(executor::plan::ScalarProbe { input, kind, independent: false });
                 continue;

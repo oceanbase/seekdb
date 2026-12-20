@@ -175,20 +175,21 @@ pub(super) struct FirstRows<'a> {
     _memory: Reservation<'a>,
 }
 
-pub(super) fn first_integer<'a, R: StatementReader>(
+pub(super) fn integer_lookup<'a, R: StatementReader>(
     cache: &std::cell::OnceCell<Option<FirstRows<'a>>>,
     reader: &R,
     table: &R::Table,
     evaluate_key: impl FnOnce() -> Result<ScalarValue, scalar::Error>,
     inner: scalar::InputSlot,
     output: scalar::InputSlot,
+    first_only: bool,
     control: ExecContext<'_>,
     memory: &'a MemoryBudget,
 ) -> Result<ScalarValue, R::Error> {
     let evaluate = || -> Result<_, R::Error> { Ok(evaluate_key()?.as_i64().map_err(scalar::Error::from)?) };
     if let Some(Some(rows)) = cache.get() {
         if rows.entries.is_empty() { return Ok(ScalarValue::NULL); }
-        return Ok(evaluate()?.map_or(ScalarValue::NULL, |key| rows.get(key)));
+        return Ok(evaluate()?.map_or(Ok(ScalarValue::NULL), |key| rows.get(key, first_only))?);
     }
     let mut entries: Vec<FirstEntry> = Vec::new();
     let mut reservation = memory.reserve();
@@ -197,6 +198,9 @@ pub(super) fn first_integer<'a, R: StatementReader>(
     // An empty scan must not evaluate a possibly failing outer expression.
     let mut evaluate = Some(evaluate);
     let mut needle = None;
+    // Track the requested key independently of the optional cache. If
+    // memory runs out mid-scan, the first matching row is still retained.
+    let mut found = None;
     while let Some(row) = rows.advance()? {
         control.check()?;
         if let Some(once) = evaluate.take() {
@@ -211,40 +215,42 @@ pub(super) fn first_integer<'a, R: StatementReader>(
             Some(n) => Some(n),
             None => None,
         };
+        if id == key {
+            if found.is_some() && !first_only { return Err(scalar::Error::SubqueryCardinality.into()); }
+            found.get_or_insert(value);
+        }
         if cache.get().is_none() && entries.len() == entries.capacity() {
             let allocated = entries.try_reserve(1).is_ok();
             let bytes = entries.capacity().saturating_mul(size_of::<FirstEntry>());
             if !allocated || bytes > control.memory_budget_bytes() / 4 || reservation.resize(bytes).is_err() {
                 let _ = cache.set(None);
-                if let Some((_, _, found)) = entries.iter().find(|(k, _, _)| *k == key) {
-                    return Ok(found.map_or(ScalarValue::NULL, ScalarValue::bigint));
-                }
                 entries = Vec::new();
                 reservation.resize(0)?;
             }
         }
         if cache.get().is_none() {
             entries.push((id, entries.len(), value));
-        } else if id == key {
-            return Ok(value.map_or(ScalarValue::NULL, ScalarValue::bigint));
+        } else if first_only && found.is_some() {
+            break;
         }
     }
-    if cache.get().is_some() {
-        return Ok(ScalarValue::NULL);
-    }
+    let result = found.flatten().map_or(ScalarValue::NULL, ScalarValue::bigint);
+    if cache.get().is_some() { return Ok(result); }
     // Preserve original scan order among equal keys.
     entries.sort_unstable_by_key(|(key, order, _)| (*key, *order));
     let rows = FirstRows { entries, _memory: reservation };
-    let result = needle.map_or(ScalarValue::NULL, |key| rows.get(key));
     let _ = cache.set(Some(rows));
     Ok(result)
 }
 
 impl FirstRows<'_> {
-    fn get(&self, key: i64) -> ScalarValue {
+    fn get(&self, key: i64, first_only: bool) -> Result<ScalarValue, scalar::Error> {
         let at = self.entries.partition_point(|(k, _, _)| *k < key);
-        self.entries.get(at).filter(|(k, _, _)| *k == key)
-            .and_then(|(_, _, value)| *value).map_or(ScalarValue::NULL, ScalarValue::bigint)
+        if !first_only && self.entries.get(at + 1).is_some_and(|(k, _, _)| *k == key) {
+            return Err(scalar::Error::SubqueryCardinality);
+        }
+        Ok(self.entries.get(at).filter(|(k, _, _)| *k == key)
+            .and_then(|(_, _, value)| *value).map_or(ScalarValue::NULL, ScalarValue::bigint))
     }
 }
 

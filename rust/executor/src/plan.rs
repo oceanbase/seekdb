@@ -439,8 +439,9 @@ pub enum ProbeKind {
     Exists,
     /// EXISTS over a single table with one direct correlated equality.
     IntegerExists { outer: InputSlot, inner: InputSlot, build_outer: bool },
-    /// The first row of an unordered integer equality scan, including NULL.
-    FirstInteger { key: Arc<PhysicalExpr>, inner: InputSlot, output: InputSlot },
+    /// An unordered scalar equality lookup. Only LIMIT 1 can ignore a
+    /// second row matching the requested key.
+    IntegerLookup { key: Arc<PhysicalExpr>, inner: InputSlot, output: InputSlot, first_only: bool },
 }
 
 pub struct ScalarProbe<T, I> {
