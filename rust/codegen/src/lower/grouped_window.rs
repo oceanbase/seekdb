@@ -100,6 +100,7 @@ pub(super) fn project<'sql, T, I>(
     let grouped = ProjectionSpec {
         projection,
         definitions: spec.definitions.clone(),
+        user_aggregates: spec.user_aggregates.clone(),
         filter: std::mem::take(&mut spec.filter),
         having: std::mem::take(&mut spec.having),
         group_keys: keys,

@@ -458,7 +458,7 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                         &mut state_memory,
                     )?;
                 }
-                let values = group.window_result(&frame.expressions)?;
+                let values = group.window_result(&frame.expressions,eval)?;
                 for (slot, value) in frame.outputs.iter().zip(values) {
                     *row.get_mut(slot.0).ok_or(Error::MissingInput)? = value;
                 }

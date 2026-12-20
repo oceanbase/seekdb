@@ -86,9 +86,11 @@ fn is_name_error(error: &error::Error) -> bool {
 impl<'sql> WindowSpecInput<'sql> {
     pub(super) fn bind_call(
         &self,
-        routine: ::sql_types::postgres::routines::Routine,
+        function: query::ProcedureRef,
         arguments: Vec<Expr>,
-        aggregate_result: Option<sql_types::SqlType>,
+        return_type: sql_types::SqlType,
+        nullable: bool,
+        filter: Option<Box<Expr>>,
         ignore_nulls: bool,
         offset: Option<usize>,
         scope: &Namespace<'_, 'sql>,
@@ -112,22 +114,13 @@ impl<'sql> WindowSpecInput<'sql> {
             return Err(crate::diagnostic::locate(error, offset));
         }
         use sql_types::postgres::builtins::procedure as proc;
-        let ignores_frame = routine.kind == sql_types::postgres::routines::ProcedureKind::Window
-            && !matches!(routine.oid, proc::FIRST_VALUE | proc::LAST_VALUE | proc::NTH_VALUE);
+        let ignores_frame = proc::signature(function.oid).is_some_and(|s| s.kind == sql_types::postgres::routines::ProcedureKind::Window)
+            && !matches!(function.oid, proc::FIRST_VALUE | proc::LAST_VALUE | proc::NTH_VALUE);
         let Some(specification) = self.bind(None, ignores_frame, scope, context, location, catalog)? else {
             return Ok(None);
         };
-        let return_type = if let Some(result) = aggregate_result {
-            // Preserve the actual array/element type chosen by overload resolution.
-            result
-        } else if matches!(routine.result, sql_types::Oid::ANYELEMENT | sql_types::Oid::ANYCOMPATIBLE) {
-            arguments.first().and_then(Expr::sql_type).ok_or_else(sql_error::unsupported)?
-        } else {
-            routine.result.sql_type()
-        };
         Ok(Some(Expr::Window(Box::new(Window {
-            function: routine.into(),
-            nullable: crate::overload::nullable(routine, &arguments),
+            function, nullable, filter,
             arguments,
             display_width: ColumnWidth::Default,
             return_type: Some(return_type),

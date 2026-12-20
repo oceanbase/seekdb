@@ -114,6 +114,11 @@ pub trait PlanCatalog {
     type Index;
     type Error: From<Unsupported> + From<LoweringError>;
 
+    fn user_aggregate(
+        &self, _oid: sql_types::Oid, _input: &sql_types::SqlType, _moving: bool,
+    ) -> Result<std::sync::Arc<executor::plan::Transition>, Self::Error> {
+        Err(Unsupported.into())
+    }
     fn aggregate(
         &self,
         function: query::ProcedureRef,

@@ -144,7 +144,17 @@ mod aggregate;
 pub use aggregate::AggregateCall;
 
 #[derive(Debug)]
+pub struct Transition {
+    pub step: Arc<PhysicalExpr>,
+    pub inverse: Option<Arc<PhysicalExpr>>,
+    pub finish: Option<Arc<PhysicalExpr>>,
+    pub strict: bool,
+    pub initial: ScalarValue,
+}
+
+#[derive(Debug)]
 pub enum AggregateExpr {
+    User { program: Arc<Transition>, slot: InputSlot, filter: Option<InputSlot> },
     Call(AggregateCall),
     Grouping(Vec<InputSlot>),
     GroupKey(InputSlot),

@@ -240,7 +240,7 @@ pub(super) fn window_aggregates<E: From<Error> + From<MemoryLimit>>(
             if rows.is_empty() {
                 return Ok(None);
             }
-            totals = group.window_result(expressions)?;
+            totals = group.window_result(expressions,eval)?;
             result_memory.resize(row_bytes(&totals))?;
             ready = rows.into_iter();
         }
@@ -325,12 +325,14 @@ fn streaming_rows<E: From<Error> + From<MemoryLimit>>(
     })
 }
 
+mod transition;
 mod array;
 mod json;
 
 #[derive(Default)]
 enum State {
     Call(sql_function::AggregateState),
+    User(transition::Accumulator),
     #[default]
     Empty,
     Number(i128),
@@ -374,6 +376,17 @@ impl Group {
     ) -> Result<(), E> {
         for (expr, state) in expressions.iter().zip(&mut self.states) {
             let value = match expr {
+                AggregateExpr::User { program, slot, filter } => {
+                    let mut acc = match std::mem::take(state) {
+                        State::Empty => transition::Accumulator::new(program),
+                        State::User(acc) => {memory.release(acc.bytes()); acc}
+                        _ => return Err(Error::InvalidProgram.into()),
+                    };
+                    acc.advance(program,row,*slot,*filter,eval)?;
+                    memory.grow(acc.bytes())?;
+                    *state = State::User(acc);
+                    continue;
+                }
                 AggregateExpr::Extremum{slot,maximum}=>{
                     let value=row.get(slot.0).ok_or(Error::InvalidRow)?;
                     if value.is_null(){continue;}
@@ -533,6 +546,7 @@ impl Group {
 
     fn finish<E: From<Error>>(
         mut self,
+        eval: scalar::EvalContext<'_>,
         keys: &[SortKey],
         expressions: &[AggregateExpr],
         layout: &RowLayout,
@@ -543,12 +557,20 @@ impl Group {
                 array.sort(order, layout, check)?;
             }
         }
-        Ok(self.emit(keys, expressions)?)
+        Ok(self.emit_with_context(keys, expressions,Some(eval))?)
     }
 
     /// Read the cumulative frame without consuming its transition values.
-    fn window_result(&self, expressions: &[AggregateExpr]) -> Result<Vec<ScalarValue>, Error> {
+    fn window_result(&self, expressions: &[AggregateExpr],eval:scalar::EvalContext<'_>) -> Result<Vec<ScalarValue>, Error> {
         expressions.iter().zip(&self.states).map(|(expr, state)| match state {
+            State::User(state) => {
+                let AggregateExpr::User {program,..} = expr else {return Err(Error::InvalidProgram)};
+                state.finish(program,eval)
+            }
+            State::Empty if matches!(expr,AggregateExpr::User{..}) => {
+                let AggregateExpr::User {program,..} = expr else {return Err(Error::InvalidProgram)};
+                transition::Accumulator::new(program).finish(program,eval)
+            }
             State::Call(state) => {
                 let AggregateExpr::Call(call) = expr else { return Err(Error::InvalidProgram); };
                 call.finish(state.clone())
@@ -569,8 +591,21 @@ impl Group {
     }
 
     fn emit(self, keys: &[SortKey], expressions: &[AggregateExpr]) -> Result<Vec<ScalarValue>, Error> {
+        self.emit_with_context(keys,expressions,None)
+    }
+
+    fn emit_with_context(self, keys: &[SortKey], expressions:&[AggregateExpr], eval:Option<scalar::EvalContext<'_>>)->Result<Vec<ScalarValue>,Error> {
         let mut row = Vec::with_capacity(expressions.len());
         for (expr, state) in expressions.iter().zip(self.states) {
+            if let AggregateExpr::User {program,..} = expr {
+                let acc=match state {
+                    State::User(acc)=>acc,
+                    State::Empty=>transition::Accumulator::new(program),
+                    _=>return Err(Error::InvalidProgram),
+                };
+                row.push(acc.finish(program,eval.ok_or(Error::InvalidProgram)?)?);
+                continue;
+            }
             if let AggregateExpr::Call(call) = expr {
                 let state = match state {
                     State::Empty => call.initial(),
@@ -581,7 +616,7 @@ impl Group {
                 continue;
             }
             let state=match state {
-                State::Call(_) => return Err(Error::InvalidProgram),
+                State::Call(_) | State::User(_) => return Err(Error::InvalidProgram),
                 State::DistinctCount { count, .. } => Some(i128::from(count)),
                 State::Number(n)=>Some(n),State::Empty=>None,
                 State::Extremum(value) | State::NumericSum(value) => { row.push(value); continue; },
@@ -597,7 +632,7 @@ impl Group {
                 State::Text(bytes)=>{row.push(ScalarValue::binary(bytes.into()));continue;},
             };
             let value = match expr {
-                AggregateExpr::Call(_) => return Err(Error::InvalidProgram),
+                AggregateExpr::Call(_) | AggregateExpr::User {..} => return Err(Error::InvalidProgram),
                 AggregateExpr::NumericSum(_) | AggregateExpr::JsonAgg { .. }|AggregateExpr::ArrayAgg{..}|AggregateExpr::StringAgg{..}|AggregateExpr::Extremum{..}=>ScalarValue::NULL,
                 // Reuse the comparison key, including repeated or reordered projections.
                 AggregateExpr::GroupKey(input) => {
@@ -876,7 +911,7 @@ pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
                     group.accumulate::<E>(values, exprs, layout, eval, &mut memory)?;
                     cursor += 1;
                 }
-                out.push(group.emit(keys, exprs)?);
+                out.push(group.emit_with_context(keys, exprs, Some(eval))?);
                 memory.resize(0)?;
             }
             if cursor == rows.len() {
@@ -925,7 +960,7 @@ pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
             .take(max.get())
         {
             check()?;
-            out.push(group.finish(keys, exprs, layout, check)?);
+            out.push(group.finish(eval, keys, exprs, layout, check)?);
         }
         Ok((!out.is_empty()).then_some(out))
     })
@@ -966,7 +1001,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
                     });
                 }
                 if let Some(last) = group.take() {
-                    out.push(last.finish(keys, exprs, layout, check)?);
+                    out.push(last.finish(eval, keys, exprs, layout, check)?);
                 }
                 memory.resize(0)?;
                 break;
@@ -979,7 +1014,7 @@ pub(super) fn aggregate<E: From<Error> + From<MemoryLimit>>(
             {
                 let new = Group::new(&row, keys, exprs)?;
                 if let Some(old) = group.take() {
-                    out.push(old.finish(keys, exprs, layout, check)?);
+                    out.push(old.finish(eval, keys, exprs, layout, check)?);
                 }
                 memory.resize(new.bytes())?;
                 group = Some(new);

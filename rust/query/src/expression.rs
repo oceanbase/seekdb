@@ -310,6 +310,8 @@ pub struct LimitValue {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Window {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Box<Expr>>,
     pub function: super::ProcedureRef,
     pub arguments: Vec<Expr>,
     pub return_type: Option<SqlType>,

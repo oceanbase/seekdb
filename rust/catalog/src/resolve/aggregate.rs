@@ -17,6 +17,38 @@ use super::*;
 use ::sql_types::postgres::routines::AggregateDefinition;
 
 impl Resolver<'_, '_> {
+    pub fn aggregate_type(self, oid: Oid) -> Result<sql_types::SqlType> {
+        if let Some(ty) = oid.as_builtin() { return Ok(ty.sql_type()); }
+        let ty = self.reader.require::<TypeDefinition>(oid)?;
+        self.resolve_type(oid, -1, ty.typcollation)
+    }
+
+    /// Resolve all support entries in the same snapshot as the call.
+    pub fn user_aggregate(self, oid: Oid, moving: bool) -> Result<crate::TransitionSpec> {
+        let p = self.reader.require::<Proc>(oid)?;
+        if p.prokind != ProcedureKind::Aggregate || !p.user_defined() {
+            return Err(Error::WrongObjectType);
+        }
+        let row = self.reader.require::<Aggregate>(oid)?;
+        Ok(if moving && row.aggmtransfn != Oid::INVALID {
+            crate::TransitionSpec {
+                state: row.aggmtranstype, step: row.aggmtransfn, inverse: row.aggminvtransfn,
+                finish: row.aggmfinalfn, initial: row.aggminitval,
+            }
+        } else {
+            crate::TransitionSpec {
+                state: row.aggtranstype, step: row.aggtransfn, inverse: Oid::INVALID,
+                finish: row.aggfinalfn, initial: row.agginitval,
+            }
+        })
+    }
+
+    pub fn aggregate_callback(self, oid: Oid) -> Result<query::Candidate> {
+        let p = self.reader.require::<Proc>(oid)?;
+        if p.prokind != ProcedureKind::Function || p.proretset != 0 { return Err(Error::WrongObjectType); }
+        self.candidate(p)
+    }
+
     /// The stored query identifies the aggregate by pg_proc OID. Rebuild the
     /// transition and final calls when constructing an executable plan.
     pub fn aggregate(self, oid: Oid) -> Result<AggregateDefinition> {

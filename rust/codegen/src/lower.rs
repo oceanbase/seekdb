@@ -45,6 +45,7 @@ pub struct LoweredQuery<'sql, T, I> {
 #[derive(Default)]
 pub(super) struct ProjectionSpec<'sql> {
     pub final_outputs: Vec<usize>,
+    pub(super) user_aggregates: BTreeMap<(Oid,Oid,bool),Arc<executor::plan::Transition>>,
     pub(super) definitions: BTreeMap<Oid, sql_types::postgres::routines::AggregateDefinition>,
     pub projection: Vec<TargetEntry<'sql>>,
     pub filter: Vec<Predicate>,
@@ -69,7 +70,19 @@ impl<'sql> ProjectionSpec<'sql> {
     pub(super) fn resolve_aggregates<C: super::query::PlanCatalog>(&mut self, catalog: &C) -> Result<(), C::Error> {
         let targets = self.projection.iter().map(|t| &t.expression).chain(self.order.iter().map(|key| &key.expression));
         let mut result = Ok(());
-        let mut register = |function: query::ProcedureRef| {
+        let mut register = |function: query::ProcedureRef, arguments: &[Expr], moving: bool| {
+            if result.is_err() {return;}
+            if sql_types::postgres::builtins::procedure::signature(function.oid).is_none() {
+                let Some(input) = arguments.first().and_then(Expr::sql_type) else {
+                    result = Err(LoweringError::Unsupported.into());
+                    return;
+                };
+                let key = (function.oid,input.oid(),moving);
+                if let std::collections::btree_map::Entry::Vacant(entry) = self.user_aggregates.entry(key) {
+                    result = catalog.user_aggregate(function.oid,&input,moving).map(|def| {entry.insert(def);});
+                }
+                return;
+            }
             if !self.definitions.contains_key(&function.oid) && result.is_ok() {
                 result = catalog.aggregate(function).map(|def| { self.definitions.insert(function.oid, def); });
             }
@@ -78,16 +91,16 @@ impl<'sql> ProjectionSpec<'sql> {
             target.visit_window_inputs(&mut |expr| {
                 if let Expr::Window(w) = expr {
                     if sql_types::postgres::builtins::procedure::signature(w.function.oid)
-                        .is_some_and(|s| s.kind == sql_types::postgres::routines::ProcedureKind::Aggregate)
+                        .is_none_or(|s| s.kind == sql_types::postgres::routines::ProcedureKind::Aggregate)
                     {
-                        register(w.function);
+                        register(w.function,&w.arguments,moving_window(w));
                     }
                 }
             });
         }
         visit_group_inputs(&[], targets, &self.having, |expr| {
             if let Expr::Aggregate(agg) = expr {
-                if let Some(function) = agg.function { register(function); }
+                if let Some(function) = agg.function { register(function,&agg.arguments,false); }
             }
         });
         result
@@ -177,6 +190,14 @@ fn apply_limit<T, I>(node: PhysicalNode<T, I>, limit: optimizer::RowLimit) -> Ph
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AggregateFunction {
     Grouping, Count, Sum, Average, Statistic, Min, Max, BoolAnd, BoolOr, Every, ArrayAgg, JsonAgg, StringAgg, JsonObjectAgg,
+}
+
+fn moving_window(window:&query::Window) -> bool {
+    use sql_types::query::{FrameBound,FrameExclusion};
+    window.frame.start != FrameBound::UnboundedPreceding
+        && window.frame.exclusion == FrameExclusion::NoOthers
+        && !window.arguments.iter().any(Expr::is_volatile)
+        && !window.filter.as_deref().is_some_and(Expr::is_volatile)
 }
 
 fn json_structured(argument: &Expr) -> bool {
@@ -444,6 +465,36 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 continue;
             }
             Expr::Aggregate(aggregate) => {
+                if let Some(proc) = aggregate.function.filter(|p| !query.definitions.contains_key(&p.oid)) {
+                    let [arg] = aggregate.arguments.as_slice() else {return Err(LoweringError::Unsupported)};
+                    if !aggregate.order.is_empty() || aggregate.distinct {return Err(LoweringError::Unsupported);}
+                    let key = (proc.oid,output_column(arg)?.sql_type.oid(),false);
+                    let program = query.user_aggregates.get(&key).ok_or(LoweringError::Unsupported)?.clone();
+                    let filter = if let Some(test) = &aggregate.filter {
+                        let slot = scalar::InputSlot(slots.len());
+                        let expr = lowering.expression(test)?;
+                        let predicate = scalar::PhysicalExpr::with_projection_slot(
+                            expr.kind().clone(),expr.result_type().clone(),Some(filter_count))?;
+                        filter_count += 1;
+                        condition = Some(predicate.clone());
+                        slots.push(predicate);
+                        columns.push(output_column(test)?);
+                        slot_expressions.push(test);
+                        Some(slot)
+                    } else { None };
+                    let slot = scalar::InputSlot(slots.len());
+                    let mut column = output_column(arg)?;
+                    let mut value = lowering.expression(arg)?;
+                    if let Some(test) = condition {
+                        value = filtered_value(&test,value)?;
+                        column.nullable = true;
+                    }
+                    slots.push(value);
+                    columns.push(column);
+                    slot_expressions.push(arg);
+                    aggregates.push(AggregateExpr::User {program,slot,filter});
+                    continue;
+                }
                 let kind = match aggregate.function {
                     None => AggregateFunction::Grouping,
                     Some(proc) => {
@@ -801,6 +852,31 @@ pub(super) fn project_with_probes<'sql, T, I>(
         let mut expressions = Vec::with_capacity(group.aggregates.len());
         let mut outputs = Vec::with_capacity(group.aggregates.len());
         for (output, window) in group.aggregates {
+            if !query.definitions.contains_key(&window.function.oid) {
+                let [arg] = window.arguments.as_slice() else {return Err(LoweringError::Unsupported)};
+                let mut column = output_column(arg)?;
+                let key = (window.function.oid,column.sql_type.oid(),moving_window(window));
+                let program = query.user_aggregates.get(&key).ok_or(LoweringError::Unsupported)?.clone();
+                let mut value = lowering.expression(arg)?;
+                let filter = if let Some(test) = &window.filter {
+                    let slot = scalar::InputSlot(slots.len());
+                    let expr = lowering.expression(test)?;
+                    let predicate = scalar::PhysicalExpr::with_projection_slot(
+                        expr.kind().clone(),expr.result_type().clone(),Some(filter_count))?;
+                    filter_count += 1;
+                    value = filtered_value(&predicate,value)?;
+                    column.nullable = true;
+                    slots.push(predicate);
+                    columns.push(output_column(test)?);
+                    Some(slot)
+                } else {None};
+                let slot = scalar::InputSlot(slots.len());
+                slots.push(value);
+                columns.push(column);
+                expressions.push(AggregateExpr::User {program,slot,filter});
+                outputs.push(output);
+                continue;
+            }
             let def = query.definitions.get(&window.function.oid).ok_or(LoweringError::Unsupported)?;
             let function = match sql_types::postgres::builtins::procedure::extremum(def.transition) {
                 Some(true) => AggregateFunction::Max,

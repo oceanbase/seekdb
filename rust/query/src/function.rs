@@ -191,6 +191,7 @@ impl SqlFunction {
 #[derive(Clone)]
 pub enum Candidate {
     Builtin(Routine),
+    Aggregate { function: ProcedureRef, input: SqlType, result: SqlType },
     Sql(std::sync::Arc<SqlFunction>),
 }
 
@@ -199,6 +200,7 @@ impl Candidate {
     pub fn category_type(&self, i: usize) -> Oid {
         match self {
             Self::Builtin(p) => p.argument_type(i),
+            Self::Aggregate { input, .. } => input.base_type().builtin().unwrap_or(Oid::RECORD),
             Self::Sql(p) => p.args[i].base_type().builtin().unwrap_or(Oid::RECORD),
         }
     }

@@ -259,7 +259,7 @@ impl<'sql> CallInput<'sql> {
                 }
                 Ok(Some(value))
             }
-            BoundCall::Aggregate(function, mut arguments, result_type) => {
+            BoundCall::Aggregate(function, mut arguments, result_type, nullable) => {
                 if arguments.is_empty() && !self.star {
                     let error = wrong_kind(format!(
                         "{}(*) must be used to call a parameterless aggregate function", self.name));
@@ -279,6 +279,11 @@ impl<'sql> CallInput<'sql> {
                             return Err(crate::diagnostic::grouping());
                         }
                         let condition = crate::boolean::coerce(builtins, test, "FILTER", self.filter_offset)?;
+                        if sql_types::postgres::builtins::procedure::signature(function.oid).is_none() {
+                            // A non-strict transition must distinguish an excluded row from NULL.
+                            return window.bind_call(function, arguments, result_type, nullable, Some(Box::new(condition)), false,
+                                self.offset, scope, context, location, catalog);
+                        }
                         // COUNT and SUM skip NULL inputs. Guard the argument so
                         // excluded rows never evaluate its expression.
                         use sql_types::postgres::builtins::procedure::*;
@@ -296,7 +301,7 @@ impl<'sql> CallInput<'sql> {
                     }
                     // Resolve the arguments and frame for privilege checks
                     // before planning decides which windows can execute.
-                    return window.bind_call(function, arguments, Some(result_type), false,
+                    return window.bind_call(function, arguments, result_type, nullable, None, false,
                         self.offset, scope, context, location, catalog);
                 }
                 let mut order = Vec::with_capacity(self.order.len());
@@ -354,8 +359,7 @@ impl<'sql> CallInput<'sql> {
                     Some(crate::boolean::coerce(builtins, test, "FILTER", self.filter_offset)?)
                 } else { None };
                 Ok(Some(Expr::Aggregate(Box::new(query::Aggregate {
-                    function: Some(function.into()), filter,
-                    nullable: overload::nullable(function, &arguments),
+                    function: Some(function), filter, nullable,
                     arguments,
                     distinct: self.distinct,
                     order,
@@ -384,7 +388,11 @@ impl<'sql> CallInput<'sql> {
                     return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
                         format!("function {} does not allow RESPECT/IGNORE NULLS", self.name)).into());
                 }
-                window.bind_call(function, arguments, None, self.ignore_nulls.unwrap_or(false),
+                let result = if matches!(function.result, sql_types::Oid::ANYELEMENT | sql_types::Oid::ANYCOMPATIBLE) {
+                    arguments.first().and_then(Expr::sql_type).ok_or_else(sql_error::unsupported)?
+                } else { function.result.sql_type() };
+                let nullable = overload::nullable(function, &arguments);
+                window.bind_call(function.into(), arguments, result, nullable, None, self.ignore_nulls.unwrap_or(false),
                     self.offset, scope, context, location, catalog)
             }
         }

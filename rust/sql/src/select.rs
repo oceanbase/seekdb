@@ -975,6 +975,33 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     type Index = C::Index;
     type Error = error::Error;
 
+    fn user_aggregate(
+        &self, oid: sql_types::Oid, input: &sql_types::SqlType, moving: bool,
+    ) -> error::Result<std::sync::Arc<executor::plan::Transition>> {
+        use binding::state::{Binder, Parameters};
+        use sql_types::Oid;
+        let def = self.resolver.user_aggregate(oid, moving)?;
+        let state = match def.state {
+            Oid::ANYELEMENT | Oid::ANYARRAY => input.clone(),
+            oid => self.resolver.aggregate_type(oid)?,
+        };
+        let binder = Binder::new(self.resolver, Parameters::Simple);
+        let program = |oid, types: &[sql_types::SqlType]| -> error::Result<_> {
+            let callback = self.resolver.aggregate_callback(oid)?;
+            let expr = binding::aggregate_callback(&binder, callback, types)?;
+            Ok(codegen::row_expression(&expr, &[1,2][..types.len()])?)
+        };
+        let args = [state.clone(), input.clone()];
+        Ok(std::sync::Arc::new(executor::plan::Transition {
+            step: program(def.step, &args)?,
+            strict: self.resolver.routine_strict(def.step)?,
+            inverse: (def.inverse != Oid::INVALID).then(|| program(def.inverse, &args)).transpose()?,
+            finish: (def.finish != Oid::INVALID).then(|| program(def.finish, &args[..1])).transpose()?,
+            initial: def.initial.map(|s| crate::postgres_input(s, state.oid(), -1))
+                .transpose()?.unwrap_or(values::ScalarValue::NULL),
+        }))
+    }
+
     fn aggregate(
         &self,
         function: query::ProcedureRef,

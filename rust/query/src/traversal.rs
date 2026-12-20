@@ -50,6 +50,7 @@ macro_rules! child_visitors {
                         Ok(())
                     }
                     Self::Window(window) => {
+                        window.filter.$iter().try_for_each(|test| visit(test))?;
                         window.arguments.$iter().try_for_each(&mut visit)?;
                         window.specification.partition.$iter().try_for_each(&mut visit)?;
                         for key in window.specification.order.$iter() {
@@ -226,6 +227,7 @@ mod tests {
                 display_width: catalog_types::ColumnWidth::Default,
             })),
             Expr::Window(Box::new(Window {
+                filter: None,
                 function: routine(procedure::ROW_NUMBER).unwrap().into(),
                 arguments: vec![],
                 return_type: Some(Oid::INT8.sql_type()),

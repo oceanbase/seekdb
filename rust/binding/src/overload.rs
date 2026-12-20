@@ -385,6 +385,30 @@ pub(crate) fn object_literal(oid: sql_types::postgres::Oid, target: SqlType) -> 
     call(function, vec![number], target)
 }
 
+/// Bind a catalog-resolved support function over a (state, input) row.
+/// Final functions receive only the first column.
+pub fn aggregate_callback(
+    catalog: &dyn Builtins, callback: Candidate, types: &[SqlType],
+) -> error::Result<Expr> {
+    let values = types.iter().enumerate().map(|(i, ty)| {
+        Expr::Column(query::ColumnRef::Column(query::Var {
+            relation: query::RelationIndex(0),
+            identity: query::ColumnIdentity::Catalog(query::CatalogColumnId(i as u64 + 1)),
+            generated: false,
+            column_type: ColumnDesc { sql_type: ty.clone(), nullable: true },
+            width: catalog_types::ColumnWidth::Default,
+        }))
+    }).collect::<Vec<_>>();
+    match callback {
+        Candidate::Sql(def) => sql_call(catalog, def, values),
+        Candidate::Builtin(proc) => {
+            catalog.require_execute(proc.oid)?;
+            call(proc.into(), values, proc.result.sql_type())
+        }
+        Candidate::Aggregate { .. } => Err(sql_error::unsupported()),
+    }
+}
+
 pub(super) fn sql_call(
     catalog: &dyn Builtins,
     def: std::sync::Arc<query::SqlFunction>,
@@ -1347,6 +1371,7 @@ pub(crate) fn qualified_operator(
     if let (Some(lhs), Some(rhs)) = (left.sql_type(), right.sql_type()) {
         if let Some(def) = catalog.operator_function(schema, symbol, lhs.oid(), rhs.oid())? {
             return match def {
+                Candidate::Aggregate { .. } => Err(sql_error::unsupported()),
                 Candidate::Sql(def) => sql_call(catalog, def, vec![left, right]),
                 Candidate::Builtin(proc) => {
                     catalog.require_execute(proc.oid)?;
@@ -1366,7 +1391,7 @@ pub(crate) fn qualified_operator(
 
 pub(super) enum BoundCall {
     Scalar(Expr),
-    Aggregate(Routine, Vec<Expr>, SqlType),
+    Aggregate(query::ProcedureRef, Vec<Expr>, SqlType, bool),
     Window(Routine, Vec<Expr>),
 }
 
@@ -1377,7 +1402,7 @@ impl resolve::Signature for Signature {
     fn builtin(&self) -> Option<Routine> {
         match &self.0 {
             Candidate::Builtin(routine) => Some(*routine),
-            Candidate::Sql(_) => None,
+            Candidate::Sql(_) | Candidate::Aggregate {..} => None,
         }
     }
 
@@ -1385,6 +1410,7 @@ impl resolve::Signature for Signature {
         match &self.0 {
             Candidate::Builtin(routine) => routine.accepts_arity(count),
             Candidate::Sql(def) => def.omitted_arguments(count).is_some(),
+            Candidate::Aggregate {..} => count == 1,
         }
     }
 
@@ -1392,6 +1418,7 @@ impl resolve::Signature for Signature {
         match &self.0 {
             Candidate::Builtin(routine) => routine.argument_type(index),
             Candidate::Sql(def) => def.args[index].oid(),
+            Candidate::Aggregate {input,..} => input.oid(),
         }
     }
 
@@ -1403,6 +1430,7 @@ impl resolve::Signature for Signature {
         match &self.0 {
             Candidate::Builtin(routine) => routine.argument_type(index),
             Candidate::Sql(def) => def.args[index].base_type().oid(),
+            Candidate::Aggregate {input,..} => input.base_type().oid(),
         }
     }
 }
@@ -1608,6 +1636,16 @@ pub(super) fn bind_function(
     };
     let routine = match selected.routine.0 {
         Candidate::Builtin(routine) => routine,
+        Candidate::Aggregate {function,input,result} => {
+            catalog.require_execute(function.oid)?;
+            if matches!(input.oid(),Oid::ANYARRAY | Oid::ANYELEMENT) {
+                return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                    "could not determine polymorphic type because input has type unknown").into());
+            }
+            let value = values.into_iter().next().ok_or_else(sql_error::unsupported)?;
+            let value = coerce(catalog, value, input, Coercion::Implicit)?;
+            return Ok(BoundCall::Aggregate(function,vec![value],result,true));
+        }
         Candidate::Sql(def) => return sql_call(catalog, def, values).map(BoundCall::Scalar),
     };
     if routine.kind == ProcedureKind::Procedure {
@@ -1760,7 +1798,10 @@ fn apply_signature(
         arguments.extend(defaults[start..].iter().copied().map(query::codec::builtin_default));
     }
     Ok(match proc.kind {
-        ProcedureKind::Aggregate => BoundCall::Aggregate(proc, arguments, result_type),
+        ProcedureKind::Aggregate => {
+            let nullable = nullable(proc, &arguments);
+            BoundCall::Aggregate(proc.into(), arguments, result_type, nullable)
+        }
         ProcedureKind::Window => BoundCall::Window(proc, arguments),
         ProcedureKind::Function => BoundCall::Scalar(Expr::Call {
             function: Function::Procedure(query::ProcedureRef {
