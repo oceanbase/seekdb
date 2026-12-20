@@ -371,6 +371,62 @@ fn element_type(resolver: Resolver<'_, '_>, ty: &sql_types::SqlType) -> Result<s
     }
 }
 
+fn conflict_params(resolver: Resolver<'_, '_>, plan: &WritePlan, table: &Relation) -> Result<Vec<String>> {
+    let views = &plan.target.views;
+    let params = if let Some(view) = views.last() {
+        let names = fields(table, "excluded")?;
+        view.metadata
+            .columns
+            .iter()
+            .map(|c| {
+                let expr = WriteView::base_field(views, c.id).ok_or_else(sql_error::unsupported)?;
+                Ok(resolver.write_term("excluded", &names, &[], &expr)?)
+            })
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        table
+            .codec()
+            .columns()
+            .iter()
+            .map(|c| Ok(qualified("excluded", ident(&c.name)?)))
+            .collect::<Result<_>>()?
+    };
+    Ok(params)
+}
+
+fn exists_plan(
+    access: &Access<'_>, plan: &WritePlan, table: &Relation, verbose: bool,
+    exists: &crate::session::write::exists::Exists,
+) -> Result<Tree> {
+    use crate::session::write::exists::Path;
+    let Some(id) = &exists.table else {
+        let Path::Query(read) = &exists.path else { return Err(sql_error::invalid_row()) };
+        return super::physical_lines(access, read, None).map(Tree);
+    };
+    let inner = access.resolve(id)?;
+    let mut label = relation(&inner, verbose);
+    if let Some(alias) = exists.alias.as_deref().filter(|a| *a != inner.name.as_bytes()) {
+        label.push(' ');
+        label.push_str(&ident(alias)?);
+    }
+    let (mut scan, property) = match &exists.path {
+        Path::Prefix { index, .. } => {
+            let key = inner.indexes().iter().find(|key| key.oid == *index).ok_or_else(sql_error::invalid_row)?;
+            (Tree::node(format!("Index Only Scan using {} on {label}", ident(&key.name)?)), "Index Cond")
+        }
+        Path::Query(_) => (Tree::node(format!("Seq Scan on {label}")), "Filter"),
+    };
+    if !exists.predicates.is_empty() {
+        let resolver = access.resolver()?;
+        let params = conflict_params(resolver, plan, table)?;
+        let names = fields(&inner, "")?;
+        let terms = exists.predicates.iter().map(|p| render(resolver, &names, &params, p))
+            .collect::<Result<Vec<_>>>()?;
+        scan.detail(format!("{property}: {}", and(&terms)));
+    }
+    Ok(scan)
+}
+
 struct ConflictInfo {
     action: &'static str,
     arbiters: Vec<String>,
@@ -400,28 +456,13 @@ fn conflict(
         .map(|i| Ok(std::str::from_utf8(&i.name)?.to_owned()))
         .collect::<Result<Vec<_>>>()?;
     let info = |filter| Ok(Some(ConflictInfo { action, arbiters, filter }));
+    if plan.conflict_exists().is_some() {
+        return info(Some("EXISTS(SubPlan exists_1)".to_owned()));
+    }
     if predicates.is_empty() {
         return info(None);
     }
-    let views = &plan.target.views;
-    let params = if let Some(view) = views.last() {
-        let names = fields(table, "excluded")?;
-        view.metadata
-            .columns
-            .iter()
-            .map(|c| {
-                let expr = WriteView::base_field(views, c.id).ok_or_else(sql_error::unsupported)?;
-                Ok(resolver.write_term("excluded", &names, &[], &expr)?)
-            })
-            .collect::<Result<Vec<_>>>()?
-    } else {
-        table
-            .codec()
-            .columns()
-            .iter()
-            .map(|c| Ok(qualified("excluded", ident(&c.name)?)))
-            .collect::<Result<_>>()?
-    };
+    let params = conflict_params(resolver, plan, table)?;
     // The bound record has lost the distinction between a reference to
     // the entire input tuple and an explicit ROW of its fields.
     let alias = node.insert_target_alias().map(ident).transpose()?.unwrap_or_else(|| quote(table.name.clone()));
@@ -734,6 +775,9 @@ fn render_write(
             input.detail(format!("Output: {}", output.join(", ")));
         }
         root.child(input);
+        if let Some(exists) = plan.conflict_exists() {
+            root.subplan("SubPlan exists_1", &exists_plan(access, plan, &table, verbose, exists)?);
+        }
         return finish(root);
     }
     let mut filters = view_filters(&target.views, 0);

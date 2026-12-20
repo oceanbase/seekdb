@@ -60,6 +60,7 @@ struct AssignmentQuery {
 pub(super) struct Conflict {
     assignment_query: Option<Box<AssignmentQuery>>,
     pub(super) arbiters: Vec<engine::TabletId>,
+    pub(super) exists: Option<Box<super::exists::Exists>>,
     pub(super) conditions: Vec<query::Predicate>,
     expressions: Vec<row_store::RowExpression>,
     excluded: Vec<(usize, row_store::RowExpression)>,
@@ -151,7 +152,7 @@ impl Conflict {
                         // computes both its predicate and its expression keys.
                         return Ok(Self {
                             assignment_query: None,
-                            conditions: vec![],
+                            exists: None, conditions: vec![],
                             arbiters: vec![target.tablet], expressions: Vec::new(), excluded: Vec::new(), projected: Vec::new(), select_lock: None,
                             guard: Vec::new(), update: None, parameters: Vec::new(),
                         });
@@ -328,6 +329,7 @@ impl Conflict {
         let mut guard = Vec::new();
         let mut conditions = Vec::new();
         let mut assignment_query = None;
+        let mut exists = None;
         let update = action
             .map(|(mut node, count, mut condition)| {
                 let ids = columns.iter().map(|c| c.id).collect::<Vec<_>>();
@@ -368,6 +370,15 @@ impl Conflict {
                         if hint.is_some() { slot.clone_from(hint); }
                     }
                     params.extend(external);
+                }
+                if let Some(inner) = condition.as_ref().and_then(|action|
+                    action.as_update().and_then(|q| q.filter()).or_else(|| action.as_delete().and_then(|q| q.filter()))
+                        .and_then(|filter| filter.as_node().exists_query()))
+                {
+                    exists = Some(Box::new(super::exists::Exists::compile(access,
+                        crate::QuerySource { node: inner, source: write.source, settings: write.settings },
+                        binding::state::Parameters::Prepared(&params))?));
+                    condition = None;
                 }
                 if node.contains_subquery() {
                     super::validate_assignment_sources(&node)?;
@@ -430,6 +441,7 @@ impl Conflict {
             .transpose()?;
         Ok(Self {
             assignment_query,
+            exists,
             conditions,
             arbiters,
             expressions: programs,
@@ -525,12 +537,15 @@ impl Conflict {
                     Some(ConflictSelect::NoKeyUpdate) => Some(engine::RowLockMode::NoKeyUpdate),
                     Some(ConflictSelect::Share) => Some(engine::RowLockMode::Share),
                     Some(ConflictSelect::KeyShare) => Some(engine::RowLockMode::KeyShare),
-                    None if !self.guard.is_empty() => Some(engine::RowLockMode::Update),
+                    None if self.exists.is_some() || !self.guard.is_empty() => Some(engine::RowLockMode::Update),
                     _ => None,
                 };
                 if let Some(mode) = mode {
                     let leaf = table.route(before.values())?;
                     writer.writer.lock_old(leaf, &leaf.leaf_values(before.values())?, mode)?;
+                }
+                if let Some(exists) = &self.exists {
+                    return exists.matches(access, values, eval, control);
                 }
                 Ok(scalar::matches_filter(&self.guard, before, values, eval)?)
             };

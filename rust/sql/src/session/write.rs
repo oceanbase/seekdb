@@ -31,6 +31,7 @@ use rule::RuleScope;
 mod view;
 pub(super) use view::ViewRows;
 mod conflict;
+pub(super) mod exists;
 pub(super) mod cte;
 mod commands;
 mod merge;
@@ -517,6 +518,10 @@ impl WritePlan {
 
     pub(super) fn output(&self) -> &[String] {
         self.returning.as_ref().map_or(&[], |r| &r.output)
+    }
+
+    pub(super) fn conflict_exists(&self) -> Option<&exists::Exists> {
+        self.conflict.as_ref()?.exists.as_deref()
     }
 
     pub(super) fn conflict_terms(&self) -> Option<(&[engine::TabletId], &'static str, &[query::Predicate])> {

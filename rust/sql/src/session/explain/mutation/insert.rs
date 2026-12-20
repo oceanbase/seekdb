@@ -85,6 +85,7 @@ pub(in crate::session::explain) fn insert_json(
         .ok_or_else(sql_error::invalid_row)?;
     if !matches!(plan.target.kind, WriteKind::Insert)
         || plan.source.is_some()
+        || plan.conflict_exists().is_some()
         || !plan.returning_subplans().is_empty()
         || resolver
             .table_update_rule(table.oid(), TriggerEvent::Insert)?
