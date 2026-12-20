@@ -1,0 +1,39 @@
+attname	n_distinct	avg_width
+label	-0.25	64
+QUERY PLAN
+Sort
+  Sort Key: id
+  ->  Bitmap Heap Scan on keyed
+        Recheck Cond: (id = ANY ('{4000,4095,1}'::integer[]))
+        ->  Bitmap Index Scan on keyed_id
+              Index Cond: (id = ANY ('{4000,4095,1}'::integer[]))
+id	label	pad
+1	n571	other
+4000	n480	other
+4095	n453	other
+id	label	pad
+1	n571	other
+4000	n480	other
+QUERY PLAN
+Bitmap Heap Scan on keyed
+  Recheck Cond: (label = ANY ('{n18,n1023}'::text[]))
+  ->  Bitmap Index Scan on keyed_label
+        Index Cond: (label = ANY ('{n18,n1023}'::text[]))
+id	label	pad
+269	n1023	other
+278	n18	other
+1293	n1023	other
+1302	n18	other
+2317	n1023	other
+2326	n18	other
+3341	n1023	other
+3350	n18	other
+id	label	pad
+269	n1023	other
+278	n18	other
+1293	n1023	other
+1302	n18	other
+2317	n1023	other
+2326	n18	other
+3341	n1023	other
+3350	n18	other

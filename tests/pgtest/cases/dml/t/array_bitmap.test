@@ -1,0 +1,15 @@
+--disable_query_log
+create temp table keyed (id int, label name, pad name);
+insert into keyed select (i * 755) % 4096, ('n'||(i%1024)::text)::name, 'other' from generate_series(1,4096) i;
+create index keyed_id on keyed(id);
+create index keyed_label on keyed(label);
+analyze keyed;
+select attname,n_distinct,avg_width from pg_stats where tablename='keyed' and attname='label';
+explain (costs off) select * from keyed where id in (values (4000),(4095),(1)) order by id;
+select * from keyed where id in (values (4000),(4095),(1),(1),(null)) order by id;
+select * from keyed where id in (values (4000),(2147483650),(1),(null)) order by id;
+explain (costs off) select * from keyed where label in (values ('n18'),('n1023'));
+select * from keyed where label in (values ('n18'),('n1023'),('n18'),(NULL)) order by id;
+set enable_bitmapscan=off;
+select * from keyed where label in (values ('n18'),('n1023'),(NULL)) order by id;
+reset enable_bitmapscan;

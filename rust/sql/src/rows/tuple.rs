@@ -319,6 +319,63 @@ fn signed_bitmap(
     Ok(None)
 }
 
+// Recheck the complete comparison after fetching the union of the point
+// probes. In particular, a NULL element cannot make an equality ANY true.
+fn array_bitmap(
+    access: &Access<'_>, relation: &catalog::Relation, filter: &[Predicate],
+) -> error::Result<Option<(Oid, TupleSearch)>> {
+    use row_store::{IndexEncoding, KeyPart};
+    let [Predicate::Truth(Expr::Call {
+        function: Function::ArrayComparison { procedure, all: false }, operands, ..
+    })] = filter else { return Ok(None) };
+    let [Expr::Column(ColumnRef::Column(var)), Expr::Literal(array)] = operands.as_ref()
+        else { return Ok(None) };
+    let Some(CatalogColumnId(id)) = var.catalog_id() else { return Ok(None) };
+    let ty = var.column_type.sql_type.oid();
+    let array_type = array.return_type.oid();
+    let signed = matches!(ty, Oid::INT2 | Oid::INT4 | Oid::INT8)
+        && matches!(array_type.array_element(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8));
+    let name = ty == Oid::NAME && matches!(array_type.array_element(), Some(Oid::TEXT | Oid::NAME));
+    if !(signed || name)
+        || codegen::key_comparison(query::ComparisonOperator::Catalog(*procedure)) != Some(Comparison::Eq)
+    {
+        return Ok(None);
+    }
+    for index in relation.indexes().iter().filter(|i| !i.partial && i.column == id) {
+        let target = relation.index_target(index.oid)?;
+        match (target.encoding, target.parts.as_slice()) {
+            (IndexEncoding::Signed, []) if signed => {}
+            (IndexEncoding::Tuple, [KeyPart::Column(slot, order)]) if name
+                && *order == Default::default() && relation.codec().columns()[*slot].id == id => {}
+            _ => continue,
+        }
+        let resolver = access.resolver()?;
+        let Some(groups) = resolver.estimated_groups(relation.oid(), id)? else { continue };
+        let Some(rows) = resolver.estimated_rows(relation.oid())? else { continue };
+        let Some(values) = std::str::from_utf8(&array.bytes).ok()
+            .and_then(|raw| sql_types::postgres::Array::parse(raw, array_type))
+            else { continue };
+        let keys = values.elements.into_iter().flatten().collect::<std::collections::BTreeSet<_>>();
+        if keys.is_empty() { continue; }
+        let width = 28 + resolver.estimated_payload(relation.oid())?;
+        let pages = (f64::from(rows) * width as f64 / 8192.).ceil();
+        let hits = f64::from(rows / groups.max(1.)) * keys.len() as f64;
+        if 2. + 4. * hits.min(pages) >= pages { continue; }
+        let Some(bound) = keys.into_iter().map(|value| {
+            if signed {
+                Some(ScalarValue::bigint(value.parse().ok()?))
+            } else {
+                ScalarValue::from_bytes(&Oid::TEXT.sql_type(), value.as_bytes()).ok()
+            }
+        }).collect::<Option<Vec<_>>>() else { continue };
+        return Ok(Some((index.oid, TupleSearch {
+            heap: Some(executor::plan::HeapFetch::BitmapPoints),
+            comparison: Comparison::Eq, bitmap: true, bound,
+        })));
+    }
+    Ok(None)
+}
+
 pub(super) fn choose(
     access: &Access<'_>,
     table: &BindingId,
@@ -332,6 +389,16 @@ pub(super) fn choose(
     let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
     let bitmap = enabled(variables::Key::EnableBitmapscan);
     let covering = enabled(variables::Key::EnableIndexscan) && enabled(variables::Key::EnableIndexonlyscan);
+    if bitmap && !bounded && !filter.is_empty() {
+        let relation = access.resolve(table)?;
+        if !relation.has_descendants() && !relation.is_partitioned() {
+            if let Some(path) = array_bitmap(access, &relation, filter)? {
+                // Bitmap scans return heap order. Decline an ordered path
+                // and let the caller request an explicit sort.
+                return Ok(order.is_empty().then_some(path));
+            }
+        }
+    }
     if !order.is_empty() {
         let relation = access.resolve(table)?;
         if !enabled(variables::Key::EnableIndexscan) || relation.has_descendants() || relation.is_partitioned()

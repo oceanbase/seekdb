@@ -51,6 +51,8 @@ pub struct FulltextSearch {
 #[derive(Clone, Copy)]
 pub enum HeapFetch {
     Condition(usize),
+    /// Each bound is an independent equality key. Union heap locators.
+    BitmapPoints,
     /// The search key contains an exact name or a half-open name range.
     /// Keep the complete regular expression as a filter.
     NamePrefix(usize),
@@ -60,7 +62,7 @@ pub enum HeapFetch {
 }
 
 pub struct TupleSearch {
-    /// Fetch the heap row for each locator, preserving index order.
+    /// Fetch the heap row for each locator, in index order unless using a bitmap.
     pub heap: Option<HeapFetch>,
     pub comparison: scalar::Comparison,
     /// An empty prefix scans the complete index in key order.

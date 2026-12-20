@@ -110,7 +110,7 @@ impl CatalogEdit<'_> {
             .filter(|a| a.attisdropped == 0 && a._virtual == 0 && a.attstattarget != Some(0))
             .filter(|a| columns.is_empty() || columns.contains(&a.attname.as_str()))
             .filter(|a| matches!(a.atttypid, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::FLOAT4
-                | Oid::FLOAT8 | Oid::TEXT | Oid::VARCHAR | Oid::BOOL | Oid::NUMERIC))
+                | Oid::FLOAT8 | Oid::TEXT | Oid::NAME | Oid::VARCHAR | Oid::BOOL | Oid::NUMERIC))
             .collect();
         for attr in &attributes {
             target = target.max(attr.attstattarget.unwrap_or(100));

@@ -27,12 +27,16 @@ use super::{Access, Oid, Parameters, QueryRows};
 use crate::{select, system_view};
 use query::{Expr, Function, Predicate};
 
-fn scan_prefix(lines: &mut Vec<String>, parent: Option<select::ScanParent>) -> (&'static str, &'static str) {
+fn scan_prefix(lines: &mut Vec<String>, parent: Option<select::ScanParent>, keys: &[String]) -> (&'static str, &'static str) {
     let Some(parent) = parent else { return ("", "  "); };
-    lines.push(match parent {
-        select::ScanParent::Limit => "Limit",
-        select::ScanParent::Aggregate => "Aggregate",
-    }.into());
+    match parent {
+        select::ScanParent::Limit => lines.push("Limit".into()),
+        select::ScanParent::Aggregate => lines.push("Aggregate".into()),
+        select::ScanParent::Sort => {
+            lines.push("Sort".into());
+            lines.push(format!("  Sort Key: {}", keys.join(", ")));
+        }
+    }
     ("  ->  ", "        ")
 }
 
@@ -73,6 +77,7 @@ pub(super) fn describe(
         .map(|p| filter(resolver, &analyzed.query, &range, p))
         .collect::<error::Result<Vec<_>>>();
     let filters = analyzed.query.filter.clone();
+    let sort_keys = measured::Ordered::sort_keys(resolver, &analyzed.query, false).unwrap_or_default();
     let alias = match analyzed.query.relations.as_slice() {
         [query::RangeTableEntry::Table(r)] => r
             .alias
@@ -135,7 +140,7 @@ pub(super) fn describe(
         let index = root.indexes().iter().find(|i| i.oid == *oid).ok_or_else(sql_error::invalid_row)?;
         let name = sql_types::postgres::identifier::quote(String::from_utf8(index.name.clone())?);
         let relation = sql_types::postgres::identifier::quote(root.name.clone());
-        let (prefix, indent) = scan_prefix(&mut lines, parent);
+        let (prefix, indent) = scan_prefix(&mut lines, parent, &sort_keys);
         lines.push(format!("{prefix}Index Scan using {name} on {relation}"));
         let terms = terms?;
         if !terms.is_empty() {
@@ -210,7 +215,7 @@ pub(super) fn describe(
             }
             _ => (format!("({})", terms.join(" AND ")), None),
         };
-        let (prefix, indent) = scan_prefix(&mut lines, parent);
+        let (prefix, indent) = scan_prefix(&mut lines, parent, &sort_keys);
         if key.bitmap {
             lines.push(format!("{prefix}Bitmap Heap Scan on {relation}"));
             let mut condition = condition;
@@ -233,6 +238,9 @@ pub(super) fn describe(
                 if !other.is_empty() {
                     lines.push(format!("{indent}Filter: {}", other.join(" AND ")));
                 }
+            } else if matches!(key.heap, Some(executor::plan::HeapFetch::BitmapPoints)) {
+                condition = terms.first().ok_or_else(sql_error::invalid_row)?.clone();
+                lines.push(format!("{indent}Recheck Cond: {condition}"));
             } else if encoding == row_store::IndexEncoding::Signed {
                 let slot = filters.iter().position(|p| crate::rows::signed_bound(p)
                     .is_some_and(|(column, op, _)| column == index.column && op == key.comparison))

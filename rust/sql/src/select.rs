@@ -216,6 +216,7 @@ impl SelectColumn {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScanParent {
+    Sort,
     Limit,
     Aggregate,
 }
@@ -343,7 +344,10 @@ impl<T, I> CompiledQuery<T, I> {
             while matches!(node, PhysicalNode::Projection { .. }) {
                 node = node.unary_input()?;
             }
-            if matches!(node, PhysicalNode::Aggregate { keys, sets, .. }
+            if matches!(node, PhysicalNode::Sort { presorted: 0, .. }) {
+                parent = Some(ScanParent::Sort);
+                node = node.unary_input()?;
+            } else if matches!(node, PhysicalNode::Aggregate { keys, sets, .. }
                 if keys.is_empty() && sets.len() <= 1)
             {
                 parent = Some(ScanParent::Aggregate);
@@ -356,7 +360,7 @@ impl<T, I> CompiledQuery<T, I> {
         match node {
             PhysicalNode::Scan { table, access: ScanAccess::Secondary {
                 index, key: executor::plan::IndexSearch::Tuple(key),
-            }} if parent != Some(ScanParent::Aggregate) || key.bitmap => Some((table, index, key, parent)),
+            }} if !matches!(parent, Some(ScanParent::Aggregate | ScanParent::Sort)) || key.bitmap => Some((table, index, key, parent)),
             _ => None,
         }
     }

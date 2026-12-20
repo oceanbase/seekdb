@@ -79,6 +79,31 @@ fn projections(mut node: &Node) -> &Node {
 }
 
 impl Ordered {
+    pub(super) fn sort_keys(
+        resolver: catalog::Resolver<'_, '_>, q: &Query<'_>, qualify: bool,
+    ) -> Option<Vec<String>> {
+        let mut keys = Vec::new();
+        for key in &q.order {
+            let expr = match &key.expression {
+                Expr::OutputRef { index, .. } => &q.projection.get(index.0)?.expression,
+                expr => expr,
+            };
+            let mut label = resolver.plan_term(None, q, expr, qualify).ok()?;
+            if key.descending {
+                label.push_str(" DESC");
+            }
+            if key.descending != key.nulls_first {
+                label.push_str(if key.nulls_first {
+                    " NULLS FIRST"
+                } else {
+                    " NULLS LAST"
+                });
+            }
+            keys.push(label);
+        }
+        Some(keys)
+    }
+
     pub(super) fn capture(resolver: catalog::Resolver<'_, '_>, query: &Query<'_>) -> Option<Self> {
         let (q, derived) = match query.relations.as_slice() {
             [entry @ RangeTableEntry::Derived { query: inner, .. }]
@@ -100,25 +125,7 @@ impl Ordered {
         {
             return None;
         }
-        let mut keys = Vec::new();
-        for key in &q.order {
-            let expr = match &key.expression {
-                Expr::OutputRef { index, .. } => &q.projection.get(index.0)?.expression,
-                expr => expr,
-            };
-            let mut label = resolver.plan_term(None, q, expr, derived.is_some()).ok()?;
-            if key.descending {
-                label.push_str(" DESC");
-            }
-            if key.descending != key.nulls_first {
-                label.push_str(if key.nulls_first {
-                    " NULLS FIRST"
-                } else {
-                    " NULLS LAST"
-                });
-            }
-            keys.push(label);
-        }
+        let keys = Self::sort_keys(resolver, q, derived.is_some())?;
         Some(Self {
             derived,
             width: q.projection.len(),

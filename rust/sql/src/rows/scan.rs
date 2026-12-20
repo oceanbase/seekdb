@@ -472,21 +472,33 @@ impl<'tx> IndexReader for Access<'tx> {
             })));
         }
         let Probe::Secondary(index, encoding, id) = probe else { return Err(sql_error::invalid_row()) };
-        if *encoding == IndexEncoding::Signed && key.bitmap {
-            let [value] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
-            let value = value.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)?;
-            let bounds = match key.comparison {
-                Comparison::Lt => value.checked_sub(1).map(|hi| (i64::MIN, hi)),
-                Comparison::Le => Some((i64::MIN, value)),
-                Comparison::Gt => value.checked_add(1).map(|lo| (lo, i64::MAX)),
-                Comparison::Ge => Some((value, i64::MAX)),
-                _ => return Err(sql_error::invalid_row()),
-            };
+        let points = matches!(key.heap, Some(executor::plan::HeapFetch::BitmapPoints));
+        if key.bitmap && (*encoding == IndexEncoding::Signed || points) {
             let mut bitmap = row_store::LocatorBitmap::default();
-            if let Some((lo, hi)) = bounds {
-                for id in row_store::signed_range(index, lo, hi)? {
-                    check()?;
-                    bitmap.insert_id(id?);
+            for value in &key.bound {
+                check()?;
+                if points && *encoding == IndexEncoding::Tuple {
+                    let prefix = Some(std::slice::from_ref(value));
+                    for entry in row_store::tuple_range(index, prefix, prefix)? {
+                        check()?;
+                        bitmap.insert(&entry?.1)?;
+                    }
+                    continue;
+                }
+                let value = value.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)?;
+                let bounds = match key.comparison {
+                    Comparison::Eq if points => Some((value, value)),
+                    Comparison::Lt => value.checked_sub(1).map(|hi| (i64::MIN, hi)),
+                    Comparison::Le => Some((i64::MIN, value)),
+                    Comparison::Gt => value.checked_add(1).map(|lo| (lo, i64::MAX)),
+                    Comparison::Ge => Some((value, i64::MAX)),
+                    _ => return Err(sql_error::invalid_row()),
+                };
+                if let Some((lo, hi)) = bounds {
+                    for id in row_store::signed_range(index, lo, hi)? {
+                        check()?;
+                        bitmap.insert_id(id?);
+                    }
                 }
             }
             let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
