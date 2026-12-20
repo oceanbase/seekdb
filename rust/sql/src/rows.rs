@@ -509,6 +509,12 @@ impl Access<'_> {
         let (table, projection) = self.locked_relation(name, mode, false, |relation| {
             self.check_expansion(&relation)?;
             if relation.is_materialized_view() {
+                if command == crate::write::ViewCommand::Merge {
+                    let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                        format!(r#"cannot execute MERGE on relation "{}""#, name.table));
+                    report.detail = Some("This operation is not supported for materialized views.".into());
+                    return Err(report.into());
+                }
                 return Err(sql_error::Diagnostic::error(
                     sql_error::SqlState::WRONG_OBJECT_TYPE,
                     format!(r#"cannot change materialized view "{}""#, name.table),

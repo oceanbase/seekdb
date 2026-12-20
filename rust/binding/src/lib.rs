@@ -1232,7 +1232,15 @@ fn append_relation<'sql>(
         index_hints,
         sampling,
     } = source;
-    let table = match lookup? {
+    // A non-returning data-modifying CTE is legal until referenced as
+    // a table. Locate unsupported source errors at the actual reference.
+    let table = match lookup.map_err(|error| {
+        if error.downcast_ref::<sql_error::Diagnostic>()
+            .is_some_and(|d| d.state == sql_error::SqlState::FEATURE_NOT_SUPPORTED)
+        {
+            diagnostic::locate(error, offset)
+        } else { error }
+    })? {
         RelationLookup::Table(table) => table,
         RelationLookup::Missing => return Err(LookupError::MissingTable(name, offset).into()),
         RelationLookup::View(_) | RelationLookup::Unsupported => return Ok(None),

@@ -2172,9 +2172,9 @@ peg::parser! {
                 / kw("not") kw("matched") (kw("by") kw("target"))? { MergeMatch::ByTarget })
             guard:(kw("and") condition:expr(0) { condition })? kw("then")
             action:(kw("do") kw("nothing") { MergeAction::Nothing }
-                / kw("update") kw("set") values:assignments() { MergeAction::Update(values) }
-                / kw("delete") { MergeAction::Delete }
-                / kw("insert") columns:("(" _ columns:(insert_column() ++ ("," _)) ")" _ { columns })?
+                / enabled(category != MergeMatch::ByTarget) kw("update") kw("set") values:assignments() { MergeAction::Update(values) }
+                / enabled(category != MergeMatch::ByTarget) kw("delete") { MergeAction::Delete }
+                / enabled(category == MergeMatch::ByTarget) kw("insert") columns:("(" _ columns:(insert_column() ++ ("," _)) ")" _ { columns })?
                     overriding:identity_override()?
                     values:(kw("values") "(" _ entries:(expr_or_default() ++ ("," _)) ")" _ { entries }
                         / enabled(columns.is_none()) kw("default") kw("values") { Vec::new() }) {

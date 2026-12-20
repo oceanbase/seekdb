@@ -35,8 +35,32 @@ pub(crate) struct MergeBranch {
 }
 
 impl Node {
+    fn merge_scope(&self) -> Option<&Self> {
+        self.children.last().filter(|n| n.kind == Kind::MergeScope)
+    }
+
+    pub fn merge_names(&self) -> &[Self] {
+        self.merge_scope().map_or(&[], |scope| &scope.children)
+    }
+
+    pub fn merge_returns_rows(&self) -> bool {
+        self.merge_scope().is_some_and(|scope| scope.value & 1 != 0)
+    }
+
+    pub fn unreachable_merge_action(&self) -> bool {
+        self.merge_scope().is_some_and(|scope| scope.value & 2 != 0)
+    }
+
+    pub fn merge_system_column(&self) -> Option<(&[u8], usize)> {
+        self.merge_scope().filter(|n| !n.as_text().is_empty()).map(|n| (n.as_text(), n.start))
+    }
+
+    fn merge_body(&self) -> &[Self] {
+        &self.children[..self.children.len() - usize::from(self.merge_scope().is_some())]
+    }
+
     pub fn merge_actions(&self) -> Option<(&Self, &[Self])> {
-        let (first, mut rest) = self.children.split_first()?;
+        let (first, mut rest) = self.merge_body().split_first()?;
         if self.merge_match_query().is_some() {
             rest = &rest[..rest.len() - 1];
         }
@@ -49,8 +73,8 @@ impl Node {
     /// matched join row. Its result is a one-based action number, or
     /// zero for DO NOTHING or no qualifying branch.
     pub fn merge_match_query(&self) -> Option<&Self> {
-        self.children.last().filter(|node| {
-            self.kind == Kind::Merge && self.children.len() > 1 && node.kind == Kind::Select
+        self.merge_body().last().filter(|node| {
+            self.kind == Kind::Merge && self.merge_body().len() > 1 && node.kind == Kind::Select
         })
     }
 
@@ -120,6 +144,22 @@ impl Node {
         branches: Vec<MergeBranch>,
         output: Option<Vec<Self>>,
     ) -> Result<Self, &'static str> {
+        // Keep relation names and WHEN diagnostics outside the generated
+        // action queries. The latter have different visible namespaces.
+        let names = crate::query::table_qualifier_names;
+        let mut labels = names(std::slice::from_ref(&table));
+        labels.extend(names(std::slice::from_ref(&source)));
+        let mut scope = Self::new(Kind::MergeScope, labels.into_iter().map(Self::copy_subtree).collect())
+            .value(output.is_some().into());
+        for guard in branches.iter().filter_map(|branch| branch.guard.as_ref()) {
+            if let Some(node) = guard.find_column_reference(|path| path.last().is_some_and(|name|
+                matches!(name.as_text(), b"ctid" | b"xmin" | b"xmax" | b"cmin" | b"cmax")))
+            {
+                let path = node.column_path().ok_or("invalid column reference")?;
+                scope = scope.bytes(path.last().unwrap().as_text().to_vec()).at(path[0].start, path[0].end);
+                break;
+            }
+        }
         // The action binder places the target first. PostgreSQL expands
         // a bare MERGE RETURNING * in source, then target, order.
         let output = output.map(|items| {
@@ -159,7 +199,8 @@ impl Node {
         {
             let index = category as usize;
             if unconditional[index] {
-                return Err("unreachable WHEN clause");
+                scope.value |= 2;
+                break;
             }
             unconditional[index] = guard.is_none();
             let previous = prior[index].take();
@@ -267,6 +308,7 @@ impl Node {
             actions.push(Self::select(read)?);
         }
         actions.extend(matched_join);
+        actions.push(scope);
         Ok(Self::new(Kind::Merge, actions))
     }
 

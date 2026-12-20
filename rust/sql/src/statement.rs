@@ -267,6 +267,27 @@ impl ParsedStatement<'_> {
             return Ok(Statement::Session(command));
         }
         let explained = node.explained_select();
+        let command = explained.map_or(node, |(inner, _)| inner);
+        if command.kind() == NodeKind::Merge {
+            use sql_error::{Diagnostic, SqlState};
+            if command.unreachable_merge_action() {
+                return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                    "unreachable WHEN clause specified after unconditional WHEN clause").into());
+            }
+            if let [target, source] = command.merge_names() {
+                if target.as_text() == source.as_text() {
+                    let mut report = Diagnostic::error(SqlState::DUPLICATE_ALIAS,
+                        format!(r#"name "{}" specified more than once"#, std::str::from_utf8(target.as_text())?));
+                    report.detail = Some("The name is used both as MERGE target table and data source.".into());
+                    return Err(report.into());
+                }
+            }
+            if let Some((column, offset)) = command.merge_system_column() {
+                return Err(Diagnostic::error(SqlState::INVALID_COLUMN_REFERENCE,
+                    format!(r#"cannot use system column "{}" in MERGE WHEN condition"#, std::str::from_utf8(column)?))
+                    .at_offset(offset).into());
+            }
+        }
         if node.kind() == NodeKind::Select || explained.is_some() {
             let (node, explain) = explained.map_or((node, None), |(node, format)| (node, Some(format)));
             return Ok(Statement::Select {

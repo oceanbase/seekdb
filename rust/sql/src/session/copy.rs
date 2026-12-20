@@ -286,7 +286,7 @@ impl Session {
         if copy.query.kind() != parser::NodeKind::Select {
             let returning = copy.query.returning_projection();
             self.check_copy_rules(returning.as_ref().map_or(copy.query, |(write, _)| write))?;
-            if returning.is_none() {
+            if returning.is_none() && !copy.query.merge_returns_rows() {
                 return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, "COPY query must have a RETURNING clause").into());
             }
         }

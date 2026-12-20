@@ -1,0 +1,39 @@
+--disable_query_log
+CREATE TEMP TABLE dest(id int, n int);
+CREATE TEMP TABLE delta(k int, val int);
+INSERT INTO dest VALUES(1,20);
+INSERT INTO delta VALUES(1,10),(2,30);
+--error 42601
+MERGE INTO dest t USING delta s ON t.id=s.k WHEN MATCHED THEN INSERT DEFAULT VALUES;
+--error 42601
+MERGE INTO dest t USING delta s ON t.id=s.k WHEN NOT MATCHED BY SOURCE THEN INSERT DEFAULT VALUES;
+--error 42601
+MERGE INTO dest t USING delta s ON t.id=s.k WHEN NOT MATCHED THEN UPDATE SET n=0;
+--error 42601
+MERGE INTO dest t USING delta s ON t.id=s.k WHEN NOT MATCHED BY TARGET THEN DELETE;
+--error 42712
+MERGE INTO dest t USING delta t ON true WHEN MATCHED THEN DO NOTHING;
+--error 42601
+MERGE INTO dest t USING delta s ON true WHEN MATCHED THEN DELETE WHEN MATCHED AND t.id>0 THEN UPDATE SET n=2;
+--error 42P01
+MERGE INTO dest t USING (SELECT * FROM delta WHERE k=t.id) s ON true WHEN MATCHED THEN DELETE;
+--error 42P01
+MERGE INTO dest t USING delta s ON t.id=s.k WHEN NOT MATCHED THEN INSERT VALUES(t.id,s.val);
+--error 42P01
+MERGE INTO dest t USING delta s ON t.id=s.k WHEN NOT MATCHED AND t.n=20 THEN INSERT VALUES(s.k,s.val);
+--error 42P01
+MERGE INTO dest t USING delta s ON t.id=s.k WHEN NOT MATCHED BY SOURCE AND s.val=20 THEN DELETE;
+--error 42P10
+MERGE INTO dest t USING delta s ON t.id=s.k WHEN MATCHED AND t.xmin=t.xmax THEN DELETE;
+--error 42601
+SELECT merge_action() FROM dest;
+--error 42601
+UPDATE dest SET n=n+1 RETURNING merge_action();
+--error 0A000
+WITH changed AS (MERGE INTO dest t USING delta s ON t.id=s.k WHEN MATCHED THEN DELETE) SELECT * FROM changed;
+CREATE MATERIALIZED VIEW snapshot_rows AS SELECT 1 AS id, 2 AS n;
+--error 0A000
+MERGE INTO snapshot_rows t USING delta s ON t.id=s.k WHEN NOT MATCHED THEN INSERT DEFAULT VALUES;
+DROP MATERIALIZED VIEW snapshot_rows;
+MERGE INTO dest t USING delta s ON t.id=s.k WHEN MATCHED THEN UPDATE SET n=t.n+s.val WHEN NOT MATCHED THEN INSERT VALUES(s.k,s.val) RETURNING merge_action(),old.id,new.id;
+SELECT * FROM dest ORDER BY id;

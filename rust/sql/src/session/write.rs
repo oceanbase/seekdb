@@ -54,6 +54,28 @@ pub(super) struct WritePlan {
     pub(super) children: Vec<crate::CompiledWrite<crate::rows::BindingId>>,
 }
 
+/// Only reinterpret an unresolved column qualifier at the actual error
+/// location. Subqueries and RETURNING aliases may shadow hidden ranges.
+fn hidden_reference<'a>(
+    error: error::Error, node: &parser::Node, names: impl Iterator<Item = &'a [u8]>,
+) -> error::Error {
+    use sql_error::{Diagnostic, LocatedDiagnostic, SqlState};
+    let Some(report) = error.downcast_ref::<LocatedDiagnostic>() else { return error };
+    if report.diagnostic.state != SqlState::UNDEFINED_TABLE { return error; }
+    for name in names {
+        if node.find_column_reference(|parts| matches!(parts, [row, _]
+            if row.as_text() == name && row.span().start == report.offset)).is_some()
+        {
+            let name = String::from_utf8_lossy(name);
+            let mut invalid = Diagnostic::error(SqlState::UNDEFINED_TABLE,
+                format!(r#"invalid reference to FROM-clause entry for table "{name}""#));
+            invalid.detail = Some(format!(r#"There is an entry for table "{name}", but it cannot be referenced from this part of the query."#));
+            return invalid.at_offset(report.offset).into();
+        }
+    }
+    error
+}
+
 /// Bound outer parameters are also used by RETURNING. A row from an
 /// INSERT SELECT supplies separate internal assignment parameters.
 #[derive(Clone, Copy, Default)]
@@ -552,7 +574,8 @@ impl WritePlan {
         ranges: &[String],
     ) -> error::Result<Self> {
         if let Some((first, rest)) = write.node.merge_actions() {
-            return Self::compile_merge(access, write, types, first, rest);
+            return Self::compile_merge(access, write, types, first, rest).map_err(|error|
+                hidden_reference(error, write.node, write.node.merge_names().iter().map(parser::Node::as_text)));
         }
         Self::compile_action(access, write, types, None, ranges)
     }
@@ -595,17 +618,7 @@ impl WritePlan {
                     // Let RETURNING bind first so a real relation or image
                     // alias named excluded can shadow the action namespace.
                     if mutation.node.conflict_update() || mutation.node.conflict_select() {
-                        if let Some(report) = error.downcast_ref::<sql_error::LocatedDiagnostic>() {
-                            if report.diagnostic.state == sql_error::SqlState::UNDEFINED_TABLE
-                                && projection.find_column_reference(|parts| matches!(parts, [row, _]
-                                    if row.as_text() == b"excluded" && row.span().start == report.offset)).is_some()
-                            {
-                                let mut invalid = sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_TABLE,
-                                    r#"invalid reference to FROM-clause entry for table "excluded""#);
-                                invalid.detail = Some(r#"There is an entry for table "excluded", but it cannot be referenced from this part of the query."#.into());
-                                return invalid.at_offset(report.offset).into();
-                            }
-                        }
+                        return hidden_reference(error, &projection, std::iter::once(&b"excluded"[..]));
                     }
                     error
                 })?);

@@ -180,6 +180,13 @@ impl<'sql> CallInput<'sql> {
                 display_width: ColumnWidth::Default,
             }))));
         }
+        // MERGE resolves this expression to the current action in its
+        // RETURNING projection. Ordinary expressions have no action row.
+        if matches!(self.schema, None | Some("pg_catalog")) && self.name == "merge_action" && arguments.is_empty() {
+            let report = Diagnostic::error(SqlState::SYNTAX_ERROR,
+                "MERGE_ACTION() can only be used in the RETURNING list of a MERGE command");
+            return Err(crate::diagnostic::locate(report.into(), self.offset));
+        }
         let call = overload::bind_function(builtins, self, arguments).map_err(|error| {
             let Some(offset) = self.offset else { return error };
             match error.downcast::<Diagnostic>() {
