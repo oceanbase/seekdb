@@ -1450,6 +1450,13 @@ impl ExecutionServices for Calls<'_> {
         sql_types::postgres::DateStyle::parse(style)
     }
 
+    fn max_stack_depth_kb(&self) -> usize {
+        let pending = self.pending().borrow();
+        let settings = pending.as_deref().unwrap_or(&self.session.settings);
+        let Some(variables::Value::Integer(kb)) = settings.get(Key::MaxStackDepth) else { unreachable!() };
+        *kb as usize
+    }
+
     fn time_zone(&self) -> Option<&dyn values::TimestampTimeZone> {
         Some(&self.clock)
     }

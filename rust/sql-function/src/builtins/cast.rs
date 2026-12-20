@@ -223,6 +223,20 @@ pub(super) fn geometry_input_error(error: sql_types::postgres::PointError<'_>) -
     }
 }
 
+fn check_json_stack(context: Option<&FunctionContext<'_>>, input: &str) -> Result<(), FunctionError> {
+    let kb = context.map_or(2048, |ctx| ctx.services.max_stack_depth_kb());
+    if json::postgres::exceeds_stack_budget(input, kb.saturating_mul(1024)) {
+        let mut report = sql_error::Diagnostic::error(
+            sql_error::SqlState::STATEMENT_TOO_COMPLEX, "stack depth limit exceeded",
+        );
+        report.hint = Some(format!(
+            r#"Increase the configuration parameter "max_stack_depth" (currently {kb}kB), after ensuring the platform's stack depth limit is adequate."#
+        ));
+        return Err(FunctionError::Function(Box::new(report)));
+    }
+    Ok(())
+}
+
 pub(super) fn json_error(input: &str, error: json::postgres::Error) -> FunctionError {
     use json::postgres::{Error, EscapeError};
     use sql_error::{Diagnostic, SqlState};
@@ -960,6 +974,7 @@ fn convert_representation(
         Oid::JSONB if source == Oid::JSONB => Ok(value),
         Oid::JSONB => {
             let raw = render(context, view, source)?;
+            check_json_stack(context, &raw)?;
             let normalized = json::postgres::normalize(&raw).map_err(|err| json_error(&raw, err))?;
             Ok(text(normalized))
         }
@@ -970,6 +985,7 @@ fn convert_representation(
         }
         Oid::JSON => {
             let raw = render(context, view, source)?;
+            check_json_stack(context, &raw)?;
             json::postgres::validate(&raw).map_err(|e| json_error(&raw, e))?;
             // PostgreSQL json retains the original whitespace and duplicate keys.
             Ok(text(raw))

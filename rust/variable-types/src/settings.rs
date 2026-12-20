@@ -141,6 +141,7 @@ settings! {
     MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, bytes: false }, "number of storage maintenance workers";
     MaxParallelWorkersPerGather => max_parallel_workers_per_gather: SessionDefault, Integer(2) { min: 0, max: 1024, bytes: false }, "maximum parallel workers per gather";
     MaxPreparedTransactions => max_prepared_transactions: ReadOnly, Integer(0) { min: 0, max: 0, bytes: false }, "maximum number of transactions that can be prepared simultaneously";
+    MaxStackDepth => max_stack_depth: SessionDefault, Integer(2048) { min: 100, max: i32::MAX as u64, bytes: false }, "maximum stack depth for nested operations", unit = "kB";
     MaxSyslogFileCount => max_syslog_file_count: Restart, Integer(2) { min: 0, max: u64::MAX, bytes: false }, "maximum number of server log files";
     MaxSyslogFileSize => max_syslog_file_size: Restart, Integer(256 << 20) { min: 1, max: u64::MAX, bytes: true }, "maximum server log file size in bytes";
     MinParallelIndexScanSize => min_parallel_index_scan_size: SessionDefault, Integer(64) { min: 0, max: i32::MAX as u64, bytes: false }, "minimum index size for a parallel scan", unit = "8kB";
@@ -303,7 +304,7 @@ impl Key {
             Value::Integer(n) if self.unit() == Some("8kB") && *n != 0 => {
                 Self::WorkMem.show(&Value::Integer(n * 8))
             }
-            Value::Integer(n) if self == Self::WorkMem => {
+            Value::Integer(n) if matches!(self, Self::WorkMem | Self::MaxStackDepth) => {
                 for (scale, suffix) in [(1 << 30, "TB"), (1 << 20, "GB"), (1 << 10, "MB")] {
                     if n % scale == 0 {
                         return format!("{}{suffix}", n / scale);
@@ -367,8 +368,9 @@ impl Key {
             }
             return Ok(Value::Signed(value));
         }
-        if self == Self::WorkMem {
-            return parse_size(text, 1., 64.).map(Value::Integer).ok_or_else(invalid);
+        if matches!(self, Self::WorkMem | Self::MaxStackDepth) {
+            let min = if self == Self::WorkMem { 64. } else { 100. };
+            return parse_size(text, 1., min).map(Value::Integer).ok_or_else(invalid);
         }
         if self.unit() == Some("8kB") {
             return parse_size(text, 8., 0.).map(Value::Integer).ok_or_else(invalid);

@@ -83,6 +83,9 @@ pub trait ExecutionServices {
     fn date_style(&self) -> sql_types::postgres::DateStyle {
         sql_types::postgres::DateStyle::Iso
     }
+    fn max_stack_depth_kb(&self) -> usize {
+        2048
+    }
     fn time_zone(&self) -> Option<&dyn values::TimestampTimeZone> {
         None
     }

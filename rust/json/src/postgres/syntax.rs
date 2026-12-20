@@ -141,6 +141,27 @@ fn token(input: &str, start: usize) -> Result<usize, (usize, String)> {
 /// The byte after the offending token (before an unescaped control character)
 /// and the corresponding DETAIL. Use an explicit stack even on malformed input.
 pub fn syntax_detail(input: &str) -> Option<(usize, String)> {
+    walk(input, usize::MAX).ok().flatten()
+}
+
+/// Charge one borrowed opening token for each unfinished container. Avoid
+/// walking inputs too short to exhaust even a stack of only opening tokens.
+pub fn exceeds_stack_budget(input: &str, bytes: usize) -> bool {
+    let frames = bytes / size_of::<&str>();
+    input.len() > frames && walk(input, frames).is_err()
+}
+
+struct StackLimit;
+
+fn after(parents: &[&str]) -> Expect {
+    match parents.last() {
+        Some(&"[") => Expect::ArrayNext,
+        Some(_) => Expect::ObjectNext,
+        None => Expect::End,
+    }
+}
+
+fn walk(input: &str, frames: usize) -> Result<Option<(usize, String)>, StackLimit> {
     use Expect::*;
     let bytes = input.as_bytes();
     let mut at = 0;
@@ -151,40 +172,42 @@ pub fn syntax_detail(input: &str) -> Option<(usize, String)> {
             at += 1;
         }
         let Some(&byte) = bytes.get(at) else {
-            return (!matches!(expected, End))
-                .then(|| (at, "The input string ended unexpectedly.".into()));
+            return Ok((!matches!(expected, End))
+                .then(|| (at, "The input string ended unexpectedly.".into())));
         };
         let end = match token(input, at) {
             Ok(end) => end,
-            Err(error) => return Some(error),
+            Err(error) => return Ok(Some(error)),
         };
-        let after = || parents.last().copied().unwrap_or(End);
         expected = match (expected, byte) {
             (ArrayStart | ArrayNext, b']') | (ObjectStart | ObjectNext, b'}') => {
                 parents.pop();
-                parents.last().copied().unwrap_or(End)
+                after(&parents)
             }
             (ArrayNext, b',') | (Colon, b':') => Value,
             (ObjectNext, b',') => Key,
             (ObjectStart | Key, b'"') => Colon,
-            (Value | ArrayStart, b'[') => {
-                parents.push(ArrayNext);
-                ArrayStart
+            (Value | ArrayStart, b'[' | b'{') => {
+                if parents.len() == frames {
+                    return Err(StackLimit);
+                }
+                parents.push(&input[at..end]);
+                if byte == b'[' {
+                    ArrayStart
+                } else {
+                    ObjectStart
+                }
             }
-            (Value | ArrayStart, b'{') => {
-                parents.push(ObjectNext);
-                ObjectStart
-            }
-            (Value | ArrayStart, b'"' | b'-' | b'0'..=b'9' | b't' | b'f' | b'n') => after(),
+            (Value | ArrayStart, b'"' | b'-' | b'0'..=b'9' | b't' | b'f' | b'n') => after(&parents),
             _ => {
-                return Some((
+                return Ok(Some((
                     end,
                     format!(
                         r#"Expected {}, but found "{}"."#,
                         expected.label(),
                         &input[at..end]
                     ),
-                ))
+                )))
             }
         };
         at = end;

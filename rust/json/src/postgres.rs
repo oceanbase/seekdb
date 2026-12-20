@@ -18,7 +18,7 @@
 mod containment;
 mod escape;
 mod syntax;
-pub use syntax::syntax_detail;
+pub use syntax::{exceeds_stack_budget, syntax_detail};
 pub use escape::EscapeError;
 mod ordering;
 pub use ordering::compare;
