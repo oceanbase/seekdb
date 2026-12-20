@@ -111,49 +111,6 @@ fn numeric_overflow(ty: &SqlType) -> FunctionError {
     FunctionError::Function(Box::new(report))
 }
 
-/// Shift the decimal point before the single typmod rounding step. Never
-/// allocate zero padding proportional to an unchecked exponent.
-fn numeric_input(input: &str, ty: &SqlType) -> Result<Decimal, DecimalError> {
-    let Some((mantissa, exponent)) = input.split_once(['e', 'E']) else {
-        return Decimal::parse_literal(input.as_bytes(), ty);
-    };
-    let magnitude = mantissa.strip_prefix(['-', '+']).unwrap_or(mantissa);
-    let (whole, fraction) = magnitude.split_once('.').unwrap_or((magnitude, ""));
-    let suffix = exponent.strip_prefix(['-', '+']).unwrap_or(exponent);
-    if (whole.is_empty() && fraction.is_empty()) || suffix.is_empty()
-        || !whole.bytes().chain(fraction.bytes()).chain(suffix.bytes()).all(|c| c.is_ascii_digit())
-    {
-        return Err(DecimalError::InvalidLiteral);
-    }
-    let shift = exponent.parse::<i32>().map_err(|_| DecimalError::OutOfRange)?;
-    let digits = format!("{whole}{fraction}");
-    let significant = digits.trim_start_matches('0');
-    let scale = fraction.len() as i64 - i64::from(shift);
-    let max_precision = i64::from(SqlType::MAX_DECIMAL_PRECISION);
-    let too_wide = if ty.is_dynamic_numeric() {
-        significant.len() as i64 - scale > Decimal::MAX_INTEGER_DIGITS as i64
-    } else {
-        significant.len() as i64 - scale.min(0) > max_precision
-    };
-    if scale > max_precision || (!significant.is_empty() && too_wide) {
-        return Err(DecimalError::OutOfRange);
-    }
-    let mut normalized = if mantissa.starts_with('-') { String::from("-") } else { String::new() };
-    if scale <= 0 {
-        if significant.is_empty() { normalized.push('0'); } else {
-            normalized.push_str(significant);
-            normalized.extend(std::iter::repeat_n('0', (-scale) as usize));
-        }
-    } else {
-        let split = significant.len().saturating_sub(scale as usize);
-        normalized.push_str(&significant[..split]);
-        normalized.push('.');
-        normalized.extend(std::iter::repeat_n('0', (scale as usize).saturating_sub(significant.len())));
-        normalized.push_str(&significant[split..]);
-    }
-    Decimal::parse_literal(normalized.as_bytes(), ty)
-}
-
 fn decimal_operand(
     value: ScalarValueView<'_>,
 ) -> Result<std::borrow::Cow<'_, Decimal>, FunctionError> {
@@ -1167,7 +1124,7 @@ fn convert_representation(
                     decimal_operand(view)?.cast(result)
                 }
                 _ => {
-                    numeric_input(render(context, view, source)?.trim(), result)
+                    Decimal::postgres_input(render(context, view, source)?.trim_ascii()).and_then(|n| n.cast(result))
                 }
             }
             .map_err(|e| match e {

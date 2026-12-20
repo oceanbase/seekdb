@@ -18,6 +18,90 @@ use super::{BigInt, Decimal, DecimalError, MAX_SCALE, power, round_quotient};
 use sql_types::Oid;
 
 impl Decimal {
+    /// SQL numeric input accepts digit separators and unsigned prefixed
+    /// magnitudes after a single optional sign. Validate separators before
+    /// removing them so offsets and malformed inputs retain their meaning.
+    pub fn postgres_input(input: &str) -> Result<Self, DecimalError> {
+        use DecimalError::{InvalidLiteral, OutOfRange};
+        let magnitude = input.strip_prefix(['+', '-']).unwrap_or(input);
+        let negative = input.starts_with('-');
+        let radix = match magnitude.as_bytes() {
+            [b'0', b'x' | b'X', ..] => Some((16, 4)),
+            [b'0', b'o' | b'O', ..] => Some((8, 3)),
+            [b'0', b'b' | b'B', ..] => Some((2, 1)),
+            _ => None,
+        };
+        let digit = |byte: u8| (byte as char).is_digit(radix.map_or(10, |(r, _)| r));
+        let raw = if radix.is_some() { &magnitude[2..] } else { magnitude };
+        let raw = if radix.is_some() {
+            raw.strip_prefix('_').unwrap_or(raw)
+        } else {
+            raw
+        };
+        let clean;
+        let literal = if raw.contains('_') {
+            let bytes = raw.as_bytes();
+            for (i, c) in bytes.iter().enumerate() {
+                if *c == b'_' && (i == 0 || !digit(bytes[i - 1]) || !bytes.get(i + 1).copied().is_some_and(digit)) {
+                    return Err(InvalidLiteral);
+                }
+            }
+            clean = raw.replace('_', "");
+            clean.as_str()
+        } else {
+            raw
+        };
+        if let Some((radix, bits)) = radix {
+            if literal.is_empty() || !literal.bytes().all(digit) {
+                return Err(InvalidLiteral);
+            }
+            let digits = literal.trim_start_matches('0');
+            if digits.is_empty() {
+                return Ok(Self::from_integer(0));
+            }
+            // Four bits per decimal digit is an upper bound before conversion.
+            if digits.len() > (4 * Self::MAX_INTEGER_DIGITS).div_ceil(bits) {
+                return Err(OutOfRange);
+            }
+            let value = BigInt::parse_bytes(digits.as_bytes(), radix).ok_or(InvalidLiteral)?;
+            return Self::numeric(if negative { -value } else { value }, 0);
+        }
+        if !literal.contains(['e', 'E']) && !raw.contains('_') {
+            return Self::from_sql_text(input.as_bytes());
+        }
+        let (base, exponent) = literal.split_once(['e', 'E']).unwrap_or((literal, "0"));
+        let (whole, fraction) = base.split_once('.').unwrap_or((base, ""));
+        let exp = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+        if (whole.is_empty() && fraction.is_empty())
+            || exp.is_empty()
+            || !whole
+                .bytes()
+                .chain(fraction.bytes())
+                .chain(exp.bytes())
+                .all(|b| b.is_ascii_digit())
+        {
+            return Err(InvalidLiteral);
+        }
+        let shift = exponent.parse::<i32>().map_err(|_| OutOfRange)?;
+        let scale = fraction.len() as i64 - i64::from(shift);
+        if scale > i64::from(MAX_SCALE) {
+            return Err(OutOfRange);
+        }
+        let digits = format!("{whole}{fraction}");
+        let significant = digits.trim_start_matches('0');
+        if significant.is_empty() {
+            return Self::numeric(BigInt::from(0), scale.max(0) as u16);
+        }
+        if significant.len() as i64 - scale > Self::MAX_INTEGER_DIGITS as i64 {
+            return Err(OutOfRange);
+        }
+        let mut value = BigInt::parse_bytes(significant.as_bytes(), 10).ok_or(InvalidLiteral)?;
+        if scale < 0 {
+            value *= BigInt::from(10).pow((-scale) as u32);
+        }
+        Self::numeric(if negative { -value } else { value }, scale.max(0) as u16)
+    }
+
     pub fn numeric(coefficient: BigInt, scale: u16) -> Result<Self, DecimalError> {
         Self::quantize(coefficient, scale, &Oid::NUMERIC.sql_type())
     }
@@ -138,7 +222,9 @@ impl Decimal {
         let scale = self.scale.max(start.scale).max(end.scale);
         let a = start.coefficient_at(scale);
         let span = end.coefficient_at(scale) - &a;
-        if span.sign() == num_bigint::Sign::NoSign { return Err(DecimalError::DivisionByZero); }
+        if span.sign() == num_bigint::Sign::NoSign {
+            return Err(DecimalError::DivisionByZero);
+        }
         let index = (self.coefficient_at(scale) - a) * count / span;
         index.try_into().map_err(|_| DecimalError::OutOfRange)
     }
