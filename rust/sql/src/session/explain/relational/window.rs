@@ -29,6 +29,10 @@ struct Window {
 
 enum Source {
     Table(Range),
+    Grouped {
+        base: Range,
+        keys: Vec<String>,
+    },
     Scalar,
     Pair {
         left: Range,
@@ -133,6 +137,36 @@ impl Labels {
             return None;
         }
         let source = match q.relations.as_slice() {
+            [RangeTableEntry::Derived { query: child, .. }]
+                if q.grouping.is_some()
+                    && !verbose
+                    && child.filter.is_empty()
+                    && !child.options.distinct
+                    && child.limit.is_none() =>
+            {
+                let [table] = child.relations.as_slice() else {
+                    return None;
+                };
+                let mut keys = Vec::new();
+                for key in &q.grouping.as_ref()?.keys {
+                    let expr = match &key.expression {
+                        Expr::OutputRef { index, .. } => &q.projection.get(index.0)?.expression,
+                        e => e,
+                    };
+                    let Expr::Column(query::ColumnRef::Column(var)) = expr else {
+                        return None;
+                    };
+                    let query::ColumnIdentity::Output(index) = var.identity else {
+                        return None;
+                    };
+                    let expr = &child.projection.get(index.0)?.expression;
+                    keys.push(resolver.plan_term(None, child, expr, true).ok()?);
+                }
+                Source::Grouped {
+                    base: Range::new(table)?,
+                    keys,
+                }
+            }
             [RangeTableEntry::Derived { query, .. }]
                 if query.relations.is_empty()
                     && matches!(query.projection.as_slice(),[t] if matches!(t.expression, Expr::Subquery {..})) =>
@@ -219,7 +253,9 @@ impl Labels {
                     .collect::<Option<Vec<_>>>()?
                     .join(", ")
             };
-            let name = resolver.function_label(w.alias.unwrap_or(w.function.oid)).ok()?;
+            let name = resolver
+                .function_label(w.alias.unwrap_or(w.function.oid))
+                .ok()?;
             let nulls = if w.ignore_nulls { " IGNORE NULLS" } else { "" };
             let call = format!("{name}({args}){nulls}");
             let reference = w
@@ -417,7 +453,8 @@ impl Labels {
             }
             let mut keys = Vec::new();
             if let Some((sort, _)) = sort {
-                if sort.len() < w.partition.len() || sort.len() > w.partition.len() + w.order.len() {
+                if sort.len() < w.partition.len() || sort.len() > w.partition.len() + w.order.len()
+                {
                     return None;
                 }
                 for (key, label) in sort.iter().zip(w.partition.iter().chain(&w.order)) {
@@ -520,6 +557,28 @@ impl Labels {
         }
         match &self.source {
             Source::Scalar => push(&mut lines, depth, "Result".into()),
+            Source::Grouped { base, keys } => {
+                let Node::Aggregate {
+                    hashed: true,
+                    keys: group,
+                    input,
+                    ..
+                } = node
+                else {
+                    return None;
+                };
+                if group.len() != keys.len() {
+                    return None;
+                }
+                push(&mut lines, depth, "HashAggregate".into());
+                attr(&mut lines, depth, "Group Key", &keys.join(", "));
+                let mut scan = &**input;
+                while let Node::Projection { input, .. } = scan {
+                    scan = input;
+                }
+                push(&mut lines, depth + 1, base.path(access, scan, false)?);
+                return Some(lines);
+            }
             Source::Table(range) => {
                 push(&mut lines, depth, range.path(access, node, self.verbose)?)
             }

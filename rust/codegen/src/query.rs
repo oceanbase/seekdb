@@ -881,7 +881,12 @@ fn generate_input<'sql, C: PlanCatalog>(
     spec.resolve_aggregates(catalog)?;
     spec.hash_group = catalog.hash_aggregation_enabled()
         && (matches!(node, LogicalPlan::Join { .. }) && (!spec.order.is_empty() || !catalog.sort_enabled())
-            || spec.groups_expanded_rows());
+            || spec.groups_expanded_rows()
+            // A whole-input window cannot exploit an ordering of the
+            // grouping keys. Avoid sorting just to produce the groups.
+            || (!spec.group_keys.is_empty() && spec.order.is_empty()
+                && spec.projection.iter().any(|t| matches!(&t.expression, query::Expr::Window(w)
+                    if w.specification.partition.is_empty() && w.specification.order.is_empty()))));
     if spec.distinct && spec.distinct_on == 0 && spec.order.is_empty() && catalog.hash_aggregation_enabled() {
         spec.hash_distinct |= !catalog.sort_enabled();
     }
