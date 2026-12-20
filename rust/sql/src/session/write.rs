@@ -607,10 +607,13 @@ impl WritePlan {
             }
             let mut root = crate::write::lower_action(resolver, write, target.kind, table, bound, false)?;
             if let (Some(key), ModifyTarget::Table(id)) = (root.delete_key, &root.table) {
-                if root.views.is_empty() {
-                    let alias = target.source.alias.unwrap_or(target.source.name).as_text();
-                    root.delete_join = crate::write::DeleteRuleJoin::bind(resolver, &access.resolve(id)?, key, alias, target.source.only)?;
-                }
+                let base = access.resolve(id)?;
+                let alias = if root.views.is_empty() {
+                    target.source.alias.unwrap_or(target.source.name).as_text()
+                } else {
+                    base.name.as_bytes()
+                };
+                root.delete_join = crate::write::DeleteRuleJoin::bind(resolver, &base, key, alias, target.source.only)?;
             }
             if let Some(terms) = &mut root.terms {
                 if root.views.is_empty() && !target.source.only && !matches!(root.kind, crate::WriteKind::Insert) {

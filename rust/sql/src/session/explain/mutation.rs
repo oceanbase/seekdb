@@ -378,6 +378,16 @@ fn delete_rule(
     };
     let mut target = scan(&join.target)?;
     let mut original = scan(&join.source)?;
+    let alias = quote(join.source.clone());
+    let names = fields(table, if verbose { &alias } else { "" })?;
+    let mut consumed = false;
+    for filter in filters {
+        if !consumed && filter == &predicate {
+            consumed = true;
+        } else {
+            original.filters.push(render(resolver, &names, &[], filter)?);
+        }
+    }
     if verbose {
         let t = quote(join.target.clone());
         let s = quote(join.source.clone());

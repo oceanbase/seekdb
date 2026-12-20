@@ -175,13 +175,17 @@ impl DeleteRuleJoin {
 impl PrimaryKeyLookup {
     fn bind(write: &query::BoundWrite) -> Option<Self> {
         let query::BoundWrite::Delete { filter } = write else { return None };
-        let [query::Predicate::Compare {
-            left: query::Expr::Column(query::ColumnRef::Column(var)),
-            right: query::Expr::SignedInteger { value, .. }, operator, ..
-        }] = filter.as_slice() else { return None };
-        if codegen::key_comparison(*operator) != Some(query::Comparison::Eq)
-            || !var.column_type.sql_type.is_signed_integer() { return None; }
-        Some(Self { column: var.catalog_id()?.0, value: *value })
+        // The executor rechecks all qualifications, including view
+        // security conditions. Only propagate an equality to the probe.
+        filter.iter().find_map(|predicate| {
+            let query::Predicate::Compare {
+                left: query::Expr::Column(query::ColumnRef::Column(var)),
+                right: query::Expr::SignedInteger { value, .. }, operator, ..
+            } = predicate else { return None };
+            if codegen::key_comparison(*operator) != Some(query::Comparison::Eq)
+                || !var.column_type.sql_type.is_signed_integer() { return None; }
+            Some(Self { column: var.catalog_id()?.0, value: *value })
+        })
     }
 
     pub fn index(self, table: &catalog::Relation) -> Option<(&[u8], row_store::UniqueProbe)> {

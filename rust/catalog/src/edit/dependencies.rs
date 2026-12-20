@@ -178,6 +178,11 @@ impl Rewrite {
     pub(super) fn description(&self, read: Reader<'_>) -> Result<String, Error> {
         let owner = read.require::<Class>(self.ev_class)?;
         let kind = if owner.relkind == "v" { "view" } else { "table" };
+        if !self.is_write_rule() {
+            // The view's SELECT rule is named as a row-type user, without
+            // quoting it as an identifier in an executable SQL command.
+            return Ok(format!("rule {} on {kind} {}", self.rulename, owner.relname));
+        }
         Ok(format!("rule {} on {kind} {}", quote(self.rulename.clone()), quote(owner.relname)))
     }
 }
