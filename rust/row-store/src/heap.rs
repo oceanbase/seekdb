@@ -21,6 +21,10 @@ pub struct HeapPages {
 }
 
 impl HeapPages {
+    pub fn is_single_page(&self) -> bool {
+        self.pages == 1
+    }
+
     pub fn bytes(&self) -> u64 {
         self.pages * 8192
     }

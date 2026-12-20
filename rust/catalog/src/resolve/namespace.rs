@@ -1088,10 +1088,16 @@ impl<'n> ResolvedRelation<'_, 'n> {
         Ok(self.class.relispartition == 0 && !self.reader.inheritance_links(self.class.oid)?.is_empty())
     }
 
+    /// PostgreSQL expands an inheritance target before discovering the
+    /// current set of members. The root remains a member after the last drop.
+    pub fn inheritance_target(&self) -> bool {
+        self.class.relkind == "r" && self.class.relhassubclass != 0
+    }
+
     pub fn has_ordinary_children(&self) -> Result<bool> {
         // relhassubclass may remain set after the last child goes away.
         // Binding and opening the scan must agree on the hidden key layout.
-        Ok(self.class.relkind == "r" && self.class.relhassubclass != 0
+        Ok(self.inheritance_target()
             && !self.reader.children::<Inheritance>(Oid(2187), self.class.oid)?.is_empty())
     }
 

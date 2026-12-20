@@ -392,12 +392,13 @@ impl<'s> Resolver<'s, '_> {
         sql.expr(expr)
     }
 
-    pub fn returning_term(self, query: &Query<'_>, expr: &Expr, qualify_target: bool) -> Result<String> {
+    pub fn returning_term(self, query: &Query<'_>, expr: &Expr, qualify_target: bool, member: Option<&str>) -> Result<String> {
         let mut sql = Definition::new(self, None);
         sql.scopes.push(query);
         sql.show_operators = true;
         sql.plan_aliases = Some(true);
         sql.omit_target = !qualify_target;
+        sql.target_member = member;
         sql.expr(expr)
     }
 
@@ -503,6 +504,7 @@ struct Definition<'a, 's, 'p> {
     show_operators: bool,
     plan_aliases: Option<bool>,
     omit_target: bool,
+    target_member: Option<&'a str>,
     trigger_type: Option<Oid>,
     write_range: Option<&'a str>,
     write_params: Option<&'a [String]>,
@@ -531,7 +533,7 @@ fn names<T: AsRef<[u8]>>(items: &[T]) -> Result<String> {
 
 impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn new(resolver: Resolver<'s, 'p>, fields: Option<&'a BTreeMap<u64, String>>) -> Self {
-        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, write_params: None, write_range: None, trigger_type: None, plan_aliases: None, omit_target: false }
+        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, write_params: None, write_range: None, trigger_type: None, plan_aliases: None, omit_target: false, target_member: None }
     }
 
     fn select(&mut self, q: &'a Query<'a>, labels: Option<&[query::TargetEntry<'_>]>) -> Result<String> {
@@ -891,8 +893,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     // even when a rename introduces a name shared by two different tables.
     fn alias(&self, levels: usize, index: usize) -> Result<Option<String>> {
         let q = self.scope(levels)?;
-        if self.omit_target && index == 0 && levels == 0 && self.scopes.len() == 1 {
-            return Ok(None);
+        if index == 0 && levels + 1 == self.scopes.len() {
+            if let Some(member) = self.target_member { return Ok(Some(member.to_owned())); }
+            if self.omit_target && levels == 0 { return Ok(None); }
         }
         if let Some(qualified) = self.plan_aliases {
             return (qualified || levels > 0).then(|| display_name(q.relations[index].visible_name(), true)).transpose();

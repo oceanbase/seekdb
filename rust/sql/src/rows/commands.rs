@@ -132,6 +132,10 @@ impl HeapCommands {
         Ok(())
     }
 
+    pub(crate) fn single_page(&self, tablet: TabletId) -> bool {
+        self.tables.get(&tablet).is_some_and(|state| state.heap.is_single_page())
+    }
+
     pub(crate) fn raw(&self, tablet: TabletId, id: i64) -> u32 {
         self.tables.get(&tablet).map_or(0, |commands| commands.at(id).raw)
     }

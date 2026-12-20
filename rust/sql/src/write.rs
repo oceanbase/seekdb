@@ -83,6 +83,7 @@ impl<T> WriteTable<T> {
 #[derive(Default)]
 pub(crate) struct WriteTerms {
     pub input_rows: usize,
+    pub inheritance_range: Option<String>,
     pub filter: Vec<query::Predicate>,
     pub values: Vec<(u64, query::Expr)>,
 }

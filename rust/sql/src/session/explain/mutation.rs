@@ -434,6 +434,7 @@ pub(super) fn describe(
     if !merge
         && matches!(event, TriggerEvent::Delete)
         && target.views.is_empty()
+        && terms.inheritance_range.is_none()
         && plan.output().is_empty()
         && target.delete_key.is_some()
     {
@@ -609,6 +610,57 @@ pub(super) fn describe(
             return Ok(root.rows());
         }
     }
+    if let Some(parent) = terms.inheritance_range.as_deref().filter(|_| !merge && plan.source.is_none()) {
+        let family = std::iter::once(Ok(table.clone()))
+            .chain(plan.children.iter().map(|child| access.resolve(child.table.stored()?)))
+            .collect::<Result<Vec<_>>>()?;
+        let mut reads = std::collections::BTreeSet::new();
+        for (_, expr) in &terms.values { expr.read_columns(&mut reads); }
+        let mut scans = Vec::new();
+        for (i, member) in family.iter().enumerate() {
+            let alias = quote(format!("{parent}_{}", i + 1));
+            let label = format!("{} {alias}", relation(member, verbose));
+            root.detail(format!("{command} on {label}"));
+            let mut scan = Tree::node(format!("Seq Scan on {label}"));
+            let names = fields(&table, if verbose { &alias } else { "" })?;
+            if verbose {
+                let mut output = reads.iter().filter_map(|id| names.get(id).cloned()).collect::<Vec<_>>();
+                output.extend([format!("{alias}.tableoid"), format!("{alias}.ctid")]);
+                scan.detail(format!("Output: {}", output.join(", ")));
+            }
+            if !filters.is_empty() {
+                let predicates = filters.iter().map(|p| render(resolver, &names, &[], p)).collect::<Result<Vec<_>>>()?;
+                scan.detail(format!("Filter: {}", and(&predicates)));
+            }
+            scans.push(scan);
+        }
+        let mut scan = if scans.len() == 1 {
+            scans.pop().unwrap()
+        } else {
+            let mut append = Tree::node("Append");
+            for scan in scans { append.child(scan); }
+            append
+        };
+        // Assignments run above the member scans on the parent layout.
+        if !terms.values.is_empty() {
+            let mut projection = Tree::node("Result");
+            if verbose {
+                let alias = quote(if family.len() == 1 { format!("{parent}_1") } else { parent.to_owned() });
+                let names = fields(&table, &alias)?;
+                let mut output = Vec::new();
+                for (id, expr) in &terms.values {
+                    let column = table.codec().columns().iter().find(|c| c.id == *id).ok_or_else(sql_error::invalid_row)?;
+                    output.push(assigned_value(resolver, &alias, &names, column.column_type.sql_type.oid(), expr)?);
+                }
+                output.extend([format!("{alias}.tableoid"), format!("{alias}.ctid")]);
+                projection.detail(format!("Output: {}", output.join(", ")));
+            }
+            projection.child(scan);
+            scan = projection;
+        }
+        root.child(scan);
+        return Ok(root.rows());
+    }
     if table.is_partitioned() && plan.source.is_none() && !merge && !table.leaves().is_empty() {
         // StatementRows visits each physical leaf in bound order. Predicates
         // and assignments use the root layout even for reordered children.
@@ -640,12 +692,23 @@ pub(super) fn describe(
         return Ok(root.rows());
     }
     let mut scan = Scan::bind(resolver, &table, label, range, &filters)?;
+    // A populated one-page heap cannot save a heap fetch by probing a
+    // secondary index. Empty tables still have no observed page estimate.
+    if scan.index.is_some() && table.is_temporary() && table.leaf().is_ok_and(|leaf|
+        access.commands.is_some_and(|state| state.borrow().single_page(leaf.base.tablet)))
+    {
+        scan.index = None;
+        scan.filters = filters.iter().map(|p| render(resolver, &attrs, &[], p)).collect::<Result<_>>()?;
+    }
     if verbose {
+        let qualify = plan.join.is_some() || !target.views.is_empty();
+        let prefix = if qualify { range } else { "" };
+        let values = fields(&table, prefix)?;
         for (id, e) in &terms.values {
             let column = table.codec().columns().iter().find(|c| c.id == *id).ok_or_else(sql_error::invalid_row)?;
-            scan.output.push(assigned_value(resolver, range, &attrs, column.column_type.sql_type.oid(), e)?);
+            scan.output.push(assigned_value(resolver, prefix, &values, column.column_type.sql_type.oid(), e)?);
         }
-        scan.output.push(if plan.join.is_some() || !target.views.is_empty() { format!("{name}.ctid") } else { "ctid".into() });
+        scan.output.push(if qualify { format!("{name}.ctid") } else { "ctid".into() });
     }
     root.child(joined(&plan, &name, scan.tree(), &filters)?);
     Ok(root.rows())

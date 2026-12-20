@@ -373,7 +373,9 @@ impl Returning {
                             ModifyTarget::Table(id) => access.resolve(id)?.has_descendants(),
                             ModifyTarget::View(_) => true,
                         };
-                    output.push(access.resolver()?.returning_term(query, &expression, qualified)?);
+                    let member = target.terms.as_ref().and_then(|terms| terms.inheritance_range.as_ref())
+                        .map(|name| sql_types::postgres::identifier::quote(format!("{name}_1")));
+                    output.push(access.resolver()?.returning_term(query, &expression, qualified, member.as_deref())?);
                 }
                 let presence = |relation: query::RelationIndex| {
                     let alias = query.relations.get(relation.0)?.visible_name();
@@ -399,7 +401,7 @@ impl Returning {
                 });
                 if invalid { return Err(sql_error::unsupported()); }
                 if let Some(scope) = base_scope {
-                    output.push(access.resolver()?.returning_term(scope, &expression, true)?);
+                    output.push(access.resolver()?.returning_term(scope, &expression, true, None)?);
                 }
                 expression.substitute_columns(&mut |mut var, level| {
                     if level != 0 { return None; }
@@ -564,7 +566,19 @@ impl WritePlan {
                     return Self::insert_query(access, crate::WriteSource { node: &node, ..write }, types, None);
                 }
             }
-            let root = crate::write::lower_action(resolver, write, target.kind, table, bound, false)?;
+            let mut root = crate::write::lower_action(resolver, write, target.kind, table, bound, false)?;
+            if let Some(terms) = &mut root.terms {
+                if root.views.is_empty() && !target.source.only && !matches!(root.kind, crate::WriteKind::Insert) {
+                    if let ModifyTarget::Table(id) = &root.table {
+                        let relation = access.resolve(id)?;
+                        let name = catalog::TableName { schema: &relation.schema_name, table: &relation.name };
+                        if resolver.relation(name)?.is_some_and(|r| r.inheritance_target()) {
+                            let alias = target.source.alias.unwrap_or(target.source.name).as_text();
+                            terms.inheritance_range = Some(std::str::from_utf8(alias)?.to_owned());
+                        }
+                    }
+                }
+            }
             // Bind against each physical layout before writing anything. Child
             // columns need not share the parent's IDs, order, or primary key.
             let children = Self::compile_children(access, &root, family, write, types, false)?;
