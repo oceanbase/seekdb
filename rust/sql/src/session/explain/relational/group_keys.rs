@@ -285,6 +285,9 @@ impl Labels {
                 return None;
             }
         }
+        if self.ranges.len() == 2 && matches!(node, Node::Aggregate { hashed: false, .. }) {
+            return self.merge_group(access, node);
+        }
         let Node::Aggregate {
             hashed: true,
             keys,
@@ -392,6 +395,117 @@ impl Labels {
 }
 
 impl Labels {
+    fn merge_group(&self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let Node::Aggregate {
+            hashed: false,
+            keys,
+            input,
+            sets,
+            ..
+        } = node
+        else {
+            return None;
+        };
+        if !sets.is_empty() || keys.is_empty() {
+            return None;
+        }
+        let mut source = &**input;
+        while let Node::Projection { input, .. } = source {
+            source = input;
+        }
+        let Node::Join {
+            outer,
+            inner: Inner::Query(rhs),
+            method: plan::JoinMethod::Merge { keys: pairs },
+            condition,
+        } = source
+        else {
+            return None;
+        };
+        if pairs.len() != self.conditions.len()
+            || !matches!(condition.output, plan::JoinOutput::Matches)
+        {
+            return None;
+        }
+        let groups = keys
+            .iter()
+            .map(|k| Some(self.keys.get(k.slot.0)?.1.as_str()))
+            .collect::<Option<Vec<_>>>()?;
+        let mut inputs = Vec::new();
+        let mut labels = Vec::new();
+        for (i, child) in [outer.as_ref(), &rhs.root].into_iter().enumerate() {
+            let range = &self.ranges[i];
+            let (scan, sort) = match child {
+                Node::Sort {
+                    input,
+                    keys,
+                    presorted,
+                    ..
+                } => (input.as_ref(), Some((keys, *presorted))),
+                _ => (child, None),
+            };
+            let Node::Scan { table, .. } = scan else {
+                return None;
+            };
+            let relation = access.binding(table).ok()?;
+            let name = |slot: scalar::InputSlot| {
+                let col = relation.table.codec().columns().get(slot.0)?;
+                Some(format!(
+                    "{}.{}",
+                    quote(range.alias.clone()),
+                    quote(String::from_utf8(col.name.clone()).ok()?)
+                ))
+            };
+            labels.push(
+                pairs
+                    .iter()
+                    .map(|(l, r)| name(if i == 0 { *l } else { *r }))
+                    .collect::<Option<Vec<_>>>()?,
+            );
+            let pad = if let Some((keys, prefix)) = sort {
+                let names = keys
+                    .iter()
+                    .map(|k| name(k.slot))
+                    .collect::<Option<Vec<_>>>()?;
+                let sort = if prefix > 0 {
+                    "Incremental Sort"
+                } else {
+                    "Sort"
+                };
+                inputs.push(format!("        ->  {sort}"));
+                inputs.push(format!("              Sort Key: {}", names.join(", ")));
+                if prefix > 0 {
+                    inputs.push(format!(
+                        "              Presorted Key: {}",
+                        names.get(..prefix)?.join(", ")
+                    ));
+                }
+                "              "
+            } else {
+                "        "
+            };
+            inputs.push(format!("{pad}->  {}", range.path(access, scan, false)?));
+        }
+        let terms = labels[0]
+            .iter()
+            .zip(&labels[1])
+            .map(|(l, r)| format!("({l} = {r})"))
+            .collect::<Vec<_>>();
+        let kind = if self.aggregate {
+            "GroupAggregate"
+        } else {
+            "Group"
+        };
+        let mut lines = vec![
+            kind.to_owned(),
+            format!("  Group Key: {}", groups.join(", ")),
+            "  ->  Merge Join".to_owned(),
+            format!("        Merge Cond: ({})", terms.join(" AND ")),
+        ];
+        lines.extend(inputs);
+        Some(lines)
+    }
+
     fn group_scan(&self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
         let mut filter = None;
         let node = if let Node::Filter { input, predicates } = node {

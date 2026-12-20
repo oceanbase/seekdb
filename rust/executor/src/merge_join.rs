@@ -23,17 +23,31 @@ use values::ScalarValue;
 type Row = Vec<ScalarValue>;
 // Keep the frequent single integer key inline. A NULL in any
 // component makes an equality key ineligible to match.
-type Key = (i64, Box<[i64]>);
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Component {
+    Integer(i64),
+    Text(Box<[u8]>),
+}
+
+type Key = (Component, Box<[Component]>);
+
+fn key_bytes((first, rest): &Key) -> usize {
+    size_of_val(rest.as_ref()) + std::iter::once(first).chain(rest.iter()).map(|v| match v {
+        Component::Integer(_) => 0,
+        Component::Text(bytes) => bytes.len(),
+    }).sum::<usize>()
+}
 type Entry = (Option<Key>, usize, Row);
 type Slots = (InputSlot, InputSlot);
 
 fn extract(row: &[ScalarValue], keys: &[Slots], left: bool) -> Result<Option<Key>, Error> {
     let read = |(a, b): &Slots| {
         let slot = if left { a } else { b };
-        row.get(slot.0)
-            .ok_or(Error::MissingInput)?
-            .as_i64()
-            .map_err(Error::from)
+        let value = row.get(slot.0).ok_or(Error::MissingInput)?;
+        match value.as_i64() {
+            Ok(n) => Ok(n.map(Component::Integer)),
+            Err(_) => value.as_bytes().map(|s| s.map(|v| Component::Text(v.into()))).map_err(Error::from),
+        }
     };
     let (first, rest) = keys.split_first().ok_or(Error::MissingInput)?;
     let Some(head) = read(first)? else {
@@ -55,8 +69,8 @@ fn push<E: From<Error> + From<MemoryLimit>>(
     reservation: &mut Reservation<'_>,
 ) -> Result<(), E> {
     let key = extract(&row, keys, left)?;
-    if let Some((_, rest)) = &key {
-        reservation.grow(size_of_val(rest.as_ref()))?;
+    if let Some(k) = &key {
+        reservation.grow(key_bytes(k))?;
     }
     let previous = rows.capacity();
     rows.try_reserve(1).map_err(|_| MemoryLimit)?;
@@ -66,7 +80,7 @@ fn push<E: From<Error> + From<MemoryLimit>>(
     Ok(())
 }
 
-/// Sort both inputs by signed key, preserving the input order of ties.
+/// Sort both inputs by integer or binary text key, preserving the input order of ties.
 /// A repeated left key replays its matching right group. The shared
 /// join loop applies residual predicates and null-extends unmatched rows.
 pub(super) fn execute<E>(
@@ -112,8 +126,8 @@ where
         &mut |_| {
             control.check()?;
             Ok(sorted.next().map(|(key, _, row)| {
-                if let Some((_, rest)) = key {
-                    reserved.release(size_of_val(rest.as_ref()));
+                if let Some(k) = &key {
+                    reserved.release(key_bytes(k));
                 }
                 reserved.release(row_bytes(&row));
                 vec![row]
