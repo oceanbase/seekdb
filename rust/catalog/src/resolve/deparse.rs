@@ -1525,6 +1525,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 Function::ViewPredicate(_) => return Err(Error::UnsupportedView),
                 Function::Sql { oid, supplied } => format!("{}({})", self.resolver.function_label(*oid)?,
                     self.args(operands.get(..*supplied).ok_or(Error::InvalidCatalog)?)?),
+                Function::JsonRecord => format!("row_to_json({})",
+                    self.args(operands.get(..1).ok_or(Error::InvalidCatalog)?)?),
                 Function::ArrayConstructor => format!("ARRAY[{}]", self.args(operands)?),
                 Function::ArrayComparison { procedure, all } => {
                     let [value, array] = operands.as_ref() else { return Err(Error::InvalidCatalog) };

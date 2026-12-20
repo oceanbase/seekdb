@@ -686,6 +686,14 @@ impl<C: Catalog> Context<'_, C> {
             Function::Cast | Function::AssignmentCast if operands.len() != 1 => {
                 return Err(Error::InvalidDefinition)
             }
+            Function::JsonRecord => {
+                let Some((Expr::Call { function: Function::WholeRow(..) | Function::Record | Function::RecordLiteral,
+                    operands: fields, .. }, names)) = operands.split_first() else { return Err(Error::InvalidDefinition) };
+                if result.oid() != TypeOid::JSON || names.len() != fields.len()
+                    || !names.iter().all(|e| e.sql_type().and_then(|t| t.builtin()) == Some(TypeOid::TEXT)) {
+                    return Err(Error::InvalidDefinition);
+                }
+            }
             Function::ArrayConstructor => {
                 let element = if let Some(element) = result.record_element() {
                     if self.catalog.record_array_oid(element).map_err(Error::Catalog)? != Some(result.oid()) {

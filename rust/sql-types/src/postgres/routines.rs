@@ -145,8 +145,8 @@ pub enum SessionFunction {
     JsonbObjectKeys,
     ToJsonb(Option<Oid>),
     JsonKey(Oid),
-    JsonBuildObject,
-    JsonBuildArray,
+    JsonBuild { object: bool, binary: bool },
+    JsonRecord,
     Strpos,
     SplitPart,
     Ascii,
@@ -297,7 +297,7 @@ impl SessionFunction {
     pub fn variadic_start(self) -> Option<usize> {
         match self {
             Self::Format | Self::ConcatWs => Some(1),
-            Self::JsonBuildArray | Self::JsonBuildObject => Some(0),
+            Self::JsonBuild { .. } => Some(0),
             _ => None,
         }
     }
@@ -339,7 +339,7 @@ impl SessionFunction {
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::ViewPredicate(_) | Self::UserComparison(_) | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuildObject | Self::JsonBuildArray | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::Native { strict: false, .. })
+        !matches!(self, Self::ViewPredicate(_) | Self::UserComparison(_) | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::Native { strict: false, .. })
     }
 }
 

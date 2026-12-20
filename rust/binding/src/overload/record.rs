@@ -193,18 +193,23 @@ pub(super) fn array(
 }
 
 // Anonymous records have no catalog descriptor to look up at execution.
-// Expand JSONB value arguments while their output labels are still in scope.
+// Expand JSON value arguments while their output labels are still in scope.
 pub(crate) fn bind_json_rows(
     tables: &crate::Scope<'_>,
-    catalog: &dyn Builtins,
+    _catalog: &dyn Builtins,
     expr: &mut Expr,
 ) -> error::Result<()> {
     use sql_types::postgres::builtins::procedure;
     use sql_types::postgres::routines::SessionFunction;
+    let mut direct = false;
     let (values, keys): (&mut [Expr], bool) = match expr {
         Expr::Call { function, operands, .. } => match function.implementation() {
-            Some(Implementation::Session(SessionFunction::ToJsonb(_) | SessionFunction::JsonBuildArray)) => (operands, false),
-            Some(Implementation::Session(SessionFunction::JsonBuildObject)) => (operands, true),
+            Some(Implementation::Session(SessionFunction::ToJson(_))) => {
+                direct = true;
+                (operands, false)
+            }
+            Some(Implementation::Session(SessionFunction::ToJsonb(_) | SessionFunction::JsonBuild { object: false, .. })) => (operands, false),
+            Some(Implementation::Session(SessionFunction::JsonBuild { object: true, .. })) => (operands, true),
             _ => return Ok(()),
         },
         Expr::Aggregate(agg) => match agg.function.map(|f| f.oid) {
@@ -218,21 +223,29 @@ pub(crate) fn bind_json_rows(
         if keys && i % 2 == 0 {
             continue;
         }
-        let Expr::Call { function: Function::WholeRow(id, 0), return_type, operands, .. } = value else {
-            continue;
+        let Expr::Call { function, return_type, operands, .. } = value else { continue };
+        let labels = match function {
+            Function::WholeRow(id, 0) if return_type.oid() == Oid::RECORD => {
+                let table = tables.iter().find(|t| t.id == *id).ok_or_else(sql_error::unsupported)?;
+                table.columns.iter().filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible)
+                    .map(|c| c.name.clone()).collect::<Vec<_>>()
+            }
+            Function::Record | Function::RecordLiteral => (1..=operands.len()).map(|i| format!("f{i}").into_bytes()).collect(),
+            _ => continue,
         };
-        if return_type.oid() != Oid::RECORD {
-            continue;
-        }
-        let table = tables.iter().find(|t| t.id == *id).ok_or_else(sql_error::unsupported)?;
-        let columns = table.columns.iter().filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible);
-        let mut args = Vec::with_capacity(2 * operands.len());
-        for (column, field) in columns.zip(operands.iter_mut()) {
-            args.push(crate::scalar::text_literal(std::borrow::Cow::Borrowed(&column.name), Oid::TEXT.sql_type().text_collation().ok_or_else(sql_error::invalid_row)?,
+        if labels.len() != operands.len() { return Err(sql_error::unsupported()); }
+        let mut args = Vec::with_capacity(1 + labels.len());
+        args.push(std::mem::replace(value, Expr::Null));
+        for label in labels {
+            args.push(crate::scalar::text_literal(std::borrow::Cow::Owned(label),
+                Oid::TEXT.sql_type().text_collation().ok_or_else(sql_error::invalid_row)?,
                 LiteralForm::Text).ok_or_else(sql_error::unsupported)?);
-            args.push(std::mem::replace(field, Expr::Null));
         }
-        *value = super::function(catalog, "jsonb_build_object", args)?;
+        *value = Expr::Call { function: Function::JsonRecord, operands: args.into(), return_type: Oid::JSON.sql_type(),
+            nullable: false, sql: None };
+    }
+    if direct && matches!(values, [Expr::Call { function: Function::JsonRecord, .. }]) {
+        *expr = std::mem::replace(&mut values[0], Expr::Null);
     }
     Ok(())
 }

@@ -39,7 +39,11 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
         },
         SessionFunction::ArrayPositions(_) => SessionFunction::ArrayPositions(call.argument_type(0)?.base_type().oid()),
         SessionFunction::ArrayPosition(_) => SessionFunction::ArrayPosition(call.argument_type(0)?.base_type().oid()),
-        SessionFunction::JsonBuildObject | SessionFunction::JsonBuildArray => {
+        SessionFunction::JsonBuild { object, binary } => {
+            // Report an unmatched key before attempting any key conversion.
+            if object && !call.arguments().len().is_multiple_of(2) {
+                return call.context().services.call(function, call.arguments());
+            }
             let mut values = Vec::with_capacity(call.arguments().len());
             for (i, value) in call.arguments().iter().enumerate() {
                 if value.is_null() {
@@ -47,10 +51,12 @@ pub(crate) fn session(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
                     continue;
                 }
                 let ty = Some(call.argument_type(i)?.base_type().oid());
-                let conversion = if function == SessionFunction::JsonBuildObject && i % 2 == 0 {
+                let conversion = if object && i % 2 == 0 {
                     SessionFunction::JsonKey(call.argument_type(i)?.base_type().oid())
-                } else {
+                } else if binary {
                     SessionFunction::ToJsonb(ty)
+                } else {
+                    SessionFunction::ToJson(ty)
                 };
                 values.push(call.context().services.call(conversion, std::slice::from_ref(value))?);
             }

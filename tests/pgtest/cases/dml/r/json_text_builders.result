@@ -1,0 +1,14 @@
+a	o
+[]	{}
+raw	normalized
+{"b" : 1, "a" : 2, "b" : 3, "n" : null}	{"a": 2, "b": 3, "n": null}
+nested
+[[[1,2],[3,null]], {"z":4,"a":3,"z":2}, true, "x\"y"]
+pairs	missing
+{"1" : 4, "2" : 5}	NULL
+doc
+{"1" : {"relkind":"r","name":"pg_class"}, "r" : {"relkind":"r","name":"pg_class"}}
+obj	arr
+{"z":1,"a\"b":null,"z":2}	[{"z":1,"a\"b":null,"z":2}]
+composite
+[{"f1":true,"f2":42,"f3":null}]

@@ -535,6 +535,22 @@ impl<'a> Lowering<'a> {
                     inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
                     collation: return_type.base_type().text_collation(),
                 },
+            Expr::Call { function: query::Function::JsonRecord, operands, .. } => {
+                use sql_types::postgres::routines::SessionFunction;
+                let Some((Expr::Call { operands: fields, .. }, names)) = operands.split_first() else {
+                    return Err(LoweringError::Unsupported);
+                };
+                if names.len() != fields.len() { return Err(LoweringError::Unsupported); }
+                let mut arguments = Vec::with_capacity(2 * fields.len());
+                for (name, field) in names.iter().zip(fields) {
+                    arguments.push(self.expression(name)?);
+                    let ty = field.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
+                    arguments.push(Self::build(PhysicalExprKind::SessionCall {
+                        function: SessionFunction::ToJson(Some(ty)), arguments: vec![self.expression(field)?],
+                    }, Oid::JSON.sql_type())?);
+                }
+                PhysicalExprKind::SessionCall { function: SessionFunction::JsonRecord, arguments }
+            }
             Expr::Call { function: query::Function::ArrayConstructor, operands, return_type, .. } =>
                 PhysicalExprKind::Array {
                     inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,

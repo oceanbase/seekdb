@@ -20,19 +20,43 @@ fn quote(value: &str) -> error::Result<String> {
     serde_json::to_string(value).map_err(|_| sql_error::invalid_row())
 }
 
-pub(super) fn build_jsonb(args: &[ScalarValue], object: bool) -> error::Result<ScalarValue> {
+pub(super) fn record(args: &[ScalarValue]) -> error::Result<String> {
+    let mut out = String::from("{");
+    for (i, pair) in args.chunks_exact(2).enumerate() {
+        if i != 0 { out.push(','); }
+        out.push_str(&quote(text_arg(&pair[0])?)?);
+        out.push(':');
+        out.push_str(if pair[1].is_null() { "null" } else { text_arg(&pair[1])? });
+    }
+    out.push('}');
+    Ok(out)
+}
+
+pub(super) fn build(args: &[ScalarValue], object: bool, binary: bool) -> error::Result<ScalarValue> {
     if object && !args.len().is_multiple_of(2) {
-        return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
-            "argument list must have even number of elements").into());
+        let mut error = Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+            "argument list must have even number of elements");
+        let name = if binary { "jsonb_build_object" } else { "json_build_object" };
+        error.hint = Some(format!("The arguments of {name}() must consist of alternating keys and values."));
+        return Err(error.into());
     }
     let mut out = String::from(if object { "{" } else { "[" });
     for (i, arg) in args.iter().enumerate() {
         let key = object && i % 2 == 0;
         if i != 0 {
-            out.push(if object && !key { ':' } else { ',' });
+            out.push_str(match (binary, object && !key) {
+                (true, true) => ":",
+                (true, false) => ",",
+                (false, true) => " : ",
+                (false, false) => ", ",
+            });
         }
         if arg.is_null() {
             if key {
+                if !binary {
+                    return Err(Diagnostic::error(SqlState::NULL_VALUE_NOT_ALLOWED,
+                        "null value not allowed for object key").into());
+                }
                 return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
                     format!("argument {}: key must not be null", i + 1)).into());
             }
@@ -42,7 +66,7 @@ pub(super) fn build_jsonb(args: &[ScalarValue], object: bool) -> error::Result<S
         }
     }
     out.push(if object { '}' } else { ']' });
-    Ok(scalar::postgres_input(out, Oid::JSONB, -1)?)
+    Ok(scalar::postgres_input(out, if binary { Oid::JSONB } else { Oid::JSON }, -1)?)
 }
 
 impl Calls<'_> {
@@ -98,6 +122,11 @@ pub(in crate::session) fn json_value(
 
 fn json_field(access: Option<&super::Access<'_>>, ty: SqlType, text: &str) -> error::Result<String> {
     match ty.builtin() {
+        Some(kind @ (Oid::REGCLASS | Oid::REGTYPE | Oid::REGROLE | Oid::REGNAMESPACE | Oid::REGPROC
+            | Oid::REGPROCEDURE | Oid::REGOPERATOR)) if access.is_some() => {
+            let Ok(oid) = text.parse::<u32>() else { return quote(text) };
+            quote(&access.ok_or_else(sql_error::unsupported)?.resolver()?.object_name(kind, catalog::Oid(oid))?)
+        }
         Some(Oid::BOOL) => Ok(match text {
             "t" | "true" => "true",
             "f" | "false" => "false",
@@ -121,7 +150,15 @@ fn json_field(access: Option<&super::Access<'_>>, ty: SqlType, text: &str) -> er
                     Some(value) => json_field(access, element.sql_type(), value),
                 })
                 .collect::<error::Result<Vec<_>>>()?;
-            Ok(format!("[{}]", fields.join(",")))
+            // Dims are stored separately from the row-major element list.
+            // Fold successive axes inward first, retaining nested arrays.
+            let mut level = fields;
+            for axis in items.dimensions.iter().rev() {
+                let width = usize::try_from(axis.len).map_err(|_| sql_error::invalid_row())?;
+                if width == 0 { return Ok("[]".to_owned()); }
+                level = level.chunks(width).map(|chunk| format!("[{}]", chunk.join(","))).collect();
+            }
+            Ok(level.pop().unwrap_or_else(|| "[]".to_owned()))
         }
         Some(_) => quote(text),
         None => {

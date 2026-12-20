@@ -460,9 +460,9 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 Ok(scalar::postgres_input(self.to_json(value, ty)?, Oid::JSONB, -1)?)
             }
             (ToJson(Some(ty)), [value]) => self.to_json(value, ty).map(text),
+            (JsonRecord, args) => json::record(args).map(text),
             (JsonKey(ty), [value]) => self.json_key(value, ty).map(text),
-            (JsonBuildObject, args) => json::build_jsonb(args, true),
-            (JsonBuildArray, args) => json::build_jsonb(args, false),
+            (JsonBuild { object, binary }, args) => json::build(args, object, binary),
             (Strpos, [input, needle]) => {
                 let input = text_arg(input)?;
                 let index = input.find(text_arg(needle)?).map_or(0, |pos| input[..pos].chars().count() + 1);
