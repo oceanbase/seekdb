@@ -87,6 +87,7 @@ fn integer(expr: &Expr) -> Option<String> {
 
 mod functions;
 mod ordered;
+pub(super) mod page;
 
 pub(super) enum Terms {
     Ordered(ordered::Labels),

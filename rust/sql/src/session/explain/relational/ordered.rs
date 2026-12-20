@@ -24,6 +24,27 @@ pub(in super::super) struct Labels {
     conditions: Vec<String>,
 }
 
+impl Range {
+    pub(super) fn path(&self, access: &Access<'_>, node: &Node, verbose: bool) -> Option<String> {
+        let Node::Scan { table, access: path } = node else { return None };
+        let relation = self.relation(access, table, verbose)?;
+        let name = match path {
+            ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => format!("Seq Scan on {relation}"),
+            ScanAccess::Secondary { index, key: IndexSearch::Tuple(key) }
+                if key.bound.is_empty() && !key.bitmap => {
+                let binding = access.binding(table).ok()?;
+                let (_, leaf) = binding.leaves().next()?;
+                let index = leaf.indexes().iter().find(|i| i.oid == *index)?;
+                let name = quote(String::from_utf8(index.name.clone()).ok()?);
+                let method = if key.heap.is_some() { "Index Scan" } else { "Index Only Scan" };
+                format!("{method} using {name} on {relation}")
+            }
+            _ => return None,
+        };
+        Some(name)
+    }
+}
+
 impl Labels {
     pub(super) fn capture(resolver: catalog::Resolver<'_, '_>, query: &Query<'_>) -> Option<Self> {
         if !query.options.distinct { return None; }
@@ -57,7 +78,7 @@ impl Labels {
         Some(Self { range, targets, derived, conditions })
     }
 
-    fn keys(targets: &[String], keys: &[SortKey]) -> Option<String> {
+    pub(super) fn keys(targets: &[String], keys: &[SortKey]) -> Option<String> {
         keys.iter().map(|key| {
             let mut name = targets.get(key.slot.0)?.clone();
             if key.descending { name.push_str(" DESC"); }
@@ -114,21 +135,8 @@ impl Labels {
                         lines.push(format!("{pad}Presorted Key: {}", Self::keys(targets, keys.get(..*presorted)?)?));
                     }
                 }
-                Node::Scan { table, access: path } => {
-                    let relation = self.range.relation(access, table, false)?;
-                    let name = match path {
-                        ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => format!("Seq Scan on {relation}"),
-                        ScanAccess::Secondary { index, key: IndexSearch::Tuple(key) }
-                            if key.bound.is_empty() && !key.bitmap => {
-                            let binding = access.binding(table).ok()?;
-                            let (_, leaf) = binding.leaves().next()?;
-                            let index = leaf.indexes().iter().find(|i| i.oid == *index)?;
-                            let name = quote(String::from_utf8(index.name.clone()).ok()?);
-                            let method = if key.heap.is_some() { "Index Scan" } else { "Index Only Scan" };
-                            format!("{method} using {name} on {relation}")
-                        }
-                        _ => return None,
-                    };
+                Node::Scan { .. } => {
+                    let name = self.range.path(access, node, false)?;
                     let mode = if parallel { "Parallel " } else { "" };
                     lines.push(format!("{prefix}{mode}{name}"));
                     if !self.conditions.is_empty() {

@@ -1,0 +1,41 @@
+QUERY PLAN
+ProjectSet
+  Output: generate_series(0, 2), generate_series(((random() * '0.1'::double precision))::integer, 2)
+  ->  Result
+QUERY PLAN
+Sort
+  Output: (generate_series(0, 2)), (generate_series(((random() * '0.1'::double precision))::integer, 2))
+  Sort Key: (generate_series(((random() * '0.1'::double precision))::integer, 2)) DESC
+  ->  ProjectSet
+        Output: generate_series(0, 2), generate_series(((random() * '0.1'::double precision))::integer, 2)
+        ->  Result
+QUERY PLAN
+Limit
+  Output: (sum(k)), (((sum(k))::double precision + (random() * '0'::double precision))), g
+  ->  GroupAggregate
+        Output: sum(k), ((sum(k))::double precision + (random() * '0'::double precision)), g
+        Group Key: cross_key.g
+        ->  Index Only Scan using ix_cross_key on public.cross_key
+              Output: g, k
+QUERY PLAN
+Limit
+  Output: g, k, (nextval('scans'::regclass))
+  ->  Index Scan using ix_cross_k on public.cross_key
+        Output: g, k, nextval('scans'::regclass)
+QUERY PLAN
+Limit
+  Output: g, k, (generate_series(1, 5))
+  ->  ProjectSet
+        Output: g, k, generate_series(1, 5)
+        ->  Index Scan using ix_cross_k on public.cross_key
+              Output: k, g
+QUERY PLAN
+Limit
+  Output: k, (nextval('scans'::regclass)), ((g + k))
+  ->  Result
+        Output: k, nextval('scans'::regclass), ((g + k))
+        ->  Sort
+              Output: k, ((g + k))
+              Sort Key: ((cross_key.g + cross_key.k))
+              ->  Seq Scan on public.cross_key
+                    Output: k, (g + k)

@@ -61,8 +61,12 @@ pub(super) fn describe(
     let mut output = None;
     let mut barrier = None;
     let mut relational = None;
+    let mut page = None;
     let plan = select::plan_observing_rewrite(resolver, analyzed, crate::select::ScanParameters::Execute(&[]), |expanded| {
         if !verbose { barrier = barrier_scan(resolver, expanded, true); }
+        if verbose {
+            page = relational::page::Labels::capture(resolver, expanded);
+        }
         relational = relational::Terms::capture(resolver, expanded, verbose);
         if verbose && relational.is_none() {
             output = describe_output(resolver, expanded, false)?;
@@ -82,7 +86,9 @@ pub(super) fn describe(
     }).or_else(|| plan.point_index().filter(|(scan, _)| !scan.is_virtual() && filters.len() == 1).map(|(scan, index)| (scan, index, 0)));
     let ordered_heap = plan.tuple_scan().filter(|(_, _, key, _)|
         matches!(key.heap, Some(executor::plan::HeapFetch::Ordered)));
-    if let Some((scan, oid, _, limit)) = ordered_heap {
+    if let Some(rendered) = page.and_then(|labels| labels.render(access, plan.root())) {
+        lines = rendered;
+    } else if let Some((scan, oid, _, limit)) = ordered_heap {
         let root = access.resolve(scan)?;
         let index = root.indexes().iter().find(|i| i.oid == *oid).ok_or_else(sql_error::invalid_row)?;
         let name = sql_types::postgres::identifier::quote(String::from_utf8(index.name.clone())?);

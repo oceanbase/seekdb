@@ -1517,6 +1517,14 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         }
                     }
                     let text = self.expr(input)?;
+                    if self.plan_aliases.is_some() && result.oid() == Oid::FLOAT8
+                        && (matches!(input, Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. })
+                            || matches!(input, Expr::Literal(l) if matches!(l.form, LiteralForm::Decimal | LiteralForm::Double)))
+                    {
+                        if let Ok(value) = text.parse::<f64>() {
+                            return Ok(format!("'{}'::{ty}", sql_types::postgres::FloatText(value)));
+                        }
+                    }
                     match input {
                         Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. }
                             if self.write_range.is_some() && result.builtin() == Some(sql_types::Oid::FLOAT8) =>
