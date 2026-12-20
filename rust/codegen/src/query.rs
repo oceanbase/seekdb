@@ -1247,6 +1247,18 @@ fn generate_input<'sql, C: PlanCatalog>(
             let mut inner = input(*inner, &[], &[], &[], catalog, &mut parameters)?;
             let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let mut test = *test;
+            let mut predicates = predicates;
+            if matches!(&test, optimizer::SubqueryTest::Quantified { right: query::Expr::OuterColumn { .. }, .. })
+                && matches!(inner.source, Inner::Table(_)) {
+                // A proven local NOT NULL restriction is redundant, but says
+                // nothing about a projected column of the parent query.
+                predicates.retain(|p| {
+                    let query::Predicate::NullTest { operand: query::Expr::Column(query::ColumnRef::Column(v)), negated: true } = p else { return true };
+                    v.relation.0 != 0 || !inner.columns.iter().any(|c| {
+                        c.not_null_for_read && v.catalog_id().is_some_and(|id| id.0 == c.id)
+                    })
+                });
+            }
             let mut anti = anti::method(catalog.join_methods(), &columns, &slots, &inner, &predicates, &mut test, negated);
             let computed = if anti.is_none() && !negated && predicates.is_empty() {
                 anti::projected(catalog, &columns, &slots, &mut outer, &mut inner, &test, &mut lowering, merge)?

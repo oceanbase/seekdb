@@ -19,6 +19,7 @@ use executor::plan::{JoinMethod, JoinOutput};
 use query::Comparison;
 
 pub(in crate::session::explain) struct Labels {
+    correlated_output: bool,
     order: Option<Comparison>,
     computed: [Option<String>; 2],
     sides: [Range; 2],
@@ -110,7 +111,7 @@ impl Labels {
             .iter()
             .map(|item| {
                 resolver
-                    .plan_term(None, child, &item.expression, false)
+                    .plan_term(Some(q), child, &item.expression, false)
                     .ok()
             })
             .collect::<Option<_>>()?;
@@ -122,6 +123,7 @@ impl Labels {
         Some(Self {
             order,
             computed,
+            correlated_output: child.projection.iter().any(|t| t.expression.references_outer()),
             sides: [left, right],
             keys: [keys, columns],
             filters: [outer, inner],
@@ -165,6 +167,25 @@ impl Labels {
         }
         let [left, right] = &self.sides;
         match node {
+            Node::SubqueryFilter {
+                outer, inner: Inner::Table(rhs), predicates,
+                test: SubqueryTest::Quantified { text: None, membership: None, any, .. },
+            } if self.correlated_output => {
+                let [value] = self.keys[0].as_slice() else { return None };
+                let test = format!("(ANY ({value} = (SubPlan any_1).col1))");
+                self.filters[0].push(if *any {test} else {format!("(NOT {test})")});
+                let mut lines = vec![
+                    left.scan(access,base(outer)?,false)?,
+                    format!("  Filter: {}",and(&self.filters[0])),
+                    "  SubPlan any_1".into(),
+                    format!("    ->  {}",right.scan(access,rhs,false)?),
+                ];
+                if !predicates.is_empty() {
+                    if self.filters[1].len() != predicates.len() {return None}
+                    lines.push(format!("          Filter: {}",and(&self.filters[1])));
+                }
+                Some(lines)
+            }
             Node::SubqueryFilter {
                 outer, inner: Inner::Table(rhs),
                 test: SubqueryTest::Quantified { text: Some(probe), any: true, .. }, ..

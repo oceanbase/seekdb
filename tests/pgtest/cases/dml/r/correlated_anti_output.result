@@ -1,0 +1,26 @@
+QUERY PLAN
+Seq Scan on subjects s
+  Filter: (NOT (ANY (COALESCE(k, '-1'::integer) = (SubPlan any_1).col1)))
+  SubPlan any_1
+    ->  Seq Scan on witnesses w
+k	other
+3	4
+NULL	7
+QUERY PLAN
+Seq Scan on subjects s
+  Filter: (NOT (ANY (k = (SubPlan any_1).col1)))
+  SubPlan any_1
+    ->  Seq Scan on witnesses w
+          Filter: (opt IS NOT NULL)
+k	other
+1	NULL
+2	2
+3	4
+NULL	7
+NULL	NULL
+k	other
+3	4
+k	other
+1	NULL
+3	4
+NULL	NULL
