@@ -630,8 +630,9 @@ impl<'s, 'p> Resolver<'s, 'p> {
 
     /// Resolve at commit so a rename follows the original object and a
     /// dropped temporary table never targets a replacement with the same name.
-    pub fn temporary_table_name(self, namespace: &crate::TemporaryNamespace, oid: Oid) -> Result<Option<String>> {
+    pub fn temporary_table_name(self, namespace: &crate::TemporaryNamespace, oid: Oid, storage_only: bool) -> Result<Option<String>> {
         let Some(class) = self.reader.get::<Class>(oid)? else { return Ok(None) };
+        if storage_only && class.relkind != "r" { return Ok(None); }
         let schema = self.reader.require::<Namespace>(class.relnamespace)?;
         Ok((schema.nspname == namespace.name()).then_some(class.relname))
     }

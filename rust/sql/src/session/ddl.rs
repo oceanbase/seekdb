@@ -314,24 +314,52 @@ impl Session {
             .as_role(catalog::Oid(self.execution_settings().current_role())))
     }
 
-    pub(super) fn drop_temporary_tables(&self, tx: &engine::Transaction, ids: &[catalog::Oid]) -> error::Result<()> {
-        if ids.is_empty() { return Ok(()); }
+    /// Keep the next registration set private until commit succeeds. A
+    /// failed transaction may roll back a DROP or a new registration.
+    pub(super) fn apply_on_commit(
+        &self, tx: &engine::Transaction, actions: &[(catalog::Oid, parser::OnCommit)],
+    ) -> error::Result<Vec<catalog::Oid>> {
+        use parser::OnCommit;
+        if actions.is_empty() && self.delete_rows.is_empty() { return Ok(Vec::new()); }
         let namespace = self.temporary.get().ok_or_else(sql_error::invalid_row)?;
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+        if actions.is_empty() && !snapshot.has_transaction_writes() { return Ok(self.delete_rows.clone()); }
         let resolver = self.instance.catalog()?.resolver(&snapshot);
-        let mut tables = Vec::new();
-        for &oid in ids {
-            if let Some(name) = resolver.temporary_table_name(namespace, oid)? {
-                tables.push(name);
+        let mut keep = Vec::new();
+        let mut truncate = Vec::new();
+        let mut drop = Vec::new();
+        for (oid, action) in self.delete_rows.iter().map(|&oid| (oid, OnCommit::DeleteRows)).chain(actions.iter().copied()) {
+            let delete = action == OnCommit::DeleteRows;
+            if let Some(name) = resolver.temporary_table_name(namespace, oid, delete)? {
+                if delete {
+                    keep.push(oid);
+                    truncate.push(name);
+                } else {
+                    drop.push(name);
+                }
             }
         }
-        if !tables.is_empty() {
-            let names = tables.iter().map(|name| catalog::TableName {
-                schema: namespace.name(), table: name.as_str(),
-            }).collect();
+        let table = |name| catalog::TableName { schema: namespace.name(), table: name };
+        // Each storage relation acts independently. In particular an
+        // inherited child or partition may preserve its own rows.
+        if !truncate.is_empty() {
+            let names = truncate.iter().map(|s| (table(s.as_str()), true)).collect::<Vec<_>>();
+            self.ddl_context(tx)?.truncate_tables(&names, false, false, |_, _| Ok(()))
+                .map_err(|err| {
+                    if let Some(catalog::Error::TruncateReferenced { referencing, referenced }) = err.find::<catalog::Error>() {
+                        let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                            "unsupported ON COMMIT and foreign key combination");
+                        report.detail = Some(format!(r#"Table "{referencing}" references "{referenced}", but they do not have the same ON COMMIT setting."#));
+                        return error::Error::from(report);
+                    }
+                    err
+                })?;
+        }
+        if !drop.is_empty() {
+            let names = drop.iter().map(|s| table(s.as_str())).collect();
             self.ddl_context(tx)?.drop_tables(names, false, catalog::DropBehavior::Cascade, self.search_path())?;
         }
-        Ok(())
+        Ok(keep)
     }
 
     fn stage_ddl(
@@ -416,9 +444,10 @@ impl Session {
             let namespace = self.temporary.get_or_init(Default::default);
             ddl.ensure_temporary_namespace(namespace)?;
         }
-        let drop_target = match &command {
-            CreateTable(table) if table.on_commit_drop => Some((table.target, table.if_not_exists)),
-            CreateAs { target, on_commit_drop: true, if_not_exists, .. } => Some((*target, *if_not_exists)),
+        let action = match &command {
+            CreateTable(table) => Some((table.target, table.if_not_exists, table.on_commit)),
+            CreateAs { target, on_commit, if_not_exists, .. } => Some((*target, *if_not_exists, *on_commit)),
+            CreatePartition { target, on_commit, .. } => Some((*target, false, *on_commit)),
             _ => None,
         };
         let lookup = |target| -> error::Result<Option<catalog::Oid>> {
@@ -427,14 +456,14 @@ impl Session {
             Ok(resolver.relation(table_name(target)?)?.map(|table| table.oid()))
         };
         let mut register = None;
-        if let Some((target, if_not_exists)) = drop_target {
+        if let Some((target, if_not_exists, action @ (parser::OnCommit::Drop | parser::OnCommit::DeleteRows))) = action {
             if !if_not_exists || lookup(target)?.is_none() {
-                register = Some(target);
+                register = Some((target, action));
             }
         }
-        let register_drop = |pending: &mut crate::rows::DeferredChecks| -> error::Result<()> {
-            if let Some(target) = register {
-                pending.drop_on_commit.push(lookup(target)?.ok_or_else(sql_error::invalid_row)?);
+        let register_action = |pending: &mut crate::rows::DeferredChecks| -> error::Result<()> {
+            if let Some((target, action)) = register {
+                pending.on_commit.push((lookup(target)?.ok_or_else(sql_error::invalid_row)?, action));
             }
             Ok(())
         };
@@ -803,7 +832,7 @@ impl Session {
             CreateAs {
                 explain,
                 materialized,
-                on_commit_drop: _,
+                on_commit: _,
                 storage,
                 target,
                 query,
@@ -815,12 +844,13 @@ impl Session {
                 let mut lines = Vec::new();
                 let rows = self.create_as(ddl, target, query, aliases, data, materialized, if_not_exists,
                     unlogged, &storage, notices, settings, relations, explain.map(|analyze| (analyze, &mut lines)))?;
-                if !plan_only { register_drop(pending)?; }
+                if !plan_only { register_action(pending)?; }
                 let reply = if explain.is_some() { super::Reply::Plan(lines) }
                     else { super::Reply::Command("SELECT", Some(rows)) };
                 return Ok((reply, None));
             }
             CreatePartition {
+                on_commit: _,
                 storage,
                 partition,
                 options,
@@ -833,6 +863,7 @@ impl Session {
                     ddl, self.lookup_name(tx, parent)?, table_name(target)?,
                     partition::Action::Create { bound, unlogged, options, partition, storage: &storage }, settings, notices,
                 )?;
+                register_action(pending)?;
                 "CREATE TABLE"
             }
             Support(syntax) => {
@@ -1158,7 +1189,7 @@ impl Session {
             CreateTable(table) => {
                 let foreign = table.foreign_server.is_some();
                 self.create_table(ddl, tx, table, notices, None)?;
-                register_drop(pending)?;
+                register_action(pending)?;
                 if foreign { "CREATE FOREIGN TABLE" } else { "CREATE TABLE" }
             }
             ClusterTable(table, index) => {

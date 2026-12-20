@@ -1466,15 +1466,19 @@ impl Session {
             let ready = self.deferred.validate(self, &instance, &txn, self.search_path());
             self.deferred = Default::default();
             self.activity.constraints = Default::default();
-            if let Err(error) = ready.and_then(|drops| self.drop_temporary_tables(&txn, &drops)) {
-                let _ = engine.abort(&txn);
-                return Err(error);
-            }
+            let keep = match ready.and_then(|actions| self.apply_on_commit(&txn, &actions)) {
+                Ok(keep) => keep,
+                Err(error) => {
+                    let _ = engine.abort(&txn);
+                    return Err(error);
+                }
+            };
             let settings = successful_settings.as_deref().unwrap_or(&self.settings);
             if let Err(error) = self.commit_transaction(&txn, settings) {
                 let _ = engine.abort(&txn);
                 return Err(error.into());
             }
+            self.delete_rows = keep;
         } else if implicit
             || finish_failed
             || result.as_ref().is_err_and(|error| {

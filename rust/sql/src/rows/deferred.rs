@@ -27,13 +27,13 @@ pub(crate) use queue::ConstraintEvents;
 #[derive(Default)]
 pub(crate) struct DeferredChecks {
     pub(crate) catalog_changed: bool,
-    pub(crate) drop_on_commit: Vec<Oid>,
+    pub(crate) on_commit: Vec<(Oid, parser::OnCommit)>,
     savepoints: Vec<Savepoint>,
 }
 
 struct Savepoint {
     name: Vec<u8>,
-    drops: usize,
+    actions: usize,
     catalog_changed: bool,
     constraints: queue::Checkpoint,
 }
@@ -56,7 +56,7 @@ enum Check {
 impl DeferredChecks {
     pub(crate) fn append(&mut self, mut statement: Self) {
         self.catalog_changed |= statement.catalog_changed;
-        self.drop_on_commit.append(&mut statement.drop_on_commit);
+        self.on_commit.append(&mut statement.on_commit);
     }
 
     pub(crate) fn finish_command(&mut self, statement: Self, constraints: &ConstraintEvents) {
@@ -70,7 +70,7 @@ impl DeferredChecks {
         self.savepoints.push(Savepoint {
             catalog_changed: self.catalog_changed,
             name: name.to_vec(),
-            drops: self.drop_on_commit.len(),
+            actions: self.on_commit.len(),
             constraints: constraints.checkpoint(),
         });
     }
@@ -80,7 +80,7 @@ impl DeferredChecks {
             let point = &self.savepoints[i];
             constraints.restore(&point.constraints);
             self.catalog_changed = point.catalog_changed;
-            self.drop_on_commit.truncate(point.drops);
+            self.on_commit.truncate(point.actions);
             self.savepoints.truncate(i + 1);
         }
     }
@@ -102,12 +102,12 @@ impl DeferredChecks {
         store: &crate::RowStore,
         tx: &engine::Transaction,
         path: catalog::SearchPath<'_>,
-    ) -> error::Result<Vec<Oid>> {
+    ) -> error::Result<Vec<(Oid, parser::OnCommit)>> {
         let mut extra = session.activity
             .constraints
             .validate_selected(session, store, tx, path, None, true)?;
-        let mut drops = self.drop_on_commit.clone();
-        drops.append(&mut extra.drop_on_commit);
+        let mut actions = self.on_commit.clone();
+        actions.append(&mut extra.on_commit);
         // Permit temporary catalog repairs, but never commit a dependency
         // graph that would fail validation at the next server start.
         if self.catalog_changed || extra.catalog_changed {
@@ -123,7 +123,7 @@ impl DeferredChecks {
                 .into());
             }
         }
-        Ok(drops)
+        Ok(actions)
     }
 }
 

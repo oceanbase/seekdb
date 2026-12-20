@@ -396,8 +396,27 @@ impl Node {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OnCommit {
+    Default,
+    Drop,
+    DeleteRows,
+    PreserveRows,
+}
+
+impl Node {
+    pub fn on_commit(&self) -> OnCommit {
+        match (self.value >> 1) & 3 {
+            1 => OnCommit::Drop,
+            2 => OnCommit::DeleteRows,
+            3 => OnCommit::PreserveRows,
+            _ => OnCommit::Default,
+        }
+    }
+}
+
 pub struct CreateTableSyntax<'a> {
-    pub on_commit_drop: bool,
+    pub on_commit: OnCommit,
     pub inherits: &'a [Node],
     pub storage: &'a [Node],
     pub unlogged: bool,
@@ -432,7 +451,7 @@ impl Node {
             inherits: list(self, Kind::Inherits),
             storage: list(self, Kind::PgRelationOptions),
             unlogged: self.value & 1 != 0,
-            on_commit_drop: self.value & 2 != 0,
+            on_commit: self.on_commit(),
             name: TableNameSyntax::from_relation(definition.relation),
             elements: definition.elements,
             options: definition.options,
@@ -1493,7 +1512,7 @@ impl Node {
                 TableNameSyntax::from_relation(&self.children[0]),
                 TableNameSyntax::from_relation(&self.children[1]),
                 &self.children[2],
-                self.value != 0,
+                self.value & 1 != 0,
                 self.children[4].kind == Kind::Temporary,
                 &self.children[6..],
             )

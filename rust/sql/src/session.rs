@@ -241,6 +241,7 @@ pub struct Session {
     failed_mode: Option<TransactionOverrides>,
     implicit_block: bool,
     temporary: std::sync::OnceLock<catalog::TemporaryNamespace>,
+    delete_rows: Vec<catalog::Oid>,
     point_reads: PointReads,
     statements: prepared::Statements,
     notices: std::cell::RefCell<Vec<Notice>>,
@@ -343,6 +344,7 @@ impl Session {
             failed_mode: None,
             implicit_block: false,
             temporary: Default::default(),
+            delete_rows: Vec::new(),
             point_reads: PointReads::default(),
             statements: Default::default(),
             notices: Default::default(),
@@ -1205,12 +1207,6 @@ impl Session {
                     Ok(())
                 })
             })?;
-            if implicit {
-                if let Some(tx) = access.owner {
-                    let drops = checks.borrow().validate(session, &session.instance, tx, session.search_path())?;
-                    session.drop_temporary_tables(tx, &drops)?;
-                }
-            }
             Ok::<_, error::Error>((columns.to_vec(), functions.changes()))
         };
         // Even a single read can observe one side of a serialization
@@ -1243,7 +1239,7 @@ impl Session {
         }
         // Rebind under a normal owner when a lock needs to wait. No rows
         // have been sent. The entire query uses one post-wait data view.
-        let (columns, changes) = self.with_read_access(compile, run)?;
+        let (columns, changes) = self.read_with_checks(compile, run, Some(&checks))?;
         if !implicit {
             self.deferred.finish_command(checks.into_inner(), &self.activity.constraints);
         }
@@ -1255,7 +1251,16 @@ impl Session {
     fn with_read_access<P, T>(
         &mut self,
         compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<P>,
+        run: impl FnMut(&Session, &Access<'_>, P) -> error::Result<T>,
+    ) -> error::Result<T> {
+        self.read_with_checks(compile, run, None)
+    }
+
+    fn read_with_checks<P, T>(
+        &mut self,
+        compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<P>,
         mut run: impl FnMut(&Session, &Access<'_>, P) -> error::Result<T>,
+        checks: Option<&RefCell<crate::rows::DeferredChecks>>,
     ) -> error::Result<T> {
         let temporary = self.active.is_none() && self.autocommit();
         if self.active.is_none() {
@@ -1305,6 +1310,7 @@ impl Session {
         })();
         if temporary {
             let command = if result.is_ok() {
+                if let Some(checks) = checks { self.deferred.append(checks.take()); }
                 TransactionCommand::Commit
             } else {
                 TransactionCommand::Rollback
@@ -1770,21 +1776,24 @@ impl Session {
             }
             return self.begin();
         }
-        let engine = &self.instance.engine;
         if let Some(tx) = self.active.take() {
             self.cursors.get_mut().clear();
             let result = if matches!(command, TransactionCommand::Rollback) {
-                engine.abort(&tx).map_err(error::Error::from)
+                self.instance.engine.abort(&tx).map_err(error::Error::from)
             } else {
                 self.deferred.validate(self, &self.instance, &tx, self.search_path())
-                    .and_then(|drops| self.drop_temporary_tables(&tx, &drops))
-                    .and_then(|()| self.commit_transaction(&tx, &self.settings).map(drop).map_err(error::Error::from))
+                    .and_then(|actions| self.apply_on_commit(&tx, &actions))
+                    .and_then(|keep| {
+                        self.commit_transaction(&tx, &self.settings)?;
+                        self.delete_rows = keep;
+                        Ok(())
+                    })
             };
             self.deferred = Default::default();
             self.activity.constraints = Default::default();
             self.settings.finish(result.is_ok() && !matches!(command, TransactionCommand::Rollback));
             if let Err(error) = result {
-                let _ = engine.abort(&tx);
+                let _ = self.instance.engine.abort(&tx);
                 return Err(error);
             }
         }

@@ -99,6 +99,7 @@ pub(crate) enum DdlStatement<'sql> {
         cascade: bool,
     },
     CreatePartition {
+        on_commit: parser::OnCommit,
         storage: Vec<catalog::RelationOption<'sql>>,
         partition: Option<(&'sql Node, &'sql [Node])>,
         options: &'sql [Node],
@@ -152,7 +153,7 @@ pub(crate) enum DdlStatement<'sql> {
     CreateAs {
         explain: Option<bool>,
         materialized: bool,
-        on_commit_drop: bool,
+        on_commit: parser::OnCommit,
         storage: Vec<catalog::RelationOption<'sql>>,
         unlogged: bool,
         target: TableReference<'sql>,
@@ -362,7 +363,15 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::CreatePartition => {
             let (child, parent, bound, unlogged, temporary, options) = node.create_partition().ok_or_else(sql_error::syntax)?;
             check_column_overrides(options, "partitions")?;
+            let on_commit = node.on_commit();
+            if on_commit != parser::OnCommit::Default && !temporary
+                && !child.schema.is_some_and(|schema| schema.as_text() == b"pg_temp")
+            {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TABLE_DEFINITION,
+                    "ON COMMIT can only be used on temporary tables").into());
+            }
             DdlStatement::CreatePartition {
+                on_commit,
                 storage: options::bind(node.partition_storage(), false, node.partition_by().is_some())?,
                 partition: node.partition_by(),
                 options,
@@ -507,7 +516,7 @@ pub(crate) fn prepare_ddl<'a>(
             } else if node.kind() == NodeKind::CreateComposite {
                 DdlStatement::CreateComposite(CreateTable {
                     foreign_server: None,
-                    on_commit_drop: false,
+                    on_commit: parser::OnCommit::Default,
                     storage: Vec::new(),
                     inherits: Vec::new(),
                     target,
@@ -574,7 +583,7 @@ pub(crate) fn prepare_ddl<'a>(
         }
         NodeKind::CreateTable => {
             let syntax = node.create_table().ok_or_else(sql_error::unsupported)?;
-            if syntax.on_commit_drop && !syntax.temporary
+            if syntax.on_commit != parser::OnCommit::Default && !syntax.temporary
                 && !syntax.name.schema.is_some_and(|schema| schema.as_text() == b"pg_temp")
             {
                 return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_TABLE_DEFINITION,
@@ -592,7 +601,7 @@ pub(crate) fn prepare_ddl<'a>(
                 }
                 DdlStatement::CreateAs {
                     explain: None, materialized: false,
-                    on_commit_drop: syntax.on_commit_drop,
+                    on_commit: syntax.on_commit,
                     storage: options::bind(syntax.storage, false, false)?,
                     unlogged: syntax.unlogged,
                     target: create::table_target(syntax.name, syntax.temporary, syntax.unlogged)?,
@@ -625,7 +634,7 @@ pub(crate) fn prepare_ddl<'a>(
         NodeKind::CreateMaterializedView => {
             let (name, query, aliases, data, if_not_exists) = node.materialized_view().ok_or_else(sql_error::syntax)?;
             DdlStatement::CreateAs {
-                explain: None, materialized: true, on_commit_drop: false, storage: Vec::new(), unlogged: false,
+                explain: None, materialized: true, on_commit: parser::OnCommit::Default, storage: Vec::new(), unlogged: false,
                 target: TableReference { schema: name.schema.map(Node::as_text), name: name.table.as_text() },
                 query: crate::QuerySource { node: query, source, settings },
                 aliases, data, if_not_exists,

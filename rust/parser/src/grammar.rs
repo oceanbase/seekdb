@@ -3425,6 +3425,11 @@ peg::parser! {
             / enabled(mode.postgres) name:string() {?
                 if name.as_text() == word.as_bytes() { Ok(()) } else { Err("language name") }
             }
+        rule on_commit() -> u64
+            = enabled(mode.postgres) kw("on") kw("commit") action:(
+                kw("drop") { 1 } / kw("delete") kw("rows") { 2 } / kw("preserve") kw("rows") { 3 }
+            ) { action }
+
         rule sql_function_option() -> (u8, Option<Node>)
             = kw("language") language_name("sql") { (0,None) }
             / kw("language") language_name("plpgsql") { (5,None) }
@@ -3880,12 +3885,12 @@ peg::parser! {
             }
             / enabled(mode.postgres) kw("create") temporary:temporary()? unlogged:kw("unlogged")? kw("table") child:relation_name() kw("partition") kw("of")
                 parent:relation_name() options:("(" _ elements:(pg_partition_element() ** ("," _)) ")" _ {elements})?
-                bound:pg_partition_bound() key:pg_partition_key()? storage:pg_relation_options()? {?
+                bound:pg_partition_bound() key:pg_partition_key()? storage:pg_relation_options()? action:on_commit()? {?
                 let mut nodes=vec![Node::relation(child)?,Node::relation(parent)?,bound,Node::optional(key)];
                 nodes.push(Node::optional(temporary));
                 nodes.push(Node::optional(storage));
                 nodes.extend(options.unwrap_or_default());
-                Ok(Node::new(Kind::CreatePartition,nodes).value(unlogged.is_some().into()))
+                Ok(Node::new(Kind::CreatePartition,nodes).value(u64::from(unlogged.is_some()) | (action.unwrap_or(0) << 1)))
             }
             / enabled(mode.postgres) kw("comment") kw("on")
                 target:(kw("constraint") constraint:ident() kw("on") domain:(kw("domain") &relation_name() !kw("is"))? {
@@ -4254,12 +4259,12 @@ peg::parser! {
                     temporary:temporary.is_some(), if_not_exists:absent.is_some() }.into_node())
             }
             / keyword("create") hints:hint_slot() temporary:temporary()? unlogged:(enabled(mode.postgres) kw("unlogged"))? kw("table") absent:if_not_exists()? name:relation_name()
-                aliases:("(" _ names:(ident() ++ ("," _)) ")" _ &kw("as") { names })?
+                aliases:("(" _ names:(ident() ++ ("," _)) ")" _ &(on_commit()? kw("as")) { names })?
                 elements:("(" _ elements:(table_element() ** ("," _)) ")" _ { elements })?
                 inherits:pg_inherits()?
                 options:((value:table_option() ("," _)? { value })*) partition:(pg_partition_key() / partition_option())?
                 storage:pg_relation_options()?
-                on_drop:(enabled(mode.postgres) kw("on") kw("commit") kw("drop"))?
+                action:on_commit()?
                 query:(modifier:(kw("ignore") { Kind::Ignore } / kw("replace") { Kind::Replace })? query:(kw("as") e:execute_named() { e } / (kw("as") / !(enabled(mode.postgres) kw("with"))) s:select(0) { s })
                     data:(kw("with") no:kw("no")? kw("data") { no.is_none() })? { (modifier,query,data.unwrap_or(true)) })? {?
                 if aliases.is_some() && query.is_none() { return Err("AS SELECT"); }
@@ -4269,7 +4274,7 @@ peg::parser! {
                     options:options.into_iter().filter(|option| option.kind!=Kind::Missing).collect(), partition,
                     query:query.map(|(modifier,query,data)| ddl::TableQuery { query, modifier, data, aliases:aliases.unwrap_or_default().into_iter().map(Node::name).collect(), hints:hints.unwrap_or_default() }),
                     temporary:temporary.is_some(), if_not_exists:absent.is_some(),
-                }.into_node().value(u64::from(unlogged.is_some()) | (u64::from(on_drop.is_some()) << 1)))
+                }.into_node().value(u64::from(unlogged.is_some()) | (action.unwrap_or(0) << 1)))
             }
             / keyword("create") hints:hint_slot() kind:index_kind()? kw("index") concurrent:(enabled(mode.postgres) kw("concurrently"))? absent:if_not_exists()?
                 name:(enabled(mode.postgres && absent.is_none()) &kw("on") { None } / value:name() { Some(value) })

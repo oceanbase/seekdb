@@ -74,7 +74,7 @@ pub use ddl::{AlterTableOptionSyntax, RangeOption, StatementRuleSyntax, ViewRule
 pub use ddl::{
     AlterColumnDeclarationSyntax, AlterColumnMutationSyntax, AlterConstraintSyntax, AlterIndexSyntax,
     AlterPartitionSyntax, AlterTableSyntax, CheckConstraintSyntax, ConstraintTiming, CreateTableQuery,
-    CreateTableSyntax, ForeignKeySyntax, IdentityChange, PartitionElementSyntax, PartitionSyntax,
+    CreateTableSyntax, OnCommit, ForeignKeySyntax, IdentityChange, PartitionElementSyntax, PartitionSyntax,
     PartitionValueSyntax, ReferenceAction, ReferenceEvent,
 };
 pub use ddl::{
