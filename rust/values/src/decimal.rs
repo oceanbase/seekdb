@@ -298,11 +298,12 @@ impl Decimal {
         &self.coefficient
     }
 
-    pub fn from_signed_bytes(bytes: &[u8], scale: u8) -> Result<Self, DecimalError> {
-        if bytes.len() > 28 {
+    pub fn from_signed_bytes(bytes: &[u8], scale: u16) -> Result<Self, DecimalError> {
+        // Four bits per decimal digit bound the allocation before decoding.
+        if scale > MAX_SCALE || bytes.len() > (Self::MAX_INTEGER_DIGITS + usize::from(scale)) / 2 + 1 {
             return Err(DecimalError::OutOfRange);
         }
-        Self::checked_coefficient(BigInt::from_signed_bytes_be(bytes), MAX_PRECISION.into(), scale.into())
+        Self::numeric(BigInt::from_signed_bytes_be(bytes), scale)
     }
 
     pub fn signed_bytes(&self) -> Vec<u8> {

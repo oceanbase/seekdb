@@ -179,7 +179,7 @@ pub(super) fn scaled(n: i128, scale: u8, part: bool) -> Result<ScalarValue, Erro
     if part {
         Ok(ScalarValue::double(n as f64 / 10f64.powi(i32::from(scale))))
     } else {
-        let value = Decimal::from_signed_bytes(&n.to_be_bytes(), scale).map_err(Error::Decimal)?;
+        let value = Decimal::from_signed_bytes(&n.to_be_bytes(), scale.into()).map_err(Error::Decimal)?;
         ScalarValue::decimal(value).map_err(Error::from)
     }
 }
