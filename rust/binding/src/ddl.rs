@@ -424,6 +424,11 @@ pub fn bind_column_type(
         }
     };
     let mut definition = ColumnDefinition::for_create(id, name.to_vec(), kind, size, 0, true);
+    // Native LOB declarations share their catalog type OIDs with text
+    // and bytea, but do not opt into PostgreSQL tuple compression.
+    if lob.is_some() && (!case_sensitive || syntax.name != TypeName::Text) {
+        definition.storage_strategy = Some(catalog_types::column_history::StorageStrategy::Plain);
+    }
     if let Some((_, precision)) = temporal {
         definition.storage.scale = i16::from(precision.digits());
         definition.storage.precision = 19 + i16::from(precision.digits());
