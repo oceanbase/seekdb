@@ -356,6 +356,7 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
             for (slot, positions) in &mut non_nulls.0 {
                 positions.clear();
                 for (index, row) in rows.iter().enumerate() {
+                    eval.check_iteration(index)?;
                     if !row.get(slot.0).ok_or(Error::MissingInput)?.is_null() {
                         index_memory.grow(size_of::<usize>())?;
                         positions.push(index);
@@ -397,16 +398,6 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                     position.peer_end += 1;
                 }
                 key_memory.resize(0)?;
-                index_memory.resize(0)?;
-                for (slot, positions) in &mut non_nulls.0 {
-                    positions.clear();
-                    for (index, row) in rows.iter().enumerate() {
-                        if !row.get(slot.0).ok_or(Error::MissingInput)?.is_null() {
-                            index_memory.grow(size_of::<usize>())?;
-                            positions.push(index);
-                        }
-                    }
-                }
             }
             let mut row = rows[position.row].clone();
             let selected = if let Some(frame) = frame {
@@ -434,9 +425,14 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                         append.0[0].start = previous.0[0].end;
                         group
                     }
-                    _ => super::Group::new(&[], &[], &frame.expressions)?,
+                    _ => {
+                        // Reused groups still own their variable-length
+                        // payloads. Reset the reservation only on replacement.
+                        let group = super::Group::new(&[], &[], &frame.expressions)?;
+                        state_memory.resize(group.bytes())?;
+                        group
+                    }
                 };
-                state_memory.resize(group.bytes())?;
                 for index in append.0.into_iter().flatten() {
                     if index.is_multiple_of(1024) {
                         check()?;
