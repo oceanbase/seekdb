@@ -29,7 +29,7 @@ mod scalar_value_view;
 pub use decimal::{Decimal, DecimalError};
 pub use row::{Row, RowAccess};
 pub use scalar_value::ScalarValue;
-pub use scalar_value_view::{NullOrder, ScalarValueView, Truth};
+pub use scalar_value_view::{ByteStorage, NullOrder, ScalarValueView, Truth};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
