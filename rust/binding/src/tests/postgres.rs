@@ -709,9 +709,13 @@ fn resolves_named_window_inheritance_before_applying_its_keys() {
 
 #[test]
 fn aggregate_and_window_names_need_a_visible_signature() {
+    for expression in ["var_pop(secret)", "stddev_samp(secret) OVER ()"] {
+        let sql = format!("SELECT {expression} FROM db.tab");
+        assert_eq!(declarations(&sql).unwrap(), [Oid::NUMERIC.sql_type()], "{sql}");
+    }
     for expression in [
         "bit_or(secret)", "bit_and(secret)", "bit_xor(secret) OVER (ORDER BY secret)",
-        "var_pop(secret)", "stddev_samp(secret) OVER ()", "dense_rank() OVER ()",
+        "var_pop(secret::text)", "stddev_samp(secret::text) OVER ()", "dense_rank() OVER ()",
         "ntile(2) OVER (ORDER BY secret)", "nth_value(secret, 2) OVER (ORDER BY secret)",
     ] {
         let sql = format!("SELECT {expression} FROM db.tab");
