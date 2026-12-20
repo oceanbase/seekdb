@@ -73,6 +73,8 @@ pub mod builtins;
 pub mod acl;
 mod snapshot;
 pub use snapshot::PgSnapshot;
+mod tsvector;
+pub use tsvector::{TsVector, VectorError};
 mod hash;
 pub use hash::{hash_bytes_extended, hash_int4};
 
@@ -247,6 +249,7 @@ types! {
     PG_SNAPSHOT = 5038, "pg_snapshot", -1;
     CID = 29, "cid", 4;
     OID_VECTOR = 30, "oidvector", -1;
+    TSVECTOR = 3614, "tsvector", -1;
     JSONB = 3802, "jsonb", -1;
     XML = 142, "xml", -1;
     JSON = 114, "json", -1;
@@ -571,7 +574,7 @@ impl Oid {
             Self::TIME | Self::TIME_WITH_TIME_ZONE | Self::DATE | Self::TIMESTAMP | Self::TIMESTAMPTZ => "D",
             Self::BOOL => "B",
             Self::PG_NDISTINCT | Self::PG_DEPENDENCIES => "Z",
-            Self::TXID_SNAPSHOT | Self::PG_SNAPSHOT | Self::MACADDR | Self::MACADDR8 | Self::UUID | Self::JSONB | Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::PG_LSN | Self::CID => "U",
+            Self::TXID_SNAPSHOT | Self::PG_SNAPSHOT | Self::MACADDR | Self::MACADDR8 | Self::UUID | Self::TSVECTOR | Self::JSONB | Self::JSON | Self::ACLITEM | Self::BYTEA | Self::TID | Self::XID | Self::XID8 | Self::PG_LSN | Self::CID => "U",
             Self::CHAR | Self::PG_NODE_TREE => "Z",
             Self::BIT | Self::VARBIT => "V",
             Self::NAME | Self::TEXT | Self::BPCHAR | Self::VARCHAR => "S",

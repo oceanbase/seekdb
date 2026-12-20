@@ -940,6 +940,24 @@ fn convert_representation(
             .parse::<sql_types::postgres::acl::AclItem>()
             .map(|item| text(item.to_string()))
             .map_err(FunctionError::InvalidAclItem),
+        Oid::TSVECTOR if source == Oid::TSVECTOR => Ok(value),
+        Oid::TSVECTOR => {
+            use sql_types::postgres::{TsVector, VectorError};
+            use sql_error::{Diagnostic, SqlState};
+            let raw = render(context, view, source)?;
+            let vector = TsVector::parse(&raw).map_err(|error| {
+                let (code, message) = match error {
+                    VectorError::Syntax => (SqlState::SYNTAX_ERROR, format!(r#"syntax error in tsvector: "{raw}""#)),
+                    VectorError::Position => (SqlState::SYNTAX_ERROR, format!(r#"wrong position info in tsvector: "{raw}""#)),
+                    VectorError::LongWord(n) => (SqlState::PROGRAM_LIMIT_EXCEEDED,
+                        format!("word is too long ({n} bytes, max 2047 bytes)")),
+                    VectorError::TooLarge(n) => (SqlState::PROGRAM_LIMIT_EXCEEDED,
+                        format!("string is too long for tsvector ({n} bytes, max 1048575 bytes)")),
+                };
+                FunctionError::Function(Box::new(Diagnostic::error(code, message)))
+            })?;
+            Ok(text(vector.to_string()))
+        }
         Oid::JSONB if source == Oid::JSONB => Ok(value),
         Oid::JSONB => {
             let raw = render(context, view, source)?;

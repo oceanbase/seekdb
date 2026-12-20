@@ -337,6 +337,12 @@ macro_rules! builtin_procedures {
             ARRAY_LE = 393: array_le(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 1074 Le;
             ARRAY_GT = 392: array_gt(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 1073 Gt;
             ARRAY_GE = 396: array_ge(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 1075 Ge;
+            TSVECTOR_LT = 3616: tsvector_lt(TSVECTOR, TSVECTOR) -> BOOL, null Strict, Immutable, Propagate, scalar(lt), operator 3627 Lt;
+            TSVECTOR_LE = 3617: tsvector_le(TSVECTOR, TSVECTOR) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 3628 Le;
+            TSVECTOR_EQ = 3618: tsvector_eq(TSVECTOR, TSVECTOR) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 3629 Eq;
+            TSVECTOR_NE = 3619: tsvector_ne(TSVECTOR, TSVECTOR) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 3630 Ne;
+            TSVECTOR_GE = 3620: tsvector_ge(TSVECTOR, TSVECTOR) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 3631 Ge;
+            TSVECTOR_GT = 3621: tsvector_gt(TSVECTOR, TSVECTOR) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 3632 Gt;
             JSONB_EQ = 4043: jsonb_eq(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 3240 Eq;
             JSONB_NE = 4038: jsonb_ne(JSONB, JSONB) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 3241 Ne;
             CURRTID2 = 1294: currtid2(TEXT, TID) -> TID, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentTid);
