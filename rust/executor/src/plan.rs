@@ -468,6 +468,17 @@ impl<T, I> PhysicalPlan<T, I> {
     }
 }
 
+/// Every conjunct compares the same inner text column to an outer
+/// expression. Reversed operators retain their original evaluation order.
+pub struct TextProbe {
+    pub inner: InputSlot,
+    pub keys: Vec<(Arc<PhysicalExpr>, bool)>,
+}
+
+impl TextProbe {
+    pub fn hashed(&self) -> bool { self.keys.iter().all(|(_, reversed)| !reversed) }
+}
+
 /// The inner WHERE filters rows before the quantified comparison runs.
 pub enum SubqueryTest {
     Exists {
@@ -481,6 +492,7 @@ pub enum SubqueryTest {
     Quantified {
         comparison: Arc<PhysicalExpr>,
         any: bool,
+        text: Option<TextProbe>,
         /// Direct integer inputs for an independent equality membership test.
         membership: Option<(InputSlot, InputSlot)>,
     },

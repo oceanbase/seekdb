@@ -1182,6 +1182,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         self.catalog.parallel_scan(table, index, first, branches)
     }
 
+    fn comparison_function(&self, oid: sql_types::Oid) -> error::Result<Option<std::sync::Arc<query::SqlFunction>>> {
+        Ok(Some(self.resolver.comparison_function(oid)?))
+    }
+
     fn parallel_safe(&self, oid: sql_types::Oid) -> error::Result<bool> {
         Ok(self.resolver.routine_parallel_safe(oid)?)
     }

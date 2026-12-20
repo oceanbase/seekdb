@@ -40,6 +40,7 @@ impl Labels {
     ) -> Option<Self> {
         let mut outer = Vec::new();
         let mut keys = Vec::new();
+        let mut inlined = false;
         let filter = |q: &Query<'_>, p: &Predicate| {
             resolver
                 .plan_term(None, q, &Expr::Predicate(Box::new(p.clone())), false)
@@ -53,6 +54,17 @@ impl Labels {
                 ..
             } = p
             {
+                if let query::ComparisonOperator::UserComparison(oid) = operator {
+                    if !*any || !keys.is_empty() { return None; }
+                    let [column] = child.projection.as_slice() else { return None };
+                    let function = resolver.comparison_function(*oid).ok()?;
+                    let terms = function.text_probe_keys(left, &column.expression)?;
+                    inlined = true;
+                    for (term, _) in terms {
+                        keys.push(resolver.plan_term(None, q, &term, false).ok()?);
+                    }
+                    continue;
+                }
                 if !keys.is_empty()
                     || codegen::key_comparison(*operator)
                         != Some(if *any { Comparison::Eq } else { Comparison::Ne })
@@ -72,7 +84,7 @@ impl Labels {
                 outer.push(filter(q, p)?);
             }
         }
-        if keys.len() != child.projection.len() || keys.is_empty() {
+        if keys.is_empty() || (!inlined && keys.len() != child.projection.len()) {
             return None;
         }
         let columns = child
@@ -102,6 +114,28 @@ impl Labels {
         }
         let [left, right] = &self.sides;
         match node {
+            Node::SubqueryFilter {
+                outer, inner: Inner::Table(rhs),
+                test: SubqueryTest::Quantified { text: Some(probe), any: true, .. }, ..
+            } if probe.keys.len() == self.keys[0].len() => {
+                let hashed = probe.hashed();
+                let field = if hashed { "(hashed SubPlan any_1).col1" } else { "(SubPlan any_1).col1" };
+                let tests = probe.keys.iter().zip(&self.keys[0]).map(|((_, reversed), key)| {
+                    if *reversed { format!("({field} = {key})") } else { format!("({key} = {field})") }
+                }).collect::<Vec<_>>();
+                self.filters[0].push(format!("(ANY {})", and(&tests)));
+                let mut lines = vec![
+                    left.scan(access, base(outer)?, false)?,
+                    format!("  Filter: {}", and(&self.filters[0])),
+                    "  SubPlan any_1".into(),
+                ];
+                let pad = if hashed { "    " } else {
+                    lines.push("    ->  Materialize".into());
+                    "          "
+                };
+                lines.push(format!("{pad}->  {}", right.scan(access, rhs, false)?));
+                Some(lines)
+            }
             Node::SubqueryFilter {
                 outer,
                 inner,

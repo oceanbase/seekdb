@@ -1133,7 +1133,22 @@ fn bind_comparison(
             return Ok(query::ComparisonOperator::Native(operator));
         }
     }
-    let selected = comparison_operands(catalog, operator, left, right, predicate)?;
+    let selected = match comparison_operands(catalog, operator, left, right, predicate) {
+        Ok(selected) => selected,
+        Err(error) => {
+            // A user operator can relate two built-in types without
+            // providing a built-in comparison or a B-tree strategy.
+            if let (Some(a), Some(b)) = (left.sql_type(), right.sql_type()) {
+                if let Some(Candidate::Sql(def)) = catalog.operator_function(None, operator.symbol(), a.oid(), b.oid())? {
+                    if !def.returns_set && def.result.oid() == Oid::BOOL {
+                        catalog.require_execute(def.oid)?;
+                        return Ok(query::ComparisonOperator::UserComparison(def.oid));
+                    }
+                }
+            }
+            return Err(error);
+        }
+    };
     for (index, value) in [left, right].into_iter().enumerate() {
         let expr = std::mem::replace(value, Expr::Null);
         *value = apply_conversion(catalog, selected.conversions[index], expr)?;

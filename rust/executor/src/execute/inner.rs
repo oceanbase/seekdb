@@ -254,6 +254,11 @@ impl FirstRows<'_> {
     }
 }
 
+pub(super) struct TextKeys<'a> {
+    pub(super) keys: std::collections::HashSet<Vec<u8>>,
+    _memory: Reservation<'a>,
+}
+
 pub(super) struct IntegerKeys<'a> {
     keys: std::collections::HashSet<i64>,
     has_null: bool,
@@ -395,6 +400,31 @@ impl<'m, S> Prepared<'m, S> {
             entries,
             _memory: reservation,
         })
+    }
+
+    /// Only used for equality ANY in a WHERE clause. A NULL inner
+    /// value cannot make the predicate true. Discard an incomplete
+    /// hash table when the statement budget runs out.
+    pub(super) fn text_keys<'a, R: StatementReader<Storage = S>>(
+        &self, reader: &R, slot: scalar::InputSlot, control: ExecContext<'_>, memory: &'a MemoryBudget,
+    ) -> Result<Option<TextKeys<'a>>, R::Error> {
+        let mut rows = self.scan(reader, ScanBounds::Full, None)?;
+        let mut keys = std::collections::HashSet::new();
+        let mut reservation = memory.reserve();
+        let mut retained = 0usize;
+        let ty = sql_types::Oid::TEXT.sql_type();
+        while let Some(row) = rows.advance()? {
+            control.check()?;
+            let Some(value) = row.value(slot.0, &ty).and_then(|v| v.as_bytes()).map_err(scalar::Error::from)?
+                else { continue };
+            if keys.contains(value) { continue; }
+            retained = retained.saturating_add(value.len()).saturating_add(64);
+            if reservation.resize(retained).is_err() || keys.try_reserve(1).is_err() {
+                return Ok(None);
+            }
+            keys.insert(value.to_vec());
+        }
+        Ok(Some(TextKeys { keys, _memory: reservation }))
     }
 
     /// WHERE x = ANY(...) never accepts UNKNOWN. NULL keys can be discarded.

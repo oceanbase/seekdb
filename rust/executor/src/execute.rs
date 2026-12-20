@@ -708,7 +708,14 @@ fn instantiate_node<R: StatementReader>(
                         *membership
                     }
                 };
+                let mut text = match test {
+                    SubqueryTest::Quantified { text: Some(probe), .. } if probe.hashed() => Some(probe),
+                    _ => None,
+                };
+                let mut text_keys = None;
                 let storage = match test {
+                    SubqueryTest::Quantified { text: Some(probe), .. } if !probe.hashed() =>
+                        storage.reuse(reader, crate::plan::InnerReuse::Materialize, control, memory, |_| Ok(true))?,
                     SubqueryTest::Exists { membership: None, local, outer_width, .. }
                         if local.len() < predicates.len() => {
                             storage.reuse(reader, crate::plan::InnerReuse::Materialize, control, memory, |row| {
@@ -733,6 +740,38 @@ fn instantiate_node<R: StatementReader>(
                         let Some(batch) = child(request)? else { return Ok(None) };
                         let mut selected = Vec::new();
                         for left in batch {
+                            if let Some(probe) = text.take() {
+                                text_keys = storage.text_keys(reader, probe.inner, control, memory)?.map(|set| (probe, set));
+                            }
+                            if let Some((probe, set)) = &text_keys {
+                                // The conjuncts must match the same inner row.
+                                // Separate successful lookups of distinct keys
+                                // would incorrectly implement two ANY tests.
+                                let mut key: Option<ScalarValue> = None;
+                                let mut matched = !set.keys.is_empty();
+                                if matched {
+                                    for (expr, _) in &probe.keys {
+                                        let value = expr.evaluate_with_values(&left, params, eval)?;
+                                        let Some(bytes) = value.as_bytes().map_err(Error::from)? else {
+                                            matched = false;
+                                            break;
+                                        };
+                                        if let Some(first) = &key {
+                                            if first.as_bytes().map_err(Error::from)? != Some(bytes) {
+                                                matched = false;
+                                                break;
+                                            }
+                                        } else if set.keys.contains(bytes) {
+                                            key = Some(value);
+                                        } else {
+                                            matched = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if matched { selected.push(left); }
+                                continue;
+                            }
                             if let Some((outer, inner)) = membership.take() {
                                 keys = storage
                                     .integer_keys(reader, inner, control, memory)?

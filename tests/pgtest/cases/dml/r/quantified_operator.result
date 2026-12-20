@@ -1,0 +1,29 @@
+QUERY PLAN
+Seq Scan on lhs
+  Filter: (ANY (((a)::text = (hashed SubPlan any_1).col1) AND (((a + 1))::text = (hashed SubPlan any_1).col1)))
+  SubPlan any_1
+    ->  Seq Scan on rhs
+a
+QUERY PLAN
+Seq Scan on lhs
+  Filter: (ANY ((a)::text = (hashed SubPlan any_1).col1))
+  SubPlan any_1
+    ->  Seq Scan on rhs
+a
+1
+2
+QUERY PLAN
+Seq Scan on lhs
+  Filter: (ANY ((SubPlan any_1).col1 = (a)::text))
+  SubPlan any_1
+    ->  Materialize
+          ->  Seq Scan on rhs
+a
+1
+2
+a
+NULL
+1
+2
+3
+-1

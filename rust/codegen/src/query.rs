@@ -102,6 +102,9 @@ pub struct ParallelScan {
 }
 
 pub trait PlanCatalog {
+    fn comparison_function(&self, _oid: sql_types::Oid) -> Result<Option<std::sync::Arc<query::SqlFunction>>, Self::Error> {
+        Ok(None)
+    }
     fn parallel_aggregate_index(&self, _table: &Self::Table, _slot: usize, _scan: &mut ParallelScan)
         -> Result<Option<Self::Index>, Self::Error> { Ok(None) }
     fn parallel_scan(&self, _table: &Self::Table, _index: bool, _first: bool, _branches: usize)
@@ -1194,7 +1197,24 @@ fn generate_input<'sql, C: PlanCatalog>(
             let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let mut test = *test;
             let anti = anti::method(catalog.join_methods(), &columns, &slots, &inner, &predicates, &mut test);
-            let (mut predicates, test) = lowering.subquery(&inner.slots, &predicates, &test)?;
+            let (mut predicates, mut physical) = lowering.subquery(&inner.slots, &predicates, &test)?;
+            if let (optimizer::SubqueryTest::Quantified {
+                left, right, operator: query::ComparisonOperator::UserComparison(oid), any: true,
+            }, executor::plan::SubqueryTest::Quantified { text, .. }) = (&test, &mut physical) {
+                if predicates.is_empty() {
+                    if let Some(def) = catalog.comparison_function(*oid)? {
+                        if let (Some(keys), query::Expr::Column(query::ColumnRef::Column(var))) =
+                            (def.text_probe_keys(left, right), right) {
+                            if let Some(slot) = inner.slots.iter().position(|&id| Some(query::CatalogColumnId(id)) == var.catalog_id()) {
+                                let keys = keys.iter().map(|(e, reversed)| Ok((lowering.expression(e)?, *reversed)))
+                                    .collect::<Result<Vec<_>, LoweringError>>()?;
+                                *text = Some(executor::plan::TextProbe { inner: scalar::InputSlot(slot), keys });
+                            }
+                        }
+                    }
+                }
+            }
+            let test = physical;
             let root = if let Some(method) = anti {
                 let executor::plan::SubqueryTest::Quantified {comparison,..}=test else {return Err(Unsupported.into())};
                 predicates.push(comparison);

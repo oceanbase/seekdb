@@ -191,6 +191,46 @@ impl SqlFunction {
         });
         valid.then_some(body)
     }
+
+    /// Extract text equality keys from an inlineable binary SQL operator.
+    /// The second column belongs to a different query level even when
+    /// both range tables happen to use the same relation and column IDs.
+    pub fn text_probe_keys(&self, left: &Expr, right: &Expr) -> Option<Vec<(Expr, bool)>> {
+        use crate::{ColumnRef, ComparisonOperator, LogicalOperator, Predicate};
+        let Expr::Column(ColumnRef::Column(outer)) = left else { return None };
+        let Expr::Column(ColumnRef::Column(inner)) = right else { return None };
+        if inner.column_type.sql_type.oid() != Oid::TEXT { return None; }
+        let mut inner = inner.clone();
+        inner.relation = crate::RelationIndex(outer.relation.0.checked_add(1)?);
+        let inner = Expr::Column(ColumnRef::Column(inner));
+        let expr = self.inline(&[left.clone(), inner.clone()])?;
+        fn collect(expr: &Expr, inner: &Expr, keys: &mut Vec<(Expr, bool)>) -> Option<()> {
+            let Expr::Predicate(predicate) = expr else { return None };
+            match &**predicate {
+                Predicate::Logical { operator: LogicalOperator::And, operands } => {
+                    for operand in operands { collect(operand, inner, keys)?; }
+                }
+                Predicate::Compare { operator: ComparisonOperator::Catalog(op), left, right, .. }
+                    if op.oid == procedure::TEXTEQ => {
+                    let (key, reversed) = if right == inner { (left, false) }
+                        else if left == inner { (right, true) } else { return None };
+                    fn uses(e: &Expr, inner: &Expr) -> bool {
+                        e == inner || e.any_child(|child| uses(child, inner))
+                    }
+                    if uses(key, inner) || key.exceeds_volatility(Volatility::Immutable) {
+                        return None;
+                    }
+                    keys.push((key.clone(), reversed));
+                }
+                _ => return None,
+            }
+            Some(())
+        }
+        let mut keys = Vec::new();
+        collect(&expr, &inner, &mut keys)?;
+        (!keys.is_empty()).then_some(keys)
+    }
+
 }
 
 #[derive(Clone)]
