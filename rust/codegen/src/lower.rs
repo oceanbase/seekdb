@@ -31,6 +31,7 @@ use query::{
 };
 use super::access::AccessStrategy;
 mod projection;
+mod aggregate_order;
 use projection::share_projection;
 use sql_types::SqlType;
 use std::collections::BTreeMap;
@@ -466,7 +467,10 @@ pub(super) fn project_with_probes<'sql, T, I>(
         None => query.projection.iter().map(|t| &t.expression).collect(),
     };
     let target_count = targets.len();
-    let mut aggregate_order: &[SortKey] = &[];
+    let chosen = if query.presort_aggregates && query.group_sets.is_empty() {
+        aggregate_order::choose(&targets, &slot_expressions[..group_keys.len()])
+    } else { Vec::new() };
+    let mut aggregate_order = chosen.as_slice();
     // A shared sort key is needed if any consumer accepts the row. One
     // unfiltered consumer makes the key unconditional.
     let mut order_filters = Some(Vec::new());
@@ -602,10 +606,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 } else { None };
                 // A single presorted count can stream. Other builtins
                 // deduplicate complete tuples before their ordinary call.
-                let presorted_count = kind == AggregateFunction::Count && query.presort_aggregates
+                let presorted_count = kind == AggregateFunction::Count && query.presort_aggregates && chosen.is_empty()
                     && distinct_order.is_none() && aggregate.order.iter()
                         .all(|key| key.comparison == sql_types::query::SortComparison::Default);
-                if aggregate.distinct && !presorted_count && !matches!(kind,
+                let presorted = query.presort_aggregates && query.group_sets.is_empty()
+                    && aggregate_order::request(aggregate, &slot_expressions[..group_keys.len()])
+                        .is_some_and(|order| chosen.starts_with(&order));
+                if (aggregate.distinct || (!aggregate.order.is_empty() && !presorted))
+                    && !presorted_count && !matches!(kind,
                     AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg | AggregateFunction::JsonObjectAgg)
                 {
                     let start = scalar::InputSlot(slots.len());
@@ -627,7 +635,9 @@ pub(super) fn project_with_probes<'sql, T, I>(
                                 def.clone(), first, arity).ok_or(LoweringError::Unsupported)?)
                         }
                     };
-                    let keys = distinct_keys(aggregate, start.0)?;
+                    let mut keys = if aggregate.distinct {
+                        distinct_keys(aggregate, start.0)?
+                    } else { Vec::new() };
                     for input in &aggregate.arguments {
                         let mut value = lowering.expression(input)?;
                         let mut column = output_column(input)?;
@@ -639,8 +649,30 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         columns.push(column);
                         slot_expressions.push(input);
                     }
+                    if !aggregate.distinct {
+                        for key in &aggregate.order {
+                            let index = if let Some(i) = aggregate.arguments.iter().position(|arg| arg == &key.expression) {
+                                start.0 + i
+                            } else {
+                                let index = slots.len();
+                                let mut value = lowering.expression(&key.expression)?;
+                                let mut column = output_column(&key.expression)?;
+                                if let Some(test) = &condition {
+                                    value = filtered_value(test, value)?;
+                                    column.nullable = true;
+                                }
+                                slots.push(value);
+                                columns.push(column);
+                                slot_expressions.push(&key.expression);
+                                index
+                            };
+                            keys.push(PhysicalSortKey { comparison: key.comparison, slot: scalar::InputSlot(index),
+                                descending: key.descending, nulls_first: key.nulls_first });
+                        }
+                    }
                     let layout = sql_types::RowLayout::new(columns[start.0..].to_vec());
-                    aggregates.push(AggregateExpr::Distinct {
+                    aggregates.push(AggregateExpr::Ordered {
+                        distinct: aggregate.distinct, presorted,
                         call: Box::new(call), start, keys, filter: filter_slot, layout,
                     });
                     continue;
@@ -648,7 +680,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 // A second independent ordering needs its own sort. Image
                 // comparisons also need their operator during deduplication.
                 let local_distinct = aggregate.distinct && kind == AggregateFunction::ArrayAgg
-                    && (!query.presort_aggregates || distinct_order.is_some() ||
+                    && (!query.presort_aggregates || !chosen.is_empty() || distinct_order.is_some() ||
                         aggregate.order.iter().any(|key| key.comparison != sql_types::query::SortComparison::Default));
                 if aggregate.distinct && !local_distinct && matches!(kind, AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg
                     | AggregateFunction::JsonObjectAgg | AggregateFunction::Count) {
@@ -656,7 +688,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     if distinct_order.replace(keys).is_some() {
                         return Err(LoweringError::Unsupported);
                     }
-                } else if !aggregate.order.is_empty() && kind != AggregateFunction::ArrayAgg {
+                } else if !presorted && !aggregate.order.is_empty() && kind != AggregateFunction::ArrayAgg {
                     // One input sort can serve aggregates requiring the same
                     // order. Conflicting orders need per-aggregate sorting.
                     if !aggregate_order.is_empty() && aggregate_order != aggregate.order.as_slice() {

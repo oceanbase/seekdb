@@ -175,3 +175,32 @@ impl Labels {
         }
     }
 }
+
+/// Follow actual projected key slots back to the input scan. Computed
+/// expressions need their own deparser and cannot borrow a column label.
+pub(super) fn input_names(access: &Access<'_>, node: &Node, keys: &[SortKey]) -> Option<Vec<String>> {
+    use executor::plan::{Projection, ProjectionItem};
+    let mut labels = vec![String::new(); keys.iter().map(|k| k.slot.0).max()? + 1];
+    for key in keys {
+        let mut child = node;
+        let mut index = key.slot.0;
+        while let Node::Projection { input, expressions } = child {
+            match expressions {
+                Projection::Prefix(width) if index < *width => {}
+                Projection::Expressions { items, .. } => {
+                    index = match items.get(index)? {
+                        ProjectionItem::Forward(slot) => slot.0,
+                        ProjectionItem::Compute { expr, .. } => expr.input_slot()?.0,
+                        ProjectionItem::Constant(_) => return None,
+                    };
+                }
+                _ => return None,
+            }
+            child = input;
+        }
+        let binding = access.binding(super::base(child)?).ok()?;
+        let name = &binding.table.codec().columns().get(index)?.name;
+        labels[key.slot.0] = quote(String::from_utf8(name.clone()).ok()?);
+    }
+    Some(labels)
+}

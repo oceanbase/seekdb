@@ -195,6 +195,7 @@ impl Ordered {
             slot,
             order,
             distinct,
+            false,
             layout,
             memory,
             check,
@@ -213,6 +214,7 @@ impl Ordered {
         slot: InputSlot,
         order: &[SortKey],
         distinct: bool,
+        presorted: bool,
         layout: &RowLayout,
         memory: &mut Reservation<'_>,
         check: &dyn Fn() -> Result<(), E>,
@@ -227,7 +229,9 @@ impl Ordered {
                 .checked_sub(slot.0)
                 .ok_or(Error::InvalidProgram)?;
         }
-        crate::operators::sort(&mut self.rows, &keys, check)?;
+        if !presorted {
+            crate::operators::sort(&mut self.rows, &keys, check)?;
+        }
         let mut retained = self.rows.capacity().saturating_mul(size_of::<SortRow>());
         for (i, row) in self.rows.iter().enumerate() {
             if i.is_multiple_of(1024) {

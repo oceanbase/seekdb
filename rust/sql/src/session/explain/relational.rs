@@ -423,8 +423,7 @@ impl Terms {
                 Some(Self::GroupedInput { source, input, output, verbose })
             }
             [entry] if !verbose && q.having.is_empty() && q.subqueries.is_empty()
-                && q.projection.iter().any(|item| item.expression.contains_aggregate())
-                && q.grouping.as_ref().is_none_or(|g| g.keys.is_empty()) => {
+                && q.projection.iter().any(|item| item.expression.contains_aggregate()) => {
                 let source = Range::new(entry)?;
                 let filters = q.filter.iter()
                     .map(|p| term(&Expr::Predicate(Box::new(p.clone())), false))
@@ -748,10 +747,24 @@ impl Terms {
                 if let Some(labels) = extrema {
                     if let Some(plan) = labels.render(access, &source, node, &filters) {return Some(plan);}
                 }
-                let Node::Aggregate { input, keys, sets, .. } = node else { return None };
-                if !keys.is_empty() || sets.len() > 1 {
-                    return None;
+                let Node::Aggregate { input, keys, sets, hashed, .. } = node else { return None };
+                if sets.len() > 1 { return None; }
+                if let Node::Sort { input: sorted, keys: order, presorted: 0, .. } = input.as_ref() {
+                    if *hashed || !sets.is_empty() || !filters.is_empty() { return None; }
+                    let labels = ordered::input_names(access, sorted, order)?;
+                    let scan = source.scan(access, base(sorted)?, false)?;
+                    if keys.is_empty() {
+                        lines.push("Aggregate".into());
+                    } else {
+                        lines.push("GroupAggregate".into());
+                        lines.push(format!("  Group Key: {}", ordered::Labels::keys(&labels, keys)?));
+                    }
+                    lines.push("  ->  Sort".into());
+                    lines.push(format!("        Sort Key: {}", ordered::Labels::keys(&labels, order)?));
+                    lines.push(format!("        ->  {scan}"));
+                    return Some(lines);
                 }
+                if !keys.is_empty() { return None; }
                 let mut child = input.as_ref();
                 while let Node::Projection { input, .. } = child {
                     child = input;

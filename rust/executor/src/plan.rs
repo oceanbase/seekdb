@@ -167,7 +167,9 @@ pub struct Transition {
 #[derive(Debug)]
 pub enum AggregateExpr {
     /// The inner call sees a compact row starting at slot zero.
-    Distinct {
+    Ordered {
+        distinct: bool,
+        presorted: bool,
         call: Box<AggregateExpr>,
         start: InputSlot,
         keys: Vec<SortKey>,

@@ -137,9 +137,12 @@ impl<'sql> GroupingInput<'sql> {
                 comparison: sql_types::query::SortComparison::Default,
                 expression,
                 descending,
-                nulls_first: sort.direction == SortDirection::Unspecified
-                    || sort.nulls == NullPlacement::First
-                    || (sort.nulls == NullPlacement::Default && !descending),
+                nulls_first: match sort.nulls {
+                    NullPlacement::First => true,
+                    NullPlacement::Last => false,
+                    NullPlacement::Default if context.catalog_types => descending,
+                    NullPlacement::Default => !descending,
+                },
             });
         }
         let mut sets = Vec::new();

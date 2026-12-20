@@ -390,7 +390,7 @@ impl Group {
         for (index,(expr, state)) in expressions.iter().zip(&mut self.states).enumerate() {
             if retained.get(index) == Some(&true) {continue;}
             let value = match expr {
-                AggregateExpr::Distinct {start, filter, layout, ..} => {
+                AggregateExpr::Ordered {start, filter, layout, ..} => {
                     if let Some(test) = filter {
                         if row.get(test.0).ok_or(Error::InvalidRow)?.truth().map_err(Error::from)? != scalar::Truth::True {
                             continue;
@@ -594,11 +594,11 @@ impl Group {
             if let (AggregateExpr::ArrayAgg { order, distinct, .. }, State::Array { array, .. }) = (expr, &mut *state) {
                 array.sort(order, *distinct, layout, check)?;
             }
-            if let AggregateExpr::Distinct {call, start, keys, layout: tuple, ..} = expr {
+            if let AggregateExpr::Ordered {call, start, keys, distinct, presorted, layout: tuple, ..} = expr {
                 if let State::Ordered(buffer) = state {
                     let calls = std::slice::from_ref(call.as_ref());
                     let mut group = Group::new(&[], &[], calls)?;
-                    buffer.visit(*start, keys, true, layout, memory, check, |values, memory| {
+                    buffer.visit(*start, keys, *distinct, *presorted, layout, memory, check, |values, memory| {
                         group.accumulate(values, calls, tuple, eval, memory)
                     })?;
                     *state = group.states.pop().ok_or(Error::InvalidProgram)?;
@@ -651,7 +651,7 @@ impl Group {
         let mut row = Vec::with_capacity(expressions.len());
         for (expr, state) in expressions.iter().zip(self.states) {
             let expr = match expr {
-                AggregateExpr::Distinct {call, ..} => call.as_ref(),
+                AggregateExpr::Ordered {call, ..} => call.as_ref(),
                 other => other,
             };
             if let AggregateExpr::User {program,..} = expr {

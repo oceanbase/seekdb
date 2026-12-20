@@ -1,0 +1,13 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE agg_stream (g int,x int,y int,label varchar(10));
+INSERT INTO agg_stream VALUES(1,2,0,'a'),(2,0,1,'x'),(1,1,1,'z'),(2,1,0,'b'),(1,0,2,'a'),(NULL,3,1,'n');
+EXPLAIN (COSTS OFF) SELECT sum(x ORDER BY x), min(x ORDER BY y),max(y ORDER BY y) FROM agg_stream;
+EXPLAIN (COSTS OFF) SELECT sum(x ORDER BY g,x),sum(y ORDER BY y),sum(x ORDER BY x,y) FROM agg_stream GROUP BY g;
+SELECT g, string_agg(label,',' ORDER BY x),string_agg(label,':' ORDER BY y),sum(x ORDER BY y) FROM agg_stream GROUP BY g ORDER BY g;
+SELECT string_agg(label,',' ORDER BY 8/x,g) FILTER (WHERE x<>0),string_agg(label,',' ORDER BY g,x) FROM agg_stream;
+EXPLAIN (COSTS OFF) SELECT string_agg(DISTINCT label, ',') FILTER (WHERE length(label)>0) FROM agg_stream;
+SET enable_presorted_aggregate=off;
+EXPLAIN (COSTS OFF) SELECT sum(x ORDER BY x), min(x ORDER BY y),max(y ORDER BY y) FROM agg_stream;
+SELECT g,string_agg(label,',' ORDER BY x),string_agg(label,':' ORDER BY y) FROM agg_stream GROUP BY g ORDER BY g;
+ROLLBACK;
