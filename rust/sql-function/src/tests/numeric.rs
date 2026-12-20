@@ -14,7 +14,7 @@
 
 use super::*;
 use sql_types::{postgres::routines::Arithmetic, IntegerWidth};
-use values::{Decimal, DecimalError};
+use values::Decimal;
 
 fn decimal(value: &str) -> ScalarValue {
     ScalarValue::decimal(Decimal::from_sql_text(value.as_bytes()).unwrap()).unwrap()
@@ -174,8 +174,13 @@ fn numeric_arithmetic_preserves_precision_scale_and_full_width_integer_operands(
     let tiny = decimal("0.000000000000000000000000000000001");
     assert_eq!(
         invoke(procedure::NUMERIC_MUL, &[tiny.clone(), tiny]),
-        Err(FunctionError::Decimal(DecimalError::OutOfRange))
+        Ok(decimal(&format!("0.{}1", "0".repeat(65))))
     );
+    let large = decimal(&format!("1{}", "0".repeat(Decimal::MAX_INTEGER_DIGITS / 2)));
+    assert!(matches!(
+        invoke(procedure::NUMERIC_MUL, &[large.clone(), large]),
+        Err(FunctionError::Function(d)) if d.state == sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE
+    ));
     let maximum = invoke(
         procedure::NUMERIC_FROM_INT8,
         &[ScalarValue::bigint(i64::MAX)],

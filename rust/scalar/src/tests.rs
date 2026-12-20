@@ -133,7 +133,12 @@ fn postgres_numeric_uses_value_scale_and_rejects_unrepresentable_products() {
     assert_eq!(product.evaluate(&[]), Ok(number("0.00000000000000000000000000000001")));
     let factor = PhysicalExpr::constant(number("0.000000000000000000000000000000001"), NUMERIC);
     let product = PhysicalExpr::try_new(test_call(procedure::NUMERIC_MUL, [factor.clone(), factor]), NUMERIC).unwrap();
-    assert_eq!(product.evaluate(&[]), Err(Error::Decimal(DecimalError::OutOfRange)));
+    assert_eq!(product.evaluate(&[]), Ok(number(&format!("0.{}1", "0".repeat(65)))));
+    let large = number(&format!("1{}", "0".repeat(Decimal::MAX_INTEGER_DIGITS / 2)));
+    let factor = PhysicalExpr::constant(large, NUMERIC);
+    let product = PhysicalExpr::try_new(test_call(procedure::NUMERIC_MUL, [factor.clone(), factor]), NUMERIC).unwrap();
+    assert!(matches!(product.evaluate(&[]), Err(Error::Function(d))
+        if d.state == sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE));
 }
 
 #[test]

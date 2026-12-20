@@ -199,7 +199,12 @@ fn unmodified_numeric_keeps_result_scale_and_checks_finite_limits() {
         format!("-0.{}12350", "0".repeat(29))
     );
     let fractional = parse(&format!("0.{}1", "0".repeat(61)));
-    assert_eq!(fractional.mul(&n, &numeric), Err(DecimalError::OutOfRange));
+    assert_eq!(
+        fractional.mul(&n, &numeric).unwrap().to_sql_text(),
+        format!("-0.{}12350", "0".repeat(61))
+    );
+    let large = parse(&format!("1{}", "0".repeat(Decimal::MAX_INTEGER_DIGITS / 2)));
+    assert_eq!(large.mul(&large, &numeric), Err(DecimalError::OutOfRange));
     let next = parse(&"9".repeat(65)).add(&parse("1"), &numeric).unwrap();
     assert_eq!(next.to_sql_text(), format!("1{}", "0".repeat(65)));
     assert_eq!(
