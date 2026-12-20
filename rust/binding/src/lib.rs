@@ -723,6 +723,9 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                     }
                 }
                 if !matched {
+                    if context.catalog_types && !qualifiers.is_empty() {
+                        return Err(namespace::missing_from_entry(qualifiers, &namespace, context));
+                    }
                     return Err(crate::diagnostic::undefined_table(&qualified_name(
                         qualifiers,
                         if context.lowercase_table_names {

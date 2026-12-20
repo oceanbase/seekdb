@@ -339,7 +339,7 @@ fn qualified_table<'a, 'sql>(
 
 // Only diagnose hidden names after normal lookup has exhausted all
 // enclosing scopes. A visible outer relation can still satisfy the reference.
-fn missing_from_entry(
+pub(super) fn missing_from_entry(
     qualifier: &[Node],
     scope: &Namespace<'_, '_>,
     context: BindingContext<'_>,
