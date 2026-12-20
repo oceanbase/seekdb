@@ -543,7 +543,14 @@ impl<C: Catalog> Context<'_, C> {
                 }
                 let mut array_type = None;
                 use sql_types::postgres::Oid;
-                let expected = if routine.result == Oid::ANYCOMPATIBLEARRAY {
+                let expected = if routine.result == Oid::ANYELEMENT && routine.args == [Oid::ANYARRAY] {
+                    let array = operands.first().and_then(Expr::sql_type)
+                        .ok_or(Error::InvalidDefinition)?;
+                    let array = array.base_type();
+                    array.oid().array_element().or(array.record_element())
+                        .or_else(|| array.enum_element().map(SqlType::oid))
+                        .ok_or(Error::InvalidDefinition)?
+                } else if routine.result == Oid::ANYCOMPATIBLEARRAY {
                     result.oid().array_element().or(result.record_element()).ok_or(Error::InvalidDefinition)?;
                     result.oid()
                 } else {
@@ -579,6 +586,11 @@ impl<C: Catalog> Context<'_, C> {
                             return v.try_return_type().is_none();
                         }
                         if *ty == sql_types::postgres::Oid::ANYARRAY {
+                            // The unary array-to-element signature was checked above,
+                            // including arrays of named records and enums.
+                            if routine.result == Oid::ANYELEMENT && routine.args == [Oid::ANYARRAY] {
+                                return false;
+                            }
                             let Some(actual) = actual() else {
                                 return true;
                             };
