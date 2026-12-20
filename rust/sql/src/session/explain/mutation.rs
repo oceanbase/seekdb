@@ -645,7 +645,7 @@ pub(super) fn describe(
             let column = table.codec().columns().iter().find(|c| c.id == *id).ok_or_else(sql_error::invalid_row)?;
             scan.output.push(assigned_value(resolver, range, &attrs, column.column_type.sql_type.oid(), e)?);
         }
-        scan.output.push(if plan.join.is_some() { format!("{name}.ctid") } else { "ctid".into() });
+        scan.output.push(if plan.join.is_some() || !target.views.is_empty() { format!("{name}.ctid") } else { "ctid".into() });
     }
     root.child(joined(&plan, &name, scan.tree(), &filters)?);
     Ok(root.rows())

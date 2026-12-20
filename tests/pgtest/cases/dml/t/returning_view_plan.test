@@ -1,0 +1,8 @@
+--disable_query_log
+begin;
+create table plan_dest(a int,b int);
+create view plan_input as select a as k,b as v from plan_dest order by a+b;
+explain (verbose,costs off) update plan_input set v=v+1 returning *;
+explain (verbose,costs off) delete from plan_input returning k,v+1;
+explain (verbose,costs off) insert into plan_input values(1,3) returning k,v;
+rollback;

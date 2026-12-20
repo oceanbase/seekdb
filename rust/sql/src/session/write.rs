@@ -344,7 +344,25 @@ impl Returning {
             }
             for index in 0..query.projection.len() {
                 let mut expression = query.scalar_projection(index).ok_or_else(sql_error::unsupported)?;
-                if explain {
+                // A simple view's output belongs to the rewritten target.
+                // Keep the original scope for expressions that also name a
+                // source or an OLD/NEW image.
+                let mut base_scope = None;
+                if explain && stop.is_none() && !target.views.is_empty() {
+                    let mut target_only = true;
+                    expression.substitute_columns(&mut |var, level| {
+                        target_only &= level == 0 && var.relation.0 == 0;
+                        None
+                    });
+                    if target_only {
+                        let mut scope = query;
+                        while let Some(query::RangeTableEntry::View { query: inner, .. }) = scope.relations.first() {
+                            scope = inner;
+                        }
+                        base_scope = Some(scope);
+                    }
+                }
+                if explain && base_scope.is_none() {
                     // Deparse while OLD, NEW and the target still have their
                     // range identities. Lowering replaces them with row slots.
                     let qualified = matches!(kind, crate::WriteKind::Insert)
@@ -378,6 +396,9 @@ impl Returning {
                     }
                 });
                 if invalid { return Err(sql_error::unsupported()); }
+                if let Some(scope) = base_scope {
+                    output.push(access.resolver()?.returning_term(scope, &expression, true)?);
+                }
                 expression.substitute_columns(&mut |mut var, level| {
                     if level != 0 { return None; }
                     if var.relation.0 == 0 {
