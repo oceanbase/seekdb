@@ -114,7 +114,7 @@ pub trait PlanCatalog {
 
     fn aggregate(
         &self,
-        call: &query::Aggregate,
+        function: query::ProcedureRef,
     ) -> Result<sql_types::postgres::routines::AggregateDefinition, Self::Error>;
     fn take_table(
         &mut self,

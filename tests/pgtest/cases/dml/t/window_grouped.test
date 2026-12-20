@@ -1,0 +1,25 @@
+--disable_query_log
+create temp table wgs(p int, k int, v int);
+insert into wgs values (2,2,5),(1,1,8),(1,1,4),(1,2,null),(1,3,5),(2,3,9);
+select p,k,sum(v),sum(sum(v)) over(partition by p order by k),avg(k) from wgs group by p,k order by p,k;
+select p,sum(v) as s,rank() over(order by sum(v)) from wgs group by 1 having sum(v)>0 order by 1;
+select p,sum(k)+sum(v) as s,rank() over(order by sum(k)+sum(v)) from wgs group by p order by p;
+select count(v),sum(count(v)) over () from wgs where false;
+select sum(count(v)) over () from wgs where false;
+select avg(v::int2),avg(v),avg(v::bigint),avg(null::int),avg(9223372036854775807::bigint) from wgs;
+select avg(v::numeric) over w, avg(v) over w, min(v) over w, max(v) over w from wgs window w as (partition by p order by k) order by p,k;
+select p,k,min(sum(v)) over (partition by p),max(sum(v)) over (partition by p) from wgs group by p,k order by p,k;
+select k,rank() over(order by sum(v)) from wgs group by k order by k;
+select p,sum(v) as s,row_number() over(order by p),sum(sum(v)) over (order by p desc) from wgs group by p;
+select p,count(*) as n,sum(count(*)) over() + 1 from wgs group by p order by p;
+drop table wgs;
+create temp table wo(a int,b int,c text);
+insert into wo values (1,5,'e'),(1,4,'d'),(2,3,'c'),(2,2,'b'),(1,1,'a'),(3,6,'f');
+select a,b,row_number() over (order by a),row_number() over (order by b) from wo;
+select a,b,row_number() over (order by b),row_number() over (order by a) from wo;
+select a,b,row_number() over (partition by a),row_number() over (partition by a order by b) from wo;
+select a,b,row_number() over (partition by a order by b),row_number() over (partition by a) from wo;
+select a,b,row_number() over (order by a,b desc),row_number() over (order by a) from wo;
+select a,b,row_number() over (order by a desc),row_number() over (order by b) from wo order by b;
+select a,b,row_number() over (),row_number() over (order by b) from wo;
+drop table wo;

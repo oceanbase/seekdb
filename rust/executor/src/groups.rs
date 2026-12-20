@@ -538,6 +538,10 @@ impl Group {
     /// Read the cumulative frame without consuming its transition values.
     fn window_result(&self, expressions: &[AggregateExpr]) -> Result<Vec<ScalarValue>, Error> {
         expressions.iter().zip(&self.states).map(|(expr, state)| match state {
+            State::Call(state) => {
+                let AggregateExpr::Call(call) = expr else { return Err(Error::InvalidProgram); };
+                call.finish(state.clone())
+            }
             State::Json { data, .. } => data.finish(expr),
             State::NumericSum(value) | State::Extremum(value) => Ok(value.clone()),
             State::Number(n) => number_result(expr, Some(*n)),

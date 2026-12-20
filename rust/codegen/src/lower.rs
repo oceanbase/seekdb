@@ -15,6 +15,7 @@
 //! Assign input slots and lower optimized SQL reads to physical operators.
 
 mod expression;
+mod grouped_window;
 pub(crate) use expression::Lowering;
 pub use expression::LoweringError;
 mod set;
@@ -68,11 +69,25 @@ impl<'sql> ProjectionSpec<'sql> {
     pub(super) fn resolve_aggregates<C: super::query::PlanCatalog>(&mut self, catalog: &C) -> Result<(), C::Error> {
         let targets = self.projection.iter().map(|t| &t.expression).chain(self.order.iter().map(|key| &key.expression));
         let mut result = Ok(());
-        visit_group_inputs(&[], targets, &self.having, |expr| {
-            let Expr::Aggregate(agg) = expr else { return };
-            let Some(function) = agg.function else { return };
+        let mut register = |function: query::ProcedureRef| {
             if !self.definitions.contains_key(&function.oid) && result.is_ok() {
-                result = catalog.aggregate(agg).map(|def| { self.definitions.insert(function.oid, def); });
+                result = catalog.aggregate(function).map(|def| { self.definitions.insert(function.oid, def); });
+            }
+        };
+        for target in targets.clone().filter(|target| target.contains_window()) {
+            target.visit_window_inputs(&mut |expr| {
+                if let Expr::Window(w) = expr {
+                    if sql_types::postgres::builtins::procedure::signature(w.function.oid)
+                        .is_some_and(|s| s.kind == sql_types::postgres::routines::ProcedureKind::Aggregate)
+                    {
+                        register(w.function);
+                    }
+                }
+            });
+        }
+        visit_group_inputs(&[], targets, &self.having, |expr| {
+            if let Expr::Aggregate(agg) = expr {
+                if let Some(function) = agg.function { register(function); }
             }
         });
         result
@@ -174,7 +189,7 @@ fn aggregate_kind(oid: Oid) -> Result<AggregateFunction, LoweringError> {
     use AggregateFunction::*;
     Ok(match oid {
         COUNT_STAR | COUNT_ANY => Count,
-        AVG_INTERVAL | AVG_NUMERIC => Average,
+        AVG_INT2 | AVG_INT4 | AVG_INT8 | AVG_INTERVAL | AVG_NUMERIC => Average,
         VARIANCE_NUMERIC | STDDEV_NUMERIC | VAR_SAMP_NUMERIC | STDDEV_SAMP_NUMERIC | VAR_POP_NUMERIC | STDDEV_POP_NUMERIC => Statistic,
         SUM_INT2 | SUM_INT4 | SUM_INT8 | SUM_NUMERIC | SUM_FLOAT4 | SUM_FLOAT8 => Sum,
         ARRAY_AGG | ARRAY_AGG_ARRAY => ArrayAgg,
@@ -246,6 +261,41 @@ struct WindowGroup<'a> {
     aggregates: Vec<(scalar::InputSlot, &'a query::Window)>,
 }
 
+// Window specifications with a common prefix must see the same peer order.
+// Plan the most specific first, giving the final ORDER BY keys the lowest
+// reference numbers so they are sorted last.
+fn order_windows<'a>(windows: &mut [WindowGroup<'a>], spec: &'a ProjectionSpec<'_>) {
+    if windows.len() < 2 { return; }
+    let mut refs = Vec::<&Expr>::new();
+    for key in &spec.order {
+        let expr = match &key.expression {
+            Expr::OutputRef { index, .. } => {
+                let Some(item) = spec.projection.get(index.0) else { continue };
+                &item.expression
+            }
+            expr => expr,
+        };
+        if !refs.contains(&expr) { refs.push(expr); }
+    }
+    for group in windows.iter() {
+        for expr in group.partition.iter().chain(group.order.iter().map(|key| &key.expression)) {
+            if !refs.contains(&expr) { refs.push(expr); }
+        }
+    }
+    windows.sort_by_cached_key(|group| {
+        let mut keys = Vec::new();
+        let partition = group.partition.iter().map(|expr| (expr, false, false));
+        let order = group.order.iter().map(|key| (&key.expression, key.descending, key.nulls_first));
+        for (expr, descending, nulls_first) in partition.chain(order) {
+            let id = refs.iter().position(|item| *item == expr).expect("registered window key");
+            if !keys.iter().any(|&(index, _, _)| index == id) {
+                keys.push((id, descending, nulls_first));
+            }
+        }
+        std::cmp::Reverse(keys)
+    });
+}
+
 pub(super) fn project_query<'sql, T, I>(
     query: ProjectionSpec<'sql>,
     lowering: Lowering<'_>,
@@ -262,6 +312,9 @@ pub(super) fn project_with_probes<'sql, T, I>(
     limit: optimizer::RowLimit,
     group_probes: Vec<(usize, executor::plan::ScalarProbe<T, I>)>,
 ) -> Result<LoweredQuery<'sql, T, I>, LoweringError> {
+    if grouped_window::needed(&query) {
+        return grouped_window::project(query, lowering, input, limit, group_probes);
+    }
     let filter: Vec<_> = query.filter.iter()
         .map(|p| lowering.predicate(p))
         .collect::<Result<_, _>>()?;
@@ -640,6 +693,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
         }
         ordering = Some(keys);
     }
+    order_windows(&mut windows, &query);
     let mut window_plans = Vec::new();
     for group in windows {
         if !group_keys.is_empty() || !aggregates.is_empty() {
@@ -695,7 +749,12 @@ pub(super) fn project_with_probes<'sql, T, I>(
         let mut expressions = Vec::with_capacity(group.aggregates.len());
         let mut outputs = Vec::with_capacity(group.aggregates.len());
         for (output, window) in group.aggregates {
-            let function = aggregate_kind(window.function.oid)?;
+            let def = query.definitions.get(&window.function.oid).ok_or(LoweringError::Unsupported)?;
+            let function = match sql_types::postgres::builtins::procedure::extremum(def.transition) {
+                Some(true) => AggregateFunction::Max,
+                Some(false) => AggregateFunction::Min,
+                None => aggregate_kind(window.function.oid)?,
+            };
             let expr = if let Some(kind) = sql_types::postgres::builtins::procedure::json_aggregate(window.function.oid) {
                 let (key, argument) = match window.arguments.as_slice() {
                     [value] if !kind.object => (None, value),
@@ -719,6 +778,13 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 let expr = match function {
                     AggregateFunction::Count => AggregateExpr::Count(slot),
                     AggregateFunction::Sum => sum_expression(slot, &column.sql_type, columns[output.0].sql_type.clone())?,
+                    AggregateFunction::Average | AggregateFunction::Statistic => AggregateExpr::Call(
+                        executor::plan::AggregateCall::new(def.clone(), Some(slot)).ok_or(LoweringError::Unsupported)?
+                    ),
+                    AggregateFunction::Min | AggregateFunction::Max | AggregateFunction::Every
+                    | AggregateFunction::BoolAnd | AggregateFunction::BoolOr => AggregateExpr::Extremum {
+                        slot, maximum: matches!(function, AggregateFunction::Max | AggregateFunction::BoolOr),
+                    },
                     _ => return Err(LoweringError::Unsupported),
                 };
                 slots.push(lowering.expression(value)?);

@@ -977,9 +977,8 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
 
     fn aggregate(
         &self,
-        call: &query::Aggregate,
+        function: query::ProcedureRef,
     ) -> error::Result<sql_types::postgres::routines::AggregateDefinition> {
-        let function = call.function.ok_or_else(sql_error::unsupported)?;
         if function.operator.is_some() {
             return Err(sql_error::unsupported());
         }

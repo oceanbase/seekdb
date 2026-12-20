@@ -92,7 +92,7 @@ impl FunctionManager {
             use procedure::*;
             if !matches!(
                 (definition.transition, definition.final_function),
-                (INT8_AVG_ACCUM, NUMERIC_POLY_SUM)
+                (INT8_AVG_ACCUM, NUMERIC_POLY_SUM | NUMERIC_POLY_AVG)
                     | (NUMERIC_AVG_ACCUM, NUMERIC_AVG | NUMERIC_SUM)
                     | (
                         NUMERIC_ACCUM,
@@ -114,6 +114,25 @@ impl FunctionManager {
             || (definition.transition_strict && definition.initial_value.is_none())
         {
             return None;
+        }
+        // Small integer averages use an int8[2] count/sum seed. Bigint
+        // averages have an internal state shared with sum in pg_catalog.
+        // Keep the count as well as an exact sum when finalizing as AVG.
+        let average = match (definition.transition, definition.final_function) {
+            (procedure::INT2_AVG_ACCUM | procedure::INT4_AVG_ACCUM, procedure::INT8_AVG) => {
+                let seed = sql_types::postgres::Array::parse(definition.initial_value.as_deref()?, state)?;
+                seed.elements.len() == 2 && seed.elements.iter().all(|v| v.as_deref() == Some("0"))
+            }
+            (procedure::INT8_AVG_ACCUM, procedure::NUMERIC_POLY_AVG) => definition.initial_value.is_none(),
+            _ => false,
+        };
+        if average && definition.result_type == Oid::NUMERIC {
+            return Some(AggregateInfo {
+                initial: AggregateState::Empty,
+                strict: definition.transition_strict,
+                transition: integer_average,
+                finalize: numeric_avg,
+            });
         }
         // pg_aggregate stores the seed in the transition type's text format.
         let initial = match definition.initial_value {
@@ -312,6 +331,23 @@ fn accumulate_numeric(
     };
     accumulator
         .add(value, squares)
+        .map_err(FunctionError::Decimal)?;
+    Ok(AggregateState::Numeric(accumulator))
+}
+
+fn integer_average(
+    state: AggregateState,
+    input: Option<&ScalarValue>,
+) -> Result<AggregateState, FunctionError> {
+    let Some(value) = input.ok_or(FunctionError::MissingInput)?.as_i64()? else {
+        return Ok(state);
+    };
+    let mut accumulator = match state {
+        AggregateState::Empty => Box::default(),
+        AggregateState::Numeric(state) => state,
+        _ => return Err(FunctionError::InvalidRow),
+    };
+    accumulator.add(&Decimal::from_integer(i128::from(value)), false)
         .map_err(FunctionError::Decimal)?;
     Ok(AggregateState::Numeric(accumulator))
 }
