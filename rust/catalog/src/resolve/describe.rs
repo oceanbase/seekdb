@@ -649,7 +649,7 @@ impl Resolver<'_, '_> {
         let index = self.reader.require::<IndexEntry>(oid)?;
         let parts = self.reader.index_parts(&index)?.parts;
         Ok(match parts.as_slice() {
-            [IndexPart::Expression(expr, order)] => *order == Default::default() && &expr.value == value,
+            [IndexPart::Expression(expr, options)] => *options == Default::default() && &expr.value == value,
             [IndexPart::Column(id, order)] => *order == Default::default()
                 && matches!(value, query::Expr::Column(query::ColumnRef::Column(var))
                     if var.catalog_id() == Some(query::CatalogColumnId(*id))),
@@ -704,7 +704,7 @@ impl Resolver<'_, '_> {
             return Ok(Some(key.cloned().unwrap_or_default()));
         }
         for (key, part) in keys.iter_mut().zip(self.reader.index_parts(&index)?.parts) {
-            if let IndexPart::Column(_, options) = part {
+            if let Some(options) = part.options() {
                 if let Some(oid) = options.collation {
                     key.push_str(" COLLATE ");
                     key.push_str(&identifier(&self.collation_name(oid)?));

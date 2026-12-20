@@ -246,28 +246,33 @@ impl Session {
                 order: row_store::KeyOrder { descending: key.descending, nulls_first: key.nulls_first },
                 ..Default::default()
             };
+            // Class and collation belong to the index key, not the
+            // expression tree used for predicate and arbiter matching.
+            let expression_type = if key.plain_name.is_none() && (key.class.is_some() || key.collation.is_some()) {
+                self.bind_row_expression(
+                    name, access.resolver()?, table.metadata(), key.expression, ddl::ExpressionUse::Index,
+                )?.sql_type()
+            } else { None };
             if let Some(clause) = key.collation {
                 if index.method != IndexMethod::Default {
                     return Err(sql_error::unsupported());
                 }
-                let def = column(key.plain_name.ok_or_else(sql_error::unsupported)?, key.expression)?;
-                let mut ty = def.column_type.sql_type.clone();
+                let mut ty = if let Some(name) = key.plain_name {
+                    column(name, key.expression)?.column_type.sql_type.clone()
+                } else {
+                    expression_type.clone().ok_or_else(sql_error::unsupported)?
+                };
+                let original = ty.collation_oid();
                 crate::ddl::resolve_collation(access.resolver()?, clause, &mut ty)?;
-                if ty.collation_oid() != def.column_type.sql_type.collation_oid() {
+                if ty.collation_oid() != original {
                     option.collation = Some(ty.collation_oid());
                 }
             }
             if let Some(class) = &key.class {
                 let ty = if let Some(column_name) = key.plain_name {
                     column(column_name, key.expression)?.column_type.sql_type.builtin()
-                } else if index.method == IndexMethod::Gin {
-                    // Resolve the requested operator class against the expression's
-                    // type before checking the storage encoder's restrictions.
-                    self.bind_row_expression(
-                        name, access.resolver()?, table.metadata(), key.expression, ddl::ExpressionUse::Index,
-                    )?.sql_type().and_then(|ty| ty.builtin())
                 } else {
-                    None
+                    expression_type.and_then(|ty| ty.builtin())
                 }.ok_or_else(sql_error::unsupported)?;
                 if index.method == IndexMethod::Gin {
                     gin = Some(super::opclass::gin_class(access.resolver()?, class, ty)?);
@@ -418,7 +423,7 @@ impl Session {
                     let expr = self.bind_row_expression(
                         name, resolver, table.metadata(), key.expression, ddl::ExpressionUse::Index,
                     )?;
-                    parts.push(resolver.index_expression(table.oid(), expr, option.order)?);
+                    parts.push(resolver.index_expression(table.oid(), expr, option)?);
                 }
             }
             if matches!(method, catalog::IndexAccess::HashRecord | catalog::IndexAccess::GinRecordArray)

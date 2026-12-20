@@ -32,7 +32,7 @@ pub struct ColumnKey {
 pub enum IndexPart {
     Column(u64, ColumnKey),
     Included(u64),
-    Expression(Box<IndexExpression>, KeyOrder),
+    Expression(Box<IndexExpression>, ColumnKey),
 }
 
 /// Runtime properties are resolved when the expression is bound or loaded.
@@ -56,7 +56,7 @@ impl IndexExpression {
 }
 
 impl IndexPart {
-    pub(crate) fn expression(reader: Reader<'_>, relation: Oid, value: Expr, order: KeyOrder) -> Result<Self> {
+    pub(crate) fn expression(reader: Reader<'_>, relation: Oid, value: Expr, options: ColumnKey) -> Result<Self> {
         let ty = value.try_return_type().ok_or(Error::UnsupportedConstraint)?;
         let key = if let Some(element) = ty.record_element() {
             Some(reader.resolver().record_key(element)?.into_array())
@@ -76,15 +76,18 @@ impl IndexPart {
         };
         let label = matches!(ty.builtin(), Some(Oid::CIRCLE | Oid::INT4_RANGE))
             .then(|| reader.resolver().index_expression_label(relation, &value, true)).transpose()?;
-        Ok(Self::Expression(Box::new(IndexExpression { value, record: key, name, label }), order))
+        Ok(Self::Expression(Box::new(IndexExpression { value, record: key, name, label }), options))
+    }
+
+    pub(crate) fn options(&self) -> Option<&ColumnKey> {
+        match self {
+            Self::Column(_, key) | Self::Expression(_, key) => Some(key),
+            Self::Included(_) => None,
+        }
     }
 
     fn option(&self) -> Option<String> {
-        let order = match self {
-            Self::Column(_, key) => &key.order,
-            Self::Expression(_, order) => order,
-            Self::Included(_) => return None,
-        };
+        let order = &self.options()?.order;
         Some((u8::from(order.descending) | (u8::from(order.nulls_first) << 1)).to_string())
     }
 }
@@ -96,7 +99,7 @@ impl crate::IndexAccess {
             classes.insert(id);
         } else if self == Self::Btree {
             for part in parts {
-                if let IndexPart::Column(_, ColumnKey { opclass: Some(id), .. }) = part {
+                if let Some(ColumnKey { opclass: Some(id), .. }) = part.options() {
                     if *id >= Oid(FIRST) { classes.insert(*id); }
                 }
             }
@@ -108,10 +111,10 @@ impl crate::IndexAccess {
         if self == Self::Btree && keys.iter().any(|a| a.atttypid == Oid::CIRCLE) {
             return Err(Error::NoOperatorClass("circle", "btree"));
         }
-        if self == Self::Btree && parts.iter().any(|part| matches!(part, IndexPart::Column(_, k) if k.opclass.is_some())) {
+        if self == Self::Btree && parts.iter().any(|part| part.options().is_some_and(|k| k.opclass.is_some())) {
             let mut classes = Vec::with_capacity(keys.len());
             for (attr, part) in keys.iter().zip(parts) {
-                if let IndexPart::Column(_, ColumnKey { opclass: Some(oid), .. }) = part {
+                if let Some(ColumnKey { opclass: Some(oid), .. }) = part.options() {
                     let class = reader.require::<OperatorClass>(*oid)?;
                     if class.opcmethod != self.oid() || !class.accepts(attr.atttypid) {
                         return Err(Error::UnsupportedConstraint);
@@ -206,13 +209,13 @@ pub fn compile_parts(
                     .ok_or(Error::InvalidCatalog)?,
                 key.order,
             )),
-            IndexPart::Expression(expr, order) => {
+            IndexPart::Expression(expr, options) => {
                 let mut expanded = expr.value.clone();
                 virtuals.expand_row(&mut expanded);
                 let eval = compiler.ok_or(Error::UnsupportedConstraint)?(&expanded, &ids)?;
                 Ok(match &expr.record {
-                    Some(key) => KeyPart::Record(eval, key.clone(), *order),
-                    None => KeyPart::Expression(eval, *order),
+                    Some(key) => KeyPart::Record(eval, key.clone(), options.order),
+                    None => KeyPart::Expression(eval, options.order),
                 })
             }
         })
@@ -375,7 +378,15 @@ impl Reader<'_> {
                 None
             };
             if num == 0 {
-                parts.push(IndexPart::expression(self, entry.indrelid, exprs.next().ok_or(Error::InvalidCatalog)?, *orders.get(slot).ok_or(Error::InvalidCatalog)?)?);
+                let value = exprs.next().ok_or(Error::InvalidCatalog)?;
+                let (collation, class) = options.ok_or(Error::InvalidCatalog)?;
+                let ty = value.try_return_type().ok_or(Error::InvalidCatalog)?;
+                let options = ColumnKey {
+                    order: *orders.get(slot).ok_or(Error::InvalidCatalog)?,
+                    collation: (collation != ty.collation_oid()).then_some(collation),
+                    opclass: (class == crate::TEXT_PATTERN_OPS || class >= Oid(FIRST)).then_some(class),
+                };
+                parts.push(IndexPart::expression(self, entry.indrelid, value, options)?);
             } else {
                 let attr = self.require::<Attribute>((i64::from(rel) << 16) | i64::from(num))?;
                 if attr.attisdropped != 0 || num < 1 {
@@ -494,7 +505,7 @@ fn attributes(reader: Reader<'_>, id: Oid, method: Oid, parts: &[IndexPart], col
                     }
                 }
             };
-            if let IndexPart::Column(_, ColumnKey { collation: Some(oid), .. }) = part {
+            if let Some(ColumnKey { collation: Some(oid), .. }) = part.options() {
                 if attr.attcollation == Oid::INVALID || method != crate::opclass::BTREE {
                     return Err(Error::UnsupportedConstraint);
                 }
