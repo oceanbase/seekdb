@@ -382,6 +382,22 @@ impl Session {
         Ok(())
     }
 
+    /// Failure to report a changed setting is a warning. The SET itself
+    /// has already succeeded and must not be rolled back.
+    pub fn encode_parameter(&self, name: &str, value: &str) -> Result<Vec<u8>, Notice> {
+        use sql_types::postgres::Encoding;
+        let Some(Setting::Text(client)) = self.settings.get(Key::ClientEncoding) else { unreachable!() };
+        let encoding = Encoding::parse(client).expect("validated client encoding");
+        sql_function::conversion::encode_text(encoding, value).map_err(|_| {
+            let mut warning = Notice::new(
+                "WARNING", sql_error::SqlState::UNTRANSLATABLE_CHARACTER,
+                format!(r#"could not report value of parameter "{name}" to the client"#),
+            );
+            warning.detail = Some(format!(r#"The value cannot be converted to client encoding "{client}"."#));
+            warning
+        })
+    }
+
     pub fn parameter_changes(&mut self) -> Vec<(&'static str, String)> {
         self.settings.take_reports()
     }

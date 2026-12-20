@@ -90,10 +90,28 @@ impl<'a> Rows<'a> {
 
     pub(super) fn report(&mut self, session: &mut sql::Session) -> error::Result<()> {
         for (name, value) in session.parameter_changes() {
-            self.send(&pgwire::messages::startup::ParameterStatus::new(
-                name.to_owned(),
-                value,
-            ))?;
+            if value.is_ascii() {
+                self.send(&pgwire::messages::startup::ParameterStatus::new(name.to_owned(), value))?;
+                continue;
+            }
+            let bytes = match session.encode_parameter(name, &value) {
+                Ok(bytes) => bytes,
+                Err(warning) => {
+                    self.notice(warning)?;
+                    continue;
+                }
+            };
+            // ParameterStatus takes two C strings in the client encoding.
+            // pgwire's String fields only support UTF-8.
+            use bytes::BufMut;
+            let len = i32::try_from(6 + name.len() + bytes.len()).map_err(|_| sql_error::invalid_row())?;
+            self.pending.put_u8(b'S');
+            self.pending.put_i32(len);
+            self.pending.extend_from_slice(name.as_bytes());
+            self.pending.put_u8(0);
+            self.pending.extend_from_slice(&bytes);
+            self.pending.put_u8(0);
+            self.flush()?;
         }
         Ok(())
     }

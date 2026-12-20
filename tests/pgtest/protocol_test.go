@@ -556,6 +556,53 @@ func TestCopyFreeze(t *testing.T) {
 	}
 }
 
+func TestParameterEncoding(t *testing.T) {
+	var warnings []*pgconn.Notice
+	ctx, c := connectNotices(t, func(_ *pgconn.PgConn, n *pgconn.Notice) {
+		warnings = append(warnings, n)
+	})
+	run := func(query string) {
+		t.Helper()
+		if _, err := c.Exec(ctx, query).ReadAll(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("SET client_encoding='LATIN1'")
+	run("SET timezone=U&'<\\00E9>-4'")
+	if zone := c.ParameterStatus("TimeZone"); zone != "<\xe9>-4" {
+		t.Fatalf("LATIN1 status %q", zone)
+	}
+	run("SET timezone=U&'<\\20AC>-2'")
+	if len(warnings) != 1 || warnings[0].Code != "22P05" || warnings[0].Severity != "WARNING" ||
+		warnings[0].Message != "could not report value of parameter \"TimeZone\" to the client" ||
+		warnings[0].Detail != "The value cannot be converted to client encoding \"LATIN1\"." {
+		t.Fatalf("parameter warnings %+v", warnings)
+	}
+	if zone := c.ParameterStatus("TimeZone"); zone != "<\xe9>-4" {
+		t.Fatalf("unreportable zone replaced previous value %q", zone)
+	}
+	run("RESET client_encoding")
+	results, err := c.Exec(ctx, "SHOW TimeZone").ReadAll()
+	if err != nil || string(results[0].Rows[0][0]) != "<€>-2" {
+		t.Fatalf("setting after warning %v %v", results, err)
+	}
+}
+
+func TestJSONTokenContext(t *testing.T) {
+	ctx, c := connect(t)
+	for _, tc := range []struct{ query, token, where string }{
+		{"SELECT repeat('字',20)::json", strings.Repeat("字", 20), "JSON data, line 1: ..." + strings.Repeat("字", 16)},
+		{"SELECT E'  \\n  nope \\n'::json", "nope", "JSON data, line 2:   nope..."},
+		{"SELECT '[abc]'::jsonb", "abc", "JSON data, line 1: [abc..."},
+	} {
+		_, err := c.Exec(ctx, tc.query).ReadAll()
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "22P02" || pg.Detail != "Token \""+tc.token+"\" is invalid." || pg.Where != tc.where {
+			t.Fatalf("%s got %+v", tc.query, pg)
+		}
+	}
+}
+
 func TestNativeText(t *testing.T) {
 	lib := os.Getenv("PG_ENCODING_TEST_LIBRARY")
 	if lib == "" {

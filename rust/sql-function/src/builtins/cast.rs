@@ -257,13 +257,19 @@ pub(super) fn json_error(input: &str, error: json::postgres::Error) -> FunctionE
         Error::Depth => (SqlState::PROGRAM_LIMIT_EXCEEDED, "jsonb nesting limit exceeded"),
     };
     let mut report = Diagnostic::error(state, reason);
-    if let Error::Escape { kind, end } = error {
-        report.detail = Some(match kind {
+    let location = match error {
+        Error::Escape { kind, end } => Some((end, match kind {
             EscapeError::HexDigits => r#""\u" must be followed by four hexadecimal digits."#,
             EscapeError::HighSurrogate => "Unicode high surrogate must not follow a high surrogate.",
             EscapeError::LowSurrogate => "Unicode low surrogate must follow a high surrogate.",
             EscapeError::Null => r"\u0000 cannot be converted to text.",
-        }.into());
+        }.to_owned())),
+        Error::Syntax => json::postgres::invalid_token(input)
+            .map(|range| (range.end, format!(r#"Token "{}" is invalid."#, &input[range]))),
+        _ => None,
+    };
+    if let Some((end, detail)) = location {
+        report.detail = Some(detail);
         let prefix = &input[..end];
         let line = prefix.bytes().filter(|&c| c == b'\n').count() + 1;
         let start = prefix.rfind('\n').map_or(0, |i| i + 1);

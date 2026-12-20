@@ -93,11 +93,7 @@ impl TimeZone {
         let (label, offset) = match text.strip_prefix('<') {
             Some(s) => {
                 let (label, offset) = s.split_once('>')?;
-                if label.len() < 3
-                    || !label
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b':'))
-                {
+                if label.is_empty() || label.contains('\0') {
                     return None;
                 }
                 (Some(label), offset)
@@ -125,7 +121,14 @@ impl TimeZone {
     /// Drivers such as psycopg use ParameterStatus to decode binary timestamptz.
     /// A bare "+08:00" is not a zoneinfo key and would make them fall back to UTC.
     pub(crate) fn parameter_status(&self) -> String {
-        if let Self::Fixed { east, .. } = self {
+        if let Self::Fixed { east, name } = self {
+            // A custom POSIX abbreviation carries information that an
+            // equivalent Etc/GMT offset alone would discard.
+            if name.strip_prefix('<').and_then(|s| s.split_once('>'))
+                .is_some_and(|(label, _)| !label.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'+' | b'-' | b':')))
+            {
+                return name.to_string();
+            }
             let seconds = *east;
             if seconds == 0 {
                 return "UTC".into();
