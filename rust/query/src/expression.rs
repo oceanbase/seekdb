@@ -320,6 +320,7 @@ pub struct Window {
     pub frame: Frame,
     pub frame_offsets: [Option<Box<BoundFrameOffset>>; 2],
     pub frame_written: bool,
+    pub ignore_nulls: bool,
 }
 
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]

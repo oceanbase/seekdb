@@ -37,6 +37,7 @@ pub(crate) struct CallInput<'sql> {
     order: Vec<SortInput<OperandInput<'sql>>>,
     star: bool,
     distinct: bool,
+    ignore_nulls: Option<bool>,
     window: Option<WindowSpecInput<'sql>>,
 }
 
@@ -55,6 +56,7 @@ impl<'sql> CallInput<'sql> {
             order: vec![],
             star: false,
             distinct: false,
+            ignore_nulls: None,
             window: None,
         }
     }
@@ -96,7 +98,7 @@ impl<'sql> CallInput<'sql> {
                 .collect::<Option<Vec<_>>>()?
         };
         // COALESCE and NULLIF are SQL syntax with special evaluation rules.
-        let plain = schema.is_none()
+        let plain = schema.is_none() && syntax.ignore_nulls.is_none()
             && syntax.arguments.last().is_none_or(|arg| arg.variadic_argument().is_none())
             && syntax.filter.is_none()
             && !syntax.quoted
@@ -118,6 +120,7 @@ impl<'sql> CallInput<'sql> {
             schema,
             offset: Some(offset),
             source: syntax.arguments,
+            ignore_nulls: syntax.ignore_nulls,
             at_local: syntax.at_local,
             grouping: plain && syntax.name == "grouping",
             filter_offset: syntax.filter.map_or(0, crate::boolean::offset),
@@ -135,7 +138,7 @@ impl<'sql> CallInput<'sql> {
     }
 
     pub(super) fn scalar_arguments(&self) -> Option<&[OperandInput<'sql>]> {
-        (!self.grouping && self.filter.is_none() && !self.star && !self.distinct && self.window.is_none() && self.order.is_empty()).then_some(&self.arguments)
+        (self.ignore_nulls.is_none() && !self.grouping && self.filter.is_none() && !self.star && !self.distinct && self.window.is_none() && self.order.is_empty()).then_some(&self.arguments)
     }
 
     pub(super) fn references_column(&self) -> bool {
@@ -211,6 +214,18 @@ impl<'sql> CallInput<'sql> {
                 return Err(crate::diagnostic::locate(report.into(), self.offset));
             }
         }
+        if self.ignore_nulls.is_some() {
+            let error = match &call {
+                BoundCall::Scalar(_) => Some(wrong_kind(format!(
+                    "RESPECT/IGNORE NULLS specified, but {} is not a window function", self.name))),
+                BoundCall::Aggregate(..) => Some(wrong_kind(
+                    "aggregate functions do not accept RESPECT/IGNORE NULLS".into())),
+                BoundCall::Window(..) => None,
+            };
+            if let Some(error) = error {
+                return Err(crate::diagnostic::locate(error.into(), self.offset));
+            }
+        }
         match call {
             BoundCall::Scalar(value) => {
                 if self.scalar_arguments().is_none() {
@@ -263,7 +278,7 @@ impl<'sql> CallInput<'sql> {
                     }
                     // Resolve the arguments and frame for privilege checks
                     // before planning decides which windows can execute.
-                    return window.bind_call(function, arguments, scope, context, location, catalog);
+                    return window.bind_call(function, arguments, false, scope, context, location, catalog);
                 }
                 let mut order = Vec::with_capacity(self.order.len());
                 for key in &self.order {
@@ -345,7 +360,16 @@ impl<'sql> CallInput<'sql> {
                         "window function calls cannot be nested",
                     ));
                 }
-                window.bind_call(function, arguments, scope, context, location, catalog)
+                use sql_types::postgres::builtins::procedure as proc;
+                if self.ignore_nulls.is_some() && !matches!(function.oid,
+                    proc::FIRST_VALUE | proc::LAST_VALUE | proc::NTH_VALUE |
+                    proc::LEAD | proc::LEAD_OFFSET | proc::LEAD_DEFAULT |
+                    proc::LAG | proc::LAG_OFFSET | proc::LAG_DEFAULT)
+                {
+                    return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                        format!("function {} does not allow RESPECT/IGNORE NULLS", self.name)).into());
+                }
+                window.bind_call(function, arguments, self.ignore_nulls.unwrap_or(false), scope, context, location, catalog)
             }
         }
     }

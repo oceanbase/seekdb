@@ -724,6 +724,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             use sql_types::postgres::builtins::procedure as proc;
             let mut args = window.arguments.iter().map(|arg| compile_key(arg, false, false).map(|key| key.slot));
             let mut required = || args.next().ok_or(LoweringError::Unsupported)?;
+            let value = |slot| executor::plan::WindowInput { slot, ignore_nulls: window.ignore_nulls };
             let operation = match window.function.oid {
                 proc::ROW_NUMBER => WindowValue::RowNumber,
                 proc::RANK => WindowValue::Rank,
@@ -731,13 +732,13 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 proc::PERCENT_RANK => WindowValue::PercentRank,
                 proc::CUME_DIST => WindowValue::CumeDist,
                 proc::NTILE => WindowValue::Ntile(required()?),
-                proc::FIRST_VALUE => WindowValue::First(required()?),
-                proc::LAST_VALUE => WindowValue::Last(required()?),
-                proc::NTH_VALUE => WindowValue::Nth(required()?, required()?),
-                proc::LAG => WindowValue::Lag(required()?),
-                oid @ (proc::LEAD | proc::LEAD_OFFSET | proc::LEAD_DEFAULT | proc::LAG_OFFSET | proc::LAG_DEFAULT) => {
+                proc::FIRST_VALUE => WindowValue::First(value(required()?)),
+                proc::LAST_VALUE => WindowValue::Last(value(required()?)),
+                proc::NTH_VALUE => WindowValue::Nth(value(required()?), required()?),
+                proc::LAG if !window.ignore_nulls => WindowValue::Lag(required()?),
+                oid @ (proc::LAG | proc::LEAD | proc::LEAD_OFFSET | proc::LEAD_DEFAULT | proc::LAG_OFFSET | proc::LAG_DEFAULT) => {
                     WindowValue::Offset {
-                        value: required()?,
+                        value: value(required()?),
                         offset: args.next().transpose()?,
                         default: args.next().transpose()?,
                         lead: matches!(oid, proc::LEAD | proc::LEAD_OFFSET | proc::LEAD_DEFAULT),

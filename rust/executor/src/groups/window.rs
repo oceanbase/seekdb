@@ -18,7 +18,7 @@ use super::{
     group_keys, row_bytes, same_group, Error, InputSlot, MemoryBudget, MemoryLimit, Pull,
     RowLayout, Run, ScalarValue, SortKey,
 };
-use crate::plan::WindowValue;
+use crate::plan::{WindowInput, WindowValue};
 use sql_error::{Diagnostic, SqlState};
 
 mod frame;
@@ -41,12 +41,44 @@ fn positive(n: i64, state: SqlState, message: &'static str) -> Result<usize, Err
     Ok(n as usize)
 }
 
+// Store one sorted list of non-null positions per distinct value column.
+// The lists belong to the current partition, independently of the frame.
+#[derive(Default)]
+struct NonNulls(Vec<(InputSlot, Vec<usize>)>);
+
+impl NonNulls {
+    fn register(&mut self, op: WindowValue) {
+        let value = match op {
+            WindowValue::First(v)
+            | WindowValue::Last(v)
+            | WindowValue::Nth(v, _)
+            | WindowValue::Offset { value: v, .. } => v,
+            _ => return,
+        };
+        if value.ignore_nulls && self.0.iter().all(|(slot, _)| *slot != value.slot) {
+            self.0.push((value.slot, Vec::new()));
+        }
+    }
+
+    fn positions(&self, input: WindowInput) -> Result<Option<&[usize]>, Error> {
+        if !input.ignore_nulls {
+            return Ok(None);
+        }
+        self.0
+            .iter()
+            .find(|(slot, _)| *slot == input.slot)
+            .map(|(_, indices)| Some(indices.as_slice()))
+            .ok_or(Error::MissingInput)
+    }
+}
+
 impl Position {
     fn evaluate(
         &self,
         rows: &[Row],
         selected: &Selection,
         operation: WindowValue,
+        non_nulls: &NonNulls,
     ) -> Result<ScalarValue, Error> {
         let i = self.row;
         let get = |row: usize, slot: InputSlot| {
@@ -54,6 +86,31 @@ impl Position {
                 .and_then(|row| row.get(slot.0))
                 .cloned()
                 .ok_or(Error::MissingInput)
+        };
+        let frame_value = |input: WindowInput, mut n: usize, last: bool| {
+            let row = if let Some(indices) = non_nulls.positions(input)? {
+                let mut target = None;
+                for range in &selected.0 {
+                    let start = indices.partition_point(|r| *r < range.start);
+                    let end = indices.partition_point(|r| *r < range.end);
+                    if start < end && last {
+                        target = Some(indices[end - 1]);
+                    } else if n < end - start {
+                        target = Some(indices[start + n]);
+                        break;
+                    } else {
+                        n -= end - start;
+                    }
+                }
+                target
+            } else if last {
+                selected.last()
+            } else {
+                selected.nth(n)
+            };
+            row.map(|r| get(r, input.slot))
+                .transpose()
+                .map(|v| v.unwrap_or(ScalarValue::NULL))
         };
         Ok(match operation {
             WindowValue::RowNumber => ScalarValue::bigint(i as i64 + 1),
@@ -86,16 +143,8 @@ impl Position {
                 };
                 ScalarValue::integer((bucket + 1) as i32)
             }
-            WindowValue::First(slot) => selected
-                .nth(0)
-                .map(|r| get(r, slot))
-                .transpose()?
-                .unwrap_or(ScalarValue::NULL),
-            WindowValue::Last(slot) => selected
-                .last()
-                .map(|r| get(r, slot))
-                .transpose()?
-                .unwrap_or(ScalarValue::NULL),
+            WindowValue::First(input) => frame_value(input, 0, false)?,
+            WindowValue::Last(input) => frame_value(input, 0, true)?,
             WindowValue::Nth(slot, nth) => {
                 let Some(n) = get(i, nth)?.as_i64()? else {
                     return Ok(ScalarValue::NULL);
@@ -105,11 +154,7 @@ impl Position {
                     SqlState::INVALID_ARGUMENT_FOR_NTH_VALUE,
                     "argument of nth_value must be greater than zero",
                 )?;
-                selected
-                    .nth(n - 1)
-                    .map(|r| get(r, slot))
-                    .transpose()?
-                    .unwrap_or(ScalarValue::NULL)
+                frame_value(slot, n - 1, false)?
             }
             WindowValue::Lag(slot) => {
                 if i == 0 {
@@ -133,9 +178,24 @@ impl Position {
                         n
                     }
                 };
-                let target = i as i64 + if lead { step } else { -step };
-                if (0..rows.len() as i64).contains(&target) {
-                    get(target as usize, value)?
+                let delta = if lead { step } else { -step };
+                let target = if delta == 0 {
+                    Some(i)
+                } else if let Some(indices) = non_nulls.positions(value)? {
+                    let pos = if delta > 0 {
+                        Some(indices.partition_point(|r| *r <= i) + delta as usize - 1)
+                    } else {
+                        indices
+                            .partition_point(|r| *r < i)
+                            .checked_sub(delta.unsigned_abs() as usize)
+                    };
+                    pos.and_then(|pos| indices.get(pos).copied())
+                } else {
+                    i.checked_add_signed(delta as isize)
+                        .filter(|row| *row < rows.len())
+                };
+                if let Some(target) = target {
+                    get(target, value.slot)?
                 } else if let Some(slot) = default {
                     get(i, slot)?
                 } else {
@@ -173,6 +233,11 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
     let mut end = false;
     let mut memory = budget.reserve();
     let mut key_memory = budget.reserve();
+    let mut non_nulls = NonNulls::default();
+    for &(_, op) in outputs {
+        non_nulls.register(op);
+    }
+    let mut index_memory = budget.reserve();
     let mut groups = Vec::new();
     let mut group_memory = budget.reserve();
     let mut aggregate = None::<(Selection, super::Group)>;
@@ -217,6 +282,16 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                 rows.push(pending.next().unwrap());
             }
             key_memory.resize(0)?;
+            index_memory.resize(0)?;
+            for (slot, positions) in &mut non_nulls.0 {
+                positions.clear();
+                for (index, row) in rows.iter().enumerate() {
+                    if !row.get(slot.0).ok_or(Error::MissingInput)?.is_null() {
+                        index_memory.grow(size_of::<usize>())?;
+                        positions.push(index);
+                    }
+                }
+            }
         }
         if rows.is_empty() {
             return Ok(None);
@@ -252,6 +327,16 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                     position.peer_end += 1;
                 }
                 key_memory.resize(0)?;
+                index_memory.resize(0)?;
+                for (slot, positions) in &mut non_nulls.0 {
+                    positions.clear();
+                    for (index, row) in rows.iter().enumerate() {
+                        if !row.get(slot.0).ok_or(Error::MissingInput)?.is_null() {
+                            index_memory.grow(size_of::<usize>())?;
+                            positions.push(index);
+                        }
+                    }
+                }
             }
             let mut row = rows[position.row].clone();
             let selected = if let Some(frame) = frame {
@@ -302,7 +387,7 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
             }
             for &(slot, op) in outputs {
                 *row.get_mut(slot.0).ok_or(Error::MissingInput)? =
-                    position.evaluate(&rows, &selected, op)?;
+                    position.evaluate(&rows, &selected, op, &non_nulls)?;
             }
             position.row += 1;
             batch.push(row);

@@ -243,6 +243,7 @@ mod tests {
                 },
                 frame_offsets: [offset(4), offset(5)],
                 frame_written: true,
+                ignore_nulls: false,
             })),
         ]);
         for index in 0..6 {

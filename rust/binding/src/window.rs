@@ -86,6 +86,7 @@ impl<'sql> WindowSpecInput<'sql> {
         &self,
         routine: ::sql_types::postgres::routines::Routine,
         arguments: Vec<Expr>,
+        ignore_nulls: bool,
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
@@ -117,6 +118,7 @@ impl<'sql> WindowSpecInput<'sql> {
             frame: specification.frame.shape,
             frame_offsets: specification.frame.offsets,
             frame_written: specification.explicit,
+            ignore_nulls,
         }))))
     }
 

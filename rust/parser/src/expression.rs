@@ -587,8 +587,8 @@ impl Node {
         self.unparenthesized().kind == Kind::MatchScore
     }
 
-    pub(crate) fn with_aggregate_clauses(mut self, order: Option<Vec<Node>>, filter: Option<Node>) -> Result<Self, &'static str> {
-        if order.is_none() && filter.is_none() {
+    pub(crate) fn with_aggregate_clauses(mut self, order: Option<Vec<Node>>, nulls: Option<Node>, filter: Option<Node>) -> Result<Self, &'static str> {
+        if order.is_none() && filter.is_none() && nulls.is_none() {
             return Ok(self);
         }
         let window = self.kind == Kind::WindowFunction;
@@ -596,6 +596,7 @@ impl Node {
         if call.kind != Kind::Function {
             return Err("aggregate function");
         }
+        call.children.extend(nulls);
         if let Some(keys) = order {
             call.children.push(Node::new(Kind::Order, keys));
         }
@@ -708,6 +709,7 @@ pub(crate) fn cast_array(cast: &Node) -> bool {
 
 /// Syntax only. A name, an asterisk or OVER alone cannot determine prokind.
 pub struct FunctionSyntax<'a> {
+    pub ignore_nulls: Option<bool>,
     pub at_local: bool,
     pub qualifiers: &'a [Node],
     pub name: &'a str,
@@ -736,6 +738,11 @@ impl Node {
         }
         let (name, qualifiers) = child(call, Kind::CallName)?.children.split_last()?;
         Some(FunctionSyntax {
+            ignore_nulls: call.children.iter().find_map(|node| match node.kind {
+                Kind::Respect => Some(false),
+                Kind::Ignore => Some(true),
+                _ => None,
+            }),
             at_local: call.value == 1 && name.text.as_str() == "timezone",
             qualifiers,
             name: name.text.as_str(),

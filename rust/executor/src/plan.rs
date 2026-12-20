@@ -455,6 +455,12 @@ pub struct RowMark {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub struct WindowInput {
+    pub slot: InputSlot,
+    pub ignore_nulls: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub enum WindowValue {
     RowNumber,
     Rank,
@@ -463,10 +469,10 @@ pub enum WindowValue {
     CumeDist,
     Ntile(InputSlot),
     Lag(InputSlot),
-    Offset { value: InputSlot, offset: Option<InputSlot>, default: Option<InputSlot>, lead: bool },
-    First(InputSlot),
-    Last(InputSlot),
-    Nth(InputSlot, InputSlot),
+    Offset { value: WindowInput, offset: Option<InputSlot>, default: Option<InputSlot>, lead: bool },
+    First(WindowInput),
+    Last(WindowInput),
+    Nth(WindowInput, InputSlot),
 }
 
 pub struct WindowFrame {

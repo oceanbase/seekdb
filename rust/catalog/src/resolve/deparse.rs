@@ -1867,7 +1867,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 } else {
                     self.args(&w.arguments)?
                 };
-                format!("{n}({args}) OVER ({})", parts.join(" "))
+                let nulls = if w.ignore_nulls { " IGNORE NULLS" } else { "" };
+                format!("{n}({args}){nulls} OVER ({})", parts.join(" "))
             }
             Expr::Coalesce { operands, return_type: ty, .. } if ty.builtin() == Some(Oid::TEXT) => {
                 let args = operands.iter().map(|arg| {

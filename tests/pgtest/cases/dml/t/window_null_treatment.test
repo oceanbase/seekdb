@@ -1,0 +1,27 @@
+--disable_query_log
+SELECT id, v, lag(v,0,99) ignore nulls over w, lead(v,0,99) ignore nulls over w,
+ lag(v,-1,99) ignore nulls over w, lead(v,-2,99) ignore nulls over w,
+ lag(v,id-2,-1) ignore nulls over w, lead(v,null,77) ignore nulls over w
+FROM (VALUES (1,2),(2,NULL),(3,5),(4,NULL),(5,7)) AS t(id,v) WINDOW w AS (ORDER BY id);
+SELECT p,id,v,first_value(v) respect nulls over w,first_value(v) ignore nulls over w,
+ last_value(v) ignore nulls over w,nth_value(v,2) ignore nulls over w,
+ lag(v) ignore nulls over w,lead(v) ignore nulls over w
+FROM (VALUES (1,1,NULL),(1,2,6),(1,3,8),(1,4,NULL),(1,5,1),(2,1,NULL),(2,2,NULL)) AS t(p,id,v)
+WINDOW w AS (PARTITION BY p ORDER BY id ROWS BETWEEN 2 PRECEDING AND 2 FOLLOWING EXCLUDE CURRENT ROW);
+SELECT x,
+       lead(x, -2147483648) over w as respect_nulls,
+       lead(x, -2147483648) ignore nulls over w as ignore_nulls
+from (values (1), (2)) as t(x)
+window w as (order by x);
+
+SELECT x,
+       lag(x, -2147483648) over w as respect_nulls,
+       lag(x, -2147483648) ignore nulls over w as ignore_nulls
+from (values (1), (2)) as t(x)
+window w as (order by x);
+--error 42809
+SELECT abs(1) IGNORE NULLS;
+--error 42809
+SELECT count(*) RESPECT NULLS OVER ();
+--error 0A000
+SELECT row_number() IGNORE NULLS OVER ();
