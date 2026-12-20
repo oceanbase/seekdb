@@ -396,7 +396,20 @@ impl Labels {
                     .projection
                     .iter()
                     .map(|item| {
-                        resolver.plan_term(None, q, &item.expression, false).ok()
+                        let expr = &item.expression;
+                        // A set branch resolves unknown strings against its peers.
+                        // Display the converted constant, including normalized digits.
+                        if matches!(expr, query::Expr::Literal(l) if l.form == query::LiteralForm::Text) {
+                            return resolver.plan_term(None,q,expr,false).ok().map(|s| format!("{s}::text"));
+                        }
+                        if let query::Expr::Call { function: query::Function::Cast | query::Function::CatalogCast { .. },
+                            operands, return_type, .. } = expr {
+                            if return_type.is_signed_integer() && matches!(operands.as_ref(),
+                                [query::Expr::Literal(l)] if l.form == query::LiteralForm::Text) {
+                                if let Some(value) = super::quantified::literal(expr) { return Some(value); }
+                            }
+                        }
+                        resolver.plan_term(None, q, expr, false).ok()
                     })
                     .collect::<Option<_>>()?;
                 (Source::Result, targets, Vec::new())

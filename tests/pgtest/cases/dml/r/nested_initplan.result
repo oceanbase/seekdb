@@ -1,0 +1,68 @@
+QUERY PLAN
+Append
+  ->  Result
+        Output: '42'::text
+  ->  Result
+        Output: '43'::text
+QUERY PLAN
+Append
+  ->  Result
+        Output: 42
+  ->  Result
+        Output: 43
+QUERY PLAN
+Append
+  ->  Result
+        Output: 'foo''s'::text, 3, '-8'::integer, 'x'::text
+  ->  Result
+        Output: NULL::text, 4, 1, 'y'::text
+QUERY PLAN
+Append
+  ->  Result
+        Output: '7'::bigint
+  ->  Result
+        Output: '2'::bigint
+QUERY PLAN
+Append
+  ->  Result
+        Output: '-5'::smallint
+  ->  Result
+        Output: '2'::smallint
+QUERY PLAN
+Result
+  Output: (ALL (1 = (SubPlan all_1).col1))
+  SubPlan all_1
+    ->  Materialize
+          Output: ((InitPlan expr_1).col1)
+          InitPlan expr_1
+            ->  Result
+                  Output: 1
+          ->  Result
+                Output: (InitPlan expr_1).col1
+QUERY PLAN
+Result
+  Output: (ALL (7 <> (SubPlan all_1).col1))
+  SubPlan all_1
+    ->  Materialize
+          Output: ((InitPlan expr_1).col1)
+          InitPlan expr_1
+            ->  Result
+                  Output: 4
+          ->  Result
+                Output: (InitPlan expr_1).col1
+?column?
+t
+k	yes
+2	t
+4	t
+6	t
+currval
+1
+k	yes
+2	t
+4	t
+6	t
+k	yes
+2	t
+4	t
+6	t

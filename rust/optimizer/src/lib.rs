@@ -638,7 +638,12 @@ fn plan_probes<'sql>(
             col.expression.contains_aggregate() || matches!(col.expression, Expr::Window(_)))) {
             return Err(Unsupported);
         }
-        let independent = (child.subqueries.is_empty() || policy.is_some()) && independent_probe(&child, 0);
+        // An uncorrelated array of independent scalar results can be
+        // materialized once, just like one without nested probes.
+        let cache_array = kind == SubqueryKind::Array
+            && child.subqueries.iter().all(|q| independent_probe(q, 0));
+        let independent = (child.subqueries.is_empty() || policy.is_some() || cache_array)
+            && independent_probe(&child, 0);
         let nested = probe_kinds(&mut child);
         let children = plan_probes(&mut child, nested, Default::default())?;
         let order = std::mem::take(&mut child.order);

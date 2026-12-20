@@ -20,11 +20,12 @@ use sql_types::Oid;
 
 pub(in crate::session::explain) struct Labels {
     subject: String,
+    init: Option<query::Comparison>,
     rows: Vec<String>,
     verbose: bool,
 }
 
-fn literal(expr: &Expr) -> Option<String> {
+pub(super) fn literal(expr: &Expr) -> Option<String> {
     let value = select::constant_value(expr)?;
     let ty = expr.sql_type()?;
     if ty.record_fields().is_some() {
@@ -37,7 +38,7 @@ fn literal(expr: &Expr) -> Option<String> {
         return Some(format!("NULL::{}", oid.display_name()));
     }
     let raw = scalar::type_output(&value, oid).ok()?;
-    Some(if oid == Oid::INT4 {
+    Some(if oid == Oid::INT4 && !raw.starts_with('-') {
         raw
     } else {
         format!("'{}'::{}", raw.replace('\'', "''"), oid.display_name())
@@ -75,16 +76,22 @@ impl Labels {
         let Predicate::Compare {
             left,
             operator,
-            right: Expr::Quantified { any: true, .. },
+            right: Expr::Quantified { any, .. },
             ..
         } = p.as_ref()
         else {
             return None;
         };
-        if codegen::key_comparison(*operator) != Some(query::Comparison::Eq) {
-            return None;
-        }
+        let op = codegen::key_comparison(*operator)?;
         let subject = literal(left)?;
+        if !any {
+            let [inner] = child.subqueries.as_slice() else { return None };
+            let [target] = child.projection.as_slice() else { return None };
+            if !child.relations.is_empty() || !child.filter.is_empty() || child.set.is_some()
+                || !matches!(target.expression, Expr::Subquery { kind:query::SubqueryKind::Scalar,.. }) { return None; }
+            return Some(Self { subject, init: Some(op), rows: vec![singleton(inner)?], verbose });
+        }
+        if op != query::Comparison::Eq { return None; }
         let rows = match child.set.as_deref() {
             Some(query::SetOperation {
                 operator: sql_types::query::SetOperator::UnionAll,
@@ -98,6 +105,7 @@ impl Labels {
         };
         Some(Self {
             subject,
+            init: None,
             rows,
             verbose,
         })
@@ -112,6 +120,9 @@ impl Labels {
         };
         if !matches!(outer.as_ref(), Node::OneRow) {
             return None;
+        }
+        if let Some(op) = self.init {
+            return self.render_init(probe, op);
         }
         let (hashed, materialize) = match &probe.kind {
             plan::ProbeKind::Array(_) if probe.independent => {
@@ -438,5 +449,41 @@ impl RowFilter {
             "    ->  Materialize".into(),
             format!("          ->  {}", self.inner.path(access, input, false)?),
         ])
+    }
+}
+
+impl Labels {
+    fn render_init(self, probe: &plan::ScalarProbe<BindingId, catalog::Oid>, op: query::Comparison) -> Option<Vec<String>> {
+        if !probe.independent || !matches!(probe.kind, plan::ProbeKind::Array(_)) {
+            return None;
+        }
+        let Node::Projection { input, .. } = &probe.input else { return None };
+        let Node::ScalarApply { outer, probes } = input.as_ref() else { return None };
+        let [scalar] = probes.as_slice() else { return None };
+        let Node::Projection { input, .. } = &scalar.input else { return None };
+        let one = |node: &Node| matches!(node, Node::OneRow)
+            || matches!(node, Node::BindOuter { input } if matches!(**input, Node::OneRow));
+        if !scalar.independent || !matches!(scalar.kind, plan::ProbeKind::Scalar)
+            || !one(input) || !one(outer) {
+            return None;
+        }
+        let [value] = self.rows.as_slice() else { return None };
+        let mut lines = vec!["Result".into()];
+        if self.verbose {
+            lines.push(format!("  Output: (ALL ({} {} (SubPlan all_1).col1))", self.subject, op.symbol()));
+        }
+        lines.extend(["  SubPlan all_1".into(), "    ->  Materialize".into()]);
+        if self.verbose {
+            lines.push("          Output: ((InitPlan expr_1).col1)".into());
+        }
+        lines.extend(["          InitPlan expr_1".into(), "            ->  Result".into()]);
+        if self.verbose {
+            lines.push(format!("                  Output: {value}"));
+        }
+        lines.push("          ->  Result".into());
+        if self.verbose {
+            lines.push("                Output: (InitPlan expr_1).col1".into());
+        }
+        Some(lines)
     }
 }
