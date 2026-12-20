@@ -537,6 +537,12 @@ impl Node {
         Self::optional(value.map(|value| Self::new(Kind::Where, vec![value])))
     }
 
+    pub fn update_assignments(&self) -> impl Iterator<Item = (&Self, &Self)> {
+        self.children.iter().filter(|l| l.kind == Kind::AssignList)
+            .flat_map(|l| &l.children)
+            .map(|item| (crate::query::assignment_target(item), crate::query::assignment_value(item)))
+    }
+
     pub fn joined_write_target(&self) -> Option<crate::query::NamedTable<'_>> {
         if !matches!(self.kind, Kind::Update | Kind::Delete) || !self.children.iter().any(|n|
             n.kind == Kind::WriteSources || matches!(n.kind, Kind::AssignList | Kind::Where) && n.contains_subquery())
@@ -574,11 +580,40 @@ impl Node {
             });
         }
         let mut assignments = Vec::new();
-        let values = self.children.iter().find(|n| n.kind == Kind::AssignList);
-        for (i, assignment) in values.into_iter().flat_map(|n| &n.children).enumerate() {
-            let [column, value] = assignment.children.as_slice() else { return None };
-            read.projection.push(Self::projection(value.copy_subtree(), None));
-            assignments.push(Self::new(Kind::Assignment, vec![column.copy_subtree(), parameter(i + keys.len())]));
+        let mut slot = keys.len();
+        for (column, value) in self.update_assignments() {
+            if let Some(columns) = column.row_expression() {
+                if value.kind == Kind::Select {
+                    // One scalar subquery delivers a nullable row. Project
+                    // it once, then read fields from that single input slot.
+                    let mut query = value.copy_subtree();
+                    let list = query.children.iter_mut().find(|n| n.kind == Kind::ProjectList)?;
+                    let fields = list.children.iter()
+                        .map(|item| crate::query::projection_expression(item).copy_subtree()).collect();
+                    list.children = vec![Self::projection(Self::new(Kind::ExprList, fields), None)];
+                    read.projection.push(Self::projection(query, None));
+                    for (i, target) in columns.iter().enumerate() {
+                        let name = Self::new(Kind::Ident, vec![]).text(format!("f{}", i + 1));
+                        let field = Self::new(Kind::FieldSelect, vec![parameter(slot), name]);
+                        assignments.push(Self::new(Kind::Assignment, vec![target.copy_subtree(), field]));
+                    }
+                    slot += 1;
+                } else {
+                    for field in value.row_expression()? {
+                        read.projection.push(Self::projection(field.copy_subtree(), None));
+                    }
+                    for target in columns {
+                        assignments.push(Self::new(Kind::Assignment, vec![target.copy_subtree(), parameter(slot)]));
+                        slot += 1;
+                    }
+                }
+            } else if value.kind == Kind::Default {
+                assignments.push(Self::new(Kind::Assignment, vec![column.copy_subtree(), value.copy_subtree()]));
+            } else {
+                read.projection.push(Self::projection(value.copy_subtree(), None));
+                assignments.push(Self::new(Kind::Assignment, vec![column.copy_subtree(), parameter(slot)]));
+                slot += 1;
+            }
         }
         let target = self.children.iter().find(|n| n.kind == Kind::FromList)?;
         let sources = self.children.iter().find(|n| n.kind == Kind::WriteSources);

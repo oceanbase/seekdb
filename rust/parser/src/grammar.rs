@@ -2072,14 +2072,29 @@ peg::parser! {
         rule assignment() -> Node = target:(array_target() / column()) "=" _ value:expr_or_default() {
             Node::new(Kind::Assignment, vec![target, value])
         }
+        rule assignment_source() -> Node
+            = start:position!() "(" _ query:select(0) ")" end:position!() _ {?
+                query.expression(start, end)
+            }
+            / start:position!() explicit:kw("row")? "(" _
+              fields:((star() / expr_or_default()) ++ ("," _)) ")" end:position!() _ {?
+                if fields.len() == 1 && explicit.is_none() {
+                    return Ok(fields.into_iter().next().unwrap());
+                }
+                Node::new(Kind::ExprList, fields).expression(start, end)
+            }
+            / expr(0)
         rule assignment_group() -> Vec<Node>
             = enabled(mode.postgres) "(" _ targets:((array_target() / column()) ++ ("," _)) ")" _ "=" _
-              explicit:kw("row")? "(" _ values:(expr_or_default() ++ ("," _)) ")" _ {?
-                if targets.len() != values.len() || (values.len() == 1 && explicit.is_none()) {
-                    return Err("assignment row");
+              source:assignment_source() {
+                if source.kind == Kind::ExprList && source.children.len() == targets.len()
+                    && !source.children.iter().any(|v| v.wildcard_path().is_some())
+                {
+                    targets.into_iter().zip(source.into_children()).map(|(column, value)|
+                        Node::new(Kind::Assignment, vec![column, value])).collect()
+                } else {
+                    vec![Node::new(Kind::Assignment, vec![Node::new(Kind::ExprList, targets), source])]
                 }
-                Ok(targets.into_iter().zip(values).map(|(column, value)|
-                    Node::new(Kind::Assignment, vec![column, value])).collect())
             }
             / item:assignment() { vec![item] }
         rule assignments() -> Vec<Node> = groups:(assignment_group() ++ ("," _)) {

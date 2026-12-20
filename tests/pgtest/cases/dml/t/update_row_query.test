@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE TABLE pair(k int,a int,b text);
+CREATE TABLE lookup(k int,a int,b text);
+INSERT INTO pair VALUES (1,2,'first'),(2,3,'second');
+INSERT INTO lookup VALUES (1,42,'from one');
+UPDATE pair p SET (a,b)=(SELECT s.a,s.b FROM lookup s WHERE s.k=p.k) RETURNING p.*;
+UPDATE pair p SET (a,b)=(SELECT 44,'foo') WHERE p.k=1 RETURNING p.*;
+--error 21000
+UPDATE pair SET (a,b)=(SELECT a,b FROM pair);
+UPDATE pair SET (a,b)=ROW(v.*) FROM (VALUES(7,'bar')) v(i,j) WHERE k=2;
+--error 0A000
+UPDATE pair SET (a,b)=(v.*) FROM (VALUES(7,'bar')) v(i,j);
+--error 42804
+UPDATE pair SET a=v.* FROM (VALUES(7,'bar')) v(i,j);
+--error 42601
+UPDATE pair SET (a,b)=(SELECT 1);
+SELECT * FROM pair ORDER BY k;
+DROP TABLE pair,lookup;
+create sequence counts;
+create table traces (id int, k bigint, n bigint);
+insert into traces(id) values(1),(2);
+update traces set (k,n)=(select nextval('counts'),nextval('counts')) returning *;
+select currval('counts');
+update traces t set (k,n)=(select t.id+nextval('counts'),t.id+nextval('counts')) returning *;
+select currval('counts');
+drop table traces;
+drop sequence counts;

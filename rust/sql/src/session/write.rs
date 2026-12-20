@@ -401,6 +401,9 @@ impl WritePlan {
             return Self::joined(access, write, types, target, None, capture);
         }
         if write.node.insert_select().is_none() {
+            if write.node.kind() == parser::NodeKind::Update {
+                validate_assignment_sources(write.node)?;
+            }
             let target = binding::write_target(write.node).ok_or_else(sql_error::unsupported)?;
             let mut family = Vec::new();
             let table = access.write_target((&target.source).into(), &target.kind, Some(&mut family))
@@ -485,12 +488,28 @@ impl WritePlan {
             parser::NodeKind::Update => crate::WriteKind::Update,
             _ => return Err(sql_error::unsupported()),
         };
+        validate_assignment_sources(write.node)?;
         let command = if write.node.is_merge_action() { crate::write::ViewCommand::Merge }
             else { crate::write::ViewCommand::Joined };
         let mut family = Vec::new();
         let mut table = access.joined_target((&target).into(), &kind, command, &mut family)
             .map_err(|err| crate::write::locate_target(target, err))?;
         if target.only && table.views.is_empty() { family.clear(); }
+        for (column, value) in write.node.update_assignments() {
+            if value.wildcard_path().is_some() {
+                let Some([name]) = column.column_path() else { continue };
+                let Some(field) = table.catalog.columns.iter().find(|c| c.name == name.as_text()) else { continue };
+                let ty = field.column_type.sql_type.base_type();
+                if !ty.is_composite() {
+                    let label = access.resolver()?.format_type(ty.oid(), None)?;
+                    let mut error = sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
+                        format!(r#"column "{}" is of type {label} but expression is of type record"#,
+                            String::from_utf8_lossy(name.as_text())));
+                    error.hint = Some("You will need to rewrite or cast the expression.".into());
+                    return Err(error.at_offset(value.span().start).into());
+                }
+            }
+        }
         let relation;
         let (key, nulls_not_distinct, locator) = match &table.handle {
             ModifyTarget::View(_) => (vec![], false, None),
@@ -713,6 +732,28 @@ impl WritePlan {
         }
         Ok(changed)
     }
+}
+
+fn validate_assignment_sources(node: &parser::Node) -> error::Result<()> {
+    use sql_error::{Diagnostic, SqlState};
+    for (target, value) in node.update_assignments() {
+        let Some(fields) = target.row_expression() else { continue };
+        let width = if let Some(query) = value.as_query() {
+            query.projections().len()
+        } else if let Some(items) = value.row_expression() {
+            if items.iter().any(|v| v.wildcard_path().is_some()) { continue; }
+            items.len()
+        } else {
+            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                "source for a multiple-column UPDATE item must be a sub-SELECT or ROW() expression")
+                .at_offset(value.span().start).into());
+        };
+        if fields.len() != width {
+            return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                "number of columns does not match number of values").at_offset(value.span().start).into());
+        }
+    }
+    Ok(())
 }
 
 fn duplicate_merge_target() -> error::Error {
