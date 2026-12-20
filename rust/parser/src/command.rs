@@ -93,6 +93,10 @@ pub struct SessionKillSyntax<'a> {
 }
 
 impl Node {
+    pub fn is_start_transaction(&self) -> bool {
+        self.kind == Kind::Begin && self.value == 1
+    }
+
     pub fn begin_settings(&self) -> Option<TransactionSetting> {
         if self.kind != Kind::Begin { return None; }
         let [option] = self.children.as_slice() else { return None };
@@ -103,7 +107,7 @@ impl Node {
             Kind::ReadWrite => TransactionAccess::ReadWrite,
             _ => return None,
         };
-        Some(TransactionSetting { scope, access, isolation: TransactionIsolation::Default })
+        Some(TransactionSetting { scope, access, isolation: TransactionIsolation::Default, deferrable: None })
     }
 
     pub fn constraint_settings(&self) -> Option<(&[Node], bool)> {
@@ -143,6 +147,7 @@ fn transaction_modes(scope: VariableScope, options: &Node) -> TransactionSetting
     let characteristics = &options.children;
     TransactionSetting {
         scope,
+        deferrable: characteristics.get(2).filter(|node| node.kind != Kind::Missing).map(|node| node.value != 0),
         access: if characteristics[0].kind == Kind::Missing {
             TransactionAccess::Default
         } else if characteristics[0].value == 2 {

@@ -31,6 +31,7 @@ pub(crate) struct SyntaxError {
 #[derive(Clone, Copy)]
 pub(crate) enum TransactionCommand {
     Begin(Option<parser::TransactionSetting>),
+    Start(Option<parser::TransactionSetting>),
     Commit,
     Rollback,
     Chain { commit: bool },
@@ -253,6 +254,9 @@ impl ParsedStatement<'_> {
             ParsedSyntax::Transaction(command) => return Ok(Statement::Transaction(*command)),
             ParsedSyntax::Sql(parsed) => parsed.root(),
         };
+        if node.is_start_transaction() {
+            return Ok(Statement::Transaction(TransactionCommand::Start(node.begin_settings())));
+        }
         if let Some(settings) = node.begin_settings() {
             return Ok(Statement::Transaction(TransactionCommand::Begin(Some(settings))));
         }

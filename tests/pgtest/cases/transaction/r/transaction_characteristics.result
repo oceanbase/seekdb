@@ -1,0 +1,26 @@
+transaction_deferrable
+off
+transaction_deferrable
+off
+transaction_isolation
+repeatable read
+transaction_deferrable
+off
+transaction_isolation
+repeatable read
+transaction_deferrable
+on
+transaction_isolation
+serializable
+transaction_read_only
+on
+transaction_deferrable
+on
+transaction_deferrable
+on
+transaction_deferrable
+on
+transaction_deferrable
+off
+fixed
+1

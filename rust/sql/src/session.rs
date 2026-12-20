@@ -255,6 +255,7 @@ pub struct Session {
 
 #[derive(Clone, Copy, Default)]
 struct TransactionOverrides {
+    deferrable: Option<bool>,
     isolation: Option<Isolation>,
     read_only: Option<bool>,
 }
@@ -768,10 +769,11 @@ impl Session {
                 self.failed_mode = None;
                 let (command, tag) = match command {
                     TransactionCommand::Begin(_) => (command, "BEGIN"),
+                    TransactionCommand::Start(_) => (command, "START TRANSACTION"),
                     TransactionCommand::Commit if !failed_transaction => (command, "COMMIT"),
                     _ => (TransactionCommand::Rollback, "ROLLBACK"),
                 };
-                if !failed_transaction && self.active.is_none() && !matches!(command, TransactionCommand::Begin(_)) {
+                if !failed_transaction && self.active.is_none() && !matches!(command, TransactionCommand::Begin(_) | TransactionCommand::Start(_)) {
                     self.notices.borrow_mut().push(Notice::new("WARNING", sql_error::SqlState::NO_ACTIVE_SQL_TRANSACTION,
                         "there is no transaction in progress".into()));
                 }
@@ -852,7 +854,12 @@ impl Session {
                 } else if let Some(name) = Self::custom_name(name)? {
                     self.settings.assign_custom(name, "", false, self.active.is_some());
                 } else {
-                    self.apply_setting(Self::session_key(name)?, None, false)?;
+                    let key = Self::session_key(name)?;
+                    if matches!(key, Key::TransactionIsolation | Key::TransactionReadOnly | Key::TransactionDeferrable) {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                            format!(r#"parameter "{}" cannot be reset"#, key.name())).into());
+                    }
+                    self.apply_setting(key, None, false)?;
                 }
                 Ok(Reply::Command("RESET", None))
             }
@@ -1320,7 +1327,11 @@ impl Session {
             self.transaction(TransactionCommand::Commit)?;
         }
         match key {
-            // These two names describe only the current transaction. Future
+            Key::TransactionDeferrable => {
+                let Setting::Bool(value) = value else { unreachable!() };
+                return self.set_deferrable(value);
+            }
+            // These names describe only the current transaction. Future
             // transactions use the corresponding default_transaction_* keys.
             Key::TransactionIsolation => {
                 let Setting::Isolation(level) = value else { unreachable!() };
@@ -1482,6 +1493,21 @@ impl Session {
         self.activity.constraints.validate_selected(self, &self.instance, tx, self.search_path(), selected.as_ref(), false)
     }
 
+    fn set_deferrable(&mut self, value: bool) -> error::Result<()> {
+        if self.active.is_none() { return Ok(()); }
+        let error = if self.settings.last_savepoint().is_some() {
+            Some("cannot be called within a subtransaction")
+        } else if self.mode_fixed {
+            Some("must be called before any query")
+        } else { None };
+        if let Some(error) = error {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::ACTIVE_SQL_TRANSACTION,
+                format!("SET TRANSACTION [NOT] DEFERRABLE {error}")).into());
+        }
+        self.settings.assign(Key::TransactionDeferrable, Some(Setting::Bool(value)), true, true);
+        Ok(())
+    }
+
     fn set_transaction(&mut self, settings: TransactionSetting) -> error::Result<()> {
         let read_only = match settings.access {
             TransactionAccess::Default => None,
@@ -1497,6 +1523,9 @@ impl Session {
         };
         match settings.scope {
             VariableScope::Session => {
+                if let Some(value) = settings.deferrable {
+                    self.apply_setting(Key::DefaultDeferrable, Some(Setting::Bool(value)), false)?;
+                }
                 if let Some(isolation) = isolation {
                     self.apply_setting(Key::DefaultIsolation, Some(Setting::Isolation(config_isolation(isolation))), false)?;
                 }
@@ -1505,10 +1534,14 @@ impl Session {
                 }
             }
             VariableScope::Default if self.active.is_none() => {
+                self.next.deferrable = settings.deferrable.or(self.next.deferrable);
                 self.next.isolation = isolation.or(self.next.isolation);
                 self.next.read_only = read_only.or(self.next.read_only);
             }
-            VariableScope::Default => return self.set_active_mode(isolation, read_only),
+            VariableScope::Default => {
+                if let Some(value) = settings.deferrable { self.set_deferrable(value)?; }
+                return self.set_active_mode(isolation, read_only);
+            }
             VariableScope::Global => {
                 let mut changes = Vec::new();
                 if let Some(isolation) = isolation {
@@ -1524,12 +1557,17 @@ impl Session {
     }
 
     fn transaction_mode(&self, tx: &Transaction) -> TransactionOverrides {
-        TransactionOverrides { isolation: Some(tx.isolation()), read_only: Some(tx.is_read_only()) }
+        TransactionOverrides {
+            isolation: Some(tx.isolation()), read_only: Some(tx.is_read_only()),
+            deferrable: Some(self.settings.boolean(Key::TransactionDeferrable)),
+        }
     }
 
     fn begin(&mut self) -> error::Result<()> {
+        let deferrable = self.next.deferrable.unwrap_or_else(|| self.settings.boolean(Key::TransactionDeferrable));
         self.active = Some(self.begin_transaction(true)?);
         self.mode_fixed = false;
+        self.set_deferrable(deferrable)?;
         Ok(())
     }
 
@@ -1607,7 +1645,7 @@ impl Session {
     }
 
     fn transaction(&mut self, command: TransactionCommand) -> error::Result<()> {
-        if let TransactionCommand::Begin(settings) = command {
+        if let TransactionCommand::Begin(settings) | TransactionCommand::Start(settings) = command {
             if self.active.is_some() {
                 return Ok(());
             }

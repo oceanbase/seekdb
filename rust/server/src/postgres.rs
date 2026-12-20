@@ -561,7 +561,7 @@ fn response(reply: Reply) -> Response {
     };
     let tag = Tag::new(command);
     match (command, rows) {
-        ("BEGIN", _) => Response::TransactionStart(tag),
+        ("BEGIN" | "START TRANSACTION", _) => Response::TransactionStart(tag),
         // PostgreSQL reports ROLLBACK for both forms. A savepoint rollback
         // keeps the transaction open for the next ReadyForQuery message.
         ("ROLLBACK TO", _) => Response::TransactionStart(Tag::new("ROLLBACK")),

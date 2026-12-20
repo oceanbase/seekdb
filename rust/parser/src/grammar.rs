@@ -2242,9 +2242,11 @@ peg::parser! {
             / kw("rollback") kw("work")? kw("to") kw("savepoint")? name:ident() {
                 Node::new(Kind::RollbackSavepoint,vec![]).text(name.text).at(name.start,name.end)
             }
-            / options:(enabled(mode.postgres) (kw("begin") (kw("work") / kw("transaction"))? / kw("start") kw("transaction"))
-                    settings:transaction_characteristics()? { settings.into_iter().collect() }
-                / kw("begin") kw("work")? { vec![] } / kw("start") kw("transaction") options:transaction_options()? { options.unwrap_or_default() }) {
+            / enabled(mode.postgres) start:(kw("begin") (kw("work") / kw("transaction"))? { 0 }
+                / kw("start") kw("transaction") { 1 }) settings:transaction_characteristics()? {
+                Node::new(Kind::Begin, settings.into_iter().collect()).value(start)
+            }
+            / options:(kw("begin") kw("work")? { vec![] } / kw("start") kw("transaction") options:transaction_options()? { options.unwrap_or_default() }) {
                 Node::new(Kind::Begin,options)
             }
             / (kw("commit") / enabled(mode.postgres) kw("end"))
@@ -4306,8 +4308,19 @@ peg::parser! {
         }
         rule transaction_option_separator()
             = "," _ / enabled(mode.postgres)
+        rule pg_transaction_mode() -> (usize, Node)
+            = access:read_access() {
+                (0, Node::new(Kind::HiddenInt,vec![]).value(if access.kind==Kind::ReadOnly { 2 } else { 4 }))
+            }
+            / isolation:isolation_level() { (1, isolation) }
+            / no:kw("not")? kw("deferrable") { (2, Node::new(Kind::HiddenInt,vec![]).value(u64::from(no.is_none()))) }
         rule transaction_characteristics() -> Node
-            = access:read_access() isolation:(transaction_option_separator() value:isolation_level() { value })? {
+            = enabled(mode.postgres) options:(pg_transaction_mode() ++ transaction_option_separator()) {
+                let mut modes = vec![Node::missing(), Node::missing(), Node::missing()];
+                for (slot, value) in options { modes[slot] = value; }
+                Node::new(Kind::TransactionCharacteristics, modes)
+            }
+            / access:read_access() isolation:(transaction_option_separator() value:isolation_level() { value })? {
                 let access=if access.kind==Kind::ReadOnly { 2 } else { 4 };
                 Node::new(Kind::TransactionCharacteristics,vec![Node::new(Kind::HiddenInt,vec![]).value(access),Node::optional(isolation)])
             }

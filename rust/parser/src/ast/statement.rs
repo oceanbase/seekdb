@@ -361,6 +361,7 @@ pub enum TransactionIsolation {
 
 #[derive(Clone, Copy)]
 pub struct TransactionSetting {
+    pub deferrable: Option<bool>,
     pub scope: VariableScope,
     pub access: TransactionAccess,
     pub isolation: TransactionIsolation,
