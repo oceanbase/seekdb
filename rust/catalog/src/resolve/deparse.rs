@@ -1750,6 +1750,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                                 };
                                 format!("({left} {op} {right})")
                             }
+                            [a, b] if self.show_operators && matches!(p.oid,
+                                procedure::JSONB_OBJECT_FIELD | procedure::JSONB_OBJECT_FIELD_TEXT) => {
+                                format!("({} {op} {})", self.infix_operand(a, &op, false)?, self.sql_argument(b)?)
+                            }
                             [a, b] => format!("({} {op} {})", self.infix_operand(a, &op, false)?, self.infix_operand(b, &op, true)?),
                             _ => return Err(Error::InvalidCatalog),
                         }

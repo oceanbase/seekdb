@@ -381,6 +381,8 @@ impl<'s, 'p> Resolver<'s, 'p> {
         let class = self.reader.require::<OperatorClass>(oid)?;
         let access = if oid == crate::opclass::JSONB_PATH_OPS {
             crate::IndexAccess::GinPath
+        } else if oid == crate::opclass::JSONB_OPS {
+            crate::IndexAccess::GinJsonb
         } else if class.is_trigram() {
             crate::IndexAccess::GinTrigram(oid)
         } else {

@@ -148,11 +148,13 @@ impl crate::IndexAccess {
                 return Err(Error::UnsupportedConstraint);
             }
             Self::GinIntArray => crate::opclass::ARRAY_OPS,
+            Self::GinJsonb => crate::opclass::JSONB_OPS,
             Self::GinPath => crate::opclass::JSONB_PATH_OPS,
             Self::GinTrigram(id) => id,
             _ => return reader.index_classes(self.oid(), keys),
         };
-        if keys.len() != 1 || keys[0].atttypid != Oid::INT4 {
+        let key_type = if self == Self::GinJsonb { Oid::TEXT } else { Oid::INT4 };
+        if keys.len() != 1 || keys[0].atttypid != key_type {
             return Err(Error::InvalidCatalog);
         }
         Ok(crate::records::argument_vector(&[class]))
@@ -345,6 +347,8 @@ impl Reader<'_> {
         let class = self.require::<OperatorClass>(entry.single_class()?)?;
         if class.oid == crate::opclass::JSONB_PATH_OPS {
             Ok(crate::IndexAccess::GinPath)
+        } else if class.oid == crate::opclass::JSONB_OPS {
+            Ok(crate::IndexAccess::GinJsonb)
         } else if class.oid == crate::opclass::ARRAY_OPS {
             Ok(if entry.indexprs.is_some() {
                 crate::IndexAccess::GinRecordArray
@@ -439,7 +443,9 @@ impl Reader<'_> {
         rel: Oid,
         parts: &[IndexPart],
     ) -> Result<Vec<Attribute>> {
-        attributes(self, id, self.require::<Class>(id)?.relam, parts, &self.attributes(rel)?)
+        let method = self.require::<Class>(id)?.relam;
+        let access = self.index_access(method, &self.require::<IndexEntry>(id)?)?;
+        attributes(self, id, access, parts, &self.attributes(rel)?)
     }
 }
 
@@ -481,7 +487,8 @@ pub(crate) fn distinct_index_field(names: &mut std::collections::BTreeSet<String
     name
 }
 
-fn attributes(reader: Reader<'_>, id: Oid, method: Oid, parts: &[IndexPart], columns: &[Attribute]) -> Result<Vec<Attribute>> {
+fn attributes(reader: Reader<'_>, id: Oid, access: crate::IndexAccess, parts: &[IndexPart], columns: &[Attribute]) -> Result<Vec<Attribute>> {
+    let method = access.oid();
     let mut names = std::collections::BTreeSet::new();
     parts
         .iter()
@@ -530,8 +537,11 @@ fn attributes(reader: Reader<'_>, id: Oid, method: Oid, parts: &[IndexPart], col
                 attr = Attribute::computed(id, slot, &attr.attname, Oid::INT4.sql_type())?;
             }
             if method == crate::opclass::GIN && attr.atttypid < Oid(FIRST) {
-                let key = crate::opclass::index_key_type(method, attr.atttypid)
-                    .ok_or(Error::UnsupportedConstraint)?;
+                let key = if access == crate::IndexAccess::GinJsonb && attr.atttypid == Oid::JSONB {
+                    Oid::TEXT
+                } else {
+                    crate::opclass::index_key_type(method, attr.atttypid).ok_or(Error::UnsupportedConstraint)?
+                };
                 attr.atttypid = key;
                 attr.attlen = key.len_bytes().into();
                 attr.attstorage = key.storage().into();
@@ -718,7 +728,8 @@ impl Writer<'_> {
             .collect::<Result<Vec<_>>>()?;
         let old = self.read.attributes(entry.indexrelid)?;
         let method = self.read.require::<Class>(entry.indexrelid)?.relam;
-        let mut next = attributes(self.read, entry.indexrelid, method, parts, &columns)?;
+        let access = self.read.index_access(method, entry)?;
+        let mut next = attributes(self.read, entry.indexrelid, access, parts, &columns)?;
         if old.len() != next.len() {
             return Err(Error::InvalidCatalog);
         }
@@ -807,7 +818,7 @@ impl Writer<'_> {
             self.link_index(&mut class, rel, parent)?;
         }
         self.insert(&class)?;
-        let attrs = attributes(self.read, id, class.relam, index.parts, &columns)?;
+        let attrs = attributes(self.read, id, index.access, index.parts, &columns)?;
         for attr in &attrs {
             self.insert(attr)?;
         }

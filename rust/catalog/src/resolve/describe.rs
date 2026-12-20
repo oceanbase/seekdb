@@ -811,13 +811,16 @@ impl Resolver<'_, '_> {
                 .and_then(|n| keys.get(n));
             return Ok(Some(key.cloned().unwrap_or_default()));
         }
+        let class = self.reader.require::<Class>(oid)?;
         for (key, part) in keys.iter_mut().zip(self.reader.index_parts(&index)?.parts) {
             if let Some(options) = part.options() {
                 if let Some(oid) = options.collation {
                     key.push_str(" COLLATE ");
                     key.push_str(&identifier(&self.collation_name(oid)?));
                 }
-                if let Some(oid) = options.opclass {
+                // GIN uses its single catalog class below for both column
+                // and expression keys, including extension operator classes.
+                if let Some(oid) = options.opclass.filter(|_| class.relam != crate::opclass::GIN) {
                     key.push(' ');
                     key.push_str(&self.opclass_label(&self.reader.require::<OperatorClass>(oid)?)?);
                 }
@@ -831,7 +834,6 @@ impl Resolver<'_, '_> {
                 key.push_str(if order.nulls_first { " NULLS FIRST" } else { " NULLS LAST" });
             }
         }
-        let class = self.reader.require::<Class>(oid)?;
         let base = self.reader.require::<Class>(index.indrelid)?;
         let ns = self.reader.require::<Namespace>(base.relnamespace)?;
         let method = self.reader.require::<AccessMethod>(class.relam)?;

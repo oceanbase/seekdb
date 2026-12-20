@@ -148,3 +148,47 @@ pub fn normalize(input: &str) -> Result<String, Error> {
     Ok(if lax { text } else { format!("strict {text}") })
 }
 pub use evaluate::evaluate;
+
+/// Extract a necessary scalar equality for a lossy GIN probe. The document
+/// is only used to build index keys. Neither opclass indexes array positions.
+pub fn required_document(input: &str, exists: bool) -> Option<String> {
+    let (_, expression) = parse_postgres(input.as_bytes()).ok()?;
+    match expression {
+        Expression::Path(path) => path_equality(&path, &[], None),
+        // @? tests whether there is a result, including a false predicate.
+        Expression::Predicate(_) if exists => None,
+        Expression::Predicate(test) => equality(&test, &[]),
+    }
+}
+
+fn equality(test: &Predicate, prefix: &[String]) -> Option<String> {
+    match test {
+        Predicate::And(a, b) => equality(a, prefix).or_else(|| equality(b, prefix)),
+        Predicate::Exists(path, false) => path_equality(path, prefix, None),
+        Predicate::Compare(Comparison::Equal, Operand::Path(path), Operand::Literal(value))
+        | Predicate::Compare(Comparison::Equal, Operand::Literal(value), Operand::Path(path)) => {
+            path_equality(path, prefix, Some(value))
+        }
+        _ => None,
+    }
+}
+
+fn path_equality(path: &SqlPath, prefix: &[String], value: Option<&Literal>) -> Option<String> {
+    let mut keys = match path.root() {
+        PathRoot::Current => prefix.to_vec(),
+        PathRoot::Root => Vec::new(),
+    };
+    for step in path.steps() {
+        match step {
+            Step::Member(key) => keys.push(key.clone()),
+            Step::Array(_) | Step::ArrayWildcard => {}
+            Step::Filter(test) => return equality(test, &keys),
+            _ => return None,
+        }
+    }
+    let mut doc = literal(value?).ok()?;
+    for key in keys.iter().rev() {
+        doc = format!("{{{}:{doc}}}", serde_json::to_string(key).ok()?);
+    }
+    Some(doc)
+}

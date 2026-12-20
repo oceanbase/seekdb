@@ -126,3 +126,31 @@ pub fn path_keys(document: &str) -> Result<Vec<i32>, Error> {
     keys.dedup();
     Ok(keys)
 }
+
+/// Default GIN entries are independent of the path. Object keys and string
+/// values share an entry, so existence probes also find string array members.
+/// The heap recheck disambiguates keys, values and nesting.
+pub fn entries(document: &str) -> Result<Vec<String>, Error> {
+    fn visit(item: &Item<'_>, keys: &mut std::collections::BTreeSet<String>) -> Result<(), Error> {
+        match item {
+            Item::Scalar(text) => {
+                keys.insert((*text).to_owned());
+            }
+            Item::Array(items) => {
+                for value in items {
+                    visit(value, keys)?;
+                }
+            }
+            Item::Object(fields) => {
+                for (key, value) in fields {
+                    keys.insert(serde_json::to_string(key)?);
+                    visit(value, keys)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut keys = std::collections::BTreeSet::new();
+    visit(&Item::parse(serde_json::from_str(document)?, 0)?, &mut keys)?;
+    Ok(keys.into_iter().collect())
+}

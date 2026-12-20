@@ -106,7 +106,7 @@ pub fn lookup<R: RowRead>(
     let signed = || value.as_i64().ok().flatten().ok_or(Error::Unsupported);
     let rows = match encoding {
         IndexEncoding::ExclusionOps(_) | IndexEncoding::IntArray | IndexEncoding::TextPrefix | IndexEncoding::TextRange
-        | IndexEncoding::RecordHash | IndexEncoding::RecordArray | IndexEncoding::JsonbPath | IndexEncoding::Trigram => return Err(Error::Unsupported),
+        | IndexEncoding::RecordHash | IndexEncoding::RecordArray | IndexEncoding::JsonbOps | IndexEncoding::JsonbPath | IndexEncoding::Trigram => return Err(Error::Unsupported),
         IndexEncoding::BigEndianPrefix => {
             let n = signed()?;
             let prefix = n.to_be_bytes();

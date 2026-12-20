@@ -480,22 +480,15 @@ pub(super) fn choose(
             }
         }
     }
-    if let Some(probe) = filter.iter().find_map(path_probe).filter(|_| bitmap) {
+    if bitmap && filter.iter().any(|p| path_probe(p).is_some()) {
         let relation = access.resolve(table)?;
         if !relation.has_descendants() && !relation.is_partitioned() {
-            for index in relation.indexes().iter().filter(|i| !i.partial && i.column == probe.column.0) {
-                if relation.index_target(index.oid)?.encoding != row_store::IndexEncoding::JsonbPath {
-                    continue;
-                }
-                // Any scalar path is necessary for containment. The executor
-                // rechecks the original predicate, including all other paths.
-                // Empty containers have no such bound and need a full scan.
-                let hash = json::postgres::path_keys(&probe.document).ok()
-                    .and_then(|keys| keys.first().copied());
-                if let Some(hash) = hash {
+            for index in relation.indexes().iter().filter(|i| !i.partial) {
+                let encoding = relation.index_target(index.oid)?.encoding;
+                if let Some((_, _, bound)) = jsonb_probe(access.resolver()?, index, encoding, filter)? {
                     return Ok(Some((index.oid, TupleSearch {
                         heap: None,
-                        bound: vec![ScalarValue::integer(hash)],
+                        bound: vec![bound],
                         comparison: Comparison::Eq,
                         bitmap: true,
                     })));
@@ -705,30 +698,84 @@ pub(crate) fn bitmap_probe(predicate: &Predicate) -> Option<BitmapProbe<'_>> {
 }
 
 pub(crate) struct PathProbe<'a> {
-    column: CatalogColumnId,
     pub field: &'a Expr,
     pub document: String,
+    pub operator: &'static str,
+    pub ty: &'static str,
     pub reversed: bool,
 }
 
-pub(crate) fn path_probe(predicate: &Predicate) -> Option<PathProbe<'_>> {
+fn path_probe(predicate: &Predicate) -> Option<PathProbe<'_>> {
     use sql_types::postgres::builtins::procedure;
     let Predicate::Truth(Expr::Call { function: query::Function::Procedure(function), operands, .. }) = predicate else {
         return None;
     };
-    let (field, query, reversed) = match (function.oid, &operands[..]) {
-        (procedure::JSONB_CONTAINS, [field, query]) => (field, query, false),
-        (procedure::JSONB_CONTAINED, [query, field]) => (field, query, true),
+    let [a, b] = &operands[..] else { return None };
+    let (field, query, operator, ty) = match function.oid {
+        procedure::JSONB_CONTAINS => (a, b, "@>", "jsonb"),
+        procedure::JSONB_CONTAINED => (b, a, "@>", "jsonb"),
+        procedure::JSONB_EXISTS => (a, b, "?", "text"),
+        procedure::JSONB_PATH_EXISTS_OPR => (a, b, "@?", "jsonpath"),
+        procedure::JSONB_PATH_MATCH_OPR => (a, b, "@@", "jsonpath"),
         _ => return None,
     };
-    let Expr::Column(ColumnRef::Column(var)) = field else { return None };
-    // Evaluate casts with the same immutable expression evaluator as the
-    // executor. Bound parameters have no constant value at plan time.
     let bytes = crate::select::constant_value(query)?.into_bytes().ok()?;
     Some(PathProbe {
-        column: var.catalog_id()?,
         field,
         document: std::str::from_utf8(&bytes).ok()?.to_owned(),
-        reversed,
+        reversed: function.oid == procedure::JSONB_CONTAINED,
+        operator,
+        ty,
     })
+}
+
+impl PathProbe<'_> {
+    fn bound(&self, encoding: row_store::IndexEncoding) -> Option<ScalarValue> {
+        use row_store::IndexEncoding;
+        let derived;
+        let required = match self.operator {
+            "@?" | "@@" => {
+                derived = json::postgres::jsonpath::required_document(&self.document, self.operator == "@?")?;
+                &derived
+            }
+            "?" if encoding == IndexEncoding::JsonbOps => {
+                return Some(ScalarValue::binary(serde_json::to_vec(&self.document).ok()?.into()));
+            }
+            "@>" => &self.document,
+            _ => return None,
+        };
+        // A single necessary entry bounds the scan. Recheck the full predicate
+        // against the heap tuple to enforce structure and all other clauses.
+        match encoding {
+            IndexEncoding::JsonbPath => json::postgres::path_keys(required).ok()?.into_iter().next().map(ScalarValue::integer),
+            IndexEncoding::JsonbOps => json::postgres::entries(required).ok()?.into_iter().next()
+                .map(|entry| ScalarValue::binary(entry.into_bytes().into())),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn jsonb_probe<'a>(
+    resolver: catalog::Resolver<'_, '_>,
+    index: &catalog::IndexDescriptor,
+    encoding: row_store::IndexEncoding,
+    predicates: &'a [Predicate],
+) -> error::Result<Option<(usize, PathProbe<'a>, ScalarValue)>> {
+    if !matches!(encoding, row_store::IndexEncoding::JsonbPath | row_store::IndexEncoding::JsonbOps) {
+        return Ok(None);
+    }
+    for (slot, predicate) in predicates.iter().enumerate() {
+        let Some(probe) = path_probe(predicate) else { continue };
+        let matches = match probe.field {
+            Expr::Column(ColumnRef::Column(var)) => var.catalog_id() == Some(CatalogColumnId(index.column)),
+            field if index.column == 0 => resolver.index_keys_match(index.oid, &[], std::slice::from_ref(field))?,
+            _ => false,
+        };
+        if matches {
+            if let Some(bound) = probe.bound(encoding) {
+                return Ok(Some((slot, probe, bound)));
+            }
+        }
+    }
+    Ok(None)
 }

@@ -22,6 +22,7 @@ pub(crate) const HASH: Oid = Oid(405);
 pub(crate) const GIN: Oid = Oid(2742);
 pub(crate) const SPGIST_TEXT_OPS: Oid = Oid(10088);
 pub(crate) const ARRAY_OPS: Oid = Oid(10066);
+pub(crate) const JSONB_OPS: Oid = Oid(10092);
 pub(crate) const JSONB_PATH_OPS: Oid = Oid(10093);
 pub(crate) const TRIGRAM_NAME: &str = "gin_trgm_ops";
 pub(crate) const GIST: Oid = Oid(783);
@@ -43,6 +44,7 @@ pub enum IndexAccess {
     SpgistText,
     BrinText,
     GinPath,
+    GinJsonb,
     GinTrigram(Oid),
 }
 
@@ -60,6 +62,7 @@ impl IndexAccess {
             Self::HashScalar(_) => Some(row_store::IndexEncoding::ScalarHash),
             Self::HashRecord => Some(row_store::IndexEncoding::RecordHash),
             Self::GinRecordArray => Some(row_store::IndexEncoding::RecordArray),
+            Self::GinJsonb => Some(row_store::IndexEncoding::JsonbOps),
             Self::GinPath => Some(row_store::IndexEncoding::JsonbPath),
             Self::GinTrigram(_) => Some(row_store::IndexEncoding::Trigram),
             _ => None,
@@ -73,7 +76,7 @@ impl IndexAccess {
             Self::Spgist | Self::SpgistText => SPGIST,
             Self::BrinText => BRIN,
             Self::HashRecord | Self::HashScalar(_) => HASH,
-            Self::GinIntArray | Self::GinRecordArray | Self::GinPath | Self::GinTrigram(_) => GIN,
+            Self::GinIntArray | Self::GinRecordArray | Self::GinPath | Self::GinJsonb | Self::GinTrigram(_) => GIN,
         }
     }
 
@@ -92,6 +95,7 @@ impl IndexAccess {
 
 const FAMILIES: &[(u32, Oid, &str)] = &[
     (2745, GIN, "array_ops"),
+    (4036, GIN, "jsonb_ops"),
     (4037, GIN, "jsonb_path_ops"),
     (2593, GIST, "box_ops"),
     (2595, GIST, "circle_ops"),
@@ -142,6 +146,7 @@ const FAMILIES: &[(u32, Oid, &str)] = &[
 
 const CLASSES: &[(u32, Oid, &str, u32, Oid, bool)] = &[
     (ARRAY_OPS.0, GIN, "array_ops", 2745, Oid::ANYARRAY, true),
+    (JSONB_OPS.0, GIN, "jsonb_ops", 4036, Oid::JSONB, true),
     (JSONB_PATH_OPS.0, GIN, "jsonb_path_ops", 4037, Oid::JSONB, false),
     (10065, GIST, "circle_ops", 2595, Oid::CIRCLE, true),
     (10062, GIST, "box_ops", 2593, Oid::BOX, true),
@@ -278,7 +283,7 @@ pub(crate) fn classes() -> impl Iterator<Item = OperatorClass> {
             opcfamily: Oid(family),
             opcintype: input,
             opcdefault: default.into(),
-            opckeytype: index_key_type(method, input).map_or(Oid::INVALID, std::convert::identity),
+            opckeytype: if Oid(id) == JSONB_OPS { Oid::TEXT } else { index_key_type(method, input).unwrap_or(Oid::INVALID) },
         },
     )
 }

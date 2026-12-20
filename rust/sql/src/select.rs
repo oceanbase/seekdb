@@ -198,6 +198,12 @@ impl SelectColumn {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScanParent {
+    Limit,
+    Aggregate,
+}
+
 pub(crate) struct CompiledQuery<T, I> {
     pub(crate) requires_transaction: bool,
     expanded: bool,
@@ -310,17 +316,30 @@ impl<T, I> CompiledQuery<T, I> {
         }
     }
 
-    pub(crate) fn tuple_scan(&self) -> Option<(&T, &I, &executor::plan::TupleSearch, bool)> {
+    pub(crate) fn tuple_scan(&self) -> Option<(&T, &I, &executor::plan::TupleSearch, Option<ScanParent>)> {
         let mut node = &self.plan.root;
-        let limit = matches!(node, PhysicalNode::Limit { .. });
-        if limit { node = node.unary_input()?; }
+        let mut parent = None;
+        if matches!(node, PhysicalNode::Limit { .. }) {
+            parent = Some(ScanParent::Limit);
+            node = node.unary_input()?;
+        } else {
+            while matches!(node, PhysicalNode::Projection { .. }) {
+                node = node.unary_input()?;
+            }
+            if matches!(node, PhysicalNode::Aggregate { keys, sets, .. }
+                if keys.is_empty() && sets.len() <= 1)
+            {
+                parent = Some(ScanParent::Aggregate);
+                node = node.unary_input()?;
+            }
+        }
         while matches!(node, PhysicalNode::Projection { .. } | PhysicalNode::Filter { .. }) {
             node = node.unary_input()?;
         }
         match node {
             PhysicalNode::Scan { table, access: ScanAccess::Secondary {
                 index, key: executor::plan::IndexSearch::Tuple(key),
-            }} => Some((table, index, key, limit)),
+            }} if parent != Some(ScanParent::Aggregate) || key.bitmap => Some((table, index, key, parent)),
             _ => None,
         }
     }

@@ -248,11 +248,16 @@ impl Session {
             };
             // Class and collation belong to the index key, not the
             // expression tree used for predicate and arbiter matching.
-            let expression_type = if key.plain_name.is_none() && (key.class.is_some() || key.collation.is_some()) {
+            let expression_type = if key.plain_name.is_none() && (key.class.is_some() || key.collation.is_some() || index.method == IndexMethod::Gin) {
                 self.bind_row_expression(
                     name, access.resolver()?, table.metadata(), key.expression, ddl::ExpressionUse::Index,
                 )?.sql_type()
             } else { None };
+            if index.method == IndexMethod::Gin && key.class.is_none()
+                && expression_type.as_ref().and_then(|ty| ty.builtin()) == Some(sql_types::Oid::JSONB)
+            {
+                gin = Some(catalog::IndexAccess::GinJsonb);
+            }
             if let Some(clause) = key.collation {
                 if index.method != IndexMethod::Default {
                     return Err(sql_error::unsupported());
@@ -301,6 +306,7 @@ impl Session {
             _ => None,
         };
         let method = match index.method {
+            IndexMethod::Gin if simple_type == Some(sql_types::Oid::JSONB) => catalog::IndexAccess::GinJsonb,
             IndexMethod::Gin if simple_type == Some(sql_types::Oid::INT4_ARRAY) => catalog::IndexAccess::GinIntArray,
             IndexMethod::Brin if simple_type == Some(sql_types::Oid::TEXT) => catalog::IndexAccess::BrinText,
             IndexMethod::Spgist if simple_type == Some(sql_types::Oid::TEXT) => catalog::IndexAccess::SpgistText,

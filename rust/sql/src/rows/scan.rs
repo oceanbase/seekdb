@@ -521,7 +521,7 @@ impl<'tx> IndexReader for Access<'tx> {
             IndexEncoding::Signed if key.bound.is_empty() =>
                 row_store::tuple_range(index, None, None)?,
             IndexEncoding::TextRange => row_store::tuple_range(index, None, None)?,
-            IndexEncoding::Tuple | IndexEncoding::JsonbPath | IndexEncoding::Trigram
+            IndexEncoding::Tuple | IndexEncoding::JsonbOps | IndexEncoding::JsonbPath | IndexEncoding::Trigram
             | IndexEncoding::IntArray | IndexEncoding::TextPrefix => row_store::tuple_range(index, lower, upper)?,
             _ => return Err(sql_error::invalid_row()),
         };

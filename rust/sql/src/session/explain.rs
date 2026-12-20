@@ -25,6 +25,15 @@ use super::{Access, Oid, Parameters, QueryRows};
 use crate::{select, system_view};
 use query::{Expr, Function, Predicate};
 
+fn scan_prefix(lines: &mut Vec<String>, parent: Option<select::ScanParent>) -> (&'static str, &'static str) {
+    let Some(parent) = parent else { return ("", "  "); };
+    lines.push(match parent {
+        select::ScanParent::Limit => "Limit",
+        select::ScanParent::Aggregate => "Aggregate",
+    }.into());
+    ("  ->  ", "        ")
+}
+
 pub(super) fn columns() -> Vec<crate::SelectColumn> {
     vec![system_view::column(b"QUERY PLAN", Oid::TEXT)]
 }
@@ -100,15 +109,12 @@ pub(super) fn describe(
     };
     if let Some(rendered) = set_plan.or_else(|| page.and_then(|labels| labels.render(access, plan.root()))) {
         lines = rendered;
-    } else if let Some((scan, oid, _, limit)) = ordered_heap {
+    } else if let Some((scan, oid, _, parent)) = ordered_heap {
         let root = access.resolve(scan)?;
         let index = root.indexes().iter().find(|i| i.oid == *oid).ok_or_else(sql_error::invalid_row)?;
         let name = sql_types::postgres::identifier::quote(String::from_utf8(index.name.clone())?);
         let relation = sql_types::postgres::identifier::quote(root.name.clone());
-        let (prefix, indent) = if limit {
-            lines.push("Limit".into());
-            ("  ->  ", "        ")
-        } else { ("", "  ") };
+        let (prefix, indent) = scan_prefix(&mut lines, parent);
         lines.push(format!("{prefix}Index Scan using {name} on {relation}"));
         let terms = terms?;
         if !terms.is_empty() {
@@ -156,7 +162,7 @@ pub(super) fn describe(
         if !residual.is_empty() {
             lines.push(format!("  Filter: {}", residual.join(" AND ")));
         }
-    } else if let Some((scan, index, key, limit)) = plan.tuple_scan() {
+    } else if let Some((scan, index, key, parent)) = plan.tuple_scan() {
         let root = access.resolve(scan)?;
         let binding = access.binding(scan)?;
         let mut leaves = binding.leaves();
@@ -183,10 +189,7 @@ pub(super) fn describe(
             }
             _ => (format!("({})", terms.join(" AND ")), None),
         };
-        let (prefix, indent) = if limit {
-            lines.push("Limit".to_owned());
-            ("  ->  ", "        ")
-        } else { ("", "  ") };
+        let (prefix, indent) = scan_prefix(&mut lines, parent);
         if key.bitmap {
             lines.push(format!("{prefix}Bitmap Heap Scan on {relation}"));
             let mut condition = condition;
@@ -220,14 +223,13 @@ pub(super) fn describe(
                 if !other.is_empty() {
                     lines.push(format!("{indent}Filter: {}", other.join(" AND ")));
                 }
-            } else if encoding == row_store::IndexEncoding::JsonbPath {
-                if let Some((slot, probe)) = filters.iter().enumerate()
-                    .find_map(|(i, p)| crate::rows::path_probe(p).map(|probe| (i, probe)))
+            } else if matches!(encoding, row_store::IndexEncoding::JsonbPath | row_store::IndexEncoding::JsonbOps) {
+                if let Some((slot, probe, _)) = crate::rows::jsonb_probe(resolver, index, encoding, &filters)?
                 {
                     let column = resolver.render_expressions(root.oid(), std::slice::from_ref(probe.field))?
                         .pop().ok_or_else(sql_error::invalid_row)?;
-                    let document = format!("'{}'::jsonb", probe.document.replace('\'', "''"));
-                    condition = format!("({column} @> {document})");
+                    let document = format!("'{}'::{}", probe.document.replace('\'', "''"), probe.ty);
+                    condition = format!("({column} {} {document})", probe.operator);
                     let recheck = if probe.reversed {
                         format!("({document} <@ {column})")
                     } else {

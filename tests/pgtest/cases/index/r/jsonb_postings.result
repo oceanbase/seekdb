@@ -1,0 +1,64 @@
+QUERY PLAN
+Aggregate
+  ->  Bitmap Heap Scan on jdocs
+        Recheck Cond: (j @@ '($."v" == null)'::jsonpath)
+        ->  Bitmap Index Scan on gin_docs
+              Index Cond: (j @@ '($."v" == null)'::jsonpath)
+QUERY PLAN
+Aggregate
+  ->  Bitmap Heap Scan on jdocs
+        Recheck Cond: (j @? '$."v"?(@ == null)'::jsonpath)
+        ->  Bitmap Index Scan on gin_docs
+              Index Cond: (j @? '$."v"?(@ == null)'::jsonpath)
+QUERY PLAN
+Bitmap Heap Scan on jdocs
+  Recheck Cond: ((j -> 'array'::text) ? 'a'::text)
+  ->  Bitmap Index Scan on gin_arr
+        Index Cond: ((j -> 'array'::text) ? 'a'::text)
+id
+1
+id
+2
+3
+id
+2
+3
+5
+id
+1
+2
+3
+4
+5
+6
+id
+1
+id
+1
+2
+3
+5
+id
+1
+2
+5
+id
+2
+id
+5
+id
+2
+QUERY PLAN
+Aggregate
+  ->  Bitmap Heap Scan on jdocs
+        Recheck Cond: (j @@ '($."v" == null)'::jsonpath)
+        ->  Bitmap Index Scan on gin_paths
+              Index Cond: (j @@ '($."v" == null)'::jsonpath)
+id
+2
+3
+id
+2
+3
+id
+2

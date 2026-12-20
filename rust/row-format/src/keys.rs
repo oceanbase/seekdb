@@ -204,6 +204,15 @@ impl IndexTarget {
                 return Ok(Default::default());
             };
             let document = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRow)?;
+            if self.encoding == super::IndexEncoding::JsonbOps {
+                return json::postgres::entries(document).map_err(|_| Error::InvalidRow)?
+                    .into_iter().map(|entry| {
+                        let mut key = Vec::with_capacity(entry.len() + primary.len() + 4);
+                        append(&mut key, &ScalarValue::binary(entry.into_bytes().into()))?;
+                        key.extend_from_slice(primary);
+                        Ok(storage_row::IndexRow::key_only(key))
+                    }).collect();
+            }
             let hashes = match self.encoding {
                 super::IndexEncoding::JsonbPath => json::postgres::path_keys(document).map_err(|_| Error::InvalidRow)?,
                 super::IndexEncoding::Trigram => super::trigram::keys(document),

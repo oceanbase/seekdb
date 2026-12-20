@@ -27,7 +27,7 @@ mod ordering;
 pub use ordering::compare;
 mod mutation;
 pub use mutation::{delete_key, delete_keys, delete_index, delete_path, insert_path, set_path, MutationError};
-pub use containment::{contains, equal, path_keys};
+pub use containment::{contains, entries, equal, path_keys};
 
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
