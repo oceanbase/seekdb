@@ -1271,7 +1271,7 @@ pub(crate) fn min_max(
 }
 
 pub(crate) fn unary_operator(catalog: &dyn Builtins, symbol: &str, value: Expr) -> error::Result<Expr> {
-    bind_operator(catalog, symbol, vec![value])
+    bind_operator(catalog, symbol, vec![value], &[])
 }
 
 pub(crate) fn operator(
@@ -1280,7 +1280,7 @@ pub(crate) fn operator(
     left: Expr,
     right: Expr,
 ) -> error::Result<Expr> {
-    qualified_operator(catalog, None, name, left, right)
+    qualified_operator(catalog, None, name, left, right, &[])
 }
 
 pub(crate) fn qualified_operator(
@@ -1289,6 +1289,7 @@ pub(crate) fn qualified_operator(
     symbol: &str,
     left: Expr,
     right: Expr,
+    positions: &[usize],
 ) -> error::Result<Expr> {
     let schema = schema.filter(|name| !name.is_empty());
     if let (Some(lhs), Some(rhs)) = (left.sql_type(), right.sql_type()) {
@@ -1308,7 +1309,7 @@ pub(crate) fn qualified_operator(
             format!("operator {}.{symbol} does not exist", schema.unwrap_or_default()),
         ).into());
     }
-    bind_operator(catalog, symbol, vec![left, right])
+    bind_operator(catalog, symbol, vec![left, right], positions)
 }
 
 pub(super) enum BoundCall {
@@ -1347,9 +1348,16 @@ impl resolve::Signature for Signature {
     }
 }
 
-fn bind_operator(catalog: &dyn Builtins, symbol: &str, values: Vec<Expr>) -> error::Result<Expr> {
+fn bind_operator(catalog: &dyn Builtins, symbol: &str, values: Vec<Expr>, positions: &[usize]) -> error::Result<Expr> {
     let inputs = values.iter().map(input).collect::<Vec<_>>();
     let selected = resolve_operator(catalog, symbol, &inputs)?;
+    // Unknown literals pass through the chosen type's input function at
+    // analysis time, even in defaults that are not evaluated until INSERT.
+    for ((value, conversion), &pos) in values.iter().zip(&selected.conversions).zip(positions) {
+        if let ArgumentConversion::Unknown(target) = conversion {
+            validate_literal(value, *target, -1, Some(pos), None)?;
+        }
+    }
     if selected.routine.kind != ProcedureKind::Function {
         return Err(sql_error::unsupported());
     }

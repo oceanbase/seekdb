@@ -46,6 +46,7 @@ pub(crate) enum OperandInput<'sql> {
         schema: Option<&'sql str>,
         symbol: &'sql str,
         offset: Option<usize>,
+        positions: [usize; 2],
         operands: Box<[Self; 2]>,
     },
     UnaryOperator(&'static str, Box<Self>),
@@ -368,9 +369,10 @@ impl<'sql> OperandInput<'sql> {
             };
             (None, symbol, left, right)
         };
+        let positions = [left.span().start, right.span().start];
         let left = Self::read_operand(left, context, depth + 1)?;
         let right = Self::read_operand(right, context, depth + 1)?;
-        Some(Self::BinaryOperator { schema, symbol, offset: node.binary_operator_offset(), operands: Box::new([left, right]) })
+        Some(Self::BinaryOperator { schema, symbol, positions, offset: node.binary_operator_offset(), operands: Box::new([left, right]) })
     }
 
     pub(crate) fn is_constant(&self) -> bool {
@@ -665,7 +667,7 @@ impl<'sql> OperandInput<'sql> {
                 return crate::overload::explicit(catalog, value, *schema, name, modifiers, *offset, *type_offset, context.temporal_converter)
                     .map_err(|err| crate::diagnostic::locate(err, *cast_offset)).map(Some);
             }
-            Self::BinaryOperator { schema, symbol, offset, operands } => {
+            Self::BinaryOperator { schema, symbol, offset, positions, operands } => {
                 let [left, right] = &**operands;
                 let Some(left) = left.bind(scope, context, location, parameters)? else {
                     return Ok(None);
@@ -674,7 +676,7 @@ impl<'sql> OperandInput<'sql> {
                     return Ok(None);
                 };
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
-                crate::overload::qualified_operator(catalog, *schema, symbol, left, right)
+                crate::overload::qualified_operator(catalog, *schema, symbol, left, right, positions)
                     .map_err(|err| crate::diagnostic::locate(err, *offset))?
             }
             Self::UnaryOperator(symbol, value) => {
