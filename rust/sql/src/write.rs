@@ -82,6 +82,7 @@ impl<T> WriteTable<T> {
 /// and internal locator probes which will be combined during lowering.
 #[derive(Default)]
 pub(crate) struct WriteTerms {
+    pub input_rows: usize,
     pub filter: Vec<query::Predicate>,
     pub values: Vec<(u64, query::Expr)>,
 }
@@ -244,7 +245,10 @@ pub(crate) fn lower_action<T>(
     }
     if let Some(terms) = &mut terms {
         let fields = match &bound {
-            query::BoundWrite::Insert { rows, .. } => rows.first().map(Vec::as_slice).unwrap_or_default(),
+            query::BoundWrite::Insert { rows, .. } => {
+                terms.input_rows = rows.len();
+                rows.first().map(Vec::as_slice).unwrap_or_default()
+            }
             query::BoundWrite::Update { assignments, .. } => assignments.as_slice(),
             query::BoundWrite::Delete { .. } => &[],
         };

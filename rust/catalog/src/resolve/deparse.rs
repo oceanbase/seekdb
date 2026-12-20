@@ -387,6 +387,15 @@ impl<'s> Resolver<'s, '_> {
         sql.expr(expr)
     }
 
+    pub fn returning_term(self, query: &Query<'_>, expr: &Expr, qualify_target: bool) -> Result<String> {
+        let mut sql = Definition::new(self, None);
+        sql.scopes.push(query);
+        sql.show_operators = true;
+        sql.plan_aliases = Some(true);
+        sql.omit_target = !qualify_target;
+        sql.expr(expr)
+    }
+
     pub fn plan_attributes(self, id: Oid) -> Result<Vec<String>> {
         Ok(self.reader.attributes(id)?.into_iter()
             .filter(|a| a.attisdropped == 0 && a.attnum > 0)
@@ -488,6 +497,7 @@ struct Definition<'a, 's, 'p> {
     expand_rows: bool,
     show_operators: bool,
     plan_aliases: Option<bool>,
+    omit_target: bool,
     trigger_type: Option<Oid>,
     write_range: Option<&'a str>,
     write_params: Option<&'a [String]>,
@@ -516,7 +526,7 @@ fn names<T: AsRef<[u8]>>(items: &[T]) -> Result<String> {
 
 impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn new(resolver: Resolver<'s, 'p>, fields: Option<&'a BTreeMap<u64, String>>) -> Self {
-        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, write_params: None, write_range: None, trigger_type: None, plan_aliases: None }
+        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, write_params: None, write_range: None, trigger_type: None, plan_aliases: None, omit_target: false }
     }
 
     fn select(&mut self, q: &'a Query<'a>, labels: Option<&[query::TargetEntry<'_>]>) -> Result<String> {
@@ -876,6 +886,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     // even when a rename introduces a name shared by two different tables.
     fn alias(&self, levels: usize, index: usize) -> Result<Option<String>> {
         let q = self.scope(levels)?;
+        if self.omit_target && index == 0 && levels == 0 && self.scopes.len() == 1 {
+            return Ok(None);
+        }
         if let Some(qualified) = self.plan_aliases {
             return (qualified || levels > 0).then(|| display_name(q.relations[index].visible_name(), true)).transpose();
         }

@@ -267,6 +267,31 @@ impl Scan {
     }
 }
 
+fn assigned_value(
+    resolver: Resolver<'_, '_>, range: &str, fields: &BTreeMap<u64, String>,
+    oid: sql_types::Oid, expr: &Expr,
+) -> Result<String> {
+    use sql_types::Oid;
+    if let Some(value) = crate::select::constant_value(expr) {
+        if value.is_null() {
+            return Ok(format!("NULL::{}", resolver.format_type(oid, None)?));
+        }
+        if matches!(oid, Oid::INT8 | Oid::INT2 | Oid::INT4) {
+            if let Ok(Some(n)) = value.as_i64() {
+                return Ok(if oid == Oid::INT4 && n >= 0 { n.to_string() }
+                    else { format!("'{n}'::{}", resolver.format_type(oid, None)?) });
+            }
+        }
+        if oid == Oid::TEXT {
+            if let Ok(Some(bytes)) = value.as_bytes() {
+                let text = std::str::from_utf8(bytes)?.replace(char::from(39), "''");
+                return Ok(format!("'{text}'::text"));
+            }
+        }
+    }
+    Ok(resolver.write_term(range, fields, &[], expr)?)
+}
+
 fn conflict(
     resolver: Resolver<'_, '_>,
     plan: &WritePlan,
@@ -409,6 +434,7 @@ pub(super) fn describe(
     if !merge
         && matches!(event, TriggerEvent::Delete)
         && target.views.is_empty()
+        && plan.output().is_empty()
         && target.delete_key.is_some()
     {
         return super::describe_delete(access, query, types);
@@ -468,7 +494,24 @@ pub(super) fn describe(
             return Ok(root.rows());
         }
         conflict(resolver, &plan, &table, &mut root)?;
-        root.child(Tree::node("Result"));
+        let multiple = terms.input_rows > 1;
+        let mut input = Tree::node(if multiple { r#"Values Scan on "*VALUES*""# } else { "Result" });
+        if verbose && terms.input_rows != 0 {
+            let mut output = Vec::new();
+            for (slot, column) in table.codec().columns().iter().enumerate() {
+                if column.visibility != catalog_types::ColumnVisibility::Visible { continue; }
+                let oid = column.column_type.sql_type.oid();
+                let explicit = terms.values.iter().enumerate().find(|(_, (id, _))| *id == column.id);
+                let term = match explicit {
+                    Some((index, _)) if multiple => format!(r#""*VALUES*".column{}"#, index + 1),
+                    Some((_, (_, value))) => assigned_value(resolver, range, &attrs, oid, value)?,
+                    None => assigned_value(resolver, range, &attrs, oid, table.default_expression(slot).as_deref().unwrap_or(&Expr::Null))?,
+                };
+                output.push(term);
+            }
+            input.detail(format!("Output: {}", output.join(", ")));
+        }
+        root.child(input);
         return Ok(root.rows());
     }
     let mut filters = view_filters(&target.views, 0);
@@ -598,11 +641,11 @@ pub(super) fn describe(
     }
     let mut scan = Scan::bind(resolver, &table, label, range, &filters)?;
     if verbose {
-        for (_, e) in &terms.values {
-            scan.output
-                .push(resolver.write_term(range, &attrs, &[], e)?);
+        for (id, e) in &terms.values {
+            let column = table.codec().columns().iter().find(|c| c.id == *id).ok_or_else(sql_error::invalid_row)?;
+            scan.output.push(assigned_value(resolver, range, &attrs, column.column_type.sql_type.oid(), e)?);
         }
-        scan.output.push(format!("{name}.ctid"));
+        scan.output.push(if plan.join.is_some() { format!("{name}.ctid") } else { "ctid".into() });
     }
     root.child(joined(&plan, &name, scan.tree(), &filters)?);
     Ok(root.rows())

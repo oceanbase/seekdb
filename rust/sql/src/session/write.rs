@@ -266,7 +266,13 @@ impl Returning {
                 if explain {
                     // Deparse while OLD, NEW and the target still have their
                     // range identities. Lowering replaces them with row slots.
-                    output.push(access.resolver()?.plan_term(None, query, &expression, true)?);
+                    let qualified = matches!(kind, crate::WriteKind::Insert)
+                        || query.relations.len() > images.len() + 1
+                        || match &target.table {
+                            ModifyTarget::Table(id) => access.resolve(id)?.has_descendants(),
+                            ModifyTarget::View(_) => true,
+                        };
+                    output.push(access.resolver()?.returning_term(query, &expression, qualified)?);
                 }
                 let presence = |relation: query::RelationIndex| {
                     let alias = query.relations.get(relation.0)?.visible_name();
