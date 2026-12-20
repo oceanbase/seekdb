@@ -626,6 +626,8 @@ impl<C: ReadCatalog> StatementCatalog for SelectCatalog<'_, C> {
     }
 }
 
+mod inline;
+
 /// Resolve and authorize one SELECT. A view stores this tree before rewrite.
 pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
@@ -675,8 +677,15 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     for table in &tables {
         catalog.authorize_select(&table.handle)?;
     }
-    let bound = bound?.ok_or_else(sql_error::unsupported)?;
+    let mut bound = bound?.ok_or_else(sql_error::unsupported)?;
     checks.enforce(&bound)?;
+    if matches!(purpose, SelectPurpose::Execute(_)) {
+        if let [source] = &mut bound.relations[..] {
+            if let Some(derived) = inline::expand(resolver, settings, source) {
+                *source = derived;
+            }
+        }
+    }
     Ok(AnalyzedSelect {
         query: bound,
         write_input: None,

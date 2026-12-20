@@ -1,0 +1,17 @@
+QUERY PLAN
+Subquery Scan on neighbors
+  ->  WindowAgg
+        Window: near_rows AS (ORDER BY i.i ROWS BETWEEN '1'::bigint PRECEDING AND '1'::bigint FOLLOWING)
+        ->  Sort
+              Sort Key: i.i
+              ->  Function Scan on generate_series i
+neighbors
+{2,3}
+{2,3,4}
+{3,4,5}
+{4,5}
+neighborhood
+{2}
+{3}
+{4}
+strict_series

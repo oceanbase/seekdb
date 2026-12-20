@@ -174,7 +174,7 @@ impl PreparedMetadata {
     }
 }
 
-fn parse(source: &[u8], settings: crate::CompileSettings) -> error::Result<crate::ParsedStatement<'_>> {
+pub(crate) fn parse(source: &[u8], settings: crate::CompileSettings) -> error::Result<crate::ParsedStatement<'_>> {
     crate::statement::parse_postgres(
         source,
         crate::StackBounds { low: 0, high: usize::MAX },

@@ -29,6 +29,7 @@ struct Window {
 
 enum Source {
     Table(Range),
+    Generator(String),
     Grouped {
         base: Range,
         keys: Vec<String>,
@@ -172,6 +173,12 @@ impl Labels {
                     && matches!(query.projection.as_slice(),[t] if matches!(t.expression, Expr::Subquery {..})) =>
             {
                 Source::Scalar
+            }
+            [RangeTableEntry::Generator { argument: Expr::Call {
+                function: super::Function::Procedure(p), .. }, alias, .. }] => {
+                let name = resolver.function_label(p.oid).ok()?;
+                let alias = quote(String::from_utf8(alias.to_vec()).ok()?);
+                Source::Generator(if alias == name { name } else { format!("{name} {alias}") })
             }
             [source] => Source::Table(Range::new(source)?),
             [left, right] => {
@@ -556,6 +563,10 @@ impl Labels {
             }
         }
         match &self.source {
+            Source::Generator(label) => {
+                if !matches!(node, Node::FunctionScan { input: None, .. }) { return None; }
+                push(&mut lines, depth, format!("Function Scan on {label}"));
+            }
             Source::Scalar => push(&mut lines, depth, "Result".into()),
             Source::Grouped { base, keys } => {
                 let Node::Aggregate {

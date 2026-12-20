@@ -111,6 +111,11 @@ impl Resolver<'_, '_> {
         Ok(row.prosrc)
     }
 
+    pub fn inline_sql_function(self, oid: Oid) -> Result<Option<(String, Vec<String>, Arc<SqlFunction>)>> {
+        if self.reader.require::<Proc>(oid)?.prosecdef != 0 { return Ok(None); }
+        self.block_function(oid).map(Some)
+    }
+
     pub fn block_function(self, oid: Oid) -> Result<(String, Vec<String>, Arc<SqlFunction>)> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
