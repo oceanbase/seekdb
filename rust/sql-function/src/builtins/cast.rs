@@ -857,7 +857,9 @@ fn convert_representation(
             integer::vector(&input, element).map(text)
                 .map_err(|(why, suffix)| input_failure(element, suffix, why))
         }
-        Oid::INET_ARRAY
+        Oid::BIT_ARRAY
+        | Oid::VARBIT_ARRAY
+        | Oid::INET_ARRAY
         | Oid::CIDR_ARRAY
         | Oid::FLOAT4_ARRAY
         | Oid::FLOAT8_ARRAY

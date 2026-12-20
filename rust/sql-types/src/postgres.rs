@@ -267,6 +267,8 @@ types! {
     CIRCLE = 718, "circle", 24;
     MONEY = 790, "money", 8;
     BIT = 1560, "bit", -1;
+    BIT_ARRAY = 1561, "_bit", -1;
+    VARBIT_ARRAY = 1563, "_varbit", -1;
     VARBIT = 1562, "varbit", -1;
     MACADDR = 829, "macaddr", 6;
     MACADDR8 = 774, "macaddr8", 8;
@@ -525,6 +527,8 @@ impl Oid {
             Self::INT2_ARRAY => "smallint[]",
             Self::BOOL_ARRAY => "boolean[]",
             Self::NUMERIC_ARRAY => "numeric[]",
+            Self::BIT_ARRAY => "bit[]",
+            Self::VARBIT_ARRAY => "bit varying[]",
             Self::OID_ARRAY => "oid[]",
             Self::REGCLASS_ARRAY => "regclass[]",
             Self::REGTYPE_ARRAY => "regtype[]",
@@ -573,6 +577,7 @@ impl Oid {
             Self::NAME | Self::TEXT | Self::BPCHAR | Self::VARCHAR => "S",
             Self::INT2_VECTOR
             | Self::OID_VECTOR
+            | Self::BIT_ARRAY | Self::VARBIT_ARRAY
             | Self::INET_ARRAY | Self::CIDR_ARRAY | Self::INT4_ARRAY | Self::INT8_ARRAY | Self::UUID_ARRAY | Self::FLOAT4_ARRAY | Self::FLOAT8_ARRAY
             | Self::INT2_VECTOR_ARRAY
             | Self::XID_ARRAY

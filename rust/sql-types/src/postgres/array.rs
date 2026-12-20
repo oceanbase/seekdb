@@ -35,6 +35,8 @@ impl Oid {
 
     pub fn array_element(self) -> Option<Self> {
         Some(match self {
+            Self::BIT_ARRAY => Self::BIT,
+            Self::VARBIT_ARRAY => Self::VARBIT,
             Self::BOOL_ARRAY => Self::BOOL,
             Self::RECORD_ARRAY => Self::RECORD,
             Self::NUMERIC_ARRAY => Self::NUMERIC,
@@ -98,7 +100,8 @@ impl Array {
 
     pub fn supports_order(ty: Oid) -> bool {
         matches!(ty, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::OID_ARRAY
-            | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::TEXT_ARRAY | Oid::UUID_ARRAY | Oid::TID_ARRAY)
+            | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::TEXT_ARRAY | Oid::UUID_ARRAY | Oid::TID_ARRAY
+            | Oid::BIT_ARRAY | Oid::VARBIT_ARRAY)
     }
 
     /// Compare arrays element by element. A NULL element
@@ -119,7 +122,7 @@ impl Array {
                         a.partial_cmp(&b).unwrap_or_else(|| a.is_nan().cmp(&b.is_nan()))
                     }
                     Oid::TID => super::TupleId::parse(a)?.packed().cmp(&super::TupleId::parse(b)?.packed()),
-                    Oid::TEXT | Oid::UUID => a.cmp(b),
+                    Oid::TEXT | Oid::UUID | Oid::BIT | Oid::VARBIT => a.cmp(b),
                     _ => return None,
                 },
             };
@@ -193,6 +196,7 @@ fn normalize(s: &str, element: Oid) -> Option<String> {
         Oid::INET | Oid::CIDR => super::Network::parse(s, element == Oid::CIDR)?.to_string(),
         Oid::FLOAT4 => super::FloatText(s.trim().parse::<f32>().ok()?).to_string(),
         Oid::FLOAT8 => super::FloatText(s.trim().parse::<f64>().ok()?).to_string(),
+        Oid::BIT | Oid::VARBIT if !s.bytes().all(|b| matches!(b, b'0' | b'1')) => return None,
         Oid::BOOL => if super::parse_boolean(s)? { "t" } else { "f" }.to_owned(),
         Oid::INT2 => i16::try_from(super::integer::signed(s).ok()?).ok()?.to_string(),
         Oid::INT4 => i32::try_from(super::integer::signed(s).ok()?).ok()?.to_string(),

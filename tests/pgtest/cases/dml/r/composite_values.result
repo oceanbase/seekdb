@@ -1,0 +1,29 @@
+QUERY PLAN
+Unique
+  ->  Sort
+        Sort Key: "*VALUES*".column1
+        ->  Append
+              ->  Values Scan on "*VALUES*"
+              ->  Values Scan on "*VALUES*_1"
+x
+{1,2}
+{1,3}
+{2,1}
+QUERY PLAN
+SetOp Intersect
+  ->  Sort
+        Sort Key: "*VALUES*".column1
+        ->  Values Scan on "*VALUES*"
+  ->  Sort
+        Sort Key: "*VALUES*_1".column1
+        ->  Values Scan on "*VALUES*_1"
+x
+(1,2)
+array	array
+{10}	{11}
+x
+{01}
+{10}
+{11}
+varbit	?column?
+{1,10,101,11}	f

@@ -921,18 +921,18 @@ impl<'a> Query<'a> {
         else {
             return false;
         };
+        fn literal(mut value: &Node) -> bool {
+            while let Some(operand) = value.named_cast().map(|cast| cast.0)
+                .or_else(|| value.explicit_collation().map(|collate| collate.0))
+            {
+                value = operand;
+            }
+            crate::expression::is_literal(value)
+                || value.array_constructor_elements().or_else(|| value.row_expression())
+                    .is_some_and(|fields| fields.iter().all(literal))
+        }
         projection.kind == Kind::ProjectList
-            && self.projections().all(|item| {
-                let mut value = item.expression().as_node();
-                while let Some(operand) = value
-                    .named_cast()
-                    .map(|cast| cast.0)
-                    .or_else(|| value.explicit_collation().map(|collate| collate.0))
-                {
-                    value = operand;
-                }
-                crate::expression::is_literal(value)
-            })
+            && self.projections().all(|item| literal(item.expression().as_node()))
     }
 }
 
