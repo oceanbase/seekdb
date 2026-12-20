@@ -28,3 +28,48 @@ pub struct PartialAssignment<E> {
     pub target: SqlType,
     pub value: E,
 }
+
+/// Only written bounds consume expression slots. Omitted bounds depend on
+/// the array at run time and are different from explicit SQL NULLs.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum ArrayAxis {
+    Index,
+    Slice { lower: bool, upper: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ArraySubscripts {
+    axes: [ArrayAxis; super::Array::MAX_DIMENSIONS],
+    len: u8,
+}
+
+impl ArraySubscripts {
+    pub fn new(axes: &[ArrayAxis]) -> Option<Self> {
+        let mut result = Self {
+            axes: [ArrayAxis::Index; super::Array::MAX_DIMENSIONS],
+            len: axes.len() as u8,
+        };
+        result.axes.get_mut(..axes.len())?.copy_from_slice(axes);
+        Some(result)
+    }
+
+    pub fn axes(&self) -> &[ArrayAxis] {
+        self.axes.get(..self.len as usize).unwrap_or(&[])
+    }
+
+    pub fn is_slice(&self) -> bool {
+        self.axes()
+            .iter()
+            .any(|a| matches!(a, ArrayAxis::Slice { .. }))
+    }
+
+    pub fn arity(&self) -> usize {
+        self.axes()
+            .iter()
+            .map(|a| match *a {
+                ArrayAxis::Index => 1,
+                ArrayAxis::Slice { lower, upper } => usize::from(lower) + usize::from(upper),
+            })
+            .sum()
+    }
+}

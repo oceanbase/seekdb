@@ -636,7 +636,7 @@ fn is_insert_scalar(operand: &OperandInput<'_>, allow_predicate: bool) -> bool {
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
         OperandInput::Call(call) => call.scalar_arguments()
             .is_some_and(|args| args.iter().all(|value| is_insert_scalar(value, allow_predicate))),
-        OperandInput::MinMax(_, operands) | OperandInput::Record(operands) | OperandInput::Array(_, operands) | OperandInput::Coalesce(operands, _) | OperandInput::NullIf(operands) => operands
+        OperandInput::MinMax(_, operands) | OperandInput::Record(operands) | OperandInput::Array(_, operands) | OperandInput::Subscript(_, _, operands) | OperandInput::Coalesce(operands, _) | OperandInput::NullIf(operands) => operands
             .iter()
             .all(|operand| is_insert_scalar(operand, allow_predicate)),
         OperandInput::Field(value, ..)

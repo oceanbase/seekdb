@@ -33,6 +33,7 @@ pub enum Function {
     Sql { oid: Oid, supplied: usize },
     Field(usize),
     ArrayElement,
+    ArraySubscript(sql_types::postgres::ArraySubscripts),
     ArrayMember,
     Record,
     Range,

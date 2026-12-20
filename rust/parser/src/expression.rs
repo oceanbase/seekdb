@@ -495,6 +495,19 @@ impl Node {
         })
     }
 
+    pub fn array_subscripts(&self) -> Option<(&Node, &[Node])> {
+        let node = self.unparenthesized();
+        if node.kind == Kind::ArraySubscript { node.children.split_first() } else { None }
+    }
+
+    pub fn slice_bounds(&self) -> Option<(Option<&Node>, Option<&Node>)> {
+        if self.kind != Kind::ArraySlice { return None; }
+        let mut bounds = self.children.iter();
+        let lower = (self.value & 1 != 0).then(|| bounds.next()).flatten();
+        let upper = (self.value & 2 != 0).then(|| bounds.next()).flatten();
+        Some((lower, upper))
+    }
+
     pub fn array_constructor_elements(&self) -> Option<&[Node]> {
         let call = self.unparenthesized();
         (call.kind == Kind::ArrayConstructor).then(|| call_arguments(call))

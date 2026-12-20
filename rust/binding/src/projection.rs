@@ -58,6 +58,9 @@ pub(crate) fn names<'a>(
 
 /// Resolve before set-operation output slots replace the original expressions.
 pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a [u8] {
+    if let (Some((base, _)), query::Expr::Call { operands, .. }) = (node.array_subscripts(), expr) {
+        if let Some(source) = operands.first() { return target_name(base, source); }
+    }
     if let query::Expr::Call { function: query::Function::ArrayElement, operands, .. } = expr {
         if let (Some((_, [array, _])), Some(source)) = (node.unqualified_function(), operands.first()) {
             if source.try_return_type().is_some_and(|t| t.enum_element().is_some()) {

@@ -25,6 +25,7 @@ pub use sql_types::postgres::Comparison;
 
 use sql_types::postgres::routines::SessionFunction;
 mod postgres;
+mod subscript;
 pub mod record;
 pub use postgres::{assign_array, type_output, diagnostic_value, input as postgres_input, render as postgres_text, text_array};
 mod state;
@@ -636,6 +637,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
         types: Vec<SqlType>,
     },
     ArrayAccess { array: T, key: T, ty: Oid, membership: bool },
+    Subscript { array: T, bounds: Box<[T]>, spec: sql_types::postgres::ArraySubscripts },
     Constant(ScalarValue),
     Call {
         function: Arc<FunctionInfo>,
@@ -774,6 +776,9 @@ impl<T> PhysicalExprKind<T> {
                 inputs: inputs.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 types,
             },
+            Self::Subscript { array, bounds, spec } => PhysicalExprKind::Subscript {
+                array: map(array)?, bounds: bounds.into_vec().into_iter().map(&mut map).collect::<Result<_,_>>()?, spec,
+            },
             Self::ArrayAccess { array, key, ty, membership } => PhysicalExprKind::ArrayAccess {
                 array: map(array)?, key: map(key)?, ty, membership,
             },
@@ -886,6 +891,10 @@ impl<T> PhysicalExprKind<T> {
                 visit(input);
                 visit(pattern);
                 visit(escape);
+            }
+            Self::Subscript { array, bounds, .. } => {
+                visit(array);
+                for value in bounds { visit(value); }
             }
             Self::ArrayComparison { input: left, array: right, .. }
             | Self::ArrayAccess { array: left, key: right, .. }
@@ -1397,6 +1406,16 @@ impl PhysicalExpr {
                     return Ok(ScalarValue::NULL);
                 }
                 Ok(context.functions.services.call(*function, &values)?)
+            }
+            PhysicalExprKind::Subscript { array, bounds, spec } => {
+                let value = child(array)?;
+                if value.is_null() { return Ok(ScalarValue::NULL); }
+                let mut keys = Vec::with_capacity(bounds.len());
+                for bound in bounds {
+                    let Some(index) = child(bound)?.as_i64()? else { return Ok(ScalarValue::NULL); };
+                    keys.push(index);
+                }
+                subscript::read(&value, array.result_type().base_type().oid(), spec, &keys)
             }
             PhysicalExprKind::ArrayAccess { array, key, ty, membership } => {
                 let value = child(array)?;

@@ -185,7 +185,7 @@ fn resolve_operator(
 }
 
 pub(crate) fn call(function: Function, operands: Vec<Expr>, result: SqlType) -> error::Result<Expr> {
-    let nullable = matches!(function, Function::NullIf(_)) || matches!(
+    let nullable = matches!(function, Function::NullIf(_) | Function::ArraySubscript(_) | Function::ArrayElement) || matches!(
         function.implementation(),
         Some(Implementation::Session(_) | Implementation::ViewDefinition | Implementation::SerialSequence)
     ) || operands.iter().any(|v| v.nullable());

@@ -204,6 +204,8 @@ pub enum NodeKind {
     ArrayLiteral,
     ArrayConstructor,
     ArrayTarget,
+    ArraySlice,
+    ArraySubscript,
     ArrayComparison,
     ArrayMembership,
     MapLiteral,

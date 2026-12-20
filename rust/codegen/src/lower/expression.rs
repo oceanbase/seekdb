@@ -529,6 +529,14 @@ impl<'a> Lowering<'a> {
                     all: *all,
                 }
             }
+            Expr::Call { function: query::Function::ArraySubscript(spec), operands, .. } => {
+                let (array, bounds) = operands.split_first().ok_or(LoweringError::Unsupported)?;
+                PhysicalExprKind::Subscript {
+                    array: self.expression(array)?,
+                    bounds: bounds.iter().map(|value| self.expression(value)).collect::<Result<_,_>>()?,
+                    spec: *spec,
+                }
+            }
             Expr::Call {
                 function: function @ (query::Function::ArrayElement | query::Function::ArrayMember),
                 operands,

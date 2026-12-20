@@ -58,6 +58,7 @@ pub(crate) enum OperandInput<'sql> {
     Temporal(crate::TemporalKind, &'sql [u8]),
     StatementTimestamp { keyword: bool, explicit_precision: bool, utc: bool, with_zone: bool, precision: sql_types::FractionalSecondsPrecision },
     Array(query::Function, Box<[Self]>),
+    Subscript(&'sql Node, &'sql [Node], Box<[Self]>),
     ArrayComparison(&'sql str, bool, Box<[Self]>),
     ArraySubquery(Box<Self>),
     MinMax(bool, Box<[Self]>),
@@ -121,6 +122,17 @@ impl<'sql> OperandInput<'sql> {
                 return None;
             }
             let read = |arg| Self::read_operand(arg, context, depth + 1);
+            if let Some((base, axes)) = node.array_subscripts() {
+                let mut values = vec![read(base)?];
+                for axis in axes {
+                    if let Some((lo, hi)) = axis.slice_bounds() {
+                        for bound in lo.into_iter().chain(hi) { values.push(read(bound)?); }
+                    } else {
+                        values.push(read(axis)?);
+                    }
+                }
+                return Some(Self::Subscript(base, axes, values.into_boxed_slice()));
+            }
             if let Some(elements) = node.array_constructor_elements() {
                 return Some(Self::Array(
                     query::Function::ArrayConstructor,
@@ -377,7 +389,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::BinaryOperator { operands, .. } => operands.iter().any(Self::references_column),
-            Self::ArrayComparison(_, _, operands) | Self::Array(_, operands) | Self::MinMax(_, operands)
+            Self::ArrayComparison(_, _, operands) | Self::Array(_, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
             | Self::Coalesce(operands, _) | Self::NullIf(operands) => operands.iter().any(Self::references_column),
             Self::Record(values) => values.iter().any(Self::references_column),
             Self::StatementTimestamp { .. } | Self::Temporal(..) => false,
@@ -684,7 +696,7 @@ impl<'sql> OperandInput<'sql> {
                     return_type: SqlType::varchar(width, collation),
                 }
             }
-            Self::ArrayComparison(_, _, operands) | Self::Array(_, operands) | Self::MinMax(_, operands)
+            Self::ArrayComparison(_, _, operands) | Self::Array(_, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
             | Self::Coalesce(operands, _) | Self::NullIf(operands) => {
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
                 let mut values = Vec::with_capacity(operands.len());
@@ -701,6 +713,9 @@ impl<'sql> OperandInput<'sql> {
                     }
                     Self::ArrayComparison(op, all, _) => {
                         return crate::overload::array_comparison(catalog, op, *all, values).map(Some);
+                    }
+                    Self::Subscript(base, axes, _) => {
+                        return crate::subscript::read(catalog, base, axes, values).map(Some);
                     }
                     Self::Array(function, _) => {
                         if let Some(element) = values[0].sql_type().and_then(|ty| ty.enum_element().cloned()) {

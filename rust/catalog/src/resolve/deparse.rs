@@ -1487,6 +1487,24 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     let quantifier = if *all { "ALL" } else { "ANY" };
                     format!("({} {op} {quantifier} ({}))", self.expr(value)?, self.expr(array)?)
                 }
+                Function::ArraySubscript(spec) => {
+                    use sql_types::postgres::ArrayAxis;
+                    let (array, keys) = operands.split_first().ok_or(Error::InvalidCatalog)?;
+                    let mut out = self.expr(array)?;
+                    let mut keys = keys.iter();
+                    for axis in spec.axes() {
+                        out.push('[');
+                        if let ArrayAxis::Slice { lower, .. } = axis {
+                            if *lower { out.push_str(&self.expr(keys.next().ok_or(Error::InvalidCatalog)?)?); }
+                            out.push(':');
+                        }
+                        if !matches!(axis, ArrayAxis::Slice { upper: false, .. }) {
+                            out.push_str(&self.expr(keys.next().ok_or(Error::InvalidCatalog)?)?);
+                        }
+                        out.push(']');
+                    }
+                    out
+                }
                 Function::ArrayElement | Function::ArrayMember => {
                     let [array, key] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
                     // Without the explicit array cast, ANY (SELECT ...)

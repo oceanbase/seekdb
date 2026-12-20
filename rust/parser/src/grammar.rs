@@ -1113,12 +1113,20 @@ peg::parser! {
                 Node::new(Kind::FieldSelect,vec![value,name]).expression(start,end)
             } else { Ok(value) }
         }
+        rule array_index(level: usize) -> Node
+            = start:position!() lower:(!":" value:expr(level) { value })? ":" _ upper:expr(level)? end:position!() {
+                let flags = u64::from(lower.is_some()) | (u64::from(upper.is_some()) << 1);
+                Node::new(Kind::ArraySlice, lower.into_iter().chain(upper).collect()).value(flags).at(start,end)
+            }
+            / expr(level)
         rule subscripted(level: usize) -> Node = value:field_operand(level)
-            keys:(enabled(mode.postgres) "[" _ key:expr(level+1) "]" end:position!() _ { (key,end) })* {?
-                keys.into_iter().try_fold(value,|value,(key,end)| {
+            keys:(enabled(mode.postgres) "[" _ key:array_index(level+1) "]" _ { key })* end:position!() {?
+                if keys.is_empty() { Ok(value) } else {
                     let start = value.start;
-                    Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("element_at".into()),vec![value,key]).expression(start,end)
-                })
+                    let mut children = vec![value];
+                    children.extend(keys);
+                    Node::new(Kind::ArraySubscript,children).expression(start,end)
+                }
             }
         rule typed_atom(level: usize) -> Node = value:subscripted(level) casts:(pos:position!() "::" _ target:pg_cast_type() { (pos,target) })* {?
             casts.into_iter().try_fold(value, |value, (pos,target)| {

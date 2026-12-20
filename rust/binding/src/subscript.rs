@@ -187,3 +187,49 @@ fn coerce(
     }
     crate::type_rules::assignment_expression(catalog, value, target.sql_type())
 }
+
+fn layout(axes: &[Node]) -> error::Result<sql_types::postgres::ArraySubscripts> {
+    use sql_types::postgres::{ArrayAxis, ArraySubscripts, Array};
+    let shape = axes.iter().map(|axis| match axis.slice_bounds() {
+        Some((lo,hi)) => ArrayAxis::Slice {lower:lo.is_some(),upper:hi.is_some()},
+        None => ArrayAxis::Index,
+    }).collect::<Vec<_>>();
+    ArraySubscripts::new(&shape).ok_or_else(|| Diagnostic::error(
+        SqlState::PROGRAM_LIMIT_EXCEEDED,
+        format!("number of array dimensions ({}) exceeds the maximum allowed ({})", axes.len(), Array::MAX_DIMENSIONS),
+    ).into())
+}
+
+fn bounds(axes: &[Node]) -> impl Iterator<Item = &Node> {
+    axes.iter().flat_map(|axis| {
+        let (lower, upper) = axis.slice_bounds().unwrap_or((None, Some(axis)));
+        lower.into_iter().chain(upper)
+    })
+}
+
+pub(super) fn read(
+    catalog: &dyn crate::catalog::Builtins,
+    base: &Node,
+    axes: &[Node],
+    values: Vec<Expr>,
+) -> error::Result<Expr> {
+    let spec = layout(axes)?;
+    let mut values = values.into_iter();
+    let source = values.next().ok_or_else(sql_error::unsupported)?;
+    let declaration = source.sql_type().ok_or_else(sql_error::unsupported)?;
+    let array = declaration.base_type();
+    let mut arguments = vec![source];
+    for (value,node) in values.zip(bounds(axes)) {
+        arguments.push(coerce(catalog,value,Oid::INT4,node.span().start)?);
+    }
+    if let Some(element) = array.enum_element().filter(|_| !spec.is_slice() && axes.len()==1) {
+        return crate::overload::call(query::Function::ArrayElement, arguments, element.clone());
+    }
+    let Some(element) = array.oid().array_element() else {
+        let label = catalog.type_label(array.oid())?;
+        return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+            format!("cannot subscript type {label} because it does not support subscripting")).at_offset(crate::boolean::offset(base)).into());
+    };
+    let result = if spec.is_slice() {array.clone()} else {element.sql_type()};
+    crate::overload::call(query::Function::ArraySubscript(spec), arguments, result)
+}
