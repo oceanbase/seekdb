@@ -475,7 +475,15 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 Ok(found.map_or(ScalarValue::NULL, |(i, _)| ScalarValue::bigint(lower + i as i64)))
             }
             (Ascii, [input]) => {
-                let code = text_arg(input)?.chars().next().map_or(0, |ch| ch as i64);
+                let raw = input.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                let code = match std::str::from_utf8(raw) {
+                    Ok(text) => text.chars().next(),
+                    Err(error) if error.valid_up_to() > 0 => std::str::from_utf8(&raw[..error.valid_up_to()])?.chars().next(),
+                    Err(_) => return Err(Diagnostic::error(
+                        SqlState::CHARACTER_NOT_IN_REPERTOIRE,
+                        r#"invalid byte sequence for encoding "UTF8""#,
+                    ).into()),
+                }.map_or(0, |ch| ch as i64);
                 Ok(ScalarValue::bigint(code))
             }
             (ParseIdent, [input, strict]) => {

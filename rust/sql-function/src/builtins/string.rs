@@ -27,6 +27,17 @@ pub(crate) fn upper(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionErro
 }
 
 pub(crate) fn reverse_text(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let value = call.value(0)?;
+    if value.is_native_text() {
+        let mut rest = value.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+        let mut result = vec![0; rest.len()];
+        while !rest.is_empty() {
+            let (ch, tail) = super::encoding::next_character(rest)?;
+            result[tail.len()..rest.len()].copy_from_slice(ch);
+            rest = tail;
+        }
+        return Ok(ScalarValue::native_text(result.into()));
+    }
     call.text_result(&call.text(0)?.chars().rev().collect::<String>())
 }
 
@@ -44,7 +55,25 @@ pub(crate) fn octets(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionErr
     size_result(bytes.len())
 }
 
+// An extension can return text outside the database encoding. PG's
+// bounded length walk checks for a short final character, stopping
+// only at a NUL at a character boundary or the requested end.
+fn prefix(bytes: &[u8], limit: usize) -> Result<(usize, usize), FunctionError> {
+    let mut rest = bytes;
+    let mut count = 0;
+    while count < limit && rest.first().is_some_and(|b| *b != 0) {
+        rest = super::encoding::next_character(rest)?.1;
+        count += 1;
+    }
+    Ok((bytes.len() - rest.len(), count))
+}
+
 pub(crate) fn length(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let value = call.value(0)?;
+    if value.is_native_text() {
+        let raw = value.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+        return size_result(prefix(raw, usize::MAX)?.1);
+    }
     let text = call.text(0)?;
     let mut rest = if call.argument_type(0)?.oid() == Oid::BPCHAR {
         text.trim_end_matches(' ')
@@ -89,6 +118,14 @@ fn substring(call: &FunctionCall<'_>, length: i64) -> Result<ScalarValue, Functi
     // Clip the original interval to the first character.
     let start = position.max(1);
     let end = position.saturating_add(length);
+    if call.value(0)?.is_native_text() {
+        if end <= 1 {
+            return call.text_result("");
+        }
+        let (finish, _) = prefix(bytes, (end - 1) as usize)?;
+        let (begin, _) = prefix(&bytes[..finish], (start - 1) as usize)?;
+        return Ok(ScalarValue::native_text(bytes[begin..finish].into()));
+    }
     let range = Unit::Characters(collation.charset())
         .range(bytes, start, end.saturating_sub(start))
         .map_err(|_| FunctionError::TypeMismatch)?;
@@ -98,6 +135,14 @@ fn substring(call: &FunctionCall<'_>, length: i64) -> Result<ScalarValue, Functi
 /// The strict textcat operator concatenates two text values.
 pub(crate) fn concat(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     call.context().control.check()?;
+    if call.value(0)?.is_native_text() || call.value(1)?.is_native_text() {
+        let left = call.value(0)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+        let right = call.value(1)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+        if left.len().saturating_add(right.len()) > i32::MAX as usize {
+            return Err(FunctionError::StringTooLong);
+        }
+        return Ok(ScalarValue::native_text([left, right].concat().into()));
+    }
     let left = call.text(0)?;
     let right = call.text(1)?;
     let size = left.len().saturating_add(right.len());

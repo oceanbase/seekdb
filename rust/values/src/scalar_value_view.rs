@@ -82,6 +82,12 @@ pub enum ScalarValueView<'a> {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ByteStorage(pub(crate) i32);
 
+impl ByteStorage {
+    // Reserved for text returned by an extension outside the database
+    // encoding. Its bytes must not be treated as a Rust string.
+    pub(crate) const NATIVE_TEXT: Self = Self(i32::MIN);
+}
+
 impl PartialEq for ByteStorage {
     fn eq(&self, _: &Self) -> bool {
         true

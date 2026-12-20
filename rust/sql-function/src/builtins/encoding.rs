@@ -60,15 +60,24 @@ fn encoding(call: &FunctionCall<'_>, direction: &str) -> Result<Encoding, Error>
     })
 }
 
+pub(super) fn utf8_width(first: u8) -> usize {
+    match first {
+        0xc0..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf7 => 4,
+        _ => 1,
+    }
+}
+
+pub(super) fn next_character(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
+    bytes.split_at_checked(utf8_width(bytes[0]))
+        .ok_or_else(|| invalid(Encoding::Utf8, bytes))
+}
+
 fn utf8(bytes: &[u8]) -> Result<&str, Error> {
     std::str::from_utf8(bytes).map_err(|err| {
         let rest = &bytes[err.valid_up_to()..];
-        let width = match rest[0] {
-            0xc0..=0xdf => 2,
-            0xe0..=0xef => 3,
-            0xf0..=0xf7 => 4,
-            _ => 1,
-        };
+        let width = utf8_width(rest[0]);
         invalid(Encoding::Utf8, &rest[..width.min(rest.len())])
     })
 }
@@ -162,6 +171,14 @@ pub fn decode_bytes(src: Encoding, bytes: &[u8]) -> Result<String, Error> {
 
 pub(crate) fn convert_to(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let dst = encoding(call, "destination")?;
+    let value = call.value(0)?;
+    if value.is_native_text() {
+        let raw = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
+        let text = utf8(raw)?;
+        if text.contains('\0') {
+            return Err(invalid(Encoding::Utf8, &[0]));
+        }
+    }
     if matches!(dst, Encoding::Utf8 | Encoding::SqlAscii) {
         return Ok(call.value(0)?.clone());
     }

@@ -556,6 +556,56 @@ func TestCopyFreeze(t *testing.T) {
 	}
 }
 
+func TestNativeText(t *testing.T) {
+	lib := os.Getenv("PG_ENCODING_TEST_LIBRARY")
+	if lib == "" {
+		t.Skip("set PG_ENCODING_TEST_LIBRARY to PostgreSQL regress.so with encoding functions enabled")
+	}
+	ctx, c := connect(t)
+	quoted := "'" + strings.ReplaceAll(lib, "'", "''") + "'"
+	run := func(sql string) []*pgconn.Result {
+		t.Helper()
+		results, err := c.Exec(ctx, sql).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return results
+	}
+	run("BEGIN")
+	defer func() { c.Exec(ctx, "ROLLBACK").ReadAll() }()
+	run("CREATE FUNCTION raw_text(bytea) RETURNS text AS " + quoted + ", 'test_bytea_to_text' LANGUAGE C STRICT")
+	run("CREATE FUNCTION raw_bytes(text) RETURNS bytea AS " + quoted + ", 'test_text_to_bytea' LANGUAGE C STRICT")
+	run("CREATE TABLE raw_values(id int PRIMARY KEY, t text)")
+	run("INSERT INTO raw_values VALUES (1, 'xy' || raw_text('\\xe282')), (2, 'xy' || raw_text('\\x00') || 'z'), (3, raw_text('\\xc300') || 'z')")
+	row := run("SELECT raw_bytes(t), substring(t,1,2) FROM raw_values WHERE id=1")[0].Rows[0]
+	if string(row[0]) != "\\x7879e282" || string(row[1]) != "xy" {
+		t.Fatalf("byte and character slices %q", row)
+	}
+	row = run("SELECT length(t), raw_bytes(reverse(t)) FROM raw_values WHERE id=2")[0].Rows[0]
+	if string(row[0]) != "2" || string(row[1]) != "\\x7a007978" {
+		t.Fatalf("embedded NUL %q", row)
+	}
+	row = run("SELECT length(t), raw_bytes(substr(t,1,1)) FROM raw_values WHERE id=3")[0].Rows[0]
+	if string(row[0]) != "2" || string(row[1]) != "\\xc300" {
+		t.Fatalf("continuation byte %q", row)
+	}
+	for _, query := range []string{
+		"SELECT length(t) FROM raw_values WHERE id=1",
+		"SELECT substring(t,3,1) FROM raw_values WHERE id=1",
+		"SELECT reverse(t) FROM raw_values WHERE id=1",
+		"SELECT ascii(raw_text('\\xf080'))",
+		"SELECT convert_to(t,'UTF8') FROM raw_values WHERE id=3",
+	} {
+		run("SAVEPOINT invalid")
+		_, err := c.Exec(ctx, query).ReadAll()
+		var pg *pgconn.PgError
+		if !errors.As(err, &pg) || pg.Code != "22021" {
+			t.Fatalf("%s returned %v", query, err)
+		}
+		run("ROLLBACK TO invalid")
+	}
+}
+
 func TestNativeTypeIO(t *testing.T) {
 	lib := os.Getenv("PG_TYPE_TEST_LIBRARY")
 	if lib == "" {

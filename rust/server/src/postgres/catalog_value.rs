@@ -21,6 +21,28 @@ use sql_types::postgres::integer;
 use std::error::Error;
 
 #[derive(Debug)]
+pub(super) struct NativeText<'a>(pub &'a [u8]);
+
+impl ToSql for NativeText<'_> {
+    fn to_sql(&self, _: &Type, out: &mut BytesMut) -> Encoded {
+        out.extend_from_slice(self.0);
+        Ok(IsNull::No)
+    }
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::TEXT
+    }
+    to_sql_checked!();
+}
+
+impl ToSqlText for NativeText<'_> {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+        let len = self.0.iter().position(|b| *b == 0).unwrap_or(self.0.len());
+        out.extend_from_slice(&self.0[..len]);
+        Ok(IsNull::No)
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct InternalChar(pub u8);
 
 impl ToSql for InternalChar {

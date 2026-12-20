@@ -25,6 +25,7 @@ use values::ScalarValue;
 // escaped before writing, including an ADD COLUMN missing value.
 const MAGIC: &[u8] = b"\xffTO\0";
 const RAW: u8 = 0;
+const NATIVE_TEXT: u8 = 4;
 const EXTERNAL: u8 = 1;
 const COMPRESSED: u8 = 2;
 const EXTERNAL_COMPRESSED: u8 = COMPRESSED | EXTERNAL;
@@ -111,6 +112,11 @@ impl Policy {
                 .ok_or(Error::InvalidRow)?;
             let width = data.len() + if data.len() <= 126 { 1 } else { 4 };
             size += width;
+            if value.is_native_text() && layout.column(slot).ok_or(Error::InvalidRow)?.sql_type.base_type().oid() == Oid::TEXT {
+                result.resize_with(values.len(), || None);
+                result[slot] = Some([MAGIC, &[NATIVE_TEXT], data].concat());
+                continue;
+            }
             if let Some(raw) = escape(data) {
                 result.resize_with(values.len(), || None);
                 result[slot] = Some(raw);
@@ -211,6 +217,7 @@ pub(crate) fn decode(ty: &SqlType, raw: &[u8]) -> Option<ScalarValue> {
     let (&flags, data) = encoded.split_first()?;
     match flags {
         RAW => ScalarValue::from_bytes(ty, data).ok(),
+        NATIVE_TEXT if ty.oid() == Oid::TEXT => Some(ScalarValue::native_text(data.into())),
         EXTERNAL => ScalarValue::stored_bytes(ty, data.into(), data.len(), false).ok(),
         COMPRESSED | EXTERNAL_COMPRESSED => {
             let (&length, stream) = data.split_first_chunk::<4>()?;

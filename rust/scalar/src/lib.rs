@@ -467,14 +467,15 @@ fn assign_character(
 }
 
 fn assign_text(
-    bytes: &[u8],
+    value: ScalarValueView<'_>,
     target: &SqlType,
     overflow: OverflowPolicy,
 ) -> Result<ScalarValue, Error> {
     let cs = target.text_collation().ok_or(Error::TypeMismatch)?.charset();
     let limit = target.max_bytes().ok_or(Error::TypeMismatch)? as usize;
+    let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
     if bytes.len() <= limit {
-        return Ok(ScalarValue::from_bytes(target, bytes)?);
+        return Ok(value.into_owned().with_type(target)?);
     }
     let prefix = cs.prefix_by_bytes(bytes, limit).map_err(|_| Error::TypeMismatch)?;
     if overflow == OverflowPolicy::Error && !cs.trim_end_spaces(&bytes[prefix.len()..]).is_empty() {
@@ -1713,9 +1714,9 @@ impl PhysicalExpr {
             }
             PhysicalExprKind::AssignText { input, target, overflow } => match operand(input)?.view()? {
                 value @ ScalarValueView::Null(_) => Ok(value.into_owned()),
-                ScalarValueView::Text { bytes, collation, .. }
+                value @ ScalarValueView::Text { collation, .. }
                     if target.text_collation().is_some_and(|r| r.charset() == collation.charset()) =>
-                        assign_text(bytes, target, *overflow),
+                        assign_text(value, target, *overflow),
                 _ => Err(Error::TypeMismatch),
             },
             PhysicalExprKind::AssignBinary {

@@ -181,7 +181,12 @@ impl Session {
         write_catalog(&mut input, resolver, ids)?;
         let output = self.call_host(Some(tx), library, symbol, &input)?;
         let mut bytes = output.strip_prefix(b"F").ok_or_else(protocol_error)?;
-        let value = read_value(&result, &mut bytes)?;
+        let value = if result.oid() == Oid::TEXT && bytes.first() == Some(&0) {
+            bytes = &bytes[1..];
+            ScalarValue::native_text(read_bytes(&mut bytes)?.into())
+        } else {
+            read_value(&result, &mut bytes)?
+        };
         if !bytes.is_empty() {
             return Err(protocol_error());
         }
@@ -506,6 +511,13 @@ fn take<const N: usize>(input: &mut &[u8]) -> error::Result<[u8; N]> {
     Ok(*value)
 }
 
+fn read_bytes<'a>(input: &mut &'a [u8]) -> error::Result<&'a [u8]> {
+    let len = u32::from_be_bytes(take(input)?) as usize;
+    let (bytes, rest) = input.split_at_checked(len).ok_or_else(protocol_error)?;
+    *input = rest;
+    Ok(bytes)
+}
+
 fn read_value(ty: &SqlType, input: &mut &[u8]) -> error::Result<ScalarValue> {
     match take::<1>(input)? {
         [1] => return Ok(ScalarValue::NULL),
@@ -515,10 +527,7 @@ fn read_value(ty: &SqlType, input: &mut &[u8]) -> error::Result<ScalarValue> {
     Ok(match ty.oid() {
         Oid::INT4_ARRAY => read_int_array(input)?,
         Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::BYTEA => {
-            let len = u32::from_be_bytes(take(input)?) as usize;
-            let (bytes, rest) = input.split_at_checked(len).ok_or_else(protocol_error)?;
-            *input = rest;
-            ScalarValue::from_bytes(ty, bytes).map_err(|_| protocol_error())?
+            ScalarValue::from_bytes(ty, read_bytes(input)?).map_err(|_| protocol_error())?
         }
         Oid::FLOAT4 => {
             let word = u64::from_be_bytes(take(input)?);

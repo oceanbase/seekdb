@@ -255,6 +255,7 @@ fn encode_value(
     let ty = &encoding.base;
     let format = encoding.format;
     let oid = ty.oid();
+    let native_text = oid == Oid::TEXT && value.is_native_text();
     let value = value.view(ty).map_err(|_| sql_error::invalid_row())?;
     let result = match value {
         ScalarValueView::Null(_) => encoder.encode_field(&Option::<i64>::None),
@@ -285,6 +286,9 @@ fn encode_value(
         ScalarValueView::Float64 { value, .. } => encoder.encode_field(&Float(value)),
         ScalarValueView::Decimal { value, .. } if oid == Oid::NUMERIC => {
             encoder.encode_field(&Numeric(value.to_sql_text()))
+        }
+        ScalarValueView::Text { bytes, .. } if native_text => {
+            encoder.encode_field(&super::catalog_value::NativeText(bytes))
         }
         ScalarValueView::Text { bytes, .. } if oid == Oid::CHAR => {
             let [byte] = bytes else { return Err(sql_error::invalid_row()) };

@@ -199,6 +199,21 @@ impl ScalarValue {
         })
     }
 
+    /// A PostgreSQL C extension can return a text datum with arbitrary
+    /// bytes. Keep it distinct from validated text until a character
+    /// operation actually needs to inspect the encoding.
+    pub fn native_text(data: Arc<[u8]>) -> Self {
+        if data.contains(&0) || std::str::from_utf8(&data).is_err() {
+            Self(Repr::StoredBytes(ByteStorage::NATIVE_TEXT, data))
+        } else {
+            Self::binary(data)
+        }
+    }
+
+    pub fn is_native_text(&self) -> bool {
+        matches!(&self.0, Repr::StoredBytes(s, _) if s.0 == ByteStorage::NATIVE_TEXT.0)
+    }
+
     pub fn stored_bytes(declaration: &SqlType, data: Arc<[u8]>, size: usize, pglz: bool) -> Result<Self, Error> {
         Self::validate_bytes(declaration, &data)?;
         let size = i32::try_from(size).map_err(|_| Error::InvalidRow)?;
@@ -208,13 +223,13 @@ impl ScalarValue {
 
     pub fn stored_size(&self) -> Option<usize> {
         match &self.0 {
-            Repr::StoredBytes(storage, _) => Some(storage.0.unsigned_abs() as usize),
+            Repr::StoredBytes(storage, _) if !self.is_native_text() => Some(storage.0.unsigned_abs() as usize),
             _ => None,
         }
     }
 
     pub fn is_pglz(&self) -> bool {
-        matches!(&self.0, Repr::StoredBytes(storage, _) if storage.0 < 0)
+        matches!(&self.0, Repr::StoredBytes(storage, _) if storage.0 < 0 && !self.is_native_text())
     }
 
     pub fn into_bytes(self) -> Result<Arc<[u8]>, Error> {
@@ -328,7 +343,8 @@ impl ScalarValue {
             Repr::InlineBytes { len, bytes } => {
                 Self::validate_bytes(declaration, &bytes[..*len as usize])
             }
-            Repr::SharedBytes(bytes) => Self::validate_bytes(declaration, bytes),
+            Repr::StoredBytes(_, _) if self.is_native_text() && declaration.oid() == Oid::TEXT => Ok(()),
+            Repr::StoredBytes(_, bytes) | Repr::SharedBytes(bytes) => Self::validate_bytes(declaration, bytes),
             _ => self.view(declaration).map(|_| ()),
         }
     }

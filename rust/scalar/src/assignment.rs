@@ -84,11 +84,11 @@ pub(super) fn apply(
         {
             Err(Error::TypeMismatch)
         }
-        ScalarValueView::Text { bytes, .. } if target_type.is_text_lob() => apply_policy(
+        ScalarValueView::Text { .. } if target_type.is_text_lob() => apply_policy(
             context,
             AssignmentIssue::TooLong,
             |error| *error == Error::ValueTooLong,
-            |overflow| crate::assign_text(bytes, target_type, overflow),
+            |overflow| crate::assign_text(source, target_type, overflow),
         ),
         ScalarValueView::Text { .. } if target_type.max_chars().is_some() => {
             let bytes = value.into_bytes()?;
