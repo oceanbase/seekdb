@@ -1306,7 +1306,7 @@ impl Calls<'_> {
                 for item in array.elements {
                     let value = match (element, item) {
                         (_, None) => ScalarValue::NULL,
-                        (Oid::UUID | Oid::FLOAT4 | Oid::FLOAT8 | Oid::BOOL | Oid::NUMERIC, Some(v)) =>
+                        (Oid::BYTEA | Oid::UUID | Oid::FLOAT4 | Oid::FLOAT8 | Oid::BOOL | Oid::NUMERIC, Some(v)) =>
                             scalar::postgres_input(v, element, -1)?,
                         (Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGTYPE | Oid::REGCLASS, Some(v)) =>
                             ScalarValue::bigint(v.parse().map_err(|_| scalar::Error::InvalidText)?),

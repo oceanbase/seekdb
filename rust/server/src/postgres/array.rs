@@ -78,6 +78,10 @@ fn decode_element<'a>(element: Oid, raw: &'a [u8], scratch: &'a mut String) -> O
         }
         Oid::CHAR if raw == [0] => return Some(""),
         Oid::CHAR if raw.len() == 1 => return std::str::from_utf8(raw).ok(),
+        Oid::BYTEA => {
+            *scratch = sql::bytea_output(raw, false);
+            return Some(scratch);
+        }
         Oid::UUID => write!(scratch, "{}", Uuid::from_slice(raw).ok()?),
         Oid::TID => write!(
             scratch,
@@ -206,6 +210,12 @@ fn encode_element(element: Oid, value: &str, out: &mut BytesMut) -> Option<()> {
             out.put_i32(6);
             out.put_slice(&id.packed().to_be_bytes()[2..]);
         }
+        Oid::BYTEA => {
+            let datum = sql::postgres_input(value.to_owned(), Oid::BYTEA, -1).ok()?;
+            let bytes = datum.as_bytes().ok()??;
+            out.put_i32(bytes.len().try_into().ok()?);
+            out.put_slice(bytes);
+        }
         Oid::UUID => {
             let id = sql_types::postgres::parse_uuid(value.as_bytes())?;
             out.put_i32(16);
@@ -229,7 +239,18 @@ fn encode_element(element: Oid, value: &str, out: &mut BytesMut) -> Option<()> {
 }
 
 impl ToSqlText for ArrayField<'_> {
-    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, _: &FormatOptions) -> Encoded {
+    fn to_sql_text(&self, _: &Type, out: &mut BytesMut, options: &FormatOptions) -> Encoded {
+        if self.ty == Oid::BYTEA_ARRAY && options.bytea_output == "escape" {
+            let mut array = Array::parse(self.text, self.ty).ok_or("invalid bytea array")?;
+            for item in array.elements.iter_mut().flatten() {
+                let datum = sql::postgres_input(std::mem::take(item), Oid::BYTEA, -1)
+                    .map_err(|_| "invalid bytea element")?;
+                let bytes = datum.as_bytes().map_err(|_| "invalid bytea value")?.ok_or("null bytea element")?;
+                *item = sql::bytea_output(bytes, true);
+            }
+            out.put_slice(array.to_string().as_bytes());
+            return Ok(IsNull::No);
+        }
         // A complete array must not be quoted again as an individual string.
         out.put_slice(self.text.as_bytes());
         Ok(IsNull::No)

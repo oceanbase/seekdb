@@ -93,6 +93,8 @@ impl RowStore {
         &self.engine
     }
 }
+pub use sql_function::bytea_output;
+
 /// Parse a PostgreSQL protocol value using the same input conversion as SQL literals.
 pub fn postgres_input(raw: String, ty: sql_types::Oid, modifier: i32) -> error::Result<values::ScalarValue> {
     Ok(scalar::postgres_input(raw, ty, modifier)?)

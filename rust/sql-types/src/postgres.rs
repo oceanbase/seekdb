@@ -285,6 +285,7 @@ types! {
     MACADDR8 = 774, "macaddr8", 8;
     INET = 869, "inet", -1;
     BOOL_ARRAY = 1000, "_bool", -1;
+    BYTEA_ARRAY = 1001, "_bytea", -1;
     CHAR_ARRAY = 1002, "_char", -1;
     NAME_ARRAY = 1003, "_name", -1;
     INT2_VECTOR_ARRAY = 1006, "_int2vector", -1;
@@ -540,6 +541,7 @@ impl Oid {
             Self::TIMESTAMP_ARRAY => "timestamp without time zone[]",
             Self::INT2_ARRAY => "smallint[]",
             Self::BOOL_ARRAY => "boolean[]",
+            Self::BYTEA_ARRAY => "bytea[]",
             Self::NUMERIC_ARRAY => "numeric[]",
             Self::BIT_ARRAY => "bit[]",
             Self::VARBIT_ARRAY => "bit varying[]",
@@ -598,7 +600,7 @@ impl Oid {
             | Self::OID_VECTOR_ARRAY
             | Self::TIMESTAMPTZ_ARRAY | Self::INTERVAL_ARRAY | Self::TIMESTAMP_ARRAY
             | Self::INT2_ARRAY
-            | Self::BOOL_ARRAY | Self::NUMERIC_ARRAY | Self::OID_ARRAY | Self::REGCLASS_ARRAY | Self::REGTYPE_ARRAY
+            | Self::BOOL_ARRAY | Self::BYTEA_ARRAY | Self::NUMERIC_ARRAY | Self::OID_ARRAY | Self::REGCLASS_ARRAY | Self::REGTYPE_ARRAY
             | Self::CHAR_ARRAY
             | Self::BPCHAR_ARRAY | Self::VARCHAR_ARRAY | Self::TEXT_ARRAY | Self::TID_ARRAY | Self::NAME_ARRAY | Self::ACLITEM_ARRAY => "A",
             _ if self.is_builtin() => "N",

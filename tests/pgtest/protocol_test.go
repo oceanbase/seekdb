@@ -1890,3 +1890,29 @@ CREATE TRIGGER on_key AFTER UPDATE OF key_id ON retained FOR EACH STATEMENT EXEC
 		t.Fatal(err)
 	}
 }
+
+func TestByteaArrayBinary(t *testing.T) {
+	ctx, c := connect(t)
+	var want bytes.Buffer
+	for _, value := range []any{[]int32{1, 1, 17, 4, 1, 2}, []byte{0, 255}, []int32{-1, 0, 1}, byte(92)} {
+		if err := binary.Write(&want, binary.BigEndian, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{
+		"SELECT $1::bytea[]",
+		"SELECT array_agg(v ORDER BY n) FROM (VALUES (1,decode('00ff','hex')), (2,NULL), (3,decode('','hex')), (4,decode('5c','hex'))) s(n,v)",
+	} {
+		var inputs [][]byte
+		var oids []uint32
+		var formats []int16
+		if strings.Contains(q, "$1") {
+			inputs, oids, formats = [][]byte{want.Bytes()}, []uint32{1001}, []int16{1}
+		}
+		got := c.ExecParams(ctx, q, inputs, oids, formats, []int16{1}).Read()
+		if got.Err != nil || len(got.Rows) != 1 || len(got.FieldDescriptions) != 1 ||
+			got.FieldDescriptions[0].DataTypeOID != 1001 || !bytes.Equal(got.Rows[0][0], want.Bytes()) {
+			t.Fatalf("%s returned %x, want %x, error %v", q, got.Rows, want.Bytes(), got.Err)
+		}
+	}
+}

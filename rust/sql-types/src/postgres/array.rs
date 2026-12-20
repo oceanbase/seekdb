@@ -38,6 +38,7 @@ impl Oid {
             Self::BIT_ARRAY => Self::BIT,
             Self::VARBIT_ARRAY => Self::VARBIT,
             Self::BOOL_ARRAY => Self::BOOL,
+            Self::BYTEA_ARRAY => Self::BYTEA,
             Self::RECORD_ARRAY => Self::RECORD,
             Self::JSON_ARRAY => Self::JSON,
             Self::JSONB_ARRAY => Self::JSONB,
@@ -103,7 +104,7 @@ impl Array {
 
     pub fn supports_order(ty: Oid) -> bool {
         matches!(ty, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::OID_ARRAY
-            | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::TEXT_ARRAY | Oid::UUID_ARRAY | Oid::TID_ARRAY
+            | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::TEXT_ARRAY | Oid::BYTEA_ARRAY | Oid::UUID_ARRAY | Oid::TID_ARRAY
             | Oid::BIT_ARRAY | Oid::VARBIT_ARRAY)
     }
 
@@ -125,7 +126,7 @@ impl Array {
                         a.partial_cmp(&b).unwrap_or_else(|| a.is_nan().cmp(&b.is_nan()))
                     }
                     Oid::TID => super::TupleId::parse(a)?.packed().cmp(&super::TupleId::parse(b)?.packed()),
-                    Oid::TEXT | Oid::UUID | Oid::BIT | Oid::VARBIT => a.cmp(b),
+                    Oid::TEXT | Oid::BYTEA | Oid::UUID | Oid::BIT | Oid::VARBIT => a.cmp(b),
                     _ => return None,
                 },
             };
