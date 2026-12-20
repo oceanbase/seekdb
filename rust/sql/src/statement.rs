@@ -33,6 +33,7 @@ pub(crate) enum TransactionCommand {
     Begin(Option<parser::TransactionSetting>),
     Commit,
     Rollback,
+    Chain { commit: bool },
 }
 
 enum ParsedSyntax {
@@ -170,6 +171,7 @@ fn map_transaction(command: parser::TransactionCommand) -> Option<TransactionCom
         parser::TransactionCommand::Begin => Some(TransactionCommand::Begin(None)),
         parser::TransactionCommand::Commit => Some(TransactionCommand::Commit),
         parser::TransactionCommand::Rollback => Some(TransactionCommand::Rollback),
+        parser::TransactionCommand::Chain { commit } => Some(TransactionCommand::Chain { commit }),
         parser::TransactionCommand::None => None,
     }
 }

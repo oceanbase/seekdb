@@ -2233,6 +2233,9 @@ peg::parser! {
             / access:read_access() snapshot:("," _ value:consistent_snapshot() { value })? {
                 let mut options=vec![access]; options.extend(snapshot); options
             }
+        rule chain_option() -> u64
+            = enabled(mode.postgres) kw("and") no:kw("no")? kw("chain") { u64::from(no.is_none()) }
+            / { 0 }
         rule transaction() -> Node
             = kw("savepoint") name:ident() { Node::new(Kind::Savepoint,vec![]).text(name.text).at(name.start,name.end) }
             / kw("release") kw("savepoint")? name:ident() { Node::new(Kind::ReleaseSavepoint,vec![]).text(name.text).at(name.start,name.end) }
@@ -2245,9 +2248,11 @@ peg::parser! {
                 Node::new(Kind::Begin,options)
             }
             / (kw("commit") / enabled(mode.postgres) kw("end"))
-                (kw("work") / enabled(mode.postgres) kw("transaction"))? { Node::new(Kind::Commit,vec![]) }
+                (kw("work") / enabled(mode.postgres) kw("transaction"))? chain:chain_option()
+                { Node::new(Kind::Commit,vec![]).value(chain) }
             / (kw("rollback") / enabled(mode.postgres) kw("abort"))
-                (kw("work") / enabled(mode.postgres) kw("transaction"))? { Node::new(Kind::Rollback,vec![]) }
+                (kw("work") / enabled(mode.postgres) kw("transaction"))? chain:chain_option()
+                { Node::new(Kind::Rollback,vec![]).value(chain) }
         rule if_not_exists() -> Node = kw("if") kw("not") kw("exists") { Node::new(Kind::IfNotExists, vec![]) }
         rule drop_behavior() -> u64 = kw("cascade") { 2 } / kw("restrict") { 0 } / { 0 }
         rule if_exists() -> Node = kw("if") kw("exists") { Node::new(Kind::IfExists, vec![]) }

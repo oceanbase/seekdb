@@ -51,6 +51,7 @@ pub enum TransactionCommand {
     Begin,
     Commit,
     Rollback,
+    Chain { commit: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

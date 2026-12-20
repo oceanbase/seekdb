@@ -238,6 +238,7 @@ pub struct Session {
     mode_fixed: bool,
     settings: SessionSettings,
     next: TransactionOverrides,
+    failed_mode: Option<TransactionOverrides>,
     temporary: std::sync::OnceLock<catalog::TemporaryNamespace>,
     point_reads: PointReads,
     statements: prepared::Statements,
@@ -265,9 +266,15 @@ impl RowStore {
     }
 }
 
+fn chain_outside_transaction(commit: bool) -> error::Error {
+    let command = if commit { "COMMIT" } else { "ROLLBACK" };
+    sql_error::Diagnostic::error(sql_error::SqlState::NO_ACTIVE_SQL_TRANSACTION,
+        format!("{command} AND CHAIN can only be used in transaction blocks")).into()
+}
+
 fn check_transaction_exit(statement: &Statement<'_>) -> error::Result<()> {
     match statement {
-        Statement::Transaction(TransactionCommand::Commit | TransactionCommand::Rollback)
+        Statement::Transaction(TransactionCommand::Commit | TransactionCommand::Rollback | TransactionCommand::Chain { .. })
         | Statement::Session(SessionCommand::Savepoint(SavepointCommand::Rollback(_))) => Ok(()),
         _ => Err(sql_error::Diagnostic::error(
             sql_error::SqlState::IN_FAILED_SQL_TRANSACTION,
@@ -301,6 +308,7 @@ impl Session {
             mode_fixed: false,
             settings: SessionSettings::inherit(snapshot),
             next: TransactionOverrides::default(),
+            failed_mode: None,
             temporary: Default::default(),
             point_reads: PointReads::default(),
             statements: Default::default(),
@@ -428,6 +436,7 @@ impl Session {
                     return Ok(());
                 }
             }
+            self.failed_mode = Some(self.transaction_mode(tx));
             return self.transaction(TransactionCommand::Rollback);
         }
         self.settings.finish(false);
@@ -450,15 +459,25 @@ impl Session {
     pub fn ended_transaction(&self, sql: &[u8]) -> bool {
         self.active.is_none() && parse(sql, self.compile_settings()).is_ok_and(|statement| {
             matches!(statement.classify(),
-                Ok(Statement::Transaction(TransactionCommand::Commit | TransactionCommand::Rollback)))
+                Ok(Statement::Transaction(TransactionCommand::Commit | TransactionCommand::Rollback | TransactionCommand::Chain { .. })))
         })
     }
 
-    pub fn rolls_back_to_savepoint(&self, sql: &[u8]) -> bool {
-        self.active.is_some() && parse(sql, self.compile_settings()).is_ok_and(|statement| {
-            matches!(statement.classify(),
-                Ok(Statement::Session(SessionCommand::Savepoint(SavepointCommand::Rollback(_)))))
-        })
+    /// Classify a recovery command before the wire library snapshots
+    /// transaction status. A failed subtransaction still owns its parent.
+    pub fn resumes_transaction(&mut self, sql: &[u8]) -> bool {
+        let Ok(parsed) = parse(sql, self.compile_settings()) else { return false };
+        match parsed.classify() {
+            Ok(Statement::Session(SessionCommand::Savepoint(SavepointCommand::Rollback(_)))) =>
+                self.active.is_some(),
+            Ok(Statement::Transaction(TransactionCommand::Chain { .. })) => {
+                if let Some(tx) = &self.active {
+                    self.failed_mode = Some(self.transaction_mode(tx));
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     fn reset_wait_limits(&mut self) {
@@ -505,6 +524,8 @@ impl Session {
             Statement::Session(SessionCommand::Savepoint(_)) if implicit => {
                 return Err(crate::diagnostic::no_transaction());
             }
+            Statement::Transaction(TransactionCommand::Chain { commit }) if implicit =>
+                return Err(chain_outside_transaction(commit)),
             Statement::Transaction(_) => return Ok(()),
             _ => {}
         }
@@ -732,7 +753,19 @@ impl Session {
             metadata.usage.record(metadata.parameters.is_empty() || self.force_generic_plan());
         }
         match statement {
+            Statement::Transaction(TransactionCommand::Chain { commit }) => {
+                let failed = self.failed_mode.take();
+                let mode = failed.or_else(|| self.active.as_ref().map(|tx| self.transaction_mode(tx)))
+                    .ok_or_else(|| chain_outside_transaction(commit))?;
+                let commit = commit && !failed_transaction && failed.is_none();
+                self.transaction(if commit { TransactionCommand::Commit } else { TransactionCommand::Rollback })?;
+                self.set_transaction_timestamp()?;
+                self.next = mode;
+                self.begin()?;
+                Ok(Reply::Command(if commit { "COMMIT AND CHAIN" } else { "ROLLBACK AND CHAIN" }, None))
+            }
             Statement::Transaction(command) => {
+                self.failed_mode = None;
                 let (command, tag) = match command {
                     TransactionCommand::Begin(_) => (command, "BEGIN"),
                     TransactionCommand::Commit if !failed_transaction => (command, "COMMIT"),
@@ -1488,6 +1521,10 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    fn transaction_mode(&self, tx: &Transaction) -> TransactionOverrides {
+        TransactionOverrides { isolation: Some(tx.isolation()), read_only: Some(tx.is_read_only()) }
     }
 
     fn begin(&mut self) -> error::Result<()> {

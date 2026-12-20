@@ -392,13 +392,13 @@ impl QueryHandler {
         result
     }
 
-    fn resume_at_savepoint(&self, client: &mut impl ClientInfo, sql: &str) {
+    fn resume_transaction(&self, client: &mut impl ClientInfo, sql: &str) {
         if client.transaction_status() == TransactionStatus::Error
             && self
                 .session
                 .lock()
                 .unwrap()
-                .rolls_back_to_savepoint(sql.as_bytes())
+                .resumes_transaction(sql.as_bytes())
         {
             // pgwire preserves the failed state when processing TransactionStart.
             // An invalid savepoint returns an error and moves the client back to it.
@@ -433,7 +433,7 @@ impl QueryHandler {
                 output::Rows::new(&self.output, &Format::UnifiedText, None)
                     .send(&message).map_err(errors::query_error)?;
             }
-            self.resume_at_savepoint(client, sql);
+            self.resume_transaction(client, sql);
             let status = client.transaction_status();
             if status != TransactionStatus::Error {
                 self.session.lock().unwrap()
@@ -539,6 +539,11 @@ impl QueryHandler {
                 }
                 Ok(Response::Execution(Tag::new("DEALLOCATE ALL")))
             }
+            Ok(Reply::Command(command @ ("COMMIT AND CHAIN" | "ROLLBACK AND CHAIN"), _)) => {
+                store.clear_portals();
+                let tag = if command == "COMMIT AND CHAIN" { "COMMIT" } else { "ROLLBACK" };
+                Ok(Response::TransactionStart(Tag::new(tag)))
+            }
             Ok(reply) => Ok(response(reply)),
             Err(error) => Err(errors::query_error(error)),
         };
@@ -596,12 +601,12 @@ impl SimpleQueryHandler for QueryHandler {
             None
         };
         let Some(statements) = batch else {
-            self.resume_at_savepoint(client, &query.query);
+            self.resume_transaction(client, &query.query);
             return self._on_query(client, query).await;
         };
         if statements.len() <= 1 {
             let single = statements.first().copied().unwrap_or_default();
-            self.resume_at_savepoint(client, single);
+            self.resume_transaction(client, single);
             return self._on_query(client, Query::new(single.to_owned())).await;
         }
         client.set_state(pgwire::api::PgWireConnectionState::QueryInProgress);
@@ -867,7 +872,7 @@ input: self.input.clone(),
             .portal_store()
             .get_portal(message.name.as_deref().unwrap_or(DEFAULT_NAME))
         {
-            self.resume_at_savepoint(client, &portal.statement.statement.sql);
+            self.resume_transaction(client, &portal.statement.statement.sql);
         }
         self._on_execute(client, message).await
     }

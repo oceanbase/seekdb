@@ -35,6 +35,8 @@ impl crate::Node {
 
         match self.kind() {
             NodeKind::Begin if self.children.is_empty() => TransactionCommand::Begin,
+            NodeKind::Commit | NodeKind::Rollback if self.value == 1 =>
+                TransactionCommand::Chain { commit: self.kind() == NodeKind::Commit },
             NodeKind::Commit => TransactionCommand::Commit,
             NodeKind::Rollback => TransactionCommand::Rollback,
             _ => TransactionCommand::None,

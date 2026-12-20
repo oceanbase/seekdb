@@ -179,6 +179,18 @@ func TestPortalLifetime(t *testing.T) {
 	exchange("parse bind ROLLBACK T", &pgproto3.Parse{Query: "ROLLBACK TO SAVEPOINT a"}, &pgproto3.Bind{}, run, sync)
 	exchange("bind row=7 SELECT 1 T", bind, run, sync)
 	exchange("ROLLBACK I", rollback)
+	// A chain ends the portal's lifetime while keeping the connection in T.
+	exchange("BEGIN T", begin)
+	exchange("bind T", named, sync)
+	exchange("COMMIT T", &pgproto3.Query{String: "COMMIT AND CHAIN"})
+	exchange("34000 E", runNamed, sync)
+	exchange("parse bind ROLLBACK T", &pgproto3.Parse{Query: "COMMIT AND CHAIN"}, &pgproto3.Bind{}, run, sync)
+	exchange("bind row=7 SELECT 1 T", bind, run, sync)
+	exchange("SAVEPOINT T", &pgproto3.Query{String: "SAVEPOINT s1"})
+	exchange("parse bind 22012 E", fail, &pgproto3.Bind{}, run, sync)
+	exchange("ROLLBACK T", &pgproto3.Query{String: "ROLLBACK AND CHAIN"})
+	exchange("COMMIT I", &pgproto3.Query{String: "COMMIT AND NO CHAIN"})
+	exchange("25P01 I", &pgproto3.Query{String: "ROLLBACK AND CHAIN"})
 	// Both the executing unnamed portal and a previously bound named portal
 	// are visible during the statement. Closing all removes the idle one.
 	count := &pgproto3.Parse{Name: "live", Query: "SELECT count(*) FROM pg_cursors"}
