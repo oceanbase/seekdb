@@ -144,6 +144,7 @@ pub(super) enum Terms {
     GroupProbe(group_probe::Labels),
     GroupKeys(group_keys::Labels),
     Quantified(quantified::Labels),
+    AggregateProbe(Range),
     Derived(derived::Labels),
     Ordered(ordered::Labels),
     Sets(sets::Labels),
@@ -263,6 +264,11 @@ impl Terms {
         }
         if let Some(values) = quantified::ValueRows::capture(q, verbose) {
             return Some(Self::ValueRows(values));
+        }
+        if !verbose {
+            if let Some(range) = quantified::aggregate_input(q) {
+                return Some(Self::AggregateProbe(range));
+            }
         }
         if let Some(labels) = quantified::Labels::capture(q, verbose) {
             return Some(Self::Quantified(labels));
@@ -641,6 +647,7 @@ impl Terms {
             Self::GroupProbe(labels) => return labels.render(access, node),
             Self::GroupKeys(labels) => return labels.render(access, node),
             Self::ValueRows(values) => return values.render(node),
+            Self::AggregateProbe(range) => return quantified::render_aggregate(range, access, node),
             Self::Quantified(labels) => return labels.render(root, node),
             Self::Derived(labels) => return labels.render(access, root),
             Self::Sets(labels) => return labels.render(access, root),

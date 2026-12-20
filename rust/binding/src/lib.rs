@@ -733,6 +733,30 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                         ));
                     }
                 }
+                if !matched && context.catalog_types && !qualifiers.is_empty() {
+                    let mut parent = query_scope.parent;
+                    let mut levels = 1;
+                    while let Some(frame) = parent {
+                        for table in frame.namespace.tables {
+                            if !matches_qualifiers(qualifiers, &table.relation, context) {continue;}
+                            if matched {
+                                return Err(namespace::LookupError::AmbiguousTable(
+                                    table.relation.visible_name().to_vec()).into());
+                            }
+                            matched = true;
+                            for column in table.columns.iter().filter(|c| c.visibility == ColumnVisibility::Visible) {
+                                frame.namespace.check_qualifier(table, &column.name)?;
+                                let value = ColumnRef::Column(table.column_ref(column));
+                                let mut entry = star_column(&column.name, value.clone());
+                                entry.expression = Expr::OuterColumn { levels, value };
+                                projection.push(entry);
+                            }
+                        }
+                        if matched {break;}
+                        parent = frame.namespace.query.and_then(|scope| scope.parent);
+                        levels += 1;
+                    }
+                }
                 if !matched {
                     if context.catalog_types && !qualifiers.is_empty() {
                         return Err(namespace::missing_from_entry(qualifiers, &namespace, context));

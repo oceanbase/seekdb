@@ -267,6 +267,10 @@ pub(crate) fn bind_subquery<'sql>(
     let width = query.projection.len();
     if let Some(expected) = expected {
         if width != expected {
+            if expected == 1 && context.catalog_types && usage == QueryUse::Scalar {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                    "subquery must return only one column").at_offset(syntax.span().start).into());
+            }
             let unit = if expected == 1 { "column" } else { "columns" };
             return Err(sql_error::Diagnostic::error(
                 sql_error::SqlState::SYNTAX_ERROR,
@@ -412,15 +416,8 @@ pub(crate) fn bind_outer_column(
             Err(error) => return Err(error.into()),
         }
         if let (true, [name], Some(builtins)) = (context.catalog_types, path, catalog.builtins()) {
-            if let Some(mut row) = crate::overload::whole_row(current.namespace.tables, name.as_text(), builtins)? {
-                if let Expr::Call { function: query::Function::WholeRow(_, depth), operands, .. } = &mut row {
-                    *depth = levels;
-                    for field in operands {
-                        let Expr::Column(value) = field else { return Ok(None) };
-                        *field = Expr::OuterColumn { levels, value: value.clone() };
-                    }
-                    return Ok(Some(row));
-                }
+            if let Some(row) = whole_row_at(current.namespace.tables, name.as_text(), builtins, levels)? {
+                return Ok(Some(row));
             }
         }
         if let (false, [name]) = (context.catalog_types, path) {
@@ -608,4 +605,23 @@ pub(crate) fn unique<T>(
         return Err(LookupError::AmbiguousColumn(name(), location, offset));
     }
     Ok(first)
+}
+
+/// An explicit r.* in an expression selects the relation even if one of
+/// its columns has the same name. Preserve the level on each whole-row field.
+pub(crate) fn whole_row_at(
+    tables: &crate::Scope<'_>, name: &[u8], builtins: &dyn crate::catalog::Builtins, levels: usize,
+) -> error::Result<Option<Expr>> {
+    let Some(mut row) = crate::overload::whole_row(tables, name, builtins)? else { return Ok(None) };
+    if levels != 0 {
+        let Expr::Call { function: query::Function::WholeRow(_, depth), operands, .. } = &mut row else {
+            return Ok(None);
+        };
+        *depth = levels;
+        for field in operands {
+            let Expr::Column(value) = field else {return Ok(None)};
+            *field = Expr::OuterColumn { levels, value: value.clone() };
+        }
+    }
+    Ok(Some(row))
 }

@@ -98,7 +98,7 @@ pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a
     if let Some((_, name)) = input.record_field() {
         return name.as_bytes();
     }
-    if let Some(name) = input.column_path().and_then(|path| path.last()) {
+    if let Some(name) = input.column_path().or_else(|| input.wildcard_path()).and_then(|path| path.last()) {
         return name.as_text();
     }
     if let Some(call) = input.function_syntax() {

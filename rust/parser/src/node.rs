@@ -460,9 +460,10 @@ impl Node {
     }
 
     pub fn wildcard_path(&self) -> Option<&[Self]> {
-        match self.kind {
+        let node = self.unparenthesized();
+        match node.kind {
             Kind::Star => Some(&[]),
-            Kind::Column if self.is_wildcard() => Some(crate::query::name_parts(self)),
+            Kind::Column if node.is_wildcard() => Some(crate::query::name_parts(node)),
             _ => None,
         }
     }

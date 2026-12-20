@@ -487,3 +487,27 @@ impl Labels {
         Some(lines)
     }
 }
+
+pub(super) fn aggregate_input(q: &Query<'_>) -> Option<Range> {
+    let [source] = q.relations.as_slice() else { return None };
+    let [child] = q.subqueries.as_slice() else { return None };
+    let [target] = q.projection.as_slice() else { return None };
+    let Expr::Predicate(test) = &target.expression else { return None };
+    let Predicate::Compare { left, right: Expr::Quantified { any: true, .. }, .. } = &**test
+        else { return None };
+    if !left.contains_aggregate() || !q.filter.is_empty() || !q.having.is_empty() { return None; }
+    singleton(child)?;
+    Range::new(source)
+}
+
+pub(super) fn render_aggregate(range: Range, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+    let Node::ScalarApply { outer, probes } = node else { return None };
+    let [probe] = probes.as_slice() else { return None };
+    if !probe.independent || !matches!(probe.kind, plan::ProbeKind::Array(_)) || !result(&probe.input) {
+        return None;
+    }
+    let Node::Aggregate { input, keys, hashed: false, .. } = &**outer else { return None };
+    if !keys.is_empty() { return None; }
+    Some(vec!["Aggregate".into(), format!("  ->  {}", range.scan(access, base(input)?, false)?),
+        "  SubPlan any_1".into(), "    ->  Result".into()])
+}

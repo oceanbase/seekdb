@@ -180,6 +180,7 @@ fn row_membership(
 
 pub(crate) enum QuantifiedOperator<'sql> {
     Comparison(Comparison),
+    Membership(Comparison),
     Named(Option<&'sql str>, &'sql str),
 }
 
@@ -226,9 +227,9 @@ impl<'sql> PredicateInput<'sql> {
         }
         if let Some((subject, query, negated)) = node.membership_subquery() {
             return Some(Self::QueryComparison(
-                QuantifiedOperator::Comparison(if negated { Comparison::Ne } else { Comparison::Eq }),
+                QuantifiedOperator::Membership(if negated { Comparison::Ne } else { Comparison::Eq }),
                 OperandInput::read_membership_operand(subject, context, depth + 1)?,
-                query, !negated, None,
+                query, !negated, node.membership_offset(),
             ));
         }
         if let Some((subject, negated)) = node.null_test() {
@@ -385,7 +386,8 @@ impl<'sql> PredicateInput<'sql> {
                     return Ok(None);
                 };
                 let Some(mut query) = crate::namespace::bind_subquery(
-                    syntax, scope, context, location, parameters, crate::QueryUse::Set, None,
+                    syntax, scope, context, location, parameters, crate::QueryUse::Set,
+                    (!context.catalog_types).then(|| left.value_width()),
                 )? else { return Ok(None); };
                 if query.value_width() != left.value_width() {
                     let message = if query.value_width() < left.value_width() {
@@ -415,9 +417,15 @@ impl<'sql> PredicateInput<'sql> {
                             .ok_or_else(sql_error::unsupported)?;
                         query::ComparisonOperator::NamedComparison { operator, procedure: def.oid }
                     }
-                    QuantifiedOperator::Comparison(operator) => match parameters.builtins() {
-                        Some(catalog) if left.value_width() == 1 && *operator != Comparison::NullSafeEq => {
-                            crate::overload::comparison(catalog, *operator, &mut left, &mut query)
+                    QuantifiedOperator::Comparison(op) | QuantifiedOperator::Membership(op) => match parameters.builtins() {
+                        Some(catalog) if left.value_width() == 1 && *op != Comparison::NullSafeEq => {
+                            // NOT IN first resolves the equality of the original
+                            // IN test, before lowering to its negated ALL form.
+                            if matches!(operator, QuantifiedOperator::Membership(Comparison::Ne)) {
+                                crate::overload::comparison(catalog, Comparison::Eq, &mut left, &mut query)
+                                    .map_err(|err| crate::diagnostic::locate(err, *offset))?;
+                            }
+                            crate::overload::comparison(catalog, *op, &mut left, &mut query)
                                 .map_err(|err| crate::diagnostic::locate(err, *offset))?
                         }
                         Some(catalog) if matches!(left, Expr::Row(_)) => {
@@ -431,7 +439,7 @@ impl<'sql> PredicateInput<'sql> {
                             let mut common = None;
                             for (field, target) in fields.iter().zip(output) {
                                 let pair = [field.sql_type(), target.sql_type.clone()].map(|t| t.map(|t| t.oid()));
-                                let selected = crate::overload::comparison_routine(catalog, *operator, pair)?;
+                                let selected = crate::overload::comparison_routine(catalog, *op, pair)?;
                                 let procedure = query::ProcedureRef::from(selected);
                                 if common.replace(procedure).is_some_and(|prev| prev != procedure) {
                                     return Ok(None);
@@ -439,7 +447,7 @@ impl<'sql> PredicateInput<'sql> {
                             }
                             query::ComparisonOperator::Catalog(common.ok_or_else(sql_error::unsupported)?)
                         }
-                        _ => crate::comparison::resolve(parameters, *operator, &left, &query)?,
+                        _ => crate::comparison::resolve(parameters, *op, &left, &query)?,
                     },
                 };
                 Predicate::Compare {

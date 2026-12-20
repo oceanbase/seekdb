@@ -36,6 +36,7 @@ pub(crate) const MAX_EXPRESSION_DEPTH: usize = 64;
 
 pub(crate) enum OperandInput<'sql> {
     Column(&'sql [Node]),
+    WholeRow(&'sql [Node]),
     InsertedColumn(&'sql [Node]),
     Constant(Expr),
     NumericOverflow(usize),
@@ -275,9 +276,13 @@ impl<'sql> OperandInput<'sql> {
         if context.catalog_types && node.kind() == NodeKind::CurrentUser {
             return Some(Self::Call(Box::new(crate::function::CallInput::keyword("current_user"))));
         }
+        if context.catalog_types && depth > 0 {
+            if let Some(path) = node.wildcard_path().filter(|p| p.len() == 1) {
+                return Some(Self::WholeRow(path));
+            }
+        }
         if let Some(path) = (if context.catalog_types {
             node.column_path().filter(|path| (1..=3).contains(&path.len()))
-                .or_else(|| node.wildcard_path().filter(|p| depth > 0 && p.len() == 1))
         } else { ordinary_column_path(node, context.hidden_rowid_visible) })
             .or_else(|| context.unicode_column_names.then(|| crate::unicode_column_path(node, context.hidden_rowid_visible)).flatten())
         {
@@ -405,7 +410,7 @@ impl<'sql> OperandInput<'sql> {
 
     pub(crate) fn references_column(&self) -> bool {
         match self {
-            Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
+            Self::WholeRow(_) | Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::BinaryOperator { operands, .. } => operands.iter().any(Self::references_column),
             Self::ArrayComparison(_, _, _, operands) | Self::Array(_, _, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
@@ -442,6 +447,20 @@ impl<'sql> OperandInput<'sql> {
                     return Ok(None);
                 };
                 return duplicate.bind_column(path, scope, context, true, parameters);
+            }
+            Self::WholeRow(path) => {
+                let Some(catalog) = parameters.builtins() else {return Ok(None)};
+                let mut current = scope;
+                let mut depth = 0;
+                loop {
+                    if let Some(row) = crate::namespace::whole_row_at(current.tables, path[0].as_text(), catalog, depth)? {
+                        return Ok(Some(row));
+                    }
+                    let Some(parent) = current.query.and_then(|q|q.parent) else {break};
+                    current = parent.namespace;
+                    depth += 1;
+                }
+                return Err(crate::namespace::missing_from_entry(path,scope,context));
             }
             Self::Column(path) if location == ColumnScope::Group
                 || (!context.catalog_types && matches!(location, ColumnScope::Having | ColumnScope::HavingAggregate)) => {
