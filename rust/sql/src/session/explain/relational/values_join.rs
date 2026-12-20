@@ -16,6 +16,7 @@
 use super::{plan, quote, Access, Expr, Node, Predicate, Query, Range, RangeTableEntry};
 
 pub(super) struct Labels {
+    probes: Vec<Subplan>,
     range: Range,
     columns: Vec<String>,
     keys: Vec<String>,
@@ -52,6 +53,7 @@ impl Labels {
             return Some(Self {
                 range: Range::new(source)?,
                 columns: Vec::new(),
+                probes: Vec::new(),
                 keys: vec![format!(r#"("*VALUES*".column1)::{ty}"#)],
             });
         }
@@ -92,11 +94,7 @@ impl Labels {
             }
             query.as_ref()
         };
-        if let query::SetInput::Compound(branches) = &values.set.as_ref()?.input {
-            if branches.iter().any(|b| !b.query.subqueries.is_empty()) {
-                return None;
-            }
-        }
+        let probes = Subplan::capture(resolver, q, values)?;
         let mut keys = outputs(values.projection.len());
         if !child.options.values_list {
             keys = resolver.projected_terms(child, &keys).ok()?.0;
@@ -108,6 +106,7 @@ impl Labels {
             range: Range::new(source)?,
             columns,
             keys,
+            probes,
         })
     }
 
@@ -169,7 +168,7 @@ impl Labels {
             let [column] = self.columns.as_slice() else {
                 return None;
             };
-            return Some(vec![
+            let mut lines = vec![
                 "Nested Loop Semi Join".into(),
                 format!("  ->  {}", self.range.scan(access, table, false)?),
                 r#"  ->  Values Scan on "*VALUES*""#.into(),
@@ -178,7 +177,9 @@ impl Labels {
                     quote(self.range.alias),
                     column
                 ),
-            ]);
+            ];
+            Subplan::append(&self.probes, access, &probe.input, 8, &mut lines)?;
+            return Some(lines);
         }
         let Node::IndexNestedLoopJoin(join) = node else {
             return None;
@@ -250,6 +251,7 @@ impl Labels {
             r#"{}->  Values Scan on "*VALUES*""#,
             " ".repeat(pad)
         ));
+        Subplan::append(&self.probes, access, input, pad + 6, &mut lines)?;
         lines.push(format!("  ->  Index Scan using {name} on {relation}"));
         lines.push(format!(
             "        Index Cond: ({} = {})",
@@ -259,6 +261,167 @@ impl Labels {
             lines.push(format!("        Filter: ({key} = {column})"));
         }
         Some(lines)
+    }
+}
+
+struct Subplan {
+    branch: usize,
+    access: NestedAccess,
+}
+
+enum NestedAccess {
+    Result,
+    Lookup(Range, String),
+    Filter(Range, String),
+}
+
+fn quantified(expr: &Expr) -> bool {
+    matches!(expr,Expr::Predicate(p) if matches!(p.as_ref(),Predicate::Compare {
+        right:Expr::Quantified{any:true,..},..
+    })) || expr.any_child(quantified)
+}
+
+impl Subplan {
+    fn capture(
+        resolver: catalog::Resolver<'_, '_>,
+        parent: &Query<'_>,
+        values: &Query<'_>,
+    ) -> Option<Vec<Self>> {
+        let mut probes = Vec::new();
+        if let query::SetInput::Compound(branches) = &values.set.as_ref()?.input {
+            for (branch, cell) in branches.iter().enumerate() {
+                if cell.query.subqueries.is_empty() {
+                    continue;
+                }
+                let [child] = cell.query.subqueries.as_slice() else {
+                    return None;
+                };
+                let [item] = cell.query.projection.as_slice() else {
+                    return None;
+                };
+                if !quantified(&item.expression) {
+                    return None;
+                }
+                let access = match (child.relations.as_slice(), child.filter.as_slice()) {
+                    ([], []) => NestedAccess::Result,
+                    (
+                        [source],
+                        [Predicate::Compare {
+                            left,
+                            operator,
+                            right: Expr::OuterColumn { value, levels: 2 },
+                            ..
+                        }],
+                    ) if codegen::key_comparison(*operator) == Some(query::Comparison::Eq) => {
+                        let base = resolver.plan_term(None, child, left, false).ok()?;
+                        let key = resolver
+                            .plan_term(None, parent, &Expr::Column(value.clone()), true)
+                            .ok()?;
+                        NestedAccess::Lookup(Range::new(source)?, format!("({base} = {key})"))
+                    }
+                    ([source], [filter]) => {
+                        let range = Range::new(source)?;
+                        let term =
+                            super::super::filter(resolver, child, &range.alias, filter).ok()?;
+                        NestedAccess::Filter(range, term)
+                    }
+                    _ => return None,
+                };
+                probes.push(Self { branch, access });
+            }
+        }
+        Some(probes)
+    }
+
+    fn append(
+        probes: &[Self],
+        access: &Access<'_>,
+        node: &Node,
+        pad: usize,
+        lines: &mut Vec<String>,
+    ) -> Option<()> {
+        if probes.is_empty() {
+            return Some(());
+        }
+        let Node::ValueRows { children } = node else {
+            return None;
+        };
+        let prefix = " ".repeat(pad);
+        for (number, label) in probes.iter().enumerate() {
+            let mut cell = children.get(label.branch)?;
+            while let Node::Projection { input, .. } = cell {
+                cell = input
+            }
+            let Node::ScalarApply { probes, .. } = cell else {
+                return None;
+            };
+            let [probe] = probes.as_slice() else {
+                return None;
+            };
+            if !matches!(probe.kind, plan::ProbeKind::Array(_)) {
+                return None;
+            }
+            let mut scan = &probe.input;
+            while let Node::Projection { input, .. }
+            | Node::BindOuter { input }
+            | Node::Filter { input, .. } = scan
+            {
+                scan = input
+            }
+            lines.push(format!("{prefix}SubPlan any_{}", number + 1));
+            match (&label.access, scan) {
+                (
+                    NestedAccess::Filter(range, term),
+                    Node::Scan {
+                        table,
+                        access:
+                            plan::ScanAccess::Table(plan::PrimaryScan::Serial(
+                                plan::PrimaryKeySelection::Full,
+                            )),
+                    },
+                ) => {
+                    lines.push(format!(
+                        "{prefix}  ->  {}",
+                        range.scan(access, table, false)?
+                    ));
+                    lines.push(format!("{prefix}        Filter: {term}"));
+                }
+                (NestedAccess::Result, Node::OneRow) => lines.push(format!("{prefix}  ->  Result")),
+                (
+                    NestedAccess::Lookup(range, term) | NestedAccess::Filter(range, term),
+                    Node::Scan {
+                        table,
+                        access: plan::ScanAccess::Secondary { index, key },
+                    },
+                ) => {
+                    let binding = access.binding(table).ok()?;
+                    let descriptor = binding.table.indexes().iter().find(|d| d.oid == *index)?;
+                    let name = quote(String::from_utf8(descriptor.name.clone()).ok()?);
+                    let rel = range.relation(access, table, false)?;
+                    let attr = match (&label.access, key) {
+                        (
+                            NestedAccess::Lookup(..),
+                            plan::IndexSearch::Outer { covered: true, .. },
+                        ) => "Index Cond",
+                        (NestedAccess::Filter(..), plan::IndexSearch::Tuple(t))
+                            if matches!(
+                                t.heap,
+                                Some(plan::HeapFetch::Member { covered: true, .. })
+                            ) && !t.bitmap =>
+                        {
+                            "Filter"
+                        }
+                        _ => return None,
+                    };
+                    lines.push(format!(
+                        "{prefix}  ->  Index Only Scan using {name} on {rel}"
+                    ));
+                    lines.push(format!("{prefix}        {attr}: {term}"));
+                }
+                _ => return None,
+            }
+        }
+        Some(())
     }
 }
 

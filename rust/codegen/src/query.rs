@@ -120,6 +120,7 @@ pub trait PlanCatalog {
     fn grouping_key(&self, _: &RelationRef<'_>, _: &[u64]) -> Result<Option<Vec<u64>>, Self::Error> {
         Ok(None)
     }
+    fn estimated_payload(&self, _: &RelationRef<'_>) -> Result<i64, Self::Error> { Ok(0) }
     fn estimated_groups(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn required_input(&self, _table: &Self::Table, _slot: usize) -> Result<bool, Self::Error> {
@@ -826,6 +827,8 @@ fn lower_probes<C: PlanCatalog>(
             LogicalPlan::Scan { lock, .. } => lock.take(),
             _ => None,
         };
+        let cover_array = probe.kind == query::SubqueryKind::Array
+            && values_join::prefer_covering(catalog, &probe)?;
         let (input, slots, origins) = join_inputs(probe.input, parents, &mut Vec::new(), catalog, parameters)?;
         let lock = if let Some(policy) = policy {
             // BindOuter prefixes the candidate's physical key with the parent row.
@@ -873,6 +876,10 @@ fn lower_probes<C: PlanCatalog>(
             ..Default::default()
         };
         projection.resolve_aggregates(catalog)?;
+        if cover_array && probe.limit.count.is_none()
+            && probe.limit.offset == 0 && !probe.distinct {
+            values_join::cover_array(catalog, &mut root, &projection, &mut child, width)?;
+        }
         let endpoint = if probe.kind == query::SubqueryKind::Scalar && probe.limit.count.is_none()
             && probe.limit.offset == 0 && projection.order.is_empty() {
             extrema::correlated(&mut projection, &mut root, &mut child, width, catalog)?

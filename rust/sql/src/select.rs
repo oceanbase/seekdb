@@ -708,7 +708,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     let mut bound = bound?.ok_or_else(sql_error::unsupported)?;
     checks.enforce(&bound)?;
     if matches!(purpose, SelectPurpose::Execute(_)) {
-        values_array::fold(&mut bound, &[]);
+        values_array::plan(&mut bound);
         if let [source] = &mut bound.relations[..] {
             if let Some(derived) = inline::expand(resolver, settings, source) {
                 *source = derived;
@@ -1141,6 +1141,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
 
     fn grouping_key(&self, source: &RelationRef<'_>, columns: &[u64]) -> error::Result<Option<Vec<u64>>> {
         Ok(self.resolver.grouping_key(source.id, source.only, columns)?)
+    }
+
+    fn estimated_payload(&self, source: &RelationRef<'_>) -> error::Result<i64> {
+        Ok(self.resolver.estimated_payload(source.id)?)
     }
 
     fn estimated_groups(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {

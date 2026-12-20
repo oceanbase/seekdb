@@ -1,0 +1,45 @@
+QUERY PLAN
+Nested Loop Semi Join
+  ->  Seq Scan on postings t
+  ->  Values Scan on "*VALUES*"
+        Filter: (t.code = column1)
+        SubPlan any_1
+          ->  Index Only Scan using posting_key on postings c
+                Index Cond: (code = t.code)
+QUERY PLAN
+Nested Loop
+  ->  Unique
+        ->  Sort
+              Sort Key: "*VALUES*".column1
+              ->  Values Scan on "*VALUES*"
+                    SubPlan any_1
+                      ->  Seq Scan on postings c
+                            Filter: ((code)::double precision = ANY ('{0.479425538604203,2}'::double precision[]))
+  ->  Index Scan using posting_key on postings t
+        Index Cond: (code = "*VALUES*".column1)
+QUERY PLAN
+Nested Loop
+  ->  Unique
+        ->  Sort
+              Sort Key: "*VALUES*".column1
+              ->  Values Scan on "*VALUES*"
+                    SubPlan any_1
+                      ->  Result
+  ->  Index Scan using posting_key on postings t
+        Index Cond: (code = "*VALUES*".column1)
+code
+0
+code
+0
+1
+1
+code
+0
+1
+1
+code
+0
+code
+0
+1
+1

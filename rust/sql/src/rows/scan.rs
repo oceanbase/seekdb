@@ -445,7 +445,14 @@ impl<'tx> IndexReader for Access<'tx> {
         let need_xid = need_cid || extended.as_ref().is_some_and(|layout| {
             layout.column(layout.len() - 1).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::XID)
         });
+        let key_only = matches!(key.heap, Some(executor::plan::HeapFetch::Member { covered: true, .. }));
         let finish = move |mut values: Vec<ScalarValue>, writer: Option<u32>| -> error::Result<_> {
+            // A covering probe requests no system columns. Keep BindOuter's
+            // slot offsets without looking up a heap writer for unused slots.
+            if key_only {
+                if let Some(layout) = extended { values.resize(layout.len(), ScalarValue::NULL); }
+                return Ok(values);
+            }
             if let Some(layout) = extended {
                 values.push(ScalarValue::bigint(i64::from(leaf.oid())));
                 if layout.len() > values.len() + usize::from(need_xid) {
@@ -512,6 +519,18 @@ impl<'tx> IndexReader for Access<'tx> {
             let [value] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
             let codec = table.codec();
             let target = table.index_target(*id)?;
+            if matches!(key.heap, Some(executor::plan::HeapFetch::Member {position:0,covered:true})) {
+                let slot = codec.columns().iter().position(|c| c.id == target.column)
+                    .ok_or_else(sql_error::invalid_row)?;
+                let rows = row_store::lookup(index, *encoding, value)?;
+                let value = value.clone();
+                return Ok(Box::new(rows.map(move |id| {
+                    let mut values = vec![ScalarValue::NULL; codec.layout().len()];
+                    values[codec.primary_slot()] = ScalarValue::bigint(id?);
+                    values[slot] = value.clone();
+                    finish(values, None)
+                })));
+            }
             if need_xid || key.comparison != Comparison::Eq || codec.columns().len() != 2
                 || codec.columns()[1 - codec.primary_slot()].id != target.column {
                 return Err(sql_error::invalid_row());
@@ -526,7 +545,9 @@ impl<'tx> IndexReader for Access<'tx> {
                 finish(values, None)
             })));
         }
-        if let Some(executor::plan::HeapFetch::Member { position, covered }) = key.heap {
+        if let Some(executor::plan::HeapFetch::Member { position, covered }) =
+            key.heap.filter(|_| !key.bound.is_empty())
+        {
             let [bound] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
             let value = bound.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)?;
             let codec = leaf.codec();
@@ -543,7 +564,7 @@ impl<'tx> IndexReader for Access<'tx> {
                     let (bytes, payload) = entry?;
                     let values = covering.decode(codec, &bytes, &payload)?;
                     if values[slot].as_i64().ok().flatten() != Some(value) { continue; }
-                    if covered && !need_xid { return finish(values, None).map(Some); }
+                    if covered { return finish(values, None).map(Some); }
                     let id = row_store::LocatorBitmap::locator(&payload)?;
                     let mut point = scan(table, leaf, read, ScanBounds::PrimaryKey(id))?;
                     let (row, writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
@@ -567,7 +588,7 @@ impl<'tx> IndexReader for Access<'tx> {
         };
         // A subplan can request all system columns. Fetch its writers in
         // index order because a locator bitmap destroys the requested order.
-        if key.heap.is_some() || (need_xid && !key.bitmap) {
+        if !key_only && (key.heap.is_some() || (need_xid && !key.bitmap)) {
             let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
             return Ok(Box::new(rows.map(move |row| {
                 let id = row_store::LocatorBitmap::locator(&row?.1)?;

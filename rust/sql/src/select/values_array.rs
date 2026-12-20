@@ -105,6 +105,20 @@ fn cells(child: &Query<'_>) -> Option<Vec<Expr>> {
     }
 }
 
+// Preserve the outer VALUES boundary: even an inner constant subquery
+// may not be evaluated while constructing the containing array.
+pub(super) fn plan(q: &mut Query<'_>) {
+    fold(q, &[]);
+    for child in &mut q.subqueries {
+        plan(child);
+    }
+    if let Some(SetInput::Compound(branches)) = q.set.as_deref_mut().map(|s| &mut s.input) {
+        for branch in branches {
+            plan(&mut branch.query);
+        }
+    }
+}
+
 pub(crate) fn fold(q: &mut Query<'_>, params: &[ScalarValue]) -> Option<()> {
     let [child] = q.subqueries.as_slice() else {
         return None;
