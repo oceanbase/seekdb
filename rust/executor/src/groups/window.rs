@@ -289,7 +289,11 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    let pass = if conditions.pass_through {conditions.stop.as_slice()} else {&[]};
+    let pass = if conditions.pass_through {
+        conditions.stop.as_slice()
+    } else {
+        &[]
+    };
     if frame.is_none()
         && outputs
             .iter()
@@ -422,6 +426,8 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                 // Reuse the transition state for identical peers and for
                 // growing frames. A moving start or exclusion may remove rows.
                 let mut append = selected.clone();
+                let mut retained = Vec::new();
+                let mut overlap_end = 0;
                 let mut group = match aggregate.take() {
                     Some((previous, group)) if previous == selected => {
                         append = Selection::prefix(0);
@@ -438,6 +444,43 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                         append.0[0].start = previous.0[0].end;
                         group
                     }
+                    Some((previous,old)) if previous.0[0].start < selected.0[0].start
+                        && selected.0[0].start < previous.0[0].end
+                        && previous.0[0].end <= selected.0[0].end
+                        && previous.0[1..].iter().chain(&selected.0[1..]).all(|r|r.is_empty())
+                        && frame.expressions.iter().any(|e|matches!(e,crate::plan::AggregateExpr::User{program,..} if program.inverse.is_some())) =>
+                    {
+                        // The surviving prefix has already been accumulated by
+                        // each successful inverse. Other states replay it.
+                        let mut group = super::Group::new(&[],&[],&frame.expressions)?;
+                        retained.resize(frame.expressions.len(),false);
+                        overlap_end = previous.0[0].end;
+                        let mut bytes = group.bytes();
+                        for (i,(expr,state)) in frame.expressions.iter().zip(old.states).enumerate() {
+                            let crate::plan::AggregateExpr::User{program,slot,filter}=expr else {continue};
+                            let super::State::User(mut acc) = state else {continue};
+                            if program.inverse.is_none() {continue;}
+                            let mut reuse=true;
+                            for index in previous.0[0].start..selected.0[0].start {
+                                if index.is_multiple_of(1024) {check()?;}
+                                let before=acc.bytes();
+                                if !acc.remove(program,&rows[index],*slot,*filter,eval)? {
+                                    reuse=false;
+                                    break;
+                                }
+                                state_memory.release(before);
+                                state_memory.grow(acc.bytes())?;
+                            }
+                            if reuse {
+                                bytes=bytes.saturating_add(acc.bytes());
+                                group.states[i]=super::State::User(acc);
+                                retained[i]=true;
+                            }
+                        }
+                        state_memory.resize(bytes)?;
+                        if retained.iter().all(|&keep|keep) {append.0[0].start=overlap_end;}
+                        group
+                    }
                     _ => {
                         // Reused groups still own their variable-length
                         // payloads. Reset the reservation only on replacement.
@@ -450,15 +493,16 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                     if index.is_multiple_of(1024) {
                         check()?;
                     }
-                    group.accumulate::<E>(
+                    group.advance_except::<E>(
                         &rows[index],
                         &frame.expressions,
                         layout,
                         eval,
                         &mut state_memory,
+                        if index < overlap_end { &retained } else { &[] },
                     )?;
                 }
-                let values = group.window_result(&frame.expressions,eval)?;
+                let values = group.window_result(&frame.expressions, eval)?;
                 for (slot, value) in frame.outputs.iter().zip(values) {
                     *row.get_mut(slot.0).ok_or(Error::MissingInput)? = value;
                 }
@@ -468,7 +512,7 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
                 *row.get_mut(slot.0).ok_or(Error::MissingInput)? =
                     position.evaluate(&rows, &selected, op, eval, &non_nulls)?;
             }
-            stopped = !super::run_condition::accepts(&row,pass)?;
+            stopped = !super::run_condition::accepts(&row, pass)?;
             position.row += 1;
             batch.push(row);
         }

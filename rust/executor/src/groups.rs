@@ -374,7 +374,20 @@ impl Group {
         eval: scalar::EvalContext<'_>,
         memory: &mut crate::memory::Reservation<'_>,
     ) -> Result<(), E> {
-        for (expr, state) in expressions.iter().zip(&mut self.states) {
+        self.advance_except(row,expressions,layout,eval,memory,&[])
+    }
+
+    fn advance_except<E: From<Error> + From<MemoryLimit>>(
+        &mut self,
+        row: &[ScalarValue],
+        expressions: &[AggregateExpr],
+        layout: &RowLayout,
+        eval: scalar::EvalContext<'_>,
+        memory: &mut crate::memory::Reservation<'_>,
+        retained: &[bool],
+    ) -> Result<(), E> {
+        for (index,(expr, state)) in expressions.iter().zip(&mut self.states).enumerate() {
+            if retained.get(index) == Some(&true) {continue;}
             let value = match expr {
                 AggregateExpr::User { program, slot, filter } => {
                     let mut acc = match std::mem::take(state) {

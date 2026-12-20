@@ -81,6 +81,38 @@ impl Accumulator {
         Ok(())
     }
 
+    /// False requests a restart of this state alone. Removing its last
+    /// participating tuple always restores the initial state without a call.
+    pub(super) fn remove(
+        &mut self,
+        program: &Transition,
+        row: &[ScalarValue],
+        slot: InputSlot,
+        filter: Option<InputSlot>,
+        eval: EvalContext<'_>,
+    ) -> Result<bool, Error> {
+        let Some(value) = Self::input(program, row, slot, filter)? else {
+            return Ok(true);
+        };
+        if self.count == 1 {
+            *self = Self::new(program);
+            return Ok(true);
+        }
+        let Some(inverse) = &program.inverse else {
+            return Ok(false);
+        };
+        if self.count == 0 {
+            return Err(Error::InvalidProgram);
+        }
+        let next = inverse.evaluate_with_context(&[self.value.clone(), value.clone()], eval)?;
+        if next.is_null() {
+            return Ok(false);
+        }
+        self.value = next;
+        self.count -= 1;
+        Ok(true)
+    }
+
     pub(super) fn finish(
         &self,
         program: &Transition,
