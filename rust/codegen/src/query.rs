@@ -101,7 +101,7 @@ pub trait PlanCatalog {
     fn ordered_leaves(&self, _table: &Self::Table, _key: &query::Expr)
         -> Result<Vec<(Self::Table, Option<Self::Index>)>, Self::Error> { Ok(Vec::new()) }
     fn parameter_index(&self, _table: &Self::Table, _key: &query::Expr)
-        -> Result<Option<Self::Index>, Self::Error> { Ok(None) }
+        -> Result<Option<(Self::Index, usize)>, Self::Error> { Ok(None) }
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
         -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> { Ok(None) }
     fn sort_enabled(&self) -> bool { true }
@@ -298,7 +298,7 @@ fn join_inputs<C: PlanCatalog>(
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
-    join_tree(node, parents, filters, catalog, parameters, 0, &mut Vec::new())
+    join_tree(node, parents, filters, catalog, parameters, 0, &mut Vec::new(), false)
 }
 
 // A subtree keeps the range table's absolute relation indices. Empty
@@ -310,14 +310,14 @@ fn join_tree<C: PlanCatalog>(
     filters: &mut Vec<query::Predicate>,
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
-    base: usize, output_columns: &mut Vec<sql_types::ColumnDesc>,
+    base: usize, output_columns: &mut Vec<sql_types::ColumnDesc>, first_row: bool,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
     if matches!(node, LogicalPlan::OneRow) {
         return Ok((PhysicalNode::OneRow, Vec::new(), Vec::new()));
     }
     let request = if base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
         && catalog.index_scans_enabled() {
-        parameterized::request(&node)
+        parameterized::request(&node, first_row)
     } else { None };
     let mut inputs = Vec::new();
     while let LogicalPlan::Join { left, right, kind, conditions, exists, lock } = node {
@@ -366,7 +366,7 @@ fn join_tree<C: PlanCatalog>(
         let inner = if matches!(right, LogicalPlan::Join { .. }) {
             let mut columns = Vec::new();
             let (root, child_slots, child_origins) = join_tree(
-                right, parents, &mut Vec::new(), catalog, parameters, slots.len(), &mut columns,
+                right, parents, &mut Vec::new(), catalog, parameters, slots.len(), &mut columns, false,
             )?;
             subtree = Some((child_slots, child_origins));
             Input {
@@ -392,7 +392,10 @@ fn join_tree<C: PlanCatalog>(
         }
         if let Some(request) = &request {
             if request.bind(&mut root, &inner, catalog)? {
-                let joined = parameterized::reverse(root, inner.source, projected, inner.slots.len());
+                let mut lower = Lowering::join(vec![&[], &inner.slots]);
+                let predicates = request.filters.iter().map(|p| lower.predicate(p)).collect::<Result<Vec<_>, _>>()?;
+                parameters.extend(lower.parameter_types());
+                let joined = parameterized::reverse(root, inner.source, projected, inner.slots.len(), predicates);
                 slots.push(inner.slots);
                 origins.push(inner.origin);
                 return Ok((joined, slots, origins));
@@ -674,7 +677,7 @@ fn generate_block<'sql, C: PlanCatalog>(
     parallel: bool,
     parents: &[&[Vec<u64>]],
 ) -> Result<GeneratedQuery<'sql, C::Table, C::Index>, C::Error> {
-    generate_input(node, catalog, parallel, parents, false)
+    generate_input(node, catalog, parallel, parents, false, false)
 }
 
 fn generate_input<'sql, C: PlanCatalog>(
@@ -683,6 +686,7 @@ fn generate_input<'sql, C: PlanCatalog>(
     parallel: bool,
     parents: &[&[Vec<u64>]],
     set_member: bool,
+    first_row: bool,
 ) -> Result<GeneratedQuery<'sql, C::Table, C::Index>, C::Error> {
     if let LogicalPlan::Page { input, limit } = node {
         use executor::plan::RowBound;
@@ -980,7 +984,10 @@ fn generate_input<'sql, C: PlanCatalog>(
                 spec.filter.clear();
                 (root, vec![vec![0]; width], vec![ColumnOrigin::default(); width])
             } else {
-                join_inputs(node, &[], &mut spec.filter, catalog, &mut parameters)?
+                let startup = (first_row || limit.count == Some(1) && limit.offset == 0)
+                    && spec.order.is_empty() && !spec.distinct && spec.group_keys.is_empty()
+                    && spec.filter.is_empty() && target.is_none();
+                join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, 0, &mut Vec::new(), startup)?
             };
             bind_lock(&mut spec, target, &origins, &slots)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
@@ -1042,7 +1049,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                     Some(keys) => LogicalPlan::Order { input: Box::new(branch), keys },
                     None => branch,
                 };
-                let (mut child, _) = generate_input(branch, catalog, false, parents, operator != SetOperator::UnionAll)?;
+                let startup = operator == SetOperator::UnionAll && spec.order.is_empty()
+                    && limit.count == Some(1) && limit.offset == 0;
+                let (mut child, _) = generate_input(branch, catalog, false, parents, operator != SetOperator::UnionAll, startup)?;
                 if sorted && !ordered {
                     child.plan.root = PhysicalNode::Sort {
                         input: Box::new(child.plan.root), presorted: 0, keys: keys(),

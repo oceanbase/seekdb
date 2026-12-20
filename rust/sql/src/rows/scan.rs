@@ -393,7 +393,7 @@ impl<'tx> IndexReader for Access<'tx> {
 
     fn tuple_rows<'a>(
         &'a self, base: &'a BaseRead, probe: &'a Probe, key: &executor::plan::TupleSearch,
-        check: &mut dyn FnMut() -> error::Result<()>,
+        check: &'a mut dyn FnMut() -> error::Result<()>,
     ) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + 'a>> {
         use scalar::Comparison;
         let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::invalid_row()) };
@@ -448,6 +448,31 @@ impl<'tx> IndexReader for Access<'tx> {
                 values[primary] = ScalarValue::bigint(id);
                 finish(values, None)
             })));
+        }
+        if let Some(executor::plan::HeapFetch::Member(position)) = key.heap {
+            let [bound] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
+            let value = bound.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)?;
+            let codec = leaf.codec();
+            let covering = leaf.index_target(*id)?.projected_key(codec, &[]).ok_or_else(sql_error::invalid_row)?;
+            let slot = *covering.slots().get(position).ok_or_else(sql_error::invalid_row)?;
+            let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
+            let mut rows = row_store::tuple_range(index, None, None)?;
+            // Without a leading equality there is no single contiguous range.
+            // Inspect index tuples in key order, fetching only matching rows.
+            let mut next = move || -> error::Result<Option<Vec<ScalarValue>>> {
+                for entry in rows.by_ref() {
+                    check()?;
+                    let (bytes, payload) = entry?;
+                    let values = covering.decode(codec, &bytes, &payload)?;
+                    if values[slot].as_i64().ok().flatten() != Some(value) { continue; }
+                    let id = row_store::LocatorBitmap::locator(&payload)?;
+                    let mut point = scan(table, leaf, read, ScanBounds::PrimaryKey(id))?;
+                    let (row, writer) = point.advance_with_writer()?.ok_or_else(sql_error::invalid_row)?;
+                    return finish(row.into_values(), writer).map(Some);
+                }
+                Ok(None)
+            };
+            return Ok(Box::new(std::iter::from_fn(move || next().transpose())));
         }
         let rows = match encoding {
             IndexEncoding::NamePrefix if matches!(key.heap, Some(executor::plan::HeapFetch::NamePrefix(_))) =>

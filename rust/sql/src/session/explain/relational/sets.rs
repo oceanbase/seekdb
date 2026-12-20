@@ -282,6 +282,22 @@ impl Labels {
             }
         }
         let (source, targets, filters) = match q.relations.as_slice() {
+            [left @ RangeTableEntry::Table(_), right @ RangeTableEntry::Table(_)]
+                if !verbose && q.filter.is_empty() =>
+            {
+                let query::Source::Join { kind: query::JoinKind::Inner, conditions, .. } = q.sources.single_root()? else {
+                    return None;
+                };
+                let filters = conditions.iter().filter(|p| matches!(p,
+                    query::Predicate::Compare {
+                        left: query::Expr::Column(query::ColumnRef::Column(v)), right, ..
+                    } if v.relation.0 == 1 && !right.depends_on_row()
+                )).map(|p| resolver.plan_term(None, q, &query::Expr::Predicate(Box::new(p.clone())), false).ok())
+                    .collect::<Option<_>>()?;
+                let targets = q.projection.iter().map(|item| resolver.plan_term(None, q, &item.expression, true).ok())
+                    .collect::<Option<_>>()?;
+                (Source::Probe(Range::new(right)?, vec![Range::new(left)?]), targets, filters)
+            }
             [entry @ RangeTableEntry::Table(table)] => {
                 let mut range = Range::new(entry)?;
                 range.alias = sql_types::postgres::identifier::unique(&range.alias, used);
@@ -497,18 +513,33 @@ impl Labels {
                 if condition.lateral && condition.output == plan::JoinOutput::Matches =>
             {
                 let Source::Probe(range, probes) = &self.source else { return None };
-                let Node::Scan { table, .. } = &**outer else { return None };
+                let scan = match &**outer {
+                    Node::Filter { input, predicates } if predicates.len() == self.filters.len() => &**input,
+                    scan if self.filters.is_empty() => scan,
+                    _ => return None,
+                };
+                let Node::Scan { table, .. } = scan else { return None };
                 let binding = access.binding(table).ok()?;
-                let Node::Append { children } = &inner.root else { return None };
-                if children.len() != probes.len() { return None; }
                 lines.push(format!("{prefix}Nested Loop"));
-                lines.push(format!("{pad}  ->  {}", range.path(access, outer, false)?));
-                lines.push(format!("{pad}  ->  Append"));
+                lines.push(format!("{pad}  ->  {}", range.path(access, scan, false)?));
+                if !self.filters.is_empty() {
+                    let mut filter = self.filters.join(" AND ");
+                    if self.filters.len() > 1 { filter = format!("({filter})"); }
+                    lines.push(format!("{pad}        Filter: {filter}"));
+                }
+                let (children, indent) = match &inner.root {
+                    Node::Append { children } => {
+                        lines.push(format!("{pad}  ->  Append"));
+                        (children.as_slice(), "      ")
+                    }
+                    child => (std::slice::from_ref(child), ""),
+                };
+                if children.len() != probes.len() { return None; }
                 for (probe, mut child) in probes.iter().zip(children) {
                     while let Node::Projection { input, .. } = child { child = input; }
                     let (path, cond) = probe.parameter_path(access, child, range, &binding.table)?;
-                    lines.push(format!("{pad}        ->  {path}"));
-                    lines.push(format!("{pad}              Index Cond: {cond}"));
+                    lines.push(format!("{pad}{indent}  ->  {path}"));
+                    lines.push(format!("{pad}{indent}        Index Cond: {cond}"));
                 }
                 Some(())
             }

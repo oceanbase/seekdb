@@ -1141,19 +1141,30 @@ fn scan<R: StatementReader>(
         ScanAccess::Secondary { index, key } => {
             let storage = prepare()?;
             let probe = reader.prepare_index(&storage, index)?;
+            let bound;
+            let key = if let IndexSearch::Outer { slot, position } = key {
+                let value = outer.and_then(|row| row.get(slot.0)).ok_or(Error::MissingInput)?;
+                if value.is_null() {
+                    return run(&mut |_| Ok(None));
+                }
+                bound = if *position == 0 {
+                    IndexSearch::Point(value.clone())
+                } else {
+                    IndexSearch::Tuple(crate::plan::TupleSearch {
+                        heap: Some(crate::plan::HeapFetch::Member(*position)),
+                        bound: vec![value.clone()], comparison: scalar::Comparison::Eq, bitmap: false,
+                    })
+                };
+                &bound
+            } else { key };
             if let IndexSearch::Tuple(bounds) = key {
-                let mut rows = reader.tuple_rows(&storage, &probe, bounds, &mut || Ok(control.check()?))?;
+                let mut check = || Ok(control.check()?);
+                let mut rows = reader.tuple_rows(&storage, &probe, bounds, &mut check)?;
                 return send_rows(Scan(move || {
                     control.check()?;
                     rows.next().transpose()
                 }), run);
             }
-            let bound;
-            let key = if let IndexSearch::Outer(slot) = key {
-                let value = outer.and_then(|row| row.get(slot.0)).ok_or(Error::MissingInput)?;
-                bound = IndexSearch::Point(value.clone());
-                &bound
-            } else { key };
             let source = index_rows(reader, &storage, &probe, key, control)?;
             send_rows(source, run)
         }

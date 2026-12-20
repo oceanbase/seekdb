@@ -149,7 +149,7 @@ pub(crate) trait ReadCatalog {
     fn ordered_leaves(&self, _table: &Self::Table, _key: &query::Expr)
         -> error::Result<Vec<(Self::Table, Option<Self::Index>)>> { Ok(Vec::new()) }
     fn parameter_index(&self, _table: &Self::Table, _key: &query::Expr)
-        -> error::Result<Option<Self::Index>> { Ok(None) }
+        -> error::Result<Option<(Self::Index, usize)>> { Ok(None) }
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> { Ok(None) }
     fn parallel_scan(&self, _table: &Self::Table, _index: bool, _first: bool)
@@ -992,7 +992,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     }
 
     fn parameter_index(&self, table: &Self::Table, key: &query::Expr)
-        -> error::Result<Option<Self::Index>> {
+        -> error::Result<Option<(Self::Index, usize)>> {
         self.catalog.parameter_index(table, key)
     }
 

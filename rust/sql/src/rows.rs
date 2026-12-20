@@ -822,7 +822,7 @@ impl ReadCatalog for &Access<'_> {
         tuple::ordered_leaves(self, table, key)
     }
 
-    fn parameter_index(&self, table: &BindingId, key: &query::Expr) -> error::Result<Option<Oid>> {
+    fn parameter_index(&self, table: &BindingId, key: &query::Expr) -> error::Result<Option<(Oid, usize)>> {
         if table.is_virtual() { return Ok(None); }
         let relation = self.resolve(table)?;
         if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned() {
@@ -834,13 +834,25 @@ impl ReadCatalog for &Access<'_> {
                 return Ok(None);
             }
         } else if !key.is_immutable() { return Ok(None); }
+        let mut fallback = None;
         for index in relation.indexes().iter().filter(|i| !i.partial) {
             let target = relation.index_target(index.oid)?;
-            if target.encoding == row_store::IndexEncoding::Tuple && resolver.single_index_key_matches(index.oid, key)? {
-                return Ok(Some(index.oid));
+            if target.encoding != row_store::IndexEncoding::Tuple { continue; }
+            if resolver.single_index_key_matches(index.oid, key)? {
+                return Ok(Some((index.oid, 0)));
+            }
+            if let query::Expr::Column(query::ColumnRef::Column(var)) = key {
+                let codec = relation.codec();
+                let Some(covering) = target.projected_key(codec, &[]) else { continue };
+                if let Some(pos) = covering.slots().iter().position(|&slot|
+                    var.catalog_id() == Some(query::CatalogColumnId(codec.columns()[slot].id)))
+                {
+                    if pos == 0 { return Ok(Some((index.oid, pos))); }
+                    fallback = Some((index.oid, pos));
+                }
             }
         }
-        Ok(None)
+        Ok(fallback)
     }
 
     fn distinct_index(&self, table: &BindingId, keys: &[u64], required: &[u64])

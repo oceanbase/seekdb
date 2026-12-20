@@ -178,7 +178,7 @@ pub trait IndexReader: ScanReader {
 
     fn tuple_rows<'a>(
         &'a self, _base: &'a Self::Storage, _probe: &'a Self::Probe, _key: &crate::plan::TupleSearch,
-        _check: &mut dyn FnMut() -> Result<(), Self::Error>,
+        _check: &'a mut dyn FnMut() -> Result<(), Self::Error>,
     ) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Self::Error>> + 'a>, Self::Error> {
         Err(Self::invalid_row())
     }

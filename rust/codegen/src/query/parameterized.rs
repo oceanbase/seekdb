@@ -26,9 +26,10 @@ use sql_types::{query::SetOperator, ColumnDesc, RowLayout};
 pub(super) struct Request {
     outer_id: u64,
     keys: Vec<Expr>,
+    pub(super) filters: Vec<Predicate>,
 }
 
-pub(super) fn request(node: &LogicalPlan<'_>) -> Option<Request> {
+pub(super) fn request(node: &LogicalPlan<'_>, first_row: bool) -> Option<Request> {
     let LogicalPlan::Join {
         left,
         right,
@@ -49,12 +50,16 @@ pub(super) fn request(node: &LogicalPlan<'_>) -> Option<Request> {
     if !exists.is_empty() || table.sampling.is_some() || table.index_hints.is_some() {
         return None;
     }
+    let (filters, joins): (Vec<_>, Vec<_>) = conditions.iter().cloned().partition(|p| {
+        matches!(p, Predicate::Compare { left: Expr::Column(ColumnRef::Column(v)), right, .. }
+            if v.relation.0 == 1 && !right.depends_on_row() && right.is_immutable() && p.is_immutable())
+    });
     let [Predicate::Compare {
         left: a,
         right: b,
         operator,
         ..
-    }] = conditions.as_slice()
+    }] = joins.as_slice()
     else {
         return None;
     };
@@ -68,6 +73,27 @@ pub(super) fn request(node: &LogicalPlan<'_>) -> Option<Request> {
     };
     let ty = key.try_return_type()?;
     if !ty.is_signed_integer() || outer.column_type.sql_type.oid() != ty.oid() {
+        return None;
+    }
+    if let LogicalPlan::Scan {
+        table, lock: None, ..
+    } = &**left
+    {
+        if !first_row
+            || filters.is_empty()
+            || table.index_hints.is_some()
+            || table.sampling.is_some()
+            || !matches!(key, Expr::Column(ColumnRef::Column(v)) if v.relation.0 == 0)
+        {
+            return None;
+        }
+        return Some(Request {
+            outer_id: outer.catalog_id()?.0,
+            keys: vec![key.clone()],
+            filters,
+        });
+    }
+    if !filters.is_empty() {
         return None;
     }
     let LogicalPlan::Inline {
@@ -130,6 +156,7 @@ pub(super) fn request(node: &LogicalPlan<'_>) -> Option<Request> {
     Some(Request {
         outer_id: outer.catalog_id()?.0,
         keys,
+        filters,
     })
 }
 
@@ -146,8 +173,10 @@ impl Request {
         let Some(slot) = outer.slots.iter().position(|&id| id == self.outer_id) else {
             return Ok(false);
         };
-        let Node::Append { children } = root else {
-            return Ok(false);
+        let children = match root {
+            Node::Append { children } => &mut children[..],
+            Node::Scan { .. } => std::slice::from_mut(root),
+            _ => return Ok(false),
         };
         if children.len() != self.keys.len() {
             return Ok(false);
@@ -173,10 +202,13 @@ impl Request {
             paths.push((access, index));
         }
         // No partial rewrites when even one arm needs the original join.
-        for (path, index) in paths {
+        for (path, (index, position)) in paths {
             *path = ScanAccess::Secondary {
                 index,
-                key: IndexSearch::Outer(InputSlot(slot)),
+                key: IndexSearch::Outer {
+                    slot: InputSlot(slot),
+                    position,
+                },
             };
         }
         Ok(true)
@@ -188,10 +220,18 @@ pub(super) fn reverse<T, I>(
     source: Inner<T, I>,
     output: Vec<ColumnDesc>,
     outer_width: usize,
+    predicates: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
 ) -> Node<T, I> {
     let width = outer_width + output.len();
+    let mut outer = super::outer_node(source);
+    if !predicates.is_empty() {
+        outer = Node::Filter {
+            input: Box::new(outer),
+            predicates,
+        };
+    }
     let join = Node::Join {
-        outer: Box::new(super::outer_node(source)),
+        outer: Box::new(outer),
         inner: Inner::Query(Box::new(PhysicalPlan {
             root: input,
             output: RowLayout::new(output),
