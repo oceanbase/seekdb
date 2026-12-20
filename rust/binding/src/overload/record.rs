@@ -182,10 +182,13 @@ pub(crate) fn bind_json_rows(
 }
 
 pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coercion) -> error::Result<Expr> {
-    let fields = catalog.composite_fields(oid)?;
-    if value.sql_type() == Some(named(oid)) {
+    // INSERT SELECT parameters can carry a domain over this row type.
+    // The representation is already the base record. Keep the expression
+    // intact so that source domain checks still run.
+    if value.sql_type().is_some_and(|ty| ty.base_type() == &named(oid)) {
         return Ok(value);
     }
+    let fields = catalog.composite_fields(oid)?;
     match value {
         Expr::Null => super::call(Function::Cast, vec![Expr::Null], named(oid)),
         Expr::Call {
