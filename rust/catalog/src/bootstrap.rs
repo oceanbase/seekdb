@@ -663,7 +663,9 @@ fn procedure(p: &ProcedureSignature) -> Proc {
         if !fields.is_empty() {
             let inputs: &[&str] = match procedure::implementation(p.oid) {
                 Implementation::Session(SessionFunction::InputErrorInfo) => &["value", "type_name"],
-                Implementation::Session(SessionFunction::JsonbArrayElements | SessionFunction::JsonbEach
+                Implementation::Session(SessionFunction::JsonArrayElements | SessionFunction::JsonArrayElementsText
+                    | SessionFunction::JsonEach | SessionFunction::JsonEachText | SessionFunction::JsonbArrayElementsText
+                    | SessionFunction::JsonbArrayElements | SessionFunction::JsonbEach
                     | SessionFunction::JsonbEachText) => &["from_json"],
                 Implementation::Session(SessionFunction::OptionsToTable) => &["options_array"],
                 Implementation::Session(SessionFunction::SequenceParameters | SessionFunction::SequenceData) => &["sequence_oid"],

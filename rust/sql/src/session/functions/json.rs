@@ -233,3 +233,60 @@ pub(super) fn mutation_error(error: ::json::postgres::MutationError, scalar_mess
         InvalidDocument => sql_error::invalid_row(),
     }
 }
+
+pub(super) fn iterate(
+    op: sql_types::postgres::routines::SessionFunction,
+    input: &str,
+) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, scalar::Error> {
+    use super::system_view::text;
+    use ::json::postgres::ObjectOutput;
+    use sql_types::postgres::routines::SessionFunction::*;
+
+    let invalid = |message: &str| scalar::Error::Function(Box::new(Diagnostic::error(
+        SqlState::INVALID_PARAMETER_VALUE, message,
+    )));
+    let output = match op {
+        JsonEach | JsonbEach => ObjectOutput::Jsonb,
+        JsonEachText | JsonbEachText => ObjectOutput::Text,
+        JsonObjectKeys | JsonbObjectKeys => ObjectOutput::Keys,
+        JsonArrayElements | JsonArrayElementsText | JsonbArrayElements | JsonbArrayElementsText => {
+            if !input.starts_with('[') {
+                let object = input.starts_with('{');
+                return Err(invalid(match op {
+                    JsonArrayElements if object => "cannot call json_array_elements on a non-array",
+                    JsonArrayElements => "cannot call json_array_elements on a scalar",
+                    JsonArrayElementsText if object => "cannot call json_array_elements_text on a non-array",
+                    JsonArrayElementsText => "cannot call json_array_elements_text on a scalar",
+                    _ if object => "cannot extract elements from an object",
+                    _ => "cannot extract elements from a scalar",
+                }));
+            }
+            let as_text = matches!(op, JsonArrayElementsText | JsonbArrayElementsText);
+            let rows = ::json::postgres::array_entries(input, as_text).map_err(|_| scalar::Error::InvalidText)?;
+            return Ok(Box::new(rows.into_iter().map(|item| {
+                vec![item.as_deref().map_or(ScalarValue::NULL, text)]
+            })));
+        }
+        _ => return Err(scalar::Error::InvalidProgram),
+    };
+    if !input.starts_with('{') {
+        let array = input.starts_with('[');
+        return Err(invalid(match op {
+            JsonbEach => "cannot call jsonb_each on a non-object",
+            JsonbEachText => "cannot call jsonb_each_text on a non-object",
+            JsonObjectKeys if array => "cannot call json_object_keys on an array",
+            JsonObjectKeys => "cannot call json_object_keys on a scalar",
+            JsonbObjectKeys if array => "cannot call jsonb_object_keys on an array",
+            JsonbObjectKeys => "cannot call jsonb_object_keys on a scalar",
+            _ if array => "cannot deconstruct an array as an object",
+            _ => "cannot deconstruct a scalar",
+        }));
+    }
+    let keys = matches!(output, ObjectOutput::Keys);
+    let fields = ::json::postgres::object_entries(input, output).map_err(|_| scalar::Error::InvalidText)?;
+    Ok(Box::new(fields.into_iter().map(move |(key, value)| {
+        let mut row = vec![text(&key)];
+        if !keys { row.push(value.as_deref().map_or(ScalarValue::NULL, text)); }
+        row
+    })))
+}

@@ -130,6 +130,13 @@ pub fn array_elements(input: &str) -> Result<Vec<&str>, Error> {
     Ok(items.into_iter().map(RawValue::get).collect())
 }
 
+/// Return raw elements or their text values. A JSON null is SQL NULL
+/// only for the text variants.
+pub fn array_entries(input: &str, text: bool) -> Result<Vec<Option<String>>, Error> {
+    let items: Vec<&RawValue> = serde_json::from_str(input)?;
+    items.into_iter().map(|item| extract_value(Some(item), text)).collect()
+}
+
 /// Count only top-level elements without allocating an array or parsing
 /// individual numbers into a machine numeric type.
 pub fn array_length(input: &str) -> Result<usize, Error> {

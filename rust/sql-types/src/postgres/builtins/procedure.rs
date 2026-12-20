@@ -131,6 +131,12 @@ macro_rules! builtin_procedures {
             JSONB_OBJECT = 3263: jsonb_object(TEXT_ARRAY) -> JSONB, null Strict, Immutable, Propagate, scalar(json_object);
             JSONB_OBJECT_PAIRS = 3264: jsonb_object(TEXT_ARRAY, TEXT_ARRAY) -> JSONB, null Strict, Immutable, Propagate, scalar(json_object);
             JSONB_ARRAY_LENGTH = 3207: jsonb_array_length(JSONB) -> INT4, null Strict, Immutable, Propagate, scalar(json_array_length);
+            JSON_OBJECT_KEYS = 3957: json_object_keys(JSON) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonObjectKeys);
+            JSON_EACH = 3958: json_each(JSON) -> RECORD, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonEach);
+            JSON_EACH_TEXT = 3959: json_each_text(JSON) -> RECORD, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonEachText);
+            JSON_ARRAY_ELEMENTS = 3955: json_array_elements(JSON) -> JSON, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonArrayElements);
+            JSON_ARRAY_ELEMENTS_TEXT = 3969: json_array_elements_text(JSON) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonArrayElementsText);
+            JSONB_ARRAY_ELEMENTS_TEXT = 3465: jsonb_array_elements_text(JSONB) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbArrayElementsText);
             JSONB_OBJECT_KEYS = 3931: jsonb_object_keys(JSONB) -> TEXT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbObjectKeys);
             JSONB_EACH = 3208: jsonb_each(JSONB) -> RECORD, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbEach);
             JSONB_EACH_TEXT = 3932: jsonb_each_text(JSONB) -> RECORD, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbEachText);

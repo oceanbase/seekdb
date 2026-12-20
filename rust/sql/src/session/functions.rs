@@ -1248,47 +1248,15 @@ impl Calls<'_> {
                     ScalarValue::bigint(leaf.into()), ScalarValue::bigint(level),
                 ])))
             }
-            (op @ (SessionFunction::JsonbEach | SessionFunction::JsonbEachText | SessionFunction::JsonbObjectKeys), [raw]) => {
-                use ::json::postgres::ObjectOutput;
+            (op @ (SessionFunction::JsonEach | SessionFunction::JsonEachText | SessionFunction::JsonObjectKeys
+                | SessionFunction::JsonbEach | SessionFunction::JsonbEachText | SessionFunction::JsonbObjectKeys
+                | SessionFunction::JsonArrayElements | SessionFunction::JsonArrayElementsText
+                | SessionFunction::JsonbArrayElements | SessionFunction::JsonbArrayElementsText), [raw]) => {
                 let Some(bytes) = raw.as_bytes().map_err(scalar::Error::from)? else {
                     return Ok(Box::new(std::iter::empty()));
                 };
-                let output = match op {
-                    SessionFunction::JsonbEach => ObjectOutput::Jsonb,
-                    SessionFunction::JsonbEachText => ObjectOutput::Text,
-                    _ => ObjectOutput::Keys,
-                };
-                let keys = matches!(output, ObjectOutput::Keys);
                 let input = std::str::from_utf8(bytes).map_err(|_| scalar::Error::InvalidText)?;
-                if !input.starts_with('{') {
-                    let message = if matches!(output, ObjectOutput::Jsonb) { "cannot call jsonb_each on a non-object" }
-                        else if !keys { "cannot call jsonb_each_text on a non-object" }
-                        else if input.starts_with('[') { "cannot call jsonb_object_keys on an array" }
-                        else { "cannot call jsonb_object_keys on a scalar" };
-                    return Err(scalar::Error::Function(Box::new(Diagnostic::error(
-                        SqlState::INVALID_PARAMETER_VALUE, message))));
-                }
-                let fields = ::json::postgres::object_entries(input, output).map_err(|_| scalar::Error::InvalidText)?;
-                Ok(Box::new(fields.into_iter().map(move |(key, value)| {
-                    let mut row = vec![system_view::text(&key)];
-                    if !keys {
-                        row.push(value.as_deref().map_or(ScalarValue::NULL, system_view::text));
-                    }
-                    row
-                })))
-            }
-            (SessionFunction::JsonbArrayElements, [raw]) => {
-                let Some(bytes) = raw.as_bytes().map_err(scalar::Error::from)? else {
-                    return Ok(Box::new(std::iter::empty()));
-                };
-                let values = serde_json::from_slice::<Vec<&serde_json::value::RawValue>>(bytes)
-                    .map_err(|_| scalar::Error::Function(Box::new(Diagnostic::error(
-                        SqlState::INVALID_PARAMETER_VALUE,
-                        if bytes.first() == Some(&b'{') { "cannot extract elements from an object" }
-                        else { "cannot extract elements from a scalar" },
-                    ))))?;
-                let rows = values.into_iter().map(|item| vec![system_view::text(item.get())]).collect::<Vec<_>>();
-                Ok(Box::new(rows.into_iter()))
+                json::iterate(op, input.trim_start())
             }
             (SessionFunction::GenerateSubscripts(ty), [raw, dim, rest @ ..]) => {
                 let empty = || Box::new(std::iter::empty()) as Box<dyn Iterator<Item = Vec<ScalarValue>>>;

@@ -139,6 +139,12 @@ pub enum SessionFunction {
     UserComparison(Oid),
     ArrayPosition(Oid),
     ArrayPositions(Oid),
+    JsonArrayElements,
+    JsonArrayElementsText,
+    JsonEach,
+    JsonEachText,
+    JsonObjectKeys,
+    JsonbArrayElementsText,
     JsonbArrayElements,
     JsonbEach,
     JsonbEachText,
@@ -306,9 +312,12 @@ impl SessionFunction {
     /// OUT columns of functions, independently of whether they return a set.
     pub fn output_fields(self) -> &'static [(&'static str, Oid)] {
         match self {
+            Self::JsonArrayElements => &[("value", Oid::JSON)],
+            Self::JsonArrayElementsText | Self::JsonbArrayElementsText => &[("value", Oid::TEXT)],
+            Self::JsonEach => &[("key", Oid::TEXT), ("value", Oid::JSON)],
             Self::JsonbArrayElements => &[("value", Oid::JSONB)],
             Self::JsonbEach => &[("key", Oid::TEXT), ("value", Oid::JSONB)],
-            Self::JsonbEachText => &[("key", Oid::TEXT), ("value", Oid::TEXT)],
+            Self::JsonEachText | Self::JsonbEachText => &[("key", Oid::TEXT), ("value", Oid::TEXT)],
             Self::OptionsToTable => &[("option_name", Oid::TEXT), ("option_value", Oid::TEXT)],
             Self::SequenceData => &[
                 ("last_value", Oid::INT8), ("is_called", Oid::BOOL), ("page_lsn", Oid::PG_LSN),
@@ -336,7 +345,8 @@ impl SessionFunction {
     }
 
     pub fn returns_set(self) -> bool {
-        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::NumericSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::RegexpMatches | Self::StringToTable | Self::RegexpSplitTable | Self::Keywords | Self::AvailableExtensions)
+        matches!(self, Self::Block { returns_set: true, .. } | Self::OptionsToTable | Self::PartitionTree | Self::PartitionAncestors | Self::SnapshotXip(_) | Self::GenerateSeries | Self::NumericSeries | Self::TimestampSeries { .. } | Self::GenerateSubscripts(_) | Self::Unnest(_) | Self::JsonArrayElements | Self::JsonArrayElementsText | Self::JsonEach | Self::JsonEachText | Self::JsonObjectKeys
+            | Self::JsonbArrayElementsText | Self::JsonbArrayElements | Self::JsonbEach | Self::JsonbEachText | Self::JsonbObjectKeys | Self::RegexpMatches | Self::StringToTable | Self::RegexpSplitTable | Self::Keywords | Self::AvailableExtensions)
     }
 
     pub fn strict(self) -> bool {
