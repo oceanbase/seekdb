@@ -269,34 +269,84 @@ pub(super) fn replace_matches(
     input: &str, re: &super::regexp::Pattern, replacement: &str, start: usize, occurrence: usize,
 ) -> Result<String, sql_error::Diagnostic> {
     let mut result = String::new();
-    let mut end = 0;
+    let end = replace_into(input, re, replacement, start, occurrence, |part| match part {
+        Piece::Source(begin, end) => result.push_str(&input[begin..end]),
+        Piece::Literal(ch) => result.push(ch),
+    })?;
+    result.push_str(&input[end.unwrap_or(0)..]);
+    Ok(result)
+}
+
+/// PostgreSQL matches wide characters but copies captures from the
+/// original byte ranges. An extension can supply a noncanonical sequence
+/// which does not round-trip through Unicode.
+pub fn replace_native_text(
+    raw: &[u8], pattern: &str, replacement: &str, flags: &str,
+) -> Result<ScalarValue, sql_error::Diagnostic> {
+    let re = super::regexp::Pattern::compile(pattern, flags)?;
+    let mut source = raw;
+    let mut text = String::new();
+    let mut offsets = vec![0];
+    while let Some(&first) = source.first().filter(|&&ch| ch != 0) {
+        let width = super::encoding::utf8_width(first);
+        let Some((bytes, rest)) = source.split_at_checked(width) else { break };
+        let mask = if width == 1 { 0xff } else { 0x7f >> width };
+        let number = bytes[1..].iter().fold(u32::from(first & mask), |code, byte| {
+            (code << 6) | u32::from(byte & 0x3f)
+        });
+        text.push(char::from_u32(number).unwrap_or(char::REPLACEMENT_CHARACTER));
+        source = rest;
+        offsets.resize(text.len() + 1, raw.len() - rest.len());
+    }
+    let mut result = Vec::new();
+    let last = replace_into(&text, &re, replacement, 1, usize::from(!re.global), |part| {
+        match part {
+            Piece::Source(begin, end) => result.extend_from_slice(&raw[offsets[begin]..offsets[end]]),
+            Piece::Literal(ch) => result.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+    })?;
+    if last.is_none_or(|end| end < text.len()) {
+        result.extend_from_slice(&raw[offsets[last.unwrap_or(0)]..]);
+    }
+    Ok(ScalarValue::native_text(result.into()))
+}
+
+enum Piece {
+    Source(usize, usize),
+    Literal(char),
+}
+
+fn replace_into(
+    input: &str, re: &super::regexp::Pattern, replacement: &str,
+    start: usize, occurrence: usize, mut emit: impl FnMut(Piece),
+) -> Result<Option<usize>, sql_error::Diagnostic> {
+    let mut last = None;
     re.visit(input, start, occurrence, |group| {
         let matched = group.get(0).unwrap();
-        result.push_str(&input[end..matched.start()]);
+        emit(Piece::Source(last.unwrap_or(0), matched.start()));
         let mut chars = replacement.chars();
         while let Some(ch) = chars.next() {
             if ch != '\\' {
-                result.push(ch);
+                emit(Piece::Literal(ch));
                 continue;
             }
             match chars.next() {
-                Some('&') => result.push_str(matched.as_str()),
+                Some('&') => emit(Piece::Source(matched.start(), matched.end())),
                 Some(n @ '1'..='9') => {
                     if let Some(value) = group.get(n as usize - '0' as usize) {
-                        result.push_str(value.as_str());
+                        emit(Piece::Source(value.start(), value.end()));
                     }
                 }
-                Some('\\') | None => result.push('\\'),
+                Some('\\') | None => emit(Piece::Literal('\\')),
                 Some(other) => {
-                    result.push('\\');
-                    result.push(other);
+                    emit(Piece::Literal('\\'));
+                    emit(Piece::Literal(other));
                 }
             }
         }
-        end = matched.end();
+        last = Some(matched.end());
     })?;
-    result.push_str(&input[end..]);
-    Ok(result)
+    Ok(last)
 }
 
 /// PostgreSQL stores months, days and sub-day microseconds independently.

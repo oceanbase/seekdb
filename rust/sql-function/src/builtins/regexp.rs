@@ -653,9 +653,7 @@ fn similar_pattern(pattern: &str, escape: &str) -> Result<String, FunctionError>
                 }
                 separators += 1;
             } else {
-                if c.is_ascii() {
-                    out.push('\\');
-                }
+                out.push('\\');
                 out.push(c);
                 position = 3;
             }

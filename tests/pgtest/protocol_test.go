@@ -589,6 +589,10 @@ func TestNativeText(t *testing.T) {
 	if string(row[0]) != "2" || string(row[1]) != "\\xc300" {
 		t.Fatalf("continuation byte %q", row)
 	}
+	row = run("SELECT raw_bytes(regexp_replace(t,'^(.)z$','\\1')) FROM raw_values WHERE id=3")[0].Rows[0]
+	if string(row[0]) != "\\xc300" {
+		t.Fatalf("native capture bytes %q", row)
+	}
 	for _, query := range []string{
 		"SELECT length(t) FROM raw_values WHERE id=1",
 		"SELECT substring(t,3,1) FROM raw_values WHERE id=1",

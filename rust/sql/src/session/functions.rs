@@ -595,6 +595,11 @@ Ok(ScalarValue::bigint(i64::from(input.starts_with(prefix))))
             }
             (RegexpReplace, [input, pattern, replacement, flags @ ..]) => {
                 let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
+                if input.is_native_text() {
+                    let raw = input.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+                    return sql_function::replace_native_text(raw, text_arg(pattern)?, text_arg(replacement)?, flags)
+                        .map_err(Into::into);
+                }
                 scalar::regexp_replace(text_arg(input)?, text_arg(pattern)?, text_arg(replacement)?, flags)
                     .map(text).map_err(Into::into)
             }
