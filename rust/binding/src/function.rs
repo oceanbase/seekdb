@@ -277,11 +277,19 @@ impl<'sql> CallInput<'sql> {
                 {
                     return Err(crate::diagnostic::grouping());
                 }
-                if arguments
-                    .iter()
-                    .chain(order.iter().map(|key| &key.expression))
-                    .any(|value| value.uses_query_scope(scope, true) || matches!(value, Expr::Row(_)))
-                {
+                // A local input fixes the aggregate at this query level.
+                // Correlated fields in its arguments are ordinary outer slots.
+                // An aggregate over outer fields alone belongs to a parent.
+                let inputs = || arguments.iter().chain(order.iter().map(|key| &key.expression));
+                let local = inputs().any(|value| scope.target(value).references_local_input());
+                fn unsupported_input(expr: &Expr, local: bool) -> bool {
+                    match expr {
+                        Expr::OuterColumn { .. } => !local,
+                        Expr::OuterOutput { .. } | Expr::Quantified { .. } => true,
+                        _ => expr.any_child(|child| unsupported_input(child, local)),
+                    }
+                }
+                if inputs().any(|value| matches!(value, Expr::Row(_)) || unsupported_input(scope.target(value), local)) {
                     return Ok(None);
                 }
                 if self.distinct {
