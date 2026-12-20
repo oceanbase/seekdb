@@ -165,7 +165,7 @@ pub(super) fn build<C: PlanCatalog>(
             predicates.push(lower.predicate(p)?);
             rows = (rows / 3.0).max(1.0);
         }
-        let Inner::Query(plan) = input(scan, &[], &[], catalog, parameters)?.source else {
+        let Inner::Query(plan) = input(scan, &[], &[], &[], catalog, parameters)?.source else {
             return Err(Unsupported.into());
         };
         let PhysicalPlan { mut root, output } = *plan;
@@ -344,8 +344,8 @@ pub(super) fn build_reversed<C: PlanCatalog>(
     };
     let filter_outer = matches!(&*right, LogicalPlan::Scan { table, .. }
         if table.id == catalog_types::Oid::INVALID && !spec.filter.is_empty());
-    let left = input(*left, &[], &[], catalog, parameters)?;
-    let right = input(*right, &[], &[], catalog, parameters)?;
+    let left = input(*left, &[], &[], &[], catalog, parameters)?;
+    let right = input(*right, &[], &[], &[], catalog, parameters)?;
     let mut outer = super::outer_node(right.source);
     if filter_outer {
         let mut lower = Lowering::join(vec![&[], &right.slots]);

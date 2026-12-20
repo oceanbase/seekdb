@@ -205,6 +205,7 @@ fn project_arguments<T, I>(
 // query block. Only tables expose physical keys and index probes.
 fn input<C: PlanCatalog>(
     node: LogicalPlan<'_>,
+    restrictions: &[query::Predicate],
     previous: &[Vec<u64>],
     parents: &[&[Vec<u64>]],
     catalog: &mut C,
@@ -212,7 +213,7 @@ fn input<C: PlanCatalog>(
 ) -> Result<Input<C::Table, C::Index>, C::Error> {
     match node {
         LogicalPlan::Scan { table, .. } if table.index_hints.is_none() => {
-            let table = catalog.take_table(&table, &[])?;
+            let table = catalog.take_table(&table, restrictions)?;
             if !table.ordinary { return Err(Unsupported.into()); }
             catalog.require_base(&table.handle)?;
             Ok(Input { columns: table.columns, source: Inner::Table(table.handle), slots: table.slots, origin: table.origin })
@@ -340,7 +341,7 @@ fn join_tree<C: PlanCatalog>(
         _ => None,
     };
     let mut slots = vec![Vec::new(); base];
-    let outer = input(node, &slots, parents, catalog, parameters)?;
+    let outer = input(node, &[], &slots, parents, catalog, parameters)?;
     if base != 0 { outer.append_columns(output_columns)?; }
     let mut projected = Vec::new();
     if request.is_some() { outer.append_columns(&mut projected)?; }
@@ -391,7 +392,25 @@ fn join_tree<C: PlanCatalog>(
                 })),
             }
         } else {
-            input(right, &slots, parents, catalog, parameters)?
+            // Only inner-local, immutable restrictions can prune the
+            // nullable probe side. Keep the original ON tests for recheck.
+            let mut restrictions = Vec::new();
+            if anti && matches!(right, LogicalPlan::Scan { .. }) {
+                for p in &conditions {
+                    if let query::Predicate::Compare {
+                        left: query::Expr::Column(query::ColumnRef::Column(var)),
+                        right, ..
+                    } = p {
+                        if var.relation == relation && p.is_immutable() && !right.depends_on_row()
+                            && !right.references_outer() && !right.uses_parameter()
+                            && right.try_return_type() == Some(&var.column_type.sql_type)
+                        {
+                            restrictions.push(p.clone());
+                        }
+                    }
+                }
+            }
+            input(right, &restrictions, &slots, parents, catalog, parameters)?
         };
         if base != 0 && !anti {
             if preserve_right(kind) {
@@ -982,7 +1001,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             let target = take_lock(&mut outer);
             let (outer, slots, origins) = join_inputs(outer, &[], &mut spec.filter, catalog, &mut parameters)?;
             bind_lock(&mut spec, target, &origins, &slots)?;
-            let inner = input(*inner, &[], &[], catalog, &mut parameters)?;
+            let inner = input(*inner, &[], &[], &[], catalog, &mut parameters)?;
             let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let (predicates, test) = lowering.subquery(&inner.slots, &predicates, &test)?;
             let root = PhysicalNode::SubqueryFilter {
@@ -1137,7 +1156,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             ordered_subquery(&mut node, &mut spec);
             let order = ordered_union::request(&spec, &node);
             let mut parameters = Default::default();
-            let mut child = input(node, &[], &[], catalog, &mut parameters)?;
+            let mut child = input(node, &[], &[], &[], catalog, &mut parameters)?;
             if let Some(order) = order {
                 ordered_union::apply(&mut spec, &mut child, order, catalog)?;
             }

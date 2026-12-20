@@ -16,6 +16,7 @@
 //! target, its OLD scan and any rule actions distinct: they may name the
 //! same physical relation with different range aliases.
 mod membership;
+mod singleton;
 mod pair;
 use pair::pair_tree;
 mod insert;
@@ -691,6 +692,11 @@ fn render_write(
             return Ok(tree);
         }
     }
+    if query.node.merge_actions().is_some_and(|(_, rest)| rest.is_empty()) {
+        if let Some(tree) = singleton::describe(access, &table, plan, verbose) {
+            return Ok(tree);
+        }
+    }
     if let Some(pair) = &plan.pair {
         return pair_tree(pair, verbose, false);
     }
@@ -998,6 +1004,7 @@ pub(in crate::session) struct Join {
     scan: String,
     other: Option<Relation>,
     values: bool,
+    pub(in crate::session) singleton: Option<(Vec<u8>, Vec<Predicate>)>,
     keep_target: bool,
     keep_source: bool,
 }
@@ -1058,6 +1065,7 @@ impl Join {
             scan: String::new(),
             other: None,
             values: false,
+            singleton: None,
             keep_target: missing_source,
             keep_source: insert,
         };

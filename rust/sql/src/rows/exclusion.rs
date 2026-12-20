@@ -148,10 +148,8 @@ pub(super) fn restrict(
     let resolver = access.resolver()?;
     let mut selected = Vec::new();
     for (i, table) in binding.leaves() {
-        if i == 0 && mode != "on" {
-            selected.push(i);
-            continue;
-        }
+        // In an inheritance scan the parent heap is itself an Append
+        // member. NO INHERIT constraints apply to this member alone.
         if nulls.iter().any(|col| table.codec().columns().iter().any(|child|
             col.name == child.name && child.not_null_for_read
                 && (!col.generated || binding.table.oid() == table.oid()))) {

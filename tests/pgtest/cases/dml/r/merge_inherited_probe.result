@@ -1,0 +1,11 @@
+QUERY PLAN
+Merge on sales t
+  Merge on recent t_1
+  ->  Nested Loop Left Join
+        ->  Result
+        ->  Seq Scan on recent t_1
+              Filter: ((id = 1) AND (sold = '2026-01-01'::date))
+tableoid	id	sold	quantity
+recent	1	2026-01-01	7
+early	1	2025-12-31	9
+sales	0	2026-01-01	20

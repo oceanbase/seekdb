@@ -896,9 +896,16 @@ impl WritePlan {
                 capture.arm = merge::Arm::bind(access, &analyzed.query, &target, missing_source, key_width, capture.joined.take());
             }
         }
-        let join = if input.settings.explain_write {
+        let mut join = if input.settings.explain_write {
             super::explain::mutation::Join::capture(access, resolver, &analyzed.query, &target, missing_source)
         } else { None };
+        if matches!(target.kind, crate::WriteKind::Insert) && target.views.is_empty() {
+            if let Some((name, terms)) = merge::inline_values(&mut analyzed.query) {
+                if let Some(join) = &mut join {
+                    join.singleton = Some((name, terms));
+                }
+            }
+        }
         // Stable conjuncts independent of the joined row guard the whole
         // source. A false or unknown result must not open its subplans.
         let mut startup = Vec::new();
