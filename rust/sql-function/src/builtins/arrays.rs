@@ -1,0 +1,246 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::cast::{postgres_text, text};
+use crate::{FunctionCall, FunctionError as Error};
+use sql_error::{Diagnostic, SqlState};
+use sql_types::{
+    Oid,
+    postgres::{Array, ArrayDimension, builtins::procedure::*},
+};
+use values::ScalarValue;
+
+fn failure(state: SqlState, message: impl Into<String>) -> Error {
+    Error::Function(Box::new(Diagnostic::error(state, message.into())))
+}
+
+fn read(call: &FunctionCall<'_>, i: usize) -> Result<Array, Error> {
+    let ty = call.argument_type(i)?.base_type().oid();
+    Array::parse(&call.text(i)?, ty).ok_or(Error::InvalidText)
+}
+
+pub(crate) fn array_shape(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    use std::fmt::Write;
+    let array = read(call, 0)?;
+    if array.dimensions.is_empty() {
+        return Ok(ScalarValue::NULL);
+    }
+    Ok(match call.info.description.function_oid {
+        ARRAY_DIMS => {
+            let mut result = String::new();
+            for d in &array.dimensions {
+                let last = i64::from(d.lower) + i64::from(d.len) - 1;
+                let _ = write!(result, "[{}:{last}]", d.lower);
+            }
+            text(result)
+        }
+        ARRAY_NDIMS => ScalarValue::integer(array.dimensions.len() as i32),
+        ARRAY_LOWER => {
+            let i = call.int4(1)?.wrapping_sub(1) as usize;
+            array
+                .dimensions
+                .get(i)
+                .map_or(ScalarValue::NULL, |d| ScalarValue::integer(d.lower))
+        }
+        _ => return Err(Error::InvalidProgram),
+    })
+}
+
+// Operations on the first dimension move entire contiguous subarrays.
+pub(crate) fn array_reorder(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let mut array = read(call, 0)?;
+    let count = array.dimensions.first().map_or(0, |d| d.len);
+    let op = call.info.description.function_oid;
+    let take = match op {
+        TRIM_ARRAY | ARRAY_SAMPLE => {
+            let n = call.int4(1)?;
+            if !(0..=count).contains(&n) {
+                let (state, label) = if op == TRIM_ARRAY {
+                    (
+                        SqlState::ARRAY_SUBSCRIPT_ERROR,
+                        "number of elements to trim",
+                    )
+                } else {
+                    (SqlState::INVALID_PARAMETER_VALUE, "sample size")
+                };
+                return Err(failure(
+                    state,
+                    format!("{label} must be between 0 and {count}"),
+                ));
+            }
+            if op == TRIM_ARRAY { count - n } else { n }
+        }
+        ARRAY_REVERSE | ARRAY_SHUFFLE => count,
+        _ => return Err(Error::InvalidProgram),
+    };
+    if take == 0 {
+        return Ok(text("{}".to_owned()));
+    }
+    let stride = array.elements.len() / count as usize;
+    if op == TRIM_ARRAY {
+        for dim in &mut array.dimensions {
+            dim.lower = 1;
+        }
+    } else {
+        let moves = if op == ARRAY_REVERSE { count / 2 } else { take };
+        for i in 0..moves as usize {
+            let j = if op == ARRAY_REVERSE {
+                count as usize - 1 - i
+            } else {
+                fastrand::usize(i..count as usize)
+            };
+            for offset in 0..stride {
+                array
+                    .elements
+                    .swap(i * stride + offset, j * stride + offset);
+            }
+        }
+        if op == ARRAY_SAMPLE {
+            array.dimensions[0].lower = 1;
+        }
+    }
+    array.dimensions[0].len = take;
+    array.elements.truncate(take as usize * stride);
+    Ok(text(array.to_string()))
+}
+
+fn shape_error(detail: &str) -> Error {
+    let mut report = Diagnostic::error(
+        SqlState::ARRAY_SUBSCRIPT_ERROR,
+        "wrong number of array subscripts",
+    );
+    report.detail = Some(detail.to_owned());
+    Error::Function(Box::new(report))
+}
+
+fn dimensions(call: &FunctionCall<'_>, i: usize) -> Result<Vec<i32>, Error> {
+    if call.value(i)?.is_null() {
+        return Err(failure(
+            SqlState::NULL_VALUE_NOT_ALLOWED,
+            "dimension array or low bound array cannot be null",
+        ));
+    }
+    let values = read(call, i)?;
+    if values.dimensions.len() > 1 {
+        return Err(shape_error(if i == 1 {
+            "Dimension array must be one dimensional."
+        } else {
+            "Low bound array must be one dimensional."
+        }));
+    }
+    values
+        .elements
+        .into_iter()
+        .map(|value| {
+            let value = value.ok_or_else(|| {
+                failure(
+                    SqlState::NULL_VALUE_NOT_ALLOWED,
+                    if i == 1 {
+                        "dimension values cannot be null"
+                    } else {
+                        "low bound values cannot be null"
+                    },
+                )
+            })?;
+            value.parse().map_err(|_| Error::InvalidText)
+        })
+        .collect()
+}
+
+pub(crate) fn array_fill(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    use std::fmt::Write;
+    let lengths = dimensions(call, 1)?;
+    let bounds = if call.arguments().len() == 3 {
+        let bounds = dimensions(call, 2)?;
+        if bounds.len() != lengths.len() {
+            return Err(shape_error(
+                "Low bound array has different size than dimensions array.",
+            ));
+        }
+        bounds
+    } else {
+        vec![1; lengths.len()]
+    };
+    if lengths.len() > Array::MAX_DIMENSIONS {
+        return Err(failure(
+            SqlState::PROGRAM_LIMIT_EXCEEDED,
+            format!(
+                "number of array dimensions ({}) exceeds the maximum allowed ({})",
+                lengths.len(),
+                Array::MAX_DIMENSIONS
+            ),
+        ));
+    }
+    let too_large = || {
+        failure(
+            SqlState::PROGRAM_LIMIT_EXCEEDED,
+            "array size exceeds the maximum allowed (134217727)",
+        )
+    };
+    let mut count = 1usize;
+    let mut dims = Vec::new();
+    for (len, lower) in lengths.into_iter().zip(bounds) {
+        if len < 0 {
+            return Err(too_large());
+        }
+        count = count
+            .checked_mul(len as usize)
+            .filter(|&n| n < 1 << 27)
+            .ok_or_else(too_large)?;
+        if lower.checked_add(len).is_none() {
+            return Err(failure(
+                SqlState::PROGRAM_LIMIT_EXCEEDED,
+                format!("array lower bound is too large: {lower}"),
+            ));
+        }
+        dims.push(ArrayDimension { len, lower });
+    }
+    if dims.is_empty() || count == 0 {
+        return Ok(text("{}".to_owned()));
+    }
+    let value = call.value(0)?;
+    let item = (!value.is_null())
+        .then(|| postgres_text(value, call.argument_type(0)?.oid()))
+        .transpose()?;
+    let mut body = String::new();
+    Array::write_element(&mut body, item.as_deref()).map_err(|_| Error::InvalidText)?;
+    // Grow one level at a time. Avoid allocating a separate string for
+    // every cell of a large array containing a repeated scalar.
+    for d in dims.iter().rev() {
+        let size = (body.len() + 1)
+            .checked_mul(d.len as usize)
+            .filter(|&n| n < (1 << 30) - 1)
+            .ok_or_else(too_large)?;
+        let mut next = String::new();
+        next.try_reserve_exact(size + 1).map_err(|_| too_large())?;
+        next.push('{');
+        for i in 0..d.len {
+            if i > 0 {
+                next.push(',');
+            }
+            next.push_str(&body);
+        }
+        next.push('}');
+        body = next;
+    }
+    if dims.iter().any(|d| d.lower != 1) {
+        let mut prefix = String::new();
+        for d in dims {
+            let _ = write!(prefix, "[{}:{}]", d.lower, d.lower + d.len - 1);
+        }
+        prefix.push('=');
+        body.insert_str(0, &prefix);
+    }
+    Ok(text(body))
+}

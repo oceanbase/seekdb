@@ -1,0 +1,16 @@
+--disable_query_log
+select array_dims('{}'::int[]),array_ndims('{}'::int[]), array_lower('{}'::int[],1);
+with x(a) as (values ('[10:12][20:21]={{1,2},{10,20},{3,4}}'::int[])) select array_dims(a),array_ndims(a),array_lower(a,2),array_upper(a,2),array_reverse(a),trim_array(a,1),trim_array(a,3) from x;
+select array_fill(7, array[2,3],array[0,-1]),array_fill(null::text, array[2,2]),array_fill(1,array[0]);
+select array_dims(array_sample('[-1:2][2:3]={{1,2},{3,NULL},{5,6},{7,8}}'::int[], 3));
+select array_dims(array_shuffle('[-1:2][2:3]={{1,2},{3,NULL},{5,6},{7,8}}'::int[]));
+--error 22023
+select array_sample(array[1,2],3);
+--error 2202E
+select trim_array(array[1,2],-1);
+--error 2202E
+select array_fill(1,array[2,3],array[1]);
+--error 22004
+select array_fill(1,array[null,1]);
+--error 54000
+select array_fill(1,array[-1]);

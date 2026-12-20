@@ -1529,6 +1529,7 @@ fn apply_signature(
     } else { None };
     let result = match proc.result {
         Oid::ANYARRAY if enum_array.is_some() => Oid::ANYARRAY,
+        Oid::ANYARRAY if array_type.is_some() => array_type.unwrap(),
         Oid::ANYARRAY => inputs[0]
             .ok_or_else(|| {
                 Diagnostic::error(
