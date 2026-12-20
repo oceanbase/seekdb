@@ -991,6 +991,48 @@ fn scan<C: PlanCatalog>(
         return Err(Unsupported.into());
     }
     catalog.require_base(&input.handle)?;
+    // A covering index ordered by the entire group key can feed the
+    // streaming aggregate and also satisfy the final ordering.
+    if hint.is_none() && !parallel && spec.filter.is_empty() && spec.lock.is_none()
+        && !spec.distinct && !spec.order.is_empty() && spec.group_keys.len() == spec.order.len()
+        && spec.group_sets.is_empty() && spec.having.is_empty() && catalog.index_scans_enabled()
+    {
+        use query::{ColumnRef, Expr};
+        let column = |expr: &Expr| {
+            let value = match expr {
+                Expr::OutputRef { index, .. } => &spec.projection.get(index.0)?.expression,
+                value => value,
+            };
+            let Expr::Column(ColumnRef::Column(var)) = value else { return None };
+            Some(var.catalog_id()?.0)
+        };
+        let keys = spec.group_keys.iter().zip(&spec.order).map(|(group, order)| {
+            let id = column(&group.expression)?;
+            (!order.descending && !order.nulls_first && column(&order.expression) == Some(id)).then_some(id)
+        }).collect::<Option<Vec<_>>>();
+        if let Some(keys) = keys {
+            let mut required = keys.iter().copied().collect::<std::collections::BTreeSet<_>>();
+            let mut simple = true;
+            for target in &spec.projection {
+                target.expression.read_columns(&mut required);
+                target.expression.visit_group_inputs(&[], &mut |expr| {
+                    if let Expr::Aggregate(agg) = expr {
+                        simple &= !agg.distinct && agg.order.is_empty();
+                    }
+                });
+            }
+            let required = required.into_iter().collect::<Vec<_>>();
+            if let Some(path) = catalog.distinct_index(&input.handle, &keys, &required)?
+                .filter(|path| simple && !path.fetch_heap && path.positions.iter().copied().eq(0..keys.len()))
+            {
+                spec.input_order = path.positions;
+                let key = executor::plan::TupleSearch {
+                    heap: None, bound: Vec::new(), comparison: query::Comparison::Eq, bitmap: false,
+                };
+                return Ok(AccessStrategy::Index { storage: path.storage, value: executor::plan::IndexSearch::Tuple(key) });
+            }
+        }
+    }
     // Row-independent expressions still have to be evaluated once per row.
     // A complete secondary index can supply the row stream without the heap.
     if hint.is_none() && !parallel && spec.distinct && spec.order.is_empty()

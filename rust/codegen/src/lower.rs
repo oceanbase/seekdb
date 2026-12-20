@@ -758,7 +758,9 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 order.extend_from_slice(&group_order[group_keys.len()..]);
                 sets.push(executor::plan::GroupingSet { order, key_count: members.len() });
             }
-            if sets.is_empty() && !group_order.is_empty() {
+            let ordered_groups = !group_keys.is_empty() && query.input_order.len() == group_keys.len()
+                && group_order.len() == group_keys.len();
+            if sets.is_empty() && !group_order.is_empty() && !ordered_groups {
                 root = PhysicalNode::Sort {
                     presorted: 0,
                     input: Box::new(root),
