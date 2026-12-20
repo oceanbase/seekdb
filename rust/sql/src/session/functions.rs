@@ -1327,6 +1327,12 @@ impl ExecutionServices for Calls<'_> {
         self.invoke(function, arguments).map_err(|error| self.service_failure(error))
     }
 
+    fn composite_types(&self, oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {
+        let fields = self.access.resolver().and_then(|resolver| Ok(resolver.composite_fields(oid)?))
+            .map_err(|err| self.service_failure(err))?;
+        Ok(fields.into_iter().map(|(_, ty)| ty).collect())
+    }
+
     fn call_set(&self, function: SessionFunction, arguments: &[ScalarValue])
         -> Result<sql_function::SetRows, FunctionError> {
         if let SessionFunction::TimestampSeries { zoned } = function {

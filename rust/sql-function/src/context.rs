@@ -51,6 +51,10 @@ pub trait ExecutionServices {
     ) -> Result<crate::SetRows, FunctionError> {
         Err(FunctionError::MissingInput)
     }
+    /// Live, non-dropped fields of a named row type in the execution snapshot.
+    fn composite_types(&self, _oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {
+        Err(FunctionError::MissingInput)
+    }
     fn serial_sequence(&self, _table: &str, _column: &str) -> Result<ScalarValue, FunctionError> {
         Err(FunctionError::MissingInput)
     }

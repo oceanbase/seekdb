@@ -173,6 +173,7 @@ impl Session {
         let mut analyzed = crate::select::analyze_select(resolver, b"", query,
             crate::select::SelectPurpose::Execute(Parameters::Prepared(&params)), || Ok(access))?;
         let discard = result.oid() == Oid::VOID;
+        let mut modifiers = Vec::new();
         if result.is_composite() {
             let fields = resolver.composite_fields(result.oid())?;
             if fields.len() != analyzed.query.projection.len() {
@@ -180,7 +181,8 @@ impl Session {
                     format!("return type mismatch in function declared to return {}", resolver.format_type(result.oid(), None)?)).into());
             }
             let lookup = Binder::simple(resolver);
-            for (column, (_, ty)) in analyzed.query.projection.iter_mut().zip(fields) {
+            for (slot, (column, (_, ty))) in analyzed.query.projection.iter_mut().zip(fields).enumerate() {
+                if ty.numeric_spec().is_some() { modifiers.push((slot, ty.clone())); }
                 column.expression = binding::assignment_expression(&lookup, column.expression.clone(), ty.clone())?;
                 column.sql_type = Some(column.expression.try_return_type().unwrap_or(&ty).clone());
             }
@@ -197,12 +199,27 @@ impl Session {
         }
         let plan = analyzed.plan(resolver)?;
         let Some((parameters, control)) = execution else { return Ok(None) };
+        // Assignment binding leaves numeric scale enforcement to the
+        // destination. SQL function rows never pass through a table writer.
+        // Apply the declared scale after any set operation has finished.
+        let mut assignments = Vec::new();
+        for (slot, ty) in modifiers {
+            let input = scalar::PhysicalExpr::input(scalar::InputSlot(slot), plan.columns()[slot].descriptor.sql_type.clone());
+            let kind = scalar::PhysicalExprKind::assignment(input, &ty, scalar::OverflowPolicy::Error)
+                .ok_or_else(sql_error::unsupported)?;
+            assignments.push((slot, scalar::PhysicalExpr::try_new(kind, ty)?));
+        }
         let functions = crate::session::functions::Calls::new(self, access);
         let mut value = values::ScalarValue::NULL;
         functions.evaluate(|eval| {
             plan.execute(parameters, access, control, eval, |mut batches| {
                 if let Some(rows) = rows.as_deref_mut() {
-                    while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
+                    while let Some(mut batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
+                        for row in &mut batch {
+                            for (slot, assignment) in &assignments {
+                                row[*slot] = assignment.evaluate_with_values(row, &[], eval)?;
+                            }
+                        }
                         rows.extend(batch);
                     }
                 } else if discard {

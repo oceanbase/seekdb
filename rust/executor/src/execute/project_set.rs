@@ -22,7 +22,13 @@ use scalar::SetRows;
 /// NULL until the longest one ends. An empty group produces no output rows.
 pub(super) struct Expansion {
     input: Vec<ScalarValue>,
-    sets: Vec<(usize, SetRows)>,
+    sets: Vec<SetTarget>,
+}
+
+struct SetTarget {
+    slot: usize,
+    rows: SetRows,
+    fields: Option<Vec<sql_types::SqlType>>,
 }
 
 impl Expansion {
@@ -36,7 +42,15 @@ impl Expansion {
         for (slot, expr) in targets.iter().enumerate() {
             if expr.returns_set() {
                 let rows = expr.evaluate_set_with_values(&input, params, eval)?;
-                sets.push((slot, rows));
+                // A function scan exposes each column separately. In a
+                // target list each row occupies a single composite slot.
+                let ty = expr.result_type();
+                let fields = if ty.is_composite() {
+                    Some(eval.functions.services.composite_types(ty.oid())?)
+                } else {
+                    ty.record_fields().map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect())
+                };
+                sets.push(SetTarget { slot, rows, fields });
             }
         }
         Ok(Self { input, sets })
@@ -50,12 +64,11 @@ impl Expansion {
     ) -> Result<Option<Vec<ScalarValue>>, Error> {
         let mut row = vec![ScalarValue::NULL; targets.len()];
         let mut produced = false;
-        for (slot, rows) in &mut self.sets {
+        for SetTarget { slot, rows, fields } in &mut self.sets {
             if let Some(mut item) = rows.next().transpose()? {
-                row[*slot] = if let Some(fields) = targets[*slot].result_type().record_fields() {
+                row[*slot] = if let Some(fields) = fields {
                     if fields.len() != item.len() { return Err(Error::InvalidRow); }
-                    let types = fields.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>();
-                    scalar::record::construct(item, &types)?
+                    scalar::record::construct(item, fields)?
                 } else {
                     if item.len() != 1 { return Err(Error::InvalidRow); }
                     item.pop().unwrap()
