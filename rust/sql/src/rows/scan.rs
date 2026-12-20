@@ -34,6 +34,21 @@ pub(crate) enum BaseRead {
     Virtual { layout: RowLayout, rows: Vec<Vec<ScalarValue>> },
 }
 
+fn signed_projection(codec: &row_store::RowCodec, slot: usize, bytes: &[u8], payload: &[u8])
+    -> error::Result<Vec<ScalarValue>> {
+    let id = row_store::LocatorBitmap::locator(payload)?;
+    let mut values = vec![ScalarValue::NULL; codec.layout().len()];
+    values[codec.primary_slot()] = ScalarValue::bigint(id);
+    // Only non-unique nullable keys carry the sentinel followed
+    // by a locator. MAX with a MAX locator is still just 16 bytes.
+    values[slot] = match bytes.len() {
+        8 | 16 => ScalarValue::bigint(row_store::LocatorBitmap::locator(bytes)?),
+        24 if bytes.starts_with(&[u8::MAX; 16]) => ScalarValue::NULL,
+        _ => return Err(sql_error::invalid_row()),
+    };
+    Ok(values)
+}
+
 fn index_leaf<'a>(table: &'a Relation, reads: &[(usize, TabletRead)]) -> error::Result<&'a Relation> {
     let [(slot, _)] = reads else { return Err(sql_error::invalid_row()) };
     table.leaves().get(*slot).ok_or_else(sql_error::invalid_row)
@@ -573,17 +588,7 @@ impl<'tx> IndexReader for Access<'tx> {
                 .ok_or_else(sql_error::invalid_row)?;
             return Ok(Box::new(rows.map(move |row| {
                 let (bytes, payload) = row?;
-                let id = row_store::LocatorBitmap::locator(&payload)?;
-                let mut values = vec![ScalarValue::NULL; codec.layout().len()];
-                values[codec.primary_slot()] = ScalarValue::bigint(id);
-                // Only non-unique nullable keys carry the sentinel followed
-                // by a locator. MAX with a MAX locator is still just 16 bytes.
-                values[slot] = match bytes.len() {
-                    8 | 16 => ScalarValue::bigint(row_store::LocatorBitmap::locator(&bytes)?),
-                    24 if bytes.starts_with(&[u8::MAX; 16]) => ScalarValue::NULL,
-                    _ => return Err(sql_error::invalid_row()),
-                };
-                finish(values, None)
+                finish(signed_projection(codec, slot, &bytes, &payload)?, None)
             })));
         }
         let covering = if key.bound.is_empty() || key.comparison == Comparison::Lt {
@@ -667,7 +672,7 @@ impl PartitionedReader for Access<'_> {
         let open = |read: &TabletRead| Box::new(read.worker_factory()) as OpenRead;
         let index = match index {
             None => None,
-            Some((Probe::Secondary(read, IndexEncoding::Tuple, oid), key))
+            Some((Probe::Secondary(read, IndexEncoding::Tuple | IndexEncoding::Signed, oid), key))
                 if key.bound.is_empty() && !key.bitmap && key.heap.is_none() && extended.is_none() =>
                 Some((*oid, open(read))),
             _ => return Err(sql_error::unsupported()),
@@ -692,10 +697,20 @@ impl PartitionReader for WorkerRead<'_> {
         Ok(QueryCursor::Stored(cursors.into_iter(), self.extended, None))
     }
 
-    fn ordered(&self) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + '_>> {
+    fn ordered(&self, range: RangeInclusive<i64>) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + '_>> {
         let (id, open) = self.index.as_ref().ok_or_else(sql_error::invalid_row)?;
         let codec = self.table.codec();
-        let key = self.table.index_target(*id)?.projected_key(codec, &[]).ok_or_else(sql_error::invalid_row)?;
+        let target = self.table.index_target(*id)?;
+        if target.encoding == IndexEncoding::Signed {
+            let slot = codec.columns().iter().position(|c| c.id == target.column).ok_or_else(sql_error::invalid_row)?;
+            let rows = row_store::signed_partition(&open()?, *range.start(), *range.end())?;
+            return Ok(Box::new(rows.map(move |row| {
+                let (bytes,payload) = row?;
+                signed_projection(codec,slot,&bytes,&payload)
+            })));
+        }
+        if range != (i64::MIN..=i64::MAX) { return Err(sql_error::invalid_row()); }
+        let key = target.projected_key(codec, &[]).ok_or_else(sql_error::invalid_row)?;
         let rows = row_store::tuple_range(&open()?, None, None)?;
         Ok(Box::new(rows.map(move |row| {
             let (bytes, payload) = row?;

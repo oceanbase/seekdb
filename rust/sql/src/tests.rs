@@ -267,7 +267,7 @@ impl CandidateLookup for PointReader {
 
 impl PartitionReader for PointReader {
     type Error = StorageError;
-    fn ordered(&self) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, StorageError>> + '_>, StorageError> {
+    fn ordered(&self, _: RangeInclusive<i64>) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, StorageError>> + '_>, StorageError> {
         Err(StorageError::Storage)
     }
     fn open(&self, _: RangeInclusive<i64>) -> Result<impl Cursor<Error = StorageError> + '_, StorageError> {

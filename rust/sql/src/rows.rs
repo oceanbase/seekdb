@@ -898,6 +898,34 @@ impl ReadCatalog for &Access<'_> {
         tuple::ordered_index(self, table, keys, required, false)
     }
 
+    fn parallel_aggregate_index(&self, table: &BindingId, slot: usize, scan: &mut codegen::ParallelScan)
+        -> error::Result<Option<Oid>> {
+        let Some((_, settings)) = self.settings else { return Ok(None) };
+        if !settings.boolean(variables::Key::EnableIndexscan)
+            || !settings.boolean(variables::Key::EnableIndexonlyscan) { return Ok(None); }
+        let relation = self.resolve(table)?;
+        let Some(column) = relation.codec().columns().get(slot) else { return Ok(None) };
+        let keys = [column.id];
+        let Some(index) = tuple::ordered_index(self, table, &keys, &keys, true)? else { return Ok(None) };
+        if index.fetch_heap || relation.index_target(index.storage)?.encoding != row_store::IndexEncoding::Signed {
+            return Ok(None);
+        }
+        // Prefer the compact covering key for a wide heap. Boundaries
+        // must be in the index key domain, not heap locator numbers.
+        // Compare a 16-byte key/locator at the default random page
+        // cost (4) against a sequential heap read including its header.
+        if 24 + self.resolver()?.estimated_payload(relation.oid())? <= 16 * 4 {
+            return Ok(None);
+        }
+        let participants = scan.splits.len() + 1 + usize::from(scan.leader_end.is_some());
+        let bounds = self.resolver()?.integer_partitions(relation.oid(), column.id, participants)?;
+        if bounds.len() + 1 != participants { return Ok(None); }
+        let mut bounds = bounds.into_iter();
+        if scan.leader_end.is_some() { scan.leader_end = bounds.next(); }
+        scan.splits = bounds.collect();
+        Ok(Some(index.storage))
+    }
+
     fn parallel_scan(&self, table: &BindingId, index: bool, bounded_output: bool)
         -> error::Result<Option<codegen::ParallelScan>> {
         use variables::{Key, Value};

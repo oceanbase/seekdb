@@ -84,7 +84,7 @@ pub(super) fn gather<R: StatementReader>(
     let probe;
     let index = match access {
         ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => None,
-        ScanAccess::Secondary { index, key: IndexSearch::Tuple(key) } if splits.is_empty() => {
+        ScanAccess::Secondary { index, key: IndexSearch::Tuple(key) } if splits.is_empty() || keys.is_empty() => {
             probe = reader.prepare_index(&storage, index)?;
             Some((&probe, key))
         }
@@ -94,7 +94,7 @@ pub(super) fn gather<R: StatementReader>(
     let snapshot = reader.snapshot(&storage, index)?;
     let mut start = match leader_end {
         None => i64::MIN,
-        Some(end) if !ordered && keys.is_empty() && end < splits.first().copied().unwrap_or(i64::MAX) => end + 1,
+        Some(end) if keys.is_empty() && end < splits.first().copied().unwrap_or(i64::MAX) => end + 1,
         _ => return Err(Error::InvalidProgram.into()),
     };
     let mut ranges = Vec::with_capacity(splits.len() + 1);
@@ -122,8 +122,8 @@ pub(super) fn gather<R: StatementReader>(
                             control.spill_limit().map(|n| n / (count as u64 + 1)),
                         );
                         memory.sort_target = control.sort_target;
-                        let mut cursor = if ordered { None } else { Some(snapshot.open(range)?) };
-                        let mut index = if ordered { Some(snapshot.ordered()?) } else { None };
+                        let mut cursor = if ordered { None } else { Some(snapshot.open(range.clone())?) };
+                        let mut index = if ordered { Some(snapshot.ordered(range)?) } else { None };
                         let mut source = || {
                             if stop.load(Ordering::Acquire) { return Ok(None); }
                             control.check()?;
@@ -162,10 +162,12 @@ pub(super) fn gather<R: StatementReader>(
             Ok(streams[slot].batch.next())
         };
         let result = if let Some(end) = leader_end {
-            let mut cursor = snapshot.open(i64::MIN..=end)?;
+            let mut cursor = if ordered { None } else { Some(snapshot.open(i64::MIN..=end)?) };
+            let mut index = if ordered { Some(snapshot.ordered(i64::MIN..=end)?) } else { None };
             let mut source = || {
                 control.check()?;
-                let Some(row) = cursor.advance()? else { return Ok(None) };
+                if let Some(rows) = &mut index { return rows.next().transpose(); }
+                let Some(row) = cursor.as_mut().ok_or(Error::MissingInput)?.advance()? else { return Ok(None) };
                 Ok(Some(row.into_row_values(layout).map_err(Error::from)?))
             };
             scalar::with_standalone_context(|eval| {

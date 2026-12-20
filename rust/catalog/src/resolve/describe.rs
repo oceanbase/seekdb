@@ -68,6 +68,35 @@ impl Resolver<'_, '_> {
         Ok(Some((groups + null_group).min(rows).round()))
     }
 
+    /// Estimated payload in bytes per heap row, excluding the row header.
+    pub fn estimated_payload(self, relation: Oid) -> Result<i64> {
+        let mut width = 0;
+        for attr in self.reader.attributes(relation)? {
+            if attr.attisdropped == 0 {
+                if let Some(stats) = self.reader.get::<Statistic>(attr._key)? {
+                    width += stats.stawidth;
+                }
+            }
+        }
+        Ok(width)
+    }
+
+    /// Split a signed index at distinct sample keys. The first and last
+    /// ranges stay open so subsequent writes cannot escape the scan.
+    pub fn integer_partitions(self, relation: Oid, column: u64, count: usize) -> Result<Vec<i64>> {
+        let Some(attr) = self.reader.attributes(relation)?.into_iter()
+            .find(|a| a._id as u64 == column && a.attisdropped == 0) else { return Ok(Vec::new()) };
+        let Some(stats) = self.reader.get::<Statistic>(attr._key)? else { return Ok(Vec::new()) };
+        if !matches!(stats.stakind1, 1 | 2) { return Ok(Vec::new()); }
+        let Some(array) = stats.stavalues1.as_deref().and_then(|raw|
+            sql_types::postgres::Array::parse(raw, Oid::INT8_ARRAY)) else { return Ok(Vec::new()) };
+        let mut values = array.elements.iter().flatten().filter_map(|v|v.parse::<i64>().ok()).collect::<Vec<_>>();
+        values.sort_unstable();
+        values.dedup();
+        if count == 0 || values.len() < count { return Ok(Vec::new()); }
+        Ok((1..count).map(|i| values[i * values.len() / count - 1]).collect())
+    }
+
     /// Estimate the fraction covered by a signed range using equal-population
     /// histogram bins. Without a histogram, or when common values have
     /// separate frequencies, leave the decision to the other access paths.

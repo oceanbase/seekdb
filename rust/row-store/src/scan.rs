@@ -88,6 +88,19 @@ pub fn signed_range<R: RowRead>(read: &R, lower: i64, upper: i64) -> Result<Inde
     Ok(IndexCursor { rows, encoding: IndexEncoding::Signed })
 }
 
+/// Non-unique signed keys place NULLs after the last signed key. Assign
+/// those entries to the final worker, including when the table is all NULL.
+pub fn signed_partition<R: RowRead>(read: &R, lower: i64, upper: i64) -> Result<R::Rows, Error> {
+    let mut end = [u8::MAX; 16];
+    end[..8].copy_from_slice(&key(upper));
+    read.scan(ScanRange {
+        lower: Included(&key(lower)),
+        upper: if upper == i64::MAX { Unbounded } else { Included(&end) },
+        reverse: false,
+        limit: usize::MAX,
+    }).map_err(Error::Engine)
+}
+
 /// Fetch a single ordered index member without visiting the heap. The
 /// signed encoding stores NULL beyond all 16-byte key/locator pairs. Tuple
 /// columns instead start with a marker (0 for values, 1 for NULL).

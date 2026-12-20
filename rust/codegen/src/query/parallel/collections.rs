@@ -225,12 +225,27 @@ pub(in crate::query) fn rewrite<C: PlanCatalog>(
     if !collection {
         return Ok(());
     }
-    let Some(scan) = catalog.parallel_scan(table, false, keys.is_empty())? else {
+    let Some(mut scan) = catalog.parallel_scan(table, false, keys.is_empty())? else {
         return Ok(());
+    };
+    let index = match source {
+        Node::Projection { expressions: Projection::Expressions { items, .. }, .. }
+            if keys.is_empty() && catalog.index_scans_enabled() => match items.as_slice() {
+                [ProjectionItem::Forward(slot)] => catalog.parallel_aggregate_index(table, slot.0, &mut scan)?,
+                _ => None,
+            },
+        _ => None,
     };
     let mut source = std::mem::replace(input, Box::new(Node::OneRow));
     if let Node::Sort { input, .. } = *source {
         source = input;
+    }
+    if let (Some(index), Node::Projection { input, .. }) = (index, &mut *source) {
+        if let Node::Scan { access, .. } = &mut **input {
+            *access = ScanAccess::Secondary { index, key: executor::plan::IndexSearch::Tuple(executor::plan::TupleSearch {
+                heap: None, bound: Vec::new(), comparison: query::Comparison::Eq, bitmap: false,
+            }) };
+        }
     }
     *hashed = !keys.is_empty();
     let local = Node::Aggregate {

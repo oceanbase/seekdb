@@ -211,7 +211,7 @@ pub trait FulltextReader: ReadTypes {
 /// A worker opens, uses and drops its own cursor on the captured snapshot.
 pub trait PartitionReader: Sync {
     type Error;
-    fn ordered(&self) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Self::Error>> + '_>, Self::Error>;
+    fn ordered(&self, range: RangeInclusive<i64>) -> Result<Box<dyn Iterator<Item = Result<Vec<ScalarValue>, Self::Error>> + '_>, Self::Error>;
     fn open(
         &self, keys: RangeInclusive<i64>,
     ) -> Result<impl Cursor<Error = Self::Error> + '_, Self::Error>;

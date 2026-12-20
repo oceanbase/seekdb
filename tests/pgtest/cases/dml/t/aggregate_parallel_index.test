@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TABLE widx AS SELECT i AS k, i%100 AS v, repeat('a',130) AS extra FROM generate_series(1,10000)i;
+CREATE INDEX w_idx ON widx USING btree(v int4_ops);
+VACUUM ANALYZE widx;
+BEGIN;
+ALTER TABLE widx SET (parallel_workers=4);
+CREATE AGGREGATE sum_plus_one(int) (SFUNC=int4_sum, STYPE=bigint, COMBINEFUNC=int8pl, FINALFUNC=int8inc, PARALLEL=SAFE);
+SET LOCAL parallel_setup_cost=0;
+SET LOCAL max_parallel_workers_per_gather=4;
+EXPLAIN (COSTS OFF) SELECT sum_plus_one(v) FROM widx;
+SELECT sum_plus_one(v) FROM widx;
+INSERT INTO widx VALUES (-1,-7,'b'),(-2,11000,'b'),(-3,NULL,'c');
+SET LOCAL parallel_leader_participation=off;
+SELECT sum_plus_one(v) FROM widx;
+SET LOCAL enable_indexonlyscan=off;
+EXPLAIN (COSTS OFF) SELECT sum_plus_one(v) FROM widx;
+SELECT sum_plus_one(v) FROM widx;
+ROLLBACK;
+DROP TABLE widx;
