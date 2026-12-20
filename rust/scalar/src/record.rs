@@ -48,6 +48,14 @@ fn decode(bytes: Option<Vec<u8>>, ty: SqlType) -> Result<ScalarValue, Error> {
     postgres::input(s, target, ty.typmod())
 }
 
+pub(super) fn anonymous_order(
+    left: &[u8],
+    right: &[u8],
+    fields: &[(String, SqlType)],
+) -> Result<std::cmp::Ordering, Error> {
+    field_order(left, right, fields.iter().map(|(_, ty)| ty))
+}
+
 /// Record equality and ordering use each field's SQL semantics. Within
 /// a non-null record, NULLs sort after non-NULL fields and tie each other.
 pub(super) fn field_order<'a>(
@@ -61,6 +69,16 @@ pub(super) fn field_order<'a>(
         return Err(Error::InvalidText);
     }
     for ((a, b), ty) in left.into_iter().zip(right).zip(types) {
+        // Nested anonymous records carry their field types in the
+        // expression descriptor. Comparing their rendered text would
+        // lose the type's equality rules and null semantics.
+        if let (Some(fields), Some(a), Some(b)) = (ty.record_fields(), &a, &b) {
+            let order = anonymous_order(a, b, fields)?;
+            if !order.is_eq() {
+                return Ok(order);
+            }
+            continue;
+        }
         let lhs = decode(a, ty.clone())?;
         let rhs = decode(b, ty.clone())?;
         let order = super::compare_for_ordering(lhs.view(ty)?, rhs.view(ty)?, super::NullOrder::Last)?;

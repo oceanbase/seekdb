@@ -594,7 +594,11 @@ fn lower_probes<C: PlanCatalog>(
                 let (_,executor::plan::SubqueryTest::Quantified{comparison,any,..})=
                     lower.subquery(&output,&[],&test)? else {return Err(Unsupported.into())};
                 parameters.extend(lower.parameter_types());
-                let kind=ProbeKind::RowTest{comparison,any};
+                // Reuse only the independent inner tuple. The comparison
+                // must run for each outer row, even for a constant subplan.
+                let materialize_singleton = !correlated && matches!(&plan.plan.root,
+                    PhysicalNode::Projection { input, .. } if matches!(input.as_ref(), PhysicalNode::OneRow));
+                let kind = ProbeKind::RowTest { comparison, any, materialize_singleton };
                 plans.push(executor::plan::ScalarProbe{input:plan.plan.root,kind,independent:false});
                 continue;
             }

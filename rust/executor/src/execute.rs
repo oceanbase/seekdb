@@ -262,6 +262,8 @@ fn instantiate_node<R: StatementReader>(
         // Keep the first scan lazy even for an unused CASE branch.
         let memberships: Vec<_> = probes.iter().map(|_| std::cell::OnceCell::new()).collect();
         let lookups: Vec<_> = probes.iter().map(|_| std::cell::OnceCell::new()).collect();
+        let singletons: Vec<std::cell::OnceCell<(Vec<ScalarValue>, _)>> =
+            probes.iter().map(|_| std::cell::OnceCell::new()).collect();
         let constants: Vec<std::cell::OnceCell<(ScalarValue, _)>> =
             probes.iter().map(|_| std::cell::OnceCell::new()).collect();
         return instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
@@ -337,6 +339,25 @@ fn instantiate_node<R: StatementReader>(
                                     );
                                 }
                                 let context = EvalContext { outer: Some(parent), ..eval };
+                                if let crate::plan::ProbeKind::RowTest {
+                                    comparison, materialize_singleton: true, ..
+                                } = &probes[index].kind {
+                                    let cache = &singletons[index];
+                                    if cache.get().is_none() {
+                                        instantiate(&probes[index].input, Inputs::new(params), reader,
+                                            control, eval, memory, &mut |pull| {
+                                                let row = pull(NonZeroUsize::MIN)?
+                                                    .and_then(|mut batch| batch.pop())
+                                                    .ok_or_else(R::invalid_row)?;
+                                                let mut held = memory.reserve();
+                                                held.grow(row_bytes(&row))?;
+                                                cache.get_or_init(|| (row, held));
+                                                Ok(())
+                                            })?;
+                                    }
+                                    let (row, _) = cache.get().ok_or_else(R::invalid_row)?;
+                                    return Ok(compare_probe_row(comparison, row, params, context)?);
+                                }
                                 let value =
                                     evaluate_probe(&probes[index], params, reader, control, context, memory)?;
                                 if probes[index].independent {
@@ -1251,6 +1272,23 @@ fn join_rows<R: StatementReader>(
 mod inner;
 mod project_set;
 
+fn compare_probe_row(
+    comparison: &scalar::PhysicalExpr,
+    right: &[ScalarValue],
+    parameters: &[ScalarValue],
+    context: EvalContext<'_>,
+) -> Result<ScalarValue, Error> {
+    let left = context.outer.ok_or(Error::MissingInput)?;
+    comparison.evaluate_with_borrowed_input(|slot, ty| {
+        let value = if slot.0 < left.len() {
+            &left[slot.0]
+        } else {
+            right.get(slot.0 - left.len()).ok_or(Error::MissingInput)?
+        };
+        Ok(value.view(ty)?)
+    }, parameters, context)
+}
+
 fn evaluate_probe<R: StatementReader>(
     probe: &crate::plan::ScalarProbe<R::Table, R::Index>,
     parameters: &[ScalarValue],
@@ -1271,14 +1309,9 @@ fn evaluate_probe<R: StatementReader>(
         while let Some(batch) = inner(NonZeroUsize::MIN)? {
             for mut right in batch {
                 control.check()?;
-                if let ProbeKind::RowTest {comparison,any}=&probe.kind {
-                    let left=context.outer.ok_or_else(R::invalid_row)?;
-                    let truth=comparison.evaluate_with_borrowed_input(|slot,ty| {
-                        let value=if slot.0<left.len() {&left[slot.0]} else {
-                            right.get(slot.0-left.len()).ok_or(scalar::Error::MissingInput)?
-                        };
-                        Ok(value.view(ty)?)
-                    },parameters,context)?.truth().map_err(scalar::Error::from)?;
+                if let ProbeKind::RowTest { comparison, any, .. } = &probe.kind {
+                    let truth = compare_probe_row(comparison, &right, parameters, context)?
+                        .truth().map_err(Error::from)?;
                     match truth {
                         scalar::Truth::Unknown => result=Some(ScalarValue::NULL),
                         t if (t==scalar::Truth::True)==*any => {

@@ -47,7 +47,9 @@ pub(super) fn check_comparable(catalog: &dyn Builtins, a: &SqlType, b: &SqlType)
             "cannot compare record types with different numbers of columns").into());
     }
     for (index, ((_, lhs), (_, rhs))) in fields.iter().zip(&other).enumerate() {
-        if lhs.oid() != rhs.oid() {
+        if lhs.record_fields().is_some() && rhs.record_fields().is_some() {
+            check_comparable(catalog, lhs, rhs)?;
+        } else if lhs.oid() != rhs.oid() {
             return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
                 format!("cannot compare dissimilar column types {} and {} at record column {}",
                     catalog.type_label(lhs.oid())?, catalog.type_label(rhs.oid())?, index + 1)).into());

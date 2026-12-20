@@ -1080,7 +1080,8 @@ fn bind_comparison(
         align(right, left)?;
     }
     if let (Some(a), Some(b)) = (left.sql_type(), right.sql_type()) {
-        if a.is_composite() && b.is_composite()
+        if (a.is_composite() && b.is_composite()
+            || a.record_fields().is_some() && b.record_fields().is_some())
             && matches!(operator, sql_types::postgres::Comparison::Eq | sql_types::postgres::Comparison::Ne)
         {
             record::check_comparable(catalog, &a, &b)?;

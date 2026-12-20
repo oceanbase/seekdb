@@ -100,7 +100,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         }
     } else if !query.subqueries.is_empty() && (lateral || !query.sources.roots.is_empty() || !query.filter.is_empty()
         || query.subqueries.iter().any(|child| child.projection.len() > 1)
-        || targets.len() > 1 || targets.contains(&Some(SubqueryKind::Set))
+        || !row_tests.is_empty() || targets.len() > 1 || targets.contains(&Some(SubqueryKind::Set))
         || targets.contains(&Some(SubqueryKind::Array))) {
         // A projection without FROM evaluates its probes against a single
         // empty row. A LATERAL block still needs that row to carry its
@@ -357,7 +357,8 @@ fn nested_membership(predicate: &mut Predicate, nested: bool) {
             let membership = matches!((operator.operation(), *any),
                 (Some(Comparison::Eq), true) | (Some(Comparison::Ne), false))
                 && ((object_id(element) && object_id(subject)) || (integer(element) && integer(subject))
-                    || (subject == element && matches!(element, Oid::UUID | Oid::TEXT)));
+                    || (subject == element && element == Oid::UUID)
+                    || (matches!(element, Oid::TEXT | Oid::NAME) && matches!(subject, Oid::TEXT | Oid::NAME)));
             if !membership {
                 // A projected quantified predicate must distinguish NULL from
                 // FALSE and respect empty input even for a NULL left operand.
@@ -505,14 +506,13 @@ fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
         && query.subqueries.iter().all(|child| independent_probe(child, depth + 1))
 }
 
-// Unlike a WHERE test, a row-valued IN in a projection must preserve
-// UNKNOWN. Replace it with one lazy boolean slot, retaining its operands
-// for evaluation against the child output.
+// Keep a three-valued probe for quantified projections that cannot
+// use the array path, including composite and cross-type comparisons.
 fn projected_row_test(expr:&mut Expr, tests:&mut std::collections::BTreeMap<usize,(Expr,query::ComparisonOperator,bool)>) {
     if let Expr::Predicate(p)=expr {
-        if let Predicate::Compare {left: left @ Expr::Row(_),operator,right:Expr::Quantified{query,any},..}=p.as_ref() {
+        if let Predicate::Compare {left,operator,right:Expr::Quantified{query,any},..}=p.as_ref() {
             if let Expr::Subquery{index,width,..}=query.as_ref() {
-                if *width>1 && matches!(operator.operation(),Some(query::Comparison::Eq | query::Comparison::Ne))
+                if *width == left.value_width() && matches!(operator.operation(),Some(query::Comparison::Eq | query::Comparison::Ne))
                     && left.is_immutable() && !left.contains_aggregate() {
                     tests.insert(*index,(left.clone(),*operator,*any));
                     *expr=Expr::Subquery{index:*index,width:1,kind:SubqueryKind::Scalar,
@@ -542,7 +542,12 @@ fn plan_probes<'sql>(
             }).collect::<Result<Vec<_>,Unsupported>>()?;
             let correlated=!independent_probe(&child,0);
             let input=Box::new(optimize_block(child,correlated)?);
-            let test=Box::new(SubqueryTest::Quantified{left,operator,right:Expr::Row(fields),any});
+            let right = if fields.len() == 1 {
+                fields.into_iter().next().ok_or(Unsupported)?
+            } else {
+                Expr::Row(fields)
+            };
+            let test=Box::new(SubqueryTest::Quantified{left,operator,right,any});
             return Ok(ScalarProbe::RowTest{input,test,correlated});
         }
         let limit = child.limit.as_ref().map(row_limit).transpose();

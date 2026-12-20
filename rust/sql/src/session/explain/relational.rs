@@ -92,11 +92,13 @@ mod sets;
 pub(super) mod page;
 mod row_compare;
 mod group_join;
+mod quantified;
 mod membership;
 
 pub(super) enum Terms {
     RowCompare(row_compare::Labels),
     GroupedJoin(group_join::Labels),
+    Quantified(quantified::Labels),
     Ordered(ordered::Labels),
     Sets(sets::Labels),
     ConstantLists(Vec<String>),
@@ -172,6 +174,9 @@ impl Terms {
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
+        if let Some(labels) = quantified::Labels::capture(q, verbose) {
+            return Some(Self::Quantified(labels));
+        }
         if let Some(labels) = group_join::Labels::capture(resolver, q, verbose) {
             return Some(Self::GroupedJoin(labels));
         }
@@ -501,6 +506,7 @@ impl Terms {
         match self {
             Self::RowCompare(labels) => return labels.render(access, root),
             Self::GroupedJoin(labels) => return labels.render(access, root),
+            Self::Quantified(labels) => return labels.render(root, node),
             Self::Sets(labels) => return labels.render(access, root),
             Self::ConstantLists(subjects) => {
                 let Node::Projection { expressions: plan::Projection::Expressions { items, .. }, input } = root

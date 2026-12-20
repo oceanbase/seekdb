@@ -372,8 +372,24 @@ impl<'sql> PredicateInput<'sql> {
                     return Ok(None);
                 };
                 let Some(mut query) = crate::namespace::bind_subquery(
-                    syntax, scope, context, location, parameters, crate::QueryUse::Set, Some(left.value_width()),
+                    syntax, scope, context, location, parameters, crate::QueryUse::Set, None,
                 )? else { return Ok(None); };
+                if query.value_width() != left.value_width() {
+                    let message = if query.value_width() < left.value_width() {
+                        "subquery has too few columns"
+                    } else {
+                        "subquery has too many columns"
+                    };
+                    let error = sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR, message);
+                    return Err(crate::diagnostic::locate(error.into(), *offset));
+                }
+                // A one-field ROW compares its field with the only output
+                // column. That field may itself be a composite value.
+                if let Expr::Row(fields) = &mut left {
+                    if fields.len() == 1 {
+                        left = fields.remove(0);
+                    }
+                }
                 let operator = match parameters.builtins() {
                     Some(catalog) if left.value_width() == 1 && *operator != Comparison::NullSafeEq => {
                         crate::overload::comparison(catalog, *operator, &mut left, &mut query)

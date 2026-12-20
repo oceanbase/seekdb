@@ -345,7 +345,10 @@ impl PreparedComparison {
                         Truth::Unknown
                     });
                 }
-                let ordering = if left_type.is_composite() && right_type.is_composite() {
+                let ordering = if let Some(fields) = left_type.record_fields() {
+                    record::anonymous_order(left.as_bytes()?.ok_or(Error::TypeMismatch)?,
+                        right.as_bytes()?.ok_or(Error::TypeMismatch)?, fields)?
+                } else if left_type.is_composite() && right_type.is_composite() {
                     let types = context.functions.services.composite_types(left_type.oid())?;
                     record::field_order(left.as_bytes()?.ok_or(Error::TypeMismatch)?,
                         right.as_bytes()?.ok_or(Error::TypeMismatch)?, types.iter())?
@@ -1480,6 +1483,11 @@ impl PhysicalExpr {
                 match (*membership, array.kind()) {
                     (true, PhysicalExprKind::Parameter { slot }) =>
                         context.state.array_membership.lookup(*slot, *ty, &value, &item),
+                    // ScalarApply supplies array subplans as additional input
+                    // slots. The cache rechecks the type and source bytes on
+                    // each invocation, including correlated rescans.
+                    (true, PhysicalExprKind::Input(slot)) =>
+                        context.state.array_membership.lookup(!slot.0, *ty, &value, &item),
                     _ => postgres::array_access(*ty, &value, &item, *membership),
                 }
             }
