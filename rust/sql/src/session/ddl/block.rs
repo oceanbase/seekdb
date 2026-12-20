@@ -1258,6 +1258,24 @@ impl Session {
                     let value = rows.record(resolver, first)?;
                     frame.assign_into(resolver, names, value)?;
                 }
+                BlockStatement::AssignElement { span, name, index, query } => {
+                    let assign = || -> error::Result<(Oid, Datum)> {
+                        let variable = frame.variables.get(name).ok_or_else(sql_error::syntax)?;
+                        let element = variable.ty.array_element().ok_or_else(sql_error::unsupported)?;
+                        let (ty, base) = variable.value.bind(resolver, variable.ty)?;
+                        let (_, key) = self.block_scalar(&access, index, frame, control)?;
+                        let (_, key) = key.bind(resolver, Oid::INT4)?;
+                        let (source, value) = self.block_scalar(&access, query, frame, control)?;
+                        let (_, value) = value.for_assignment(resolver, source, element)?.bind(resolver, element)?;
+                        let array = scalar::assign_array(
+                            &base, variable.ty, engine::MAX_ROW_BYTES, std::iter::once(Ok((key, value))),
+                        )?;
+                        Ok((variable.ty, Datum::read(resolver, ty, array)?))
+                    };
+                    let (ty, value) = assign()
+                        .map_err(|err| frame.sql_error(err, SqlSite::Assignment(*span, query)))?;
+                    frame.assign_variable(resolver, name, ty, value)?;
+                }
                 BlockStatement::AssignField { span, name, field, query } => {
                     let (ty, value) = self.block_scalar(&access, query, frame, control)
                         .map_err(|err| frame.sql_error(err, SqlSite::Assignment(*span, query)))?;

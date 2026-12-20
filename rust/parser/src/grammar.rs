@@ -46,6 +46,7 @@ pub enum BlockStatement {
     Perform { offset: usize, query: Vec<u8> },
     Read { span: crate::Span, name: String, query: Vec<u8> },
     Field { name: String, source: String, field: String },
+    AssignElement { span: crate::Span, name: String, index: Vec<u8>, query: Vec<u8> },
     AssignField { span: crate::Span, name: String, field: String, query: Vec<u8> },
     SelectInto { offset: usize, names: Vec<BlockTarget>, query: Vec<u8> },
     If { condition: Vec<u8>, yes: Vec<BlockStatement>, no: Vec<BlockStatement> },
@@ -3629,6 +3630,14 @@ peg::parser! {
                 let mut query = sql.to_vec();
                 query[start - offset..end - offset].fill(b' ');
                 BlockStatement::SelectInto { offset, names, query }
+            }
+            / start:position!() name:ident() "[" _ index:$(expr(0)) "]" _ (":=" / "=") _
+              value:$(expr(0) block_from()?) end:position!() {
+                BlockStatement::AssignElement {
+                    span:crate::Span { start, end }, name:name.text,
+                    index:[b"SELECT ".as_slice(),index].concat(),
+                    query:[b"SELECT ".as_slice(),value].concat(),
+                }
             }
             / start:position!() name:ident() "." _ field:ident() (":=" / "=") _ value:$(expr(0) block_from()?) end:position!() {
                 BlockStatement::AssignField {
