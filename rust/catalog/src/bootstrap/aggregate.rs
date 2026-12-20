@@ -136,7 +136,18 @@ fn numeric_aggregate(function: Oid, finalize: Oid) -> Aggregate {
     }
 }
 
-pub(super) fn entries() -> [Aggregate; 60] {
+fn numeric_statistic(function: Oid, finalize: Oid) -> Aggregate {
+    Aggregate {
+        aggtransfn: NUMERIC_ACCUM,
+        aggmtransfn: NUMERIC_ACCUM,
+        aggcombinefn: NUMERIC_COMBINE,
+        aggserialfn: NUMERIC_SERIALIZE,
+        aggdeserialfn: NUMERIC_DESERIALIZE,
+        ..numeric_aggregate(function, finalize)
+    }
+}
+
+pub(super) fn entries() -> [Aggregate; 66] {
     [
         boolean(BOOL_AND, BOOLAND_STATEFUNC, BOOL_ALLTRUE, Oid(58)),
         boolean(BOOL_OR, BOOLOR_STATEFUNC, BOOL_ANYTRUE, Oid(59)),
@@ -228,6 +239,12 @@ pub(super) fn entries() -> [Aggregate; 60] {
         bigint_aggregate(AVG_INT8, NUMERIC_POLY_AVG),
         numeric_aggregate(SUM_NUMERIC, NUMERIC_SUM),
         numeric_aggregate(AVG_NUMERIC, NUMERIC_AVG),
+        numeric_statistic(VARIANCE_NUMERIC, NUMERIC_VAR_SAMP),
+        numeric_statistic(STDDEV_NUMERIC, NUMERIC_STDDEV_SAMP),
+        numeric_statistic(VAR_SAMP_NUMERIC, NUMERIC_VAR_SAMP),
+        numeric_statistic(STDDEV_SAMP_NUMERIC, NUMERIC_STDDEV_SAMP),
+        numeric_statistic(VAR_POP_NUMERIC, NUMERIC_VAR_POP),
+        numeric_statistic(STDDEV_POP_NUMERIC, NUMERIC_STDDEV_POP),
     ]
 }
 

@@ -35,7 +35,7 @@ impl AggregateCall {
     }
 
     pub(crate) fn initial(&self) -> AggregateState {
-        self.function.initial
+        self.function.initial.clone()
     }
 
     pub(crate) fn advance(

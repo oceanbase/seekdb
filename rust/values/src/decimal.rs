@@ -13,6 +13,8 @@
 // limitations under the License.
 
 mod math;
+mod statistics;
+pub use statistics::NumericAccumulator;
 mod numeric;
 use num_bigint::{BigInt, Sign};
 use std::cmp::Ordering;

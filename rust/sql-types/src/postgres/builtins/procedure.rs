@@ -449,6 +449,12 @@ macro_rules! builtin_procedures {
             AVG_INT8 = 2100: avg(INT8) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             AVG_INT4 = 2101: avg(INT4) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             AVG_INT2 = 2102: avg(INT2) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            VARIANCE_NUMERIC = 2153: variance(NUMERIC) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            STDDEV_NUMERIC = 2159: stddev(NUMERIC) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            VAR_SAMP_NUMERIC = 2646: var_samp(NUMERIC) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            STDDEV_SAMP_NUMERIC = 2717: stddev_samp(NUMERIC) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            VAR_POP_NUMERIC = 2723: var_pop(NUMERIC) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            STDDEV_POP_NUMERIC = 2729: stddev_pop(NUMERIC) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             AVG_NUMERIC = 2103: avg(NUMERIC) -> NUMERIC, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             AVG_FLOAT4 = 2104: avg(FLOAT4) -> FLOAT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             AVG_FLOAT8 = 2105: avg(FLOAT8) -> FLOAT8, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
@@ -1131,7 +1137,15 @@ macro_rules! builtin_procedures {
             INT4_AVG_COMBINE = 3324: int4_avg_combine(INT8_ARRAY, INT8_ARRAY) -> INT8_ARRAY, null Strict, Immutable, Always, support;
             INT8_AVG = 1964: int8_avg(INT8_ARRAY) -> NUMERIC, null Strict, Immutable, Always, support;
             NUMERIC_POLY_AVG = 3389: numeric_poly_avg(INTERNAL) -> NUMERIC, null CalledOnNullInput, Immutable, Always, support;
-            NUMERIC_AVG = 1837: numeric_avg(INTERNAL) -> NUMERIC, null CalledOnNullInput, Immutable, Always, support;
+            NUMERIC_VAR_SAMP = 1838: numeric_var_samp(INTERNAL) -> NUMERIC, null CalledOnNullInput, Immutable, Always, final_function(numeric_var_samp);
+            NUMERIC_STDDEV_SAMP = 1839: numeric_stddev_samp(INTERNAL) -> NUMERIC, null CalledOnNullInput, Immutable, Always, final_function(numeric_stddev_samp);
+            NUMERIC_VAR_POP = 2514: numeric_var_pop(INTERNAL) -> NUMERIC, null CalledOnNullInput, Immutable, Always, final_function(numeric_var_pop);
+            NUMERIC_STDDEV_POP = 2596: numeric_stddev_pop(INTERNAL) -> NUMERIC, null CalledOnNullInput, Immutable, Always, final_function(numeric_stddev_pop);
+            NUMERIC_ACCUM = 1833: numeric_accum(INTERNAL, NUMERIC) -> INTERNAL, null CalledOnNullInput, Immutable, Always, transition(numeric_accum);
+            NUMERIC_SERIALIZE = 3335: numeric_serialize(INTERNAL) -> BYTEA, null Strict, Immutable, Always, support;
+            NUMERIC_DESERIALIZE = 3336: numeric_deserialize(BYTEA, INTERNAL) -> INTERNAL, null Strict, Immutable, Always, support;
+            NUMERIC_COMBINE = 3341: numeric_combine(INTERNAL, INTERNAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
+            NUMERIC_AVG = 1837: numeric_avg(INTERNAL) -> NUMERIC, null CalledOnNullInput, Immutable, Always, final_function(numeric_avg);
             INTERVAL_AVG_ACCUM = 1843: interval_avg_accum(INTERNAL, INTERVAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, transition(interval_accum);
             INTERVAL_AVG_COMBINE = 3325: interval_avg_combine(INTERNAL, INTERNAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
             INTERVAL_AVG_ACCUM_INV = 3549: interval_avg_accum_inv(INTERNAL, INTERVAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
@@ -1155,12 +1169,12 @@ macro_rules! builtin_procedures {
             INT8_AVG_SERIALIZE = 2786: int8_avg_serialize(INTERNAL) -> BYTEA, null Strict, Immutable, Always, support;
             INT8_AVG_DESERIALIZE = 2787: int8_avg_deserialize(BYTEA, INTERNAL) -> INTERNAL, null Strict, Immutable, Always, support;
             NUMERIC_POLY_SUM = 3388: numeric_poly_sum(INTERNAL) -> NUMERIC, null CalledOnNullInput, Immutable, Always, final_function(numeric_poly_sum);
-            NUMERIC_AVG_ACCUM = 2858: numeric_avg_accum(INTERNAL, NUMERIC) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
+            NUMERIC_AVG_ACCUM = 2858: numeric_avg_accum(INTERNAL, NUMERIC) -> INTERNAL, null CalledOnNullInput, Immutable, Always, transition(numeric_avg_accum);
             NUMERIC_ACCUM_INV = 3548: numeric_accum_inv(INTERNAL, NUMERIC) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
             NUMERIC_AVG_COMBINE = 3337: numeric_avg_combine(INTERNAL, INTERNAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
             NUMERIC_AVG_SERIALIZE = 2740: numeric_avg_serialize(INTERNAL) -> BYTEA, null Strict, Immutable, Always, support;
             NUMERIC_AVG_DESERIALIZE = 2741: numeric_avg_deserialize(BYTEA, INTERNAL) -> INTERNAL, null Strict, Immutable, Always, support;
-            NUMERIC_SUM = 3178: numeric_sum(INTERNAL) -> NUMERIC, null CalledOnNullInput, Immutable, Always, support;
+            NUMERIC_SUM = 3178: numeric_sum(INTERNAL) -> NUMERIC, null CalledOnNullInput, Immutable, Always, final_function(numeric_sum);
 
             // Comparison operators
             FLOAT4EQ = 287: float4eq(FLOAT4, FLOAT4) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 620 Eq;

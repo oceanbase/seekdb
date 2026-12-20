@@ -381,10 +381,13 @@ impl Group {
                 AggregateExpr::Call(call) => {
                     let prev = match state {
                         State::Empty => call.initial(),
-                        State::Call(s) => *s,
+                        State::Call(s) => std::mem::take(s),
                         _ => return Err(Error::InvalidProgram.into()),
                     };
-                    *state = State::Call(call.advance(prev, row)?);
+                    memory.release(prev.retained_bytes());
+                    let next = call.advance(prev, row)?;
+                    memory.grow(next.retained_bytes())?;
+                    *state = State::Call(next);
                     continue;
                 }
                 AggregateExpr::CountAll => 1,

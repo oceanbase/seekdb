@@ -253,8 +253,7 @@ pub(crate) fn square_root(call: &FunctionCall<'_>) -> Result<ScalarValue, Functi
             }
             // PostgreSQL estimates the root's digits before the decimal
             // point from the base-10000 weight, retaining the input scale.
-            let (weight, _) = leading_group(value);
-            let scale = numeric_scale(2 * weight + 1, value.scale());
+            let scale = value.square_root_scale();
             let target = decimal_type(1000, scale)?;
             Ok(ScalarValue::decimal(
                 value.square_root(&target).map_err(FunctionError::Decimal)?,
@@ -299,7 +298,7 @@ fn numeric_range(message: &str) -> FunctionError {
         sql_error::SqlState::NUMERIC_VALUE_OUT_OF_RANGE, message.to_owned())))
 }
 
-fn numeric_result(value: Result<Decimal, DecimalError>) -> Result<ScalarValue, FunctionError> {
+pub(super) fn numeric_result(value: Result<Decimal, DecimalError>) -> Result<ScalarValue, FunctionError> {
     Ok(ScalarValue::decimal(value.map_err(|error| match error {
         DecimalError::DivisionByZero => FunctionError::DivisionByZero,
         DecimalError::OutOfRange => numeric_range("value overflows numeric format"),
@@ -447,27 +446,6 @@ fn decimal_type(precision: u16, scale: u16) -> Result<SqlType, FunctionError> {
     SqlType::numeric(precision, scale as i16).ok_or(FunctionError::Decimal(DecimalError::OutOfRange))
 }
 
-/// Weight and value of the first nonzero base-10000 digit.
-fn leading_group(value: &Decimal) -> (i32, i32) {
-    if value.is_zero() {
-        return (0, 0);
-    }
-    let digits = value.coefficient().magnitude().to_str_radix(10);
-    let power = digits.len() as i32 - i32::from(value.scale()) - 1;
-    let width = power.rem_euclid(4) as usize + 1;
-    let group = digits
-        .bytes()
-        .chain(std::iter::repeat(b'0'))
-        .take(width)
-        .fold(0, |group, digit| group * 10 + i32::from(digit - b'0'));
-    (power.div_euclid(4), group)
-}
-
-fn numeric_scale(integer_digits: i32, input_scale: u16) -> u16 {
-    // Aim for PostgreSQL's 16 significant digits within the local decimal limits.
-    (16 - integer_digits).max(i32::from(input_scale)).min(1000) as u16
-}
-
 fn numeric(
     op: Arithmetic,
     left: ScalarValueView<'_>,
@@ -491,14 +469,7 @@ fn numeric(
         Subtract => l.sub(r, ty),
         Multiply => l.mul(r, ty),
         Modulo => l.remainder(r),
-        Divide => {
-            // Equal leading groups need one more output group.
-            let (lw, ld) = leading_group(l);
-            let (rw, rd) = leading_group(r);
-            let weight = lw - rw - i32::from(ld <= rd);
-            let scale = numeric_scale(4 * weight, l.scale().max(r.scale()));
-            l.quotient(r, scale, false)
-        }
+        Divide => l.numeric_divide(r),
     })
 }
 

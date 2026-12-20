@@ -162,7 +162,7 @@ fn aggregate_support_requires_the_correct_calling_convention() {
     // These procedures all have signature (int8) -> int8.
     let rows = count(procedure::INT8INC, Oid::INVALID);
     let aggregate = FunctionManager::prepare_aggregate(rows, false).unwrap();
-    let state = aggregate.advance(aggregate.initial, None).unwrap();
+    let state = aggregate.advance(aggregate.initial.clone(), None).unwrap();
     assert_eq!(aggregate.finish(state), Ok(ScalarValue::bigint(1)));
 
     for invalid in ["{0,0}", "9223372036854775808"] {

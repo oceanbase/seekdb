@@ -17,16 +17,17 @@
 
 use crate::{FunctionError, FunctionManager, FunctionRegistry};
 use sql_types::{
-    postgres::{builtins::procedure, routines::AggregateDefinition},
     Oid,
+    postgres::{builtins::procedure, routines::AggregateDefinition},
 };
 use values::{Decimal, ScalarValue};
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub enum AggregateState {
     #[default]
     Empty,
     Integer(i128),
+    Numeric(Box<values::decimal::NumericAccumulator>),
     Interval {
         sum: sql_types::postgres::interval::Interval,
         count: u64,
@@ -36,11 +37,18 @@ pub enum AggregateState {
 }
 
 impl AggregateState {
+    pub fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Numeric(state) => state.retained_bytes(),
+            _ => 0,
+        }
+    }
+
     fn integer(self) -> Result<Option<i128>, FunctionError> {
         match self {
             Self::Empty => Ok(None),
             Self::Integer(n) => Ok(Some(n)),
-            Self::Interval { .. } => Err(FunctionError::InvalidRow),
+            Self::Numeric(_) | Self::Interval { .. } => Err(FunctionError::InvalidRow),
         }
     }
 }
@@ -78,6 +86,26 @@ impl FunctionManager {
         has_input: bool,
     ) -> Option<AggregateInfo> {
         let signature = procedure::signature(definition.transition)?;
+        // INTERNAL does not encode the layout of the transition state.
+        // Validate the implementation pair before allocating group state.
+        if definition.state_type == Oid::INTERNAL {
+            use procedure::*;
+            if !matches!(
+                (definition.transition, definition.final_function),
+                (INT8_AVG_ACCUM, NUMERIC_POLY_SUM)
+                    | (NUMERIC_AVG_ACCUM, NUMERIC_AVG | NUMERIC_SUM)
+                    | (
+                        NUMERIC_ACCUM,
+                        NUMERIC_VAR_SAMP
+                            | NUMERIC_VAR_POP
+                            | NUMERIC_STDDEV_SAMP
+                            | NUMERIC_STDDEV_POP
+                    )
+                    | (INTERVAL_AVG_ACCUM, INTERVAL_AVG)
+            ) {
+                return None;
+            }
+        }
         let state = definition.state_type;
         if signature.args.first() != Some(&state)
             || signature.args.len() != 1 + usize::from(has_input)
@@ -216,7 +244,9 @@ pub(crate) fn interval_accum(
             positive,
             negative,
         } => (sum, count, positive, negative),
-        AggregateState::Integer(_) => return Err(FunctionError::InvalidRow),
+        AggregateState::Integer(_) | AggregateState::Numeric(_) => {
+            return Err(FunctionError::InvalidRow);
+        }
     };
     match v {
         Interval::POSITIVE => positive = true,
@@ -243,7 +273,7 @@ pub(crate) fn interval_average(state: AggregateState) -> Result<ScalarValue, Fun
     use super::extended::interval;
     match state {
         AggregateState::Empty => Ok(ScalarValue::NULL),
-        AggregateState::Integer(_) => Err(FunctionError::InvalidRow),
+        AggregateState::Integer(_) | AggregateState::Numeric(_) => Err(FunctionError::InvalidRow),
         AggregateState::Interval {
             positive: true,
             negative: true,
@@ -265,4 +295,79 @@ pub(crate) fn interval_average(state: AggregateState) -> Result<ScalarValue, Fun
             )
         }
     }
+}
+
+fn accumulate_numeric(
+    state: AggregateState,
+    input: Option<&ScalarValue>,
+    squares: bool,
+) -> Result<AggregateState, FunctionError> {
+    let Some(value) = input.ok_or(FunctionError::MissingInput)?.as_decimal()? else {
+        return Ok(state);
+    };
+    let mut accumulator = match state {
+        AggregateState::Empty => Box::default(),
+        AggregateState::Numeric(state) => state,
+        _ => return Err(FunctionError::InvalidRow),
+    };
+    accumulator
+        .add(value, squares)
+        .map_err(FunctionError::Decimal)?;
+    Ok(AggregateState::Numeric(accumulator))
+}
+
+pub(crate) fn numeric_avg_accum(
+    state: AggregateState,
+    input: Option<&ScalarValue>,
+) -> Result<AggregateState, FunctionError> {
+    accumulate_numeric(state, input, false)
+}
+
+pub(crate) fn numeric_accum(
+    state: AggregateState,
+    input: Option<&ScalarValue>,
+) -> Result<AggregateState, FunctionError> {
+    accumulate_numeric(state, input, true)
+}
+
+fn finish_numeric(
+    state: AggregateState,
+    finalize: impl FnOnce(
+        values::decimal::NumericAccumulator,
+    ) -> Result<Option<Decimal>, values::DecimalError>,
+) -> Result<ScalarValue, FunctionError> {
+    let result = match state {
+        AggregateState::Empty => return Ok(ScalarValue::NULL),
+        AggregateState::Numeric(state) => finalize(*state),
+        _ => return Err(FunctionError::InvalidRow),
+    };
+    match result {
+        Ok(None) => Ok(ScalarValue::NULL),
+        Ok(Some(value)) => Ok(ScalarValue::decimal(value)?),
+        Err(error) => super::numeric::numeric_result(Err(error)),
+    }
+}
+
+pub(crate) fn numeric_sum(state: AggregateState) -> Result<ScalarValue, FunctionError> {
+    finish_numeric(state, |s| s.total(false))
+}
+
+pub(crate) fn numeric_avg(state: AggregateState) -> Result<ScalarValue, FunctionError> {
+    finish_numeric(state, |s| s.total(true))
+}
+
+pub(crate) fn numeric_var_samp(state: AggregateState) -> Result<ScalarValue, FunctionError> {
+    finish_numeric(state, |s| s.variance(true, false))
+}
+
+pub(crate) fn numeric_var_pop(state: AggregateState) -> Result<ScalarValue, FunctionError> {
+    finish_numeric(state, |s| s.variance(false, false))
+}
+
+pub(crate) fn numeric_stddev_samp(state: AggregateState) -> Result<ScalarValue, FunctionError> {
+    finish_numeric(state, |s| s.variance(true, true))
+}
+
+pub(crate) fn numeric_stddev_pop(state: AggregateState) -> Result<ScalarValue, FunctionError> {
+    finish_numeric(state, |s| s.variance(false, true))
 }
