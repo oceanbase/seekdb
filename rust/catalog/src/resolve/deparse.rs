@@ -1534,9 +1534,15 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         let (name, _) = fields.get(*slot).ok_or(Error::InvalidCatalog)?;
                         return Ok(format!("({}).{}", self.expr(value)?, super::identifier::quote(name.clone())));
                     }
-                    let (field, _) = self.resolver.composite_fields(ty.oid())?.into_iter()
+                    let (field, _) = self.resolver.composite_fields(ty.base_type().oid())?.into_iter()
                         .nth(*slot).ok_or(Error::InvalidCatalog)?;
-                    format!("({}).{}", self.expr(value)?, super::identifier::quote(field))
+                    let field = super::identifier::quote(field);
+                    let input = self.expr(value)?;
+                    if matches!(value, Expr::Call { function: Function::ArrayElement | Function::ArraySubscript(_), .. }) {
+                        format!("{input}.{field}")
+                    } else {
+                        format!("({input}).{field}")
+                    }
                 }
                 Function::NullExtend => self.expr(operands.get(1).ok_or(Error::InvalidCatalog)?)?,
                 Function::Range => format!("{}({})", self.resolver.format_type(result.oid(), None)?, self.args(operands)?),

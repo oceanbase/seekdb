@@ -279,6 +279,16 @@ fn assigned_value(
         if value.is_null() {
             return Ok(format!("NULL::{}", resolver.format_type(oid, None)?));
         }
+        if matches!(oid, Oid::FLOAT4 | Oid::FLOAT8) {
+            let number = if let Ok(Some(n)) = value.as_i64() {
+                Some(n.to_string())
+            } else {
+                scalar::type_output(&value, oid).ok()
+            };
+            if let Some(number) = number {
+                return Ok(format!("'{number}'::{}", oid.display_name()));
+            }
+        }
         if matches!(oid, Oid::INT8 | Oid::INT2 | Oid::INT4) {
             if let Ok(Some(n)) = value.as_i64() {
                 return Ok(if oid == Oid::INT4 && n >= 0 { n.to_string() }
@@ -293,6 +303,70 @@ fn assigned_value(
         }
     }
     Ok(resolver.write_term(range, fields, &[], expr)?)
+}
+
+fn partial_value(
+    resolver: Resolver<'_, '_>, range: &str, fields: &BTreeMap<u64, String>,
+    name: &str, ty: &sql_types::SqlType, edits: &[sql_types::postgres::PartialAssignment<Expr>],
+) -> Result<String> {
+    use sql_types::postgres::{ArrayAxis, AssignmentStep};
+    let term = |expr| Ok::<_, error::Error>(resolver.write_term(range, fields, &[], expr)?);
+    // A FieldStore exposes its replacement values, while a subscript
+    // assignment also has to show which element of its input gets edited.
+    if ty.base_type().is_composite() {
+        let mut values = edits.iter().map(|edit| {
+            assigned_value(resolver, range, fields, edit.target.oid(), &edit.value)
+        }).collect::<Result<Vec<_>>>()?;
+        return Ok(if values.len() == 1 { values.remove(0) } else { format!("ROW({})", values.join(", ")) });
+    }
+    let mut out = name.to_owned();
+    for (i, edit) in edits.iter().enumerate() {
+        if i > 0 { out = format!("({out})"); }
+        let mut current = ty.clone();
+        for step in &edit.path {
+            match step {
+                AssignmentStep::Field { slot, .. } => {
+                    let (field, next) = resolver.composite_fields(current.base_type().oid())?
+                        .into_iter().nth(*slot).ok_or_else(sql_error::invalid_row)?;
+                    out.push('.');
+                    out.push_str(&quote(field));
+                    current = next;
+                }
+                AssignmentStep::Element { index, .. } => {
+                    out.push_str(&format!("[{}]", term(index)?));
+                    current = element_type(resolver, &current)?;
+                }
+                AssignmentStep::Subscripts { spec, bounds, .. } => {
+                    let mut keys = bounds.iter();
+                    let mut key = || term(keys.next().ok_or_else(sql_error::invalid_row)?);
+                    for axis in spec.axes() {
+                        out.push('[');
+                        if let ArrayAxis::Slice { lower, .. } = axis {
+                            if *lower { out.push_str(&key()?); }
+                            out.push(':');
+                        }
+                        if !matches!(axis, ArrayAxis::Slice { upper: false, .. }) {
+                            out.push_str(&key()?);
+                        }
+                        out.push(']');
+                    }
+                    if !spec.is_slice() { current = element_type(resolver, &current)?; }
+                }
+            }
+        }
+        out.push_str(" := ");
+        out.push_str(&assigned_value(resolver, range, fields, edit.target.oid(), &edit.value)?);
+    }
+    Ok(out)
+}
+
+fn element_type(resolver: Resolver<'_, '_>, ty: &sql_types::SqlType) -> Result<sql_types::SqlType> {
+    let base = ty.base_type();
+    if let Some(oid) = base.record_element() {
+        resolver.domain_type(oid)?.or_else(|| sql_types::SqlType::composite(oid)).ok_or_else(sql_error::invalid_row)
+    } else {
+        Ok(base.oid().array_element().ok_or_else(sql_error::invalid_row)?.sql_type())
+    }
 }
 
 fn conflict(
@@ -810,9 +884,16 @@ fn render_write(
         let qualify = scoped || plan.join.is_some() || !target.views.is_empty() || !plan.returning_subplans().is_empty();
         let prefix = if qualify { range } else { "" };
         let values = fields(&table, prefix)?;
-        for (id, e) in &terms.values {
-            let column = table.codec().columns().iter().find(|c| c.id == *id).ok_or_else(sql_error::invalid_row)?;
-            scan.output.push(assigned_value(resolver, prefix, &values, column.column_type.sql_type.oid(), e)?);
+        // The target list follows physical column order. Repeated edits of
+        // one column retain their assignment order within that entry.
+        for column in table.codec().columns() {
+            let ty = &column.column_type.sql_type;
+            if let Some((_, expr)) = terms.values.iter().find(|(id, _)| *id == column.id) {
+                scan.output.push(assigned_value(resolver, prefix, &values, ty.oid(), expr)?);
+            } else if let Some((_, edits)) = terms.partial.iter().find(|(id, _)| *id == column.id) {
+                let name = values.get(&column.id).ok_or_else(sql_error::invalid_row)?;
+                scan.output.push(partial_value(resolver, prefix, &values, name, ty, edits)?);
+            }
         }
         scan.output.push(if qualify { format!("{name}.ctid") } else { "ctid".into() });
     }

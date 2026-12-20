@@ -87,6 +87,7 @@ pub(crate) struct WriteTerms {
     pub inheritance_range: Option<String>,
     pub filter: Vec<query::Predicate>,
     pub values: Vec<(u64, query::Expr)>,
+    pub partial: Vec<(u64, Vec<sql_types::postgres::PartialAssignment<query::Expr>>)>,
 }
 
 /// RETURNING NEW.* on a rule refers to the submitted update at the rule's
@@ -312,7 +313,11 @@ pub(crate) fn lower_action<T>(
             query::BoundWrite::Delete { .. } => &[],
         };
         for a in fields {
-            if let query::AssignmentValue::Scalar(e) = &a.value { terms.values.push((a.column.0, e.clone())); }
+            match &a.value {
+                query::AssignmentValue::Scalar(e) => terms.values.push((a.column.0, e.clone())),
+                query::AssignmentValue::Partial(edits) => terms.partial.push((a.column.0, edits.clone())),
+                query::AssignmentValue::Default => {}
+            }
         }
     }
     if let (ModifyTarget::View(view), query::BoundWrite::Update { filter, assignments, .. }) = (&mut table.handle, &bound) {
