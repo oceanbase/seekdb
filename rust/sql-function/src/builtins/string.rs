@@ -218,50 +218,6 @@ pub(crate) fn regex_substring(call: &FunctionCall<'_>) -> Result<ScalarValue, Fu
     hit.map_or(Ok(ScalarValue::NULL), |m| call.text_result(m.as_str()))
 }
 
-pub(crate) fn similar_substring(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    let escape = call.text(2)?;
-    if escape.chars().count() > 1 { return Err(FunctionError::InvalidText); }
-    let escape = escape.chars().next();
-    let mut sections = vec![String::new()];
-    let mut escaped = false;
-    let mut class = false;
-    for ch in call.text(1)?.chars() {
-        if escaped && ch == '"' && !class {
-            if sections.len() >= 3 { return Err(FunctionError::InvalidText); }
-            sections.push(String::new());
-        } else if escaped {
-            sections.last_mut().unwrap().push_str(&regex::escape(&ch.to_string()));
-        } else if Some(ch) == escape {
-            escaped = true;
-            continue;
-        } else {
-            let out = sections.last_mut().unwrap();
-            match ch {
-                '[' => { class = true; out.push(ch); }
-                ']' => { class = false; out.push(ch); }
-                '%' if !class => out.push_str(".*"),
-                '_' if !class => out.push('.'),
-                '(' if !class => out.push_str("(?:"),
-                '.' | '^' | '$' | '\\' if !class => { out.push('\\'); out.push(ch); }
-                _ => out.push(ch),
-            }
-        }
-        escaped = false;
-    }
-    let pattern = match sections.as_slice() {
-        [body] => format!("({body})"),
-        [a,b] => format!("(?U:{a})({b})"),
-        [a,b,c] => format!("(?U:{a})({b})(?U:{c})"),
-        _ => unreachable!(),
-    };
-    let re = regex::Regex::new(&format!(r"(?s)\A{pattern}\z")).map_err(|_| FunctionError::InvalidText)?;
-    let input = call.text(0)?;
-    match re.captures(&input).and_then(|c| c.get(1)) {
-        Some(m) => call.text_result(m.as_str()),
-        None => Ok(ScalarValue::NULL),
-    }
-}
-
 fn trim_text(call: &FunctionCall<'_>, left: bool, right: bool) -> Result<ScalarValue, FunctionError> {
     let input = call.text(0)?;
     let set = match call.arguments().len() {

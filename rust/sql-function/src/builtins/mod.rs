@@ -50,7 +50,7 @@ pub(crate) use geometry::*;
 pub(crate) mod numeric;
 mod postgres;
 pub(crate) mod regexp;
-pub(crate) use regexp::{regexp_like, regexp_count, regexp_search, replace_at, split_array};
+pub(crate) use regexp::{regexp_like, regexp_count, regexp_search, replace_at, split_array, similar_substring, similar_to_escape};
 mod statistics;
 mod string;
 mod system;

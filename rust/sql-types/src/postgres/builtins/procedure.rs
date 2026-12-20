@@ -889,6 +889,8 @@ macro_rules! builtin_procedures {
             OVERLAY_TEXT_TEXT_INT4 = 1405: overlay(TEXT, TEXT, INT4) -> TEXT, null Strict, Immutable, Propagate, scalar(overlay);
             POSITION_BYTEA_BYTEA = 2014: position(BYTEA, BYTEA) -> INT4, null Strict, Immutable, Always, scalar(bytea_position);
             POSITION_TEXT_TEXT = 849: position(TEXT, TEXT) -> INT4, null Strict, Immutable, Propagate, scalar(text_position);
+            SIMILAR_TO_ESCAPE_TEXT = 1987: similar_to_escape(TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(similar_to_escape);
+            SIMILAR_TO_ESCAPE_TEXT_TEXT = 1986: similar_to_escape(TEXT, TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(similar_to_escape);
             SUBSTRING_TEXT_TEXT = 2073: substring(TEXT, TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(regex_substring);
             SUBSTRING_TEXT_TEXT_TEXT = 2074: substring(TEXT, TEXT, TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(similar_substring);
             BTRIM_BYTEA_BYTEA = 2015: btrim(BYTEA, BYTEA) -> BYTEA, null Strict, Immutable, Propagate, scalar(btrim_bytes);

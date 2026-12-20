@@ -237,6 +237,7 @@ enum Tail {
     Compare(String, Node, usize),
     Like(bool, bool, Node, Option<Node>),
     SoundsLike(Node),
+    Similar(bool, Node, Option<Node>, usize),
     Between(bool, bool, Node, Node),
     In(bool, Node, usize, usize),
     Member(Node, usize),
@@ -281,6 +282,17 @@ impl Tail {
             Tail::Distinct(negated, right) => {
                 let equal = Node::binary("<=>".into(), value, right)?;
                 if negated { Ok(equal) } else { Node::unary("not", equal, start) }
+            }
+            Tail::Similar(negated, pattern, escape, pos) => {
+                let end = escape.as_ref().map_or(pattern.end, |e| e.end);
+                let mut args = vec![pattern];
+                args.extend(escape);
+                let name = ["pg_catalog", "similar_to_escape"].into_iter().map(|part| Name {
+                    text: part.into(), quoted: false, start: pos, end: pos,
+                }).collect();
+                let right = Node::named_function(name, None, args, None, pos, end)?;
+                Node::new(Kind::QualifiedOperator, vec![Node::missing(), value, right])
+                    .text(if negated { "!~" } else { "~" }.into()).expression(start, end)
             }
             Tail::SoundsLike(right) => {
                 let soundex=|value:Node| {
@@ -1229,6 +1241,8 @@ peg::parser! {
             / start:position!() negated:kw("not")? tail:(kw("between")
                   symmetric:(enabled(mode.postgres) flag:(kw("symmetric") { true } / kw("asymmetric") { false }) { flag })?
                   low:bit_or(level) kw("and") high:predicate(level+1) { Tail::Between(false, symmetric.unwrap_or(false), low, high) }
+                / enabled(mode.postgres) pos:position!() kw("similar") kw("to") pattern:bit_or(level)
+                  escape:(kw("escape") value:bit_or(level) { value })? { Tail::Similar(false, pattern, escape, pos) }
                 / insensitive:(kw("like") { false } / enabled(mode.postgres) kw("ilike") { true })
                   right:simple_expr(level) escape:(kw("escape") value:simple_expr(level) { value })? {
                     let mut escape = escape;
@@ -1242,6 +1256,7 @@ peg::parser! {
                 { match tail {
                     Tail::Between(_, symmetric, low, high) => Tail::Between(negated.is_some(), symmetric, low, high),
                     Tail::In(_, values, _, end) => Tail::In(negated.is_some(), values, start, end),
+                    Tail::Similar(_, pattern, escape, pos) => Tail::Similar(negated.is_some(), pattern, escape, pos),
                     Tail::Like(_, insensitive, right, escape) => Tail::Like(negated.is_some(), insensitive, right, escape),
                     Tail::Compare(op, right, pos) => Tail::Compare(if negated.is_some() { "not regexp".into() } else { op },right,pos),
                     _ => unreachable!(),

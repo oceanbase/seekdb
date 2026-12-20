@@ -40,7 +40,9 @@ pub(crate) struct Pattern {
 // Pass it to the repetition being captured even though the group
 // itself will run exactly once.
 fn prefer(body: &mut String, begin: usize, lazy: bool) {
-    if let Ok(tree) = fancy_regex::Expr::parse_tree(&body[begin..]) {
+    if let Ok(tree) =
+        fancy_regex::Expr::parse_tree(body[begin..].strip_prefix("?:").unwrap_or(&body[begin..]))
+    {
         if let fancy_regex::Expr::Repeat { greedy, .. } = tree.expr {
             if lazy && greedy {
                 body.push('?');
@@ -130,7 +132,14 @@ fn translate(pattern: &str) -> Result<String, Diagnostic> {
                     .ok_or_else(|| invalid("parentheses () not balanced"))?;
                 lookaround = outer;
                 if input.peek() == Some(&'{') && input.clone().take(5).eq("{1,1}".chars()) {
-                    prefer(&mut out, begin, input.clone().nth(5) == Some('?'));
+                    let lazy = input.clone().nth(5) == Some('?');
+                    if matches!(&out[begin..], "" | "?:") {
+                        // Empty segments occur at both ends of SQL patterns.
+                        // They already consume exactly zero characters.
+                        input.nth(4 + usize::from(lazy));
+                    } else {
+                        prefer(&mut out, begin, lazy);
+                    }
                 }
             }
             '{' if !class && input.peek().is_some_and(char::is_ascii_digit) => {
@@ -615,4 +624,106 @@ pub(crate) fn split_array(call: &FunctionCall<'_>) -> Result<ScalarValue, Functi
         regexp_split(&call.text(0)?, &call.text(1)?, &flags(call, 2)?, false).map_err(report)?;
     let array = sql_types::postgres::Array::vector(1, parts.into_iter().map(Some).collect());
     call.text_result(&array.to_string())
+}
+
+/// Convert SQL pattern syntax to a whole-string PostgreSQL ARE. An
+/// escape-double-quote marks the boundaries of the substring to return.
+fn similar_pattern(pattern: &str, escape: &str) -> Result<String, FunctionError> {
+    let mut escapes = escape.chars();
+    let escape = escapes.next();
+    if escapes.next().is_some() {
+        let mut error =
+            Diagnostic::error(SqlState::INVALID_ESCAPE_SEQUENCE, "invalid escape string");
+        error.hint = Some("Escape string must be empty or one character.".into());
+        return Err(report(error));
+    }
+    let mut out = String::from("^(?:");
+    let mut escaped = false;
+    let mut separators = 0;
+    let mut brackets = 0;
+    let mut position = 0;
+    for c in pattern.chars() {
+        if escaped {
+            if c == '"' && brackets == 0 {
+                match separators {
+                    0 => out.push_str("){1,1}?("),
+                    1 => out.push_str("){1,1}(?:"),
+                    _ => return Err(report(Diagnostic::error(SqlState::INVALID_USE_OF_ESCAPE_CHARACTER,
+                        "SQL regular expression may not contain more than two escape-double-quote separators"))),
+                }
+                separators += 1;
+            } else {
+                if c.is_ascii() {
+                    out.push('\\');
+                }
+                out.push(c);
+                position = 3;
+            }
+            escaped = false;
+        } else if Some(c) == escape {
+            escaped = true;
+        } else if brackets > 0 {
+            // A leading ] is literal, including after negation. Nested
+            // POSIX classes must not terminate the enclosing bracket.
+            match c {
+                ']' if position > 2 => brackets -= 1,
+                '[' => {
+                    brackets += 1;
+                    position = 3;
+                }
+                '^' => position += 1,
+                _ => position = 3,
+            }
+            if c == '\\' {
+                out.push('\\');
+            }
+            out.push(c);
+        } else {
+            match c {
+                '[' => {
+                    brackets = 1;
+                    position = 1;
+                    out.push(c);
+                }
+                '%' => out.push_str(".*"),
+                '_' => out.push('.'),
+                '(' => out.push_str("(?:"),
+                '.' | '^' | '$' | '\\' => {
+                    out.push('\\');
+                    out.push(c);
+                }
+                _ => out.push(c),
+            }
+        }
+    }
+    out.push_str(")$");
+    Ok(out)
+}
+
+pub(crate) fn similar_to_escape(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let escape = if call.arguments().len() == 1 {
+        "\\".into()
+    } else {
+        call.text(1)?
+    };
+    call.text_result(&similar_pattern(&call.text(0)?, &escape)?)
+}
+
+pub(crate) fn similar_substring(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let mut result = similar_extract(call);
+    if let Err(FunctionError::Function(error)) = &mut result {
+        error.context = Some(r#"SQL function "substring" statement 1"#.into());
+    }
+    result
+}
+
+fn similar_extract(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let source = similar_pattern(&call.text(1)?, &call.text(2)?)?;
+    let re = Pattern::compile(&source, "").map_err(report)?;
+    let input = call.text(0)?;
+    let found = re
+        .captures(&input, 0)
+        .map_err(report)?
+        .and_then(|c| c.get(usize::from(c.len() > 1)));
+    found.map_or(Ok(ScalarValue::NULL), |m| call.text_result(m.as_str()))
 }
