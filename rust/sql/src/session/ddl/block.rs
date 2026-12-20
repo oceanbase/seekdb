@@ -169,7 +169,7 @@ impl Datum {
 }
 
 struct FunctionSource<'a> {
-    read_only: bool,
+    caller_snapshot: Option<&'a engine::Snapshot>,
     name: String,
     body: &'a [u8],
 }
@@ -630,11 +630,12 @@ impl Session {
         };
         let mode = if types.is_empty() { Parameters::Simple } else { Parameters::Prepared(&types) };
         let tx = access.owner.ok_or_else(sql_error::unsupported)?;
-        if query.node.contains_query_lock() && frame.function.as_ref().is_some_and(|f| f.read_only) {
+        let snapshot = frame.function.as_ref().and_then(|f| f.caller_snapshot);
+        if query.node.contains_query_lock() && snapshot.is_some() {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
                 "SELECT FOR UPDATE is not allowed in a non-volatile function").into());
         }
-        NestedSql::new(self, tx, control).with_relations(&frame.relations)
+        NestedSql::new(self, tx, control).with_relations(&frame.relations).with_snapshot(snapshot)
             .query(query, (mode, &parameters), row_limit, frame.checks.as_ref())
             .map_err(|err| parsed.locate(err))
     }
@@ -731,6 +732,16 @@ impl Session {
         if matches!(def.body, query::FunctionBody::SqlQuery { .. }) {
             let probe = self.cancellation_probe();
             let control = self.nested_control(owner, &probe)?;
+            // SQL and PL use the same visibility rule. Only volatile functions
+            // see rows already modified by the calling statement.
+            let current;
+            let access = if def.volatility == sql_types::postgres::routines::Volatility::Volatile
+                && def.result.oid() != Oid::VOID {
+                current = self.access_for(Some(owner), None)?;
+                &current
+            } else {
+                access
+            };
             self.block_depth.set(depth + 1);
             let result = if def.result.oid() == Oid::VOID {
                 self.sql_utility(owner, source.as_bytes(), def.volatility, control, pending).map(Some)
@@ -746,7 +757,7 @@ impl Session {
         let mut notices = Notices::default();
         self.block_depth.set(depth + 1);
         let result =
-            self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables, pending, Some(oid), Vec::new());
+            self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables, pending, Some((oid, &access.snapshot)), Vec::new());
         self.block_depth.set(depth);
         self.notices.borrow_mut().extend(notices.0);
         if def.result.oid() == Oid::VOID {
@@ -831,7 +842,7 @@ impl Session {
         settings: &mut Option<Box<variables::SessionSettings>>,
         variables: BTreeMap<String, Variable>,
         pending: Option<&mut crate::rows::DeferredChecks>,
-        function: Option<Oid>,
+        function: Option<(Oid, &engine::Snapshot)>,
         relations: Vec<crate::rows::CommonRows>,
     ) -> error::Result<Option<Datum>> {
         let program = parser::anonymous_block(
@@ -847,13 +858,13 @@ impl Session {
                 "unsupported PL/pgSQL statement",
             )
         })?;
-        let function = if let Some(oid) = function {
+        let function = if let Some((oid, caller)) = function {
             let snapshot = self.instance.engine().catalog_snapshot(ddl.storage().transaction())?;
             let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
             let name = resolver.object_name(Oid::REGPROCEDURE, oid)?;
             let (_, volatility) = resolver.routine_result_and_volatility(oid)?;
             let read_only = volatility != sql_types::postgres::routines::Volatility::Volatile;
-            Some(FunctionSource { name, body: source, read_only })
+            Some(FunctionSource { name, body: source, caller_snapshot: read_only.then_some(caller) })
         } else { None };
         let mut frame = BlockFrame {
             cursor_names: Default::default(),
@@ -900,8 +911,12 @@ impl Session {
                 self.notices.borrow_mut().append(&mut notices.0);
             }
             control.check()?;
-            let nested = NestedSql::new(self, tx, control).with_relations(&frame.relations);
-            let access = self.access_for(Some(tx), None)?;
+            let snapshot = frame.function.as_ref().and_then(|f| f.caller_snapshot);
+            let nested = NestedSql::new(self, tx, control).with_relations(&frame.relations).with_snapshot(snapshot);
+            let mut access = self.access_for(Some(tx), None)?;
+            if let Some(view) = snapshot {
+                access.snapshot = view.clone();
+            }
             let resolver = access.resolver()?;
             let statement = match step {
                 Step::Run(statement) | Step::Repeat(statement) => statement,

@@ -247,7 +247,7 @@ impl Session {
             &mut None,
             variables,
             Some(pending),
-            Some(trigger.function),
+            Some((trigger.function, &snapshot)),
             relations,
         );
         self.block_depth.set(depth);

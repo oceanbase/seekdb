@@ -64,6 +64,7 @@ pub(super) struct NestedSql<'a> {
     tx: &'a Transaction,
     control: ExecContext<'a>,
     relations: &'a [crate::rows::CommonRows],
+    caller_snapshot: Option<&'a engine::Snapshot>,
 }
 
 impl<'a> NestedSql<'a> {
@@ -73,6 +74,7 @@ impl<'a> NestedSql<'a> {
             tx,
             control,
             relations: &[],
+            caller_snapshot: None,
         }
     }
 
@@ -81,8 +83,13 @@ impl<'a> NestedSql<'a> {
         self
     }
 
+    pub(super) fn with_snapshot(mut self, snapshot: Option<&'a engine::Snapshot>) -> Self {
+        self.caller_snapshot = snapshot;
+        self
+    }
+
     fn can_rebind(&self) -> bool {
-        super::can_rebind_statement(self.tx.isolation(), false)
+        self.caller_snapshot.is_none() && super::can_rebind_statement(self.tx.isolation(), false)
     }
 
     fn statement<T>(
@@ -100,6 +107,9 @@ impl<'a> NestedSql<'a> {
             let mut read_version = None;
             let attempt: error::Result<_> = self.session.activity.constraints.attempt(|| {
                 let mut access = self.session.access_for(Some(self.tx), Some(&statement))?;
+                if let Some(snapshot) = self.caller_snapshot {
+                    access.snapshot = snapshot.clone();
+                }
                 read_version = Some(access.snapshot.version());
                 access.transition_tables = self.relations;
                 let mut checks = DeferredChecks::default();
