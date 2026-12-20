@@ -203,12 +203,14 @@ impl Labels {
                 };
                 let (a, b) = match (&**input, hashed) {
                     (Node::Append { children }, true) => {
-                        // Hash build reads the right branch first. The left
-                        // branch is the source of returned rows.
+                        use sql_types::query::SetOperator;
                         let [build, probe] = children.as_slice() else {
                             return None;
                         };
-                        (probe, build)
+                        match operator {
+                            SetOperator::Intersect | SetOperator::IntersectAll => (build, probe),
+                            _ => (probe, build),
+                        }
                     }
                     (Node::MergeAppend { children, .. }, false) => (&children[0], &children[1]),
                     _ => return None,

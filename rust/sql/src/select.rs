@@ -821,6 +821,61 @@ fn order_view_filters(
     Ok(())
 }
 
+// For a plain column, ANALYZE gives a group estimate directly. Do not
+// extrapolate through predicates, sampling or row-count restrictions.
+fn projected_groups(
+    resolver: ::catalog::Resolver<'_, '_>, q: &query::Query<'_>,
+) -> error::Result<Option<f32>> {
+    let [query::RangeTableEntry::Table(table)] = q.relations.as_slice() else { return Ok(None) };
+    let [target] = q.projection.as_slice() else { return Ok(None) };
+    let Expr::Column(ColumnRef::Column(var)) = &target.expression else { return Ok(None) };
+    let Some(column) = var.catalog_id() else { return Ok(None) };
+    if table.sampling.is_some() || table.partitions.is_some() || table.snapshot.is_some()
+        || !q.filter.is_empty() || !q.having.is_empty() || q.limit.is_some() || q.grouping.is_some()
+        || q.set.is_some() || q.lock.is_some() || !q.order.is_empty() || !q.common_tables.is_empty()
+        || !var.column_type.sql_type.is_signed_integer() {
+        return Ok(None);
+    }
+    Ok(resolver.estimated_groups(table.id, column.0)?)
+}
+
+// INTERSECT can build on either input, including for bag intersection.
+// Choose before EXPLAIN captures range names and before lowering binds scans.
+// The parent target list retains the original result names and types.
+fn order_intersections(
+    resolver: ::catalog::Resolver<'_, '_>, q: &mut query::Query<'_>,
+) -> error::Result<()> {
+    use sql_types::query::SetOperator;
+    for entry in &mut q.relations {
+        if let query::RangeTableEntry::Derived { query, .. } = entry {
+            order_intersections(resolver, query)?;
+        }
+    }
+    for query in &mut q.subqueries {
+        order_intersections(resolver, query)?;
+    }
+    for cte in &mut q.common_tables {
+        order_intersections(resolver, &mut cte.query)?;
+    }
+    let Some(set) = &mut q.set else { return Ok(()) };
+    let query::SetInput::Compound(branches) = &mut set.input else { return Ok(()) };
+    for branch in branches.iter_mut() {
+        order_intersections(resolver, &mut branch.query)?;
+    }
+    if matches!(set.operator, SetOperator::Intersect | SetOperator::IntersectAll) {
+        if let [a, b] = branches.as_slice() {
+            if let (Some(left), Some(right)) = (
+                projected_groups(resolver, &a.query)?, projected_groups(resolver, &b.query)?,
+            ) {
+                if left > right {
+                    branches.swap(0, 1);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// EXPLAIN can inspect the actual expanded tree before optimization consumes it.
 pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
@@ -897,6 +952,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     debug_assert!(bound.has_valid_conditions(), "invalid condition before rewrite");
     rewrite::query(&mut bound);
     debug_assert!(bound.has_valid_conditions(), "invalid condition after rewrite");
+    order_intersections(resolver, &mut bound)?;
     observe(&bound)?;
     if matches!(scans, ScanParameters::Execute(_)) {
         for item in &bound.projection {

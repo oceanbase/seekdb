@@ -67,6 +67,11 @@ pub(crate) fn set_groups<T, I>(
     if branches.len() != 2 {
         return Err(LoweringError::Unsupported);
     }
+    use sql_types::query::SetOperator;
+    // Hash intersection builds on the first (smaller) input. EXCEPT must
+    // always probe with rows from its SQL left side. Sorted groups consume
+    // the false tag first for each key regardless of branch order.
+    let build_first = hashed && matches!(operator, SetOperator::Intersect | SetOperator::IntersectAll);
     let flag = Oid::BOOL.sql_type();
     let mut layout = output.to_vec();
     layout.push(ColumnDesc::new(flag.clone(), false));
@@ -75,7 +80,7 @@ pub(crate) fn set_groups<T, I>(
         let mut fields = output.iter().enumerate()
             .map(|(i, column)| PhysicalExpr::input(InputSlot(i), column.sql_type.clone()))
             .collect::<Vec<_>>();
-        fields.push(PhysicalExpr::constant(ScalarValue::boolean(index == 0), flag.clone()));
+        fields.push(PhysicalExpr::constant(ScalarValue::boolean((index == 0) != build_first), flag.clone()));
         children.push(PhysicalNode::Projection {
             input: Box::new(branch),
             expressions: Projection::bind(fields, &layout, 0)?,
@@ -87,9 +92,9 @@ pub(crate) fn set_groups<T, I>(
     let distinct = keys[..output.len()].to_vec();
     let input_layout = Arc::new(RowLayout::new(layout));
     let input = if hashed {
-        // Build the exclusion/membership table first, then stream the left
-        // tuples. The source flag is internal and not part of the hash key.
-        children.reverse();
+        if !build_first {
+            children.reverse();
+        }
         PhysicalNode::Append { children }
     } else {
         PhysicalNode::MergeAppend {
