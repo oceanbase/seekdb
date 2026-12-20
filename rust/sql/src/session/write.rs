@@ -94,6 +94,9 @@ struct Returning {
     needs_xmax: bool,
     versions: Vec<RowVersion>,
     source_width: usize,
+    // For scalar subplans, map source scan slots to captured input fields.
+    // Unreferenced fields and an absent source have no capture.
+    query_source: Option<Vec<Option<usize>>>,
     columns: Vec<crate::SelectColumn>,
     projection: ReturningProjection,
 }
@@ -356,6 +359,9 @@ impl Returning {
         let explain = query.settings.explain_write;
         let mut output = Vec::new();
         let mut needs_query = false;
+        let source_slots = (!analyzed.query.subqueries.is_empty() && analyzed.query.relations.len() > 1 + images.len())
+            .then(|| analyzed.range_slots(1).map(<[u64]>::to_vec)).flatten();
+        let mut query_source = None;
         let mut subplans = Vec::new();
         let mut read = crate::select::plan_observing_rewrite(access.resolver()?, analyzed, crate::select::ScanParameters::Execute(&[]), |query| {
             if query.grouping.is_some() || query.relations.is_empty() {
@@ -364,7 +370,23 @@ impl Returning {
             needs_query = !query.subqueries.is_empty() &&
                 (0..query.projection.len()).any(|i| query.scalar_projection(i).is_none());
             if needs_query && query.relations.len() != 1 + images.len() {
-                return Err(sql_error::unsupported());
+                if query.relations.len() != 2 + images.len() { return Err(sql_error::unsupported()); }
+                let layout = source_slots.as_ref().ok_or_else(sql_error::unsupported)?;
+                let mut source = vec![None; layout.len()];
+                let mut unknown = false;
+                if !missing_source {
+                    query.visit_range_columns(query::RelationIndex(1), |var| {
+                        let Some(slot) = var.catalog_id().and_then(|id| layout.iter().position(|&i| i == id.0))
+                            else { unknown = true; return };
+                        if source[slot].is_some() { return; }
+                        let mut var = var.clone();
+                        if matches!(kind, crate::WriteKind::Insert) { var.relation.0 -= 1; }
+                        source[slot] = Some(captured.len());
+                        capture_column(var, &mut captured, inputs, target_width);
+                    });
+                }
+                if unknown { return Err(sql_error::unsupported()); }
+                query_source = Some(source);
             }
             if needs_query {
                 if explain {
@@ -490,7 +512,7 @@ impl Returning {
         })?;
         let columns = read.columns().to_vec();
         let projection = if needs_query {
-            read.returning_input(images.len())?;
+            read.returning_input(images.len() + usize::from(query_source.is_some()))?;
             if !subplans.is_empty() && !ReturningSubplan::matches(&subplans, read.root()) {
                 subplans.clear();
                 output.clear();
@@ -500,7 +522,7 @@ impl Returning {
             ReturningProjection::Row(expressions)
         };
         let versions = images.iter().map(|(_, new)| if *new { RowVersion::New } else { RowVersion::Old }).collect();
-        Ok(Self { subplans, output, columns, projection, needs_xmin, needs_xmax, versions, source_width: captured.len() })
+        Ok(Self { subplans, output, columns, projection, needs_xmin, needs_xmax, versions, query_source, source_width: captured.len() })
     }
 }
 
@@ -1574,7 +1596,7 @@ impl Session {
                 if system {
                     let Target::Table(table) = destination else { return Err(sql_error::unsupported()) };
                     let mut combined = Vec::new();
-                    let mut append = |offset: usize, relation: catalog::Oid, present: bool| -> error::Result<()> {
+                    let append = |combined: &mut Vec<ScalarValue>, offset: usize, relation: catalog::Oid, present: bool| -> error::Result<()> {
                         if !present {
                             // An absent version has the exact same slot layout
                             // as the target including the system attributes.
@@ -1595,11 +1617,20 @@ impl Session {
                         combined.extend(row);
                         Ok(())
                     };
-                    append(0, leaf, true)?;
+                    append(&mut combined, 0, leaf, true)?;
+                    if let Some(layout) = &output.query_source {
+                        let first = values.len().checked_sub(output.source_width).ok_or_else(sql_error::invalid_row)?;
+                        for slot in layout {
+                            combined.push(match slot {
+                                Some(i) => values.get(first + i).ok_or_else(sql_error::invalid_row)?.clone(),
+                                None => ScalarValue::NULL,
+                            });
+                        }
+                    }
                     for version in &output.versions {
                         match version {
-                            RowVersion::Old => append(width, old_table, action != catalog::TriggerEvent::Insert)?,
-                            RowVersion::New => append(2 * width, leaf, action != catalog::TriggerEvent::Delete)?,
+                            RowVersion::Old => append(&mut combined, width, old_table, action != catalog::TriggerEvent::Insert)?,
+                            RowVersion::New => append(&mut combined, 2 * width, leaf, action != catalog::TriggerEvent::Delete)?,
                         }
                     }
                     values = combined;
@@ -1646,7 +1677,7 @@ impl Session {
                     }).collect::<error::Result<Vec<_>>>()
                 })?,
                 ReturningProjection::Query(read) => {
-                    let input = read.returning_input(output.versions.len())?;
+                    let input = read.returning_input(output.versions.len() + usize::from(output.query_source.is_some()))?;
                     input.clear();
                     for image in images {
                         input.push(project(image, true)?.into_values());

@@ -344,7 +344,7 @@ impl<T, I> CompiledQuery<T, I> {
 
     /// Only the main scan is supplied by the writer. Nested reads, including
     /// reads of the same relation, retain the original statement snapshot.
-    pub(crate) fn returning_input(&mut self, versions: usize) -> error::Result<&mut Vec<Vec<ScalarValue>>> {
+    pub(crate) fn returning_input(&mut self, joined_ranges: usize) -> error::Result<&mut Vec<Vec<ScalarValue>>> {
         let PhysicalNode::Projection { input, .. } = &mut self.plan.root else {
             return Err(sql_error::unsupported());
         };
@@ -352,10 +352,10 @@ impl<T, I> CompiledQuery<T, I> {
             return Err(sql_error::unsupported());
         };
         if !matches!(outer.as_ref(), PhysicalNode::Images { .. }) {
-            // The synthetic FROM consists of the target followed by its
+            // The writer supplies the target, captured source fields, then
             // OLD/NEW aliases. Only replace this exact input shape.
             let mut input = outer.as_ref();
-            for _ in 0..versions {
+            for _ in 0..joined_ranges {
                 let PhysicalNode::Join { outer, inner: executor::plan::Inner::Table(_), .. } = input else {
                     return Err(sql_error::unsupported());
                 };
@@ -534,6 +534,11 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
 }
 
 impl<C: ReadCatalog> AnalyzedSelect<'_, C> {
+    pub(crate) fn range_slots(&self, range: usize) -> Option<&[u64]> {
+        let query::RangeTableEntry::Table(reference) = self.query.relations.get(range)? else { return None };
+        Some(&self.tables.iter().find(|t| t.columns.id == reference.id)?.slots)
+    }
+
     pub(crate) fn single_base_table(&self) -> Option<&ReadTable<C::Metadata>> {
         match self.tables.as_slice() {
             [table] if self.views.is_empty() => Some(table),

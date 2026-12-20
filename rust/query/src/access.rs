@@ -189,6 +189,24 @@ impl<'sql> Query<'sql> {
         self.visit_scope(None, &mut Vec::new(), false, &mut visit)
     }
 
+    /// Visit references to one range, including outer variables bound to it
+    /// in subqueries. A self-join has distinct ranges for the same OID.
+    pub fn visit_range_columns(&self, range: crate::RelationIndex, mut visit: impl FnMut(&crate::Var)) {
+        fn walk(query: &Query<'_>, range: crate::RelationIndex, depth: usize, visit: &mut impl FnMut(&crate::Var)) {
+            query.any_local(&mut |expr| expr.any_column(&mut |column, levels| {
+                if let ColumnRef::Column(var) = column {
+                    if levels == depth && var.relation == range { visit(var); }
+                }
+                false
+            }));
+            query.any_child(&mut |child, view| {
+                if view.is_none() { walk(child, range, depth + 1, visit); }
+                false
+            });
+        }
+        walk(self, range, 0, &mut visit);
+    }
+
     /// The first range entry is the captured target image. It requires
     /// SELECT on referenced columns only. Even a self-reference inside
     /// a subquery is a separate scan with ordinary permission checks.
