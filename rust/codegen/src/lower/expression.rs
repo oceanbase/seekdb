@@ -431,6 +431,7 @@ impl<'a> Lowering<'a> {
                     });
                 }
                 PhysicalExprKind::SqlCall {
+                    pl_function: def.plpgsql.then_some(def.oid),
                     arguments,
                     body: Lowering::new(&ids).expression(&body)?,
                     returns_set: def.returns_set,

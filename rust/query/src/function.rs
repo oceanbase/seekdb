@@ -66,6 +66,7 @@ pub enum Function {
 /// belongs to the stored call, never a copy of its executable body.
 #[derive(Clone, PartialEq)]
 pub struct SqlFunction {
+    pub plpgsql: bool,
     pub cost: f32,
     pub leakproof: bool,
     pub atomic: bool,
@@ -128,6 +129,11 @@ impl SqlFunction {
     pub fn inline(&self, args: &[crate::Expr]) -> Option<crate::Expr> {
         use crate::Expr;
         let FunctionBody::Expression(expr) = &self.body else { return None };
+        // A direct parameter return has no failing operation inside the
+        // function. Other PL bodies must retain their RETURN error frame.
+        if self.plpgsql && !(args.len() == 1 && matches!(expr.as_ref(), Expr::Column(_))) {
+            return None;
+        }
         if self.strict || !self.notices.is_empty() || self.returns_set || expr.exceeds_volatility(self.volatility) || self.args.len() != args.len() {
             return None;
         }

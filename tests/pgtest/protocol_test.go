@@ -1568,3 +1568,32 @@ func TestEnumArrayBinary(t *testing.T) {
 		t.Fatalf("binary enum array %x, want %x, error %v", got.Rows, want.Bytes(), got.Err)
 	}
 }
+
+func TestScalarReturnContext(t *testing.T) {
+	ctx, c := connect(t)
+	_, err := c.Exec(ctx, `BEGIN;
+CREATE FUNCTION test_quotient(x float8) RETURNS float8 LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN 8/x;
+END
+$$;
+CREATE FUNCTION outer_quotient() RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM test_quotient(0.0);
+END
+$$;`).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Exec(ctx, "SELECT outer_quotient()").ReadAll()
+	report, ok := err.(*pgconn.PgError)
+	const want = `PL/pgSQL function test_quotient(double precision) line 3 at RETURN
+SQL statement "SELECT test_quotient(0.0)"
+PL/pgSQL function outer_quotient() line 3 at PERFORM`
+	if !ok || report.Code != "22012" || report.Where != want {
+		t.Fatalf("expected nested RETURN context, got %#v", err)
+	}
+	if _, err := c.Exec(ctx, "ROLLBACK").ReadAll(); err != nil {
+		t.Fatal(err)
+	}
+}

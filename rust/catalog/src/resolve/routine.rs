@@ -105,6 +105,12 @@ impl Resolver<'_, '_> {
         Ok(def)
     }
 
+    pub fn plpgsql_source(self, oid: Oid) -> Result<String> {
+        let row = self.reader.require::<Proc>(oid)?;
+        if row.prolang != Proc::PLPGSQL { return Err(Error::InvalidCatalog); }
+        Ok(row.prosrc)
+    }
+
     pub fn block_function(self, oid: Oid) -> Result<(String, Vec<String>, Arc<SqlFunction>)> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
@@ -207,6 +213,7 @@ impl Resolver<'_, '_> {
             _ => body.sql_type().ok_or(Error::InvalidCatalog)?,
         };
         Ok((Arc::new(SqlFunction {
+            plpgsql: p.prolang == Proc::PLPGSQL,
             notices, defaults, atomic, cost: cost.unwrap_or(100.0), leakproof: p.proleakproof != 0,
             strict: p.proisstrict != 0,
             volatility: p.provolatile,

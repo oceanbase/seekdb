@@ -609,6 +609,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     /// The body has its own input slots and projection scope. Only the
     /// arguments are children in the caller's expression tree.
     SqlCall {
+        pl_function: Option<Oid>,
         arguments: Vec<T>, body: Arc<PhysicalExpr>, returns_set: bool,
         strict: bool, notices: Vec<FunctionNotice>,
     },
@@ -742,7 +743,8 @@ impl<T> PhysicalExprKind<T> {
             Self::ArrayComparison { input, array, function, all } => PhysicalExprKind::ArrayComparison {
                 input: map(input)?, array: map(array)?, function, all,
             },
-            Self::SqlCall { arguments, body, returns_set, strict, notices } => PhysicalExprKind::SqlCall {
+            Self::SqlCall { arguments, body, returns_set, strict, notices, pl_function } => PhysicalExprKind::SqlCall {
+                pl_function,
                 arguments: arguments.into_iter().map(&mut map).collect::<Result<_, _>>()?,
                 body, returns_set, strict, notices,
             },
@@ -1366,7 +1368,7 @@ impl PhysicalExpr {
                 }
                 Ok(result.into())
             }
-            PhysicalExprKind::SqlCall { arguments, body, strict, notices, .. } => {
+            PhysicalExprKind::SqlCall { arguments, body, strict, notices, pl_function, .. } => {
                 let inputs = arguments.iter().map(child).collect::<Result<Vec<_>, _>>()?;
                 if *strict && inputs.iter().any(|v| v.is_null()) {
                     return Ok(ScalarValue::NULL);
@@ -1376,7 +1378,17 @@ impl PhysicalExpr {
                         emit(notice.render(&inputs, Some(context.functions))?);
                     }
                 }
-                body.evaluate_with_context(&inputs, context)
+                body.evaluate_with_context(&inputs, context).map_err(|error| {
+                    if matches!(error, Error::Interrupted(_)) { return error; }
+                    let Some(site) = pl_function.and_then(|oid| context.functions.services.pl_return_context(oid))
+                        else { return error };
+                    let mut report = diagnostic::diagnostic(error);
+                    report.context = Some(match report.context {
+                        Some(inner) => format!("{inner}\n{site}"),
+                        None => site,
+                    });
+                    Error::Function(Box::new(report))
+                })
             }
             PhysicalExprKind::SessionCall { function, arguments } => {
                 let values = arguments.iter().map(child).collect::<Result<Vec<_>, _>>()?;

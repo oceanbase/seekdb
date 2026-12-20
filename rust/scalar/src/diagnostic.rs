@@ -52,7 +52,7 @@ fn integer_name(width: sql_types::IntegerWidth) -> &'static str {
     }
 }
 
-fn diagnostic(error: Eval) -> Diagnostic {
+pub(super) fn diagnostic(error: Eval) -> Diagnostic {
     let (state, message) = match error {
         Eval::Assignment(AssignmentDiagnostic {
             issue: AssignmentIssue::TypeMismatch,
