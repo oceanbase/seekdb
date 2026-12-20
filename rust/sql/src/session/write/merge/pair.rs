@@ -35,6 +35,8 @@ pub(in crate::session) struct Side {
     pub table: Relation,
     pub alias: Vec<u8>,
     pub key: usize,
+    filters: Vec<Program>,
+    pub conditions: Vec<String>,
 }
 
 struct Branch {
@@ -58,8 +60,32 @@ impl Arm {
         missing_source: bool,
         key_width: usize,
     ) -> Option<Self> {
-        if !target.views.is_empty()
-            || !q.subqueries.is_empty()
+        if !target.views.is_empty() {
+            return None;
+        }
+        let ModifyTarget::Table(id) = &target.table else {
+            return None;
+        };
+        let table = access.resolve(id).ok()?;
+        Self::from_query(
+            access,
+            q,
+            table,
+            matches!(target.kind, WriteKind::Insert),
+            missing_source,
+            key_width,
+        )
+    }
+
+    fn from_query(
+        access: &Access<'_>,
+        q: &query::Query<'_>,
+        table: Relation,
+        insert: bool,
+        missing_source: bool,
+        key_width: usize,
+    ) -> Option<Self> {
+        if !q.subqueries.is_empty()
             || !q.common_tables.is_empty()
             || q.relations.len() != 2
             || q.grouping.is_some()
@@ -67,13 +93,8 @@ impl Arm {
         {
             return None;
         }
-        let ModifyTarget::Table(id) = &target.table else {
-            return None;
-        };
-        let insert = matches!(target.kind, WriteKind::Insert);
         let t = usize::from(insert);
         let s = 1 - t;
-        let table = access.resolve(id).ok()?;
         let reference = q.relations[s].named_table()?;
         if reference.sampling.is_some()
             || reference.snapshot.is_some()
@@ -176,11 +197,15 @@ impl Arm {
             .collect::<Option<_>>()?;
         Some(Self {
             target: Side {
+                filters: Vec::new(),
+                conditions: Vec::new(),
                 key: slot(&table, left)?,
                 alias: q.relations[t].visible_name().to_vec(),
                 table,
             },
             source: Side {
+                filters: Vec::new(),
+                conditions: Vec::new(),
                 key: slot(&other, right)?,
                 alias: q.relations[s].visible_name().to_vec(),
                 table: other,
@@ -198,6 +223,8 @@ impl Arm {
 #[derive(Default)]
 pub(in crate::session) struct JoinStats {
     pub inputs: [Option<(usize, usize)>; 2],
+    pub sorted: [usize; 2],
+    pub removed: [usize; 2],
     pub joined: u64,
     pub inserted: u64,
     pub updated: u64,
@@ -214,9 +241,87 @@ pub(in crate::session) struct PairJoin {
     pub preserve_outer: bool,
     pub preserve_inner: bool,
     branches: Vec<Branch>,
+    discard: bool,
 }
 
 impl PairJoin {
+    // The read binder already authorized both relations. Only single-input,
+    // immutable ON terms can move below this inner join.
+    pub(in crate::session::write) fn read_only(
+        access: &Access<'_>,
+        q: &query::Query<'_>,
+    ) -> Option<Self> {
+        if q.projection.len() != 2 || q.relations.len() != 2 {
+            return None;
+        }
+        let resolver = access.resolver().ok()?;
+        let target = q.relations[0].named_table()?;
+        if target.sampling.is_some() || target.snapshot.is_some() || target.partitions.is_some() {
+            return None;
+        }
+        let table = resolver
+            .stored_relation(target)
+            .ok()?
+            .open_for_scan()
+            .ok()?;
+        let mut arm = Arm::from_query(access, q, table, false, false, 0)?;
+        let mut found_key = false;
+        for predicate in &q.filter {
+            if let Predicate::Compare {
+                left: Expr::Column(ColumnRef::Column(a)),
+                right: Expr::Column(ColumnRef::Column(b)),
+                operator,
+                ..
+            } = predicate
+            {
+                if !found_key
+                    && a.relation != b.relation
+                    && codegen::key_comparison(*operator) == Some(query::Comparison::Eq)
+                {
+                    found_key = true;
+                    continue;
+                }
+            }
+            let mut expr = Expr::Predicate(Box::new(predicate.clone()));
+            let term = resolver.plan_term(None, q, &expr, false).ok()?;
+            let mut relation = None;
+            let mut valid = true;
+            expr.substitute_columns(&mut |mut var, level| {
+                if level != 0
+                    || relation
+                        .replace(var.relation.0)
+                        .is_some_and(|i| i != var.relation.0)
+                {
+                    valid = false;
+                }
+                var.relation = query::RelationIndex(0);
+                Some(Expr::Column(ColumnRef::Column(var)))
+            });
+            if !valid {
+                return None;
+            }
+            let side = match relation? {
+                0 => &mut arm.target,
+                1 => &mut arm.source,
+                _ => return None,
+            };
+            let columns: Vec<_> = side.table.codec().columns().iter().map(|c| c.id).collect();
+            side.filters
+                .push(codegen::row_expression(&expr, &columns).ok()?);
+            side.conditions.push(term);
+        }
+        if !found_key {
+            return None;
+        }
+        arm.branch.guards.clear();
+        let mut pair = Self::plan(access, vec![arm]).ok()??;
+        if !pair.hash && pair.source.filters.len() > pair.target.filters.len() {
+            pair.source_outer = true;
+        }
+        pair.discard = true;
+        Some(pair)
+    }
+
     pub(super) fn plan(access: &Access<'_>, arms: Vec<Arm>) -> Result<Option<Self>> {
         let resolver = access.resolver()?;
         let mut arms = arms.into_iter();
@@ -281,10 +386,11 @@ impl PairJoin {
             preserve_outer,
             preserve_inner,
             branches,
+            discard: false,
         }))
     }
 
-    pub(super) fn candidates(
+    pub(in crate::session::write) fn candidates(
         &mut self,
         access: &Access<'_>,
         control: ExecContext<'_>,
@@ -303,6 +409,10 @@ impl PairJoin {
             let mut input = Vec::new();
             while let Some(row) = rows.advance()? {
                 control.check()?;
+                if !scalar::matches_filter(&side.filters, &row, params, eval)? {
+                    self.stats.removed[index] += 1;
+                    continue;
+                }
                 let row = row.into_values();
                 let key = row[side.key]
                     .as_i64()
@@ -366,6 +476,9 @@ impl PairJoin {
                 for expr in &branch.fields {
                     fields.push(expr.evaluate_row_with_parameters(&row, params, eval)?);
                 }
+                if self.discard {
+                    break;
+                }
                 control.account_rows(&mut retained, std::slice::from_ref(&fields))?;
                 control.account_bytes(&mut retained, std::mem::size_of::<Candidate>())?;
                 out.push(Candidate { action, fields });
@@ -376,7 +489,7 @@ impl PairJoin {
         if self.hash {
             self.hash_join(&left, &right, &mut emit)?;
         } else {
-            self.merge_join(&mut left, &mut right, &mut emit)?;
+            self.stats.sorted = self.merge_join(&mut left, &mut right, &mut emit)?;
         }
         self.stats.joined = joined;
         Ok(out)
@@ -430,18 +543,25 @@ impl PairJoin {
         left: &mut [Keyed],
         right: &mut [Keyed],
         emit: &mut Emit<'_>,
-    ) -> Result<()> {
+    ) -> Result<[usize; 2]> {
         let key = |row: &Keyed| (row.key.is_none(), row.key);
         left.sort_unstable_by_key(key);
         right.sort_unstable_by_key(key);
         let mut j = 0;
         let mut matched_end = 0;
+        let mut consumed = [0; 2];
         for l in left.iter() {
+            consumed[0] += 1;
             while j < right.len() && key(&right[j]) < key(l) {
                 if self.preserve_inner && j >= matched_end {
                     emit(None, Some(&right[j]))?;
                 }
                 j += 1;
+            }
+            if j == right.len() && !self.preserve_outer {
+                consumed[1] = right.len();
+                matched_end = j;
+                break;
             }
             let mut k = j;
             while l.key.is_some() && k < right.len() && l.key == right[k].key {
@@ -451,14 +571,17 @@ impl PairJoin {
             if k == j && self.preserve_outer {
                 emit(Some(l), None)?;
             }
+            // The first unequal key is the lookahead for the next group.
+            consumed[1] = right.len().min(k + 1);
             matched_end = k;
         }
         if self.preserve_inner {
+            consumed[1] = right.len();
             for r in &right[matched_end..] {
                 emit(None, Some(r))?;
             }
         }
-        Ok(())
+        Ok(consumed)
     }
 }
 

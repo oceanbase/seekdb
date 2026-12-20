@@ -25,7 +25,7 @@ mod assignment;
 pub(in crate::session) use assignment::Assignment;
 
 use super::{Access, Parameters, QueryRows, system_view};
-use crate::{WriteKind, session::write::WritePlan, write::WriteView};
+use crate::{WriteKind, session::write::{PairJoin, WritePlan}, write::WriteView};
 use catalog::{Relation, Resolver, TriggerEvent};
 use crate::write::{ModifyTarget, TriggerView};
 use error::Result;
@@ -612,12 +612,11 @@ fn triggered(
     Ok(root)
 }
 
-pub(in crate::session) fn analyzed_merge(plan: &WritePlan) -> Result<QueryRows> {
-    Ok(pair_tree(plan, false, true)?.rows())
+pub(in crate::session) fn analyzed_merge(pair: &PairJoin) -> Result<QueryRows> {
+    Ok(pair_tree(pair, false, true)?.rows())
 }
 
-fn pair_tree(plan: &WritePlan, verbose: bool, analyze: bool) -> Result<Tree> {
-    let pair = plan.pair.as_ref().ok_or_else(sql_error::unsupported)?;
+fn pair_tree(pair: &PairJoin, verbose: bool, analyze: bool) -> Result<Tree> {
     let stats = &pair.stats;
     let node = |label: String, rows: Option<u64>| {
         if !analyze {
@@ -637,7 +636,7 @@ fn pair_tree(plan: &WritePlan, verbose: bool, analyze: bool) -> Result<Tree> {
             label.push_str(&range);
         }
         let key = ident(&side.table.codec().columns()[side.key].name)?;
-        inputs.push((label, qualified(&range, key)));
+        inputs.push((label, qualified(&range, key), &side.conditions));
     }
     let mut root = node(format!("Merge on {}", inputs[0].0), Some(stats.returned as u64));
     if analyze && stats.joined > 0 {
@@ -659,11 +658,17 @@ fn pair_tree(plan: &WritePlan, verbose: bool, analyze: bool) -> Result<Tree> {
     let method = if pair.hash { "Hash" } else { "Merge" };
     let mut join = node(format!("{method} {kind}"), Some(stats.joined));
     join.detail(format!("{method} Cond: ({} = {})", inputs[0].1, inputs[1].1));
-    for (i, (label, key)) in inputs.into_iter().enumerate() {
+    for (i, (label, key, conditions)) in inputs.into_iter().enumerate() {
         let rows = stats.inputs[i].map(|(n, _)| n as u64);
-        let scan = node(format!("Seq Scan on {label}"), rows);
+        let mut scan = node(format!("Seq Scan on {label}"), rows);
+        if !conditions.is_empty() {
+            scan.detail(format!("Filter: {}", and(conditions)));
+            if analyze && stats.removed[i] > 0 {
+                scan.detail(format!("Rows Removed by Filter: {}", stats.removed[i]));
+            }
+        }
         if !pair.hash {
-            let mut sort = node("Sort".into(), rows);
+            let mut sort = node("Sort".into(), rows.map(|_| stats.sorted[i] as u64));
             sort.detail(format!("Sort Key: {key}"));
             if let Some((_, bytes)) = stats.inputs[i].filter(|_| analyze) {
                 sort.detail(format!("Sort Method: quicksort  Memory: {}kB", bytes.div_ceil(1024)));
@@ -755,8 +760,8 @@ fn render_write(
             return Ok(tree);
         }
     }
-    if plan.pair.is_some() {
-        return pair_tree(plan, verbose, false);
+    if let Some(pair) = &plan.pair {
+        return pair_tree(pair, verbose, false);
     }
     let mut label = relation(&table, verbose);
     if let Some(alias) = query.node.insert_target_alias().filter(|_| plan.conflict_terms().is_some()) {

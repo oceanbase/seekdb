@@ -35,6 +35,7 @@ pub(super) mod exists;
 pub(super) mod cte;
 mod commands;
 mod merge;
+pub(super) use merge::PairJoin;
 use merge::{ActionRows, MergeRows};
 use conflict::Conflict;
 
@@ -1280,13 +1281,23 @@ impl Session {
         scope: RuleScope,
     ) -> error::Result<WriteResult> {
         let analyze = write.settings.explain_write;
-        if analyze && (write.node.merge_read().is_some() || write.node.requires_cte_materialization()) {
+        if analyze && write.node.requires_cte_materialization() {
             return Err(sql_error::unsupported());
         }
         if let Some(node) = write.node.merge_read() {
             let query = crate::QuerySource { node, source: write.source, settings: write.settings };
-            let plan = super::compile_read(access, query, types)?;
-            return self.run_merge_read(access, control, &plan, parameters);
+            let resolver = access.resolver()?;
+            let bound = crate::select::analyze_select(resolver, b"", query,
+                crate::select::SelectPurpose::Execute(types), || Ok(access))?;
+            if let Some(mut pair) = PairJoin::read_only(access, &bound.query) {
+                let functions = super::functions::Calls::new(self, access);
+                let parameters = crate::relation_names::bind(access, types, parameters)?;
+                functions.evaluate(|eval| pair.candidates(access, control, &parameters, eval))?;
+                let returned = analyze.then(|| super::explain::mutation::analyzed_merge(&pair)).transpose()?;
+                return Ok(WriteResult { reply: Reply::Command("MERGE", Some(0)), returned, settings: functions.changes() });
+            }
+            if analyze { return Err(sql_error::unsupported()); }
+            return self.run_merge_read(access, control, &bound.plan(resolver)?, parameters);
         }
         if write.node.requires_cte_materialization() {
             let params = (types, parameters);
@@ -1308,7 +1319,7 @@ impl Session {
         let mut result = self.run_mutation(access, writer, control, pending, after, &mut plan,
             MutationInput { parameters: &parameters, ..Default::default() }, write.node.merge_actions().is_some())?;
         if analyze {
-            result.returned = Some(super::explain::mutation::analyzed_merge(&plan)?);
+            result.returned = Some(super::explain::mutation::analyzed_merge(plan.pair.as_deref().ok_or_else(sql_error::invalid_row)?)?);
         }
         Ok(result)
     }

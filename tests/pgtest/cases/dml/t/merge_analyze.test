@@ -23,4 +23,6 @@ WHEN NOT MATCHED AND s.delta>0 THEN INSERT VALUES (s.code,s.delta)');
 SELECT * FROM stock ORDER BY sku;
 ROLLBACK;
 SELECT * FROM stock ORDER BY sku;
+SELECT trace_plan('MERGE INTO stock t USING adjustments s ON s.code=t.sku AND t.qty < -2
+WHEN MATCHED AND t.sku>1 THEN DO NOTHING');
 DROP FUNCTION trace_plan(text);

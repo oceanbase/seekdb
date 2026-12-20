@@ -19,3 +19,16 @@ sku	qty
 1	3
 2	7
 3	2
+trace_plan
+Merge on stock t (actual rows=0.00 loops=1)
+  ->  Merge Join (actual rows=0.00 loops=1)
+        Merge Cond: (t.sku = s.code)
+        ->  Sort (actual rows=0.00 loops=1)
+              Sort Key: t.sku
+              Sort Method: quicksort  Memory: variable
+              ->  Seq Scan on stock t (actual rows=0.00 loops=1)
+                    Filter: (qty < '-2'::integer)
+                    Rows Removed by Filter: 3
+        ->  Sort (never executed)
+              Sort Key: s.code
+              ->  Seq Scan on adjustments s (never executed)

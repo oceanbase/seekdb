@@ -56,7 +56,9 @@ impl Node {
     }
 
     pub fn merge_system_column(&self) -> Option<(&[u8], usize)> {
-        self.merge_scope().filter(|n| !n.as_text().is_empty()).map(|n| (n.as_text(), n.start))
+        self.merge_scope()
+            .filter(|n| !n.as_text().is_empty())
+            .map(|n| (n.as_text(), n.start))
     }
 
     fn merge_body(&self) -> &[Self] {
@@ -108,18 +110,26 @@ impl Node {
                 otherwise = value;
             }
         }
-        if matched < 2 {
+        // Even a read-only MERGE must bind and evaluate its WHEN conditions.
+        let read_only = branches.iter().all(|branch| {
+            branch.category == MergeMatch::Matched && matches!(branch.action, MergeAction::Nothing)
+        });
+        if matched < 2 && !read_only {
             return Ok(None);
         }
-        let choose = Self::new(
-            Kind::Case,
-            vec![
-                Self::optional(None),
-                Self::new(Kind::WhenList, arms),
-                otherwise,
-            ],
-        )
-        .expression(0, 0)?;
+        let choose = if arms.is_empty() {
+            otherwise
+        } else {
+            Self::new(
+                Kind::Case,
+                vec![
+                    Self::optional(None),
+                    Self::new(Kind::WhenList, arms),
+                    otherwise,
+                ],
+            )
+            .expression(0, 0)?
+        };
         let mut read = Box::<Select>::default();
         read.from = vec![table.copy_subtree(), source.copy_subtree()];
         read.filter = Some(predicate.copy_subtree());
@@ -153,20 +163,32 @@ impl Node {
         let names = crate::query::table_qualifier_names;
         let mut labels = names(std::slice::from_ref(&table));
         labels.extend(names(std::slice::from_ref(&source)));
-        let mut scope = Self::new(Kind::MergeScope, labels.into_iter().map(Self::copy_subtree).collect())
-            .value(output.is_some().into());
+        let mut scope = Self::new(
+            Kind::MergeScope,
+            labels.into_iter().map(Self::copy_subtree).collect(),
+        )
+        .value(output.is_some().into());
         if matches!(predicate.binary_expression(), Some((super::ast::BinaryOperator::Equal, l, r))
             if l.column_path().is_some() && r.column_path().is_some())
-            && !branches.iter().any(|b| matches!(b.action, MergeAction::Nothing))
+            && !branches
+                .iter()
+                .any(|b| matches!(b.action, MergeAction::Nothing))
         {
             scope.value |= 4;
         }
         for guard in branches.iter().filter_map(|branch| branch.guard.as_ref()) {
-            if let Some(node) = guard.find_column_reference(|path| path.last().is_some_and(|name|
-                matches!(name.as_text(), b"ctid" | b"xmin" | b"xmax" | b"cmin" | b"cmax")))
-            {
+            if let Some(node) = guard.find_column_reference(|path| {
+                path.last().is_some_and(|name| {
+                    matches!(
+                        name.as_text(),
+                        b"ctid" | b"xmin" | b"xmax" | b"cmin" | b"cmax"
+                    )
+                })
+            }) {
                 let path = node.column_path().ok_or("invalid column reference")?;
-                scope = scope.bytes(path.last().unwrap().as_text().to_vec()).at(path[0].start, path[0].end);
+                scope = scope
+                    .bytes(path.last().unwrap().as_text().to_vec())
+                    .at(path[0].start, path[0].end);
                 break;
             }
         }
@@ -309,6 +331,9 @@ impl Node {
         if actions.is_empty() {
             if output.is_some() {
                 return Err("RETURNING without a merge action");
+            }
+            if let Some(read) = matched_join {
+                return Ok(Self::new(Kind::Merge, vec![read, scope]));
             }
             let mut read = Box::<Select>::default();
             read.from = vec![table, source];

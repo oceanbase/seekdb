@@ -1440,6 +1440,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         Ok(match e {
             Expr::Null => "NULL".into(),
             Expr::Boolean(b) => b.to_string(),
+            // A negative constant needs a cast to round-trip as a single
+            // typed value rather than a unary minus applied to a literal.
+            Expr::SignedInteger { value, .. } if *value < 0 && self.plan_aliases.is_some() => {
+                let ty = e.sql_type().ok_or(Error::InvalidCatalog)?;
+                format!("'{value}'::{}", self.resolver.format_type(ty.oid(), None)?)
+            }
             Expr::SignedInteger { value, .. } => value.to_string(),
             Expr::UnsignedInteger { value, .. } => value.to_string(),
             Expr::Literal(literal) if literal.form == LiteralForm::Temporal => temporal(literal)?,

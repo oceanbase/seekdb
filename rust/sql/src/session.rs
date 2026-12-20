@@ -652,6 +652,11 @@ impl Session {
                 if query.node.as_query().is_none() && query.node.requires_cte_materialization() => {
                 (self.describe_writable_query(query, hints, count)?.0, explain::columns())
             }
+            Statement::Select { query, explain: Some(parser::query::ExplainFormat::AnalyzeCostsOff) }
+                if let Some(node) = query.node.merge_read() => {
+                let plan = plan_read(&self.read_access()?, crate::QuerySource { node, ..query }, hints, ScanParameters::Describe)?;
+                (plan.parameter_types(count), explain::columns())
+            }
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::CostsOff { .. } | parser::query::ExplainFormat::AnalyzeCostsOff) }
                 if query.node.as_query().is_none() => {
                 let plan = write::WritePlan::compile(&self.read_access()?, crate::WriteSource {
