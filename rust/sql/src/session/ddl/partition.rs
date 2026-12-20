@@ -374,6 +374,20 @@ fn bind_bound(
             }
             let lower = tuple(lo)?;
             let upper = tuple(hi)?;
+            for (values, items) in [(&lower, lo), (&upper, hi)] {
+                for (pair, item) in values.windows(2).zip(&items[1..]) {
+                    let label = match pair[0] {
+                        Datum::Min => "MINVALUE",
+                        Datum::Max => "MAXVALUE",
+                        _ => continue,
+                    };
+                    if pair[0] != pair[1] {
+                        return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                            format!("every bound following {label} must also be {label}"))
+                            .at_offset(item.span().start).into());
+                    }
+                }
+            }
             if !map.compare(&lower, &upper)?.is_lt() {
                 return Err(diagnostic::empty_range(
                     child,

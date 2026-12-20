@@ -330,6 +330,37 @@ impl PartitionMap {
         Ok(Ordering::Equal)
     }
 
+    /// LIST partitions appear at their least non-null datum. A partition
+    /// accepting only NULL follows those with values, before DEFAULT.
+    fn first_list_value(&self, bound: &Bound) -> Result<Option<usize>> {
+        let Bound::List(items) = bound else { return Ok(None) };
+        let mut first = None;
+        for (i, value) in items.iter().enumerate() {
+            if *value == Datum::Null { continue; }
+            if let Some(previous) = first {
+                if !self.orders[0].compare(value, &items[previous])?.is_lt() { continue; }
+            }
+            first = Some(i);
+        }
+        Ok(first)
+    }
+
+    fn compare_children(&self, (a, i): (&Bound, Option<usize>), (b, j): (&Bound, Option<usize>)) -> Result<Ordering> {
+        Ok(match (a, b) {
+            (Bound::Default, Bound::Default) => Ordering::Equal,
+            (Bound::Default, _) => Ordering::Greater,
+            (_, Bound::Default) => Ordering::Less,
+            (Bound::Range(lo, _), Bound::Range(other, _)) => self.compare(lo, other)?,
+            (Bound::List(x), Bound::List(y)) => match (i, j) {
+                (Some(i), Some(j)) => self.orders[0].compare(&x[i], &y[j])?,
+                _ => i.is_none().cmp(&j.is_none()),
+            },
+            (Bound::Hash { modulus: m, remainder: r }, Bound::Hash { modulus: n, remainder: s }) =>
+                (m, r).cmp(&(n, s)),
+            _ => return Err(Error::InvalidCatalog),
+        })
+    }
+
     /// Default partition constraints use the same B-tree ordering as routing.
     pub(crate) fn ordered_list_values(&self) -> Result<Vec<Datum>> {
         let mut values = Vec::new();
@@ -434,12 +465,29 @@ impl Reader<'_> {
             if bound == Bound::Default {
                 map.default = Some(c.oid);
             }
+            let first = map.first_list_value(&bound)?;
+            // Validation of later siblings must still see every prior bound.
             map.items.push((c.oid, bound));
-            children.push(c);
+            children.push((c, first));
         }
         if p.partdefid != map.default.unwrap_or(Oid::INVALID) {
             return Err(Error::InvalidCatalog);
         }
+        // Routing indexes address the child array directly. Build both
+        // arrays from the same ordered sequence.
+        let mut children: Vec<_> = children.into_iter().zip(std::mem::take(&mut map.items)).collect();
+        let mut error = None;
+        children.sort_by(|((_, i), (_, a)), ((_, j), (_, b))| {
+            map.compare_children((a, *i), (b, *j)).unwrap_or_else(|err| {
+                error = Some(err);
+                Ordering::Equal
+            })
+        });
+        if let Some(err) = error { return Err(err); }
+        let children = children.into_iter().map(|((child, _), entry)| {
+            map.items.push(entry);
+            child
+        }).collect();
         Ok((map, children))
     }
 }
