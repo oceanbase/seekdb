@@ -35,7 +35,7 @@ pub struct BlockTarget {
 /// SQL fragments have already passed the corresponding grammar rule.
 /// They are bound only when the block reaches them, after prior DDL.
 pub enum BlockStatement {
-    Declare { offset: usize, name: String, schema: Option<String>, ty: String, modifiers: Vec<u64>, array: bool, row_type: bool, initial: Option<Vec<u8>> },
+    Declare { offset: usize, name: String, schema: Option<String>, ty: String, modifiers: Vec<u64>, array: bool, row_type: bool, type_of: bool, initial: Option<Vec<u8>> },
     OpenCursor { name: String, query: Vec<u8> },
     FetchCursor { name: String, targets: Vec<BlockTarget> },
     CloseCursor(String),
@@ -73,7 +73,7 @@ pub fn block_row_query(program: &[BlockStatement]) -> Option<&[u8]> {
     use BlockStatement::*;
     match program {
         [ReturnQuery(sql)] => Some(sql),
-        [Declare { name, schema: None, ty, array: false, row_type: false, initial: None, .. },
+        [Declare { name, schema: None, ty, array: false, row_type: false, type_of: false, initial: None, .. },
          ForQuery { names, dynamic: false, query, body }]
             if ty == "record" && matches!(names.as_slice(), [BlockTarget { name: var, field: None }] if var == name)
                 && matches!(body.as_slice(), [ReturnNext(row)] if row == name) => Some(query),
@@ -3620,9 +3620,9 @@ peg::parser! {
               target:(s:ident() "." _ ty:qualified_ident() { (Some(s.text), ty.text) }
                     / ty:pg_type_alias() { (None, ty) })
               modifiers:("(" _ values:(sequence_number() ++ ("," _)) ")" _ { values })?
-              array:("[" _ type_size()? "]" _)* row_type:("%" _ kw("rowtype"))?
+              array:("[" _ type_size()? "]" _)* reference:("%" _ kind:(kw("rowtype") { true } / kw("type") { false }) { kind })?
               initial:((":=" _ / "=" _ / kw("default")) value:$(expr(0)) { [b"SELECT ".as_slice(),value].concat() })? ";" _ {
-                BlockStatement::Declare { offset, name:name.text, schema:target.0, ty:target.1, modifiers:modifiers.unwrap_or_default(), array:!array.is_empty(), row_type:row_type.is_some(), initial }
+                BlockStatement::Declare { offset, name:name.text, schema:target.0, ty:target.1, modifiers:modifiers.unwrap_or_default(), array:!array.is_empty(), row_type:reference==Some(true), type_of:reference==Some(false), initial }
             }
         rule block_from() = kw("from") (table(0) ++ ("," _)) (kw("where") expr(0))? / kw("where") expr(0)
         rule block_body(level: usize) -> Vec<BlockStatement>

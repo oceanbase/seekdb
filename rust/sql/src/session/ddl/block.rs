@@ -1218,13 +1218,23 @@ impl Session {
                         }
                     }
                 }
-                BlockStatement::Declare { offset, name, schema, ty, modifiers, array, row_type, initial } => {
+                BlockStatement::Declare { offset, name, schema, ty, modifiers, array, row_type, type_of, initial } => {
                     // A local refcursor carries a portal name, not its row data.
-                    let cursor = ty == "refcursor" && !*array && !*row_type
+                    // Resolve a local %TYPE in the invocation frame, after
+                    // specializing polymorphic arguments. Copy the type and
+                    // typmod only, never the referenced variable's value.
+                    let reference = if *type_of {
+                        if schema.is_some() || *array || !modifiers.is_empty() { return Err(sql_error::unsupported()); }
+                        Some(frame.variables.get(ty).ok_or_else(|| sql_error::Diagnostic::error(
+                            sql_error::SqlState::UNDEFINED_OBJECT, format!("variable \"{ty}\" does not exist")))?)
+                    } else { None };
+                    let cursor = ty == "refcursor" && !*array && !*row_type && !*type_of
                         && schema.as_deref().is_none_or(|s| s == "pg_catalog");
                     let oid = if cursor {
                         frame.cursor_names.insert(name.clone());
                         Some(Oid::TEXT)
+                    } else if let Some(var) = reference {
+                        Some(var.ty)
                     } else { resolver.type_oid(schema.as_deref(), ty)? };
                     let oid = oid.ok_or_else(|| {
                         sql_error::Diagnostic::error(
@@ -1233,7 +1243,7 @@ impl Session {
                         )
                     })?;
                     let modifier = match modifiers.as_slice() {
-                        [] => -1,
+                        [] => reference.map_or(-1, |var| var.modifier),
                         [precision] | [precision, _] if oid == Oid::NUMERIC => {
                             let scale = modifiers.get(1).copied().unwrap_or_default();
                             SqlType::numeric((*precision).try_into()?, scale.try_into()?)

@@ -445,11 +445,13 @@ impl Session {
         let array_signature = args.iter().any(|ty| ty.oid() == Oid::ANYARRAY);
         let polymorphic_sql = (array_signature || args.iter().any(|ty| ty.oid() == Oid::ANYELEMENT))
             && !body.language_c && !body.internal && !body.plpgsql && !body.standard;
-        if array_signature && !polymorphic_sql {
+        let polymorphic_block = body.plpgsql && !procedure && !body.returns_set
+            && args.iter().any(|ty| matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYELEMENT));
+        if array_signature && !polymorphic_sql && !polymorphic_block {
             return Err(sql_error::unsupported());
         }
         let result = match declared {
-            Some(oid @ (Oid::ANYELEMENT | Oid::ANYARRAY)) if polymorphic_sql && outputs.is_empty() => oid.sql_type(),
+            Some(oid @ (Oid::ANYELEMENT | Oid::ANYARRAY)) if (polymorphic_sql || polymorphic_block) && outputs.is_empty() => oid.sql_type(),
             Some(Oid::ANYELEMENT) if (body.language_c || body.window) && outputs.is_empty() => {
                 if !args.iter().any(|ty| ty.oid() == Oid::ANYELEMENT) {
                     return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
@@ -537,8 +539,9 @@ impl Session {
             high: usize::MAX,
         };
         let block = body.plpgsql
-            && (result.builtin().is_some() || result.is_domain() || result.is_composite())
+            && (polymorphic_block || result.builtin().is_some() || result.is_domain() || result.is_composite())
             && parser::anonymous_block(body.source, stack()).is_some_and(|program| {
+                if polymorphic_block { return true; }
                 if result.is_domain() {
                     // Domain casts and local assignments need the caller's catalog snapshot.
                     return true;

@@ -1,0 +1,6 @@
+add_first	add_first	batch_items
+{5.5,4.5}	{5.5,4.5}	{4.5,4.5}
+batch_items	batch_items	batch_items
+{3,3}	{a,a}	{NULL,NULL}
+batch_items
+NULL
