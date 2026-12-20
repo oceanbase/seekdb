@@ -417,6 +417,41 @@ impl<'sql> PredicateInput<'sql> {
                     let Some(right) = right.bind_comparison_operand(scope, context, location, parameters)? else {
                         return Ok(None);
                     };
+                    if let (Some(catalog), Expr::Row(fields), Expr::Subquery { index, .. }) =
+                        (parameters.builtins(), &left, &right)
+                    {
+                        let Some(frame) = scope.query else { return Ok(None) };
+                        let children = frame.state.subqueries.borrow();
+                        let output = &children[*index].projection;
+                        if fields.len() != output.len() {
+                            let count = if output.len() > fields.len() { "many" } else { "few" };
+                            return Err(crate::diagnostic::locate(sql_error::Diagnostic::error(
+                                sql_error::SqlState::SYNTAX_ERROR, format!("subquery has too {count} columns"),
+                            ).into(), *offset));
+                        }
+                        let Expr::Row(fields) = left else { unreachable!() };
+                        let (left, right) = if fields.len() == 1 {
+                            (fields.into_iter().next().unwrap(), right)
+                        } else {
+                            // The subplan runs once. Field references read the same
+                            // result slot, including a NULL slot for an empty result.
+                            let mut row = right;
+                            let Expr::Subquery { width, return_type, .. } = &mut row else { unreachable!() };
+                            let types = output.iter().map(|column| {
+                                column.sql_type.clone().or_else(|| column.expression.sql_type())
+                                    .ok_or_else(sql_error::unsupported)
+                            }).collect::<error::Result<Vec<_>>>()?;
+                            *width = 1;
+                            *return_type = sql_types::SqlType::anonymous_record(types.iter().enumerate()
+                                .map(|(i, ty)| (format!("f{}", i + 1), ty.clone())).collect());
+                            let values = types.into_iter().enumerate().map(|(i, ty)|
+                                crate::overload::call(query::Function::Field(i), vec![row.clone()], ty)
+                            ).collect::<error::Result<Vec<_>>>()?;
+                            (crate::overload::anonymous_record(fields)?, crate::overload::anonymous_record(values)?)
+                        };
+                        return catalog_comparison(catalog, *operator, left, right)
+                            .map_err(|err| crate::diagnostic::locate(err, *offset)).map(Some);
+                    }
                     if left.value_width() != right.value_width() {
                         return Ok(None);
                     }

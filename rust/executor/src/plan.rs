@@ -375,6 +375,7 @@ pub enum Inner<T, I> {
 
 pub enum ProbeKind {
     Scalar,
+    Row(Vec<SqlType>),
     Array(sql_types::Oid),
     Exists,
     /// EXISTS over a single table with one direct correlated equality.

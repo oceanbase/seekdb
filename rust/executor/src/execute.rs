@@ -1218,7 +1218,14 @@ fn evaluate_probe<R: StatementReader>(
         while let Some(batch) = inner(NonZeroUsize::MIN)? {
             for mut right in batch {
                 control.check()?;
-                let value = right.pop().ok_or(scalar::Error::InvalidRow)?;
+                let value = if let ProbeKind::Row(types) = &probe.kind {
+                    if types.len() != right.len() {
+                        return Err(scalar::Error::InvalidRow.into());
+                    }
+                    scalar::record::construct(right, types)?
+                } else {
+                    right.pop().ok_or(scalar::Error::InvalidRow)?
+                };
                 if let ProbeKind::Array(ty) = probe.kind {
                     let element = (!value.is_null()).then(|| scalar::postgres_text(&value, ty)).transpose()?;
                     reservation.grow(std::mem::size_of::<Option<String>>() + element.as_ref().map_or(0, String::capacity))?;

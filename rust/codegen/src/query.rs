@@ -413,6 +413,8 @@ fn join_inputs<C: PlanCatalog>(
 fn probe_kind(kind: query::SubqueryKind, output: &sql_types::RowLayout) -> Result<executor::plan::ProbeKind, Unsupported> {
     use executor::plan::ProbeKind;
     Ok(match kind {
+        query::SubqueryKind::Scalar if output.len() > 1 =>
+            ProbeKind::Row(output.columns().iter().map(|c| c.sql_type.clone()).collect()),
         query::SubqueryKind::Scalar => ProbeKind::Scalar,
         query::SubqueryKind::Array => ProbeKind::Array(output.column(0).ok_or(Unsupported)?.sql_type.oid()),
         query::SubqueryKind::Set => ProbeKind::Exists,

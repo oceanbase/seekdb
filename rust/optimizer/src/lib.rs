@@ -93,6 +93,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             _ => return Err(Unsupported),
         }
     } else if !query.subqueries.is_empty() && (lateral || !query.sources.roots.is_empty() || !query.filter.is_empty()
+        || query.subqueries.iter().any(|child| child.projection.len() > 1)
         || targets.len() > 1 || targets.contains(&Some(SubqueryKind::Set))
         || targets.contains(&Some(SubqueryKind::Array))) {
         // A projection without FROM evaluates its probes against a single
@@ -488,9 +489,14 @@ fn plan_probes<'sql>(
         // A row probe needs a target. A zero-column EXISTS still produces
         // rows, so keep its complete input just as for runtime paging.
         if child.set.is_some() || limit.is_err() || child.projection.is_empty()
+            || kind == SubqueryKind::Scalar && child.projection.len() > 1
             || child.limit.as_ref().is_some_and(|limit| limit.with_ties)
         {
-            if kind != SubqueryKind::Set && child.projection.len() != 1 { return Err(Unsupported); }
+            if kind == SubqueryKind::Array && child.projection.len() != 1
+                || kind == SubqueryKind::Scalar && child.projection.is_empty()
+            {
+                return Err(Unsupported);
+            }
             let independent = independent_probe(&child, 0);
             let input = optimize_block(child, !independent)?;
             return Ok(ScalarProbe::Query { kind, input: Box::new(input), independent });
