@@ -191,6 +191,7 @@ macro_rules! builtin_procedures {
             PG_COLUMN_COMPRESSION = 2121: pg_column_compression(ANY) -> TEXT, null Strict, Stable, Always, scalar(column_compression);
             PG_COLUMN_SIZE = 1269: pg_column_size(ANY) -> INT4, null Strict, Stable, Propagate, scalar(column_size);
             JSONB_SET = 3305: jsonb_set(JSONB, TEXT_ARRAY, JSONB, BOOL) -> JSONB, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbSet);
+            JSON_STRIP_NULLS = 3261: json_strip_nulls(JSON, BOOL) -> JSON, null Strict, Immutable, Propagate, scalar(json_strip_nulls);
             JSONB_STRIP_NULLS = 3262: jsonb_strip_nulls(JSONB, BOOL) -> JSONB, null Strict, Immutable, Propagate, scalar(jsonb_strip_nulls);
             JSON_BUILD_ARRAY_ANY = 3198: json_build_array(ANY) -> JSON, variadic ANY, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonBuild { object: false, binary: false });
             JSONB_BUILD_ARRAY_ANY = 3271: jsonb_build_array(ANY) -> JSONB, variadic ANY, null CalledOnNullInput, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonBuild { object: false, binary: true });

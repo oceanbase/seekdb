@@ -448,7 +448,7 @@ pub struct Routine {
 pub fn trailing_boolean_default(oid: Oid) -> Option<bool> {
     match oid {
         procedure::PARSE_IDENT | procedure::JSONB_SET => Some(true),
-        procedure::JSONB_STRIP_NULLS | procedure::JSON_POPULATE_RECORD | procedure::JSON_POPULATE_RECORDSET => Some(false),
+        procedure::JSON_STRIP_NULLS | procedure::JSONB_STRIP_NULLS | procedure::JSON_POPULATE_RECORD | procedure::JSON_POPULATE_RECORDSET => Some(false),
         _ => None,
     }
 }

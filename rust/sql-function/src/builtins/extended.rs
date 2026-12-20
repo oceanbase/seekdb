@@ -575,6 +575,14 @@ pub(crate) fn column_size(call: &FunctionCall<'_>) -> Result<ScalarValue, Error>
     ))
 }
 
+pub(crate) fn json_strip_nulls(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let input = json_input(call.value(0)?)?;
+    let arrays = call.value(1)?.as_i64()? == Some(1);
+    json::postgres::strip_text_nulls(input, arrays)
+        .map(text)
+        .map_err(|e| super::cast::json_error(input, e))
+}
+
 pub(crate) fn jsonb_strip_nulls(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     let value = call.value(0)?;
 

@@ -645,6 +645,11 @@ fn procedure(p: &ProcedureSignature) -> Proc {
         provolatile: p.volatility,
         prokind: p.kind,
     };
+    if matches!(p.oid, procedure::JSON_STRIP_NULLS | procedure::JSONB_STRIP_NULLS) {
+        row.proargnames = Some(sql_types::postgres::encode_text_array(
+            ["target", "strip_in_arrays"].into_iter().map(str::to_owned),
+        ));
+    }
     if matches!(p.oid, procedure::JSON_POPULATE_RECORD | procedure::JSON_POPULATE_RECORDSET) {
         row.proargnames = Some(sql_types::postgres::encode_text_array(
             ["base", "from_json", "use_json_as_text"].into_iter().map(str::to_owned),

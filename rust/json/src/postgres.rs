@@ -211,7 +211,7 @@ pub fn validate(input: &str) -> Result<(), Error> {
 }
 
 pub fn normalize(input: &str) -> Result<String, Error> {
-    render(input, StripNulls::None).or_else(|error| {
+    render(input, StripNulls::None, true).or_else(|error| {
         escape::check(input, true)?;
         Err(error)
     })
@@ -245,13 +245,18 @@ enum StripNulls {
 }
 
 pub fn strip_nulls(input: &str, arrays: bool) -> Result<String, Error> {
-    render(input, if arrays { StripNulls::ObjectsAndArrays } else { StripNulls::Objects })
+    render(input, if arrays { StripNulls::ObjectsAndArrays } else { StripNulls::Objects }, true)
 }
 
-fn render(input: &str, strip_nulls: StripNulls) -> Result<String, Error> {
+pub fn strip_text_nulls(input: &str, arrays: bool) -> Result<String, Error> {
+    escape::check(input, true)?;
+    render(input, if arrays { StripNulls::ObjectsAndArrays } else { StripNulls::Objects }, false)
+}
+
+fn render(input: &str, strip_nulls: StripNulls, binary: bool) -> Result<String, Error> {
     let raw: &RawValue = serde_json::from_str(input)?;
     let mut output = String::new();
-    write_value(raw, &mut output, 0, strip_nulls)?;
+    write_value(raw, &mut output, 0, strip_nulls, binary)?;
     Ok(output)
 }
 
@@ -284,12 +289,27 @@ impl<'de> Visitor<'de> for ObjectFields {
     }
 }
 
-fn write_value(value: &RawValue, out: &mut String, depth: u32, strip_nulls: StripNulls) -> Result<(), Error> {
+fn write_value(value: &RawValue, out: &mut String, depth: u32, strip_nulls: StripNulls, binary: bool) -> Result<(), Error> {
     if depth > super::DEFAULT_MAX_DEPTH {
         return Err(Error::Depth);
     }
     let raw = value.get();
     match raw.as_bytes()[0] {
+        b'{' if !binary => {
+            // Text JSON retains duplicate keys and the original numeric tokens.
+            let fields = serde_json::Deserializer::from_str(raw).deserialize_map(ObjectFields)?;
+            out.push('{');
+            let mut first = true;
+            for (key, child) in fields {
+                if child.get() == "null" && strip_nulls != StripNulls::None { continue; }
+                if !first { out.push(','); }
+                first = false;
+                quoted(&key, out)?;
+                out.push(':');
+                write_value(child, out, depth + 1, strip_nulls, binary)?;
+            }
+            out.push('}');
+        }
         b'{' => {
             // Decoded key identity determines duplicates. Only the last value
             // survives, with shorter UTF-8 keys ordered first.
@@ -297,7 +317,7 @@ fn write_value(value: &RawValue, out: &mut String, depth: u32, strip_nulls: Stri
             let mut normalized = BTreeMap::new();
             for (key, child) in fields {
                 let mut value = String::new();
-                write_value(child, &mut value, depth + 1, strip_nulls)?;
+                write_value(child, &mut value, depth + 1, strip_nulls, binary)?;
                 normalized.insert((key.len(), key), value);
             }
             if strip_nulls != StripNulls::None {
@@ -306,7 +326,7 @@ fn write_value(value: &RawValue, out: &mut String, depth: u32, strip_nulls: Stri
             out.push('{');
             for (i, ((_, key), child)) in normalized.into_iter().enumerate() {
                 if i > 0 {
-                    out.push_str(", ");
+                    out.push_str(if binary { ", " } else { "," });
                 }
                 quoted(&key, out)?;
                 out.push_str(": ");
@@ -322,15 +342,16 @@ fn write_value(value: &RawValue, out: &mut String, depth: u32, strip_nulls: Stri
             });
             for (i, child) in items.enumerate() {
                 if i > 0 {
-                    out.push_str(", ");
+                    out.push_str(if binary { ", " } else { "," });
                 }
-                write_value(child, out, depth + 1, strip_nulls)?;
+                write_value(child, out, depth + 1, strip_nulls, binary)?;
             }
             out.push(']');
         }
         b'"' => quoted(&serde_json::from_str::<String>(raw)?, out)?,
         b't' | b'f' | b'n' => out.push_str(raw),
-        _ => write_number(raw, out)?,
+        _ if binary => write_number(raw, out)?,
+        _ => out.push_str(raw),
     }
     Ok(())
 }
