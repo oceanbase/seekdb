@@ -52,6 +52,11 @@ pub(super) fn describe(
             return Ok(rows);
         }
     }
+    if !query.node.with_clause().is_recursive() && query.node.with_clause().definitions().len() > 0 {
+        if let Some(rows) = recursive::ordinary::describe(access, query, types, verbose)? {
+            return Ok(rows);
+        }
+    }
     let resolver = access.resolver()?;
     let analyzed = select::analyze_select(
         resolver,

@@ -21,6 +21,8 @@ use executor::plan::{Inner, JoinMethod};
 use query::Query;
 use sql_types::postgres::identifier::quote;
 
+pub(super) mod ordinary;
+
 struct Path {
     name: String,
     output: Vec<String>,

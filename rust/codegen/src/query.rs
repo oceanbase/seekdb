@@ -418,6 +418,14 @@ fn join_tree<C: PlanCatalog>(
                 memoize::choose(input, table, catalog)?,
         _ => None,
     };
+    // Two readers of the same unindexed spool have equal cardinality and
+    // no independent key statistics. Prefer sorting both for a complete
+    // equality join, keeping the startup path for a first-row consumer.
+    let shared_input = !first_row && matches!((&node, inputs.as_slice()),
+        (LogicalPlan::Scan { table: left, .. },
+         [(LogicalPlan::Scan { table: right, .. }, query::JoinKind::Inner, _, _)])
+            if left.id == sql_types::Oid::INVALID && right.id == left.id && right.version == left.version);
+
     // With statistics, hash the smaller side of a binary full join.
     // The physical orientation never changes the SQL column layout.
     // For grouped output, a narrow preserved side can be the hash build
@@ -622,7 +630,8 @@ fn join_tree<C: PlanCatalog>(
             {
                 if let Some(i) = inner.slots.iter().position(|id| *id == key) {
                     let inner = InputSlot(i);
-                    if methods.hash && !prefer_merge {
+                    let sort_shared = shared_input && methods.merge && outer_slots.len() == 1;
+                    if methods.hash && !prefer_merge && !sort_shared {
                         method = Some(JoinMethod::Hash { outer: outer_slots, inner });
                     } else if let (true, [outer]) = (methods.merge, outer_slots.as_slice()) {
                         method = Some(JoinMethod::Merge { keys: vec![(*outer, inner)] });

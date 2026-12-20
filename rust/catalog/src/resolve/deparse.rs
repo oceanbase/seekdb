@@ -488,6 +488,19 @@ impl<'s> Resolver<'s, '_> {
         sql.expr(expr)
     }
 
+    /// A pulled-up input has no catalog row of its own. Substitute the
+    /// already resolved child outputs for this projection's ordinal Vars.
+    pub fn projected_terms(self, query: &Query<'_>, outputs: &[String])
+        -> Result<(Vec<String>, String)> {
+        let fields = outputs.iter().enumerate().map(|(i, s)| (i as u64 + 1, s.clone())).collect();
+        let mut sql = Definition::new(self, Some(&fields));
+        sql.scopes.push(query);
+        sql.show_operators = true;
+        sql.plan_aliases = Some(true);
+        let targets = query.projection.iter().map(|p| sql.expr(&p.expression)).collect::<Result<_>>()?;
+        Ok((targets, sql.conditions(&query.filter)?))
+    }
+
     /// Resolve outer references after a VALUES alias has been flattened.
     pub fn result_terms(self, parent: &Query<'_>, query: &Query<'_>, fields: &BTreeMap<u64, String>)
         -> Result<(String, String)> {
