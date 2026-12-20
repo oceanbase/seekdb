@@ -290,7 +290,7 @@ pub fn recursive_terms<'sql>(
         return Err(crate::diagnostic::invalid_recursion("recursive query requires UNION"));
     };
     let [anchor, step] = set.operands else { return Err(sql_error::unsupported()) };
-    if !matches!(set.operator, SetOperator::UnionAll | SetOperator::Union) || syntax.contains_with_clause()
+    if !matches!(set.operator, SetOperator::UnionAll | SetOperator::Union) || syntax.with_clause().definitions().len() != 0
         || !syntax.has_only_binding_clauses(false) || syntax.limit().is_some() || syntax.order().len() != 0 {
         return Err(sql_error::unsupported());
     }
@@ -299,7 +299,17 @@ pub fn recursive_terms<'sql>(
         return Err(crate::diagnostic::invalid_recursion("recursive reference in the non-recursive term"));
     }
     let term = step.as_query().ok_or_else(sql_error::unsupported)?;
-    let (direct, illegal) = working_table_sources(term, name, context);
+    // A nested WITH can read the current working table. Repeated
+    // references to its output still use that single recursive scan.
+    let mut direct = 0;
+    let mut illegal = false;
+    for block in std::iter::once(term).chain(term.with_clause().definitions()
+        .filter_map(|definition| definition.query.as_query()))
+    {
+        let (count, nullable) = working_table_sources(block, name, context);
+        direct += count;
+        illegal |= nullable;
+    }
     if direct != 1 || illegal || self_references(term, name, context) != 1 {
         return Err(crate::diagnostic::invalid_recursion("invalid recursive reference"));
     }

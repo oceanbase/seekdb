@@ -106,6 +106,7 @@ impl Binding {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct CommonRows {
     pub name: Vec<u8>,
     pub columns: Vec<crate::SelectColumn>,

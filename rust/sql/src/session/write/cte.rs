@@ -183,6 +183,63 @@ fn walk_query(
     visit(&access.with_common(&common), QuerySource { node: &body, ..query })
 }
 
+// Local names shadow outer names. Cloning the descriptors shares each
+// row set through Arc, so a step sees one snapshot of the working table.
+fn visible<'a>(scope: &Access<'a>, local: &'a [CommonRows]) -> std::borrow::Cow<'a, [CommonRows]> {
+    if scope.common.is_empty() {
+        std::borrow::Cow::Borrowed(local)
+    } else {
+        std::borrow::Cow::Owned(local.iter().chain(scope.common).cloned().collect())
+    }
+}
+
+type Visitor<'a> = dyn FnMut(&Access<'_>, QuerySource<'_>) -> error::Result<QueryRows> + 'a;
+
+fn read_part(
+    scope: &Access<'_>, part: QuerySource<'_>, types: Parameters<'_>, control: ExecContext<'_>,
+    visit: &mut Visitor<'_>,
+) -> error::Result<QueryRows> {
+    if part.node.as_query().is_none() || !part.node.requires_cte_materialization() {
+        return visit(scope, part);
+    }
+    let common = walk_definitions(scope, part, types, control, &part.node.required_ctes(), &mut *visit)?;
+    let inputs = visible(scope, &common);
+    let body = part.node.without_with_clause();
+    visit(&scope.with_common(&inputs), QuerySource { node: &body, ..part })
+}
+
+// A LIMIT can stop recursion only for a one-to-one consumer. Sorting,
+// filtering, grouping, additional readers or ties can require later rows.
+fn recursive_demand(access: &Access<'_>, query: QuerySource<'_>, types: Parameters<'_>) -> Option<usize> {
+    use crate::select::{analyze_select, SelectPurpose};
+    let syntax = query.node.as_query()?;
+    syntax.limit()?;
+    if syntax.with_clause().definitions().len() != 1 { return None; }
+    let [source] = syntax.sources() else { return None };
+    let table = source.table_relation()?;
+    if table.schema.is_some() || table.name.as_text() != syntax.with_clause().definitions().next()?.name.as_text() {
+        return None;
+    }
+    let body = query.node.without_with_clause();
+    let part = QuerySource { node: &body, ..query };
+    let plan = analyze_select(access.resolver().ok()?, b"", part, SelectPurpose::Execute(types), || Ok(access)).ok()?.query;
+    if plan.relations.len() != 1 || !plan.filter.is_empty() || !plan.order.is_empty()
+        || plan.options.distinct || plan.grouping.is_some() || !plan.having.is_empty()
+        || plan.set.is_some() || !plan.subqueries.is_empty() || plan.lock.is_some()
+        || plan.projection.iter().any(|t| t.expression.contains_aggregate()
+            || t.expression.contains_window() || t.expression.contains_set_returning_call())
+    { return None; }
+    let limit = plan.limit?;
+    if limit.with_ties { return None; }
+    let number = |n: &query::LimitValue| {
+        let n = crate::select::constant_value(&n.expression)?.as_i64().ok()??;
+        usize::try_from(n).ok()
+    };
+    let count = number(limit.count.as_ref()?)?;
+    let offset = limit.offset.as_ref().map_or(Some(0), number)?;
+    offset.checked_add(count)
+}
+
 pub(in crate::session) fn walk_definitions(
     access: &Access<'_>,
     query: QuerySource<'_>,
@@ -213,14 +270,15 @@ pub(in crate::session) fn walk_definitions(
             .is_some_and(|set| set.operator == parser::SetOperator::Union);
         let mut seen = distinct.then(std::collections::HashSet::new);
         let (mut columns, mut rows) = {
-            let scope = access.with_common(&common);
+            let inputs = visible(access, &common);
+            let scope = access.with_common(&inputs);
             let part = QuerySource { node, ..query };
             if required.get(common.len()) == Some(&false) {
                 // Bind unused reads for names, types and privileges without
                 // evaluating volatile expressions such as set_config.
                 (compile_read(&scope, part, types)?.columns().to_vec(), Vec::new())
             } else {
-                visit(&scope, part)?
+                read_part(&scope, part, types, control, &mut visit)?
             }
         };
         if definition.columns.len() > columns.len() {
@@ -244,11 +302,26 @@ pub(in crate::session) fn walk_definitions(
             // the complete result separate until the working table is empty.
             // Describe and empty seeds still bind the recursive term once.
             let part = QuerySource { node: step, ..query };
-            validate_step(&access.with_common(&common), part, types)?;
+            let demand = {
+                let inputs = visible(access, &common);
+                let scope = access.with_common(&inputs);
+                let work = common.last().ok_or_else(sql_error::invalid_row)?;
+                validate_step(&scope, part, types, work, node)?;
+                recursive_demand(&scope, query, types)
+            };
             let mut result = Vec::new();
             loop {
                 control.check()?;
-                let (columns, mut next) = visit(&access.with_common(&common), part)?;
+                let work = common.last_mut().ok_or_else(sql_error::invalid_row)?;
+                if demand.is_some_and(|n| result.len().saturating_add(work.rows.len()) >= n) {
+                    result.append(std::sync::Arc::make_mut(&mut work.rows));
+                    work.rows = result.into();
+                    break;
+                }
+                let (columns, mut next) = {
+                    let inputs = visible(access, &common);
+                    read_part(&access.with_common(&inputs), part, types, control, &mut visit)?
+                };
                 let work = common.last_mut().ok_or_else(sql_error::invalid_row)?;
                 if work.columns.len() != columns.len() || work.columns.iter().zip(&columns)
                     .any(|(a, b)| a.descriptor.sql_type.oid() != b.descriptor.sql_type.oid()) {
@@ -296,7 +369,10 @@ fn retain_iteration(
 
 // A global aggregate can produce a row even for an empty working table.
 // Check the bound expressions once, before any recursive iteration runs.
-fn validate_step(access: &Access<'_>, part: QuerySource<'_>, types: Parameters<'_>) -> error::Result<()> {
+fn validate_step(
+    access: &Access<'_>, part: QuerySource<'_>, types: Parameters<'_>,
+    work: &CommonRows, anchor: &parser::Node,
+) -> error::Result<()> {
     use crate::select::{SelectPurpose, analyze_select};
     let term = analyze_select(access.resolver()?, b"", part, SelectPurpose::Execute(types), || Ok(access))?.query;
     if term.projection.iter().any(|column| column.expression.contains_aggregate()) {
@@ -305,6 +381,31 @@ fn validate_step(access: &Access<'_>, part: QuerySource<'_>, types: Parameters<'
     }
     if term.grouping.is_some() || !term.having.is_empty() || !term.order.is_empty() || term.limit.is_some() {
         return Err(sql_error::unsupported());
+    }
+    if term.projection.len() != work.columns.len() {
+        return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+            "each UNION query must have the same number of columns").into());
+    }
+    // A parent LIMIT can consume just the seed. Check the recursive
+    // declaration even when its first row will never be requested.
+    for (i, (column, target)) in work.columns.iter().zip(&term.projection).enumerate() {
+        let seed = &column.descriptor.sql_type;
+        let Some(step) = target.sql_type.as_ref().or_else(|| target.expression.try_return_type()) else { continue };
+        if step.is_null() || (step.oid() == seed.oid()
+            && (seed.typmod() < 0 || seed.typmod() == step.typmod())) { continue; }
+        let resolver = access.resolver()?;
+        let mut error = Diagnostic::error(SqlState::DATATYPE_MISMATCH, format!(
+            r#"recursive query "{}" column {} has type {} in non-recursive term but type {} overall"#,
+            std::str::from_utf8(&work.name)?, i + 1,
+            resolver.format_type(seed.oid(), Some(seed.typmod()))?,
+            resolver.format_type(step.oid(), Some(-1))?,
+        ));
+        error.hint = Some("Cast the output of the non-recursive term to the correct type.".into());
+        if let Some(projection) = anchor.as_query().filter(|q| !q.values_list()).and_then(|q| q.projections().nth(i)) {
+            let span = projection.node().span();
+            if span.end > span.start { return Err(error.at_offset(span.start).into()); }
+        }
+        return Err(error.into());
     }
     Ok(())
 }

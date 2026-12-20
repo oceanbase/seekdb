@@ -1908,7 +1908,7 @@ peg::parser! {
             }
         rule common_table(level: usize,recursive: bool) -> Node = name:ident()
             columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? kw("as")
-            materialized:(enabled(mode.postgres && level == 0)
+            materialized:(enabled(mode.postgres)
                 flag:(kw("not") kw("materialized") { false } / kw("materialized") { true }) { flag })? "(" _
             body:(query:query_expression(level+1) { Ok(query) }
                 / enabled(mode.postgres && level == 0)
