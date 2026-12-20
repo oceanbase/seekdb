@@ -473,7 +473,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                     json::build(args, false, binary)
                 }
             }
-            (JsonPopulate { mode, target, .. }, args) => self.populate_scalar(target, mode, args),
+            (JsonPopulate { mode, target, .. }, args) => self.populate_scalar(target, mode, args, None),
             (JsonRecord, args) => json::record(args).map(text),
             (JsonKey(ty), [value]) => self.json_key(value, ty).map(text),
             (JsonBuild { object, binary }, args) => json::build(args, object, binary),
@@ -1185,7 +1185,7 @@ impl Calls<'_> {
     ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, scalar::Error> {
         match (function, arguments) {
             (SessionFunction::JsonPopulate { mode, target, .. }, args) => {
-                let rows = self.populate_rows(target, mode, args).map_err(function_error)?;
+                let rows = self.populate_rows(target, mode, args, None).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
             }
             (SessionFunction::Block { oid, polymorphic, .. }, args) => {
@@ -1363,6 +1363,23 @@ impl ExecutionServices for Calls<'_> {
 
     fn call(&self, function: SessionFunction, arguments: &[ScalarValue]) -> Result<ScalarValue, FunctionError> {
         self.invoke(function, arguments).map_err(|error| self.service_failure(error))
+    }
+
+    fn call_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)
+        -> Result<ScalarValue, FunctionError> {
+        if let SessionFunction::JsonPopulate { mode, target, .. } = function {
+            return self.populate_scalar(target, mode, args, Some(result)).map_err(|e| self.service_failure(e));
+        }
+        self.call(function, args)
+    }
+
+    fn call_set_typed(&self, function: SessionFunction, args: &[ScalarValue], result: &sql_types::SqlType)
+        -> Result<sql_function::SetRows, FunctionError> {
+        if let SessionFunction::JsonPopulate { mode, target, .. } = function {
+            let rows = self.populate_rows(target, mode, args, Some(result)).map_err(|e| self.service_failure(e))?;
+            return Ok(Box::new(rows.into_iter().map(Ok)));
+        }
+        self.call_set(function, args)
     }
 
     fn composite_types(&self, oid: Oid) -> Result<Vec<sql_types::SqlType>, FunctionError> {

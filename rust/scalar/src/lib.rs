@@ -1304,7 +1304,7 @@ impl PhysicalExpr {
             let row = vec![ScalarValue::NULL; width];
             return Ok(Box::new(std::iter::once(Ok(row))));
         }
-        let rows = context.functions.services.call_set(function, &args)?;
+        let rows = context.functions.services.call_set_typed(function, &args, self.result_type())?;
         Ok(Box::new(rows.map(|row| row.map_err(Error::from))))
     }
 
@@ -1448,7 +1448,7 @@ impl PhysicalExpr {
                 if function.strict() && values.iter().any(ScalarValue::is_null) {
                     return Ok(ScalarValue::NULL);
                 }
-                Ok(context.functions.services.call(*function, &values)?)
+                Ok(context.functions.services.call_typed(*function, &values, self.result_type())?)
             }
             PhysicalExprKind::Subscript { array, bounds, spec } => {
                 let value = child(array)?;

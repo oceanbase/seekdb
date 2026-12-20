@@ -1384,10 +1384,17 @@ peg::parser! {
                 / kw("current_schema") / kw("current_user") / kw("user") / kw("session_user") / kw("system_user")
             ) value:atom(level) { (value,true) }
         ) ordinality:(enabled(source.1) kw("with") kw("ordinality"))? alias:table_alias()?
-            columns:(enabled(source.1 && alias.is_some()) "(" _ names:(ident() ++ ("," _)) ")" _ { names })? {
+            columns:(enabled(source.1) (enabled(alias.is_none()) kw("as") / enabled(alias.is_some())) "(" _
+                cols:(enabled(mode.postgres) fields:((name:ident() ty:pg_cast_type() {
+                    let mut column=Node::name(name);
+                    column.children.push(ty);
+                    column
+                }) ++ ("," _)) { fields }
+                / enabled(alias.is_some()) names:(ident() ++ ("," _)) { names.into_iter().map(Node::name).collect() })
+                ")" _ { cols })? {
             let mut children=vec![source.0];
-            if let Some(names)=columns {
-                children.push(Node::new(Kind::DerivedColumns,names.into_iter().map(Node::name).collect()));
+            if let Some(columns)=columns {
+                children.push(Node::new(Kind::DerivedColumns,columns));
             }
             if let Some(alias)=alias { children.push(Node::new(Kind::TableAlias,vec![Node::name(alias)])); }
             Node::new(Kind::TableCollection,children).value(if ordinality.is_some() { 2 } else { u64::from(source.1) })

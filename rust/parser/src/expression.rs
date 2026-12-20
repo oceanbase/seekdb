@@ -828,6 +828,17 @@ impl Node {
         target.text.as_str().strip_prefix('_')
     }
 
+    /// A typed output in a FROM function column definition list.
+    pub fn function_column_type(&self) -> Option<(Option<&str>, &str, &[Node])> {
+        let [target] = self.children.as_slice() else { return None };
+        if target.kind != Kind::CastType { return None; }
+        let (schema, sizes) = match target.children.as_slice() {
+            [ns, rest @ ..] if ns.kind == Kind::Ident => (Some(ns.text.as_str()), rest),
+            rest => (None, rest),
+        };
+        Some((schema, target.text.as_str(), sizes))
+    }
+
     pub fn named_cast(&self) -> Option<(&Node, Option<&str>, &str, &[Node])> {
         let node = self.unparenthesized();
         if node.kind != Kind::Cast || cast_ignore(node) || cast_array(node) {

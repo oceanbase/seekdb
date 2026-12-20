@@ -1,0 +1,14 @@
+--disable_query_log
+SELECT * FROM json_to_record('{"a":1,"items":[[1,2],[3,4]],"b":"foo","raw":{"x":1}}') AS x(a integer,items int[],b text,raw json,missing boolean);
+SELECT * FROM jsonb_to_recordset('[{"k":"y","v":1},{"v":2}]') AS entry(k text,v int);
+SELECT * FROM json_to_recordset('[{"k":true},{"k":false}]') AS (k boolean);
+SELECT json_populate_record(ROW(1,2),'{"f2":4}') AS pair;
+SELECT i,json_populate_recordset(ROW(i,50),'[{"f1":"42"},{"f2":"43"}]') AS r FROM (VALUES(1),(2)) v(i);
+SELECT * FROM json_populate_record(NULL::record,'{"x":77}') AS (x int,y int);
+SELECT * FROM json_populate_recordset(NULL::record,'[{"x":77}]') AS t(x int,y int);
+--error 42804
+SELECT * FROM json_populate_recordset(ROW(1),'[]') q(a int,b int);
+--error 42804
+SELECT * FROM json_populate_recordset(ROW(1,2),'[]') q(a text,b int);
+--error 0A000
+SELECT json_populate_recordset(null::record,'[]');

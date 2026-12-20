@@ -354,7 +354,8 @@ fn select<C: FunctionCatalog + ?Sized, S: Signature>(
         || (!routine.result.supports_value()
             && !matches!(routine.implementation,
                 sql_types::postgres::routines::Implementation::Session(function)
-                    if routine.result == Oid::RECORD && !function.output_fields().is_empty()))
+                    if routine.result == Oid::RECORD && (!function.output_fields().is_empty()
+                        || matches!(function, sql_types::postgres::routines::SessionFunction::JsonPopulate { .. }))))
         || routine
             .args
             .iter()

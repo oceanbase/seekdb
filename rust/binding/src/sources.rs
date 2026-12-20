@@ -626,16 +626,9 @@ impl<'sql> SourceInput<'sql> {
                     let Some(mut argument) = input.bind(&namespace, context, ColumnScope::From, catalog)? else {
                         return Ok(None);
                     };
-                    // A polymorphic record in FROM exposes the named type's
-                    // actual fields, including domains and type modifiers.
-                    if let query::Expr::Call { function, return_type, .. } = &mut argument {
-                        use sql_types::postgres::routines::{Implementation, SessionFunction};
-                        if return_type.base_type().is_composite() && matches!(function.implementation(),
-                            Some(Implementation::Session(SessionFunction::JsonPopulate { .. }))) {
-                            let fields = catalog.builtins().ok_or_else(sql_error::unsupported)?
-                                .composite_fields(return_type.base_type().oid())?;
-                            *return_type = sql_types::SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?;
-                        }
+                    if table.function_source {
+                        bind_function_columns(&mut argument, table.columns,
+                            catalog.builtins().ok_or_else(sql_error::unsupported)?)?;
                     }
                     let sql_type = if table.function_source {
                         argument.sql_type().ok_or_else(sql_error::unsupported)?
@@ -1450,4 +1443,120 @@ fn merge_columns(
             .any(|key| names_equal(&key.name, &column.name))
     }));
     common
+}
+
+fn bind_function_columns(
+    argument: &mut query::Expr,
+    columns: &[parser::Node],
+    catalog: &dyn crate::catalog::Builtins,
+) -> error::Result<()> {
+    use sql_error::{Diagnostic, SqlState};
+    use sql_types::postgres::routines::{Implementation, SessionFunction};
+    use sql_types::SqlType;
+    let typed = columns
+        .first()
+        .is_some_and(|c| c.function_column_type().is_some());
+    let query::Expr::Call {
+        function,
+        return_type,
+        ..
+    } = argument
+    else {
+        return if typed {
+            Err(sql_error::unsupported())
+        } else {
+            Ok(())
+        };
+    };
+    if !matches!(
+        function.implementation(),
+        Some(Implementation::Session(
+            SessionFunction::JsonPopulate { .. }
+        ))
+    ) {
+        return if typed {
+            Err(sql_error::unsupported())
+        } else {
+            Ok(())
+        };
+    }
+    if return_type.base_type().is_composite() {
+        if typed {
+            return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                "a column definition list is redundant for a function returning a named composite type").into());
+        }
+        let fields = catalog.composite_fields(return_type.base_type().oid())?;
+        *return_type = SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?;
+        return Ok(());
+    }
+    if !typed {
+        return Ok(());
+    }
+    let mut fields = Vec::new();
+    for column in columns {
+        let (schema, name, modifiers) = column
+            .function_column_type()
+            .ok_or_else(sql_error::syntax)?;
+        let oid = crate::overload::cast_type_oid(catalog, schema, name)?;
+        let ty = if oid.is_builtin() {
+            let sizes = modifiers
+                .iter()
+                .map(|m| {
+                    std::str::from_utf8(m.as_text())
+                        .ok()
+                        .and_then(|s| s.parse::<i32>().ok())
+                        .ok_or_else(sql_error::syntax)
+                })
+                .collect::<error::Result<Vec<_>>>()?;
+            crate::overload::builtin_declaration(oid, name, &sizes)?
+        } else if let Some(domain) = catalog.domain_type(oid)? {
+            domain
+        } else if let Some(element) = catalog.record_element(oid)? {
+            SqlType::record_array(oid, element).ok_or_else(sql_error::unsupported)?
+        } else {
+            catalog.composite_fields(oid)?;
+            SqlType::composite(oid).ok_or_else(sql_error::unsupported)?
+        };
+        let label = std::str::from_utf8(column.as_text())?.to_owned();
+        if fields.iter().any(|(name, _)| name == &label) {
+            return Err(Diagnostic::error(
+                SqlState::DUPLICATE_COLUMN,
+                format!(r#"column name "{label}" specified more than once"#),
+            )
+            .into());
+        }
+        fields.push((label, ty));
+    }
+    if let Some(actual) = return_type.record_fields().filter(|f| !f.is_empty()) {
+        let mismatch = |detail: String| {
+            let mut error = Diagnostic::error(
+                SqlState::DATATYPE_MISMATCH,
+                "function return row and query-specified return row do not match",
+            );
+            error.detail = Some(detail);
+            error
+        };
+        if actual.len() != fields.len() {
+            return Err(mismatch(format!(
+                "Returned row contains {} attribute{}, but query expects {}.",
+                actual.len(),
+                if actual.len() == 1 { "" } else { "s" },
+                fields.len()
+            ))
+            .into());
+        }
+        for (i, ((_, source), (_, target))) in actual.iter().zip(&fields).enumerate() {
+            if source.oid() != target.oid() {
+                return Err(mismatch(format!(
+                    "Returned type {} at ordinal position {}, but query expects {}.",
+                    catalog.type_label(source.oid())?,
+                    i + 1,
+                    catalog.type_label(target.oid())?
+                ))
+                .into());
+            }
+        }
+    }
+    *return_type = SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?;
+    Ok(())
 }

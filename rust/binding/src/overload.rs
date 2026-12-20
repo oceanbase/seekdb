@@ -750,7 +750,7 @@ pub(crate) fn validate_literal(
     }
 }
 
-fn builtin_declaration(builtin: Oid, name: &str, sizes: &[i32]) -> error::Result<SqlType> {
+pub(crate) fn builtin_declaration(builtin: Oid, name: &str, sizes: &[i32]) -> error::Result<SqlType> {
     let invalid = || Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "invalid type modifier");
     match (builtin, sizes) {
         (Oid::INTERVAL, [n]) => builtin.declared(*n as u32),
@@ -914,6 +914,10 @@ pub(crate) fn explicit(
     // manufacture a physical value whose type is the pseudo-type itself.
     if modifiers.is_empty() && matches!(builtin, Oid::ANYELEMENT | Oid::ANYCOMPATIBLE) {
         return Ok(value);
+    }
+    if builtin == Oid::RECORD && modifiers.is_empty() && matches!(value, Expr::Null) {
+        let record = SqlType::anonymous_record(Vec::new()).ok_or_else(sql_error::unsupported)?;
+        return call(Function::Cast, vec![value], record);
     }
     if builtin == Oid::RECORD && modifiers.is_empty()
         && value.sql_type().is_some_and(|ty| ty.record_fields().is_some() || ty.is_composite())

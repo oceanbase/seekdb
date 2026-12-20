@@ -81,14 +81,25 @@ impl Calls<'_> {
         oid: Oid,
         mode: PopulateMode,
         binary: bool,
+        result: Option<&SqlType>,
     ) -> error::Result<(SqlType, Fields)> {
         let name = if binary { "jsonb" } else { "json" };
         let suffix = if mode == PopulateMode::Set { "set" } else { "" };
-        let ty = self
-            .access
-            .resolver()?
-            .resolve_type(oid, -1, Oid::INVALID)?;
-        if oid == Oid::RECORD {
+        if oid == Oid::RECORD || matches!(mode, PopulateMode::ToRecord | PopulateMode::ToSet) {
+            if let Some(fields) = result
+                .and_then(SqlType::record_fields)
+                .filter(|fields| !fields.is_empty())
+            {
+                return Ok((Oid::RECORD.sql_type(), fields.to_vec()));
+            }
+            if matches!(mode, PopulateMode::ToRecord | PopulateMode::ToSet) {
+                let mut report = Diagnostic::error(
+                    SqlState::FEATURE_NOT_SUPPORTED,
+                    "could not determine row type for result of a record-returning function",
+                );
+                report.hint = Some("Provide a column definition list when calling the function in the FROM clause.".into());
+                return Err(report.into());
+            }
             let mut error = Diagnostic::error(
                 SqlState::FEATURE_NOT_SUPPORTED,
                 format!(
@@ -98,6 +109,10 @@ impl Calls<'_> {
             error.hint = Some("Provide a non-null record argument, or call the function in the FROM clause using a column definition list.".into());
             return Err(error.into());
         }
+        let ty = self
+            .access
+            .resolver()?
+            .resolve_type(oid, -1, Oid::INVALID)?;
         if !ty.base_type().is_composite() {
             return Err(Diagnostic::error(
                 SqlState::DATATYPE_MISMATCH,
@@ -117,8 +132,18 @@ impl Calls<'_> {
         oid: Oid,
         mode: PopulateMode,
         args: &[ScalarValue],
+        result: Option<&SqlType>,
     ) -> error::Result<ScalarValue> {
-        let (ty, fields) = self.populate_type(oid, mode, args.len() == 2)?;
+        let (ty, fields) = self.populate_type(oid, mode, args.len() == 2, result)?;
+        if let [doc] = args {
+            if doc.is_null() {
+                return Ok(ScalarValue::NULL);
+            }
+            return record(
+                &self.populate_object(&ty, &fields, &ScalarValue::NULL, text_arg(doc)?.trim())?,
+                &fields,
+            );
+        }
         let [base, doc, ..] = args else {
             return Err(sql_error::invalid_row());
         };
@@ -151,13 +176,20 @@ impl Calls<'_> {
         oid: Oid,
         mode: PopulateMode,
         args: &[ScalarValue],
+        result: Option<&SqlType>,
     ) -> error::Result<Vec<Vec<ScalarValue>>> {
-        let binary = args.len() == 2;
-        let (ty, fields) = self.populate_type(oid, mode, binary)?;
-        let [base, doc, ..] = args else {
-            return Err(sql_error::invalid_row());
+        let binary = if args.len() == 1 {
+            oid == Oid::JSONB
+        } else {
+            args.len() == 2
         };
-        if mode != PopulateMode::Set {
+        let (ty, fields) = self.populate_type(oid, mode, binary, result)?;
+        let (base, doc) = match args {
+            [doc] => (&ScalarValue::NULL, doc),
+            [base, doc, ..] => (base, doc),
+            _ => return Err(sql_error::invalid_row()),
+        };
+        if !matches!(mode, PopulateMode::Set | PopulateMode::ToSet) {
             let input = if doc.is_null() {
                 "{}"
             } else {
@@ -169,10 +201,11 @@ impl Calls<'_> {
             return Ok(Vec::new());
         }
         let input = text_arg(doc)?.trim();
-        let name = if binary {
-            "jsonb_populate_recordset"
-        } else {
-            "json_populate_recordset"
+        let name = match (mode, binary) {
+            (PopulateMode::ToSet, true) => "jsonb_to_recordset",
+            (PopulateMode::ToSet, false) => "json_to_recordset",
+            (_, true) => "jsonb_populate_recordset",
+            (_, false) => "json_populate_recordset",
         };
         if !input.starts_with('[') {
             let what = if binary {
