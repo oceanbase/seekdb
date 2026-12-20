@@ -163,7 +163,8 @@ pub struct WithClause<'a>(Option<&'a Node>);
 impl<'a> WithClause<'a> {
     pub fn definitions(self) -> impl ExactSizeIterator<Item = CommonTable<'a>> {
         self.0.map_or(&[][..], |with| with.children.as_slice()).iter().map(|cte| CommonTable {
-            materialized: cte.value != 0,
+            materialized: cte.value == 1,
+            inline_requested: cte.value == 2,
             name: cte_name(cte),
             columns: cte_columns(cte),
             query: cte_query(cte),
@@ -182,6 +183,7 @@ pub enum ConflictTarget<'a> {
 
 pub struct CommonTable<'a> {
     pub materialized: bool,
+    pub inline_requested: bool,
     pub name: &'a Node,
     pub columns: &'a [Node],
     pub query: &'a Node,
@@ -382,9 +384,49 @@ impl Node {
             || clause.children.iter().enumerate().any(|(i, cte)| {
                 let body = cte_query(cte);
                 // A nonrecursive definition can only read earlier siblings.
-                cte.value != 0 || matches!(body.kind, Kind::Insert | Kind::Delete | Kind::Update | Kind::Merge)
+                cte.value == 1 || matches!(body.kind, Kind::Insert | Kind::Delete | Kind::Update | Kind::Merge)
                     || i > 0 && body.shared_cte_input(&clause.children[..i], &mut seen)
             })
+    }
+
+    /// Keep the same source locations and parameter numbers when a binding
+    /// decision adds a materialization fence.
+    pub fn materialize_definition(&self) -> Option<Self> {
+        let mut node = self.copy_subtree();
+        let clause = node.children.iter_mut().find(|n| n.kind == Kind::WithClause)?;
+        let [definition] = &mut clause.children[..] else { return None };
+        definition.value = 1;
+        Some(node)
+    }
+
+    /// Copy a safe NOT MATERIALIZED input at each direct reference. Binding
+    /// each copy independently gives self joins separate scan handles. Never
+    /// move a definition into a scope where its table names could be captured.
+    pub fn inline_shared_definition(&self) -> Option<Self> {
+        let mut definitions = self.with_clause().definitions();
+        let cte = definitions.next()?;
+        if definitions.next().is_some() || !cte.inline_requested || self.with_clause().is_recursive()
+            || self.as_query()?.lock().is_some() { return None; }
+        let name = cte.name.as_text();
+        let mut remaining = self.cte_inputs().into_iter().filter(|n| *n == name).count();
+        if remaining < 2 { return None; }
+        let mut node = self.without_with_clause();
+        let from = node.children.iter_mut().find(|n| n.kind == Kind::FromList)?;
+        for table in &mut from.children {
+            let Some(relation) = table.table_relation() else { continue };
+            if relation.schema.is_some() || relation.name.as_text() != name { continue; }
+            if table.children[1..].iter().any(|n| n.kind != Kind::TableAlias) { return None; }
+            table.children[0] = cte.query.copy_subtree();
+            if table.children.len() == 1 {
+                table.children.push(Node::new(Kind::TableAlias, vec![cte.name.copy_subtree()]));
+            }
+            if !cte.columns.is_empty() {
+                table.children.push(Node::new(Kind::DerivedColumns,
+                    cte.columns.iter().map(Node::copy_subtree).collect()));
+            }
+            remaining = remaining.checked_sub(1)?;
+        }
+        (remaining == 0).then_some(node)
     }
 
     pub fn without_with_clause(&self) -> Self {

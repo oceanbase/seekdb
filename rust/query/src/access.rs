@@ -171,6 +171,10 @@ impl<'sql> Query<'sql> {
         self.any_root(&mut Expr::requires_transaction)
     }
 
+    pub fn contains_volatile_calls(&self) -> bool {
+        self.any_root(&mut Expr::is_volatile)
+    }
+
     pub fn called_functions(&self) -> BTreeSet<Oid> {
         let mut calls = BTreeSet::new();
         self.any_root(&mut |expr| {

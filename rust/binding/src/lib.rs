@@ -924,10 +924,17 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         return Ok(None);
     }
     let lock_targets = lock::check_targets(query, &from.scope, context)?;
+    // An unqualified row mark does not reach through a WITH reference.
+    let cte_only = context.catalog_types && query.lock_targets().is_empty()
+        && !from.scope.is_empty() && from.scope.iter().all(|table| match &table.relation {
+            query::RangeTableEntry::CommonTable { .. } => true,
+            query::RangeTableEntry::Table(t) => t.id == catalog_types::Oid::INVALID,
+            _ => false,
+        });
     Ok(Some(Query {
         options,
         hints,
-        lock: lock::bind_query_lock(query),
+        lock: if cte_only { None } else { lock::bind_query_lock(query) },
         lock_targets,
         output_target,
         projection,

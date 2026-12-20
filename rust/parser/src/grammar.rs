@@ -1991,7 +1991,7 @@ peg::parser! {
                   &(kw("insert") / kw("update") / kw("delete") / kw("merge")) write:write_statement() { Err(write) }) ")" _ {?
                 let columns = columns.unwrap_or_default();
                 match body {
-                    Ok(query) => query.into_cte(name,columns,recursive).map(|cte| cte.value(u64::from(materialized.unwrap_or(false)))),
+                    Ok(query) => query.into_cte(name,columns,recursive).map(|cte| cte.value(match materialized { None => 0, Some(true) => 1, Some(false) => 2 })),
                     Err(write) => Ok(Node::new(Kind::CommonTable,vec![
                         Node::name(name),
                         Node::list(Kind::ColumnList,columns.into_iter().map(Node::name).collect()),

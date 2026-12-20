@@ -648,8 +648,13 @@ impl Session {
             crate::PrepareError::Unsupported => sql_error::unsupported(),
             crate::PrepareError::TooManyParameters => sql_error::Diagnostic::error(sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED, "too many statement parameters").into(),
         })?);
-        let statement = parsed.classify().map_err(|error| parsed.locate(error))?;
+        let mut statement = parsed.classify().map_err(|error| parsed.locate(error))?;
         let hints = Parameters::Prepared(supplied);
+        let rewritten;
+        if let Statement::Select { query, .. } = &mut statement {
+            rewritten = self.read_cte_policy(*query, hints).map_err(|e| parsed.locate(e))?;
+            if let Some(node) = &rewritten { query.node = node; }
+        }
         let (mut parameters, columns) = match statement {
             Statement::Session(SessionCommand::ShowParameter(name)) => {
                 (Vec::new(), self.show_parameter(name)?.0)
@@ -682,8 +687,7 @@ impl Session {
                 (inputs, explain::json_columns())
             }
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::CostsOff { .. }) }
-                if query.node.as_query().is_none() && query.node.requires_cte_materialization()
-                    || query.node.with_clause().is_recursive() => {
+                if query.node.requires_cte_materialization() => {
                 (self.describe_writable_query(query, hints, count)?.0, explain::columns())
             }
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::AnalyzeCostsOff) }
@@ -847,9 +851,14 @@ impl Session {
                 }
             }
         }
-        let statement = parsed.classify().map_err(|error| parsed.locate(error))?;
+        let mut statement = parsed.classify().map_err(|error| parsed.locate(error))?;
         if failed_transaction {
             check_transaction_exit(&statement)?;
+        }
+        let rewritten;
+        if let Statement::Select { query, .. } = &mut statement {
+            rewritten = self.read_cte_policy(*query, execution_parameters(prepared).0).map_err(|e| parsed.locate(e))?;
+            if let Some(node) = &rewritten { query.node = node; }
         }
         // Planning is deferred to execution. Count the selected mode once,
         // after validation, independent of retries or rows returned.

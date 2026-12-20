@@ -578,6 +578,9 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
 }
 
 impl<C: ReadCatalog> AnalyzedSelect<'_, C> {
+    pub(crate) fn can_inline_cte(&self) -> bool {
+        self.views.is_empty() && !self.query.locks_rows() && !self.query.contains_volatile_calls()
+    }
     pub(crate) fn range_slots(&self, range: usize) -> Option<&[u64]> {
         let query::RangeTableEntry::Table(reference) = self.query.relations.get(range)? else { return None };
         Some(&self.tables.iter().find(|t| t.columns.id == reference.id)?.slots)
