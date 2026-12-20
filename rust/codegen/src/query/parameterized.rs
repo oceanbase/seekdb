@@ -108,6 +108,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, first_row: bool) -> Option<Request
         return None;
     };
     let LogicalPlan::Set {
+        values: false,
         operator: SetOperator::UnionAll,
         branches,
     } = &**input

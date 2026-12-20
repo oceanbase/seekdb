@@ -97,6 +97,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         match set.input {
             SetInput::Values { rows, .. } => LogicalPlan::Values { cells: rows },
             SetInput::Compound(branches) => LogicalPlan::Set {
+                values: query.options.values_list,
                 operator: set.operator,
                 branches: branches.into_iter().map(|b| optimize_block(b.query, lateral).map(|p| (p, b.execution))).collect::<Result<_, _>>()?,
             },
@@ -342,14 +343,22 @@ fn row_limit(limit: &query::Limit) -> Result<RowLimit, Unsupported> {
 fn nested_membership(predicate: &mut Predicate, nested: bool) {
     use query::Comparison;
     use sql_types::Oid;
-    let visit = |expr: &mut Expr| {
-        if let Expr::Predicate(p) = expr { nested_membership(p, true); }
-    };
+    fn visit(expr: &mut Expr) {
+        if let Expr::Predicate(p) = expr {
+            nested_membership(p, true);
+        } else {
+            expr.for_each_child_mut(visit);
+        }
+    }
     match predicate {
         Predicate::Not(e) | Predicate::Truth(e) | Predicate::NullTest { operand: e, .. } => visit(e),
         Predicate::Logical { operands, .. } => operands.iter_mut().for_each(visit),
         Predicate::Compare { left, operator, right: Expr::Quantified { query, any }, .. } if nested =>
         {
+            // The subject can itself contain a projected IN, for
+            // instance in a CASE arm. Bind that probe before consuming
+            // the outer quantified expression.
+            visit(left);
             let Expr::Subquery { width: 1, kind, return_type: Some(ty), .. } = query.as_mut() else { return };
             let element = ty.oid();
             let Some(subject) = left.try_return_type().map(|t| t.oid()) else { return };
@@ -505,6 +514,8 @@ fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
             RangeTableEntry::CommonTable { reference, .. } => query.common_tables.get(reference.index)
                 .is_some_and(|table| independent_probe(&table.query, depth)),
             RangeTableEntry::Generator { argument, .. } => !outside(argument),
+            RangeTableEntry::Derived { query, lateral: false, snapshot: None, .. }
+                if query.options.values_list => independent_probe(query, depth),
             _ => false,
         })
         && query.subqueries.iter().all(|child| independent_probe(child, depth + 1))

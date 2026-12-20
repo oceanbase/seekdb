@@ -457,8 +457,9 @@ fn describe_node<'a, T, I>(
             }
             Ok(())
         }
-        PhysicalNode::Append { children } => {
-            writeln!(description, "Append")?;
+        PhysicalNode::Append { children } | PhysicalNode::ValueRows { children } => {
+            let label = if matches!(node, PhysicalNode::ValueRows { .. }) { "Values Scan" } else { "Append" };
+            writeln!(description, "{label}")?;
             for child in children {
                 describe_node(description, child, indent + 2, table_name, index_name)?;
             }

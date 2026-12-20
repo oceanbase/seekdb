@@ -414,7 +414,8 @@ fn instantiate_node<R: StatementReader>(
         PhysicalNode::Limit { input, count, offset } if *count != 0 => (&**input, *count, *offset),
         _ => (node, u64::MAX, 0),
     };
-    if let PhysicalNode::Append { children } = append {
+    if let PhysicalNode::Append { children } | PhysicalNode::ValueRows { children } = append {
+        let values = matches!(append, PhysicalNode::ValueRows { .. });
         let mut children = children.iter();
         let mut rows = Vec::new().into_iter();
         let mut reservation = memory.reserve();
@@ -435,6 +436,7 @@ fn instantiate_node<R: StatementReader>(
                     while let Some(batch) = page(source, &mut skip, &mut remaining, NonZeroUsize::new(64).unwrap())? {
                         check()?;
                         for row in batch {
+                            if values && !buffer.is_empty() { return Err(Error::InvalidProgram.into()); }
                             reservation.grow(row_bytes(&row))?;
                             buffer.push(row);
                         }
@@ -478,7 +480,7 @@ fn instantiate_node<R: StatementReader>(
                 run,
             )
         }
-        PhysicalNode::Append { .. } => unreachable!(),
+        PhysicalNode::Append { .. } | PhysicalNode::ValueRows { .. } => unreachable!(),
         PhysicalNode::MergeAppend { children, keys, input_layout } => {
             let layout = crate::groups::comparison_layout(input_layout, keys, eval)?;
             let bound = crate::plan::SortKey::bind_all(keys, &layout)?;
@@ -1117,7 +1119,7 @@ fn validate_tables<R: StatementReader>(
                 validate_tables(child, reader)?;
             }
         }
-        PhysicalNode::Append { children } => {
+        PhysicalNode::Append { children } | PhysicalNode::ValueRows { children } => {
             for child in children {
                 validate_tables(child, reader)?;
             }

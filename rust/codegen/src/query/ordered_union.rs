@@ -70,6 +70,7 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Opti
         return None;
     };
     let LogicalPlan::Set {
+        values: false,
         operator: SetOperator::UnionAll,
         branches,
     } = &**input

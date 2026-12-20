@@ -400,11 +400,11 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
             }
             "Merge Append"
         }
-        Append { children: branches } => {
+        Append { children: branches } | ValueRows { children: branches } => {
             for branch in branches {
                 children.push(render(access, metrics, branch)?);
             }
-            "Append"
+            if matches!(node, ValueRows { .. }) { "Values Scan" } else { "Append" }
         }
         ScalarApply { outer, probes } => {
             children.push(render(access, metrics, outer)?);

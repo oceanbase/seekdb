@@ -1,0 +1,26 @@
+column1
+9
+column1
+t
+NULL
+f
+x
+1
+2
+QUERY PLAN
+Values Scan on "*VALUES*"
+  Output: "*VALUES*".column1
+  InitPlan expr_1
+    ->  Result
+          Output: 7
+QUERY PLAN
+Values Scan on "*VALUES*"
+  Output: "*VALUES*".column1
+  SubPlan any_1
+    ->  Values Scan on "*VALUES*_1"
+          Output: "*VALUES*_1".column1
+column1
+t
+f
+n
+1

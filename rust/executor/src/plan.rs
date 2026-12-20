@@ -635,6 +635,8 @@ pub enum PhysicalNode<T, I> {
         function: Arc<PhysicalExpr>,
         ordinality: bool,
     },
+    /// VALUES with subplans. Each child computes a single row on demand.
+    ValueRows { children: Vec<Self> },
     Append { children: Vec<Self> },
     MergeAppend {
         children: Box<[Self; 2]>,
@@ -739,7 +741,8 @@ impl<T, I> PhysicalNode<T, I> {
             | Self::WindowAggregates { input, .. }
             | Self::WindowRows { input, .. } => Some(input),
             Self::FunctionScan { input, .. } => input.as_deref(),
-            Self::Append { .. }
+            Self::ValueRows { .. }
+            | Self::Append { .. }
             | Self::MergeAppend { .. }
             | Self::ScalarApply { .. }
             | Self::OneRow

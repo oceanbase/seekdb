@@ -185,3 +185,149 @@ impl Labels {
         Some(lines)
     }
 }
+
+/// Non-literal VALUES rows retain local plans. Bind their labels in row
+/// order, without confusing the cell's range table with the outer SELECT.
+pub(super) struct ValueRows {
+    width: usize,
+    verbose: bool,
+    constants: Vec<Option<String>>,
+}
+
+impl ValueRows {
+    pub(super) fn capture(q: &Query<'_>, verbose: bool) -> Option<Self> {
+        let [RangeTableEntry::Derived { query, .. }] = q.relations.as_slice() else {
+            return None;
+        };
+        if !query.options.values_list
+            || !q.filter.is_empty()
+            || !q.order.is_empty()
+            || q.limit.is_some()
+            || q.projection.len() != query.projection.len()
+            || !q.projection.iter().enumerate().all(|(i, item)| {
+                matches!(&item.expression, Expr::Column(query::ColumnRef::Column(v))
+                    if v.identity == query::ColumnIdentity::Output(query::OutputOrdinal(i)))
+            })
+        {
+            return None;
+        }
+        let query::SetInput::Compound(rows) = &query.set.as_ref()?.input else {
+            return None;
+        };
+        let constants = rows
+            .iter()
+            .map(|r| {
+                let [child] = r.query.subqueries.as_slice() else {
+                    return None;
+                };
+                let [item] = child.projection.as_slice() else {
+                    return None;
+                };
+                literal(&item.expression)
+            })
+            .collect();
+        Some(Self {
+            width: q.projection.len(),
+            verbose,
+            constants,
+        })
+    }
+
+    pub(super) fn render(self, node: &Node) -> Option<Vec<String>> {
+        let Node::ValueRows { children } = node else {
+            return None;
+        };
+        if children.len() != self.constants.len() {
+            return None;
+        }
+        let mut lines = Vec::new();
+        let mut names = std::collections::BTreeSet::new();
+        let mut scan = |lines: &mut Vec<String>, indent: &str, width| {
+            let name = quote(sql_types::postgres::identifier::unique(
+                "*VALUES*", &mut names,
+            ));
+            lines.push(format!("{indent}Values Scan on {name}"));
+            if self.verbose {
+                let terms = (1..=width)
+                    .map(|i| format!("{name}.column{i}"))
+                    .collect::<Vec<_>>();
+                lines.push(format!(
+                    "{}Output: {}",
+                    " ".repeat(indent.len() + 2),
+                    terms.join(", ")
+                ));
+            }
+        };
+        scan(&mut lines, "", self.width);
+        let mut number = 0;
+        for (program, value) in children.iter().zip(self.constants) {
+            let mut row = program;
+            while let Node::Projection { input, .. } = row {
+                row = input;
+            }
+            match row {
+                Node::OneRow => (),
+                Node::ScalarApply { outer, probes } if matches!(&**outer, Node::OneRow) => {
+                    let Node::Projection {
+                        expressions: plan::Projection::Expressions { items, .. },
+                        ..
+                    } = program
+                    else {
+                        return None;
+                    };
+                    // ARRAY(SELECT ...) also uses ProbeKind::Array. Only
+                    // the membership consumer is a quantified subplan.
+                    let mut inputs = probes.iter();
+                    for item in items {
+                        let plan::ProjectionItem::Compute { expr, .. } = item else {
+                            continue;
+                        };
+                        let (PhysicalExprKind::Not(subject) | PhysicalExprKind::Truth(subject)) =
+                            expr.kind()
+                        else {
+                            return None;
+                        };
+                        let PhysicalExprKind::ArrayAccess {
+                            array,
+                            membership: true,
+                            ..
+                        } = subject.kind()
+                        else {
+                            return None;
+                        };
+                        array.input_slot()?;
+                        let probe = inputs.next()?;
+                        if !probe.independent || !matches!(probe.kind, plan::ProbeKind::Array(_)) {
+                            return None;
+                        }
+                        let mut input = &probe.input;
+                        while let Node::Projection { input: next, .. }
+                        | Node::BindOuter { input: next } = input
+                        {
+                            input = next;
+                        }
+                        let Node::Values { rows } = input else {
+                            return None;
+                        };
+                        number += 1;
+                        lines.push(format!("  SubPlan any_{number}"));
+                        scan(&mut lines, "    ->  ", rows.first()?.len());
+                    }
+                    if inputs.next().is_some() {
+                        return None;
+                    }
+                }
+                Node::ScalarSubquery { input, .. } if result(input) => {
+                    number += 1;
+                    lines.push(format!("  InitPlan expr_{number}"));
+                    lines.push("    ->  Result".to_owned());
+                    if self.verbose {
+                        lines.push(format!("          Output: {}", value?));
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(lines)
+    }
+}

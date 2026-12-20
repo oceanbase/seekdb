@@ -1019,7 +1019,10 @@ fn generate_input<'sql, C: PlanCatalog>(
     if matches!(node, LogicalPlan::Scan { .. }) && !spec.having.is_empty() {
         grouping::restrict(catalog, &mut spec)?;
     }
-    if !parents.is_empty() && !matches!(node, LogicalPlan::ScalarApply { .. } | LogicalPlan::Set { .. }) {
+    // A literal VALUES relation can sit inside a correlated probe.
+    // Only its enclosing predicate consumes the parent row.
+    let local_values = matches!(&node, LogicalPlan::Values { cells } if !cells.iter().any(query::Expr::references_outer));
+    if !parents.is_empty() && !local_values && !matches!(node, LogicalPlan::ScalarApply { .. } | LogicalPlan::Set { .. }) {
         // The child receives the completed FROM prefix, just like a scalar
         // subquery. Bind it before evaluating local filters and aggregates.
         let mut parameters = Default::default();
@@ -1265,7 +1268,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
-        LogicalPlan::Set { branches, operator } => {
+        LogicalPlan::Set { branches, operator, values } => {
             let mut parameters = std::collections::BTreeMap::new();
             let mut children = Vec::new();
             let output =
@@ -1366,6 +1369,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                     children: Box::new(children.try_into().map_err(|_| Unsupported)?),
                     input_layout: std::sync::Arc::new(sql_types::RowLayout::new(output.clone())), keys: keys(),
                 },
+                SetOperator::UnionAll if values => PhysicalNode::ValueRows { children },
                 SetOperator::Union | SetOperator::UnionAll => PhysicalNode::Append { children },
                 _ => lower::set_groups(children, &output, operator, hashable)?,
             };

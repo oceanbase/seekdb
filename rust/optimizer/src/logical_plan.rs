@@ -64,7 +64,7 @@ pub enum LogicalPlan<'sql> {
         relation: RelationIndex,
         table: RelationRef<'sql>,
     },
-    Set { branches: Vec<(Self, query::SetBranchExecution)>, operator: sql_types::query::SetOperator },
+    Set { values: bool, branches: Vec<(Self, query::SetBranchExecution)>, operator: sql_types::query::SetOperator },
     Values {
         cells: Vec<Expr>,
     },

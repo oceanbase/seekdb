@@ -52,7 +52,7 @@ pub(super) fn prefer_unique<C: PlanCatalog>(
     let LogicalPlan::Project { input, .. } = plan else {
         return Ok(false);
     };
-    let LogicalPlan::Set { operator, branches } = &**input else {
+    let LogicalPlan::Set { operator, branches, values: false } = &**input else {
         return Ok(false);
     };
     if !matches!(operator, SetOperator::Except | SetOperator::Intersect) {

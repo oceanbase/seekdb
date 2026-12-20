@@ -146,6 +146,7 @@ pub(super) enum Terms {
     ConstantLists(Vec<String>),
     Functions(functions::Labels),
     FunctionGroup(function_group::Labels),
+    ValueRows(quantified::ValueRows),
     Records(super::records::Records),
     FunctionScan { name: String, alias: String, output: String, call: String },
     Append(Vec<Range>),
@@ -237,6 +238,9 @@ impl Terms {
         }
         if let Some(labels) = derived::Labels::capture(resolver, q, verbose) {
             return Some(Self::Derived(labels));
+        }
+        if let Some(values) = quantified::ValueRows::capture(q, verbose) {
+            return Some(Self::ValueRows(values));
         }
         if let Some(labels) = quantified::Labels::capture(q, verbose) {
             return Some(Self::Quantified(labels));
@@ -609,6 +613,7 @@ impl Terms {
             Self::ExtremumProbe(probe) => return probe.render(access, node),
             Self::GroupProbe(labels) => return labels.render(access, node),
             Self::GroupKeys(labels) => return labels.render(access, node),
+            Self::ValueRows(values) => return values.render(node),
             Self::Quantified(labels) => return labels.render(root, node),
             Self::Derived(labels) => return labels.render(access, root),
             Self::Sets(labels) => return labels.render(access, root),
