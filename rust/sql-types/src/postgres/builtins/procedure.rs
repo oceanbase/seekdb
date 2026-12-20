@@ -433,6 +433,7 @@ macro_rules! builtin_procedures {
             TO_CHAR_TIMESTAMP = 2049: to_char(TIMESTAMP, TEXT) -> TEXT, null Strict, Stable, Always, scalar(format_temporal);
             TO_CHAR_TIMESTAMPTZ = 1770: to_char(TIMESTAMPTZ, TEXT) -> TEXT, null Strict, Stable, Always, scalar(format_temporal);
             TO_CHAR_INTERVAL = 1768: to_char(INTERVAL, TEXT) -> TEXT, null Strict, Stable, Always, scalar(format_temporal);
+            TO_NUMBER = 1777: to_number(TEXT, TEXT) -> NUMERIC, null Strict, Stable, Always, scalar(parse_number);
             TO_CHAR_NUMERIC = 1772: to_char(NUMERIC, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(format_number);
             TO_CHAR_FLOAT4 = 1775: to_char(FLOAT4, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(format_number);
             TO_CHAR_FLOAT8 = 1776: to_char(FLOAT8, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(format_number);

@@ -135,6 +135,7 @@ settings! {
     IsSuperuser => is_superuser: ReadOnly, Bool(true), "session superuser status", report = true;
     Jit => jit: SessionDefault, Bool(false), "allow JIT compilation when a provider is available";
     JitAboveCost => jit_above_cost: SessionDefault, Text(Cow::Borrowed("100000")), "minimum plan cost for JIT compilation";
+    LcNumeric => lc_numeric: SessionDefault, Text(Cow::Borrowed("C")), "locale for numeric formatting";
     LockTimeout => lock_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "maximum time for an individual lock wait", unit = "ms";
     MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false }, "storage maintenance interval in milliseconds";
     MaintenanceWorkers => maintenance_workers: Dynamic, Integer(4) { min: 1, max: 64, bytes: false }, "number of storage maintenance workers";
@@ -351,6 +352,12 @@ impl Key {
                 _ => None,
             };
             if let Some(value) = value { return Ok(Value::Text(Cow::Borrowed(value))); }
+        }
+        if self == Self::LcNumeric {
+            return match text {
+                "C" | "POSIX" | "C.UTF-8" | "C.utf8" => Ok(Value::Text(Cow::Owned(text.into()))),
+                _ => Err(invalid()),
+            };
         }
         if self == Self::ExtraFloatDigits {
             let value = text.parse::<i64>().map_err(|_| invalid())?;

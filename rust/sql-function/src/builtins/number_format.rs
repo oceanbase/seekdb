@@ -18,7 +18,7 @@
 
 use crate::{FunctionCall, FunctionError};
 use sql_error::{Diagnostic, SqlState};
-use sql_types::Oid;
+use sql_types::{Oid, SqlType};
 use values::{Decimal, ScalarValue, ScalarValueView};
 
 #[derive(Clone, Copy)]
@@ -524,16 +524,16 @@ impl Format {
             };
             return Ok(roman(pattern, n, self.fill));
         }
+        let scaled;
         let value = if let Some(scale) = self.scale {
             let multiplier =
                 Decimal::postgres_input(&format!("1e{scale}")).map_err(FunctionError::Decimal)?;
-            value
+            scaled = value
                 .mul(&multiplier, &Oid::NUMERIC.sql_type())
-                .map_err(FunctionError::Decimal)?
+                .map_err(FunctionError::Decimal)?;
+            &scaled
         } else {
             value
-                .rescale(self.after as i32, true)
-                .map_err(FunctionError::Decimal)?
         };
         let rounded = value
             .rescale(self.after as i32, true)
@@ -590,6 +590,9 @@ impl Format {
 
 pub(crate) fn format_number(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let pattern = call.text(1)?;
+    if pattern.is_empty() {
+        return Ok(ScalarValue::NULL);
+    }
     let mut format = Format::parse(&pattern)?;
     let rendered = match call.view(0)? {
         ScalarValueView::Decimal { value, .. } => format.render_decimal(&pattern, value)?,
@@ -600,4 +603,160 @@ pub(crate) fn format_number(call: &FunctionCall<'_>) -> Result<ScalarValue, Func
         _ => return Err(FunctionError::TypeMismatch),
     };
     Ok(super::cast::text(rendered))
+}
+
+fn invalid_number(message: &str) -> FunctionError {
+    FunctionError::Function(Box::new(Diagnostic::error(
+        SqlState::INVALID_TEXT_REPRESENTATION,
+        message,
+    )))
+}
+
+fn read_roman(input: &str) -> Result<Decimal, FunctionError> {
+    let input = input.trim_start();
+    let mut last = 0;
+    let mut total = 0;
+    let mut length = 0;
+    for ch in input.bytes() {
+        let digit = match ch.to_ascii_uppercase() {
+            b'I' => 1,
+            b'V' => 5,
+            b'X' => 10,
+            b'L' => 50,
+            b'C' => 100,
+            b'D' => 500,
+            b'M' => 1000,
+            _ => break,
+        };
+        length += 1;
+        if length > 15 {
+            return Err(invalid_number("invalid Roman numeral"));
+        }
+        total += if digit > last {
+            digit - 2 * last
+        } else {
+            digit
+        };
+        last = digit;
+    }
+    // Only canonical subtractive forms are legal.
+    if !(1..=3999).contains(&total)
+        || !input[..length].eq_ignore_ascii_case(&roman("RN", total, true))
+    {
+        return Err(invalid_number("invalid Roman numeral"));
+    }
+    Ok(Decimal::from_integer(total.into()))
+}
+
+impl Format {
+    fn read(&self, input: &str, pattern: &str) -> Result<Decimal, FunctionError> {
+        let empty = || invalid_number(r#"invalid input syntax for type numeric: " ""#);
+        if input.is_empty() {
+            return Err(empty());
+        }
+        if self.roman {
+            return read_roman(input);
+        }
+        if self.scientific {
+            return Err(FunctionError::Function(Box::new(Diagnostic::error(
+                SqlState::FEATURE_NOT_SUPPORTED,
+                r#""EEEE" not supported for input"#,
+            ))));
+        }
+        let mut chars = input.chars().peekable();
+        let mut result = String::new();
+        let mut sign = None;
+        let mut digits = 0;
+        let mut decimal = false;
+        let mut scale = 0;
+        for part in parts(pattern) {
+            if chars.peek().is_none() {
+                break;
+            }
+            match part {
+                Part::Zero | Part::Digit | Part::Decimal => {
+                    chars.next_if_eq(&' ');
+                    if sign.is_none() && digits == 0 && !matches!(part, Part::Decimal) {
+                        sign = chars
+                            .next_if(|&ch| matches!(ch, '-' | '+') || (ch == '<' && self.brackets));
+                    }
+                    match chars.next() {
+                        Some(ch) if ch.is_ascii_digit() => {
+                            if decimal {
+                                if scale == self.after {
+                                    break;
+                                }
+                                scale += 1;
+                            }
+                            digits += 1;
+                            result.push(ch);
+                        }
+                        Some('.') if self.decimal && !decimal => {
+                            decimal = true;
+                            result.push('.');
+                        }
+                        Some(ch @ ('-' | '+'))
+                            if self.sign_at.is_some() || self.minus || self.plus =>
+                        {
+                            sign.get_or_insert(ch);
+                        }
+                        _ => {}
+                    }
+                    if sign.is_none() && self.sign_at.is_some() {
+                        sign = chars.next_if(|ch| matches!(ch, '-' | '+'));
+                    }
+                }
+                Part::Group => {
+                    chars.next_if_eq(&',');
+                }
+                Part::Currency | Part::Ordinal(_) => {
+                    let count = if matches!(part, Part::Currency) { 1 } else { 2 };
+                    for _ in 0..count {
+                        chars.next_if(|ch| !ch.is_ascii_digit() && !matches!(ch, '-' | '+' | '.'));
+                    }
+                }
+                Part::Literal(_) => {
+                    chars.next();
+                }
+                Part::Minus | Part::Plus | Part::Both => {
+                    if let Some(ch) = chars.next_if(|ch| matches!(ch, '-' | '+')) {
+                        sign.get_or_insert(ch);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if digits == 0 {
+            return Err(empty());
+        }
+        if matches!(sign, Some('-' | '<')) {
+            result.insert(0, '-');
+        }
+        let value = Decimal::postgres_input(&result).map_err(FunctionError::Decimal)?;
+        if digits - scale > self.before {
+            let ty = SqlType::numeric((self.before + scale) as u16, scale as i16)
+                .ok_or(FunctionError::TypeMismatch)?;
+            value
+                .cast(&ty)
+                .map_err(|_| super::cast::numeric_overflow(&ty))?;
+        }
+        if let Some(power) = self.scale {
+            let factor = Decimal::from_integer(10)
+                .raised_to(&Decimal::from_integer(-(power as i128)))
+                .map_err(FunctionError::Decimal)?;
+            return value
+                .mul(&factor, &Oid::NUMERIC.sql_type())
+                .map_err(FunctionError::Decimal);
+        }
+        Ok(value)
+    }
+}
+
+pub(crate) fn parse_number(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let pattern = call.text(1)?;
+    if pattern.is_empty() {
+        return Ok(ScalarValue::NULL);
+    }
+    let result = Format::parse(&pattern)?.read(&call.text(0)?, &pattern)?;
+    Ok(ScalarValue::decimal(result)?)
 }

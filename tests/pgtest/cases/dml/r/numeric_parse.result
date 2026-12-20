@@ -1,0 +1,10 @@
+to_number	to_number
+-34338492.654878	-564646.654564
+to_number	to_number	to_number
+-5.01	-0.01	1234.560000000000000000
+to_number	to_number	to_number
+1234.56	3450	42
+to_number	to_number
+108	14
+bool_and
+t

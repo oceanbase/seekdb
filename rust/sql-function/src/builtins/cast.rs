@@ -95,7 +95,7 @@ fn floating_to_integer(
     exact_to_integer(target, i128::from(rounded as i64), overflow)
 }
 
-fn numeric_overflow(ty: &SqlType) -> FunctionError {
+pub(super) fn numeric_overflow(ty: &SqlType) -> FunctionError {
     use sql_error::{Diagnostic, SqlState};
     let code = SqlState::NUMERIC_VALUE_OUT_OF_RANGE;
     let Some(spec) = ty.numeric_spec() else {

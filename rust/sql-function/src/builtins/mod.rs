@@ -45,7 +45,7 @@ mod money;
 pub(crate) use money::{cash, cash_words};
 pub(crate) use mac::mac_operation;
 mod number_format;
-pub(crate) use number_format::{format_integer, format_number};
+pub(crate) use number_format::{format_integer, format_number, parse_number};
 pub(crate) use geometry::*;
 pub(crate) mod numeric;
 mod postgres;
