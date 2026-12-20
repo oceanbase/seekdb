@@ -478,6 +478,7 @@ impl<'s> Resolver<'s, '_> {
         let fields = BTreeMap::from([(1, "VALUE".into())]);
         let mut definition = Definition::new(self, Some(&fields));
         definition.pretty = pretty;
+        definition.show_operators = true;
         Self::format_expression(expr, definition.expr(expr)?, pretty)
     }
 

@@ -16,6 +16,8 @@
 use super::*;
 use values::ScalarValue;
 
+mod domains;
+
 fn text(input: impl AsRef<[u8]>) -> ScalarValue {
     ScalarValue::binary(input.as_ref().into())
 }
@@ -373,6 +375,9 @@ impl Resolver<'_, '_> {
             return Ok(rows);
         }
         let database = text(reader.require::<Database>(Oid(reader.db.0))?.datname);
+        if matches!(view, InfoDomains | InfoDomainConstraints | InfoCheckConstraints | InfoColumnDomainUsage) {
+            return self.domain_metadata(view, role, database);
+        }
         let schemas = reader.all::<Namespace>()?;
         if view == InfoSchemata {
             for schema in schemas {

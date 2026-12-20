@@ -554,7 +554,7 @@ impl Resolver<'_, '_> {
             identifier(&schema.nspname), identifier(&stats.stxname), self.statistics_items(&stats)?)))
     }
 
-    fn render_expression(self, owner: Oid, expr: &query::Expr, pretty: bool) -> Result<String> {
+    pub(super) fn render_expression(self, owner: Oid, expr: &query::Expr, pretty: bool) -> Result<String> {
         let text = self.render_row(owner, std::slice::from_ref(expr), pretty)?
             .pop().ok_or(Error::InvalidCatalog)?;
         Self::format_expression(expr, text, pretty)
