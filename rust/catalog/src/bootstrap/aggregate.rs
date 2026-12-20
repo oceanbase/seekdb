@@ -113,6 +113,18 @@ fn integer_average(function: Oid, transition: Oid, inverse: Oid) -> Aggregate {
     }
 }
 
+fn regression(function: Oid, finalize: Oid) -> Aggregate {
+    Aggregate {
+        aggfinalfn: finalize,
+        agginitval: Some("{0,0,0,0,0,0,0,0}".into()),
+        ..ordinary(function, FLOAT8_REGR_ACCUM, FLOAT8_REGR_COMBINE, Oid::FLOAT8_ARRAY)
+    }
+}
+
+fn float_statistic(function: Oid, transition: Oid, finalize: Oid) -> Aggregate {
+    Aggregate { aggfinalfn: finalize, ..float_average(function, transition) }
+}
+
 fn float_average(function: Oid, transition: Oid) -> Aggregate {
     Aggregate {
         aggfinalfn: FLOAT8_AVG,
@@ -162,7 +174,7 @@ fn numeric_statistic(function: Oid, finalize: Oid) -> Aggregate {
     }
 }
 
-pub(super) fn entries() -> [Aggregate; 81] {
+pub(super) fn entries() -> [Aggregate; 106] {
     [
         boolean(BOOL_AND, BOOLAND_STATEFUNC, BOOL_ALLTRUE, Oid(58)),
         boolean(BOOL_OR, BOOLOR_STATEFUNC, BOOL_ANYTRUE, Oid(59)),
@@ -280,6 +292,31 @@ pub(super) fn entries() -> [Aggregate; 81] {
         },
         integer_average(AVG_INT2, INT2_AVG_ACCUM, INT2_AVG_ACCUM_INV),
         integer_average(AVG_INT4, INT4_AVG_ACCUM, INT4_AVG_ACCUM_INV),
+        float_statistic(VAR_POP_FLOAT4, FLOAT4_ACCUM, FLOAT8_VAR_POP),
+        float_statistic(VAR_POP_FLOAT8, FLOAT8_ACCUM, FLOAT8_VAR_POP),
+        float_statistic(VAR_SAMP_FLOAT4, FLOAT4_ACCUM, FLOAT8_VAR_SAMP),
+        float_statistic(VAR_SAMP_FLOAT8, FLOAT8_ACCUM, FLOAT8_VAR_SAMP),
+        float_statistic(VARIANCE_FLOAT4, FLOAT4_ACCUM, FLOAT8_VAR_SAMP),
+        float_statistic(VARIANCE_FLOAT8, FLOAT8_ACCUM, FLOAT8_VAR_SAMP),
+        float_statistic(STDDEV_POP_FLOAT4, FLOAT4_ACCUM, FLOAT8_STDDEV_POP),
+        float_statistic(STDDEV_POP_FLOAT8, FLOAT8_ACCUM, FLOAT8_STDDEV_POP),
+        float_statistic(STDDEV_SAMP_FLOAT4, FLOAT4_ACCUM, FLOAT8_STDDEV_SAMP),
+        float_statistic(STDDEV_SAMP_FLOAT8, FLOAT8_ACCUM, FLOAT8_STDDEV_SAMP),
+        float_statistic(STDDEV_FLOAT4, FLOAT4_ACCUM, FLOAT8_STDDEV_SAMP),
+        float_statistic(STDDEV_FLOAT8, FLOAT8_ACCUM, FLOAT8_STDDEV_SAMP),
+        Aggregate { agginitval: Some("0".into()), ..ordinary(REGR_COUNT, INT8INC_FLOAT8_FLOAT8, INT8PL, Oid::INT8) },
+        regression(REGR_SXX, FLOAT8_REGR_SXX),
+        regression(REGR_SYY, FLOAT8_REGR_SYY),
+        regression(REGR_SXY, FLOAT8_REGR_SXY),
+        regression(REGR_AVGX, FLOAT8_REGR_AVGX),
+        regression(REGR_AVGY, FLOAT8_REGR_AVGY),
+        regression(REGR_R2, FLOAT8_REGR_R2),
+        regression(REGR_SLOPE, FLOAT8_REGR_SLOPE),
+        regression(REGR_INTERCEPT, FLOAT8_REGR_INTERCEPT),
+        regression(COVAR_POP, FLOAT8_COVAR_POP),
+        regression(COVAR_SAMP, FLOAT8_COVAR_SAMP),
+        regression(CORR, FLOAT8_CORR),
+        ordinary(ANY_VALUE, ANY_VALUE_TRANSFN, ANY_VALUE_TRANSFN, Oid::ANYELEMENT),
         float_average(AVG_FLOAT4, FLOAT4_ACCUM),
         float_average(AVG_FLOAT8, FLOAT8_ACCUM),
         interval_aggregate(AVG_INTERVAL, INTERVAL_AVG),

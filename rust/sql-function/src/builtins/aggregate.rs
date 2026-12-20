@@ -27,6 +27,7 @@ pub enum AggregateState {
     #[default]
     Empty,
     Integer(i128),
+    Moments(Box<super::moments::Moments>),
     Scalar(ScalarValue),
     Numeric(Box<values::decimal::NumericAccumulator>),
     Interval {
@@ -41,6 +42,7 @@ impl AggregateState {
     pub fn retained_bytes(&self) -> usize {
         match self {
             Self::Numeric(state) => state.retained_bytes(),
+            Self::Moments(state) => std::mem::size_of_val(&**state),
             _ => 0,
         }
     }
@@ -49,7 +51,7 @@ impl AggregateState {
         match self {
             Self::Empty => Ok(None),
             Self::Integer(n) => Ok(Some(n)),
-            Self::Scalar(_) | Self::Numeric(_) | Self::Interval { .. } => Err(FunctionError::InvalidRow),
+            Self::Scalar(_) | Self::Numeric(_) | Self::Interval { .. } | Self::Moments(_) => Err(FunctionError::InvalidRow),
         }
     }
 }
@@ -73,8 +75,14 @@ impl WindowInfo {
 pub struct AggregateInfo {
     pub initial: AggregateState,
     strict: bool,
-    transition: Transition,
-    finalize: Finalize,
+    program: Program,
+}
+
+#[derive(Debug)]
+enum Program {
+    Unary(Transition, Finalize),
+    Moments(Oid),
+    CountPair,
 }
 
 impl FunctionManager {
@@ -86,7 +94,29 @@ impl FunctionManager {
         definition: AggregateDefinition,
         has_input: bool,
     ) -> Option<AggregateInfo> {
+        Self::prepare_aggregate_inputs(definition, usize::from(has_input))
+    }
+
+    pub fn prepare_aggregate_inputs(definition: AggregateDefinition, arity: usize) -> Option<AggregateInfo> {
         let signature = procedure::signature(definition.transition)?;
+        if let Some(seed) = super::moments::Moments::prepare(&definition, arity) {
+            return Some(AggregateInfo {
+                initial: AggregateState::Moments(Box::new(seed)),
+                strict: true,
+                program: Program::Moments(definition.final_function),
+            });
+        }
+        if arity == 2 && definition.transition == procedure::INT8INC_FLOAT8_FLOAT8
+            && definition.transition_strict && definition.state_type == Oid::INT8
+            && definition.result_type == Oid::INT8 && definition.final_function == Oid::INVALID {
+            return Some(AggregateInfo {
+                initial: AggregateState::Integer(i128::from(definition.initial_value?.parse::<i64>().ok()?)),
+                strict: true,
+                program: Program::CountPair,
+            });
+        }
+        if arity > 1 { return None; }
+        let has_input = arity == 1;
         // INTERNAL does not encode the layout of the transition state.
         // Validate the implementation pair before allocating group state.
         if definition.state_type == Oid::INTERNAL {
@@ -116,6 +146,10 @@ impl FunctionManager {
             && signature.args == [state, state]
         {
             let transition: Transition = match definition.transition {
+                procedure::ANY_VALUE_TRANSFN => |state,value| match state {
+                    AggregateState::Empty => Ok(AggregateState::Scalar(value.ok_or(FunctionError::MissingInput)?.clone())),
+                    _ => Ok(state),
+                },
                 procedure::CASH_PL => scalar_sum::<{Oid::MONEY.0}>,
                 procedure::FLOAT4PL => scalar_sum::<{Oid::FLOAT4.0}>,
                 procedure::FLOAT8PL => scalar_sum::<{Oid::FLOAT8.0}>,
@@ -124,12 +158,11 @@ impl FunctionManager {
             return Some(AggregateInfo {
                 initial: AggregateState::Empty,
                 strict: true,
-                transition,
-                finalize: |state| match state {
+                program: Program::Unary(transition, |state| match state {
                     AggregateState::Empty => Ok(ScalarValue::NULL),
                     AggregateState::Scalar(value) => Ok(value),
                     _ => Err(FunctionError::InvalidRow),
-                },
+                }),
             });
         }
         if signature.args.first() != Some(&state)
@@ -155,8 +188,7 @@ impl FunctionManager {
             return Some(AggregateInfo {
                 initial: AggregateState::Empty,
                 strict: definition.transition_strict,
-                transition: integer_average,
-                finalize: numeric_avg,
+                program: Program::Unary(integer_average, numeric_avg),
             });
         }
         // pg_aggregate stores the seed in the transition type's text format.
@@ -180,8 +212,7 @@ impl FunctionManager {
         Some(AggregateInfo {
             initial: initial.map_or(AggregateState::Empty, AggregateState::Integer),
             strict: definition.transition_strict,
-            transition: FunctionRegistry::transition(definition.transition)?,
-            finalize,
+            program: Program::Unary(FunctionRegistry::transition(definition.transition)?, finalize),
         })
     }
 }
@@ -192,14 +223,34 @@ impl AggregateInfo {
         state: AggregateState,
         value: Option<&ScalarValue>,
     ) -> Result<AggregateState, FunctionError> {
-        if self.strict && value.is_some_and(ScalarValue::is_null) {
+        self.advance_inputs(state, value, None)
+    }
+
+    pub fn advance_inputs(&self, state: AggregateState, value: Option<&ScalarValue>,
+        second: Option<&ScalarValue>) -> Result<AggregateState, FunctionError> {
+        if self.strict && (value.is_some_and(ScalarValue::is_null) || second.is_some_and(ScalarValue::is_null)) {
             return Ok(state);
         }
-        (self.transition)(state, value)
+        match self.program {
+            Program::Unary(step, _) => step(state, value),
+            Program::CountPair => change_count(state, 1),
+            Program::Moments(_) => {
+                let AggregateState::Moments(mut moments) = state else { return Err(FunctionError::InvalidRow) };
+                moments.advance(value.ok_or(FunctionError::MissingInput)?, second)?;
+                Ok(AggregateState::Moments(moments))
+            }
+        }
     }
 
     pub fn finish(&self, state: AggregateState) -> Result<ScalarValue, FunctionError> {
-        (self.finalize)(state)
+        match self.program {
+            Program::Unary(_, finish) => finish(state),
+            Program::CountPair => int8_result(state),
+            Program::Moments(oid) => {
+                let AggregateState::Moments(moments) = state else { return Err(FunctionError::InvalidRow) };
+                moments.finish(oid)
+            }
+        }
     }
 }
 
@@ -320,7 +371,7 @@ pub(crate) fn interval_accum(
             positive,
             negative,
         } => (sum, count, positive, negative),
-        AggregateState::Scalar(_) | AggregateState::Integer(_) | AggregateState::Numeric(_) => {
+        AggregateState::Scalar(_) | AggregateState::Integer(_) | AggregateState::Numeric(_) | AggregateState::Moments(_) => {
             return Err(FunctionError::InvalidRow);
         }
     };
@@ -357,7 +408,7 @@ fn finish_interval(state: AggregateState, average: bool) -> Result<ScalarValue, 
     use super::extended::interval;
     match state {
         AggregateState::Empty => Ok(ScalarValue::NULL),
-        AggregateState::Scalar(_) | AggregateState::Integer(_) | AggregateState::Numeric(_) => Err(FunctionError::InvalidRow),
+        AggregateState::Scalar(_) | AggregateState::Integer(_) | AggregateState::Numeric(_) | AggregateState::Moments(_) => Err(FunctionError::InvalidRow),
         AggregateState::Interval {
             positive: true,
             negative: true,

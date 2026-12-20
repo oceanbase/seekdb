@@ -92,7 +92,9 @@ impl Resolver<'_, '_> {
             (Some(text), Oid::INT8_ARRAY | Oid::FLOAT8_ARRAY) => {
                 let seed = ::sql_types::postgres::Array::parse(text, state)
                     .ok_or(Error::InvalidCatalog)?;
-                let width = if state == Oid::INT8_ARRAY { 2 } else { 3 };
+                let width = if state == Oid::INT8_ARRAY { 2 }
+                    else if row.aggtransfn == ::sql_types::postgres::builtins::procedure::FLOAT8_REGR_ACCUM { 8 }
+                    else { 3 };
                 if seed.elements.len() != width || seed.elements.iter().any(Option::is_none) {
                     return Err(Error::InvalidCatalog);
                 }

@@ -13,6 +13,8 @@
 // limitations under the License.
 
 pub(crate) mod aggregate;
+mod moments;
+pub(crate) use moments::statistics;
 pub(crate) mod cast;
 mod interval_input;
 pub(crate) mod timestamp_ops;

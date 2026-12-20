@@ -211,7 +211,12 @@ fn aggregate_kind(oid: Oid) -> Result<AggregateFunction, LoweringError> {
     use AggregateFunction::*;
     Ok(match oid {
         COUNT_STAR | COUNT_ANY => Count,
-        AVG_INT2 | AVG_INT4 | AVG_INT8 | AVG_INTERVAL | AVG_NUMERIC => Average,
+        AVG_INT2 | AVG_INT4 | AVG_INT8 | AVG_INTERVAL | AVG_NUMERIC | AVG_FLOAT4 | AVG_FLOAT8 => Average,
+        VAR_POP_FLOAT4 | VAR_POP_FLOAT8 | VAR_SAMP_FLOAT4 | VAR_SAMP_FLOAT8 | VARIANCE_FLOAT4
+        | VARIANCE_FLOAT8 | STDDEV_POP_FLOAT4 | STDDEV_POP_FLOAT8 | STDDEV_SAMP_FLOAT4 | STDDEV_SAMP_FLOAT8
+        | STDDEV_FLOAT4 | STDDEV_FLOAT8 | REGR_COUNT | REGR_SXX | REGR_SYY
+        | REGR_SXY | REGR_AVGX | REGR_AVGY | REGR_R2 | REGR_SLOPE
+        | REGR_INTERCEPT | COVAR_POP | COVAR_SAMP | CORR | ANY_VALUE => Statistic,
         VARIANCE_NUMERIC | STDDEV_NUMERIC | VAR_SAMP_NUMERIC | STDDEV_SAMP_NUMERIC | VAR_POP_NUMERIC | STDDEV_POP_NUMERIC => Statistic,
         SUM_INT2 | SUM_INT4 | SUM_INT8 | SUM_NUMERIC | SUM_MONEY | SUM_INTERVAL | SUM_FLOAT4 | SUM_FLOAT8 => Sum,
         ARRAY_AGG | ARRAY_AGG_ARRAY => ArrayAgg,
@@ -583,14 +588,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     && !aggregate.distinct && !(condition.is_some() && aggregate.arguments.is_empty()) {
                     let proc = aggregate.function.ok_or(LoweringError::Unsupported)?;
                     let def = query.definitions.get(&proc.oid).ok_or(LoweringError::Unsupported)?;
-                    if let Some(call) = executor::plan::AggregateCall::new(def.clone(), aggregate.arguments.first().map(|_| slot))
-                        .filter(|_| def.result_type == descriptor.sql_type.oid()) {
+                    if let Some(call) = executor::plan::AggregateCall::with_arguments(def.clone(), slot, aggregate.arguments.len())
+                        .filter(|_| def.result_type == descriptor.sql_type.oid() || def.result_type == Oid::ANYELEMENT) {
                         aggregates.push(AggregateExpr::Call(call));
-                        if let Some(input) = aggregate.arguments.first() {
+                        for input in &aggregate.arguments {
                             let value = lowering.expression(input)?;
                             let mut desc = output_column(input)?;
-                            if let Some(test) = condition {
-                                slots.push(filtered_value(&test, value)?);
+                            if let Some(test) = &condition {
+                                slots.push(filtered_value(test, value)?);
                                 desc.nullable = true;
                             } else {
                                 slots.push(value);

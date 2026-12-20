@@ -23,14 +23,20 @@ use values::ScalarValue;
 #[derive(Debug)]
 pub struct AggregateCall {
     input: Option<InputSlot>,
+    second: Option<InputSlot>,
     function: AggregateInfo,
 }
 
 impl AggregateCall {
     pub fn new(definition: AggregateDefinition, input: Option<InputSlot>) -> Option<Self> {
+        Self::with_arguments(definition, input.unwrap_or(InputSlot(0)), usize::from(input.is_some()))
+    }
+
+    pub fn with_arguments(definition: AggregateDefinition, start: InputSlot, arity: usize) -> Option<Self> {
         Some(Self {
-            input,
-            function: FunctionManager::prepare_aggregate(definition, input.is_some())?,
+            input: (arity > 0).then_some(start),
+            second: (arity == 2).then(|| InputSlot(start.0 + 1)),
+            function: FunctionManager::prepare_aggregate_inputs(definition, arity)?,
         })
     }
 
@@ -47,7 +53,8 @@ impl AggregateCall {
             .input
             .map(|slot| row.get(slot.0).ok_or(Error::MissingInput))
             .transpose()?;
-        Ok(self.function.advance(state, input)?)
+        let second = self.second.map(|slot| row.get(slot.0).ok_or(Error::MissingInput)).transpose()?;
+        Ok(self.function.advance_inputs(state, input, second)?)
     }
 
     pub(crate) fn finish(&self, state: AggregateState) -> Result<ScalarValue, Error> {
