@@ -24,7 +24,11 @@ type Definition<'a> = (&'a VirtualColumns, Option<query::Var>);
 
 fn nullable_inputs(q: &Query<'_>) -> std::collections::BTreeSet<usize> {
     use query::JoinKind::{Left, Right, Full};
-    let mut inputs = std::collections::BTreeSet::new();
+    // RETURNING images are null-extended by the writer, outside the join
+    // tree. Non-strict virtual expressions still need a presence guard.
+    let mut inputs = q.relations.iter().enumerate().filter_map(|(slot, r)|
+        matches!(r, RangeTableEntry::Table(table) if table.returning_image).then_some(slot)
+    ).collect::<std::collections::BTreeSet<_>>();
     let mut pending = Vec::new();
     for (_, source) in &q.sources.nodes {
         if let Source::Join { left, right, kind, .. } = source {

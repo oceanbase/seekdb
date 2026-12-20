@@ -170,6 +170,7 @@ pub(crate) fn bind_view<'sql, C: BindingCatalog>(
         ancestor = parent.parent;
     }
     let table = RelationRef {
+        returning_image: false,
         only: source.only,
         id: view.id,
         version: view.version,

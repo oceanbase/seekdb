@@ -1261,6 +1261,7 @@ fn append_relation<'sql>(
     let namespace = if context.catalog_types && alias.is_some() { &[][..] } else { &schema };
     sources::check_table_alias(scope, namespace, visible_name, context)?;
     let id = scope.register(RangeTableEntry::Table(RelationRef {
+            returning_image: false,
             only,
             id: table.id,
             version: table.version,

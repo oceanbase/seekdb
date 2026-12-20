@@ -582,6 +582,9 @@ impl<'sql> SourceInput<'sql> {
                         }
                     }
                     if image {
+                        if let RangeTableEntry::Table(reference) = &mut scope[relation.0].relation {
+                            reference.returning_image = true;
+                        }
                         scope[relation.0].qualified_only = true;
                         scope[relation.0].null_extended = true;
                     }

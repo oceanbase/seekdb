@@ -1,0 +1,8 @@
+id	merge_action	v	v	c	c	o	n
+1	UPDATE	77	5	11	11	(1,,77,11)	(1,5,5,11)
+2	DELETE	20	NULL	11	NULL	(2,20,20,11)	NULL
+4	INSERT	NULL	77	NULL	11	NULL	(4,,77,11)
+v	c	v	c
+NULL	NULL	77	11
+v	c	v	c
+5	11	NULL	NULL

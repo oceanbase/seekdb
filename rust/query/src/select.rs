@@ -93,6 +93,9 @@ pub enum RangeTableEntry<'sql> {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct RelationRef<'sql> {
+    /// OLD and NEW have no physical row for one side of INSERT or DELETE.
+    #[serde(skip)]
+    pub returning_image: bool,
     #[serde(default)]
     pub only: bool,
     pub id: catalog_types::Oid,
