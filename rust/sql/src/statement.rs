@@ -333,6 +333,7 @@ pub(crate) enum SessionCommand<'sql> {
     DeallocateAll,
     UseDatabase(&'sql [u8]),
     SetTransaction(parser::TransactionSetting),
+    SetTransactionSnapshot(&'sql [u8]),
     SetConstraints { names: Vec<TableReference<'sql>>, deferred: bool },
     Savepoint(SavepointCommand<'sql>),
     SetGlobalVariables(Vec<VariableAssignment<'sql>>),
@@ -417,6 +418,9 @@ fn session_command<'sql>(root: &'sql Node, sql: &'sql [u8]) -> Option<SessionCom
     }
     if let Some((targets, deferred)) = root.constraint_settings() {
         return Some(SessionCommand::SetConstraints { names: ddl::target_names(targets), deferred });
+    }
+    if root.kind() == NodeKind::SetTransactionSnapshot {
+        return Some(SessionCommand::SetTransactionSnapshot(root.as_text()));
     }
     if let Some(settings) = root.transaction_settings() {
         return Some(SessionCommand::SetTransaction(settings));

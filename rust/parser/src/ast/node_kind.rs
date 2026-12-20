@@ -301,6 +301,7 @@ pub enum NodeKind {
     ReadOnly,
     ReadWrite,
     SetTransaction,
+    SetTransactionSnapshot,
     SetConstraints,
     LockRelation,
     LockTables,

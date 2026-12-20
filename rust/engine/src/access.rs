@@ -40,6 +40,15 @@ impl Isolation {
     }
 }
 
+pub enum SnapshotImport {
+    Installed,
+    Missing,
+    AlreadyStarted,
+    DifferentDatabase,
+    NotSerializable,
+    ReadOnlySource,
+}
+
 /// Status visible to a caller inspecting an exposed transaction ID.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TransactionStatus {
@@ -603,6 +612,27 @@ impl StorageEngine {
             .snapshot(tx.map(|tx| &tx.0))
             .map(|view| Snapshot { view, tablets: self.tablets.clone() })
             .map_err(TransactionError::classify)
+    }
+
+    pub fn export_snapshot(&self, tx: &Transaction, snapshot: &Snapshot, database: u32)
+        -> Result<usize, TransactionError>
+    {
+        self.engine.export_snapshot(&tx.0, &snapshot.view, database).map_err(TransactionError::classify)
+    }
+
+    pub fn import_snapshot(&self, tx: &Transaction, database: u32, owner: u64, ordinal: usize)
+        -> Result<SnapshotImport, TransactionError>
+    {
+        use transaction::SnapshotImport as Import;
+        Ok(match self.engine.import_snapshot(&tx.0, database, transaction::TxId(owner), ordinal)
+            .map_err(TransactionError::classify)? {
+            Import::Installed => SnapshotImport::Installed,
+            Import::Missing => SnapshotImport::Missing,
+            Import::AlreadyStarted => SnapshotImport::AlreadyStarted,
+            Import::DifferentDatabase => SnapshotImport::DifferentDatabase,
+            Import::NotSerializable => SnapshotImport::NotSerializable,
+            Import::ReadOnlySource => SnapshotImport::ReadOnlySource,
+        })
     }
 
     pub fn allocate_object_id(&self) -> Result<std::num::NonZeroU64, TransactionError> {

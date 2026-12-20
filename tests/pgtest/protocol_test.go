@@ -1597,3 +1597,77 @@ PL/pgSQL function outer_quotient() line 3 at PERFORM`
 		t.Fatal(err)
 	}
 }
+
+func TestSnapshotTransfer(t *testing.T) {
+	ctx, writer := connect(t)
+	_, reader := connect(t)
+	exec := func(c *pgconn.PgConn, sql string) []*pgconn.Result {
+		t.Helper()
+		rs, err := c.Exec(ctx, sql).ReadAll()
+		if err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+		return rs
+	}
+	reject := func(c *pgconn.PgConn, sql, code string) {
+		t.Helper()
+		_, err := c.Exec(ctx, sql).ReadAll()
+		if report, ok := err.(*pgconn.PgError); !ok || report.Code != code {
+			t.Fatalf("%s: expected %s, got %v", sql, code, err)
+		}
+		exec(c, "ROLLBACK")
+	}
+	transfer := func() string {
+		t.Helper()
+		id := string(exec(writer, "SELECT pg_export_snapshot()")[0].Rows[0][0])
+		if id == "" || strings.ContainsAny(id, "'\\") {
+			t.Fatalf("snapshot identifier %q", id)
+		}
+		return "SET TRANSACTION SNAPSHOT '" + id + "'"
+	}
+	exec(writer, "CREATE TABLE transfer_rows(k int)")
+	t.Cleanup(func() {
+		reader.Exec(ctx, "ROLLBACK").ReadAll()
+		writer.Exec(ctx, "ROLLBACK; DROP TABLE transfer_rows").ReadAll()
+	})
+	exec(writer, "INSERT INTO transfer_rows VALUES (1)")
+	exec(writer, "BEGIN; INSERT INTO transfer_rows VALUES (2)")
+	first := transfer()
+	exec(reader, "INSERT INTO transfer_rows VALUES (3)")
+	second := transfer()
+	if second == first {
+		t.Fatal("reused snapshot identifier")
+	}
+	exec(reader, "BEGIN ISOLATION LEVEL SERIALIZABLE")
+	reject(reader, first, "0A000")
+	exec(reader, "BEGIN ISOLATION LEVEL REPEATABLE READ")
+	exec(reader, second)
+	if got := string(exec(reader, "SELECT sum(k) FROM transfer_rows")[0].Rows[0][0]); got != "4" {
+		t.Fatalf("second snapshot sum %q", got)
+	}
+	exec(reader, "COMMIT; BEGIN ISOLATION LEVEL REPEATABLE READ")
+	exec(reader, first)
+	exec(writer, "COMMIT")
+	exec(reader, "INSERT INTO transfer_rows VALUES (5)")
+	if got := string(exec(reader, "SELECT sum(k) FROM transfer_rows")[0].Rows[0][0]); got != "6" {
+		t.Fatalf("first snapshot plus local writes %q", got)
+	}
+	exec(reader, "ROLLBACK; BEGIN ISOLATION LEVEL REPEATABLE READ")
+	reject(reader, first, "42704")
+	exec(writer, "BEGIN READ ONLY")
+	expired := transfer()
+	exec(writer, "COMMIT")
+	exec(reader, "BEGIN ISOLATION LEVEL REPEATABLE READ")
+	reject(reader, expired, "42704")
+	exec(writer, "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY")
+	serial := transfer()
+	exec(reader, "BEGIN ISOLATION LEVEL SERIALIZABLE")
+	reject(reader, serial, "0A000")
+	exec(reader, "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY")
+	exec(reader, serial)
+	exec(writer, "ROLLBACK")
+	if got := string(exec(reader, "SELECT sum(k) FROM transfer_rows")[0].Rows[0][0]); got != "6" {
+		t.Fatalf("imported serializable snapshot sum %q", got)
+	}
+	exec(reader, "COMMIT")
+}

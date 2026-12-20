@@ -329,6 +329,13 @@ impl Tracking {
         })
     }
 
+    pub(super) fn pin_from(&self, owner: TxId) -> bool {
+        let mut history = self.history.lock().unwrap();
+        let Some(&start) = history.snapshots.get(&owner) else { return false };
+        history.snapshots.insert(self.id, start);
+        true
+    }
+
     pub(super) fn pin(&self) {
         let mut history = self.history.lock().unwrap();
         let start = history.published;

@@ -840,6 +840,16 @@ Ok(self.access.resolver()?.constraint_definition(
             }
             (SequenceLastValue | SetValue | CurrentValue | LastValue, args) =>
                 self.sequence_function(function, args),
+            (ExportSnapshot, []) => {
+                let tx = self.access.owner.ok_or(scalar::Error::MissingInput)?;
+                if self.session.settings.last_savepoint().is_some() {
+                    return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
+                        "cannot export a snapshot from a subtransaction").into());
+                }
+                let store = self.access.instance;
+                let ordinal = store.engine().export_snapshot(tx, &self.access.snapshot, store.catalog()?.database_oid().0)?;
+                Ok(system_view::text(super::snapshot_name(tx.id(), ordinal)))
+            }
             (CurrentSnapshot, []) => {
                 let ids = self.access.snapshot.transaction_ids()?;
                 let snapshot = sql_types::postgres::PgSnapshot {

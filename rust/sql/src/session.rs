@@ -286,6 +286,18 @@ impl SavepointCommand<'_> {
     }
 }
 
+fn snapshot_name(owner: u64, ordinal: usize) -> String {
+    format!("{:08X}-{:08X}-{ordinal}", owner >> 32, owner as u32)
+}
+
+fn snapshot_key(name: &str) -> Option<(u64, usize)> {
+    let (high, rest) = name.split_once('-')?;
+    let (low, ordinal) = rest.split_once('-')?;
+    let owner = (u32::from_str_radix(high, 16).ok()? as u64) << 32 | u32::from_str_radix(low, 16).ok()? as u64;
+    let ordinal = ordinal.parse().ok()?;
+    (snapshot_name(owner, ordinal) == name).then_some((owner, ordinal))
+}
+
 fn chain_outside_transaction(commit: bool) -> error::Error {
     let command = if commit { "COMMIT" } else { "ROLLBACK" };
     sql_error::Diagnostic::error(sql_error::SqlState::NO_ACTIVE_SQL_TRANSACTION,
@@ -994,6 +1006,10 @@ impl Session {
                 self.set_constraints(&names, deferred)?;
                 Ok(Reply::Command("SET CONSTRAINTS", None))
             }
+            Statement::Session(SessionCommand::SetTransactionSnapshot(name)) => {
+                self.import_snapshot(std::str::from_utf8(name)?)?;
+                Ok(Reply::Command("SET", None))
+            }
             Statement::Session(SessionCommand::SetTransaction(settings)) => {
                 self.set_transaction(settings).map(|()| Reply::Command("SET", None))
             }
@@ -1537,6 +1553,48 @@ impl Session {
         }
         self.settings.assign(Key::TransactionDeferrable, Some(Setting::Bool(value)), true, true);
         Ok(())
+    }
+
+    fn import_snapshot(&mut self, name: &str) -> error::Result<()> {
+        use engine::SnapshotImport::*;
+        use sql_error::{Diagnostic, SqlState};
+        let started = || Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
+            "SET TRANSACTION SNAPSHOT must be called before any query");
+        if self.active.is_none() || self.implicit_block {
+            self.notices.get_mut().push(Notice::new("WARNING", SqlState::NO_ACTIVE_SQL_TRANSACTION,
+                "SET TRANSACTION can only be used in transaction blocks".into()));
+        }
+        if self.active.is_some() && (self.mode_fixed || self.settings.last_savepoint().is_some()) {
+            return Err(started().into());
+        }
+        if self.active.as_ref().map_or_else(|| self.next_isolation(), |tx| tx.isolation()) == Isolation::ReadCommitted {
+            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                "a snapshot-importing transaction must have isolation level SERIALIZABLE or REPEATABLE READ").into());
+        }
+        if !name.bytes().all(|c| matches!(c, b'0'..=b'9' | b'A'..=b'F' | b'-')) {
+            return Err(Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+                format!(r#"invalid snapshot identifier: "{name}""#)).into());
+        }
+        let missing = || Diagnostic::error(SqlState::UNDEFINED_OBJECT, format!(r#"snapshot "{name}" does not exist"#));
+        let (owner, ordinal) = snapshot_key(name).ok_or_else(missing)?;
+        let implicit = self.active.is_none();
+        if implicit { self.begin()?; }
+        let result = (|| {
+            let tx = self.active.as_ref().ok_or_else(sql_error::invalid_row)?;
+            let database = self.instance.catalog()?.database_oid().0;
+            let reason = match self.instance.engine().import_snapshot(tx, database, owner, ordinal)? {
+                Installed => return Ok(()),
+                Missing => return Err(missing().into()),
+                AlreadyStarted => return Err(started().into()),
+                DifferentDatabase => "cannot import a snapshot from a different database",
+                NotSerializable => "a serializable transaction cannot import a snapshot from a non-serializable transaction",
+                ReadOnlySource => "a non-read-only serializable transaction cannot import a snapshot from a read-only transaction",
+            };
+            Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, reason).into())
+        })();
+        self.mode_fixed = result.is_ok();
+        if implicit { self.finish_simple_block(result.is_ok())?; }
+        result
     }
 
     fn set_transaction(&mut self, settings: TransactionSetting) -> error::Result<()> {

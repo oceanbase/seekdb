@@ -280,6 +280,7 @@ pub enum SessionFunction {
     CurrentSetting,
     SetConfig,
     IsBlocked,
+    ExportSnapshot,
 }
 
 impl SessionFunction {

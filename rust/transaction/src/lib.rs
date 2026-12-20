@@ -44,7 +44,7 @@ pub use txn::{
     HeldObjectLock, LockObject, ObjectLock, ObjectLockAction, ObjectLockKind, ObjectLockMode, ObjectLockOwner,
     BaseRow, CommitProgress, DecisionBoundary, DmlCounts, EffectCommit, EffectCommitError, Engine, Error, InsertBase, Isolation, LockRelease, Outcome,
     ParallelLaunch, ParallelLockWait, ParallelStatement, PartitionWriteBranch, PhysicalReadLease, PhysicalTxPin, ReadTransaction, Reader, Result, Savepoint, SavepointScope, SchemaLockMode, SchemaResource,
-    StatementLocks, Snapshot, WritePosition, TransactionIds, TransactionStatus, SnapshotId, SnapshotPoint, Statement, TabletWriteBarrier, Transaction, LockWaitKind, LockActivity, LockOwner, LockSnapshot, TransactionActivity, TxId, WriteBranch, WriteReservationId, WriteTarget,
+    StatementLocks, Snapshot, SnapshotImport, WritePosition, TransactionIds, TransactionStatus, SnapshotId, SnapshotPoint, Statement, TabletWriteBarrier, Transaction, LockWaitKind, LockActivity, LockOwner, LockSnapshot, TransactionActivity, TxId, WriteBranch, WriteReservationId, WriteTarget,
 };
 
 /// Materialize a sparse row over its validated physical predecessor.

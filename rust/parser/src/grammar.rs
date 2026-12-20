@@ -4362,6 +4362,7 @@ peg::parser! {
             }
         rule pg_setting() -> Node
             = pg_set_constraints()
+            / kw("set") kw("transaction") kw("snapshot") id:string() { id.with_kind(Kind::SetTransactionSnapshot) }
             / kw("discard") kw("sequences") { Node::new(Kind::DiscardSequences, vec![]) }
             / kw("alter") target:(
                 kw("database") db:ident() { (Node::name(db), Node::missing()) }

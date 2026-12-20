@@ -24,6 +24,8 @@ mod statement;
 mod serializable;
 mod directory;
 mod xid;
+mod export;
+pub use export::SnapshotImport;
 pub use xid::{TransactionIds, TransactionStatus};
 pub(crate) use directory::TransactionDirectory;
 mod index_changes;
@@ -1748,6 +1750,7 @@ struct LiveState {
     checkpoint_min_scn: u64,
     highest_completed: u64,
     exposed_outcomes: BTreeMap<TxId, Outcome>,
+    exports: BTreeMap<TxId, Vec<export::Export>>,
     current_read_pins: [OnceLock<Arc<SnapshotReservation>>; SNAPSHOT_SHARDS],
     pending_publications: BTreeMap<TabletId, PendingPublication>,
     deferred_evictions: BTreeMap<TabletId, DeferredEviction>,
@@ -2883,6 +2886,7 @@ fn release_decision_resources(
     if state.live.schema_locks.remove(&id).is_some() {
         state.live.lock_waits.notify_schema_lock_waiters();
     }
+    state.live.exports.remove(&id);
     state.live.object_lock_transactions.remove(&id);
     state.live.transient_object_locks.remove(&id);
     let entry = state.transactions.get_mut(&id).unwrap();

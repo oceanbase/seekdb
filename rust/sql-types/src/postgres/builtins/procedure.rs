@@ -263,6 +263,7 @@ macro_rules! builtin_procedures {
             TXID_SNAPSHOT_XIP = 2947: txid_snapshot_xip(TXID_SNAPSHOT) -> INT8, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SnapshotXip(TransactionIdFormat::Bigint));
             TXID_VISIBLE_IN_SNAPSHOT = 2948: txid_visible_in_snapshot(INT8, TXID_SNAPSHOT) -> BOOL, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::VisibleInSnapshot(TransactionIdFormat::Bigint));
             PG_SNAPSHOT_XIP = 5064: pg_snapshot_xip(PG_SNAPSHOT) -> XID8, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SnapshotXip(TransactionIdFormat::Xid8));
+            PG_EXPORT_SNAPSHOT = 3809: pg_export_snapshot() -> TEXT, null Strict, Volatile, Always, scalar(session), implementation Implementation::Session(SessionFunction::ExportSnapshot);
             PG_CURRENT_SNAPSHOT = 5061: pg_current_snapshot() -> PG_SNAPSHOT, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentSnapshot);
             PG_SNAPSHOT_XMIN = 5062: pg_snapshot_xmin(PG_SNAPSHOT) -> XID8, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SnapshotXmin(TransactionIdFormat::Xid8));
             PG_SNAPSHOT_XMAX = 5063: pg_snapshot_xmax(PG_SNAPSHOT) -> XID8, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::SnapshotXmax(TransactionIdFormat::Xid8));

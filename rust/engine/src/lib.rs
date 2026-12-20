@@ -21,7 +21,7 @@ mod access;
 mod catalog;
 pub use catalog::CatalogTransaction;
 pub use access::{
-    AdvisoryKey, AdvisoryScope, LockWaitKind, RowLockMode, TransactionIds, TransactionStatus,
+    AdvisoryKey, AdvisoryScope, LockWaitKind, RowLockMode, SnapshotImport, TransactionIds, TransactionStatus,
     Isolation, LockObject, LockRelease, ObjectLockKind, ObjectLockMode, RowConflict, ScannedRows, Snapshot,
     Statement, StatementLocks, StatementWrites, Transaction, WriteError, WritePosition,
 };

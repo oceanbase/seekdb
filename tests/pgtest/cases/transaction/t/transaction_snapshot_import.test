@@ -1,0 +1,23 @@
+--disable_query_log
+begin;
+--error 0A000
+set transaction snapshot 'AB-BC-1';
+rollback;
+begin isolation level repeatable read;
+--error 22023
+set transaction snapshot 'AB-xC-1';
+rollback;
+begin isolation level repeatable read;
+--error 42704
+set transaction snapshot 'AB-BC-1';
+rollback;
+begin isolation level repeatable read;
+select 1 as started;
+--error 25001
+set transaction snapshot 'AB-BC-1';
+rollback;
+begin;
+savepoint q;
+--error 25001
+select pg_export_snapshot();
+rollback;
