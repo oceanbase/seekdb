@@ -107,12 +107,41 @@ fn decode(value: &ScalarValue, ty: Oid) -> Result<Array, Error> {
     .ok_or(Error::InvalidText)
 }
 
+fn point(value: &ScalarValue) -> Result<sql_types::postgres::Point, Error> {
+    let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
+    let raw = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
+    sql_types::postgres::Point::parse(raw).map_err(|_| Error::InvalidText)
+}
+
+fn fixed_slice_error(message: &'static str) -> Error {
+    Error::Function(Box::new(sql_error::Diagnostic::error(
+        sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+        message,
+    )))
+}
+
 pub(super) fn read(
     value: &ScalarValue,
     ty: Oid,
     spec: &ArraySubscripts,
     keys: &[i64],
 ) -> Result<ScalarValue, Error> {
+    if value.is_null() {
+        return Ok(ScalarValue::NULL);
+    }
+    if ty == Oid::POINT {
+        if spec.is_slice() {
+            return Err(fixed_slice_error(
+                "slices of fixed-length arrays not implemented",
+            ));
+        }
+        let p = point(value)?;
+        return Ok(match keys {
+            [0] => ScalarValue::double(p.0),
+            [1] => ScalarValue::double(p.1),
+            _ => ScalarValue::NULL,
+        });
+    }
     if !spec.is_slice() && keys.len() == 1 {
         return postgres::array_access(ty, value, &ScalarValue::bigint(keys[0]), false);
     }
@@ -182,6 +211,24 @@ pub(super) fn assign(
     value: ScalarValue,
     max_bytes: usize,
 ) -> Result<ScalarValue, Error> {
+    if ty == Oid::POINT {
+        if base.is_null() || value.is_null() {
+            return Ok(base.clone());
+        }
+        if spec.is_slice() {
+            return Err(fixed_slice_error(
+                "updates on slices of fixed-length arrays not implemented",
+            ));
+        }
+        let mut p = point(base)?;
+        let coordinate = value.as_float()?.ok_or(Error::TypeMismatch)?;
+        match keys {
+            [0] => p.0 = coordinate,
+            [1] => p.1 = coordinate,
+            _ => return Err(bounds_error("array subscript out of range")),
+        }
+        return Ok(postgres::text(p.to_string()));
+    }
     let mut array = if base.is_null() {
         Array::vector(1, Vec::new())
     } else {

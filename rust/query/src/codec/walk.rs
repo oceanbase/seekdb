@@ -723,7 +723,7 @@ impl<C: Catalog> Context<'_, C> {
                 let [base, bounds @ ..] = operands.as_ref() else { return Err(Error::InvalidDefinition) };
                 let ty = base.sql_type().ok_or(Error::InvalidDefinition)?;
                 let array = ty.base_type().oid();
-                let element = array.array_element().ok_or(Error::InvalidDefinition)?;
+                let element = array.subscript_element().ok_or(Error::InvalidDefinition)?;
                 if spec.axes().is_empty() || spec.arity() != bounds.len()
                     || bounds.iter().any(|v| v.sql_type().is_none_or(|t| t.oid() != Oid::INT4))
                     || result.oid() != if spec.is_slice() { array } else { element }

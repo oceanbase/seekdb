@@ -18,6 +18,15 @@ use super::Oid;
 use std::fmt::{self, Write};
 
 impl Oid {
+    /// Fixed-width types such as point support subscripting without being
+    /// arrays for polymorphic type resolution or storage.
+    pub fn subscript_element(self) -> Option<Self> {
+        match self {
+            Self::POINT => Some(Self::FLOAT8),
+            _ => self.array_element(),
+        }
+    }
+
     pub fn array_element(self) -> Option<Self> {
         Some(match self {
             Self::BOOL_ARRAY => Self::BOOL,

@@ -78,7 +78,7 @@ impl<'sql> Subscript<'sql> {
                 let ty = builtins.domain_type(oid)?.or_else(|| SqlType::composite(oid))
                     .ok_or_else(sql_error::unsupported)?;
                 (Oid::TEXT_ARRAY, ty)
-            } else if let Some(element) = base.oid().array_element() {
+            } else if let Some(element) = base.oid().subscript_element() {
                 if matches!(base.oid(), Oid::INT2_VECTOR | Oid::OID_VECTOR) {
                     return Err(sql_error::unsupported());
                 }
@@ -103,7 +103,7 @@ impl<'sql> Subscript<'sql> {
                     .ok_or_else(sql_error::unsupported)?;
                 indices.push(coerce_index(builtins, index, key.span().start)?);
             }
-            if !spec.is_slice() && indices.len() == 1 {
+            if array != Oid::POINT && !spec.is_slice() && indices.len() == 1 {
                 path.push(AssignmentStep::Element { array, index: indices.remove(0) });
             } else {
                 path.push(AssignmentStep::Subscripts { array, spec, bounds: indices });
@@ -233,7 +233,7 @@ pub(super) fn read(
     if let Some(element) = array.enum_element().filter(|_| !spec.is_slice() && axes.len()==1) {
         return crate::overload::call(query::Function::ArrayElement, arguments, element.clone());
     }
-    let Some(element) = array.oid().array_element() else {
+    let Some(element) = array.oid().subscript_element() else {
         let label = catalog.type_label(array.oid())?;
         return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
             format!("cannot subscript type {label} because it does not support subscripting")).at_offset(crate::boolean::offset(base)).into());
