@@ -151,6 +151,10 @@ pub(super) struct Path<I> {
 }
 
 impl Estimate {
+    fn selective(&self, n: usize) -> bool {
+        n > 0 && (n as f32) * (1. + self.rows / self.groups.max(1.)) * 4. < self.rows
+    }
+
     pub(super) fn choose<C: PlanCatalog>(
         self,
         catalog: &C,
@@ -174,7 +178,7 @@ impl Estimate {
         };
         // Charge an index descent and random heap visits per distinct
         // driving key. Use the pre-distinct row count as an upper bound.
-        if n == 0 || (n as f32) * (1. + self.rows / self.groups.max(1.)) * 4. >= self.rows {
+        if !self.selective(n) {
             return Ok(None);
         }
         let SubqueryTest::Quantified {
@@ -314,6 +318,177 @@ impl<I> Path<I> {
                 items: (width..width + self.width)
                     .map(|i| ProjectionItem::Forward(InputSlot(i)))
                     .collect(),
+                memo_slots: 0,
+            },
+        })
+    }
+}
+
+/// A regular join must retain duplicate VALUES rows. Unlike a membership
+/// probe, it also exposes the driving column to the parent projection.
+pub(super) struct Direct {
+    column: u64,
+    cost: Estimate,
+}
+
+impl Direct {
+    pub(super) fn candidate<C: PlanCatalog>(
+        catalog: &C,
+        node: &optimizer::LogicalPlan<'_>,
+        filters: &[query::Predicate],
+    ) -> Result<Option<Self>, C::Error> {
+        use optimizer::LogicalPlan;
+        let LogicalPlan::Join {
+            lock: None,
+            left,
+            right,
+            conditions,
+            on_probes,
+            ..
+        } = node
+        else {
+            return Ok(None);
+        };
+        let LogicalPlan::Scan {
+            table, lock: None, ..
+        } = left.as_ref()
+        else {
+            return Ok(None);
+        };
+        let LogicalPlan::Inline {
+            lateral: false,
+            input,
+            ..
+        } = right.as_ref()
+        else {
+            return Ok(None);
+        };
+        let [query::Predicate::Compare {
+            left: Expr::Column(ColumnRef::Column(a)),
+            right: Expr::Column(ColumnRef::Column(b)),
+            operator,
+            ..
+        }] = filters
+        else {
+            return Ok(None);
+        };
+        if !matches!(
+            input.as_ref(),
+            LogicalPlan::Project { .. } | LogicalPlan::Values { .. }
+        ) || !conditions.is_empty()
+            || !on_probes.is_empty()
+            || !catalog.index_scans_enabled()
+            || !catalog.join_methods().nested_loop
+            || super::access::key_comparison(*operator) != Some(query::Comparison::Eq)
+        {
+            return Ok(None);
+        }
+        let (base, value) = match (a.relation.0, b.relation.0) {
+            (0, 1) => (a, b),
+            (1, 0) => (b, a),
+            _ => return Ok(None),
+        };
+        use sql_types::Oid;
+        if base.column_type.sql_type.builtin() != Some(Oid::NAME)
+            || !matches!(
+                value.column_type.sql_type.builtin(),
+                Some(Oid::TEXT | Oid::NAME)
+            )
+            || value.identity != query::ColumnIdentity::Output(query::OutputOrdinal(0))
+        {
+            return Ok(None);
+        }
+        let Some(query::CatalogColumnId(column)) = base.catalog_id() else {
+            return Ok(None);
+        };
+        let Some(rows) = catalog.estimated_rows(table)? else {
+            return Ok(None);
+        };
+        let Some(groups) = catalog.estimated_groups(table, column)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            column,
+            cost: Estimate { rows, groups },
+        }))
+    }
+
+    pub(super) fn apply<C: PlanCatalog>(
+        self,
+        catalog: &C,
+        root: Node<C::Table, C::Index>,
+        slots: &[Vec<u64>],
+    ) -> Result<Node<C::Table, C::Index>, C::Error> {
+        let [base, values] = slots else {
+            return Ok(root);
+        };
+        let Node::Join {
+            outer,
+            inner: Inner::Query(input),
+            condition,
+            ..
+        } = &root
+        else {
+            return Ok(root);
+        };
+        let Node::Scan {
+            table,
+            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+        } = outer.as_ref()
+        else {
+            return Ok(root);
+        };
+        let Node::Values { rows } = &input.root else {
+            return Ok(root);
+        };
+        if values.len() != 1
+            || input.output.len() != 1
+            || condition.output != JoinOutput::Matches
+            || condition.lateral
+            || !condition.predicates.is_empty()
+            || !condition.on_probes.is_empty()
+            || !self.cost.selective(rows.len())
+        {
+            return Ok(root);
+        }
+        let Some(index) = catalog.covering_index(table, &[self.column], &[])? else {
+            return Ok(root);
+        };
+        if index.positions != [0] {
+            return Ok(root);
+        }
+        let Node::Join {
+            outer,
+            inner: Inner::Query(input),
+            condition,
+            ..
+        } = root
+        else {
+            return Err(Unsupported.into());
+        };
+        let Node::Scan { table, .. } = *outer else {
+            return Err(Unsupported.into());
+        };
+        let join = Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+            outer: Box::new(input.root),
+            inner: IndexProbe {
+                table,
+                index: index.storage,
+            },
+            outer_slot: InputSlot(0),
+            suffix: None,
+            condition,
+        });
+        // Restore the original FROM order before the existing predicate
+        // checks the indexed matches and the SELECT list reads either side.
+        let items = (1..=base.len())
+            .chain([0])
+            .map(|i| ProjectionItem::Forward(InputSlot(i)))
+            .collect();
+        Ok(Node::Projection {
+            input: Box::new(join),
+            expressions: Projection::Expressions {
+                items,
                 memo_slots: 0,
             },
         })

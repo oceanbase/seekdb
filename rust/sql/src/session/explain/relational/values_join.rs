@@ -29,6 +29,32 @@ fn outputs(n: usize) -> Vec<String> {
 
 impl Labels {
     pub(super) fn capture(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        if let [source, RangeTableEntry::Derived { query, .. }] = q.relations.as_slice() {
+            if !query.options.values_list || query.projection.len() != 1 {
+                return None;
+            }
+            let [Predicate::Compare {
+                left: Expr::Column(query::ColumnRef::Column(a)),
+                right: Expr::Column(query::ColumnRef::Column(b)),
+                operator,
+                ..
+            }] = q.filter.as_slice()
+            else {
+                return None;
+            };
+            if codegen::key_comparison(*operator) != Some(query::Comparison::Eq) {
+                return None;
+            }
+            let value = if a.relation.0 == 0 { b } else { a };
+            let ty = resolver
+                .format_type(value.column_type.sql_type.oid(), None)
+                .ok()?;
+            return Some(Self {
+                range: Range::new(source)?,
+                columns: Vec::new(),
+                keys: vec![format!(r#"("*VALUES*".column1)::{ty}"#)],
+            });
+        }
         let [source] = q.relations.as_slice() else {
             return None;
         };
@@ -87,6 +113,39 @@ impl Labels {
 
     pub(super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
         if let Node::Filter { input, .. } = node {
+            if self.columns.is_empty() {
+                let Node::Projection { input, .. } = input.as_ref() else {
+                    return None;
+                };
+                let Node::IndexNestedLoopJoin(join) = input.as_ref() else {
+                    return None;
+                };
+                if !matches!(join.outer.as_ref(), Node::Values { .. }) {
+                    return None;
+                }
+                let table = &join.inner.table;
+                let binding = access.binding(table).ok()?;
+                let index = binding
+                    .table
+                    .indexes()
+                    .iter()
+                    .find(|d| d.oid == join.inner.index)?;
+                let name = quote(String::from_utf8(index.name.clone()).ok()?);
+                let column = binding
+                    .table
+                    .codec()
+                    .columns()
+                    .iter()
+                    .find(|c| c.id == index.column)?;
+                let key = quote(String::from_utf8(column.name.clone()).ok()?);
+                let relation = self.range.relation(access, table, false)?;
+                return Some(vec![
+                    "Nested Loop".into(),
+                    r#"  ->  Values Scan on "*VALUES*""#.into(),
+                    format!("  ->  Index Scan using {name} on {relation}"),
+                    format!("        Index Cond: ({key} = {})", self.keys[0]),
+                ]);
+            }
             let Node::ScalarApply { outer, probes } = input.as_ref() else {
                 return None;
             };

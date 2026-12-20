@@ -1521,6 +1521,7 @@ fn generate_input<'sql, C: PlanCatalog>(
         LogicalPlan::Join { .. } | LogicalPlan::FunctionScan { .. } | LogicalPlan::Sample { .. } => {
             if access::match_predicate(&spec.filter).is_some() {return Err(Unsupported.into());}
             let mut parameters = Default::default();
+            let direct = values_join::Direct::candidate(catalog, &node, &spec.filter)?;
             let target = take_lock(&mut node);
             let (root, slots, origins) = if target.is_none() && product::prefer_left_buffer(&node, &spec.filter, catalog)? {
                 product::build_reversed(node, &mut spec, catalog, &mut parameters)?
@@ -1543,6 +1544,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 spec.window_presorted = window.is_some_and(|request| request.ordered);
                 result
             };
+            let root = if let Some(path) = direct {
+                path.apply(catalog, root, &slots)?
+            } else { root };
             bind_lock(&mut spec, target, &origins, &slots)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let mut plan = lower::project_query(spec, lowering, root, limit)?;
