@@ -520,6 +520,44 @@ fn block_parameters(
     Ok(variables)
 }
 
+/// PL parameters are substituted before SQL binding. Check which record
+/// fields also resolve to a RETURNING image while both namespaces exist.
+fn check_returning_locals(
+    parsed: &crate::ParsedStatement<'_>, resolver: Resolver<'_, '_>, names: &[LocalName<'_>],
+) -> error::Result<()> {
+    if !names.iter().any(|n| matches!(n, LocalName::Field(..))) { return Ok(()); }
+    let crate::Statement::Write(write) = parsed.classify()? else { return Ok(()) };
+    let Some((_, projection)) = write.node.returning_projection() else { return Ok(()) };
+    let query = projection.as_query().ok_or_else(sql_error::invalid_row)?;
+    let images = query.sources().iter().filter_map(|s| s.returning_image().map(|(name, _)| name)).collect::<Vec<_>>();
+    if images.is_empty() { return Ok(()); }
+    let Some(target) = query.sources().first().and_then(|s| s.as_named_table()) else { return Ok(()) };
+    let Some(table) = resolver.relation(catalog::TableName {
+        schema: target.schema.map(|n| std::str::from_utf8(n.as_text())).transpose()?.unwrap_or_default(),
+        table: std::str::from_utf8(target.name.as_text())?,
+    })? else { return Ok(()) };
+    let fields = resolver.composite_slots(resolver.relation_type_oid(table.oid())?)?;
+    for item in query.projections() {
+        let conflict = item.expression().as_node().find_column_reference(|path| {
+            let [record, field] = path else { return false };
+            let (record, field) = (record.as_text(), field.as_text());
+            images.contains(&record)
+                && names.iter().any(|name| matches!(name, LocalName::Field(r, f)
+                    if r.as_bytes() == record && f.as_bytes() == field))
+                && fields.iter().flatten().any(|(name, _)| name.as_bytes() == field)
+        });
+        if let Some(node) = conflict {
+            let path = node.column_path().ok_or_else(sql_error::invalid_row)?;
+            let reference = format!("{}.{}", std::str::from_utf8(path[0].as_text())?, std::str::from_utf8(path[1].as_text())?);
+            let mut report = sql_error::Diagnostic::error(sql_error::SqlState::AMBIGUOUS_COLUMN,
+                format!(r#"column reference "{reference}" is ambiguous"#));
+            report.detail = Some("It could refer to either a PL/pgSQL variable or a table column.".into());
+            return Err(parsed.locate(report.at_offset(node.span().start).into()));
+        }
+    }
+    Ok(())
+}
+
 impl Session {
     fn bind_block_sql<'a>(
         &self, resolver: Resolver<'_, '_>, source: &'a [u8], variables: &BTreeMap<String, Variable>,
@@ -581,6 +619,7 @@ impl Session {
         }
         let mut parameters = Vec::new();
         let mut types = Vec::new();
+        check_returning_locals(&parsed, resolver, &names)?;
         for index in parsed.bind_locals(&names)? {
             let (oid, value) = match locals[index] {
                 Local::Datum(ty, value) => (ty, value),
