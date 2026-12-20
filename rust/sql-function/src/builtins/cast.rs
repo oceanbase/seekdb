@@ -852,6 +852,8 @@ fn convert_representation(
         | Oid::NUMERIC_ARRAY
         | Oid::BOOL_ARRAY
         | Oid::NAME_ARRAY
+        | Oid::VARCHAR_ARRAY
+        | Oid::BPCHAR_ARRAY
         | Oid::TEXT_ARRAY => {
             let input = render(context, view, source)?;
             let ty = if matches!((source, target), (Oid::INT2_VECTOR, Oid::INT2_ARRAY)
@@ -876,6 +878,29 @@ fn convert_representation(
             } else {
                 Array::parse(&input, ty).ok_or(FunctionError::InvalidText)?
             };
+            if matches!(target, Oid::BPCHAR_ARRAY | Oid::VARCHAR_ARRAY | Oid::TEXT_ARRAY) {
+                for item in array.elements.iter_mut().flatten() {
+                    if source == Oid::BPCHAR_ARRAY && target != Oid::BPCHAR_ARRAY {
+                        item.truncate(item.trim_end_matches(' ').len());
+                    }
+                    if result.typmod() > 4 {
+                        let width = (result.typmod() - 4) as usize;
+                        if let Some((offset, _)) = item.char_indices().nth(width) {
+                            if source == Oid::UNKNOWN && !item[offset..].trim_matches(' ').is_empty() {
+                                let element = target.array_element().ok_or(FunctionError::InvalidProgram)?;
+                                return Err(FunctionError::Function(Box::new(sql_error::Diagnostic::error(
+                                    sql_error::SqlState::STRING_DATA_RIGHT_TRUNCATION,
+                                    format!("value too long for type {}({width})", element.display_name()),
+                                ))));
+                            }
+                            item.truncate(offset);
+                        }
+                        if target == Oid::BPCHAR_ARRAY {
+                            item.extend(std::iter::repeat_n(' ', width - item.chars().count()));
+                        }
+                    }
+                }
+            }
             if target == Oid::NUMERIC_ARRAY {
                 for item in array.elements.iter_mut().flatten() {
                     let number = postgres_input(std::mem::take(item), Oid::NUMERIC, -1)?;

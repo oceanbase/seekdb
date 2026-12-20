@@ -1087,6 +1087,22 @@ pub(crate) fn resolve_column_type(
         } else if def.data_type == ColumnKind::Composite {
             let (kind, width) = ColumnKind::catalog_scalar(ty).ok_or_else(sql_error::unsupported)?;
             def.change_type(kind, width);
+            if matches!(ty, sql_types::Oid::VARCHAR_ARRAY | sql_types::Oid::BPCHAR_ARRAY) {
+                let mut element = target;
+                while let Some(parser::CollectionChildren::Array(child)) = element.collection_children() {
+                    element = child;
+                }
+                let syntax = parser::expression::type_syntax(element);
+                let length = match syntax.argument_count {
+                    0 if ty == sql_types::Oid::BPCHAR_ARRAY && parser::expression::explicit_type_name(element).is_none() => Some(1),
+                    0 => None,
+                    1 => Some(u32::try_from(syntax.length).map_err(|_| sql_error::unsupported())?),
+                    _ => return Err(sql_error::unsupported()),
+                };
+                if let Some(length) = length {
+                    def.sql_type = Some(ty.declared(length).ok_or_else(sql_error::unsupported)?);
+                }
+            }
         }
     } else if let Some(domain) = resolver.domain_type(oid)? {
         let (kind, size) = storage_type(domain.clone())?;

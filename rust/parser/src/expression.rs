@@ -789,6 +789,16 @@ impl Node {
         Some(child(node, Kind::CallName)?.children.last()?.start)
     }
 
+    /// Array brackets are not part of the weak output label. An explicit
+    /// array type name such as _int4 keeps its leading underscore.
+    pub fn array_cast_label(&self) -> Option<&str> {
+        let node = self.unparenthesized();
+        if node.kind != Kind::Cast { return None; }
+        let target = cast_target(node);
+        if target.kind != Kind::CastType || target.value == 0 { return None; }
+        target.text.as_str().strip_prefix('_')
+    }
+
     pub fn named_cast(&self) -> Option<(&Node, Option<&str>, &str, &[Node])> {
         let node = self.unparenthesized();
         if node.kind != Kind::Cast || cast_ignore(node) || cast_array(node) {

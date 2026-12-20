@@ -2425,14 +2425,20 @@ peg::parser! {
                 v:(numeric_modifier() ++ ("," _)) { v } / v:(type_size() ++ ("," _)) { v }) ")" _ { values })?
               interval:(enabled(mode.postgres && target.1=="interval" && parameters.is_none()) r:interval_range() { r })?
               zone:(enabled(target.0.is_none() && matches!(target.1.as_str(),"time"|"timestamp")) z:pg_time_zone() { z })?
-              array:(enabled(mode.postgres) "[" _ "]" _)? end:position!() {
+              array:(enabled(mode.postgres) "[" _ type_size()? "]" _)* end:position!() {
                 let (schema, name) = target;
                 let name = if zone==Some(true) { format!("{name}tz") } else { name };
-                let name = if array.is_some() { format!("_{name}") } else {name};
+                let name = if array.is_empty() { name } else {
+                    match name.as_str() {
+                        "char" => "_bpchar".into(),
+                        "\"char\"" => "_char".into(),
+                        _ => format!("_{name}"),
+                    }
+                };
                 let mut children = parameters.unwrap_or_default();
                 children.extend(interval);
                 if let Some(schema) = schema { children.insert(0, Node::name(schema)); }
-                Node::new(Kind::CastType,children).text(name).at(start,end)
+                Node::new(Kind::CastType,children).text(name).value(array.len() as u64).at(start,end)
             }
         rule pg_type_alias() -> String
             = (kw("smallint") { "int2".into() } / (kw("int") / kw("integer")) { "int4".into() }

@@ -66,6 +66,7 @@ pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a
         }
     }
     let mut input = node;
+    let array_label = input.array_cast_label();
     let mut cast_name = None;
     loop {
         if let Some((operand, _)) = input.explicit_collation() {
@@ -108,6 +109,9 @@ pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a
             }
             return name.as_bytes();
         }
+    }
+    if let Some(name) = array_label {
+        return name.as_bytes();
     }
     // A conversion to the expression's own type can disappear during binding.
     // Keep its weak name when the operand supplies no stronger label.

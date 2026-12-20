@@ -131,7 +131,7 @@ impl SqlType {
                 | Oid::INT2_VECTOR
                 | Oid::OID_VECTOR
                 | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::TID_ARRAY | Oid::UUID_ARRAY | Oid::INT2_ARRAY | Oid::BOOL_ARRAY | Oid::NUMERIC_ARRAY | Oid::OID_ARRAY | Oid::REGCLASS_ARRAY | Oid::REGTYPE_ARRAY | Oid::NAME_ARRAY
-                | Oid::CHAR_ARRAY | Oid::TEXT_ARRAY | Oid::ACLITEM_ARRAY | Oid::ACLITEM
+                | Oid::CHAR_ARRAY | Oid::TEXT_ARRAY | Oid::VARCHAR_ARRAY | Oid::BPCHAR_ARRAY | Oid::ACLITEM_ARRAY | Oid::ACLITEM
                 | Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY | Oid::INET_ARRAY | Oid::CIDR_ARRAY
                 | Oid::PG_NDISTINCT | Oid::PG_DEPENDENCIES
                 | Oid::INT4_RANGE | Oid::PG_SNAPSHOT | Oid::TXID_SNAPSHOT | Oid::INET | Oid::CIDR | Oid::POINT | Oid::CIRCLE | Oid::BOX | Oid::LINE | Oid::LSEG | Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::XML | Oid::PATH

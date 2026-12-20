@@ -1,0 +1,10 @@
+n	a	b
+{one,NULL}	{"abc  ",NULL,"海星   "}	{foo,abcd}
+bpchar	varchar
+{abc,"hi "}	{abc,hi}
+array
+{{a,bc},{def,hijk}}
+pg_typeof
+character varying[]
+int4
+{{1,2},{3,4}}

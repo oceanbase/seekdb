@@ -38,6 +38,8 @@ impl Oid {
             Self::REGTYPE_ARRAY => Self::REGTYPE,
             Self::CHAR_ARRAY => Self::CHAR,
             Self::TEXT_ARRAY => Self::TEXT,
+            Self::BPCHAR_ARRAY => Self::BPCHAR,
+            Self::VARCHAR_ARRAY => Self::VARCHAR,
             Self::NAME_ARRAY => Self::NAME,
             Self::ACLITEM_ARRAY => Self::ACLITEM,
             _ => return None,

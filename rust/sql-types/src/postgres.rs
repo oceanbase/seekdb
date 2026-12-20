@@ -277,6 +277,8 @@ types! {
     INT2_ARRAY = 1005, "_int2", -1;
     INT4_ARRAY = 1007, "_int4", -1;
     TEXT_ARRAY = 1009, "_text", -1;
+    BPCHAR_ARRAY = 1014, "_bpchar", -1;
+    VARCHAR_ARRAY = 1015, "_varchar", -1;
     TID_ARRAY = 1010, "_tid", -1;
     INT8_ARRAY = 1016, "_int8", -1;
     UUID_ARRAY = 2951, "_uuid", -1;
@@ -523,6 +525,8 @@ impl Oid {
             Self::FLOAT4_ARRAY => "real[]",
             Self::FLOAT8_ARRAY => "double precision[]",
             Self::TEXT_ARRAY => "text[]",
+            Self::BPCHAR_ARRAY => "character[]",
+            Self::VARCHAR_ARRAY => "character varying[]",
             Self::NAME_ARRAY => "name[]",
             Self::ACLITEM_ARRAY => "aclitem[]",
             Self::TIMESTAMP => "timestamp without time zone",
@@ -558,7 +562,7 @@ impl Oid {
             | Self::INT2_ARRAY
             | Self::BOOL_ARRAY | Self::NUMERIC_ARRAY | Self::OID_ARRAY | Self::REGCLASS_ARRAY | Self::REGTYPE_ARRAY
             | Self::CHAR_ARRAY
-            | Self::TEXT_ARRAY | Self::TID_ARRAY | Self::NAME_ARRAY | Self::ACLITEM_ARRAY => "A",
+            | Self::BPCHAR_ARRAY | Self::VARCHAR_ARRAY | Self::TEXT_ARRAY | Self::TID_ARRAY | Self::NAME_ARRAY | Self::ACLITEM_ARRAY => "A",
             _ if self.is_builtin() => "N",
             _ => "U",
         }
@@ -582,7 +586,7 @@ impl Oid {
     pub const fn default_collation(self) -> Oid {
         match self {
             Self::NAME | Self::NAME_ARRAY => Oid::C_COLLATION,
-            Self::TEXT | Self::VARCHAR | Self::BPCHAR | Self::PG_NODE_TREE | Self::TEXT_ARRAY => Oid::DEFAULT_COLLATION,
+            Self::TEXT | Self::VARCHAR | Self::BPCHAR | Self::PG_NODE_TREE | Self::BPCHAR_ARRAY | Self::VARCHAR_ARRAY | Self::TEXT_ARRAY => Oid::DEFAULT_COLLATION,
             _ => Oid::INVALID,
         }
     }

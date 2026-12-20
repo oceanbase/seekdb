@@ -738,8 +738,8 @@ fn builtin_declaration(builtin: Oid, name: &str, sizes: &[i32]) -> error::Result
         }
         (Oid::BPCHAR, []) if name == "char" => builtin.declared(1),
         (_, []) => Some(builtin.sql_type()),
-        (Oid::VARCHAR | Oid::BPCHAR, [n]) => {
-            let label = if builtin == Oid::BPCHAR { "char" } else { "varchar" };
+        (Oid::VARCHAR | Oid::BPCHAR | Oid::VARCHAR_ARRAY | Oid::BPCHAR_ARRAY, [n]) => {
+            let label = if matches!(builtin, Oid::BPCHAR | Oid::BPCHAR_ARRAY) { "char" } else { "varchar" };
             if !(1..=SqlType::MAX_CHARACTERS).contains(n) {
                 let limit = if *n < 1 { "must be at least 1".into() }
                     else { format!("cannot exceed {}", SqlType::MAX_CHARACTERS) };

@@ -50,7 +50,7 @@ pub fn conversion_path<C: FunctionCatalog + ?Sized>(
     // Vector types have a distinct external representation.
     let array = (to == Oid::REGTYPE_ARRAY && matches!(from, Oid::OID_VECTOR | Oid::OID_ARRAY | Oid::INT4_ARRAY | Oid::TEXT_ARRAY))
         || (from == Oid::REGTYPE_ARRAY && to == Oid::OID_ARRAY)
-        || (matches!(to, Oid::TEXT_ARRAY | Oid::NAME_ARRAY) && !matches!(from, Oid::INT2_VECTOR | Oid::OID_VECTOR))
+        || (matches!(to, Oid::TEXT_ARRAY | Oid::NAME_ARRAY | Oid::BPCHAR_ARRAY | Oid::VARCHAR_ARRAY) && !matches!(from, Oid::INT2_VECTOR | Oid::OID_VECTOR))
         || (matches!(to, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY)
             && matches!(
                 from,
