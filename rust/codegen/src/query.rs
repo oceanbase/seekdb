@@ -897,10 +897,15 @@ fn generate_input<'sql, C: PlanCatalog>(
         }
         _ => return Err(Unsupported.into()),
     }
+    let mut group_width = None;
+    if let LogicalPlan::ScalarApply { probes, .. } = &mut node {
+        group_width = spec.bind_group_parameters(probes)?;
+    }
     spec.resolve_aggregates(catalog)?;
     spec.hash_group = catalog.hash_aggregation_enabled()
         && (matches!(node, LogicalPlan::Join { .. }) && (!spec.order.is_empty() || !catalog.sort_enabled())
             || spec.groups_expanded_rows()
+            || (group_width.is_some() && spec.order.is_empty() && spec.can_hash_group_inputs())
             // A whole-input window cannot exploit an ordering of the
             // grouping keys. Avoid sorting just to produce the groups.
             || (!spec.group_keys.is_empty() && spec.order.is_empty()
@@ -1036,13 +1041,24 @@ fn generate_input<'sql, C: PlanCatalog>(
                 .partition(|(id, _)| after.contains(id));
             let (post_ids, post): (Vec<_>, Vec<_>) = post.into_iter().unzip();
             if post.iter().any(|probe| match probe {
-                optimizer::ScalarProbe::Rows(row) => !row.independent,
+                optimizer::ScalarProbe::Rows(row) => !row.independent && group_width.is_none(),
                 optimizer::ScalarProbe::RowTest{..} => true,
                 optimizer::ScalarProbe::Query { independent, .. } => !independent,
             }) {
                 return Err(Unsupported.into());
             }
-            let post = lower_probes(post, &[], false, catalog, &mut parameters)?;
+            let mut group_layout = Vec::new();
+            if let Some(width) = group_width {
+                group_layout.push(vec![0; width]);
+            }
+            let mut post_plans = Vec::with_capacity(post.len());
+            for probe in post {
+                let correlated = matches!(&probe, optimizer::ScalarProbe::Rows(row) if !row.independent);
+                let parent = [group_layout.as_slice()];
+                let scopes = if correlated { &parent[..] } else { &[] };
+                post_plans.extend(lower_probes(vec![probe], scopes, false, catalog, &mut parameters)?);
+            }
+            let post = post_plans;
             let (ids, probes): (Vec<_>, Vec<_>) = pre.into_iter().unzip();
             let semi = filters.iter().find_map(|p| {
                 let query::Predicate::Exists { query: query::Expr::Subquery { index, .. }, negated: false } = p else { return None };

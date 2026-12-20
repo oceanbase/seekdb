@@ -94,6 +94,7 @@ mod sets;
 pub(super) mod page;
 mod row_compare;
 mod group_join;
+mod group_probe;
 mod quantified;
 mod derived;
 mod membership;
@@ -103,6 +104,7 @@ pub(super) enum Terms {
     Window(window::Labels),
     RowCompare(row_compare::Labels),
     GroupedJoin(group_join::Labels),
+    GroupProbe(group_probe::Labels),
     Quantified(quantified::Labels),
     Derived(derived::Labels),
     Ordered(ordered::Labels),
@@ -200,6 +202,9 @@ impl Terms {
         }
         if let Some(labels) = quantified::Labels::capture(q, verbose) {
             return Some(Self::Quantified(labels));
+        }
+        if let Some(labels) = group_probe::Labels::capture(resolver, q, verbose) {
+            return Some(Self::GroupProbe(labels));
         }
         if let Some(labels) = group_join::Labels::capture(resolver, q, verbose) {
             return Some(Self::GroupedJoin(labels));
@@ -557,6 +562,7 @@ impl Terms {
             Self::Window(labels) => return labels.render(access, root),
             Self::RowCompare(labels) => return labels.render(access, root),
             Self::GroupedJoin(labels) => return labels.render(access, root),
+            Self::GroupProbe(labels) => return labels.render(access, node),
             Self::Quantified(labels) => return labels.render(root, node),
             Self::Derived(labels) => return labels.render(access, root),
             Self::Sets(labels) => return labels.render(access, root),

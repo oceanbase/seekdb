@@ -56,6 +56,9 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     for predicate in &mut query.filter {
         nested_membership(predicate, probes);
     }
+    for predicate in &mut query.having {
+        nested_membership(predicate, true);
+    }
     // Projected membership produces a three-valued result for every row.
     // A semi-join would discard the false and unknown rows.
     fn projected_membership(expr: &mut Expr) {
@@ -448,7 +451,7 @@ fn probe_kinds(query: &Query<'_>) -> Vec<Option<SubqueryKind>> {
     for key in &query.order {
         collect_expr(&key.expression, &mut kinds);
     }
-    for predicate in &query.filter {
+    for predicate in query.filter.iter().chain(&query.having) {
         collect_predicate(predicate, &mut kinds);
     }
     kinds
@@ -775,33 +778,20 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
                         // USING on a full join returns the surviving side's
                         // value. Qualified columns still refer to each input.
                         for key in keys.into_iter().filter_map(|k| k.coalesced) {
-                            for target in &mut query.projection {
-                                if matches!(&target.expression, Expr::Column(query::ColumnRef::Coalesced { index, .. }) if *index == key.index) {
-                                    let ty = &key.column_type.sql_type;
-                                    let convert = |column: &query::ColumnRef| {
-                                        let value = Expr::Column(column.clone());
-                                        if &column.descriptor().sql_type == ty {
-                                            value
-                                        } else {
-                                            Expr::Call {
-                                                function: query::Function::Cast,
-                                                operands: Box::new([value]),
-                                                return_type: ty.clone(),
-                                                nullable: column.descriptor().nullable,
-                                                sql: None,
-                                            }
-                                        }
-                                    };
-                                    target.expression = match kind {
-                                        JoinKind::Right => convert(&key.right),
-                                        JoinKind::Full => Expr::Coalesce {
-                                            operands: Box::new([convert(&key.left), convert(&key.right)]),
-                                            return_type: ty.clone(),
-                                            nullable: key.column_type.nullable,
-                                        },
-                                        _ => convert(&key.left),
-                                    };
-                                }
+                            let expand = |value: &mut Expr, level| {
+                                expand_join_key(value, &key, kind, level);
+                            };
+                            for target in &mut query.projection { expand(&mut target.expression, 0); }
+                            if let Some(group) = &mut query.grouping {
+                                for k in &mut group.keys { expand(&mut k.expression, 0); }
+                            }
+                            for k in &mut query.order { expand(&mut k.expression, 0); }
+                            for test in query.filter.iter_mut().chain(&mut query.having) {
+                                test.for_each_child_mut(|e| expand(e, 0));
+                            }
+                            for child in &mut query.subqueries {
+                                for t in &mut child.projection { expand(&mut t.expression, 1); }
+                                for p in &mut child.filter { p.for_each_child_mut(|e| expand(e, 1)); }
                             }
                         }
                         stack.push(Err((kind, conditions)));
@@ -866,4 +856,39 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
         return Err(Unsupported);
     }
     Ok(LogicalPlan::Scan { relation: id, table, lock: None })
+}
+
+/// Group keys and correlated references to a USING column must use the
+/// same typed expression as the visible joined column.
+fn expand_join_key(expr: &mut Expr, key: &query::CoalescedColumn, kind: query::JoinKind, depth: usize) {
+    use query::{ColumnRef, JoinKind};
+    let matching = match expr {
+        Expr::Column(ColumnRef::Coalesced { index, .. }) if depth == 0 => *index == key.index,
+        Expr::OuterColumn { levels, value: ColumnRef::Coalesced { index, .. } }
+            if depth > 0 && *levels == depth => *index == key.index,
+        _ => false,
+    };
+    if !matching {
+        expr.for_each_child_mut(|e| expand_join_key(e, key, kind, depth));
+        return;
+    }
+    let ty = &key.column_type.sql_type;
+    let convert = |column: &ColumnRef| {
+        let value = if depth == 0 { Expr::Column(column.clone()) }
+            else { Expr::OuterColumn { levels: depth, value: column.clone() } };
+        if &column.descriptor().sql_type == ty { value } else {
+            Expr::Call {
+                function: query::Function::Cast, operands: Box::new([value]),
+                return_type: ty.clone(), nullable: column.descriptor().nullable, sql: None,
+            }
+        }
+    };
+    *expr = match kind {
+        JoinKind::Right => convert(&key.right),
+        JoinKind::Full => Expr::Coalesce {
+            operands: Box::new([convert(&key.left), convert(&key.right)]),
+            return_type: ty.clone(), nullable: key.column_type.nullable,
+        },
+        _ => convert(&key.left),
+    };
 }

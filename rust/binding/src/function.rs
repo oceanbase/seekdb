@@ -349,11 +349,21 @@ impl<'sql> CallInput<'sql> {
                             "aggregate function calls cannot be nested").into(), pos));
                     }
                 }
+                let parent_having = context.catalog_types && location == ColumnScope::Where
+                    && scope.query.and_then(|q| q.parent).is_some_and(|p|
+                        !p.lateral && p.location == ColumnScope::Having)
+                    && arguments.iter().any(Expr::references_outer)
+                    && arguments.iter().chain(order.iter().map(|key| &key.expression))
+                        .all(|e| !e.references_local_input() && !e.references_beyond(1));
+                if context.catalog_types && location == ColumnScope::Where && !parent_having {
+                    return Err(crate::diagnostic::locate(Diagnostic::error(SqlState::GROUPING_ERROR,
+                        "aggregate functions are not allowed in WHERE").into(), self.offset));
+                }
                 if !scope.query_aggregates
-                    || !matches!(
+                    || !(parent_having || matches!(
                         location,
                         ColumnScope::FieldList | ColumnScope::Having | ColumnScope::Order
-                    )
+                    ))
                     || arguments
                         .iter()
                         .chain(order.iter().map(|key| &key.expression))
@@ -376,7 +386,7 @@ impl<'sql> CallInput<'sql> {
                         _ => expr.any_child(|child| unsupported_input(child, local)),
                     }
                 }
-                if inputs().any(|value| matches!(value, Expr::Row(_)) || unsupported_input(scope.target(value), local || scalar_parent)) {
+                if inputs().any(|value| matches!(value, Expr::Row(_)) || unsupported_input(scope.target(value), local || scalar_parent || parent_having)) {
                     return Ok(None);
                 }
                 if self.distinct {

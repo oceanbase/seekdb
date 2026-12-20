@@ -398,7 +398,7 @@ pub(crate) fn bind_outer_column(
     let mut parent = scope.query.and_then(|frame| frame.parent);
     let mut levels = 1;
     while let Some(current) = parent {
-        if current.location == ColumnScope::Having {
+        if current.location == ColumnScope::Having && !context.catalog_types {
             return Ok(None);
         }
         let binding = if context.unicode_column_names || location == ColumnScope::Order {

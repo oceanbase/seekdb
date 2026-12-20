@@ -32,6 +32,7 @@ use query::{
 use super::access::AccessStrategy;
 mod projection;
 mod aggregate_order;
+mod group_parameters;
 use projection::share_projection;
 use sql_types::SqlType;
 use std::collections::BTreeMap;
@@ -46,6 +47,7 @@ pub struct LoweredQuery<'sql, T, I> {
 #[derive(Default)]
 pub(super) struct ProjectionSpec<'sql> {
     pub final_outputs: Vec<usize>,
+    pub(super) group_parameters: Vec<Expr>,
     pub(super) user_aggregates: BTreeMap<(Oid,Vec<Oid>,bool),Arc<executor::plan::Transition>>,
     pub(super) definitions: BTreeMap<Oid, sql_types::postgres::routines::AggregateDefinition>,
     pub projection: Vec<TargetEntry<'sql>>,
@@ -72,7 +74,8 @@ impl<'sql> ProjectionSpec<'sql> {
     // grouping keys. Those probes must still see each individual input row.
     pub(super) fn resolve_aggregates<C: super::query::PlanCatalog>(&mut self, catalog: &C) -> Result<(), C::Error> {
         self.presort_aggregates = catalog.presorted_aggregate_enabled();
-        let targets = self.projection.iter().map(|t| &t.expression).chain(self.order.iter().map(|key| &key.expression));
+        let targets = self.group_parameters.iter().chain(self.projection.iter().map(|t| &t.expression))
+            .chain(self.order.iter().map(|key| &key.expression));
         let mut result = Ok(());
         let mut register = |function: query::ProcedureRef, arguments: &[Expr], moving: bool| {
             if result.is_err() {return;}
@@ -129,7 +132,8 @@ impl<'sql> ProjectionSpec<'sql> {
     /// including the single group produced by COUNT over an empty input.
     pub(super) fn group_probe_ids(&self) -> Result<std::collections::BTreeSet<usize>, LoweringError> {
         let mut ids = std::collections::BTreeSet::new();
-        if self.projection.iter().any(|t| t.expression.contains_aggregate()) {
+        if !self.having.is_empty() || !self.group_keys.is_empty()
+            || self.projection.iter().any(|t| t.expression.contains_aggregate()) {
             let mut keys = Vec::with_capacity(self.group_keys.len());
             for key in &self.group_keys {
                 let target = self.group_target(&key.expression)?;
@@ -447,11 +451,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
             target.visit_window_inputs(&mut |expr| keys.push(expr.clone()));
         }
         Some(lowering.group_projection(keys, targets, &[], &[])?)
-    } else if needs_projection || !query.having.is_empty() || !hidden_keys.is_empty() {
+    } else if needs_projection || !query.having.is_empty() || !hidden_keys.is_empty() || !query.group_parameters.is_empty() {
         let keys = slot_expressions.iter().map(|key| (*key).clone()).collect();
         let targets = query.projection.iter().map(|t| &t.expression).chain(hidden_keys.iter().copied());
         let ids = group_probes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
-        Some(lowering.group_projection(keys, targets, &query.having, &ids)?)
+        let targets = query.group_parameters.iter().chain(targets);
+        let (inputs, mut projected, tests) = lowering.group_projection(keys, targets, &query.having, &ids)?;
+        projected.drain(..query.group_parameters.len());
+        Some((inputs, projected, tests))
     } else {
         None
     };
