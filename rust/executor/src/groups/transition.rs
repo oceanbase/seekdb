@@ -40,14 +40,24 @@ impl Accumulator {
         row: &'a [ScalarValue],
         slot: InputSlot,
         filter: Option<InputSlot>,
-    ) -> Result<Option<&'a ScalarValue>, Error> {
+    ) -> Result<Option<&'a [ScalarValue]>, Error> {
         if let Some(filter) = filter {
             if row.get(filter.0).ok_or(Error::InvalidRow)?.truth()? != scalar::Truth::True {
                 return Ok(None);
             }
         }
-        let value = row.get(slot.0).ok_or(Error::InvalidRow)?;
-        Ok((!program.strict || !value.is_null()).then_some(value))
+        let args = row
+            .get(slot.0..)
+            .and_then(|tail| tail.get(..program.arity))
+            .ok_or(Error::InvalidRow)?;
+        Ok((!program.strict || !args.iter().any(ScalarValue::is_null)).then_some(args))
+    }
+
+    fn arguments(&self, inputs: &[ScalarValue]) -> Vec<ScalarValue> {
+        let mut args = Vec::with_capacity(inputs.len() + 1);
+        args.push(self.value.clone());
+        args.extend_from_slice(inputs);
+        args
     }
 
     pub(super) fn advance(
@@ -65,11 +75,11 @@ impl Accumulator {
             if self.count > 0 {
                 return Ok(());
             }
-            self.value = value.clone();
+            self.value = value.first().ok_or(Error::InvalidProgram)?.clone();
         } else {
             self.value = program
                 .step
-                .evaluate_with_context(&[self.value.clone(), value.clone()], eval)?;
+                .evaluate_with_context(&self.arguments(value), eval)?;
             if self.value.is_null() && program.inverse.is_some() {
                 return Err(Error::Function(Box::new(sql_error::Diagnostic::error(
                     sql_error::SqlState::NULL_VALUE_NOT_ALLOWED,
@@ -104,7 +114,7 @@ impl Accumulator {
         if self.count == 0 {
             return Err(Error::InvalidProgram);
         }
-        let next = inverse.evaluate_with_context(&[self.value.clone(), value.clone()], eval)?;
+        let next = inverse.evaluate_with_context(&self.arguments(value), eval)?;
         if next.is_null() {
             return Ok(false);
         }

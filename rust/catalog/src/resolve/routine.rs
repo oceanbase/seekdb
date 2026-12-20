@@ -339,14 +339,16 @@ impl Resolver<'_, '_> {
                 return Err(Error::WrongObjectType);
             }
             if p.prokind == ProcedureKind::Aggregate {
-                let input = Oid(p.proargtypes.parse().map_err(|_| Error::InvalidCatalog)?);
+                let inputs = p.proargtypes.split_ascii_whitespace().map(|s| {
+                    self.aggregate_type(Oid(s.parse().map_err(|_| Error::InvalidCatalog)?))
+                }).collect::<Result<Vec<_>>>()?;
                 return Ok(Candidate::Aggregate {
                     function: query::ProcedureRef {
                         oid: p.oid, operator: None, variadic_array: false, at_local: false,
                         null_behavior: sql_types::postgres::routines::NullBehavior::CalledOnNullInput,
                         volatility: p.provolatile,
                     },
-                    input: self.aggregate_type(input)?,
+                    inputs,
                     result: self.aggregate_type(p.prorettype)?,
                 });
             }
@@ -378,8 +380,9 @@ impl Resolver<'_, '_> {
                 .is_none_or(|entry| !entry.support_only))
             .map(|p| {
                 let mut candidate = self.candidate(p)?;
-                if let Candidate::Aggregate { input, result, .. } = &mut candidate {
-                    if let [Some(actual)] = args {
+                if let Candidate::Aggregate { inputs, result, .. } = &mut candidate {
+                    for (input, actual) in inputs.iter_mut().zip(args) {
+                        let Some(actual) = actual else {continue};
                         let poly = input.oid();
                         if poly == Oid::ANYELEMENT || (poly == Oid::ANYARRAY && actual.array_element().is_some()) {
                             *input = self.aggregate_type(*actual)?;

@@ -45,7 +45,7 @@ pub struct LoweredQuery<'sql, T, I> {
 #[derive(Default)]
 pub(super) struct ProjectionSpec<'sql> {
     pub final_outputs: Vec<usize>,
-    pub(super) user_aggregates: BTreeMap<(Oid,Oid,bool),Arc<executor::plan::Transition>>,
+    pub(super) user_aggregates: BTreeMap<(Oid,Vec<Oid>,bool),Arc<executor::plan::Transition>>,
     pub(super) definitions: BTreeMap<Oid, sql_types::postgres::routines::AggregateDefinition>,
     pub projection: Vec<TargetEntry<'sql>>,
     pub filter: Vec<Predicate>,
@@ -74,11 +74,11 @@ impl<'sql> ProjectionSpec<'sql> {
         let mut register = |function: query::ProcedureRef, arguments: &[Expr], moving: bool| {
             if result.is_err() {return;}
             if sql_types::postgres::builtins::procedure::signature(function.oid).is_none() {
-                let Some(input) = arguments.first().and_then(Expr::sql_type) else {
+                let Some(input) = arguments.iter().map(Expr::sql_type).collect::<Option<Vec<_>>>() else {
                     result = Err(LoweringError::Unsupported.into());
                     return;
                 };
-                let key = (function.oid,input.oid(),moving);
+                let key = (function.oid,input.iter().map(|ty| ty.oid()).collect(),moving);
                 if let std::collections::btree_map::Entry::Vacant(entry) = self.user_aggregates.entry(key) {
                     result = catalog.user_aggregate(function.oid,&input,moving).map(|def| {entry.insert(def);});
                 }
@@ -490,9 +490,10 @@ pub(super) fn project_with_probes<'sql, T, I>(
             }
             Expr::Aggregate(aggregate) => {
                 if let Some(proc) = aggregate.function.filter(|p| !query.definitions.contains_key(&p.oid)) {
-                    let [arg] = aggregate.arguments.as_slice() else {return Err(LoweringError::Unsupported)};
                     if !aggregate.order.is_empty() || aggregate.distinct {return Err(LoweringError::Unsupported);}
-                    let key = (proc.oid,output_column(arg)?.sql_type.oid(),false);
+                    let types = aggregate.arguments.iter().map(|arg| Ok(output_column(arg)?.sql_type.oid()))
+                        .collect::<Result<Vec<_>,LoweringError>>()?;
+                    let key = (proc.oid,types,false);
                     let program = query.user_aggregates.get(&key).ok_or(LoweringError::Unsupported)?.clone();
                     let filter = if let Some(test) = &aggregate.filter {
                         let slot = scalar::InputSlot(slots.len());
@@ -507,15 +508,17 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         Some(slot)
                     } else { None };
                     let slot = scalar::InputSlot(slots.len());
-                    let mut column = output_column(arg)?;
-                    let mut value = lowering.expression(arg)?;
-                    if let Some(test) = condition {
-                        value = filtered_value(&test,value)?;
-                        column.nullable = true;
+                    for arg in &aggregate.arguments {
+                        let mut column = output_column(arg)?;
+                        let mut value = lowering.expression(arg)?;
+                        if let Some(test) = &condition {
+                            value = filtered_value(test,value)?;
+                            column.nullable = true;
+                        }
+                        slots.push(value);
+                        columns.push(column);
+                        slot_expressions.push(arg);
                     }
-                    slots.push(value);
-                    columns.push(column);
-                    slot_expressions.push(arg);
                     aggregates.push(AggregateExpr::User {program,slot,filter});
                     continue;
                 }
@@ -881,26 +884,33 @@ pub(super) fn project_with_probes<'sql, T, I>(
         let mut outputs = Vec::with_capacity(group.aggregates.len());
         for (output, window) in group.aggregates {
             if !query.definitions.contains_key(&window.function.oid) {
-                let [arg] = window.arguments.as_slice() else {return Err(LoweringError::Unsupported)};
-                let mut column = output_column(arg)?;
-                let key = (window.function.oid,column.sql_type.oid(),moving_window(window));
+                let types = window.arguments.iter().map(|arg| Ok(output_column(arg)?.sql_type.oid()))
+                    .collect::<Result<Vec<_>,LoweringError>>()?;
+                let key = (window.function.oid,types,moving_window(window));
                 let program = query.user_aggregates.get(&key).ok_or(LoweringError::Unsupported)?.clone();
-                let mut value = lowering.expression(arg)?;
+                let mut condition = None;
                 let filter = if let Some(test) = &window.filter {
                     let slot = scalar::InputSlot(slots.len());
                     let expr = lowering.expression(test)?;
                     let predicate = scalar::PhysicalExpr::with_projection_slot(
                         expr.kind().clone(),expr.result_type().clone(),Some(filter_count))?;
                     filter_count += 1;
-                    value = filtered_value(&predicate,value)?;
-                    column.nullable = true;
+                    condition = Some(predicate.clone());
                     slots.push(predicate);
                     columns.push(output_column(test)?);
                     Some(slot)
                 } else {None};
                 let slot = scalar::InputSlot(slots.len());
-                slots.push(value);
-                columns.push(column);
+                for arg in &window.arguments {
+                    let mut column = output_column(arg)?;
+                    let mut value = lowering.expression(arg)?;
+                    if let Some(test) = &condition {
+                        value = filtered_value(test, value)?;
+                        column.nullable = true;
+                    }
+                    slots.push(value);
+                    columns.push(column);
+                }
                 expressions.push(AggregateExpr::User {program,slot,filter});
                 outputs.push(output);
                 continue;

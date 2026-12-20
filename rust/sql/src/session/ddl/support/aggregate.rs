@@ -137,7 +137,27 @@ pub(super) fn bind(
     let required = |key: &[u8], label: &str| {
         option(key).ok_or_else(|| invalid(&format!("aggregate {label} must be specified")))
     };
-    let input = crate::ddl::signature_type(resolver, required(b"basetype", "input type")?)?.oid();
+    let mut inputs = Vec::new();
+    let mut star = false;
+    let mut legacy = false;
+    for &(key, node) in options {
+        match key {
+            b"argument" | b"basetype" | b"star" => {
+                if legacy || star || (key != b"argument" && !inputs.is_empty()) {
+                    return Err(invalid("aggregate input type specified more than once").into());
+                }
+                legacy = key == b"basetype";
+                star = key == b"star";
+                if !star {
+                    inputs.push(crate::ddl::signature_type(resolver, node)?.oid());
+                }
+            }
+            _ => {}
+        }
+    }
+    if inputs.is_empty() && !star {
+        return Err(invalid("aggregate input type must be specified").into());
+    }
     let transition = |moving: bool| -> error::Result<(TransitionSpec, Oid)> {
         let (state_key, step_key, final_key, seed_key) = if moving {
             ("mstype", "msfunc", "mfinalfunc", "minitcond")
@@ -147,8 +167,10 @@ pub(super) fn bind(
         let func = required(step_key.as_bytes(), step_key)?;
         let state =
             crate::ddl::signature_type(resolver, required(state_key.as_bytes(), state_key)?)?.oid();
+        let mut args = vec![state];
+        args.extend_from_slice(&inputs);
         let check = |node: &parser::Node| -> error::Result<Support> {
-            let step = support(resolver, node, &[state, input])?;
+            let step = support(resolver, node, &args)?;
             if step.result != state {
                 return Err(Diagnostic::error(
                     SqlState::DATATYPE_MISMATCH,
@@ -170,7 +192,7 @@ pub(super) fn bind(
             if state.is_builtin() && !state.pseudo() {
                 crate::postgres_input(seed.clone(), state, -1)?;
             }
-        } else if step.strict && input != state {
+        } else if step.strict && inputs.first() != Some(&state) {
             return Err(invalid("must not omit initial value when transition function is strict and transition type is not compatible with input type").into());
         }
         let inverse = if moving {
@@ -213,7 +235,7 @@ pub(super) fn bind(
         None
     };
     Ok(AggregateSpec {
-        input,
+        inputs,
         result,
         normal,
         moving,

@@ -1411,7 +1411,7 @@ impl resolve::Signature for Signature {
         match &self.0 {
             Candidate::Builtin(routine) => routine.accepts_arity(count),
             Candidate::Sql(def) => def.omitted_arguments(count).is_some(),
-            Candidate::Aggregate {..} => count == 1,
+            Candidate::Aggregate {inputs,..} => count == inputs.len(),
         }
     }
 
@@ -1419,7 +1419,7 @@ impl resolve::Signature for Signature {
         match &self.0 {
             Candidate::Builtin(routine) => routine.argument_type(index),
             Candidate::Sql(def) => def.args[index].oid(),
-            Candidate::Aggregate {input,..} => input.oid(),
+            Candidate::Aggregate {inputs,..} => inputs[index].oid(),
         }
     }
 
@@ -1431,7 +1431,7 @@ impl resolve::Signature for Signature {
         match &self.0 {
             Candidate::Builtin(routine) => routine.argument_type(index),
             Candidate::Sql(def) => def.args[index].base_type().oid(),
-            Candidate::Aggregate {input,..} => input.base_type().oid(),
+            Candidate::Aggregate {inputs,..} => inputs[index].base_type().oid(),
         }
     }
 }
@@ -1675,15 +1675,16 @@ pub(super) fn bind_function(
     };
     let routine = match selected.routine.0 {
         Candidate::Builtin(routine) => routine,
-        Candidate::Aggregate {function,input,result} => {
+        Candidate::Aggregate {function,inputs,result} => {
             catalog.require_execute(function.oid)?;
-            if matches!(input.oid(),Oid::ANYARRAY | Oid::ANYELEMENT) {
+            if inputs.iter().any(|ty| matches!(ty.oid(), Oid::ANYARRAY | Oid::ANYELEMENT)) {
                 return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
                     "could not determine polymorphic type because input has type unknown").into());
             }
-            let value = values.into_iter().next().ok_or_else(sql_error::unsupported)?;
-            let value = coerce(catalog, value, input, Coercion::Implicit)?;
-            return Ok(BoundCall::Aggregate(function,vec![value],result,true));
+            let args = values.into_iter().zip(inputs)
+                .map(|(value, ty)| coerce(catalog, value, ty, Coercion::Implicit))
+                .collect::<error::Result<Vec<_>>>()?;
+            return Ok(BoundCall::Aggregate(function,args,result,true));
         }
         Candidate::Sql(def) => return sql_call(catalog, def, values).map(BoundCall::Scalar),
     };

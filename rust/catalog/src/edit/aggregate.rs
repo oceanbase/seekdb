@@ -28,7 +28,7 @@ pub struct TransitionSpec {
 }
 
 pub struct AggregateSpec {
-    pub input: Oid,
+    pub inputs: Vec<Oid>,
     pub result: Oid,
     pub normal: TransitionSpec,
     pub moving: Option<TransitionSpec>,
@@ -36,11 +36,13 @@ pub struct AggregateSpec {
 
 impl Aggregate {
     pub(crate) fn references(&self, proc: &Proc) -> Result<query::codec::References, Error> {
-        let input = Oid(proc
-            .proargtypes
-            .parse()
-            .map_err(|_| Error::InvalidCatalog)?);
         let mut refs = query::codec::References::default();
+        for arg in proc.proargtypes.split_ascii_whitespace() {
+            let oid = Oid(arg.parse().map_err(|_| Error::InvalidCatalog)?);
+            if oid.0 >= crate::FIRST {
+                refs.row_types.insert(oid);
+            }
+        }
         refs.procedures.extend(
             [
                 self.aggtransfn,
@@ -53,14 +55,9 @@ impl Aggregate {
             .filter(|id| id.0 >= crate::FIRST),
         );
         refs.row_types.extend(
-            [
-                input,
-                proc.prorettype,
-                self.aggtranstype,
-                self.aggmtranstype,
-            ]
-            .into_iter()
-            .filter(|id| id.0 >= crate::FIRST),
+            [proc.prorettype, self.aggtranstype, self.aggmtranstype]
+                .into_iter()
+                .filter(|id| id.0 >= crate::FIRST),
         );
         Ok(refs)
     }
@@ -71,7 +68,7 @@ impl CatalogEdit<'_> {
         check_name(name.table)?;
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
-        let signature = spec.input.0.to_string();
+        let signature = crate::records::argument_vector(&spec.inputs);
         if w.read
             .lookup::<Proc>(Oid(2691), &procedure_key(name.table, &signature, ns.oid))?
             .is_some()
@@ -90,7 +87,7 @@ impl CatalogEdit<'_> {
             proacl: None,
             prolang: Oid(12),
             prorettype: spec.result,
-            pronargs: 1,
+            pronargs: spec.inputs.len().try_into()?,
             provariadic: Oid::INVALID,
             proargtypes: signature,
             proallargtypes: None,

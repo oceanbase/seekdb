@@ -154,6 +154,8 @@ pub use aggregate::AggregateCall;
 
 #[derive(Debug)]
 pub struct Transition {
+    /// Number of contiguous argument slots before prepending the state.
+    pub arity: usize,
     pub step: Arc<PhysicalExpr>,
     pub inverse: Option<Arc<PhysicalExpr>>,
     pub finish: Option<Arc<PhysicalExpr>>,
