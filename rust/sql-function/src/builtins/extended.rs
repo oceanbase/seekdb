@@ -851,6 +851,60 @@ pub(crate) fn jsonb_contained(call: &FunctionCall<'_>) -> Result<ScalarValue, Er
     apply_jsonb_contains(call.value(1)?, call.value(0)?)
 }
 
+fn key_array(call: &FunctionCall<'_>) -> Result<Array, Error> {
+    Array::parse(json_input(call.value(1)?)?, Oid::TEXT_ARRAY).ok_or(Error::InvalidText)
+}
+
+fn jsonb_exists_keys(call: &FunctionCall<'_>, all: bool) -> Result<ScalarValue, Error> {
+    let input = json_input(call.value(0)?)?;
+    let keys = key_array(call)?;
+    let mut names = std::collections::HashSet::<String>::new();
+    match input.as_bytes().first() {
+        Some(b'{') => {
+            let entries = json::postgres::object_entries(input, json::postgres::ObjectOutput::Keys)
+                .map_err(|_| Error::InvalidText)?;
+            names.extend(entries.into_iter().map(|(key,_)| key));
+        }
+        Some(b'[') => {
+            for raw in json::postgres::array_elements(input).map_err(|_| Error::InvalidText)? {
+                if raw.starts_with('"') {
+                    names.insert(serde_json::from_str(raw).map_err(|_| Error::InvalidText)?);
+                }
+            }
+        }
+        Some(b'"') => { names.insert(serde_json::from_str(input).map_err(|_| Error::InvalidText)?); }
+        _ => {}
+    }
+    for key in keys.elements.iter().flatten() {
+        if names.contains(key) != all { return Ok(ScalarValue::boolean(!all)); }
+    }
+    Ok(ScalarValue::boolean(all))
+}
+
+pub(crate) fn jsonb_exists_any(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    jsonb_exists_keys(call, false)
+}
+
+pub(crate) fn jsonb_exists_all(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    jsonb_exists_keys(call, true)
+}
+
+pub(crate) fn jsonb_delete_keys(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
+    let input = json_input(call.value(0)?)?;
+    let array;
+    let keys = if call.arguments().len() == 2 && call.argument_type(1)?.oid() == Oid::TEXT_ARRAY {
+        array = key_array(call)?;
+        array.elements.iter().filter_map(Option::as_deref).collect::<Vec<_>>()
+    } else {
+        call.arguments()[1..].iter().filter(|v| !v.is_null()).map(json_input).collect::<Result<Vec<_>, _>>()?
+    };
+    json::postgres::delete_keys(input, &keys).map(text).map_err(|err| match err {
+        json::postgres::MutationError::Scalar => Error::Function(Box::new(sql_error::Diagnostic::error(
+            sql_error::SqlState::INVALID_PARAMETER_VALUE, "cannot delete from scalar"))),
+        _ => Error::InvalidText,
+    })
+}
+
 pub(crate) fn jsonb_exists(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     apply_jsonb_exists(call.value(0)?, call.value(1)?)
 }

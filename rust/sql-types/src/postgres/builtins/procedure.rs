@@ -201,6 +201,11 @@ macro_rules! builtin_procedures {
             JSONB_TYPEOF = 3210: jsonb_typeof(JSONB) -> TEXT, null Strict, Immutable, Propagate, scalar(json_type_of);
             PG_COLUMN_COMPRESSION = 2121: pg_column_compression(ANY) -> TEXT, null Strict, Stable, Always, scalar(column_compression);
             PG_COLUMN_SIZE = 1269: pg_column_size(ANY) -> INT4, null Strict, Stable, Propagate, scalar(column_size);
+            JSONB_INSERT = 3579: jsonb_insert(JSONB, TEXT_ARRAY, JSONB, BOOL) -> JSONB, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbInsert);
+            JSONB_SET_LAX = 5054: jsonb_set_lax(JSONB, TEXT_ARRAY, JSONB, BOOL, TEXT) -> JSONB, null CalledOnNullInput, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbSetLax);
+            JSONB_DELETE_PATH = 3304: jsonb_delete_path(JSONB, TEXT_ARRAY) -> JSONB, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbDeletePath), operator 3287 "#-";
+            JSONB_EXISTS_ANY = 4048: jsonb_exists_any(JSONB, TEXT_ARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_exists_any), operator 3248 "?|";
+            JSONB_EXISTS_ALL = 4049: jsonb_exists_all(JSONB, TEXT_ARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(jsonb_exists_all), operator 3249 "?&";
             JSONB_SET = 3305: jsonb_set(JSONB, TEXT_ARRAY, JSONB, BOOL) -> JSONB, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbSet);
             JSON_STRIP_NULLS = 3261: json_strip_nulls(JSON, BOOL) -> JSON, null Strict, Immutable, Propagate, scalar(json_strip_nulls);
             JSONB_STRIP_NULLS = 3262: jsonb_strip_nulls(JSONB, BOOL) -> JSONB, null Strict, Immutable, Propagate, scalar(jsonb_strip_nulls);
@@ -1648,11 +1653,11 @@ macro_rules! builtin_procedures {
             NUMERIC_PG_LSN = 6103: pg_lsn(NUMERIC) -> PG_LSN, null Strict, Immutable, Propagate, scalar(lsn_arithmetic);
             PG_LSN_MI = 3237: pg_lsn_mi(PG_LSN, PG_LSN) -> NUMERIC, null Strict, Immutable, Always, scalar(lsn_arithmetic), operator 3228 "-";
             JSONB_DELETE_TEXT = 3302: jsonb_delete(JSONB, TEXT) -> JSONB, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbDeleteKey), operator 3285 "-";
-            JSONB_DELETE_INT4 = 3303: jsonb_delete(JSONB, INT4) -> JSONB, null Strict, Immutable, Always, declaration_only, operator 3286 "-";
+            JSONB_DELETE_INT4 = 3303: jsonb_delete(JSONB, INT4) -> JSONB, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::JsonbDeleteIndex), operator 3286 "-";
             CASH_MUL_INT8 = 3344: cash_mul_int8(MONEY, INT8) -> MONEY, null Strict, Immutable, Always, scalar(cash), operator 3346 "*";
             CASH_DIV_INT8 = 3345: cash_div_int8(MONEY, INT8) -> MONEY, null Strict, Immutable, Always, scalar(cash), operator 3347 "/";
             INT8_MUL_CASH = 3399: int8_mul_cash(INT8, MONEY) -> MONEY, null Strict, Immutable, Always, scalar(cash), operator 3349 "*";
-            JSONB_DELETE_TEXT_ARRAY = 3343: jsonb_delete(JSONB, TEXT_ARRAY) -> JSONB, variadic TEXT, null Strict, Immutable, Always, declaration_only, operator 3398 "-";
+            JSONB_DELETE_TEXT_ARRAY = 3343: jsonb_delete(JSONB, TEXT_ARRAY) -> JSONB, variadic TEXT, null Strict, Immutable, Always, scalar(jsonb_delete_keys), operator 3398 "-";
             CASH_DIV_CASH = 3822: cash_div_cash(MONEY, MONEY) -> FLOAT8, null Strict, Immutable, Always, scalar(cash), operator 3825 "/";
             RANGE_EQ = 3855: range_eq(ANY_RANGE, ANY_RANGE) -> BOOL, null Strict, Immutable, Propagate, declaration_only, operator 3882 "=";
             RANGE_OVERLAPS = 3857: range_overlaps(ANY_RANGE, ANY_RANGE) -> BOOL, null Strict, Immutable, Propagate, declaration_only, operator 3888 "&&";

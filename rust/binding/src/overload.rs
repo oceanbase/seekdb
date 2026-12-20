@@ -1476,6 +1476,24 @@ pub(super) fn bind_function(
     let name = syntax.name;
     let values = if matches!(syntax.schema, None | Some("pg_catalog")) && name == "make_interval" {
         interval_arguments(values, syntax.source)?
+    } else if matches!(syntax.schema, None | Some("pg_catalog"))
+        && matches!(name, "jsonb_set" | "jsonb_set_lax" | "jsonb_insert")
+        && syntax.source.iter().any(|node| node.named_argument().is_some()) {
+        use sql_types::postgres::{builtins::procedure, routines};
+        let oid = match name {
+            "jsonb_set_lax" => procedure::JSONB_SET_LAX,
+            "jsonb_insert" => procedure::JSONB_INSERT,
+            _ => procedure::JSONB_SET,
+        };
+        let names = routines::json_path_arguments(oid).ok_or_else(sql_error::unsupported)?;
+        let defaults = routines::trailing_defaults(oid);
+        let required = names.len() - defaults.len();
+        let slots = argument_slots(name, names, values, syntax.source)?;
+        slots.into_iter().enumerate().map(|(i, value)| {
+            value.or_else(|| defaults.get(i.checked_sub(required)?).copied().map(query::codec::builtin_default))
+                .ok_or_else(|| Diagnostic::error(SqlState::UNDEFINED_FUNCTION,
+                    format!("function {name} with the given arguments does not exist")).into())
+        }).collect::<error::Result<Vec<_>>>()?
     } else if matches!(syntax.schema, None | Some("pg_catalog")) && name == "parse_ident"
         && syntax.source.iter().any(|node| node.named_argument().is_some()) {
         let slots = argument_slots(name, &["str", "strict"], values, syntax.source)?;
@@ -1725,9 +1743,10 @@ fn apply_signature(
         })
         .collect::<error::Result<_>>()?;
     if arguments.len() < proc.args.len() {
-        let value = sql_types::postgres::routines::trailing_boolean_default(proc.oid)
-            .ok_or_else(sql_error::unsupported)?;
-        arguments.push(Expr::Boolean(value));
+        let defaults = sql_types::postgres::routines::trailing_defaults(proc.oid);
+        let missing = proc.args.len() - arguments.len();
+        let start = defaults.len().checked_sub(missing).ok_or_else(sql_error::unsupported)?;
+        arguments.extend(defaults[start..].iter().copied().map(query::codec::builtin_default));
     }
     Ok(match proc.kind {
         ProcedureKind::Aggregate => BoundCall::Aggregate(proc, arguments, result_type),

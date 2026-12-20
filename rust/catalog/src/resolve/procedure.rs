@@ -85,7 +85,7 @@ impl Resolver<'_, '_> {
             variadic,
             ..
         } = *signature;
-        let default = sql_types::postgres::routines::trailing_boolean_default(row.oid);
+        let defaults = sql_types::postgres::routines::trailing_defaults(row.oid);
         if row.prokind != kind
             || row.provariadic != variadic
             || row.proisstrict != i64::from(signature.null_behavior.is_strict())
@@ -93,8 +93,8 @@ impl Resolver<'_, '_> {
             || row.prorettype != result
             || row.proargtypes != argument_vector(args)
             || row.pronargs != args.len() as i64
-            || row.pronargdefaults != i64::from(default.is_some())
-            || row.proargdefaults != default.map(query::codec::encode_boolean_default)
+            || row.pronargdefaults != defaults.len() as i64
+            || row.proargdefaults != (!defaults.is_empty()).then(|| query::codec::encode_builtin_defaults(defaults))
             || row.prosqlbody.is_some()
             || row.prolang != Oid(12)
             || row.proretset != i64::from(routine(row.oid).is_some_and(Routine::returns_set))

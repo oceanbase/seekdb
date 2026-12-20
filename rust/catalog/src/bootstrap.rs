@@ -476,9 +476,15 @@ trait Seed: Copy {
             if function.oid == procedure::PARSE_IDENT {
                 function.proargnames = Some("{str,strict}".into());
             }
-            if let Some(value) = sql_types::postgres::routines::trailing_boolean_default(function.oid) {
-                function.pronargdefaults = 1;
-                function.proargdefaults = Some(query::codec::encode_boolean_default(value));
+            if let Some(names) = sql_types::postgres::routines::json_path_arguments(function.oid) {
+                function.proargnames = Some(sql_types::postgres::encode_text_array(
+                    names.iter().map(|name| (*name).to_owned()),
+                ));
+            }
+            let defaults = sql_types::postgres::routines::trailing_defaults(function.oid);
+            if !defaults.is_empty() {
+                function.pronargdefaults = defaults.len() as i64;
+                function.proargdefaults = Some(query::codec::encode_builtin_defaults(defaults));
             }
             self.accept_procedure(function)?;
         }

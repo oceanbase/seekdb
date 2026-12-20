@@ -245,6 +245,13 @@ pub(super) fn mutation_error(error: ::json::postgres::MutationError, scalar_mess
     use ::json::postgres::MutationError::*;
     match error {
         Scalar => Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, scalar_message.to_owned()).into(),
+        ExistingKey => {
+            let mut error = Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE, "cannot replace existing key");
+            error.hint = Some("Try using the function jsonb_set to replace key value.".into());
+            error.into()
+        }
+        ObjectIndex => Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+            "cannot delete from object using integer index").into(),
         NullPath(index) => Diagnostic::error(SqlState::NULL_VALUE_NOT_ALLOWED,
             format!("path element at position {index} is null")).into(),
         InvalidIndex(index, value) => Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION,
@@ -308,4 +315,51 @@ pub(super) fn iterate(
         if !keys { row.push(value.as_deref().map_or(ScalarValue::NULL, text)); }
         row
     })))
+}
+
+pub(super) fn edit_path(
+    op: sql_types::postgres::routines::SessionFunction,
+    args: &[ScalarValue],
+) -> error::Result<ScalarValue> {
+    use super::system_view::text;
+    use sql_types::postgres::routines::SessionFunction::*;
+    let [document, path, rest @ ..] = args else { return Err(sql_error::invalid_row()) };
+    if document.is_null() || path.is_null() { return Ok(ScalarValue::NULL); }
+    let input = text_arg(document)?;
+    let path = Array::parse(text_arg(path)?, Oid::TEXT_ARRAY).ok_or_else(sql_error::invalid_row)?;
+    if path.dimensions.len() > 1 {
+        return Err(Diagnostic::error(SqlState::ARRAY_SUBSCRIPT_ERROR, "wrong number of array subscripts").into());
+    }
+    let delete = || ::json::postgres::delete_path(input, &path.elements)
+        .map(text).map_err(|e| mutation_error(e, "cannot delete path in scalar"));
+    if matches!(op, JsonbDeletePath) { return delete(); }
+
+    let [value, flag, options @ ..] = rest else { return Err(sql_error::invalid_row()) };
+    let Some(flag) = flag.as_i64().map_err(scalar::Error::from)? else { return Ok(ScalarValue::NULL) };
+    let invalid = || Diagnostic::error(SqlState::INVALID_PARAMETER_VALUE,
+        r#"null_value_treatment must be "delete_key", "return_target", "use_json_null", or "raise_exception""#);
+    let value = if matches!(op, JsonbSetLax) {
+        let [option] = options else { return Err(sql_error::invalid_row()) };
+        if option.is_null() { return Err(invalid().into()); }
+        if value.is_null() {
+            match text_arg(option)? {
+                "raise_exception" => {
+                    let mut d = Diagnostic::error(SqlState::NULL_VALUE_NOT_ALLOWED, "JSON value must not be null");
+                    d.detail = Some(r#"Exception was raised because null_value_treatment is "raise_exception"."#.into());
+                    d.hint = Some("To avoid, either change the null_value_treatment argument or ensure that an SQL NULL is not passed.".into());
+                    return Err(d.into());
+                }
+                "delete_key" => return delete(),
+                "return_target" => return Ok(document.clone()),
+                "use_json_null" => "null",
+                _ => return Err(invalid().into()),
+            }
+        } else { text_arg(value)? }
+    } else { text_arg(value)? };
+    let updated = if matches!(op, JsonbInsert) {
+        ::json::postgres::insert_path(input, &path.elements, value, flag != 0)
+    } else {
+        ::json::postgres::set_path(input, &path.elements, value, flag != 0)
+    };
+    updated.map(text).map_err(|e| mutation_error(e, "cannot set path in scalar"))
 }

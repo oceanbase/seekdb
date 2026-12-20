@@ -192,6 +192,10 @@ pub enum SessionFunction {
     BlockingPids,
     MakeInterval,
     JsonbSet,
+    JsonbSetLax,
+    JsonbInsert,
+    JsonbDeletePath,
+    JsonbDeleteIndex,
     JsonbDeleteKey,
     ObjectName(Oid),
     ObjectId(Oid),
@@ -361,7 +365,7 @@ impl SessionFunction {
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::ViewPredicate(_) | Self::UserComparison(_) | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonPopulate { .. } | Self::JsonArray { .. } | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::Native { strict: false, .. })
+        !matches!(self, Self::JsonbSetLax | Self::ViewPredicate(_) | Self::UserComparison(_) | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonPopulate { .. } | Self::JsonArray { .. } | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::Native { strict: false, .. })
     }
 }
 
@@ -448,10 +452,28 @@ pub struct Routine {
 }
 
 /// Built-in defaults are attached to the selected procedure, not its SQL name.
-pub fn trailing_boolean_default(oid: Oid) -> Option<bool> {
+#[derive(Clone, Copy)]
+pub enum ArgumentDefault {
+    Boolean(bool),
+    Text(&'static str),
+}
+
+pub fn trailing_defaults(oid: Oid) -> &'static [ArgumentDefault] {
+    use ArgumentDefault::{Boolean, Text};
     match oid {
-        procedure::PARSE_IDENT | procedure::JSONB_SET => Some(true),
-        procedure::JSON_STRIP_NULLS | procedure::JSONB_STRIP_NULLS | procedure::JSON_POPULATE_RECORD | procedure::JSON_POPULATE_RECORDSET => Some(false),
+        procedure::PARSE_IDENT | procedure::JSONB_SET => &[Boolean(true)],
+        procedure::JSONB_SET_LAX => &[Boolean(true), Text("use_json_null")],
+        procedure::JSONB_INSERT | procedure::JSON_STRIP_NULLS | procedure::JSONB_STRIP_NULLS
+        | procedure::JSON_POPULATE_RECORD | procedure::JSON_POPULATE_RECORDSET => &[Boolean(false)],
+        _ => &[],
+    }
+}
+
+pub fn json_path_arguments(oid: Oid) -> Option<&'static [&'static str]> {
+    match oid {
+        procedure::JSONB_SET => Some(&["jsonb_in", "path", "replacement", "create_if_missing"]),
+        procedure::JSONB_SET_LAX => Some(&["jsonb_in", "path", "replacement", "create_if_missing", "null_value_treatment"]),
+        procedure::JSONB_INSERT => Some(&["jsonb_in", "path", "replacement", "insert_after"]),
         _ => None,
     }
 }
@@ -463,8 +485,8 @@ impl Routine {
 
     pub fn accepts_arity(self, count: usize) -> bool {
         count == self.args.len() || (self.expands_variadic() && count > self.args.len())
-            || (self.operator.is_none() && count.checked_add(1) == Some(self.args.len())
-                && trailing_boolean_default(self.oid).is_some())
+            || (self.operator.is_none() && self.args.len().checked_sub(count)
+                .is_some_and(|missing| missing <= trailing_defaults(self.oid).len()))
     }
 
     /// An operator always takes the arguments declared by pg_operator, even

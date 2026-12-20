@@ -23,7 +23,7 @@ pub use escape::EscapeError;
 mod ordering;
 pub use ordering::compare;
 mod mutation;
-pub use mutation::{delete_key, set_path, MutationError};
+pub use mutation::{delete_key, delete_keys, delete_index, delete_path, insert_path, set_path, MutationError};
 pub use containment::{contains, equal, path_keys};
 
 use serde::de::{Deserializer, MapAccess, Visitor};

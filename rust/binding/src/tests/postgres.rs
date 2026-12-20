@@ -576,12 +576,14 @@ fn unknown_operands_use_the_visible_overloads_before_checking_execution_support(
         );
     }
     for (sql, expected) in [
-        ("SELECT jsonb_delete(NULL, 'a'::text, 'b'::text)", SqlState::FEATURE_NOT_SUPPORTED),
+        ("SELECT point_sub(NULL, NULL)", SqlState::FEATURE_NOT_SUPPORTED),
         ("SELECT true + true", SqlState::UNDEFINED_FUNCTION),
     ] {
         assert_eq!(diagnostic(&declarations(sql).unwrap_err()).state, expected, "{sql}");
     }
     assert_eq!(declarations("SELECT interval_um(NULL)").unwrap(), [Oid::INTERVAL.sql_type()]);
+    assert_eq!(declarations("SELECT jsonb_delete(NULL, 'a'::text, 'b'::text)").unwrap(),
+        [Oid::JSONB.sql_type()]);
     assert_eq!(declarations("SELECT NULL - 'key'::text, jsonb_delete(NULL, 'key'::text)").unwrap(),
         [Oid::JSONB.sql_type(), Oid::JSONB.sql_type()]);
     assert_eq!(declarations("SELECT +NULL, 1 + NULL, NULL * 1").unwrap(),

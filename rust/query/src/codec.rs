@@ -420,10 +420,21 @@ fn argument_defaults<C: Catalog>(
     Ok(refs)
 }
 
-/// Bootstrap has no resolver yet. A Boolean literal has no object references.
-pub fn encode_boolean_default(value: bool) -> String {
+/// Bootstrap has no resolver yet. Built-in defaults contain only literals.
+pub fn builtin_default(value: ::sql_types::postgres::routines::ArgumentDefault) -> Expr {
+    use ::sql_types::postgres::routines::ArgumentDefault;
+    match value {
+        ArgumentDefault::Boolean(v) => Expr::Boolean(v),
+        ArgumentDefault::Text(v) => Expr::Literal(Box::new(Literal {
+            bytes: v.as_bytes().into(), return_type: Oid::TEXT.sql_type(), form: LiteralForm::Text,
+        })),
+    }
+}
+
+pub fn encode_builtin_defaults(defaults: &[::sql_types::postgres::routines::ArgumentDefault]) -> String {
+    let values = defaults.iter().copied().map(builtin_default).collect::<Vec<_>>();
     let mut bytes = ARGUMENT_DEFAULTS.to_vec();
-    format::write(&mut bytes, &[Expr::Boolean(value)]).expect("a boolean literal has bounded depth");
+    format::write(&mut bytes, &values).expect("literal defaults have bounded depth");
     String::from_utf8(bytes).expect("JSON and the argument-defaults header are UTF-8")
 }
 
