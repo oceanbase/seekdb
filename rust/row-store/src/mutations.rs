@@ -142,8 +142,15 @@ fn index_keys<'a>(
     before: Option<&'a [ScalarValue]>,
     after: Option<&'a [ScalarValue]>,
     notice: Option<&'a dyn Fn(String)>,
+    arbiters: &'a [TabletId],
 ) -> impl Iterator<Item = Result<IndexKeys, Error>> + 'a {
-    table.indexes.iter().map(move |index| {
+    // ON CONFLICT must decide its nominated constraint before an unrelated
+    // duplicate can abort the statement. Keep catalog order within each
+    // group, and use the same transactional writes as an ordinary insert.
+    let preferred = table.indexes.iter().take(if arbiters.is_empty() { 0 } else { table.indexes.len() })
+        .filter(move |index| arbiters.contains(&index.tablet));
+    let others = table.indexes.iter().filter(move |index| !arbiters.contains(&index.tablet));
+    preferred.chain(others).map(move |index| {
         let encode = |row| {
             index.entries_with_notice(&table.codec, primary, row, notice)
         };
@@ -183,13 +190,20 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
     }
 
     pub fn insert(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
-        self.insert_row(table, row, false, None, None).map(drop)
+        self.insert_row(table, row, false, None, None, &[]).map(drop)
     }
 
     pub fn insert_returning_key(
         &self, table: &LeafStorage, row: &[ScalarValue], place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
     ) -> Result<[u8; 8], Error> {
-        self.insert_row(table, row, false, None, place)
+        self.insert_row(table, row, false, None, place, &[])
+    }
+
+    pub fn insert_with_arbiters(
+        &self, table: &LeafStorage, row: &[ScalarValue], place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
+        arbiters: &[TabletId],
+    ) -> Result<[u8; 8], Error> {
+        self.insert_row(table, row, false, None, place, arbiters)
     }
 
     pub fn insert_rewritten(&self, table: &LeafStorage, row: &[ScalarValue]) -> Result<(), Error> {
@@ -199,12 +213,13 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
     pub fn insert_rewritten_with_notice(
         &self, table: &LeafStorage, row: &[ScalarValue], notice: Option<&dyn Fn(String)>,
     ) -> Result<(), Error> {
-        self.insert_row(table, row, true, notice, None).map(drop)
+        self.insert_row(table, row, true, notice, None, &[]).map(drop)
     }
 
     fn insert_row(
         &self, table: &LeafStorage, row: &[ScalarValue], rewrite: bool, notice: Option<&dyn Fn(String)>,
         place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
+        arbiters: &[TabletId],
     ) -> Result<[u8; 8], Error> {
         let input = row;
         let mut physical =
@@ -240,7 +255,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 key: &key,
                 value: &value,
             },
-            index_keys(table, &key, None, Some(row), notice),
+            index_keys(table, &key, None, Some(row), notice, arbiters),
         )?;
         Ok(key)
     }
@@ -254,7 +269,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 key: &key,
                 before: &old,
             },
-            index_keys(table, &key, Some(row), None, None),
+            index_keys(table, &key, Some(row), None, None, &[]),
         )
     }
 
@@ -283,7 +298,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
         // removes every index posting that still points to the old version.
         if table.codec.columns()[table.codec.primary_slot()].visibility == catalog_types::ColumnVisibility::Hidden {
             self.delete(table, before)?;
-            let next = self.insert_row(table, after, false, None, place)?;
+            let next = self.insert_row(table, after, false, None, place, &[])?;
             // A bitmap scan can retain the original posting position when
             // all indexed attributes are unchanged. Treat expression and
             // partial indexes conservatively without re-evaluating them.
@@ -312,7 +327,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 before: &old,
                 after: &new,
             },
-            index_keys(table, &key, Some(before), Some(after), None),
+            index_keys(table, &key, Some(before), Some(after), None, &[]),
         )?;
         Ok(key)
     }

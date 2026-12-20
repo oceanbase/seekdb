@@ -623,13 +623,14 @@ impl Resolver<'_, '_> {
     /// Infer uniqueness on the named relation, then map only attached
     /// descendants of the matching indexes to storage-level arbiters.
     pub fn partition_arbiters(
-        self, table: &crate::Relation, fields: &[u64],
+        self, table: &crate::Relation, fields: &[u64], options: &[(crate::InferenceKey, crate::ColumnKey)],
     ) -> Result<(Vec<storage_row::TabletId>, bool)> {
         let mut targets = Vec::new();
         let mut nulls_not_distinct = false;
         for index in self.reader.children::<IndexEntry>(Oid(2678), table.oid())? {
             if index.indisunique == 0 || index.indisvalid == 0 || index.indimmediate == 0
-                || index.indpred.is_some() || !self.index_keys_match(index.indexrelid, fields, &[])? {
+                || index.indpred.is_some() || !self.index_keys_match(index.indexrelid, fields, &[])?
+                || !self.index_accepts_options(index.indexrelid, options)? {
                 continue;
             }
             nulls_not_distinct |= index.indnullsnotdistinct != 0;

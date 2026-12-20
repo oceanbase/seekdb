@@ -18,6 +18,39 @@ use catalog::Relation;
 use sql_error::{Diagnostic, SqlState};
 use values::ScalarValue;
 
+/// Strong implication for conjunctions and integer ranges. Unknown
+/// expressions are accepted only on structural identity. NULL comparisons
+/// cannot make a row satisfy the inference condition.
+fn implies(given: &query::Expr, required: &query::Expr) -> bool {
+    use query::{Comparison::*, Expr, LogicalOperator, Predicate};
+    if given == required { return true; }
+    let (Expr::Predicate(lhs), Expr::Predicate(rhs)) = (given, required) else { return false };
+    if let Predicate::Logical { operator: LogicalOperator::And, operands } = &**rhs {
+        return operands.iter().all(|p| implies(given, p));
+    }
+    if let Predicate::Logical { operator: LogicalOperator::And, operands } = &**lhs {
+        return operands.iter().any(|p| implies(p, required));
+    }
+    fn bound(p: &Predicate) -> Option<(&Expr, query::Comparison, i64)> {
+        let Predicate::Compare { left, right, operator, .. } = p else { return None };
+        if !left.try_return_type()?.is_signed_integer() || !right.try_return_type()?.is_signed_integer() {
+            return None;
+        }
+        let value = crate::select::constant_value(right)?.as_i64().ok()??;
+        Some((left, codegen::key_comparison(*operator)?, value))
+    }
+    let (Some((x, op, a)), Some((y, needed, b))) = (bound(lhs), bound(rhs)) else { return false };
+    if x != y { return false; }
+    match (op, needed) {
+        (Gt, Gt | Ge) | (Ge | Eq, Ge) => a >= b,
+        (Ge | Eq, Gt) => a > b,
+        (Lt, Lt | Le) | (Le | Eq, Le) => a <= b,
+        (Le | Eq, Lt) => a < b,
+        (Eq, Eq) => a == b,
+        _ => false,
+    }
+}
+
 struct AssignmentQuery {
     read: crate::session::ReadPlan,
     slots: Vec<usize>,
@@ -170,12 +203,12 @@ impl Conflict {
                 }
                 keys.sort_unstable();
                 keys.dedup();
-                // A full unique index is always eligible, even when the
-                // inference clause has a predicate. For partial indexes
-                // require the same bound expression, not SQL text equality.
+                // A full unique index is always eligible. A partial index
+                // requires a proof that its predicate holds for any row
+                // satisfying the inference predicate.
                 let inference = write.node.conflict_predicate().map(|node| {
                     binding::bind_row_expression(
-                        node, table.metadata(), table.name.as_bytes(),
+                        node, table.metadata(), write.node.insert_target_alias().unwrap_or(table.name.as_bytes()),
                         write.settings.binding(table.schema_name.as_bytes(), false), &lookup,
                         query::RowExpressionKind::Filter,
                     )
@@ -185,7 +218,7 @@ impl Conflict {
                         return Err(sql_error::unsupported());
                     }
                     let ids = keys.iter().map(|&slot| columns[slot].id).collect::<Vec<_>>();
-                    (arbiters, partition_nulls) = resolver.partition_arbiters(table, &ids)?;
+                    (arbiters, partition_nulls) = resolver.partition_arbiters(table, &ids, &required)?;
                 } else {
                     let leaf = table.leaf()?;
                     if expressions.is_empty() && keys == [table.codec().primary_slot()] && table.primary_name.is_some() {
@@ -209,9 +242,10 @@ impl Conflict {
                         }
                         if !resolver.index_accepts_options(descriptor.oid, &required)? { continue; }
                         if index.predicate.is_some() {
-                            if inference.is_none() || resolver.index_predicate(descriptor.oid)? != inference {
+                            let (Some(given), Some(required)) = (&inference, resolver.index_predicate(descriptor.oid)?) else {
                                 continue;
-                            }
+                            };
+                            if !implies(given, &required) { continue; }
                         } else {
                             full = true;
                         }

@@ -839,6 +839,11 @@ impl Node {
         Some((target, insert))
     }
 
+    pub fn insert_target_alias(&self) -> Option<&[u8]> {
+        let target = self.children.iter().find(|node| node.kind == Kind::InsertTarget)?;
+        target.children.get(1)?.children.first().map(Node::as_text)
+    }
+
     pub fn conflict_select(&self) -> bool {
         self.children.iter().any(|n| n.kind == Kind::ConflictTarget && n.value != 0)
     }

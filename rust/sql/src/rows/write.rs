@@ -379,7 +379,9 @@ impl StatementRows<'_, '_> {
         let leaf = storage.leaf()?;
         check_policy(self.writer, target, storage, row)?;
         let place = self.writer.session.heap_placement(self.writer.engine, self.writer.tx, storage)?;
-        let insert = || self.writer.rows.insert_returning_key(leaf, row, place.as_ref().map(|f| f as &_));
+        let insert = || self.writer.rows.insert_with_arbiters(
+            leaf, row, place.as_ref().map(|f| f as &_), arbiters.unwrap_or_default(),
+        );
         let diagnostic = |error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, storage, row);
         let physical_key = if let Some(targets) = arbiters {
             if targets.is_empty() {
