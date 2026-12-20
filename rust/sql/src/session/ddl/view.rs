@@ -221,9 +221,13 @@ impl Session {
             });
         }
         let insert = rule.table_update && rule.condition.is_some();
-        let (key, assignments) = crate::rows::bind_view_action(
+        let (key, new_keys, assignments) = crate::rows::bind_view_action(
             action, event, if insert { b"new" } else { b"old" }, &schema, &columns,
             |expr, usage| bind(rule.table_update && !insert, expr, usage))?;
+        if !new_keys.is_empty() && (rule.table_update || !rule.instead || rule.condition.is_some()
+            || output != RuleOutput::None) {
+            return Err(sql_error::unsupported());
+        }
         if rule.table_update {
             let relation = relation.ok_or_else(sql_error::unsupported)?;
             // The EXISTS test and the UPDATE must identify the very same
@@ -257,13 +261,13 @@ impl Session {
             } else { None };
             return ddl.create_view_rule(view, std::str::from_utf8(rule.name)?, dest, rule.replace, catalog::ViewRule {
                 event: if insert { Event::Insert } else { Event::Delete }, target: table.oid(),
-                instead: true, key, assignments, condition: None, output, exists_alias,
+                instead: true, key, new_keys, assignments, condition: None, output, exists_alias,
             });
         }
         let condition = rule.condition.map(|expr| bind(!matches!(event, Event::Insert),
             expr, ::ddl::ExpressionUse::Filter)).transpose()?;
         ddl.create_view_rule(view, std::str::from_utf8(rule.name)?, dest, rule.replace, catalog::ViewRule {
-            event, target: table.oid(), instead: rule.instead, key, assignments, condition, output, exists_alias: None,
+            event, target: table.oid(), instead: rule.instead, key, new_keys, assignments, condition, output, exists_alias: None,
         })
     }
 }

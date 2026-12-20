@@ -88,6 +88,8 @@ pub struct ViewRule {
     pub instead: bool,
     pub target: Oid,
     pub key: Option<(u64, u64)>,
+    /// Destination attributes matched against the submitted NEW image.
+    pub new_keys: Vec<(u64, u64)>,
     pub assignments: Vec<(u64, query::Expr)>,
     pub condition: Option<query::Expr>,
     pub output: RuleOutput,
@@ -98,6 +100,8 @@ pub struct ViewRule {
 pub(crate) struct StoredViewRule {
     pub target: Oid,
     pub key: Option<(i64, i64)>,
+    #[serde(default)]
+    pub new_keys: Vec<(i64, i64)>,
     pub attributes: Vec<i64>,
     pub values: Option<String>,
     pub output: RuleOutput<i64>,
@@ -136,7 +140,12 @@ impl StoredViewRule {
         let fields = stored.values.as_deref().map(read).transpose()?.unwrap_or_default();
         let table_update = stored.target == rule.ev_class;
         if fields.len() != stored.attributes.len() { return Err(Error::InvalidCatalog); }
-        if table_update {
+        if !stored.new_keys.is_empty() {
+            if table_update || event != TriggerEvent::Update || rule.is_instead == 0
+                || fields.is_empty() || stored.key.is_some() || stored.exists_alias.is_some()
+                || condition.is_some() || stored.output != RuleOutput::None
+            { return Err(Error::InvalidCatalog); }
+        } else if table_update {
             if fields.is_empty() || stored.key.is_none_or(|(dest, src)| dest != src)
                 || condition.is_some() || rule.is_instead == 0
                 || !(stored.output == RuleOutput::None || (event == TriggerEvent::Delete && stored.output == RuleOutput::Row))
@@ -171,6 +180,13 @@ impl StoredViewRule {
             if !attributes.contains(&num) { attributes.push(num); }
             Some((field(num)?, old.try_into()?))
         } else { None };
+        let mut new_keys = Vec::with_capacity(stored.new_keys.len());
+        for &(dest, source) in &stored.new_keys {
+            let attr = reader.require::<Attribute>((i64::from(rule.ev_class) << 16) | source)?;
+            if attr.attisdropped != 0 || source <= 0 { return Err(Error::InvalidCatalog); }
+            if !attributes.contains(&dest) { attributes.push(dest); }
+            new_keys.push((field(dest)?, source.try_into()?));
+        }
         let mut deps = InsertAction { target: stored.target, attributes, values: None }.dependencies(rule, &refs)?;
         if let RuleOutput::Joined { source, key, fields } = &output {
             if table_update || *source == stored.target || event != TriggerEvent::Update
@@ -191,7 +207,7 @@ impl StoredViewRule {
                 if !deps.contains(&edge) { deps.push(edge); }
             }
         }
-        if let Some((_, old)) = stored.key {
+        for (_, old) in stored.key.into_iter().chain(stored.new_keys) {
             let edge = DependencyEdge {
                 dependent: ObjectAddress::rule(rule.oid),
                 referenced: ObjectAddress::column(rule.ev_class, old)?,
@@ -200,7 +216,7 @@ impl StoredViewRule {
             if !deps.contains(&edge) { deps.push(edge); }
         }
         Ok((ViewRule { event, target: stored.target, instead: rule.is_instead != 0,
-            key, assignments, condition, output, exists_alias: stored.exists_alias }, deps))
+            key, new_keys, assignments, condition, output, exists_alias: stored.exists_alias }, deps))
     }
 }
 

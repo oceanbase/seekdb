@@ -167,6 +167,41 @@ impl WriteView {
         })
     }
 
+    /// Match NEW keys before assigning action expressions. A field omitted
+    /// by the caller still comes from the source view, not the destination
+    /// row found by the possibly changed key.
+    pub(crate) fn new_image_plans(
+        &self,
+        write: &parser::Node,
+    ) -> error::Result<(parser::Node, parser::Node, usize)> {
+        let rule = self.rule.as_ref().ok_or_else(sql_error::unsupported)?;
+        let mut fields = Vec::new();
+        for &(_, id) in &rule.new_keys {
+            let column = self
+                .metadata
+                .columns
+                .iter()
+                .find(|c| c.id == id)
+                .ok_or(catalog::Error::InvalidCatalog)?;
+            fields.push(column.name.as_slice());
+        }
+        let width = fields.len();
+        for column in &self.metadata.columns {
+            if !fields.contains(&column.name.as_slice())
+                && rule
+                    .assignments
+                    .iter()
+                    .any(|(_, expr)| expr.references_column(query::CatalogColumnId(column.id)))
+            {
+                fields.push(column.name.as_slice());
+            }
+        }
+        let (read, mutation) = write
+            .new_image_plans(&fields, width)
+            .ok_or_else(sql_error::unsupported)?;
+        Ok((read, mutation, width))
+    }
+
     /// Column IDs are local to a physical table. Rebind the bottom
     /// projection by inherited attribute identity, including its predicates.
     pub fn retarget(&mut self, leaf: &catalog::Relation) -> error::Result<()> {
@@ -338,6 +373,9 @@ impl WriteView {
         }
 
         if let Some(action) = self.rule.as_ref().filter(|a| a.instead) {
+            if !action.new_keys.is_empty() && self.command != ViewCommand::Joined {
+                return Err(sql_error::unsupported());
+            }
             *row = Self::rule_assignments(action, destination, row, insert, calls, |id| {
                 if insert { Some(self.default_value(id)) }
                 else { Some(self.columns.get(id as usize - 1)?.expression.clone()) }

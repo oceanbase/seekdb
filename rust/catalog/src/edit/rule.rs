@@ -109,7 +109,10 @@ impl CatalogEdit<'_> {
         let expanded = if action.output == crate::RuleOutput::Row {
             dest_fields.iter().filter(|a| a.attnum > 0 && a.attisdropped == 0).map(|a| a.attnum).collect()
         } else { Vec::new() };
-        let stored = crate::rule::StoredViewRule { target: dest.oid, attributes, key, values,
+        let new_keys = action.new_keys.into_iter()
+            .map(|(dest, source)| Ok((field(dest)?, source.try_into()?)))
+            .collect::<Result<Vec<_>, Error>>()?;
+        let stored = crate::rule::StoredViewRule { target: dest.oid, attributes, key, new_keys, values,
             output: action.output.map_fields(field)?, expanded, exists_alias: action.exists_alias };
         let json = serde_json::to_string(&stored).map_err(|_| Error::InvalidCatalog)?;
         let rule = Rewrite {

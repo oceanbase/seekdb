@@ -935,7 +935,7 @@ impl Session {
                                 exists_alias: None,
                                 event: catalog::TriggerEvent::Insert, instead: false,
                                 target: resolver.relation(table)?.ok_or(catalog::Error::TableNotFound)?.oid(),
-                                key: None, assignments, condition: None, output: catalog::RuleOutput::None,
+                                key: None, new_keys: Vec::new(), assignments, condition: None, output: catalog::RuleOutput::None,
                             })?;
                         } else {
                             ddl.create_row_rule(owner, name, dest, update, delete_column, fields, None)?;

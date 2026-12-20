@@ -205,6 +205,19 @@ impl<'s> Resolver<'s, '_> {
     ")));
                 return Ok(Some(sql));
             }
+            if !action.new_keys.is_empty() {
+                let mut terms = Vec::new();
+                for &(id, field) in &action.new_keys {
+                    let attr = source.iter().find(|a| a.attnum as u64 == field).ok_or(Error::InvalidCatalog)?;
+                    terms.push(format!("{}.{} = new.{}", relation, dest(id)?, quote(attr.attname.clone())));
+                }
+                let predicate = if terms.len() == 1 {
+                    terms.remove(0)
+                } else {
+                    format!("(({}))", terms.join(") AND ("))
+                };
+                sql.push_str(&format!("\n  WHERE {predicate}"));
+            }
             if let Some((id, old)) = action.key {
                 let attr = source.iter().find(|a| a.attnum as u64 == old).ok_or(Error::InvalidCatalog)?;
                 sql.push_str(&format!("\n  WHERE {relation}.{} = {}.{}", dest(id)?, if rewrite { image } else { "old" }, quote(attr.attname.clone())));

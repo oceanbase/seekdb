@@ -130,7 +130,7 @@ impl Session {
             assignments.push((field.id, value));
         }
         ddl.create_view_rule(view, std::str::from_utf8(rule.name)?, dest, rule.replace, catalog::ViewRule {
-            event: catalog::TriggerEvent::Update, target: left.id, instead: true, key: Some((key, old)),
+            event: catalog::TriggerEvent::Update, target: left.id, instead: true, key: Some((key, old)), new_keys: Vec::new(),
             assignments, condition: None, exists_alias: None,
             output: catalog::RuleOutput::Joined { source: right.id, key: foreign, fields },
         })

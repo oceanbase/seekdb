@@ -692,6 +692,9 @@ impl WritePlan {
             let mut family = Vec::new();
             let table = access.write_target((&target.source).into(), &target.kind, Some(&mut family))
                 .map_err(|err| crate::write::locate_target(target.source, err))?;
+            if table.views.iter().any(|v| v.rule.as_ref().is_some_and(|r| !r.new_keys.is_empty())) {
+                return Self::joined(access,write,types,target.source,None,capture);
+            }
             if target.source.only && table.views.is_empty() { family.clear(); }
             let resolver = access.resolver()?;
             let bound = crate::write::bind_action(resolver, write, types, &target, &table)?;
@@ -815,6 +818,18 @@ impl WritePlan {
                     return Err(error.at_offset(value.span().start).into());
                 }
             }
+        }
+        if let Some(view) = table.views.iter().find(|v| v.rule.as_ref().is_some_and(|r| !r.new_keys.is_empty())) {
+            if table.views.len()!=1 || !family.is_empty() || returning.is_some() || capture.is_some()
+                || access.resolve(table.handle.stored()?)?.is_partitioned() {
+                return Err(sql_error::unsupported());
+            }
+            let (select, mutation, width) = view.new_image_plans(write.node)?;
+            let input = crate::QuerySource {node:&select, source:write.source, settings:write.settings};
+            return Self::projected(access,input,types,width,None,None,false,None,|inputs|{
+                let source = crate::WriteSource {node:&mutation,..write};
+                crate::prepare_write(access.resolver()?,source,binding::state::Parameters::Prepared(inputs),|_,_|Ok(table))
+            });
         }
         let relation;
         let mut partitioned = false;

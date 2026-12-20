@@ -1,0 +1,28 @@
+region	item	price	name
+cn	2	5	z
+us	1	11	x
+us	2	11	y
+us	3	5	m
+us	NULL	0	n
+region	item	price	name
+cn	2	43	y
+us	1	11	x
+us	2	11	y
+us	3	12	y
+us	NULL	0	n
+pg_get_ruledef
+CREATE RULE redirect AS
+    ON UPDATE TO pg_temp.local_data DO INSTEAD  UPDATE region_data SET v = new.amount, tag = new.label
+  WHERE ((region_data.a = new.tenant) AND (region_data.b = new.item));
+a	b	v	tag
+1	1	2	x
+1	2	4	y
+1	NULL	8	null
+2	1	5	x
+2	1	5	x
+a	b	v	tag
+1	1	2	x
+1	2	4	y
+1	NULL	8	null
+2	1	5	x
+2	1	5	x
