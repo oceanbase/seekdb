@@ -26,12 +26,16 @@ pub(in super::super) struct Labels {
 
 impl Range {
     pub(super) fn path(&self, access: &Access<'_>, node: &Node, verbose: bool) -> Option<String> {
+        self.scan_path(access, node, verbose, false)
+    }
+
+    pub(super) fn scan_path(&self, access: &Access<'_>, node: &Node, verbose: bool, equality: bool) -> Option<String> {
         let Node::Scan { table, access: path } = node else { return None };
         let relation = self.relation(access, table, verbose)?;
         let name = match path {
             ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => format!("Seq Scan on {relation}"),
             ScanAccess::Secondary { index, key: IndexSearch::Tuple(key) }
-                if key.bound.is_empty() && !key.bitmap => {
+                if key.bound.len() == usize::from(equality) && !key.bitmap => {
                 let binding = access.binding(table).ok()?;
                 let (_, leaf) = binding.leaves().next()?;
                 let index = leaf.indexes().iter().find(|i| i.oid == *index)?;

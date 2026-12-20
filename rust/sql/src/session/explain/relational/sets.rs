@@ -245,6 +245,15 @@ impl Labels {
                     .filter
                     .iter()
                     .map(|p| {
+                        if let Some((expr, bound)) = crate::rows::text_equality(p) {
+                            let value = std::str::from_utf8(bound.as_bytes().ok()??).ok()?.replace('\'', "''");
+                            let key = if verbose {
+                                term(expr).ok()?
+                            } else {
+                                resolver.plan_term(None, q, expr, false).ok()?
+                            };
+                            return Some(format!("({key} = '{value}'::text)"));
+                        }
                         if verbose {
                             term(&query::Expr::Predicate(Box::new(p.clone()))).ok()
                         } else {
@@ -551,9 +560,17 @@ impl Labels {
                 if count != self.filters.len() {
                     return None;
                 }
+                let indexed = count == 1 && matches!(scan,
+                    Node::Scan {
+                        access: plan::ScanAccess::Secondary {
+                            key: plan::IndexSearch::Tuple(key), ..
+                        }, ..
+                    } if key.bound.len() == 1 && key.comparison == query::Comparison::Eq
+                        && matches!(key.heap, None | Some(plan::HeapFetch::Condition(0)))
+                );
                 lines.push(format!(
                     "{prefix}{}",
-                    range.path(access, scan, self.verbose)?
+                    range.scan_path(access, scan, self.verbose, indexed)?
                 ));
                 output(lines);
                 if count > 0 {
@@ -563,7 +580,8 @@ impl Labels {
                     } else {
                         format!("({filter})")
                     };
-                    lines.push(format!("{pad}  Filter: {filter}"));
+                    let label = if indexed { "Index Cond" } else { "Filter" };
+                    lines.push(format!("{pad}  {label}: {filter}"));
                 }
                 Some(())
             }

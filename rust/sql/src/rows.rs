@@ -28,7 +28,7 @@ mod scan;
 pub(crate) mod commands;
 pub(crate) use scan::{append_system_columns, command_word, heap_tid};
 mod tuple;
-pub(crate) use tuple::{regex_probe, bitmap_probe, path_probe, trigram_probe};
+pub(crate) use tuple::{text_equality, regex_probe, bitmap_probe, path_probe, trigram_probe};
 pub(crate) mod write;
 mod views;
 pub(crate) use views::{bind_view_action, JoinedView, UpdateAction};

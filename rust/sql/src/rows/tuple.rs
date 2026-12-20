@@ -139,6 +139,37 @@ fn name_bound(predicate: &Predicate) -> Option<(u64, Vec<ScalarValue>)> {
     Some((var.catalog_id()?.0, bound))
 }
 
+// Set-column coercion can add a binary-compatible text relabel. Never
+// remove casts that change the input type, typmod, or collation.
+fn text_key(expr: &Expr) -> Option<&Expr> {
+    let ty = expr.try_return_type()?;
+    if ty.oid() != Oid::TEXT || !matches!(ty.collation_oid(),
+        Oid::DEFAULT_COLLATION | Oid::C_COLLATION | Oid::POSIX_COLLATION) {
+        return None;
+    }
+    if let Expr::Call { function: Function::Cast, operands, .. } = expr {
+        if let [input] = operands.as_ref() {
+            // The storage-only LOB size is not part of a PostgreSQL type.
+            if input.try_return_type().is_some_and(|source| {
+                source.oid() == ty.oid() && source.typmod() == ty.typmod()
+                    && source.collation_oid() == ty.collation_oid()
+            }) {
+                return Some(input);
+            }
+        }
+    }
+    Some(expr)
+}
+
+pub(crate) fn text_equality(predicate: &Predicate) -> Option<(&Expr, ScalarValue)> {
+    let Predicate::Compare { left, right, operator, .. } = predicate else { return None };
+    if codegen::key_comparison(*operator) != Some(Comparison::Eq) { return None; }
+    let key = text_key(left)?;
+    let bound = crate::select::constant_value(right)?;
+    bound.as_bytes().ok()??;
+    Some((key, bound))
+}
+
 pub(super) fn choose(
     access: &Access<'_>,
     table: &BindingId,
@@ -263,6 +294,21 @@ pub(super) fn choose(
                 }
             }
             let resolver = access.resolver()?;
+            // Tuple indexes store the full C-collated text, including the
+            // empty string. Expression indexes still need the original row.
+            for (slot, predicate) in filter.iter().enumerate() {
+                let Some((expr, bound)) = text_equality(predicate) else { continue };
+                for index in relation.indexes().iter().filter(|i| !i.partial) {
+                    let target = relation.index_target(index.oid)?;
+                    if target.encoding != row_store::IndexEncoding::Tuple
+                        || !resolver.single_index_key_matches(index.oid, expr)? { continue; }
+                    let covered = covering && target.covering_key(relation.codec()).is_some();
+                    return Ok(Some((index.oid, TupleSearch {
+                        heap: (!covered).then_some(executor::plan::HeapFetch::Condition(slot)),
+                        bound: vec![bound], comparison: Comparison::Eq, bitmap: false,
+                    })));
+                }
+            }
             for index in relation.indexes().iter().filter(|i| i.partial || i.column == 0) {
                 let target = relation.index_target(index.oid)?;
                 if target.encoding != row_store::IndexEncoding::Tuple {

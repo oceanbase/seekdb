@@ -1,0 +1,28 @@
+QUERY PLAN
+Append
+  ->  Index Scan using pieces_ab on pieces
+        Index Cond: ((a || b) = 'ab'::text)
+  ->  Index Only Scan using tags_pkey on tags
+        Index Cond: (ab = 'ab'::text)
+QUERY PLAN
+HashAggregate
+  Group Key: ((pieces.a || pieces.b))
+  ->  Append
+        ->  Index Scan using pieces_ab on pieces
+              Index Cond: ((a || b) = 'ab'::text)
+        ->  Index Only Scan using tags_pkey on tags
+              Index Cond: (ab = 'ab'::text)
+ab
+ab
+ab
+ab
+ab
+日本
+count
+2
+ab
+a'b
+a'b
+ab
+ab
+ab
