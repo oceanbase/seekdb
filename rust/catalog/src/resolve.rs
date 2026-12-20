@@ -148,6 +148,19 @@ impl Resolver<'_, '_> {
         Ok(constraint.conindid)
     }
 
+    /// A single equality key is unique only for an immediately enforced
+    /// constraint. Logical partition roots have no physical primary slot.
+    pub fn unique_attribute(self, oid: Oid, column: &[u8]) -> Result<bool> {
+        let constraints = self.reader.children::<Constraint>(Oid(2665), oid)?;
+        let mut keys = constraints.iter().filter(|c| matches!(c.contype.as_str(), "p" | "u")
+            && c.condeferrable == 0 && c.convalidated != 0 && c.conenforced != 0).peekable();
+        if keys.peek().is_none() { return Ok(false); }
+        let fields = self.reader.attributes(oid)?;
+        let Some(field) = fields.iter().find(|a| a.attname.as_bytes() == column) else { return Ok(false) };
+        let single = format!("{{{}}}", field.attnum);
+        Ok(keys.any(|c| c.conkey == single))
+    }
+
     pub fn validated_checks(self, oid: Oid) -> Result<Vec<query::Expr>> {
         self.reader.children::<Constraint>(Oid(2665), oid)?.into_iter()
             .filter(|c| c.contype == "c" && c.convalidated != 0 && c.conenforced != 0)

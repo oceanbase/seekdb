@@ -294,6 +294,19 @@ fn capture_column(
     query::Expr::Column(query::ColumnRef::Column(var))
 }
 
+// Estimate tuples per heap page before ANALYZE supplies a measured row count.
+fn heap_density(table: &catalog::Relation) -> f64 {
+    let width = table.codec().columns()
+        .iter()
+        .filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible)
+        .map(|c| match c.column_type.sql_type.oid().len_bytes() {
+            n if n > 0 => i32::from(n),
+            _ => 32,
+        })
+        .sum::<i32>();
+    f64::from((8168 / (28 + width)).max(1))
+}
+
 impl Returning {
     fn bind(
         access: &Access<'_>, query: crate::QuerySource<'_>, types: binding::state::Parameters<'_>,
@@ -1531,7 +1544,12 @@ impl Session {
                 rows.iter().try_fold(0, |count, row| {
                     control.check()?;
                     let key = &row.fields[..plan.key_width];
-                    let changed = MergeRows::apply(Some(modified), destination.oid(), key, || {
+                    let oid = match destination {
+                        Target::Table(table) if plan.key_width > 0 && table.is_partitioned() =>
+                            crate::write::split_routed_input(&row.fields)?.0,
+                        _ => destination.oid(),
+                    };
+                    let changed = MergeRows::apply(Some(modified), oid, key, || {
                         let input = MutationInput { source: Some(&row.fields), ..input };
                         plan.execute(access, writer, destination, input, eval, control, None).map_err(|err| {
                             match destination {

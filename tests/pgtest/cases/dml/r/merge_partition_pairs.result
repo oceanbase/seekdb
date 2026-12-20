@@ -1,0 +1,38 @@
+merge_action	old	new	note
+UPDATE	(1,first)	(1,firsta)	a
+UPDATE	(3,third)	(3,thirdc)	c
+INSERT	NULL	(2,new)	b
+tableoid	id	tag
+low_bin	1	firsta
+low_bin	2	new
+high_bin	3	thirdc
+id	tag
+1	first
+3	third
+QUERY PLAN
+Merge on pg_temp.inventory t
+  Merge on pg_temp.shelf t_1
+  ->  Hash Left Join
+        Output: s.id, s.ctid, t_1.tableoid, t_1.ctid
+        Inner Unique: true
+        Hash Cond: (s.id = t_1.id)
+        ->  Seq Scan on pg_temp.load s
+              Output: s.id, s.ctid
+        ->  Hash
+              Output: t_1.id, t_1.tableoid, t_1.ctid
+              ->  Seq Scan on pg_temp.shelf t_1
+                    Output: t_1.id, t_1.tableoid, t_1.ctid
+QUERY PLAN
+Merge on pg_temp.inventory t
+  ->  Hash Left Join
+        Output: s.id, s.ctid, t.ctid
+        Inner Unique: true
+        Hash Cond: (s.id = t.id)
+        ->  Seq Scan on pg_temp.load s
+              Output: s.id, s.ctid
+        ->  Hash
+              Output: t.id, t.ctid
+              ->  Result
+                    Output: t.id, t.ctid
+                    Replaces: Scan on t
+                    One-Time Filter: false

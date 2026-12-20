@@ -171,15 +171,7 @@ fn prefix(access: &Access<'_>, table: &Relation, predicates: &[Predicate]) -> Re
     // Estimate work until the first match, using heap pages and distinct
     // values. A cold B-tree probe pays for descent and random page reads.
     let resolver = access.resolver()?;
-    let width = columns
-        .iter()
-        .filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible)
-        .map(|c| match c.column_type.sql_type.oid().len_bytes() {
-            n if n > 0 => i32::from(n),
-            _ => 32,
-        })
-        .sum::<i32>();
-    let density = f64::from((8168 / (28 + width)).max(1));
+    let density = super::heap_density(&table);
     let rows = resolver
         .estimated_rows(table.oid())?
         .map(f64::from)

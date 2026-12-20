@@ -485,7 +485,7 @@ impl<T> CompiledWrite<T> {
         parameters: &[values::ScalarValue], source_width: usize,
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>,
     ) -> error::Result<(u64, u64)> {
-        let (leaf, parameters) = if storage.is_partitioned() {
+        let (leaf, parameters) = if storage.is_partitioned() && !matches!(self.kind, WriteKind::Insert) {
             let (oid, fields) = split_routed_input(parameters)?;
             (Some(oid), fields)
         } else {
