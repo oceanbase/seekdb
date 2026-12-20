@@ -103,7 +103,7 @@ impl<'sql> AssignmentInput<'sql> {
             AssignmentValue::Default
         };
         let value = if let Some(subscript) = self.subscript {
-            subscript.bind(scope, context, catalog, target.column_type.sql_type.oid(), value, self.value_offset)?
+            subscript.bind(scope, context, catalog, &target.column_type.sql_type, value, self.value_offset)?
         } else {
             value
         };

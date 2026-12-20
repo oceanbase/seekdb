@@ -144,7 +144,9 @@ fn lower(
     let value = match assignment.value {
         AssignmentValue::Default => lower_default(lowering, column)?,
         AssignmentValue::ArrayElements(elements) => {
-            let ty = assignment.target_type.oid();
+            // Apply all edits to the base container. The relation checks
+            // the declared domain once on the final row image.
+            let ty = assignment.target_type.base_type().oid();
             let element = ty.array_element().ok_or(LoweringError::Unsupported)?;
             let changes = elements.into_iter().map(|[key, value]| {
                 Ok([

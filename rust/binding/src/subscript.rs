@@ -40,14 +40,15 @@ impl<'sql> Subscript<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         catalog: &impl BindingCatalog,
-        ty: Oid,
+        declaration: &sql_types::SqlType,
         value: AssignmentValue,
         value_offset: usize,
     ) -> error::Result<AssignmentValue> {
         let offset = self.column.span().start;
         let builtins = catalog.builtins().ok_or_else(sql_error::unsupported)?;
+        let ty = declaration.base_type().oid();
         let Some(element) = ty.array_element() else {
-            let label = builtins.type_label(ty)?;
+            let label = builtins.type_label(declaration.oid())?;
             return Err(Diagnostic::error(
                 SqlState::DATATYPE_MISMATCH,
                 format!("cannot subscript type {label} because it does not support subscripting"),

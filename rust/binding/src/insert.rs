@@ -567,7 +567,7 @@ fn bind_rows<'sql, C: BindingCatalog>(
                 if let Some(subscript) = subscript {
                     match subscript.bind(
                         &scope, context, catalog,
-                        column.column_type.sql_type.oid(), assignment, value.span().start,
+                        &column.column_type.sql_type, assignment, value.span().start,
                     ) {
                         Ok(value) => prefix.push(value),
                         Err(diagnostic) => {
