@@ -338,7 +338,7 @@ impl TryFrom<(Oid, Option<Oid>, bool, bool)> for ProcedureRef {
         let function = routine(oid)
             .filter(|function| function.executable)
             .ok_or("unknown or unsupported procedure OID")?;
-        if variadic_array && (operator.is_some() || function.variadic != Oid::ANY) {
+        if variadic_array && (operator.is_some() || function.variadic == Oid::INVALID) {
             return Err("invalid variadic procedure");
         }
         if at_local && (operator.is_some() || !matches!(oid,

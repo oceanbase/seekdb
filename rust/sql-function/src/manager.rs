@@ -54,7 +54,7 @@ impl ScalarEntry {
         let signature = self.signature;
         let arguments = &description.argument_types;
         let variadic = description.operator_oid.is_none() && signature.variadic != Oid::INVALID;
-        if description.variadic_array && (!variadic || signature.variadic != Oid::ANY
+        if description.variadic_array && (!variadic
             || arguments.len() != signature.args.len()
             || arguments.last().and_then(|ty| ty.base_type().oid().array_element()).is_none())
         {
@@ -95,7 +95,7 @@ impl ScalarEntry {
             if shared_cast && index == 0 {
                 continue;
             }
-            let expected = if variadic && index + 1 >= signature.args.len() {
+            let expected = if variadic && !description.variadic_array && index + 1 >= signature.args.len() {
                 signature.variadic
             } else {
                 signature.args[index]

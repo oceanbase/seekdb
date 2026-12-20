@@ -1518,7 +1518,16 @@ pub(super) fn bind_function(
             routine.args.iter().zip(&values).all(|(&target, value)| {
                 target != Oid::ANYENUM || input(value).is_none() || value.try_return_type().is_some_and(SqlType::is_named_enum)
             })
-        }).map(Signature).collect();
+        }).map(|mut candidate| {
+            // VARIADIC supplies the declared array as one input. Keep the
+            // catalog signature for execution but match the array here.
+            if array_arg.is_some() {
+                if let Candidate::Builtin(routine) = &mut candidate {
+                    routine.variadic = Oid::INVALID;
+                }
+            }
+            Signature(candidate)
+        }).collect();
     if candidates.is_empty() && inputs.as_slice() == [None] && array_arg.is_none() {
         if let Some(oid) = catalog.call_type_oid(syntax.schema, name)? {
             if !oid.is_builtin() {
