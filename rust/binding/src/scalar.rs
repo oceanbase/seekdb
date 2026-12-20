@@ -134,6 +134,20 @@ impl<'sql> OperandInput<'sql> {
                 }
                 return Some(Self::Subscript(base, axes, values.into_boxed_slice()));
             }
+            if let Some((elements, absent, result)) = node.json_array() {
+                let returning = match result {
+                    Some("json") => Oid::JSON,
+                    Some("jsonb") => Oid::JSONB,
+                    Some("text") => Oid::TEXT,
+                    Some("bytea") => Oid::BYTEA,
+                    None => Oid::INVALID,
+                    _ => return None,
+                };
+                return Some(Self::Array(
+                    query::Function::JsonArray { absent, returning }, crate::boolean::offset(node),
+                    elements.iter().map(read).collect::<Option<_>>()?,
+                ));
+            }
             if let Some(elements) = node.array_constructor_elements() {
                 return Some(Self::Array(
                     query::Function::ArrayConstructor, crate::boolean::offset(node),
@@ -714,6 +728,17 @@ impl<'sql> OperandInput<'sql> {
                 }
                 match self {
                     Self::MinMax(greatest, _) => return crate::overload::min_max(catalog, *greatest, values).map(Some),
+                    Self::Array(query::Function::JsonArray { absent, returning }, _, _) => {
+                        let returning = if *returning != Oid::INVALID { *returning }
+                            else if values.iter().any(|v| v.sql_type().and_then(|t| t.builtin()) == Some(Oid::JSONB)) { Oid::JSONB }
+                            else { Oid::JSON };
+                        let mut value = Expr::Call {
+                            function: query::Function::JsonArray { absent: *absent, returning },
+                            operands: values.into(), return_type: returning.sql_type(), sql: None, nullable: false,
+                        };
+                        crate::overload::bind_json_rows(scope.tables, &mut value)?;
+                        return Ok(Some(value));
+                    }
                     Self::Array(query::Function::ArrayConstructor, offset, _) => {
                         return crate::overload::array_constructor(catalog, values, *offset).map(Some);
                     }
@@ -761,9 +786,7 @@ impl<'sql> OperandInput<'sql> {
             }
             Self::Call(call) => {
                 let Some(mut value) = call.bind(scope, context, location, parameters)? else { return Ok(None) };
-                if let Some(catalog) = parameters.builtins() {
-                    crate::overload::bind_json_rows(scope.tables, catalog, &mut value)?;
-                }
+                crate::overload::bind_json_rows(scope.tables, &mut value)?;
                 return Ok(Some(value));
             }
             Self::Case(case) => return case.bind(scope, context, location, parameters),

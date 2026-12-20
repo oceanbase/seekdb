@@ -147,6 +147,7 @@ pub enum SessionFunction {
     JsonKey(Oid),
     JsonBuild { object: bool, binary: bool },
     JsonRecord,
+    JsonArray { absent: bool, binary: bool },
     Strpos,
     SplitPart,
     Ascii,
@@ -339,7 +340,7 @@ impl SessionFunction {
     }
 
     pub fn strict(self) -> bool {
-        !matches!(self, Self::ViewPredicate(_) | Self::UserComparison(_) | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::Native { strict: false, .. })
+        !matches!(self, Self::ViewPredicate(_) | Self::UserComparison(_) | Self::EnumEndpoint { .. } | Self::EnumRange(_) | Self::ArrayPosition(_) | Self::ArrayPositions(_) | Self::StringToArray | Self::StringToTable | Self::JsonBuild { .. } | Self::JsonRecord | Self::JsonArray { .. } | Self::DomainInput(..) | Self::ConcatWs | Self::Format | Self::SetConfig | Self::FormatType | Self::Block { strict: false, .. } | Self::Native { strict: false, .. })
     }
 }
 

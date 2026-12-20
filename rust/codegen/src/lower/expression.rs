@@ -535,6 +535,21 @@ impl<'a> Lowering<'a> {
                     inputs: operands.iter().map(|v| self.expression(v)).collect::<Result<_, _>>()?,
                     collation: return_type.base_type().text_collation(),
                 },
+            Expr::Call { function: query::Function::JsonArray { absent, returning }, operands, .. } => {
+                use sql_types::postgres::routines::SessionFunction;
+                let mut arguments = Vec::with_capacity(operands.len());
+                for field in operands {
+                    let ty = field.sql_type().map_or(Oid::TEXT, |t| t.base_type().oid());
+                    // Strict conversion preserves SQL NULL separately from a JSON null.
+                    arguments.push(Self::build(PhysicalExprKind::SessionCall {
+                        function: SessionFunction::ToJson(Some(ty)), arguments: vec![self.expression(field)?],
+                    }, Oid::JSON.sql_type())?);
+                }
+                PhysicalExprKind::SessionCall {
+                    function: SessionFunction::JsonArray { absent: *absent, binary: *returning == Oid::JSONB },
+                    arguments,
+                }
+            }
             Expr::Call { function: query::Function::JsonRecord, operands, .. } => {
                 use sql_types::postgres::routines::SessionFunction;
                 let Some((Expr::Call { operands: fields, .. }, names)) = operands.split_first() else {

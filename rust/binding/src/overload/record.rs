@@ -196,13 +196,13 @@ pub(super) fn array(
 // Expand JSON value arguments while their output labels are still in scope.
 pub(crate) fn bind_json_rows(
     tables: &crate::Scope<'_>,
-    _catalog: &dyn Builtins,
     expr: &mut Expr,
 ) -> error::Result<()> {
     use sql_types::postgres::builtins::procedure;
     use sql_types::postgres::routines::SessionFunction;
     let mut direct = false;
     let (values, keys): (&mut [Expr], bool) = match expr {
+        Expr::Call { function: Function::JsonArray { .. }, operands, .. } => (operands, false),
         Expr::Call { function, operands, .. } => match function.implementation() {
             Some(Implementation::Session(SessionFunction::ToJson(_))) => {
                 direct = true;

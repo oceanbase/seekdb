@@ -355,6 +355,7 @@ pub fn call_name(call: &Node) -> &str {
     match call.kind {
         Kind::GroupConcat => "group_concat",
         Kind::ArrayLiteral | Kind::ArrayConstructor => "array",
+        Kind::JsonArray => "json_array",
         Kind::ArrayMembership => "array_contains",
         Kind::MapLiteral => "map",
         Kind::ArrayAgg => "array_agg",
@@ -506,6 +507,21 @@ impl Node {
         let lower = (self.value & 1 != 0).then(|| bounds.next()).flatten();
         let upper = (self.value & 2 != 0).then(|| bounds.next()).flatten();
         Some((lower, upper))
+    }
+
+    /// Values, ABSENT ON NULL and the optional RETURNING type.
+    pub fn json_array(&self) -> Option<(&[Node], bool, Option<&'static str>)> {
+        let call = self.unparenthesized();
+        if call.kind != Kind::JsonArray { return None; }
+        let result = match call.value >> 1 {
+            0 => None,
+            1 => Some("json"),
+            2 => Some("jsonb"),
+            3 => Some("text"),
+            4 => Some("bytea"),
+            _ => return None,
+        };
+        Some((call_arguments(call), call.value & 1 == 0, result))
     }
 
     pub fn array_constructor_elements(&self) -> Option<&[Node]> {

@@ -758,6 +758,23 @@ peg::parser! {
                     None => Node::new(Kind::GetUserVariable,vec![value]),
                 }.expression(start,end)
             }
+            / enabled(mode.postgres) depth(level) start:position!() kw("json_array") "(" _
+                args:((!kw("returning") pos:position!() v:expr(level+1)
+                    fmt:(kw("format") kw("json") { () })? stop:position!() {?
+                        if fmt.is_none() { return Ok(v); }
+                        let target=Node::new(Kind::CastType,vec![]).text("json".into()).at(pos,stop);
+                        let name=Node::new(Kind::Ident,vec![]).text("cast".into()).at(pos,pos);
+                        Node::named_call(Kind::Cast,name,vec![v,target]).expression(pos,stop)
+                    }) ** ("," _))
+                nulls:((kw("null") kw("on") kw("null") { 1u64 })
+                    / (kw("absent") kw("on") kw("null") { 0u64 }))?
+                result:(kw("returning") ty:(kw("json") { 1u64 } / kw("jsonb") { 2u64 }
+                    / kw("text") { 3u64 } / kw("bytea") { 4u64 })
+                    (kw("format") kw("json") (enabled(ty == 4) kw("encoding") kw("utf8"))?)? { ty })?
+                ")" end:position!() _ {?
+                    Node::callable(Kind::JsonArray,args).value(result.unwrap_or(0) << 1 | nulls.unwrap_or(0))
+                        .expression(start,end)
+                }
             / enabled(mode.postgres) depth(level) start:position!() kw("array") value:array_brackets(level+1) end:position!()
                 {? value.expression(start, end) }
             / enabled(mode.postgres) depth(level) start:position!() kw("array") "(" _ query:select(level+1) ")" end:position!() _

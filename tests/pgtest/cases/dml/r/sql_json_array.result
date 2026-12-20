@@ -1,0 +1,24 @@
+json_array	a	b
+[]	[1, null, true]	[null, null]
+words	bytes
+["one", "two"]	\x5b312c20325d
+plain	binary_result	explicit_result
+json	jsonb	json
+embedded
+[{"a" : 1}, [[1,2],[3,null]]]
+k	json_array
+1	[1, 1]
+NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Output: l.k, (JSON_ARRAY(1, r.k RETURNING json))
+  Join Filter: false
+  ->  Seq Scan on pg_temp.ja_source l
+        Output: l.k
+  ->  Result
+        Output: JSON_ARRAY(1, r.k RETURNING json)
+        Replaces: Scan on r
+        One-Time Filter: false
+k	json_array
+1	NULL
+NULL	NULL

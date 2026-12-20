@@ -460,6 +460,14 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
                 Ok(scalar::postgres_input(self.to_json(value, ty)?, Oid::JSONB, -1)?)
             }
             (ToJson(Some(ty)), [value]) => self.to_json(value, ty).map(text),
+            (JsonArray { absent, binary }, args) => {
+                if absent && args.iter().any(ScalarValue::is_null) {
+                    let kept = args.iter().filter(|v| !v.is_null()).cloned().collect::<Vec<_>>();
+                    json::build(&kept, false, binary)
+                } else {
+                    json::build(args, false, binary)
+                }
+            }
             (JsonRecord, args) => json::record(args).map(text),
             (JsonKey(ty), [value]) => self.json_key(value, ty).map(text),
             (JsonBuild { object, binary }, args) => json::build(args, object, binary),

@@ -64,6 +64,7 @@ pub enum Function {
     ArrayComparison { procedure: ProcedureRef, all: bool },
     /// The row is followed by its anonymous descriptor's field names.
     JsonRecord,
+    JsonArray { absent: bool, returning: Oid },
 }
 
 /// Resolved once at binding or definition load. Only the procedure OID
@@ -245,7 +246,7 @@ impl Function {
                 procedure::signature(cast.function)
                     .map_or(Volatility::Volatile, |signature| signature.volatility)
             }
-            Self::JsonRecord | Self::RecordInput(_) | Self::DomainCast(..) | Self::EnumCast(_) => Volatility::Stable,
+            Self::JsonRecord | Self::JsonArray { .. } | Self::RecordInput(_) | Self::DomainCast(..) | Self::EnumCast(_) => Volatility::Stable,
             Self::Sql { .. } | Self::ViewPredicate(_) | Self::NullIf(ComparisonOperator::UserComparison(_)) => Volatility::Volatile,
             _ => Volatility::Immutable,
         }

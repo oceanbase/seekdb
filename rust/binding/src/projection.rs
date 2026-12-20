@@ -85,6 +85,7 @@ pub(crate) fn target_name<'a>(node: &'a parser::Node, expr: &query::Expr) -> &'a
             break;
         }
     }
+    if input.json_array().is_some() { return b"json_array"; }
     if input.array_constructor_elements().is_some() || input.array_literal_elements().is_some() {
         return b"array";
     }
