@@ -1237,7 +1237,7 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_declarations_are_rejected_before_execution() {
+    fn parameter_lowering_preserves_numeric_modifiers_and_rejects_opaque_types() {
         use query::BoundParameter;
         use sql_types::{SqlType, Oid};
 
@@ -1245,17 +1245,22 @@ mod tests {
             SqlType::numeric(300, 2).unwrap(),
             SqlType::numeric(9, -1).unwrap(),
             SqlType::numeric(3, 5).unwrap(),
-            SqlType::opaque(Oid(13071), 13, Oid::INVALID).unwrap(),
         ] {
             let param = Expr::Parameter(BoundParameter::Prepare {
                 index: 0,
-                sql_type: Some(ty),
+                sql_type: Some(ty.clone()),
             });
-            assert!(matches!(
-                Lowering::new(&[]).expression(&param),
-                Err(super::LoweringError::Unsupported)
-            ));
+            let expression = Lowering::new(&[]).expression(&param).unwrap();
+            assert_eq!(expression.result_type(), &ty);
         }
+        let param = Expr::Parameter(BoundParameter::Prepare {
+            index: 0,
+            sql_type: Some(SqlType::opaque(Oid(13071), 13, Oid::INVALID).unwrap()),
+        });
+        assert!(matches!(
+            Lowering::new(&[]).expression(&param),
+            Err(super::LoweringError::Unsupported)
+        ));
     }
 
     #[test]
