@@ -395,8 +395,15 @@ pub fn bind_column_type(
             }
         }
         (None, None, None) => {
+            let limit = if case_sensitive && matches!(syntax.name, TypeName::Char | TypeName::VarChar) {
+                sql_types::SqlType::MAX_CHARACTERS as u64
+            } else if syntax.name == TypeName::Char {
+                u64::from(sql_types::SqlType::MAX_CHAR_WIDTH)
+            } else {
+                u64::from(sql_types::SqlType::MAX_VARBINARY_BYTES)
+            };
             if !syntax.has_length || syntax.argument_count != 1 || syntax.length == 0
-                || syntax.length > u64::from(sql_types::SqlType::MAX_VARBINARY_BYTES)
+                || syntax.length > limit
             {
                 return Err(ColumnError::Unsupported);
             }
@@ -406,9 +413,6 @@ pub fn bind_column_type(
                     && (!syntax.has_charset || syntax.charset.eq_ignore_ascii_case(b"utf8mb4"))
                     && (!syntax.has_collation || TextCollation::resolve(None,Some(syntax.collation),text).is_some()) => {
                     if syntax.name == TypeName::Char {
-                        if syntax.length > u64::from(sql_types::SqlType::MAX_CHAR_WIDTH) {
-                            return Err(ColumnError::Unsupported);
-                        }
                         ColumnKind::Char(text)
                     } else {
                         ColumnKind::Varchar(text)

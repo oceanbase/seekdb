@@ -140,6 +140,7 @@ fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, m
                     "invalid Unicode escape value" => "invalid Unicode escape value",
                     "invalid Unicode surrogate pair" => "invalid Unicode surrogate pair",
                     "invalid Unicode escape character" => "invalid Unicode escape character",
+                    "UESCAPE must be followed by a simple string literal" => "UESCAPE must be followed by a simple string literal",
                     "invalid binary integer" => "invalid binary integer",
                     "invalid octal integer" => "invalid octal integer",
                     "invalid hexadecimal integer" => "invalid hexadecimal integer",

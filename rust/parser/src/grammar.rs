@@ -486,8 +486,15 @@ peg::parser! {
               rest:(enabled(text.starts_with('\'')) pg_continuation() part:syntax_text(<$("'" ("''" / !"'" [_])* "'")>) { part })* end:position!() _
               custom:(kw("uescape") pos:position!() "'" body:$(("''" / !"'" [_])*) "'" last:position!() _ {
                   (crate::Span { start:pos,end:last },body)
+              })?
+              invalid:(enabled(custom.is_none()) kw("uescape") pos:position!() (word() / [_])? last:position!() {
+                  crate::Span { start:pos, end:last }
               })? {
-                crate::unicode::decode(start,custom.map_or(end,|(span,_)| span.end),text,&rest,custom)
+                if let Some(span) = invalid {
+                    Err((span, "UESCAPE must be followed by a simple string literal"))
+                } else {
+                    crate::unicode::decode(start,custom.map_or(end,|(span,_)| span.end),text,&rest,custom)
+                }
             }
         rule unicode_value(quote: rule<()>) -> Name
             = token:unicode_token(&quote) {? token.map_err(|(_,message)| message) }
@@ -699,7 +706,9 @@ peg::parser! {
                 let name=Node::new(Kind::Ident,vec![]).text("cast".into()).at(start,start);
                 Node::named_call(Kind::Cast,name,vec![value,target]).expression(start,end)
             }
-            / enabled(mode.postgres) start:position!() &(kw("time") / kw("timetz") / kw("timestamp") / kw("timestamptz") / ident() [b'\'']) target:pg_cast_type() value:string() {?
+            / enabled(mode.postgres) start:position!() &(kw("time") / kw("timetz") / kw("timestamp") / kw("timestamptz")
+                / kw("char") / kw("character") / kw("varchar") / kw("numeric") / kw("decimal")
+                / kw("bit") / kw("varbit") / ident() [b'\'']) target:pg_cast_type() value:string() {?
                 let end=value.end;
                 let name=Node::new(Kind::Ident,vec![]).text("cast".into()).at(start,start);
                 Node::named_call(Kind::Cast,name,vec![value,target]).expression(start,end)
