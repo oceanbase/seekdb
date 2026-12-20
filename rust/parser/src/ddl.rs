@@ -3084,6 +3084,7 @@ pub enum RoutineTarget { Function, Procedure, Routine, Aggregate }
 
 pub enum FunctionAlter<'a> {
     Strict(bool),
+    Volatility(FunctionVolatility),
     SetSchema(&'a [u8]),
     Owner(&'a [u8]),
     Security(bool),
@@ -3152,6 +3153,9 @@ impl Node {
                 2 => FunctionAlter::SetSchema(self.children[2].as_text()),
                 3 => FunctionAlter::Owner(self.children[2].as_text()),
                 4 | 5 => FunctionAlter::Security(self.value == 5),
+                6 => FunctionAlter::Volatility(FunctionVolatility::Immutable),
+                7 => FunctionAlter::Volatility(FunctionVolatility::Stable),
+                8 => FunctionAlter::Volatility(FunctionVolatility::Volatile),
                 _ => FunctionAlter::Strict(self.value != 0),
             }),
             name: TableNameSyntax::from_relation(&self.children[0]),

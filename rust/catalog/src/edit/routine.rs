@@ -19,6 +19,7 @@ use sql_types::{postgres::routines::Volatility, SqlType};
 
 pub enum FunctionChange<'a> {
     Strict(bool),
+    Volatility(Volatility),
     Owner(&'a str),
     Security(bool),
 }
@@ -238,6 +239,11 @@ impl CatalogEdit<'_> {
                 next.proowner = owner;
                 w.transfer_acl(&old, &mut next)?;
                 w.change_owned(Some(&old), Some(&next))?;
+            }
+            FunctionChange::Volatility(volatility) => {
+                if old.provolatile == volatility { return Ok(()); }
+                next.provolatile = volatility;
+                w.change(Some(&old), Some(&next))?;
             }
             FunctionChange::Strict(strict) => {
                 if old.proisstrict == i64::from(strict) { return Ok(()); }

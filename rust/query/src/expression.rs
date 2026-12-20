@@ -455,6 +455,10 @@ impl Expr {
         local > limit || self.any_child(|operand| operand.exceeds_volatility(limit))
     }
 
+    pub fn is_volatile(&self) -> bool {
+        self.exceeds_volatility(sql_types::postgres::routines::Volatility::Stable)
+    }
+
     /// Return the declaration of an already resolved scalar. Use
     /// try_return_type during binding, including for row-valued expressions.
     pub fn return_type(&self) -> &SqlType {

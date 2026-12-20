@@ -23,6 +23,14 @@ use parser::RoutineTarget;
 
 pub(super) use crate::ddl::signature_type;
 
+fn function_volatility(value: &parser::FunctionVolatility) -> Volatility {
+    match value {
+        parser::FunctionVolatility::Immutable => Volatility::Immutable,
+        parser::FunctionVolatility::Stable => Volatility::Stable,
+        parser::FunctionVolatility::Volatile => Volatility::Volatile,
+    }
+}
+
 // Accept an expression or a complete decision tree of expression returns.
 // The general PL interpreter also supports writes and dynamic SQL.
 fn read_only_return(program: &[parser::BlockStatement]) -> bool {
@@ -384,6 +392,8 @@ impl Session {
                 match alter {
                     FunctionAlter::SetSchema(schema) =>
                         ddl.transfer(catalog::SchemaObject::Procedure(oid), std::str::from_utf8(schema)?)?,
+                    FunctionAlter::Volatility(value) =>
+                        ddl.alter_function(oid, FunctionChange::Volatility(function_volatility(&value)))?,
                     FunctionAlter::Strict(strict) => ddl.alter_function(oid, FunctionChange::Strict(strict))?,
                     FunctionAlter::Owner(name) => ddl.alter_function(oid, FunctionChange::Owner(std::str::from_utf8(name)?))?,
                     FunctionAlter::Security(definer) => ddl.alter_function(oid, FunctionChange::Security(definer))?,
@@ -682,11 +692,7 @@ impl Session {
                         || p.root().as_query().is_some_and(|query| result.oid() == Oid::VOID || result.is_domain() || !query.sources().is_empty()
                         || query.projections().any(|item| item.node().contains_subquery()))
                 });
-        let volatility = match body.volatility {
-            parser::FunctionVolatility::Immutable => Volatility::Immutable,
-            parser::FunctionVolatility::Stable => Volatility::Stable,
-            parser::FunctionVolatility::Volatile => Volatility::Volatile,
-        };
+        let volatility = function_volatility(&body.volatility);
         let value = if let Some(native) = native { native } else if polymorphic_sql {
             // A polymorphic SQL body can only be analyzed once the call
             // supplies concrete parameter types. Check the statement syntax now.

@@ -78,6 +78,13 @@ impl<'sql> ProjectionSpec<'sql> {
         result
     }
 
+    pub(super) fn groups_expanded_rows(&self) -> bool {
+        self.group_keys.iter().any(|key| {
+            self.group_target(&key.expression).ok().flatten()
+                .map_or(&key.expression, |item| &item.expression).contains_set_returning_call()
+        })
+    }
+
     fn group_target(&self, key: &Expr) -> Result<Option<&TargetEntry<'sql>>, LoweringError> {
         match key {
             Expr::OutputRef { index, .. } =>
@@ -733,7 +740,12 @@ pub(super) fn project_with_probes<'sql, T, I>(
     } else { None };
     root = if slots.iter().any(|expr| expr.contains_set()) {
         // A record-valued set needs a composite result slot of its own.
-        if !aggregates.is_empty() || !window_plans.is_empty() || lock.is_some()
+        // A grouping expression is evaluated below aggregation. Group
+        // the expanded rows, keeping each key tied to its original slot.
+        let grouped_set = slots.iter().enumerate().any(|(i, expr)| {
+            expr.contains_set() && !group_keys.iter().any(|key| key.slot.0 == i)
+        });
+        if (!aggregates.is_empty() && grouped_set) || !window_plans.is_empty() || lock.is_some()
             || slots.iter().any(|expr| matches!(expr.kind(),
                 scalar::PhysicalExprKind::SessionCall { function, .. }
                     if function.returns_set() && !function.output_fields().is_empty()

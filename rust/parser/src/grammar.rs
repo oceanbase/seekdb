@@ -4202,7 +4202,10 @@ peg::parser! {
                 action:(strict:function_strictness() { (u64::from(strict), None) }
                     / kw("set") kw("schema") dest:ident() { (2, Some(Node::name(dest))) }
                     / kw("owner") kw("to") dest:ident() { (3, Some(Node::name(dest))) }
-                    / definer:trigger_security() { (4 + u64::from(definer), None) }) {?
+                    / definer:trigger_security() { (4 + u64::from(definer), None) }
+                    / kw("immutable") { (6, None) }
+                    / kw("stable") { (7, None) }
+                    / kw("volatile") { (8, None) }) {?
                 let mut nodes = vec![Node::relation(name)?, Node::new(Kind::ExprList,args)];
                 nodes.extend(action.1);
                 Ok(Node::new(Kind::AlterSqlFunction, nodes).value(action.0))

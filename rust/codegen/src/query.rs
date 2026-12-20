@@ -866,8 +866,8 @@ fn generate_input<'sql, C: PlanCatalog>(
     }
     spec.resolve_aggregates(catalog)?;
     spec.hash_group = catalog.hash_aggregation_enabled()
-        && matches!(node, LogicalPlan::Join { .. })
-        && (!spec.order.is_empty() || !catalog.sort_enabled());
+        && (matches!(node, LogicalPlan::Join { .. }) && (!spec.order.is_empty() || !catalog.sort_enabled())
+            || spec.groups_expanded_rows());
     if spec.distinct && spec.distinct_on == 0 && spec.order.is_empty() && catalog.hash_aggregation_enabled() {
         spec.hash_distinct |= !catalog.sort_enabled();
     }
