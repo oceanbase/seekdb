@@ -63,7 +63,7 @@ struct MutationInput<'a> {
 }
 
 struct Returning {
-    output: Vec<query::Expr>,
+    output: Vec<String>,
     needs_xmin: bool,
     needs_xmax: bool,
     images: bool,
@@ -231,12 +231,14 @@ impl Returning {
                 analyzed.query.subqueries.clear();
             }
         }
-        slots.extend([catalog::XMIN_COLUMN, catalog::TABLE_OID_COLUMN]);
+        slots.extend([catalog::XMIN_COLUMN, catalog::TABLE_OID_COLUMN, catalog::CTID_COLUMN]);
         let image_start = slots.len();
         if !images.is_empty() {
             // The final two slots distinguish an absent image from a row
             // whose user columns all happen to be NULL.
-            slots.resize(image_start + image_width * 2 + 2, 0);
+            // Keep tableoid and ctid for each version separately. An
+            // UPDATE can move a tuple to another partition.
+            slots.resize(image_start + image_width * 2 + 6, 0);
         }
         let target_width = slots.len();
         let mut needs_xmin = false;
@@ -260,6 +262,11 @@ impl Returning {
             }
             for index in 0..query.projection.len() {
                 let mut expression = query.scalar_projection(index).ok_or_else(sql_error::unsupported)?;
+                if explain {
+                    // Deparse while OLD, NEW and the target still have their
+                    // range identities. Lowering replaces them with row slots.
+                    output.push(access.resolver()?.plan_term(None, query, &expression, true)?);
+                }
                 let presence = |relation: query::RelationIndex| {
                     let alias = query.relations.get(relation.0)?.visible_name();
                     images.contains(&alias).then_some(target_width.saturating_sub(2) + usize::from(alias == b"new"))
@@ -294,10 +301,14 @@ impl Returning {
                         let alias = source.visible_name();
                         if images.contains(&alias) {
                             let id = var.catalog_id()?.0;
-                            let offset = slots[..image_width].iter().position(|slot| *slot == id)?;
-                            let base = if alias == b"old" { image_start } else { image_start + image_width };
+                            let version = usize::from(alias == b"new");
+                            let slot = match id {
+                                catalog::TABLE_OID_COLUMN => target_width - 6 + version * 2,
+                                catalog::CTID_COLUMN => target_width - 5 + version * 2,
+                                _ => image_start + version * image_width + slots[..image_width].iter().position(|slot| *slot == id)?,
+                            };
                             var.relation = query::RelationIndex(0);
-                            var.identity = query::ColumnIdentity::Output(query::OutputOrdinal(base + offset));
+                            var.identity = query::ColumnIdentity::Output(query::OutputOrdinal(slot));
                             return Some(query::Expr::Column(query::ColumnRef::Column(var)));
                         }
                     }
@@ -314,7 +325,6 @@ impl Returning {
                 if let Some(slot) = whole {
                     expression = guard_image(expression, slot);
                 }
-                if explain { output.push(expression.clone()); }
                 expressions.push(codegen::row_expression(&expression, &slots)?);
             }
             Ok(())
@@ -360,7 +370,7 @@ impl WritePlan {
         self.returning.as_ref().map_or(&[], |output| &output.columns)
     }
 
-    pub(super) fn output(&self) -> &[query::Expr] {
+    pub(super) fn output(&self) -> &[String] {
         self.returning.as_ref().map_or(&[], |r| &r.output)
     }
 
@@ -1263,8 +1273,9 @@ impl Session {
         }
         let returned = if let Some(output) = plan.returning.as_mut() {
             let images = writer.returned.take().ok_or_else(sql_error::invalid_row)?;
-            let project = |image: values::Row, action, old_xmin: Option<u32>, leaf: catalog::Oid, system: bool| -> error::Result<values::Row> {
+            let project = |image: crate::rows::write::ReturnedRow, system: bool| -> error::Result<values::Row> {
                 control.check()?;
+                let crate::rows::write::ReturnedRow { row: image, event: action, old_xmin, table: leaf, old_table } = image;
                 let insert = matches!(plan.target.kind, crate::WriteKind::Insert);
                 let mut values = image.into_values();
                 if plan.target.rule_image.is_some() {
@@ -1306,8 +1317,26 @@ impl Session {
                     let slot = width + 1;
                     values.insert(slot, xmin);
                     values.insert(slot + 1, ScalarValue::bigint(leaf.into()));
+                    let tid = |row: &[ScalarValue]| -> error::Result<ScalarValue> {
+                        if matches!(destination, Target::Table(table) if crate::rows::has_heap_locator(table))
+                            && row.first().is_some_and(|value| !value.is_null())
+                        {
+                            Ok(ScalarValue::bigint(crate::rows::heap_tid(row).map_err(|_| sql_error::invalid_row())?))
+                        } else {
+                            Ok(ScalarValue::NULL)
+                        }
+                    };
+                    values.insert(slot + 2, tid(&values[..width])?);
                     if output.images {
-                        let flags = slot + 2 + width * 2;
+                        let start = slot + 3;
+                        let versions = start + width * 2;
+                        let old_tid = tid(&values[start..start + width])?;
+                        let new_tid = tid(&values[start + width..versions])?;
+                        values.splice(versions..versions, [
+                            ScalarValue::bigint(old_table.into()), old_tid,
+                            ScalarValue::bigint(leaf.into()), new_tid,
+                        ]);
+                        let flags = versions + 4;
                         let present = |yes| if yes { ScalarValue::integer(1) } else { ScalarValue::NULL };
                         values.insert(flags, present(!matches!(action, catalog::TriggerEvent::Insert)));
                         values.insert(flags + 1, present(!matches!(action, catalog::TriggerEvent::Delete)));
@@ -1318,7 +1347,7 @@ impl Session {
             let rows = match &mut output.projection {
                 ReturningProjection::Row(expressions) => functions.evaluate(|eval| {
                     images.into_iter().map(|image| {
-                        let image = project(image.row, image.event, image.old_xmin, image.table, false)?;
+                        let image = project(image, false)?;
                         expressions.iter().map(|expr| {
                             Ok(expr.evaluate_row_with_parameters(&image, parameters, eval)?)
                         }).collect::<error::Result<Vec<_>>>()
@@ -1328,7 +1357,7 @@ impl Session {
                     let input = read.returning_input()?;
                     input.clear();
                     for image in images {
-                        input.push(project(image.row, image.event, image.old_xmin, image.table, true)?.into_values());
+                        input.push(project(image, true)?.into_values());
                     }
                     let mut rows = Vec::new();
                     let mut retained = 0;

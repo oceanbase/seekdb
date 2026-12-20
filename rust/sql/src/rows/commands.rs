@@ -30,6 +30,7 @@ pub(crate) struct HeapCommands {
 #[derive(Default)]
 struct Commands {
     heap: row_store::HeapPages,
+    last_locator: u64,
     // Adjacent rows inserted or retired by one command share a run.
     runs: BTreeMap<i64, Word>,
 }
@@ -75,14 +76,18 @@ impl crate::Session {
         let tablet = table.leaf()?.base.tablet;
         Ok(Some(move |id: u64, size| {
             self.local_buffer_limit()?;
-            let block = self.commands.borrow_mut().tables.entry(tablet).or_default().heap.place(size, 100);
-            let first = block * u64::from(u16::MAX) + 1;
-            if let Some(count) = std::num::NonZeroU64::new(first.saturating_sub(id)) {
-                let ids = engine.reserve_row_ids(tx, tablet, count, tx.deadline())?;
-                Ok(ids.end - 1)
+            let mut commands = self.commands.borrow_mut();
+            let state = commands.tables.entry(tablet).or_default();
+            let block = state.heap.place(size, 100);
+            // A pending tablet's sequence can rewind at a savepoint. Aborted
+            // versions still occupy their page slots until reclaimed.
+            let first = (block * u64::from(u16::MAX)).max(state.last_locator) + 1;
+            state.last_locator = if let Some(count) = std::num::NonZeroU64::new(first.saturating_sub(id)) {
+                engine.reserve_row_ids(tx, tablet, count, tx.deadline())?.end - 1
             } else {
-                Ok(id)
-            }
+                id
+            };
+            Ok(state.last_locator)
         }))
     }
 }

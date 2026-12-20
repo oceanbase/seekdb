@@ -101,6 +101,7 @@ impl ViewRows<'_, '_, '_> {
                 row: Row::from_values(values),
                 event,
                 old_xmin: None,
+                old_table: view.metadata.id,
                 table: view.metadata.id,
             });
         }

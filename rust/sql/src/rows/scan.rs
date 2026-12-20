@@ -192,7 +192,7 @@ pub(crate) fn append_system_columns(table: &Relation, values: &mut Vec<ScalarVal
 
 // Pack the allocator's one-based heap locator into PostgreSQL's 32:16
 // block/offset format. Offset zero is invalid. Reject overflow, never wrap.
-fn heap_tid(values: &[ScalarValue]) -> Result<i64, values::Error> {
+pub(crate) fn heap_tid(values: &[ScalarValue]) -> Result<i64, values::Error> {
     let locator = values.first().ok_or(values::Error::InvalidRow)?
         .as_i64()?.filter(|&id| id > 0).ok_or(values::Error::InvalidRow)?;
     sql_types::postgres::TupleId::from_heap_locator(locator as u64)

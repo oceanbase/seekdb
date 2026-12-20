@@ -35,7 +35,8 @@ fn ident(name: &[u8]) -> Result<String> {
 fn relation(table: &Relation, verbose: bool) -> String {
     let name = quote(table.name.clone());
     if verbose {
-        format!("{}.{name}", quote(table.schema_name.to_string()))
+        let schema = if table.is_temporary() { "pg_temp".to_owned() } else { table.schema_name.to_string() };
+        format!("{}.{name}", quote(schema))
     } else {
         name
     }
@@ -426,12 +427,7 @@ pub(super) fn describe(
     let mut root = Tree::node(format!("{command} on {label}"));
     let attrs = fields(&table, range)?;
     if verbose && !plan.output().is_empty() {
-        let output = plan
-            .output()
-            .iter()
-            .map(|e| resolver.write_term(range, &attrs, &[], e))
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        root.detail(format!("Output: {}", output.join(", ")));
+        root.detail(format!("Output: {}", plan.output().join(", ")));
     }
     if !merge && matches!(event, TriggerEvent::Insert) {
         if let Some(rule) = resolver.table_update_rule(table.oid(), event)? {

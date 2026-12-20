@@ -56,6 +56,7 @@ pub(crate) struct ReturnedRow {
     pub row: Row,
     pub event: catalog::TriggerEvent,
     pub old_xmin: Option<u32>,
+    pub old_table: catalog::Oid,
     pub table: catalog::Oid,
 }
 
@@ -402,7 +403,7 @@ impl StatementRows<'_, '_> {
             }
             rows.push(ReturnedRow {
                 row: Row::from_values(values), event: catalog::TriggerEvent::Insert,
-                old_xmin: None, table: storage.oid(),
+                old_table: storage.oid(), old_xmin: None, table: storage.oid(),
             });
         }
         Ok(true)
@@ -553,7 +554,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
             rows.push(ReturnedRow {
                 row: Row::from_values(values), event: catalog::TriggerEvent::Delete,
-                old_xmin: old_xmin, table: storage.oid(),
+                old_table: storage.oid(), old_xmin, table: storage.oid(),
             });
         }
         Ok(true)
@@ -685,7 +686,7 @@ impl StatementWriter for StatementRows<'_, '_> {
             }
             rows.push(ReturnedRow {
                 row: Row::from_values(values), event: catalog::TriggerEvent::Update,
-                old_xmin: None, table: dest.oid(),
+                old_table: source.oid(), old_xmin: None, table: dest.oid(),
             });
         }
         Ok(true)
