@@ -133,6 +133,7 @@ mod membership;
 mod computed_semi;
 mod joined_membership;
 mod pair_membership;
+mod exists;
 mod window;
 
 pub(super) enum Terms {
@@ -193,6 +194,7 @@ pub(super) enum Terms {
         filters: String,
     },
     RowFilter(quantified::RowFilter),
+    Exists(exists::Labels),
     PairMembership(pair_membership::Labels),
     JoinedMembership(joined_membership::Labels),
     ComputedSemi(computed_semi::Labels),
@@ -586,7 +588,11 @@ impl Terms {
                     right.alias.push_str("_1")
                 }
                 match q.filter.as_slice() {
-                    [Predicate::Exists { negated: false, .. }] => {
+                    [Predicate::Exists { negated, .. }] => {
+                        if let Some(labels) = exists::Labels::capture(resolver,q,child,*negated) {
+                            return Some(Self::Exists(labels));
+                        }
+                        if *negated {return None}
                         let (mut join, mut local) = (vec![], vec![]);
                         for p in &child.filter {
                             let correlated = p.any_child(Expr::references_outer);
@@ -971,6 +977,7 @@ impl Terms {
                 }
             }
             Self::RowFilter(labels) => return labels.render(access,node),
+            Self::Exists(labels) => return labels.render(access, node),
             Self::PairMembership(labels) => return labels.render(access, node),
             Self::JoinedMembership(labels) => return labels.render(access, node),
             Self::ComputedSemi(labels) => return labels.render(access,root,node),

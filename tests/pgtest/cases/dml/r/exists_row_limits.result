@@ -1,0 +1,40 @@
+QUERY PLAN
+Hash Semi Join
+  Hash Cond: (a.k = b.v)
+  ->  Seq Scan on items a
+  ->  Hash
+        ->  Seq Scan on seen b
+QUERY PLAN
+Hash Anti Join
+  Hash Cond: (a.k = b.v)
+  ->  Seq Scan on items a
+  ->  Hash
+        ->  Seq Scan on seen b
+QUERY PLAN
+Seq Scan on items a
+  Filter: EXISTS(SubPlan exists_1)
+  SubPlan exists_1
+    ->  Limit
+          ->  Seq Scan on seen b
+                Filter: (v = a.k)
+QUERY PLAN
+Seq Scan on items a
+  Filter: (NOT EXISTS(SubPlan exists_1))
+  SubPlan exists_1
+    ->  Limit
+          ->  Seq Scan on seen b
+                Filter: (a.k = v)
+k
+1
+3
+k
+2
+NULL
+k
+k
+1
+2
+3
+NULL
+k
+1

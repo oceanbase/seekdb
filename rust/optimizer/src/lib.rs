@@ -110,6 +110,21 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         // The semi-join accepts a single input on each side. An EXISTS
         // over a join needs its complete inner plan before testing a row.
         // The two-input semi-join has no slot for a lateral parent.
+        if let ([Predicate::Exists { .. }], [child]) =
+            (query.filter.as_slice(), query.subqueries.as_mut_slice())
+        {
+            // EXISTS stops at its first match. A positive literal or
+            // LIMIT NULL cannot change that match. Leave OFFSET, dynamic
+            // bounds and LIMIT 0 to the original execution path.
+            if child.limit.as_ref().is_some_and(|limit| {
+                limit.offset.is_none() && !limit.with_ties
+                    && limit.count.as_ref().is_some_and(|bound| matches!(bound.expression,
+                        Expr::Null | Expr::SignedInteger {value:1..,..}
+                            | Expr::UnsignedInteger {value:1..,..}))
+            }) && simple_exists_projection(child) {
+                child.limit = None;
+            }
+        }
         let simple_exists = !lateral && query.relations.len() == 1
             && query.subqueries.len() == 1 && query.subqueries[0].relations.len() == 1
             && simple_subquery(&query.subqueries[0])
@@ -678,6 +693,13 @@ fn plan_probes<'sql>(
     }).collect()
 }
 
+fn simple_exists_projection(child: &Query<'_>) -> bool {
+    child.projection.iter().all(|c| matches!(c.expression,
+        Expr::Column(_) | Expr::OuterColumn { .. } | Expr::Null
+        | Expr::Boolean(_) | Expr::SignedInteger { .. }
+        | Expr::UnsignedInteger { .. } | Expr::Literal(_)))
+}
+
 fn simple_subquery(child: &Query<'_>) -> bool {
     child.limit.is_none() && child.grouping.is_none() && child.having.is_empty()
         && child.lock.is_none() && child.set.is_none()
@@ -724,10 +746,7 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
             Predicate::Exists { query: Expr::Subquery { index: 0, .. }, negated } => {
                 // A plain EXISTS never evaluates its target list. An aggregate
                 // could change the number of rows even without GROUP BY.
-                if !child.projection.iter().all(|c| matches!(c.expression,
-                    Expr::Column(_) | Expr::OuterColumn { .. } | Expr::Null
-                    | Expr::Boolean(_) | Expr::SignedInteger { .. }
-                    | Expr::UnsignedInteger { .. } | Expr::Literal(_))) {
+                if !simple_exists_projection(&child) {
                     return Err(Unsupported);
                 }
                 SubqueryTest::Exists { negated }
