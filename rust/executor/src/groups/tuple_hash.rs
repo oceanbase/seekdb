@@ -30,6 +30,9 @@ fn field_hash(value: &ScalarValue, ty: Oid) -> Result<u32, Error> {
     if let Ok(Some(n)) = value.as_i64() {
         return Ok(integer_hash(n));
     }
+    if let Ok(Some(number)) = value.as_decimal() {
+        return Ok(hash_bytes_extended(super::decimal_key(number).as_bytes(), 0) as u32);
+    }
     let bytes = value.as_bytes()?.ok_or(Error::InvalidRow)?;
     if matches!(ty, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY) {
         let array = Array::parse(

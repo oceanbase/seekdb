@@ -121,7 +121,7 @@ pub struct GroupingSet {
 /// Integer arrays are canonicalized on input, including bounds and NULLs.
 pub fn hashable_group_column(ty: &SqlType) -> bool {
     use sql_types::Oid;
-    ty.is_signed_integer() || matches!(ty.builtin(), Some(Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY))
+    ty.is_signed_integer() || ty.is_decimal() || matches!(ty.builtin(), Some(Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY))
         || (ty.builtin() == Some(Oid::TEXT)
         && ty.text_collation() == Some(charset::TextCollation::C))
 }

@@ -592,6 +592,19 @@ impl Group {
     }
 }
 
+// Equality ignores display scale. Retain scale on the tuple itself for
+// output, including for the first representative of a distinct key.
+fn decimal_key(value: &Decimal) -> String {
+    if value.is_zero() {
+        return "0".to_owned();
+    }
+    let mut text = value.to_sql_text();
+    if text.contains('.') {
+        text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());
+    }
+    text
+}
+
 /// Each component is self-delimiting. NULL belongs to one group and is
 /// distinct from both an empty string and a zero integer.
 fn tuple_key(key: &mut Vec<u8>, keys: &[SortKey], row: &[ScalarValue]) -> Result<(), Error> {
@@ -603,6 +616,11 @@ fn tuple_key(key: &mut Vec<u8>, keys: &[SortKey], row: &[ScalarValue]) -> Result
         } else if let Ok(Some(n)) = value.as_i64() {
             key.push(1);
             key.extend_from_slice(&n.to_ne_bytes());
+        } else if let Ok(Some(number)) = value.as_decimal() {
+            let bytes = decimal_key(number);
+            key.push(3);
+            key.extend_from_slice(&bytes.len().to_ne_bytes());
+            key.extend_from_slice(bytes.as_bytes());
         } else {
             let bytes = value.as_bytes().map_err(Error::from)?.ok_or(Error::InvalidRow)?;
             key.push(2);
