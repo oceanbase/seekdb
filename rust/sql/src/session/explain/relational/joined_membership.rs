@@ -19,6 +19,7 @@ use plan::{JoinMethod, JoinOutput};
 
 pub(in crate::session::explain) struct Labels {
     parent: Range,
+    joined_outer: bool,
     sources: Vec<Range>,
     key: String,
     qualified: String,
@@ -136,9 +137,6 @@ impl Labels {
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
-        let [parent] = q.relations.as_slice() else {
-            return None;
-        };
         let [child] = q.subqueries.as_slice() else {
             return None;
         };
@@ -154,19 +152,19 @@ impl Labels {
         else {
             return None;
         };
-        if verbose
-            || !matches!(child.relations.len(), 2 | 3)
-            || codegen::key_comparison(*operator) != Some(query::Comparison::Ne)
-        {
+        let (parent, joined, joined_outer) =
+            match (q.relations.as_slice(), child.relations.as_slice()) {
+                ([single], pairs @ [_, _, ..]) if pairs.len() <= 3 => (single, pairs, false),
+                (pairs @ [_, _], [single]) if child.filter.is_empty() => (single, pairs, true),
+                _ => return None,
+            };
+        if verbose || codegen::key_comparison(*operator) != Some(query::Comparison::Ne) {
             return None;
         }
         Some(Self {
             parent: Range::new(parent)?,
-            sources: child
-                .relations
-                .iter()
-                .map(Range::new)
-                .collect::<Option<_>>()?,
+            joined_outer,
+            sources: joined.iter().map(Range::new).collect::<Option<_>>()?,
             key: resolver.plan_term(None, q, left, false).ok()?,
             qualified: resolver.plan_term(None, q, left, true).ok()?,
             projected: resolver
@@ -175,6 +173,9 @@ impl Labels {
         })
     }
     pub(super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        if self.joined_outer {
+            return self.render_outer(access, node);
+        }
         let mut lines = vec![];
         let (plan, pad) = match node {
             Node::Join {
@@ -230,6 +231,93 @@ impl Labels {
             return None;
         };
         merge(&mut lines, access, &self.sources, input, pad)?;
+        Some(lines)
+    }
+}
+
+impl Labels {
+    fn render_outer(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let [a, b] = self.sources.as_slice() else {
+            return None;
+        };
+        let (join, probe) = match node {
+            Node::SubqueryFilter {
+                outer,
+                inner: Inner::Table(table),
+                test:
+                    SubqueryTest::Quantified {
+                        membership: Some(_),
+                        any: false,
+                        ..
+                    },
+                predicates,
+            } if predicates.is_empty() => (&**outer, Some(table)),
+            _ => (node, None),
+        };
+        let Node::Join {
+            outer,
+            inner: Inner::Table(rhs),
+            method: JoinMethod::Merge { keys },
+            condition,
+        } = join
+        else {
+            return None;
+        };
+        if !matches!(condition.output, JoinOutput::PreserveLeft { .. }) {
+            return None;
+        }
+        let [(l, r)] = keys.as_slice() else {
+            return None;
+        };
+        let (scan, anti) = match (&**outer, probe) {
+            (
+                Node::Join {
+                    outer,
+                    inner: Inner::Table(table),
+                    method: JoinMethod::Hash { .. },
+                    condition,
+                },
+                None,
+            ) if condition.output == JoinOutput::Anti => (base(outer)?, Some(table)),
+            (scan, Some(_)) => (base(scan)?, None),
+            _ => return None,
+        };
+        let left = column(a, access, scan, l.0)?;
+        let right = column(b, access, rhs, r.0)?;
+        let mut lines = vec![
+            "Merge Left Join".into(),
+            format!("  Merge Cond: ({left} = {right})"),
+        ];
+        let left_scan = a.scan(access, scan, false)?;
+        if let Some(table) = anti {
+            sorted(&mut lines, "  ", &left, "Hash Anti Join");
+            lines.extend([
+                format!(
+                    "              Hash Cond: ({} = {})",
+                    self.qualified, self.projected
+                ),
+                format!("              ->  {left_scan}"),
+                "              ->  Hash".into(),
+                format!(
+                    "                    ->  {}",
+                    self.parent.scan(access, table, false)?
+                ),
+            ]);
+        } else {
+            lines.push(format!(
+                "  Filter: (NOT (ANY ({} = (hashed SubPlan any_1).col1)))",
+                self.qualified
+            ));
+            sorted(&mut lines, "  ", &left, &left_scan);
+        }
+        sorted(&mut lines, "  ", &right, &b.scan(access, rhs, false)?);
+        if let Some(table) = probe {
+            lines.push("  SubPlan any_1".into());
+            lines.push(format!(
+                "    ->  {}",
+                self.parent.scan(access, table, false)?
+            ));
+        }
         Some(lines)
     }
 }

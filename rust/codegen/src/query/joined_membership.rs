@@ -213,3 +213,99 @@ pub(super) fn required<C: PlanCatalog>(
         ordered: expanded && selected == lhs,
     })
 }
+
+/// A WHERE probe on the preserved input can run before a left join.
+/// A key from the other input must see the null-extended rows, even
+/// when both underlying columns have NOT NULL constraints.
+pub(super) fn restrict_preserved<C: PlanCatalog>(
+    catalog: &C,
+    mut root: Node<C::Table, C::Index>,
+    slots: &[Vec<u64>],
+    logical: &optimizer::SubqueryTest,
+) -> Result<Node<C::Table, C::Index>, C::Error> {
+    use executor::plan::{JoinCondition, SubqueryTest};
+    use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
+    let [first, _] = slots else { return Ok(root) };
+    let Node::SubqueryFilter {
+        outer,
+        inner: Inner::Table(table),
+        test:
+            SubqueryTest::Quantified {
+                membership: Some((left, right)),
+                any: false,
+                ..
+            },
+        ..
+    } = &mut root
+    else {
+        return Ok(root);
+    };
+    if merge_keys(outer).is_none() || !catalog.join_methods().hash || left.0 >= first.len() {
+        return Ok(root);
+    }
+    let Node::Join {
+        outer: scan,
+        condition,
+        ..
+    } = &**outer
+    else {
+        unreachable!()
+    };
+    let Node::Scan { table: base, .. } = &**scan else {
+        return Ok(root);
+    };
+    if !matches!(condition.output, JoinOutput::PreserveLeft { .. })
+        || !catalog.required_input(base, left.0)?
+        || !catalog.required_input(table, right.0)?
+    {
+        return Ok(root);
+    }
+    let optimizer::SubqueryTest::Quantified {
+        left: l, right: r, ..
+    } = logical
+    else {
+        return Ok(root);
+    };
+    let (Some(lhs), Some(rhs)) = (l.sql_type(), r.sql_type()) else {
+        return Ok(root);
+    };
+    let equality = PhysicalExpr::try_new(
+        Kind::NativeCompare(
+            scalar::Comparison::Eq,
+            None,
+            PhysicalExpr::input(*left, lhs),
+            PhysicalExpr::input(InputSlot(first.len() + right.0), rhs),
+        ),
+        sql_types::Oid::BOOL.sql_type(),
+    )
+    .map_err(|_| Unsupported)?;
+    let method = JoinMethod::Hash {
+        outer: vec![*left],
+        inner: *right,
+    };
+    let Node::SubqueryFilter {
+        mut outer, inner, ..
+    } = root
+    else {
+        unreachable!()
+    };
+    let Node::Join { outer: scan, .. } = &mut *outer else {
+        unreachable!()
+    };
+    let source = std::mem::replace(scan, Box::new(Node::OneRow));
+    **scan = Node::Join {
+        outer: source,
+        inner,
+        method,
+        condition: JoinCondition {
+            reuse: InnerReuse::Scan,
+            on_probes: vec![],
+            lateral: false,
+            parent_width: 0,
+            predicates: vec![equality],
+            output: JoinOutput::Anti,
+            left_nulls: None,
+        },
+    };
+    Ok(*outer)
+}

@@ -1,0 +1,47 @@
+QUERY PLAN
+Merge Left Join
+  Merge Cond: (a.k = b.v)
+  ->  Sort
+        Sort Key: a.k
+        ->  Hash Anti Join
+              Hash Cond: (a.k = excluded.z)
+              ->  Seq Scan on base a
+              ->  Hash
+                    ->  Seq Scan on excluded
+  ->  Sort
+        Sort Key: b.v
+        ->  Seq Scan on matches b
+k	x	v	y
+2	1	2	2
+2	1	2	4
+2	3	2	2
+2	3	2	4
+3	4	NULL	NULL
+QUERY PLAN
+Merge Left Join
+  Merge Cond: (a.k = b.v)
+  Filter: (NOT (ANY (b.v = (hashed SubPlan any_1).col1)))
+  ->  Sort
+        Sort Key: a.k
+        ->  Seq Scan on base a
+  ->  Sort
+        Sort Key: b.v
+        ->  Seq Scan on matches b
+  SubPlan any_1
+    ->  Seq Scan on excluded
+k	x	v	y
+2	1	2	2
+2	1	2	4
+2	3	2	2
+2	3	2	4
+k	x	v	y
+2	3	2	2
+2	3	2	4
+k	x	v	y
+1	1	1	5
+2	1	2	2
+2	1	2	4
+2	3	2	2
+2	3	2	4
+3	4	NULL	NULL
+4	4	NULL	NULL

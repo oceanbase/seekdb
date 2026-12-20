@@ -1225,6 +1225,9 @@ fn generate_input<'sql, C: PlanCatalog>(
         }
         LogicalPlan::SubqueryFilter { outer, inner, predicates, test, negated } => {
             let merge = joined_membership::prefer_merge(catalog, &inner)?;
+            let merge_outer = !negated && predicates.is_empty()
+                && matches!(&*test, optimizer::SubqueryTest::Quantified { any: false, .. })
+                && joined_membership::prefer_merge(catalog, &outer)?;
             let mut parameters = Default::default();
             let mut outer = *outer;
             let target = take_lock(&mut outer);
@@ -1278,6 +1281,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                 ).map_err(|_| Unsupported)?;
                 *any = !*any;
             }
+            let logical = test;
             let test = physical;
             let root = if let Some(method) = anti {
                 let executor::plan::SubqueryTest::Quantified {comparison,..}=test else {return Err(Unsupported.into())};
@@ -1293,9 +1297,12 @@ fn generate_input<'sql, C: PlanCatalog>(
                     },
                 }
             } else {
-                PhysicalNode::SubqueryFilter {
+                let filter = PhysicalNode::SubqueryFilter {
                     outer: Box::new(outer), inner: inner.source, predicates, test,
-                }
+                };
+                if merge_outer {
+                    joined_membership::restrict_preserved(catalog, filter, &slots, &logical)?
+                } else { filter }
             };
             let mut plan = lower::project_query(spec, lowering, root, limit)?;
             plan.parameter_types.extend(parameters);
