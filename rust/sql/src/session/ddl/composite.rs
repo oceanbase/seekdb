@@ -148,6 +148,17 @@ impl Session {
                 }
                 Ok(changes)
             },
+            |ty, sql| {
+                let snapshot = self.instance.engine().catalog_snapshot(ddl.storage().transaction())?;
+                let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                let syntax = crate::statement::parse_stored_expression(sql, self.compile_settings())?;
+                self.bind_domain_predicate(name, resolver, ty, syntax.root()).map_err(|error| {
+                    match error.downcast::<sql_error::LocatedDiagnostic>() {
+                        Ok(located) => located.diagnostic.into(),
+                        Err(error) => error,
+                    }
+                })
+            },
             |table| {
                 use crate::ddl::alter::{AlterTable, AlterTableCmd};
                 let target = TableReference {

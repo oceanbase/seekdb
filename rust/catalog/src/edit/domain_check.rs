@@ -32,6 +32,41 @@ pub struct DomainValidation {
 }
 
 impl CatalogEdit<'_> {
+    /// Capture the predicate before the old attribute types disappear.
+    pub fn domain_checks_for_fields(
+        &self, relation: Oid, fields: impl Iterator<Item = i64>,
+    ) -> Result<Vec<(StoredCheck, sql_types::SqlType)>, Error> {
+        let read = self.writer().read;
+        let mut checks = Vec::new();
+        let mut seen = BTreeSet::new();
+        for field in fields {
+            for dep in read.incoming(ObjectAddress::column(relation, field)?)? {
+                if dep.classid != Constraint::DEF.oid || !seen.insert(dep.objid) { continue; }
+                let row = read.require::<Constraint>(dep.objid)?;
+                if row.contypid == Oid::INVALID || row.contype != "c" { continue; }
+                let (expr, refs) = read.domain_check_definition(&row)?;
+                let resolver = read.resolver();
+                let sql = resolver.render_domain_check(&expr, false)?;
+                let ty = resolver.domain_type(row.contypid)?.ok_or(Error::InvalidCatalog)?;
+                checks.push((StoredCheck { row, refs, sql }, ty));
+            }
+        }
+        Ok(checks)
+    }
+
+    pub fn replace_domain_check(&self, stored: StoredCheck, expression: query::Expr) -> Result<(), Error> {
+        let w = self.writer();
+        let mut next = stored.row.clone();
+        let resolver = w.read.resolver();
+        let ty = resolver.domain_type(next.contypid)?.ok_or(Error::InvalidCatalog)?;
+        let (bytes, refs) = query::codec::encode_domain_check(expression, ty.base_type().clone(), &resolver)
+            .map_err(|_| Error::UnsupportedConstraint)?;
+        if refs != stored.refs { return Err(Error::UnsupportedConstraint); }
+        next.conbin = Some(String::from_utf8(bytes).map_err(|_| Error::InvalidCatalog)?);
+        w.change(Some(&stored.row), Some(&next))?;
+        w.invalidate_domain_users(next.contypid)
+    }
+
     pub(super) fn insert_domain_check(
         &self,
         domain: &TypeDefinition,

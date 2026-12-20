@@ -234,6 +234,22 @@ impl Session {
         if !check.enforced || check.no_inherit || check.duplicate_enforcement.is_some() {
             return Err(sql_error::unsupported());
         }
+        let expression = self.bind_domain_predicate(name, resolver, ty, check.expression)?;
+        Ok(catalog::DomainCheck {
+            name: check
+                .name
+                .map(std::str::from_utf8)
+                .transpose()?
+                .map(str::to_owned),
+            expression: Some(expression),
+            validated: !check.not_valid,
+        })
+    }
+
+    pub(super) fn bind_domain_predicate(
+        &self, name: TableName<'_>, resolver: Resolver<'_, '_>, ty: &sql_types::SqlType,
+        expression: &parser::Node,
+    ) -> error::Result<query::Expr> {
         let scope = catalog_types::Table {
             id: catalog::Oid::INVALID,
             schema: name.schema.as_bytes().to_vec(),
@@ -250,21 +266,6 @@ impl Session {
             }],
         };
 
-        let expression = self.bind_row_expression(
-            name,
-            resolver,
-            scope,
-            check.expression,
-            ddl::ExpressionUse::Check,
-        )?;
-        Ok(catalog::DomainCheck {
-            name: check
-                .name
-                .map(std::str::from_utf8)
-                .transpose()?
-                .map(str::to_owned),
-            expression: Some(expression),
-            validated: !check.not_valid,
-        })
+        self.bind_row_expression(name, resolver, scope, expression, ddl::ExpressionUse::Check)
     }
 }
