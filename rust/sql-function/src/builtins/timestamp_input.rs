@@ -119,10 +119,12 @@ fn parse(
     default: Option<&dyn TimestampTimeZone>,
     services: Option<&dyn ExecutionServices>,
 ) -> Result<i64, Error> {
-    if let Some(value) = Temporal::parse_timestamp_infinity(raw.as_bytes()) {
+    // Parse separators permissively while reporting the complete input.
+    let literal = super::cast::temporal_fields(raw);
+    if let Some(value) = Temporal::parse_timestamp_infinity(literal.as_bytes()) {
         return Ok(value);
     }
-    if raw.eq_ignore_ascii_case("epoch") {
+    if literal.eq_ignore_ascii_case("epoch") {
         return Ok(-timestamp::UNIX_OFFSET);
     }
     let invalid = || super::clock::datetime_error(target, raw, Error::InvalidTemporal);
@@ -133,7 +135,7 @@ fn parse(
             format!(r#"timestamp out of range: "{raw}""#),
         )
     };
-    let mut fields = raw.split_ascii_whitespace().collect::<Vec<_>>();
+    let mut fields = literal.split_ascii_whitespace().collect::<Vec<_>>();
     let era = fields
         .last()
         .copied()

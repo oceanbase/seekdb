@@ -1001,11 +1001,11 @@ fn convert_representation(
                 ).map(ScalarValue::bigint);
             }
             let literal = render(context, view, source)?;
-            let literal = temporal_fields(&literal);
             if target != Oid::DATE {
-                return super::timestamp_input::read(literal, result, context.map(|ctx| ctx.services))
+                return super::timestamp_input::read(&literal, result, context.map(|ctx| ctx.services))
                     .map(ScalarValue::bigint);
             }
+            let literal = temporal_fields(&literal);
             if let Some(ctx) = context {
                 if let Some(n) = super::clock::relative_time(literal, target, ctx.services)? {
                     return Ok(ScalarValue::bigint(n));
