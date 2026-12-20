@@ -56,6 +56,18 @@ impl Resolver<'_, '_> {
         self.reader.verify_dependencies()
     }
 
+    /// Estimate groups for a simple column, including one group for NULLs.
+    pub fn estimated_groups(self, relation: Oid, column: u64) -> Result<Option<f32>> {
+        let Some(attr) = self.reader.attributes(relation)?.into_iter()
+            .find(|a| a._id as u64 == column && a.attisdropped == 0) else { return Ok(None) };
+        let Some(stats) = self.reader.get::<Statistic>(attr._key)? else { return Ok(None) };
+        let Some(rows) = self.estimated_rows(relation)? else { return Ok(None) };
+        let distinct = stats.stadistinct.value();
+        let groups = if distinct < 0.0 { -distinct * rows } else { distinct };
+        let null_group = if stats.stanullfrac.value() > 0.0 { 1.0 } else { 0.0 };
+        Ok(Some((groups + null_group).min(rows).round()))
+    }
+
     pub fn estimated_rows(self, relation: Oid) -> Result<Option<f32>> {
         Ok(self.reader.get::<Class>(relation)?.map(|c| c.reltuples.value()).filter(|n| *n >= 0.0))
     }

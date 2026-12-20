@@ -252,6 +252,13 @@ impl Reader<'_> {
                 ensure(edges.remove(&dependency))?;
             }
         }
+        for stats in self.all::<Statistic>()? {
+            let attr = self.require::<Attribute>(stats._key)?;
+            ensure(attr.attrelid == stats.starelid && attr.attnum == stats.staattnum
+                && attr.attisdropped == 0 && stats.stainherit == 0
+                && (0.0..=1.0).contains(&stats.stanullfrac.value())
+                && stats.stadistinct.value() >= -1.0 && stats.stawidth >= 0)?;
+        }
         for data in self.all::<StatisticsData>()? {
             data.validate(self)?;
         }

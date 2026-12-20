@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TABLE observed(k int, v int, label text);
+INSERT INTO observed VALUES (3,2,'cc'),(1,2,'aa'),(2,2,'bb'),(4,NULL,'dd');
+ANALYZE observed (k,v);
+SELECT attname,null_frac,avg_width,n_distinct,most_common_vals::text,most_common_freqs::text,histogram_bounds::text
+FROM pg_stats WHERE tablename='observed' ORDER BY attname;
+ANALYZE observed (label);
+SELECT staattnum,stakind1,stavalues1::text FROM pg_statistic
+WHERE starelid='observed'::regclass ORDER BY staattnum;
+ALTER TABLE observed DROP COLUMN v;
+ALTER TABLE observed ALTER COLUMN k TYPE bigint;
+SELECT attname,histogram_bounds::text FROM pg_stats WHERE tablename='observed';
+DROP TABLE observed;
+SELECT count(*) AS remaining FROM pg_stats WHERE tablename='observed';

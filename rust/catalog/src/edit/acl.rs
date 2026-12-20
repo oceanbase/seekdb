@@ -267,9 +267,9 @@ impl Reader<'_> {
         {
             return Ok(class.all_privileges());
         }
-        // Extended statistics can contain values sampled from private tables.
+        // Statistics can contain values sampled from private tables.
         let public = if class.oid < Oid(FIRST)
-            && ![Role::DEF.oid, StatisticsData::DEF.oid].contains(&class.oid) {
+            && ![Role::DEF.oid, Statistic::DEF.oid, StatisticsData::DEF.oid].contains(&class.oid) {
             Privileges::SELECT
         } else {
             Privileges::default()

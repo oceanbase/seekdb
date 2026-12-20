@@ -1261,6 +1261,9 @@ impl Writer<'_> {
                     self.remove(&self.read.require::<IndexEntry>(oid)?)?;
                 }
                 for attr in self.read.all_attributes(oid)? {
+                    if let Some(stats) = self.read.get::<Statistic>(attr._key)? {
+                        self.remove(&stats)?;
+                    }
                     self.remove_column_acl(&attr)?;
                     self.remove(&attr)?;
                 }

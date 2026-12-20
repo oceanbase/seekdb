@@ -126,6 +126,7 @@ impl SqlType {
                 | Oid::VARCHAR
                 | Oid::CHAR
                 | Oid::ANY
+                | Oid::ANYARRAY
                 | Oid::UNKNOWN
                 | Oid::PG_NODE_TREE
                 | Oid::INT2_VECTOR

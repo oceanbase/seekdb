@@ -282,6 +282,13 @@ impl CatalogEdit<'_> {
         {
             let old = previous.get(i);
             let a = Attribute::table_column(class, i + 1, column, old)?;
+            if old.is_some_and(|prev| prev.attisdropped == 0 && (a.attisdropped != 0
+                || (prev.atttypid, prev.atttypmod, prev.attcollation)
+                    != (a.atttypid, a.atttypmod, a.attcollation))) {
+                if let Some(stats) = writer.read.get::<Statistic>(a._key)? {
+                    writer.remove(&stats)?;
+                }
+            }
             if a.attisdropped == 0
                 && old.is_some_and(|prev| {
                     (prev.atttypid, prev.atttypmod, prev.attcollation)

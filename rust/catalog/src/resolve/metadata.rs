@@ -339,8 +339,37 @@ impl Resolver<'_, '_> {
         if view == Locks {
             return self.lock_rows();
         }
-        // No column histograms are published to the catalog yet.
-        if view == Stats { return Ok(rows); }
+        if view == Stats {
+            use sql_types::postgres::acl::Privileges;
+            for stats in reader.all::<Statistic>()? {
+                let class = reader.require::<Class>(stats.starelid)?;
+                let attr = reader.require::<Attribute>(stats._key)?;
+                if attr.attisdropped != 0 || self.has_column_privilege(class.oid,
+                    Some(crate::AttributeColumn::Number(attr.attnum as i16)), role,
+                    Privileges::SELECT, Default::default())? != Some(true) {
+                    continue;
+                }
+                if class.relrowsecurity != 0 && !reader.superuser(role)?
+                    && (class.relforcerowsecurity != 0 || !reader.role_privilege(role, class.relowner, "USAGE")?) {
+                    continue;
+                }
+                let namespace = reader.require::<Namespace>(class.relnamespace)?;
+                let (common, frequencies, histogram) = match stats.stakind1 {
+                    1 => (stats.stavalues1, stats.stanumbers1, stats.stavalues2),
+                    2 => (None, None, stats.stavalues1),
+                    _ => (None, None, None),
+                };
+                rows.push(vec![
+                    text(namespace.nspname), text(class.relname), text(attr.attname),
+                    ScalarValue::boolean(stats.stainherit != 0), ScalarValue::float(stats.stanullfrac.value()),
+                    ScalarValue::bigint(stats.stawidth), ScalarValue::float(stats.stadistinct.value()),
+                    common.map_or(ScalarValue::NULL, text), frequencies.map_or(ScalarValue::NULL, text),
+                    histogram.map_or(ScalarValue::NULL, text), ScalarValue::NULL, ScalarValue::NULL,
+                    ScalarValue::NULL, ScalarValue::NULL,
+                ]);
+            }
+            return Ok(rows);
+        }
         if view == UserMappings {
             for mapping in reader.all::<UserMapping>()? {
                 let server = reader.require::<ForeignServer>(mapping.umserver)?;

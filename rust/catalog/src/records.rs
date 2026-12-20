@@ -216,6 +216,8 @@ macro_rules! field_type {
     (OptionalInt2Vector) => {
         Some(Oid::INT2_VECTOR)
     };
+    (OptionalFloat4Array) => { Some(Oid::FLOAT4_ARRAY) };
+    (OptionalAnyArray) => { Some(Oid::ANYARRAY) };
     (OptionalArray) => {
         Some(Oid::TEXT_ARRAY)
     };
@@ -248,6 +250,8 @@ macro_rules! stored {
     (OptionalOidArray) => { Option<String> };
     (OptionalInt2Array) => { Option<String> };
     (OptionalInt2Vector) => { Option<String> };
+    (OptionalFloat4Array) => { Option<String> };
+    (OptionalAnyArray) => { Option<String> };
     (OptionalArray) => { Option<String> };
     (Acl) => { Option<String> };
     (OptionalNode) => { Option<String> };
@@ -679,6 +683,17 @@ relations! {
     }
     primary 3257 pg_policy_oid_index (oid);
     index 3258 pg_policy_polrelid_polname_index (polrelid, polname) true;
+
+    table Statistic pg_statistic 2619 false {
+        _key: HiddenInt, starelid: OID, staattnum: INT2, stainherit: BOOL,
+        stanullfrac: FLOAT4, stawidth: INT4, stadistinct: FLOAT4,
+        stakind1: INT2, stakind2: INT2, stakind3: INT2, stakind4: INT2, stakind5: INT2,
+        staop1: OID, staop2: OID, staop3: OID, staop4: OID, staop5: OID,
+        stacoll1: OID, stacoll2: OID, stacoll3: OID, stacoll4: OID, stacoll5: OID,
+        stanumbers1: OptionalFloat4Array, stanumbers2: OptionalFloat4Array, stanumbers3: OptionalFloat4Array, stanumbers4: OptionalFloat4Array, stanumbers5: OptionalFloat4Array,
+        stavalues1: OptionalAnyArray, stavalues2: OptionalAnyArray, stavalues3: OptionalAnyArray, stavalues4: OptionalAnyArray, stavalues5: OptionalAnyArray,
+    }
+    primary 2696 pg_statistic_relid_att_inh_index (starelid, staattnum, stainherit);
 
     table Statistics pg_statistic_ext 3381 false {
         oid: OID, stxrelid: OID, stxname: NAME, stxnamespace: OID,

@@ -21,6 +21,7 @@ use values::ScalarValue;
 
 pub struct StatisticsSample {
     relation: crate::Relation,
+    attributes: Vec<Attribute>,
     definitions: Vec<Statistics>,
     indexes: Vec<Oid>,
     capacity: usize,
@@ -100,13 +101,23 @@ impl CatalogEdit<'_> {
                 }
             }
         }
-        if definitions.is_empty() && indexes.is_empty() {
+        let attributes: Vec<_> = read.attributes(edit.table().oid)?.into_iter()
+            .filter(|a| a.attisdropped == 0 && a._virtual == 0 && a.attstattarget != Some(0))
+            .filter(|a| columns.is_empty() || columns.contains(&a.attname.as_str()))
+            .filter(|a| matches!(a.atttypid, Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::FLOAT4
+                | Oid::FLOAT8 | Oid::TEXT | Oid::VARCHAR | Oid::BOOL | Oid::NUMERIC))
+            .collect();
+        for attr in &attributes {
+            target = target.max(attr.attstattarget.unwrap_or(100));
+        }
+        if definitions.is_empty() && indexes.is_empty() && attributes.is_empty() {
             return Ok(None);
         }
         let relation = read.cached_relation(&edit.before, || read.open(&edit.before))?;
         let capacity = 300 * target as usize;
         Ok(Some(StatisticsSample {
             relation,
+            attributes,
             definitions,
             indexes,
             capacity,
@@ -143,6 +154,25 @@ impl CatalogEdit<'_> {
         }
         if sample.rows.is_empty() {
             return Ok(0);
+        }
+        let columns = sample.relation.codec().columns();
+        let mut changed = None;
+        for attr in &sample.attributes {
+            let slot = columns.iter().position(|col| col.id == attr._id as u64)
+                .ok_or(Error::InvalidCatalog)?;
+            let mut dim = Dimension::new(attr.attnum as i16, columns[slot].column_type.sql_type.clone());
+            for row in &sample.rows {
+                dim.push(&row[slot])?;
+            }
+            let data = dim.column_stats(w.read, attr, sample.count, &sample.rows, slot)?;
+            let prior = w.read.get::<Statistic>(data._key)?;
+            if prior.as_ref() != Some(&data) {
+                w.change(prior.as_ref(), Some(&data))?;
+                changed = Some(attr.attrelid);
+            }
+        }
+        if let Some(oid) = changed {
+            w.invalidate_relation(oid)?;
         }
         for definition in &sample.definitions {
             let data = definition.analyze(w.read, &sample, notice)?;
