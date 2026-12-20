@@ -39,6 +39,7 @@ enum Source {
         left: Range,
         right: Range,
         terms: [String; 2],
+        inner_key: String,
     },
 }
 
@@ -182,9 +183,14 @@ impl Labels {
             }
             [source] => Source::Table(Range::new(source)?),
             [left, right] => {
+                let predicates = match q.sources.single_root()? {
+                    query::Source::Join { kind: query::JoinKind::Inner, conditions, .. }
+                        if !conditions.is_empty() => conditions.as_slice(),
+                    _ => q.filter.as_slice(),
+                };
                 let [query::Predicate::Compare {
                     left: a, right: b, ..
-                }] = q.filter.as_slice()
+                }] = predicates
                 else {
                     return None;
                 };
@@ -197,6 +203,7 @@ impl Labels {
                     left: Range::new(left)?,
                     right: Range::new(right)?,
                     terms: [label(terms[0])?, label(terms[1])?],
+                    inner_key: resolver.plan_term(None, q, terms[1], false).ok()?,
                 }
             }
             _ => return None,
@@ -320,6 +327,11 @@ impl Labels {
 
         loop {
             match node {
+                Node::Limit { input, .. } if layers.is_empty() => {
+                    push(&mut lines, depth, "Limit".into());
+                    depth += 1;
+                    node = input;
+                }
                 Node::Projection { input, .. } => {
                     projected |= layers.is_empty();
                     node = input;
@@ -593,8 +605,51 @@ impl Labels {
             Source::Table(range) => {
                 push(&mut lines, depth, range.path(access, node, self.verbose)?)
             }
-            Source::Pair { left, right, terms } => {
-                use executor::plan::{Inner, JoinMethod, JoinOutput};
+            Source::Pair { left, right, terms, inner_key } => {
+                use executor::plan::{IndexSearch, Inner, JoinMethod, JoinOutput, ScanAccess};
+                if let Node::Join { outer, inner: Inner::Query(rhs), method, condition: join } = node {
+                    if self.verbose || join.predicates.len() != 1 || join.output != JoinOutput::Matches
+                        || join.left_nulls.is_some() || !join.exists.is_empty() {
+                        return None;
+                    }
+                    let lhs = left.path(access, outer, false)?;
+                    let equality = format!("({} = {})", terms[0], terms[1]);
+                    match method {
+                        JoinMethod::NestedLoop { probe: None } if join.lateral && matches!(
+                            &rhs.root, Node::Scan { access: ScanAccess::Secondary {
+                                key: IndexSearch::Outer { covered: true, .. }, .. }, .. }) => {
+                            push(&mut lines, depth, "Nested Loop".into());
+                            push(&mut lines, depth + 1, lhs);
+                            push(&mut lines, depth + 1, right.path(access, &rhs.root, false)?);
+                            attr(&mut lines, depth + 1, "Index Cond", &format!("({inner_key} = {})", terms[0]));
+                        }
+                        JoinMethod::Hash { outer: keys, .. } if keys.len() == 1 => {
+                            let (scan, filters) = match &rhs.root {
+                                Node::Filter { input, predicates } if predicates.len() == self.filters.len() =>
+                                    (&**input, self.filters.as_slice()),
+                                scan => (scan, &[][..]),
+                            };
+                            push(&mut lines, depth, "Hash Join".into());
+                            attr(&mut lines, depth, "Hash Cond", &equality);
+                            push(&mut lines, depth + 1, lhs);
+                            push(&mut lines, depth + 1, "Hash".into());
+                            push(&mut lines, depth + 2, right.path(access, scan, false)?);
+                            if !filters.is_empty() {
+                                attr(&mut lines, depth + 2, "Filter", &condition(filters));
+                            }
+                        }
+                        JoinMethod::Merge { keys } if keys.len() == 1 && matches!(&rhs.root,
+                            Node::Scan { access: ScanAccess::Secondary { key: IndexSearch::Tuple(_), .. }, .. }) => {
+                            push(&mut lines, depth, "Merge Join".into());
+                            attr(&mut lines, depth, "Merge Cond", &equality);
+                            push(&mut lines, depth + 1, lhs);
+                            render_sort(&mut lines, depth + 1, &terms[1..], 0, None);
+                            push(&mut lines, depth + 2, right.path(access, &rhs.root, false)?);
+                        }
+                        _ => return None,
+                    }
+                    return Some(lines);
+                }
                 let Node::Join {
                     outer,
                     inner: Inner::Table(rhs),

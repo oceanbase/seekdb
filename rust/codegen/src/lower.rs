@@ -61,6 +61,7 @@ pub(super) struct ProjectionSpec<'sql> {
     pub requested_order: usize,
     /// Positions in the grouping prefix supplied in order by the input.
     pub input_order: Vec<usize>,
+    pub window_presorted: bool,
     pub lock: Option<(Vec<executor::plan::RowMark>, executor::plan::LockPolicy)>,
 }
 
@@ -1112,7 +1113,11 @@ pub(super) fn project_with_probes<'sql, T, I>(
         // The index may deliver more keys than the first window needs.
         // Keep all of them until an actual sort replaces the ordering.
         let mut sorted_by = Vec::<PhysicalSortKey>::new();
-        if window_order && !project_windows {
+        if query.window_presorted {
+            if let Some((_, _, _, _, _, keys, _)) = window_plans.first() {
+                sorted_by.clone_from(keys);
+            }
+        } else if window_order && !project_windows {
             if let Some(keys) = &ordering {
                 for &position in &query.input_order {
                     sorted_by.push(*keys.get(position).ok_or(LoweringError::Unsupported)?);

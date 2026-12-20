@@ -19,6 +19,7 @@ mod reduce;
 mod set_cost;
 mod ordered_union;
 mod window;
+mod window_join;
 mod anti;
 mod parameterized;
 mod parallel;
@@ -312,7 +313,7 @@ fn join_inputs<C: PlanCatalog>(
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
-    join_tree(node, parents, filters, catalog, parameters, 0, &mut Vec::new(), false, false)
+    join_tree(node, parents, filters, catalog, parameters, 0, &mut Vec::new(), false, false, None)
 }
 
 // A subtree keeps the range table's absolute relation indices. Empty
@@ -324,7 +325,7 @@ fn join_tree<C: PlanCatalog>(
     filters: &mut Vec<query::Predicate>,
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
-    base: usize, output_columns: &mut Vec<sql_types::ColumnDesc>, first_row: bool, grouped:bool,
+    base: usize, output_columns: &mut Vec<sql_types::ColumnDesc>, first_row: bool, grouped:bool, mut window: Option<&mut window_join::Request>,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
     if matches!(node, LogicalPlan::OneRow) {
         return Ok((PhysicalNode::OneRow, Vec::new(), Vec::new()));
@@ -389,7 +390,7 @@ fn join_tree<C: PlanCatalog>(
             root = PhysicalNode::Filter { input: Box::new(root), predicates };
         }
         let relation = RelationIndex(slots.len());
-        let lateral = matches!(right, LogicalPlan::Inline { lateral: true, .. })
+        let mut lateral = matches!(right, LogicalPlan::Inline { lateral: true, .. })
             || matches!(&right, LogicalPlan::FunctionScan { probes, .. } if !probes.is_empty());
         if left_nulls.is_some() && (lateral || matches!(right, LogicalPlan::FunctionScan { .. })) {
             return Err(Unsupported.into());
@@ -402,10 +403,10 @@ fn join_tree<C: PlanCatalog>(
         let empty = preserve_left && left_nulls.is_none() && !lateral
             && matches!(conditions.as_slice(), [query::Predicate::Truth(query::Expr::Boolean(false))]);
         let mut subtree = None;
-        let inner = if matches!(right, LogicalPlan::Join { .. }) {
+        let mut inner = if matches!(right, LogicalPlan::Join { .. }) {
             let mut columns = Vec::new();
             let (root, child_slots, child_origins) = join_tree(
-                right, parents, &mut Vec::new(), catalog, parameters, slots.len(), &mut columns, false, false,
+                right, parents, &mut Vec::new(), catalog, parameters, slots.len(), &mut columns, false, false, None,
             )?;
             subtree = Some((child_slots, child_origins));
             Input {
@@ -524,6 +525,13 @@ fn join_tree<C: PlanCatalog>(
             method = conditions.first().and_then(|p| access::record_keys(p, relation, &slots))
                 .filter(|(_, rhs)| rhs.input.0 < inner.slots.len())
                 .map(|(outer, inner)| JoinMethod::RecordHash { outer, inner });
+        }
+        if let Some(request) = window.as_deref_mut() {
+            if let Some((chosen, correlated)) = request.bind(catalog, &mut root, &slots[0], &mut inner, filters)? {
+                method = Some(chosen);
+                index_probe = None;
+                lateral = correlated;
+            }
         }
         let prefix = slots.len();
         if let Some((child_slots, child_origins)) = subtree {
@@ -1097,7 +1105,10 @@ fn generate_input<'sql, C: PlanCatalog>(
                 let startup = (first_row || limit.count == Some(1) && limit.offset == 0)
                     && spec.order.is_empty() && !spec.distinct && spec.group_keys.is_empty()
                     && spec.filter.is_empty() && target.is_none();
-                join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, 0, &mut Vec::new(), startup, !spec.group_keys.is_empty())?
+                let mut window = window_join::request(&node, &spec, limit, catalog)?;
+                let result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, 0, &mut Vec::new(), startup, !spec.group_keys.is_empty(), window.as_mut())?;
+                spec.window_presorted = window.is_some_and(|request| request.ordered);
+                result
             };
             bind_lock(&mut spec, target, &origins, &slots)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
