@@ -408,6 +408,13 @@ impl<'tx> IndexReader for Access<'tx> {
         Ok(Probe::Secondary(read, target.encoding, *id))
     }
 
+    fn index_endpoint(&self, probe: &Probe, bounds: &executor::plan::IndexEndpoint)
+        -> error::Result<Option<i64>> {
+        let Probe::Secondary(index, encoding, _) = probe else { return Err(sql_error::invalid_row()) };
+        Ok(row_store::signed_endpoint(index, *encoding, &bounds.prefix,
+            bounds.lower, bounds.upper, bounds.reverse)?)
+    }
+
     fn tuple_rows<'a>(
         &'a self, base: &'a BaseRead, probe: &'a Probe, key: &executor::plan::TupleSearch,
         check: &'a mut dyn FnMut() -> error::Result<()>,

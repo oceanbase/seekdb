@@ -88,6 +88,44 @@ pub fn signed_range<R: RowRead>(read: &R, lower: i64, upper: i64) -> Result<Inde
     Ok(IndexCursor { rows, encoding: IndexEncoding::Signed })
 }
 
+/// Fetch a single ordered index member without visiting the heap. The
+/// signed encoding stores NULL beyond all 16-byte key/locator pairs. Tuple
+/// columns instead start with a marker (0 for values, 1 for NULL).
+pub fn signed_endpoint<R: RowRead>(
+    read: &R, encoding: IndexEncoding, prefix: &[i64], lower: i64, upper: i64, reverse: bool,
+) -> Result<Option<i64>, Error> {
+    use std::ops::Bound::Excluded;
+    if lower > upper { return Ok(None); }
+    let mut start = Vec::new();
+    match encoding {
+        IndexEncoding::Signed if prefix.is_empty() => {}
+        IndexEncoding::Tuple => {
+            for &n in prefix { row_format::append_key(&mut start, &ScalarValue::bigint(n))?; }
+            start.push(0);
+        }
+        _ => return Err(Error::InvalidRow),
+    }
+    let offset = start.len();
+    let mut end = start.clone();
+    start.extend_from_slice(&key(lower));
+    end.extend_from_slice(&key(upper));
+    let upper = if encoding == IndexEncoding::Signed {
+        end.extend_from_slice(&[255; 8]);
+        Included(end.as_slice())
+    } else {
+        // Exclude the successor of this component, including all suffixes
+        // of the last qualifying key even at INT64_MAX.
+        while end.last() == Some(&255) { end.pop(); }
+        *end.last_mut().ok_or(Error::InvalidRow)? += 1;
+        Excluded(end.as_slice())
+    };
+    let mut rows = read.scan(ScanRange { lower: Included(&start), upper, reverse, limit: 1 })
+        .map_err(Error::Engine)?;
+    let Some(item) = rows.next() else { return Ok(None) };
+    let (bytes, _) = item.map_err(Error::Engine)?;
+    LocatorBitmap::locator(bytes.get(offset..).ok_or(Error::InvalidRow)?).map(Some)
+}
+
 pub fn lookup<R: RowRead>(
     read: &R,
     encoding: IndexEncoding,

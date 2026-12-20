@@ -68,7 +68,16 @@ pub struct TupleSearch {
     pub bitmap: bool,
 }
 
+/// A covering scan projecting one signed key after an equality prefix.
+pub struct IndexEndpoint {
+    pub prefix: Vec<i64>,
+    pub lower: i64,
+    pub upper: i64,
+    pub reverse: bool,
+}
+
 pub enum IndexSearch {
+    Endpoint(IndexEndpoint),
     /// Equality parameter supplied by the current outer join row.
     Outer { slot: InputSlot, position: usize, covered: bool },
     Tuple(TupleSearch),

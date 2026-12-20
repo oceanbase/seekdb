@@ -176,6 +176,11 @@ pub trait IndexReader: ScanReader {
     /// Bind once for the scan or the entire inner side of an index join.
     fn prepare_index(&self, base: &Self::Storage, index: &Self::Index) -> Result<Self::Probe, Self::Error>;
 
+    fn index_endpoint(&self, _probe: &Self::Probe, _bounds: &crate::plan::IndexEndpoint)
+        -> Result<Option<i64>, Self::Error> {
+        Err(Self::invalid_row())
+    }
+
     fn tuple_rows<'a>(
         &'a self, _base: &'a Self::Storage, _probe: &'a Self::Probe, _key: &crate::plan::TupleSearch,
         _check: &'a mut dyn FnMut() -> Result<(), Self::Error>,

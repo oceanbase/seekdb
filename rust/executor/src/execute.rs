@@ -945,6 +945,13 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::MemoryLimit>>(
 ) -> Result<(), E> {
     match node {
         PhysicalNode::Filter { predicates, .. } => {
+            if let [predicate] = predicates.as_slice() {
+                if let scalar::PhysicalExprKind::Constant(value) = predicate.kind() {
+                    if value.truth().map_err(scalar::Error::from)? != scalar::Truth::True {
+                        return run(&mut |_| Ok(None));
+                    }
+                }
+            }
             let predicates = scalar::bind_filter_constants(predicates, params, eval)?;
             open(&mut |child| {
                 run(&mut |max| {
@@ -1184,6 +1191,11 @@ fn scan<R: StatementReader>(
         ScanAccess::Secondary { index, key } => {
             let storage = prepare()?;
             let probe = reader.prepare_index(&storage, index)?;
+            if let IndexSearch::Endpoint(bounds) = key {
+                control.check()?;
+                let mut first = reader.index_endpoint(&probe, bounds)?;
+                return send_rows(Scan(move || Ok(first.take().map(|n| vec![ScalarValue::bigint(n)]))), run);
+            }
             let bound;
             let key = if let IndexSearch::Outer { slot, position, covered } = key {
                 let value = outer.and_then(|row| row.get(slot.0)).ok_or(Error::MissingInput)?;
