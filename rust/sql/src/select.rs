@@ -984,6 +984,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     type Index = C::Index;
     type Error = error::Error;
 
+    fn routine_support(&self, oid: sql_types::Oid) -> error::Result<sql_types::Oid> {
+        Ok(self.resolver.routine_support(oid)?)
+    }
+
     fn user_aggregate(
         &self, oid: sql_types::Oid, inputs: &[sql_types::SqlType], moving: bool,
     ) -> error::Result<std::sync::Arc<executor::plan::Transition>> {

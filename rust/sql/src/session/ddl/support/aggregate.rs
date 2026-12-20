@@ -149,7 +149,12 @@ pub(super) fn bind(
                 legacy = key == b"basetype";
                 star = key == b"star";
                 if !star {
-                    inputs.push(crate::ddl::signature_type(resolver, node)?.oid());
+                    let ty = if crate::ddl::declared_type_oid(resolver, node)? == Some(Oid::ANY) {
+                        Oid::ANY
+                    } else {
+                        crate::ddl::signature_type(resolver, node)?.oid()
+                    };
+                    inputs.push(ty);
                 }
             }
             _ => {}
@@ -234,8 +239,25 @@ pub(super) fn bind(
     } else {
         None
     };
+    let parallel = match option(b"parallel").map(|node| node.as_text()) {
+        None | Some(b"unsafe") => "u",
+        Some(b"safe") => "s",
+        Some(b"restricted") => "r",
+        _ => return Err(invalid("parameter \"parallel\" must be SAFE, RESTRICTED, or UNSAFE").into()),
+    };
+    let support = if let Some(node) = option(b"support") {
+        let callback = support(resolver, node, &[Oid::INTERNAL])?;
+        if callback.result != Oid::INTERNAL {
+            return Err(invalid("support function must return type internal").into());
+        }
+        callback.oid
+    } else {
+        Oid::INVALID
+    };
     Ok(AggregateSpec {
         inputs,
+        support,
+        parallel,
         result,
         normal,
         moving,

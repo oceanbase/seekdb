@@ -33,7 +33,7 @@ fn unsafe_argument(expr: &Expr) -> bool {
         || expr.any_child(unsafe_argument)
 }
 
-fn direction(window: &query::Window) -> Option<Direction> {
+fn direction(window: &query::Window, support: sql_types::Oid) -> Option<Direction> {
     use Direction::*;
     if window
         .arguments
@@ -44,7 +44,7 @@ fn direction(window: &query::Window) -> Option<Direction> {
     }
     match window.function.oid {
         proc::ROW_NUMBER | proc::RANK | proc::DENSE_RANK | proc::NTILE => Some(Increasing),
-        proc::COUNT_ANY | proc::COUNT_STAR => {
+        _ if support == proc::INT8INC_SUPPORT => {
             let frame = &window.frame;
             // Removing a row with a nullable or filtered argument can
             // decrease a count, even when the upper endpoint grows.
@@ -69,25 +69,27 @@ fn direction(window: &query::Window) -> Option<Direction> {
     }
 }
 
-pub(super) fn monotonicity(node: &LogicalPlan<'_>) -> Vec<Option<Direction>> {
+pub(super) fn monotonicity<C: super::PlanCatalog>(
+    node: &LogicalPlan<'_>, catalog: &C,
+) -> Result<Vec<Option<Direction>>, C::Error> {
     let LogicalPlan::Inline {
         input,
         lateral: false,
         ..
     } = node
     else {
-        return vec![];
+        return Ok(vec![]);
     };
     // A LIMIT, DISTINCT, grouping step or set operation changes which
     // rows the enclosing filter is allowed to remove.
     let LogicalPlan::Window { columns, .. } = &**input else {
-        return vec![];
+        return Ok(vec![]);
     };
     columns
         .iter()
         .map(|target| match &target.expression {
-            Expr::Window(w) => direction(w),
-            _ => None,
+            Expr::Window(w) => Ok(direction(w, catalog.routine_support(w.function.oid)?)),
+            _ => Ok(None),
         })
         .collect()
 }

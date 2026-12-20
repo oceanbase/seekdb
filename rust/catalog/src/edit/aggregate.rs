@@ -29,6 +29,8 @@ pub struct TransitionSpec {
 
 pub struct AggregateSpec {
     pub inputs: Vec<Oid>,
+    pub support: Oid,
+    pub parallel: &'static str,
     pub result: Oid,
     pub normal: TransitionSpec,
     pub moving: Option<TransitionSpec>,
@@ -45,6 +47,7 @@ impl Aggregate {
         }
         refs.procedures.extend(
             [
+                proc.prosupport,
                 self.aggtransfn,
                 self.aggfinalfn,
                 self.aggmtransfn,
@@ -66,6 +69,9 @@ impl Aggregate {
 impl CatalogEdit<'_> {
     pub fn stage_aggregate(&self, name: TableName<'_>, spec: AggregateSpec) -> Result<(), Error> {
         check_name(name.table)?;
+        if spec.support != Oid::INVALID && !self.superuser()? {
+            return Err(Error::PermissionDenied("function support"));
+        }
         let w = self.writer();
         let ns = self.creation_namespace(w.read, name.schema)?;
         let signature = crate::records::argument_vector(&spec.inputs);
@@ -81,7 +87,8 @@ impl CatalogEdit<'_> {
             proname: name.table.into(),
             pronamespace: ns.oid,
             proowner: self.actor,
-            proparallel: "u".into(),
+            proparallel: spec.parallel.into(),
+            prosupport: spec.support,
             prosecdef: 0,
             proleakproof: 0,
             proacl: None,

@@ -116,6 +116,9 @@ pub trait PlanCatalog {
     type Index;
     type Error: From<Unsupported> + From<LoweringError>;
 
+    fn routine_support(&self, _oid: sql_types::Oid) -> Result<sql_types::Oid, Self::Error> {
+        Ok(sql_types::Oid::INVALID)
+    }
     fn user_aggregate(
         &self, _oid: sql_types::Oid, _inputs: &[sql_types::SqlType], _moving: bool,
     ) -> Result<std::sync::Arc<executor::plan::Transition>, Self::Error> {
@@ -1250,7 +1253,7 @@ fn generate_input<'sql, C: PlanCatalog>(
         )),
         LogicalPlan::Inline { .. } => {
             ordered_subquery(&mut node, &mut spec);
-            let monotone = window::monotonicity(&node);
+            let monotone = window::monotonicity(&node, catalog)?;
             let order = ordered_union::request(&spec, &node);
             let mut parameters = Default::default();
             let mut child = input(node, &[], &[], &[], catalog, &mut parameters)?;

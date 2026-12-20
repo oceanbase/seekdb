@@ -123,7 +123,7 @@ impl CatalogEdit<'_> {
             proname: name.table.into(),
             pronamespace: ns.oid,
             proowner: self.actor,
-            proparallel: "u".into(),
+            prosupport: Oid::INVALID, proparallel: "u".into(),
             prosecdef: 0,
             proleakproof: 0,
             proacl: None,

@@ -412,6 +412,10 @@ impl Resolver<'_, '_> {
         Ok(self.reader.require::<Proc>(oid)?.proisstrict != 0)
     }
 
+    pub fn routine_support(self, oid: Oid) -> Result<Oid> {
+        Ok(self.reader.require::<Proc>(oid)?.prosupport)
+    }
+
     pub fn routine_parallel_safe(self, oid: Oid) -> Result<bool> {
         Ok(self.reader.require::<Proc>(oid)?.proparallel == "s")
     }

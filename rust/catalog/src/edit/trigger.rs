@@ -90,7 +90,7 @@ impl CatalogEdit<'_> {
             oid,
             proname: name.table.into(),
             pronamespace: ns.oid,
-            proowner: self.actor, proparallel: "u".into(), prosecdef: definer.into(), proleakproof: 0, proacl: None,
+            proowner: self.actor, prosupport: Oid::INVALID, proparallel: "u".into(), prosecdef: definer.into(), proleakproof: 0, proacl: None,
             prolang, prosrc, probin,
             prorettype: Oid::TRIGGER,
             pronargs: 0,

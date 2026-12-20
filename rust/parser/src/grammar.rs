@@ -3807,7 +3807,10 @@ peg::parser! {
             / key:(kw("basetype") { "basetype" } / (kw("stype") / kw("stype1")) { "stype" } / kw("mstype") { "mstype" }) "=" _ value:data_type() {
                 Node::new(Kind::PgRelationOption, vec![value]).text(key.into())
             }
-            / key:((kw("sfunc") / kw("sfunc1")) { "sfunc" } / kw("finalfunc") { "finalfunc" }
+            / kw("parallel") "=" _ mode:ident() {
+                Node::new(Kind::PgRelationOption, vec![Node::name(mode)]).text("parallel".into())
+            }
+            / key:(kw("support") { "support" } / (kw("sfunc") / kw("sfunc1")) { "sfunc" } / kw("finalfunc") { "finalfunc" }
                  / kw("msfunc") { "msfunc" } / kw("minvfunc") { "minvfunc" } / kw("mfinalfunc") { "mfinalfunc" }) "=" _ name:expression_name() {?
                 Ok(Node::new(Kind::PgRelationOption, vec![Node::relation(name)?]).text(key.into()))
             }

@@ -872,7 +872,7 @@ relations! {
         proowner: OID, proparallel: CHAR, prosecdef: BOOL, proleakproof: BOOL, proacl: Acl,
         prolang: OID, prosrc: TEXT, probin: OptionalText, proallargtypes: OptionalOidArray, proargmodes: OptionalCharArray,
         proargnames: OptionalArray, pronargdefaults: INT2,
-        proargdefaults: OptionalNode, prosqlbody: OptionalNode, _body: HiddenBytes,
+        proargdefaults: OptionalNode, prosqlbody: OptionalNode, prosupport: REGPROC, _body: HiddenBytes,
     }
     primary 2690 pg_proc_oid_index (oid);
     index 2691 pg_proc_proname_args_nsp_index (proname, proargtypes, pronamespace) true as SIGNATURE_INDEX;

@@ -629,6 +629,10 @@ fn procedure(p: &ProcedureSignature) -> Proc {
         oid: p.oid,
         proname: p.name.into(),
         proowner: Oid(10),
+        prosupport: {
+            use sql_types::postgres::builtins::procedure::{COUNT_STAR, COUNT_ANY, INT8INC_SUPPORT};
+            if matches!(p.oid, COUNT_STAR | COUNT_ANY) { INT8INC_SUPPORT } else { Oid::INVALID }
+        },
         proparallel: match sql_types::postgres::builtins::procedure::implementation(p.oid) {
             _ if p.oid == sql_types::postgres::builtins::procedure::PG_SLEEP => "s",
             Implementation::Session(SessionFunction::BlockingPids | SessionFunction::Repeat | SessionFunction::Lpad
@@ -716,7 +720,7 @@ fn builtin_procedures() -> impl Iterator<Item = Proc> {
         (3726, "dsimple_lexize", "2281 2281 2281 2281", 2281, 12),
         (4374, "iso8859_1_to_utf8", "23 23 2275 2281 23 16", 23, 13),
     ].into_iter().map(|(id, name, args, result, language)| Proc {
-        proowner: Oid(10), proparallel: if Oid(id) == Trigger::UNIQUE_RECHECK { "s" } else { "u" }.into(),
+        proowner: Oid(10), prosupport: Oid::INVALID, proparallel: if Oid(id) == Trigger::UNIQUE_RECHECK { "s" } else { "u" }.into(),
         prosecdef: 0, proleakproof: 0, proacl: None,
         oid: Oid(id), proname: name.into(), prolang: Oid(language), prosrc: name.into(),
         probin: None,

@@ -1682,7 +1682,8 @@ pub(super) fn bind_function(
                     "could not determine polymorphic type because input has type unknown").into());
             }
             let args = values.into_iter().zip(inputs)
-                .map(|(value, ty)| coerce(catalog, value, ty, Coercion::Implicit))
+                .map(|(value, ty)| if ty.oid() == Oid::ANY { Ok(value) }
+                    else { coerce(catalog, value, ty, Coercion::Implicit) })
                 .collect::<error::Result<Vec<_>>>()?;
             return Ok(BoundCall::Aggregate(function,args,result,true));
         }
