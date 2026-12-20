@@ -174,7 +174,7 @@ fn numeric_statistic(function: Oid, finalize: Oid) -> Aggregate {
     }
 }
 
-pub(super) fn entries() -> [Aggregate; 120] {
+pub(super) fn entries() -> [Aggregate; 121] {
     [
         boolean(BOOL_AND, BOOLAND_STATEFUNC, BOOL_ALLTRUE, Oid(58)),
         boolean(BOOL_OR, BOOLOR_STATEFUNC, BOOL_ANYTRUE, Oid(59)),
@@ -303,6 +303,13 @@ pub(super) fn entries() -> [Aggregate; 120] {
             aggdeserialfn: STRING_AGG_DESERIALIZE,
             aggtransspace: -1,
             ..ordinary(STRING_AGG, STRING_AGG_TRANSFN, STRING_AGG_COMBINE, Oid::INTERNAL)
+        },
+        Aggregate {
+            aggfinalfn: BYTEA_STRING_AGG_FINALFN,
+            aggserialfn: STRING_AGG_SERIALIZE,
+            aggdeserialfn: STRING_AGG_DESERIALIZE,
+            aggtransspace: -1,
+            ..ordinary(STRING_AGG_BYTEA, BYTEA_STRING_AGG_TRANSFN, STRING_AGG_COMBINE, Oid::INTERNAL)
         },
         integer_average(AVG_INT2, INT2_AVG_ACCUM, INT2_AVG_ACCUM_INV),
         integer_average(AVG_INT4, INT4_AVG_ACCUM, INT4_AVG_ACCUM_INV),

@@ -227,7 +227,7 @@ fn aggregate_kind(oid: Oid) -> Result<AggregateFunction, LoweringError> {
         VARIANCE_NUMERIC | STDDEV_NUMERIC | VAR_SAMP_NUMERIC | STDDEV_SAMP_NUMERIC | VAR_POP_NUMERIC | STDDEV_POP_NUMERIC => Statistic,
         SUM_INT2 | SUM_INT4 | SUM_INT8 | SUM_NUMERIC | SUM_MONEY | SUM_INTERVAL | SUM_FLOAT4 | SUM_FLOAT8 => Sum,
         ARRAY_AGG | ARRAY_AGG_ARRAY => ArrayAgg,
-        STRING_AGG => StringAgg,
+        STRING_AGG | STRING_AGG_BYTEA => StringAgg,
         BOOL_AND => BoolAnd,
         BOOL_OR => BoolOr,
         EVERY => Every,

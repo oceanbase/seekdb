@@ -43,7 +43,7 @@ pub(super) fn request(agg: &Aggregate, groups: &[&Expr]) -> Option<Vec<SortKey>>
     {
         return None;
     }
-    if agg.distinct && oid != procedure::STRING_AGG {
+    if agg.distinct && !matches!(oid, procedure::STRING_AGG | procedure::STRING_AGG_BYTEA) {
         return None;
     }
     if !agg.distinct && agg.order.is_empty() {

@@ -563,6 +563,7 @@ macro_rules! builtin_procedures {
             ARRAY_AGG_ARRAY = 4053: array_agg(ANYARRAY) -> ANYARRAY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             ARRAY_AGG = 2335: array_agg(ANYNONARRAY) -> ANYARRAY, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             STRING_AGG = 3538: string_agg(TEXT, TEXT) -> TEXT, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
+            STRING_AGG_BYTEA = 3545: string_agg(BYTEA, BYTEA) -> BYTEA, kind Aggregate, null CalledOnNullInput, Immutable, Always, aggregate;
             PG_INPUT_IS_VALID = 6210: pg_input_is_valid(TEXT, TEXT) -> BOOL, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::InputIsValid);
             PG_INPUT_ERROR_INFO = 6211: pg_input_error_info(TEXT, TEXT) -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::InputErrorInfo);
             PG_GET_KEYWORDS = 1686: pg_get_keywords() -> RECORD, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Keywords);
@@ -903,7 +904,9 @@ macro_rules! builtin_procedures {
             ARRAY_AGG_ARRAY_DESERIALIZE = 6298: array_agg_array_deserialize(BYTEA, INTERNAL) -> INTERNAL, null Strict, Immutable, Always, support;
             ARRAY_AGG_DESERIALIZE = 6295: array_agg_deserialize(BYTEA, INTERNAL) -> INTERNAL, null Strict, Immutable, Always, support;
             STRING_AGG_TRANSFN = 3535: string_agg_transfn(INTERNAL, TEXT, TEXT) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
+            BYTEA_STRING_AGG_TRANSFN = 3543: bytea_string_agg_transfn(INTERNAL, BYTEA, BYTEA) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
             STRING_AGG_FINALFN = 3536: string_agg_finalfn(INTERNAL) -> TEXT, null CalledOnNullInput, Immutable, Always, support;
+            BYTEA_STRING_AGG_FINALFN = 3544: bytea_string_agg_finalfn(INTERNAL) -> BYTEA, null CalledOnNullInput, Immutable, Always, support;
             STRING_AGG_COMBINE = 6299: string_agg_combine(INTERNAL, INTERNAL) -> INTERNAL, null CalledOnNullInput, Immutable, Always, support;
             STRING_AGG_SERIALIZE = 6300: string_agg_serialize(INTERNAL) -> BYTEA, null Strict, Immutable, Always, support;
             STRING_AGG_DESERIALIZE = 6301: string_agg_deserialize(BYTEA, INTERNAL) -> INTERNAL, null Strict, Immutable, Always, support;
