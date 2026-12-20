@@ -420,6 +420,11 @@ impl Session {
         *n as i8
     }
 
+    pub fn bytea_output(&self) -> &str {
+        let Some(Setting::Text(style)) = self.settings.get(Key::ByteaOutput) else { unreachable!() };
+        style
+    }
+
     pub fn interval_style(&self) -> &str {
         let Some(Setting::Text(style)) = self.settings.get(Key::IntervalStyle) else { unreachable!() };
         style

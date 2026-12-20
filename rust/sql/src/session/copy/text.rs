@@ -412,6 +412,9 @@ pub(super) fn write_row(
         let text = if let Some(routine) = &field.io {
             let bytes = value.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
             String::from_utf8(io(routine, bytes)?).map_err(|_| sql_error::invalid_row())?
+        } else if field.ty == Oid::BYTEA {
+            let bytes = value.as_bytes().map_err(scalar::Error::from)?.ok_or_else(sql_error::invalid_row)?;
+            sql_function::bytea_output(bytes, options.bytea_escape)
         } else if field.ty == Oid::BOOL {
             if value.as_i64().map_err(scalar::Error::from)? == Some(0) { "f".into() } else { "t".into() }
         } else if field.logical.base_type().is_named_enum() {

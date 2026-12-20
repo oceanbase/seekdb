@@ -325,6 +325,27 @@ pub fn input_value(
         })
 }
 
+/// In escape output every nonprintable byte is octal. This differs from
+/// encode(..., 'escape'), which preserves ASCII control bytes except NUL.
+pub fn bytea_output(bytes: &[u8], escape: bool) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    if escape {
+        for &byte in bytes {
+            match byte {
+                b'\\' => out.push_str(r"\\"),
+                32..=126 => out.push(char::from(byte)),
+                _ => write!(out, "\\{byte:03o}").unwrap(),
+            }
+        }
+    } else {
+        out.reserve(2 + 2 * bytes.len());
+        out.push_str(r"\x");
+        for byte in bytes { write!(out, "{byte:02x}").unwrap(); }
+    }
+    out
+}
+
 pub fn postgres_text(value: &ScalarValue, source: Oid) -> Result<String, FunctionError> {
     render(None, value.view(&source.sql_type())?, source)
 }
@@ -429,12 +450,7 @@ fn render(
                 .to_string()
         }
         ScalarValueView::Binary { bytes, .. } => {
-            use std::fmt::Write;
-            let mut s = String::from("\\x");
-            for b in bytes.iter() {
-                write!(s, "{b:02x}").unwrap();
-            }
-            s
+            bytea_output(bytes, source == Oid::BYTEA && context.is_some_and(|ctx| ctx.services.bytea_escape()))
         }
         _ => return Err(FunctionError::TypeMismatch),
     })
@@ -486,7 +502,7 @@ fn boolean(value: ScalarValueView<'_>) -> Result<ScalarValue, FunctionError> {
 }
 
 /// Use the same input routines for deparsed constants and executed casts.
-pub fn literal_output(ty: Oid, input: &str, interval_style: &str) -> Option<String> {
+pub fn literal_output(ty: Oid, input: &str, interval_style: &str, bytea_escape: bool) -> Option<String> {
     match ty {
         Oid::UUID => Some(sql_types::postgres::parse_uuid(input.as_bytes())?.to_string()),
         Oid::INTERVAL => {
@@ -494,11 +510,8 @@ pub fn literal_output(ty: Oid, input: &str, interval_style: &str) -> Option<Stri
             Some(super::extended::interval::format(value, interval_style))
         }
         Oid::BYTEA => {
-            use std::fmt::Write;
-            let mut out = String::from(r"\x");
             let value = super::extended::bytea::input(input).ok()?;
-            for byte in value.as_bytes().ok()?? { write!(out, "{byte:02x}").ok()?; }
-            Some(out)
+            Some(bytea_output(value.as_bytes().ok()??, bytea_escape))
         }
         _ => None,
     }

@@ -70,6 +70,9 @@ pub trait ExecutionServices {
     fn date_order(&self) -> sql_types::postgres::DateOrder {
         sql_types::postgres::DateOrder::Mdy
     }
+    fn bytea_escape(&self) -> bool {
+        false
+    }
     fn interval_style(&self) -> &'static str {
         "postgres"
     }

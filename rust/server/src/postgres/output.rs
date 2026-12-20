@@ -72,15 +72,20 @@ impl<'a> Rows<'a> {
         self.send(&notice_message(notice))
     }
 
-    pub(super) fn set_format(&mut self, style: &str, interval: &str, zone: sql::StatementClock, extra: i8) {
-        self.formats = (style != "ISO, MDY" || interval != "postgres" || extra != 1).then(|| {
+    pub(super) fn set_format(&mut self, session: &sql::Session) {
+        let style = session.date_style();
+        let interval = session.interval_style();
+        let extra = session.extra_float_digits();
+        let bytea = session.bytea_output();
+        self.formats = (style != "ISO, MDY" || interval != "postgres" || extra != 1 || bytea != "hex").then(|| {
             let mut options = pgwire::types::format::FormatOptions::default();
+            options.bytea_output = bytea.to_owned();
             options.date_style = style.to_owned();
             options.extra_float_digits = extra;
             options.interval_style = interval.to_owned();
             options
         });
-        self.zone = zone;
+        self.zone = session.statement_clock();
     }
 
     pub(super) fn report(&mut self, session: &mut sql::Session) -> error::Result<()> {

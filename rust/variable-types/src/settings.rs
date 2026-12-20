@@ -95,6 +95,7 @@ settings! {
     AllowSystemTableMods => allow_system_table_mods: ReadOnly, Bool(false), "allow direct system catalog modifications";
     ApplicationName => application_name: SessionDefault, Text(Cow::Borrowed("")), "application name", report = true;
     Autocommit => autocommit: SessionDefault, Bool(true), "commit each statement automatically";
+    ByteaOutput => bytea_output: SessionDefault, Text(Cow::Borrowed("hex")), "format for bytea output";
     CharacterSetClient => character_set_client: SessionDefault, Charset(Some(CharacterSet::Utf8mb4)), "character set client";
     CharacterSetConnection => character_set_connection: SessionDefault, Charset(Some(CharacterSet::Utf8mb4)), "character set connection";
     CharacterSetDatabase => character_set_database: SessionDefault, Charset(Some(CharacterSet::Utf8mb4)), "character set database";
@@ -265,6 +266,7 @@ impl Key {
             Self::PlanCacheMode => Some(&["auto", "force_generic_plan", "force_custom_plan"]),
             Self::SessionReplicationRole => Some(&["origin", "replica", "local"]),
             Self::SynchronousCommit => Some(&["local", "remote_write", "remote_apply", "on", "off"]),
+            Self::ByteaOutput => Some(&["escape", "hex"]),
             Self::IntervalStyle => Some(&["postgres", "postgres_verbose", "sql_standard", "iso_8601"]),
             _ => None,
         }

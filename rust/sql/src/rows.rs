@@ -159,7 +159,8 @@ impl catalog::ILiteralOutput for Access<'_> {
                 &crate::StatementClock(zone.clone()),
             );
         }
-        sql_function::literal_output(ty, input, self.interval_style())
+        let escape = matches!(settings.get(Key::ByteaOutput), Some(Value::Text(value)) if value == "escape");
+        sql_function::literal_output(ty, input, self.interval_style(), escape)
     }
 }
 

@@ -1310,6 +1310,12 @@ impl ExecutionServices for Calls<'_> {
         sql_types::postgres::DateOrder::from_style(style)
     }
 
+    fn bytea_escape(&self) -> bool {
+        let pending = self.pending().borrow();
+        let settings = pending.as_deref().unwrap_or(&self.session.settings);
+        matches!(settings.get(Key::ByteaOutput), Some(variables::Value::Text(value)) if value == "escape")
+    }
+
     fn interval_style(&self) -> &'static str {
         let pending = self.pending().borrow();
         let settings = pending.as_deref().unwrap_or(&self.session.settings);

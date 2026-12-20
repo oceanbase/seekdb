@@ -504,7 +504,7 @@ impl QueryHandler {
         let mut output = output::Rows::new(&self.output, format, expected);
         let mut session = self.session.lock().unwrap();
         session.start(database).map_err(errors::query_error)?;
-        output.set_format(session.date_style(), session.interval_style(), session.statement_clock(), session.extra_float_digits());
+        output.set_format(&session);
         let parameters = prepared.map(|(portal, values)| (&portal.statement.statement.metadata, values));
         let mut execute = |session: &mut Session| {
             session.query(sql.as_bytes(), parameters, failed, |columns, batch, names| {

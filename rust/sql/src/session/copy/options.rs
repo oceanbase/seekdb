@@ -84,6 +84,7 @@ pub(super) struct Options {
     pub force_null: Columns,
     pub force_not_null: Columns,
     pub encoding: Encoding,
+    pub bytea_escape: bool,
 }
 
 fn invalid(message: impl Into<String>) -> error::Error {
@@ -239,6 +240,7 @@ impl Options {
             force_null: Columns::parse(args.get("force_null"))?,
             force_not_null: Columns::parse(args.get("force_not_null"))?,
             encoding: session.copy_encoding(raw("encoding"))?,
+            bytea_escape: session.bytea_output() == "escape",
         })
     }
 }
