@@ -178,7 +178,10 @@ pub(super) fn sort<E: From<Error>>(
     Ok(())
 }
 
+mod peer_sort;
+
 pub(super) struct Sort<'a, E> {
+    pub(super) window_order: bool,
     loaded: bool,
     prefix: usize,
     pending: Option<SortRow>,
@@ -202,6 +205,7 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
         Ok(Self {
             loaded: false,
             prefix: 0,
+            window_order: false,
             pending: None,
             keys: SortKey::bind_all(keys, layout)?,
             layout,
@@ -303,7 +307,12 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
                     self.retain(&mut rows, next)?;
                 }
             }
-            sort(&mut rows, &self.keys[self.prefix..], self.check)?;
+            let keys = &self.keys[self.prefix..];
+            if self.window_order {
+                peer_sort::sort(&mut rows, keys, self.check)?;
+            } else {
+                sort(&mut rows, keys, self.check)?;
+            }
             self.sorted = rows.into_iter();
         }
         (self.check)()?;

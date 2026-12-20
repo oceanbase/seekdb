@@ -175,7 +175,7 @@ pub(super) fn apply<C: PlanCatalog>(
             if !sorted {
                 stream = Node::Sort {
                     input: Box::new(stream),
-                    presorted: 0,
+                    presorted: 0, window_order: false,
                     keys: vec![key],
                     input_layout: layout.clone(),
                 };

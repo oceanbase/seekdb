@@ -1150,7 +1150,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                 let (mut child, _) = generate_input(branch, catalog, false, parents, operator != SetOperator::UnionAll, startup)?;
                 if sorted && !ordered {
                     child.plan.root = PhysicalNode::Sort {
-                        input: Box::new(child.plan.root), presorted: 0, keys: keys(),
+                        input: Box::new(child.plan.root), presorted: 0, window_order: false, keys: keys(),
                         input_layout: std::sync::Arc::new(child.plan.output.clone()),
                     };
                 }

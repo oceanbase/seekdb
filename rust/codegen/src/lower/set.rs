@@ -149,7 +149,7 @@ pub(crate) fn finish_set<T, I>(
         };
         if !order.is_empty() {
             root = PhysicalNode::Sort {
-                input: Box::new(root), input_layout: Arc::new(output.clone()), keys: order, presorted: 0,
+                input: Box::new(root), input_layout: Arc::new(output.clone()), keys: order, presorted: 0, window_order: false,
             };
         }
     } else if distinct && keys.is_empty() {
@@ -159,7 +159,7 @@ pub(crate) fn finish_set<T, I>(
         let distinct_keys = distinct.then(|| keys.clone());
         let input_layout = Arc::new(output.clone());
         if !matches!(root, PhysicalNode::MergeAppend { .. }) {
-            root = PhysicalNode::Sort { presorted: 0, input: Box::new(root), input_layout: input_layout.clone(), keys };
+            root = PhysicalNode::Sort { presorted: 0, window_order: false, input: Box::new(root), input_layout: input_layout.clone(), keys };
         }
         if let Some(keys) = distinct_keys {
             root = PhysicalNode::Distinct { input: Box::new(root), input_layout, keys };

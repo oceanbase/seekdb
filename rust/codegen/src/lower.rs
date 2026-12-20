@@ -657,7 +657,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
             };
             Ok::<_, LoweringError>(PhysicalSortKey { slot: scalar::InputSlot(slot), descending, nulls_first })
         };
-        let partition = group.partition.iter().map(|expression| compile_key(expression, false, true))
+        let partition = group.partition.iter().map(|expression| compile_key(expression, false, false))
             .collect::<Result<Vec<_>, _>>()?;
         let mut keys = partition.clone();
         for order in group.order {
@@ -840,7 +840,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     .is_some_and(|c| executor::plan::hashable_group_column(&c.sql_type)));
             if !hashed && sets.is_empty() && !group_order.is_empty() && !ordered_groups {
                 root = PhysicalNode::Sort {
-                    presorted: 0,
+                    presorted: 0, window_order: false,
                     input: Box::new(root),
                     input_layout: input_layout.clone(),
                     keys: group_order,
@@ -861,10 +861,11 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 };
             }
         }
+        let window_order = !window_plans.is_empty();
         for (rows, expressions, outputs, partition, keys) in window_plans {
             let peers = keys[partition.len()..].to_vec();
             if !keys.is_empty() {
-                root = PhysicalNode::Sort { presorted: 0, input: Box::new(root), input_layout: input_layout.clone(), keys };
+                root = PhysicalNode::Sort { presorted: 0, window_order: true, input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
             if !expressions.is_empty() {
                 root = PhysicalNode::WindowAggregates {
@@ -929,13 +930,13 @@ pub(super) fn project_with_probes<'sql, T, I>(
             } else { Vec::new() };
             if presorted < keys.len() && (!hash || !query.order.is_empty()) {
                 let keys = order.into_iter().map(|i| keys[i]).collect();
-                root = PhysicalNode::Sort { presorted, input: Box::new(root), input_layout: input_layout.clone(), keys };
+                root = PhysicalNode::Sort { presorted, window_order, input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
             if let Some(keys) = distinct_keys.filter(|_| !hash) {
                 root = PhysicalNode::Distinct { input: Box::new(root), input_layout: input_layout.clone(), keys };
             }
             if restore {
-                root = PhysicalNode::Sort { presorted: 0, input: Box::new(root), input_layout, keys: requested };
+                root = PhysicalNode::Sort { presorted: 0, window_order, input: Box::new(root), input_layout, keys: requested };
             }
         }
     }

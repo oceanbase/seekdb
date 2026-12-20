@@ -967,10 +967,11 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::MemoryLimit>>(
                 })
             })
         }
-        PhysicalNode::Sort { input_layout, keys, presorted, .. } => {
+        PhysicalNode::Sort { input_layout, keys, presorted, window_order, .. } => {
             open(&mut |child| {
                 let layout = crate::groups::comparison_layout(input_layout, keys, eval)?;
                 let mut sort = Sort::new(keys, &layout, &check, memory)?.with_prefix(*presorted)?;
+                sort.window_order = *window_order;
                 run(&mut |max| sort.next_batch(child, max))
             })
         }
