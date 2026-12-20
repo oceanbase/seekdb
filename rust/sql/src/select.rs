@@ -445,6 +445,7 @@ fn describe_node<'a, T, I>(
         PhysicalNode::Projection { expressions: Projection::Prefix(width), .. } =>
             write!(description, "Projection (first {width} columns)"),
         PhysicalNode::Sort { keys, .. } => write!(description, "Sort {keys:?}"),
+        PhysicalNode::SetOp { operator, .. } => write!(description, "SetOp {}", operator.command()),
         PhysicalNode::Distinct { keys, .. } => write!(description, "Distinct {keys:?}"),
         PhysicalNode::Aggregate { keys, expressions, .. } => write!(description, "Aggregate {expressions:?} by {keys:?}"),
         PhysicalNode::WindowAggregates { partition, expressions, outputs, .. } => write!(description, "Window aggregates {expressions:?} into {outputs:?} by {partition:?}"),

@@ -468,6 +468,12 @@ pub enum PhysicalNode<T, I> {
     Projection { input: Box<Self>, expressions: Projection },
     ProjectSet { input: Box<Self>, targets: Vec<Arc<PhysicalExpr>> },
     Sort { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey>, presorted: usize },
+    SetOp {
+        input: Box<Self>,
+        input_layout: Arc<RowLayout>,
+        keys: Vec<SortKey>,
+        operator: sql_types::query::SetOperator,
+    },
     Distinct { input: Box<Self>, input_layout: Arc<RowLayout>, keys: Vec<SortKey> },
     Aggregate {
         input: Box<Self>,
@@ -518,6 +524,7 @@ impl<T, I> PhysicalNode<T, I> {
             | Self::Projection { input, .. }
             | Self::ProjectSet { input, .. }
             | Self::Sort { input, .. }
+            | Self::SetOp { input, .. }
             | Self::Distinct { input, .. }
             | Self::Aggregate { input, .. }
             | Self::LockRows { input, .. }

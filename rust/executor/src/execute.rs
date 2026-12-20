@@ -873,6 +873,7 @@ fn instantiate_node<R: StatementReader>(
         }
         PhysicalNode::Filter { input, .. } | PhysicalNode::Projection { input, .. }
         | PhysicalNode::Sort { input, .. } | PhysicalNode::Distinct { input, .. }
+        | PhysicalNode::SetOp { input, .. }
         | PhysicalNode::Aggregate { input, .. } | PhysicalNode::Limit { input, .. } =>
             unary(node, params, eval, memory, check, |child| {
                 instantiate(input, inputs, reader, control, eval, memory, child)
@@ -917,6 +918,11 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::MemoryLimit>>(
             open(&mut |child| {
                 let mut sort = Sort::new(keys, input_layout, &check, memory)?.with_prefix(*presorted)?;
                 run(&mut |max| sort.next_batch(child, max))
+            })
+        }
+        PhysicalNode::SetOp { input_layout, keys, operator, .. } => {
+            open(&mut |child| {
+                crate::groups::set_op(child, keys, input_layout, *operator, memory, &check, run)
             })
         }
         PhysicalNode::Distinct { input_layout, keys, .. } => {

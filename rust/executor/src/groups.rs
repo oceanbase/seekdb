@@ -43,6 +43,62 @@ pub(super) fn group_keys(row: &[ScalarValue], keys: &[SortKey]) -> Result<Vec<Sc
         .collect()
 }
 
+/// The private final column sorts false (right) before true (left).
+/// Keep only the current SQL key across pulls, including when LIMIT
+/// requests one row at a time. Every output is an actual left row.
+pub(super) fn set_op<E: From<Error> + From<MemoryLimit>>(
+    child: &mut Pull<'_, E>,
+    keys: &[SortKey],
+    layout: &RowLayout,
+    operator: sql_types::query::SetOperator,
+    budget: &MemoryBudget,
+    check: &dyn Fn() -> Result<(), E>,
+    run: &mut Run<'_, E>,
+) -> Result<(), E> {
+    use sql_types::query::SetOperator;
+    let bound = SortKey::bind_all(keys, layout)?;
+    let mut previous: Option<Vec<ScalarValue>> = None;
+    let mut memory = budget.reserve();
+    let mut right = 0usize;
+    let mut seen_left = false;
+    run(&mut |max| loop {
+        check()?;
+        let Some(rows) = child(max)? else { return Ok(None) };
+        let mut output = Vec::new();
+        for mut row in rows {
+            let left = row.pop().ok_or(Error::MissingInput)?.truth().map_err(Error::from)? == scalar::Truth::True;
+            if !match &previous {
+                Some(key) => same_group(key, &row, &bound)?,
+                None => false,
+            } {
+                memory.resize(row_bytes(&row))?;
+                previous = Some(row.clone());
+                right = 0;
+                seen_left = false;
+            }
+            if !left {
+                right += 1;
+                continue;
+            }
+            let keep = match operator {
+                SetOperator::Intersect => !seen_left && right != 0,
+                SetOperator::Except => !seen_left && right == 0,
+                SetOperator::IntersectAll => right != 0,
+                SetOperator::ExceptAll => right == 0,
+                _ => return Err(Error::InvalidProgram.into()),
+            };
+            right = right.saturating_sub(1);
+            seen_left = true;
+            if keep {
+                output.push(row);
+            }
+        }
+        if !output.is_empty() {
+            return Ok(Some(output));
+        }
+    })
+}
+
 pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
     keys: &[SortKey],

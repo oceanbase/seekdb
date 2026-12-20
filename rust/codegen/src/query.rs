@@ -856,7 +856,7 @@ fn generate_block<'sql, C: PlanCatalog>(
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
-        LogicalPlan::Set { branches, difference } => {
+        LogicalPlan::Set { branches, operator } => {
             let mut parameters = std::collections::BTreeMap::new();
             let mut children = Vec::new();
             let output =
@@ -875,10 +875,10 @@ fn generate_block<'sql, C: PlanCatalog>(
                 parameters.extend(child.parameter_types);
                 children.push(child.plan.root);
             }
-            let input = if difference {
-                lower::except(children, &output)?
-            } else {
-                PhysicalNode::Append { children }
+            use sql_types::query::SetOperator;
+            let input = match operator {
+                SetOperator::Union | SetOperator::UnionAll => PhysicalNode::Append { children },
+                _ => lower::set_groups(children, &output, operator)?,
             };
             Ok((
                 lower::finish_set(spec, input, output, limit, parameters)?,

@@ -383,6 +383,7 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
         Sort { presorted, .. } => if *presorted > 0 { "Incremental Sort" } else { "Sort" },
         Gather { keys, .. } => if keys.is_empty() { "Gather" } else { "Gather Merge" },
         Distinct { .. } => "Unique",
+        SetOp { .. } => "SetOp",
         Aggregate { .. } => "Aggregate",
         WindowAggregates { .. } | WindowRows { .. } => "WindowAgg",
         LockRows { .. } => "LockRows",
@@ -450,6 +451,10 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
         }
     };
     let mut plan = json!({"Node Type": kind});
+    if let SetOp { operator, .. } = node {
+        plan["Strategy"] = json!("Sorted");
+        plan["Command"] = json!(operator.command());
+    }
     if let Gather { split, .. } = node {
         plan["Workers Planned"] = json!(1 + usize::from(split.is_some()));
     }

@@ -647,6 +647,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             let op = match set.operator {
                 SetOperator::Union => " UNION ",
                 SetOperator::UnionAll => " UNION ALL ",
+                SetOperator::IntersectAll => " INTERSECT ALL ",
+                SetOperator::ExceptAll => " EXCEPT ALL ",
                 SetOperator::Intersect => " INTERSECT ",
                 SetOperator::Except => " EXCEPT ",
                 _ => return Err(Error::UnsupportedView),

@@ -94,4 +94,20 @@ pub enum SetOperator {
     UnionAll,
     Intersect,
     Except,
+    IntersectAll,
+    ExceptAll,
+}
+
+impl SetOperator {
+    pub fn command(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Union => "Union",
+            Self::UnionAll => "Union All",
+            Self::Intersect => "Intersect",
+            Self::IntersectAll => "Intersect All",
+            Self::Except => "Except",
+            Self::ExceptAll => "Except All",
+        }
+    }
 }

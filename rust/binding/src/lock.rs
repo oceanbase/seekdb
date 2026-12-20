@@ -25,6 +25,14 @@ fn strength(query: Query<'_>) -> &'static str {
     }
 }
 
+pub(super) fn check_set(query: Query<'_>) -> error::Result<()> {
+    if query.lock().is_some() {
+        return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+            format!("FOR {} is not allowed with UNION/INTERSECT/EXCEPT", strength(query))).into());
+    }
+    Ok(())
+}
+
 pub(super) fn check_grouping(query: Query<'_>) -> error::Result<()> {
     if let Some(at) = query.limit().and_then(|limit| limit.ties_at) {
         if query.order().len() == 0 {

@@ -63,6 +63,8 @@ pub enum NodeKind {
     UnionAll,
     Intersect,
     Except,
+    IntersectAll,
+    ExceptAll,
     Explain,
     ExplainBasic,
     ExplainOutline,

@@ -467,6 +467,9 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         original_sql, depth, deferred_child_checks, deferred_fulltext_checks: deferred_child_checks,
         state: &state, parent, ctes, view,
     };
+    if context.catalog_types && (usage == QueryUse::SetBranch || query.set_query().is_some()) {
+        lock::check_set(query)?;
+    }
     if let Some(set) = query.set_query() {
         if let Some(error) = placement_error {
             return Err(error);

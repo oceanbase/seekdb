@@ -165,8 +165,8 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     if let Some(builtins) = catalog.builtins() {
         let width = projection.len();
         let construct = match set.operator {
-            SetOperator::Intersect => "INTERSECT",
-            SetOperator::Except => "EXCEPT",
+            SetOperator::Intersect | SetOperator::IntersectAll => "INTERSECT",
+            SetOperator::Except | SetOperator::ExceptAll => "EXCEPT",
             _ => "UNION",
         };
         let construct = if query.values_list() { "VALUES" } else { construct };

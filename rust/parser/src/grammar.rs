@@ -1925,10 +1925,19 @@ peg::parser! {
             }
         rule set_operator() -> Kind
             = kw("union") modifier:(kw("all") { Kind::UnionAll } / distinct_keyword() { Kind::Union })? { modifier.unwrap_or(Kind::Union) }
-            / kw("intersect") { Kind::Intersect }
-            / (kw("except") / kw("minus")) { Kind::Except }
-        rule query_expression(level: usize) -> Box<Select> = depth(level) with:with_clause(level)? first:query_term(level)
-            rest:((kind:set_operator() right:query_term(level) { (kind,right) })*)
+            / enabled(!mode.postgres) kw("intersect") { Kind::Intersect }
+            / (kw("except") / kw("minus")) all:set_all() { if all { Kind::ExceptAll } else { Kind::Except } }
+        rule set_all() -> bool
+            = enabled(mode.postgres) kw("all") { true }
+            / (enabled(mode.postgres) distinct_keyword())? { false }
+        rule intersection(level: usize) -> Box<Select> = first:query_term(level)
+            rest:((enabled(mode.postgres) kw("intersect") all:set_all() right:query_term(level) { (all,right) })*) {?
+                rest.into_iter().try_fold(first, |left,(all,right)| {
+                    left.combine(if all { Kind::IntersectAll } else { Kind::Intersect }, right)
+                })
+            }
+        rule query_expression(level: usize) -> Box<Select> = depth(level) with:with_clause(level)? first:intersection(level)
+            rest:((kind:set_operator() right:intersection(level) { (kind,right) })*)
             order:(kw("order") kw("by") values:(order_item(level) ++ ("," _)) { values })?
             approximate:(start:position!() (kw("approx") / kw("approximate")) end:position!() { Node::new(Kind::Approximate,vec![]).at(start,end) })?
             limit:select_limit(level)? parameters:(enabled(approximate.is_some()) value:vector_parameters() { value })? lock:lock()?

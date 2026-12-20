@@ -56,14 +56,14 @@ pub(crate) fn generate_set_values<T, I>(
     finish_set(query, PhysicalNode::Values { rows }, output, limit, lowering.parameter_types())
 }
 
-// Sort exclusion rows ahead of left rows with the same SQL key. DISTINCT
-// then keeps a left row exactly when no exclusion row matched, including
-// keys containing NULL. The source flag is private to this operation.
-pub(crate) fn except<T, I>(
+// Place all right rows before left rows within each key. The grouping
+// operator consumes their count and removes the private source flag.
+pub(crate) fn set_groups<T, I>(
     branches: Vec<PhysicalNode<T, I>>,
     output: &[ColumnDesc],
+    operator: sql_types::query::SetOperator,
 ) -> Result<PhysicalNode<T, I>, LoweringError> {
-    if branches.len() < 2 {
+    if branches.len() != 2 {
         return Err(LoweringError::Unsupported);
     }
     let flag = Oid::BOOL.sql_type();
@@ -91,16 +91,8 @@ pub(crate) fn except<T, I>(
         input_layout: input_layout.clone(),
         keys,
     };
-    let grouped = PhysicalNode::Distinct {
-        input: Box::new(sorted), input_layout, keys: distinct,
-    };
-    let kept = PhysicalNode::Filter {
-        input: Box::new(grouped),
-        predicates: vec![PhysicalExpr::input(InputSlot(output.len()), flag)],
-    };
-    Ok(PhysicalNode::Projection {
-        input: Box::new(kept),
-        expressions: Projection::Prefix(output.len()),
+    Ok(PhysicalNode::SetOp {
+        input: Box::new(sorted), input_layout, keys: distinct, operator,
     })
 }
 
