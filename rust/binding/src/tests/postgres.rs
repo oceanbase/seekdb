@@ -653,7 +653,11 @@ fn window_calls_bind_partition_and_order_in_the_input_scope() {
 
     let error = declarations("SELECT row_number() OVER (PARTITION BY missing ORDER BY 1) FROM db.tab")
         .unwrap_err();
-    assert_eq!(diagnostic(&error).state, SqlState::WINDOWING_ERROR);
+    assert_eq!(diagnostic(&error).state, SqlState::UNDEFINED_COLUMN);
+
+    let nested = declarations("SELECT row_number() OVER (PARTITION BY row_number() OVER () ORDER BY 1) FROM db.tab")
+        .unwrap_err();
+    assert_eq!(diagnostic(&nested).state, SqlState::WINDOWING_ERROR);
 }
 
 #[test]
