@@ -77,6 +77,7 @@ impl<'a> Grouping<'a> {
 }
 
 pub struct Limit<'a> {
+    pub ties_at: Option<usize>,
     pub count: Option<&'a Node>,
     pub offset: Option<&'a Node>,
 }
@@ -944,6 +945,7 @@ fn limit_parts(query: &Node) -> Option<Limit<'_>> {
     query_has_limit(query).then(|| {
         let limit = query_limit(query);
         Limit {
+            ties_at: limit.value.checked_sub(1).map(|n| n as usize),
             count: limit_count(limit),
             offset: limit_has_offset(limit).then(|| limit_offset(limit)),
         }

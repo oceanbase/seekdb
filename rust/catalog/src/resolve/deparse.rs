@@ -636,7 +636,13 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 sql.push_str(&format!("{separator}OFFSET {}", self.expr(&offset.expression)?));
             }
             if let Some(count) = &limit.count {
-                sql.push_str(&format!("{separator}LIMIT {}", self.expr(&count.expression)?));
+                if limit.with_ties {
+                    sql.push_str(&format!("{separator}FETCH FIRST ({}) ROWS WITH TIES", self.expr(&count.expression)?));
+                } else if matches!(count.expression, query::Expr::Null) {
+                    sql.push_str(&format!("{separator}LIMIT ALL"));
+                } else {
+                    sql.push_str(&format!("{separator}LIMIT {}", self.expr(&count.expression)?));
+                }
             }
         }
         self.scopes.pop();

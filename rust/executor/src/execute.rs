@@ -809,7 +809,7 @@ fn instantiate_node<R: StatementReader>(
                 })
             })
         }
-        PhysicalNode::Page { input, count, offset } => {
+        PhysicalNode::Page { input, count, offset, ties } => {
             use crate::plan::RowBound;
             use sql_error::SqlState;
             // Bounds run once when the page opens, before any row is read or locked.
@@ -835,12 +835,33 @@ fn instantiate_node<R: StatementReader>(
                 return run(&mut |_| Ok(None));
             }
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
+                let Some((layout, keys)) = ties else {
+                    return run(&mut |max| page(child, &mut skip, &mut remaining, max));
+                };
+                let bound = crate::plan::SortKey::bind_all(keys, layout)?;
+                let mut boundary = None;
+                let mut reservation = memory.reserve();
                 run(&mut |max| {
-                    // Consume skipped rows through the child so row locks apply to them too.
-                    while skip != 0 {
-                        if limited(child, &mut skip, max)?.is_none() { return Ok(None); }
+                    if remaining != 0 {
+                        let rows = page(child, &mut skip, &mut remaining, max)?;
+                        if remaining == 0 {
+                            let last = rows.as_ref().and_then(|rows| rows.last()).ok_or(Error::InvalidRow)?;
+                            let values = crate::groups::group_keys(last, keys)?;
+                            reservation.resize(row_bytes(&values))?;
+                            boundary = Some(values);
+                        }
+                        return Ok(rows);
                     }
-                    limited(child, &mut remaining, max)
+                    // Request one candidate at a time. Do not run expressions
+                    // or acquire locks beyond the first non-peer.
+                    let Some(values) = &boundary else { return Ok(None) };
+                    let Some(rows) = child(NonZeroUsize::MIN)? else { return Ok(None) };
+                    if crate::groups::same_group(values, rows.first().ok_or(Error::InvalidRow)?, &bound)? {
+                        Ok(Some(rows))
+                    } else {
+                        boundary = None;
+                        Ok(None)
+                    }
                 })
             })
         }

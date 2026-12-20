@@ -298,6 +298,7 @@ pub struct SortKey {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Limit {
+    pub with_ties: bool,
     pub count: Option<LimitValue>,
     pub offset: Option<LimitValue>,
 }

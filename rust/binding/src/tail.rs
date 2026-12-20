@@ -95,6 +95,7 @@ pub(crate) struct TailInput<'sql> {
 }
 
 struct LimitInput<'sql> {
+    with_ties: bool,
     count: Option<OperandInput<'sql>>,
     offset: Option<OperandInput<'sql>>,
 }
@@ -193,7 +194,7 @@ impl<'sql> TailInput<'sql> {
                 Some(count) => Some(operand(count)?),
                 None => None,
             };
-            Some(LimitInput { count, offset })
+            Some(LimitInput { count, offset, with_ties: limit.ties_at.is_some() })
         } else {
             None
         };
@@ -250,7 +251,7 @@ impl<'sql> TailInput<'sql> {
             };
             order.push(key.bound(expression));
         }
-        let limit = if let Some(LimitInput { count, offset }) = &self.limit {
+        let limit = if let Some(LimitInput { count, offset, with_ties }) = &self.limit {
             let count = match count {
                 Some(count) => {
                     let Some(count) = bind_page_value(count, "LIMIT", scope, context, parameters)? else { return Ok(None) };
@@ -267,7 +268,11 @@ impl<'sql> TailInput<'sql> {
                 }
                 None => None,
             };
-            Some(Limit { count, offset })
+            if *with_ties && count.as_ref().is_some_and(|value| matches!(value.expression, Expr::Null)) {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_ROW_COUNT_IN_LIMIT_CLAUSE,
+                    "row count cannot be null in FETCH FIRST ... WITH TIES clause").into());
+            }
+            Some(Limit { count, offset, with_ties: *with_ties })
         } else {
             None
         };

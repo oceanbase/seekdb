@@ -26,6 +26,18 @@ fn strength(query: Query<'_>) -> &'static str {
 }
 
 pub(super) fn check_grouping(query: Query<'_>) -> error::Result<()> {
+    if let Some(at) = query.limit().and_then(|limit| limit.ties_at) {
+        if query.order().len() == 0 {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                "WITH TIES cannot be specified without ORDER BY clause").at_offset(at).into());
+        }
+        if matches!(query.lock(), Some(LockClause::SkipLocked | LockClause::ShareSkipLocked
+            | LockClause::KeyShareSkipLocked | LockClause::NoKeyUpdateSkipLocked))
+        {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                "SKIP LOCKED and WITH TIES options cannot be used together").at_offset(at).into());
+        }
+    }
     if query.lock().is_some() && query.grouping().is_some() {
         return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
             format!("FOR {} is not allowed with GROUP BY clause", strength(query))).into());

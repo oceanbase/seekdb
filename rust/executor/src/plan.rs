@@ -487,7 +487,10 @@ pub enum PhysicalNode<T, I> {
         outputs: Vec<(InputSlot, WindowValue)>,
     },
     LockRows { input: Box<Self>, marks: Box<[RowMark]>, policy: LockPolicy },
-    Page { input: Box<Self>, count: RowBound, offset: Option<RowBound> },
+    Page {
+        input: Box<Self>, count: RowBound, offset: Option<RowBound>,
+        ties: Option<(Arc<RowLayout>, Vec<SortKey>)>,
+    },
     Limit { input: Box<Self>, count: u64, offset: u64 },
     SubqueryFilter {
         outer: Box<Self>,

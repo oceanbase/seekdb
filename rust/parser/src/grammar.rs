@@ -531,7 +531,7 @@ peg::parser! {
                 / kw("replace") { "replace" } / kw("insert") { "insert" }
                 / kw("left") { "left" } / kw("right") { "right" } / kw("mod") { "mod" } / kw("if") { "if" } / kw("repeat") { "repeat" }) &"("
                 { vec![Name { text: name.into(), quoted: false, start, end: start + name.len() }] }
-        rule implicit_alias_keyword() = enabled(mode.postgres) kw("returning") / enabled(mode.plpgsql) kw("loop") / kw("except") / kw("intersect") / kw("minus") / kw("window") / enabled(mode.postgres) kw("offset")
+        rule implicit_alias_keyword() = enabled(mode.postgres) (kw("returning") / kw("fetch")) / enabled(mode.plpgsql) kw("loop") / kw("except") / kw("intersect") / kw("minus") / kw("window") / enabled(mode.postgres) kw("offset")
         rule alias() -> Name = (kw("as") / !implicit_alias_keyword()) value:ident() { value }
         rule table_alias() -> Name = !(kw("set") / kw("full") kw("outer")? kw("join") / (kw("use") / kw("force") / kw("ignore"))) value:alias() { value }
         rule pg_digits() = [b'0'..=b'9'] ("_"? [b'0'..=b'9'])*
@@ -1538,6 +1538,14 @@ peg::parser! {
         rule pg_row_count(level: usize) -> Node
             = start:position!() kw("all") { Node::new(Kind::Null, vec![]).at(start, start+3) }
             / value:expr(level+1) { value }
+        rule fetch_clause(level: usize) -> Node
+            = kw("fetch") (kw("first") / kw("next")) pos:position!()
+              count:(!(kw("row") / kw("rows")) n:expr(level+1) { n })?
+              (kw("row") / kw("rows"))
+              ties:(kw("only") { None } / at:position!() kw("with") kw("ties") { Some(at) }) {?
+                let count = match count { Some(value) => value, None => Node::number("1", pos, pos)? };
+                Ok(Node::new(Kind::Limit, vec![count]).value(ties.map_or(0, |at| at as u64 + 1)))
+            }
         rule select_limit(level: usize) -> Node
             = enabled(mode.postgres) kw("limit") count:pg_row_count(level)
                 offset:(kw("offset") value:expr(level+1) (kw("row") / kw("rows"))? { value })? {
@@ -1545,10 +1553,18 @@ peg::parser! {
                     fields.extend(offset);
                     Node::new(Kind::Limit, fields)
                 }
+            / enabled(mode.postgres) mut_limit:fetch_clause(level)
+              offset:(kw("offset") value:expr(level+1) (kw("row") / kw("rows"))? { value })? {
+                let mut limit = mut_limit;
+                limit.children.extend(offset);
+                limit
+            }
             / enabled(mode.postgres) kw("offset") offset:expr(level+1) (kw("row") / kw("rows"))?
-                count:(kw("limit") value:pg_row_count(level) { value })? {
-                    let count = Node::optional(count);
-                    Node::new(Kind::Limit, vec![count, offset])
+                count:(kw("limit") value:pg_row_count(level) { Node::new(Kind::Limit, vec![value]) }
+                    / value:fetch_clause(level) { value })? {
+                    let mut limit = count.unwrap_or_else(|| Node::new(Kind::Limit, vec![Node::missing()]));
+                    limit.children.push(offset);
+                    limit
                 }
             / enabled(!mode.postgres) value:limit() { value }
         rule limit() -> Node = kw("limit") first:limit_expr() tail:(kw("offset") value:limit_expr() { (false, value) } / "," _ value:limit_expr() { (true, value) })? {

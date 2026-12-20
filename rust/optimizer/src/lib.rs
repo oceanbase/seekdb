@@ -210,7 +210,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     }
     if let Some(limit) = query.limit {
         root = match row_limit(&limit) {
-            _ if single_group => LogicalPlan::Page { input: Box::new(root), limit },
+            _ if single_group || limit.with_ties => LogicalPlan::Page { input: Box::new(root), limit },
             Ok(limit) => LogicalPlan::Limit { input: Box::new(root), limit },
             Err(_) => LogicalPlan::Page { input: Box::new(root), limit },
         };

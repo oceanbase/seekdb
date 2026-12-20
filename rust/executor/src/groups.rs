@@ -22,7 +22,7 @@ use values::{NullOrder, ScalarValue};
 use scalar::{Decimal, Error, InputSlot};
 use std::cmp::Ordering;
 
-fn same_group(
+pub(super) fn same_group(
     previous: &[ScalarValue],
     row: &[ScalarValue],
     keys: &[BoundSortKey<'_>],
@@ -37,7 +37,7 @@ fn same_group(
     Ok(true)
 }
 
-fn group_keys(row: &[ScalarValue], keys: &[SortKey]) -> Result<Vec<ScalarValue>, Error> {
+pub(super) fn group_keys(row: &[ScalarValue], keys: &[SortKey]) -> Result<Vec<ScalarValue>, Error> {
     keys.iter()
         .map(|key| row.get(key.slot.0).cloned().ok_or(Error::MissingInput))
         .collect()

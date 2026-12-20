@@ -577,6 +577,10 @@ fn generate_block<'sql, C: PlanCatalog>(
     if let LogicalPlan::Page { input, limit } = node {
         use executor::plan::RowBound;
         use query::{BoundParameter, Expr};
+        let order = match input.as_ref() {
+            LogicalPlan::Order { keys, .. } if limit.with_ties => Some(keys.clone()),
+            _ => None,
+        };
         let (mut plan, origins) = generate_block(*input, catalog, parallel, parents)?;
         let mut lower_bound = |value: query::LimitValue| -> Result<RowBound, C::Error> {
             let (slot, ty) = match value.expression {
@@ -606,7 +610,33 @@ fn generate_block<'sql, C: PlanCatalog>(
         };
         let count = limit.count.map(&mut lower_bound).transpose()?.unwrap_or(RowBound::Constant(u64::MAX));
         let offset = limit.offset.map(lower_bound).transpose()?;
-        plan.plan.root = PhysicalNode::Page { input: Box::new(plan.plan.root), count, offset };
+        let mut target = &mut plan.plan.root;
+        let ties = if let Some(order) = order {
+            // Keep hidden ORDER BY columns until the peer group ends.
+            while matches!(target, PhysicalNode::Projection { input, .. }
+                if matches!(**input, PhysicalNode::Sort { .. } | PhysicalNode::LockRows { .. }))
+            {
+                let PhysicalNode::Projection { input, .. } = target else { unreachable!() };
+                target = input;
+            }
+            let ordered = match &*target {
+                PhysicalNode::LockRows { input, .. } => &**input,
+                node => node,
+            };
+            if let PhysicalNode::Sort { keys, input_layout, .. } = ordered {
+                Some((input_layout.clone(), keys.get(..order.len()).ok_or(Unsupported)?.to_vec()))
+            } else {
+                let keys = order.iter().map(|key| {
+                    let slot = optimizer::key_output(&plan.output_columns, &key.expression).ok_or(Unsupported)?;
+                    Ok::<_, Unsupported>(executor::plan::SortKey {
+                        slot: InputSlot(slot), descending: key.descending, nulls_first: key.nulls_first,
+                    })
+                }).collect::<Result<_, _>>()?;
+                Some((std::sync::Arc::new(plan.plan.output.clone()), keys))
+            }
+        } else { None };
+        let input = Box::new(std::mem::replace(target, PhysicalNode::OneRow));
+        *target = PhysicalNode::Page { input, count, offset, ties };
         return Ok((plan, origins));
     }
     let mut spec = ProjectionSpec::default();
