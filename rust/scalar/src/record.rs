@@ -33,8 +33,12 @@ fn decode(bytes: Option<Vec<u8>>, ty: SqlType) -> Result<ScalarValue, Error> {
         return Ok(ScalarValue::NULL);
     };
     let s = String::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
-    // A nested composite is already represented by its record text.
     let ty = ty.base_type();
+    // A composite array uses array quoting around each record. Decoding
+    // the entire array as a single composite loses that outer layer.
+    if ty.record_element().is_some() {
+        return Ok(postgres::text(s));
+    }
     let Some(target) = ty.builtin() else {
         parse(s.as_bytes())?;
         return Ok(postgres::text(s));

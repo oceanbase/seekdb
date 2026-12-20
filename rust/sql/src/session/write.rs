@@ -134,9 +134,9 @@ pub(super) fn returning_labels(
     };
     for (slot, column) in columns.iter().enumerate() {
         let ty = column.descriptor.sql_type.base_type();
-        if ty.is_composite() {
-            if let std::collections::btree_map::Entry::Vacant(entry) = labels.records.entry(ty.oid()) {
-                entry.insert(access.resolver()?.composite_fields(ty.oid())?.iter()
+        if let Some(record) = ty.record_element().or_else(|| ty.is_composite().then_some(ty.oid())) {
+            if let std::collections::btree_map::Entry::Vacant(entry) = labels.records.entry(record) {
+                entry.insert(access.resolver()?.composite_fields(record)?.iter()
                     .map(|(_, ty)| ty.base_type().oid()).collect());
             }
         }

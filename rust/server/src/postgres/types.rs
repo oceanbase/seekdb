@@ -268,8 +268,9 @@ fn timestamp_text(
 fn record_text<'a>(
     text: &'a str, encoding: &ColumnEncoding, names: Option<sql::ObjectNames<'_>>, zone: &dyn values::TimestampTimeZone,
 ) -> error::Result<std::borrow::Cow<'a, str>> {
-    use sql_types::postgres::{DateStyle, DateValue};
-    let ty = &encoding.base;
+    use sql_types::postgres::DateStyle;
+    let element = encoding.base.record_element().and_then(sql_types::SqlType::composite);
+    let ty = element.as_ref().unwrap_or(&encoding.base);
     if !ty.is_composite() && ty.record_fields().is_none() { return Ok(text.into()); }
     let Some(names) = names else { return Ok(text.into()) };
     if encoding.record.get().is_none() {
@@ -282,6 +283,23 @@ fn record_text<'a>(
         (!matches!(style, DateStyle::Iso) && matches!(*t, Oid::DATE | Oid::TIMESTAMP))) {
         return Ok(text.into());
     }
+    if element.is_some() {
+        // Decode array quoting before applying the record's field escaping.
+        let mut array = sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY)
+            .ok_or_else(sql_error::invalid_row)?;
+        for row in array.elements.iter_mut().flatten() {
+            *row = format_record(row, types, style, zone)?;
+        }
+        return Ok(array.to_string().into());
+    }
+    Ok(format_record(text, types, style, zone)?.into())
+}
+
+fn format_record(
+    text: &str, types: &[Oid], style: sql_types::postgres::DateStyle,
+    zone: &dyn values::TimestampTimeZone,
+) -> error::Result<String> {
+    use sql_types::postgres::DateValue;
     let fields = values::record::parse(text.as_bytes()).map_err(|_| sql_error::invalid_row())?;
     if fields.len() != types.len() { return Err(sql_error::invalid_row()); }
     let mut out = vec![b'('];
@@ -305,7 +323,7 @@ fn record_text<'a>(
         values::record::append(&mut out, formatted.as_bytes());
     }
     out.push(b')');
-    Ok(String::from_utf8(out)?.into())
+    Ok(String::from_utf8(out)?)
 }
 
 fn encode_value(
