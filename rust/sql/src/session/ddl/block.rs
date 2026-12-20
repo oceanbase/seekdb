@@ -567,7 +567,14 @@ fn block_parameters(
     }
     let mut variables = BTreeMap::new();
     for (i, (ty, value)) in types.iter().zip(args).enumerate() {
-        let value = Datum::read(resolver, ty.clone(), value.clone())?;
+        // A NULL argument still has the tuple descriptor of its declared
+        // row type. Keep fields addressable without constructing a non-null row.
+        let value = if value.is_null() && ty.is_composite() && !ty.is_domain() && ty.oid() != Oid::RECORD {
+            Datum::AbsentRow(resolver.composite_fields(ty.oid())?.into_iter()
+                .map(|(name, ty)| (name, ty, Datum::Null)).collect())
+        } else {
+            Datum::read(resolver, ty.clone(), value.clone())?
+        };
         if let Some(name) = names.get(i).filter(|s| !s.is_empty()) {
             variables.insert(name.clone(), Variable { modifier: -1, tableoid: None, ty: ty.oid(), value: value.clone() });
         }
@@ -883,6 +890,23 @@ impl Session {
                 return Err(sql_error::unsupported());
             }
             return Ok(ScalarValue::binary(Default::default()));
+        }
+        if def.result.is_composite() && !def.result.is_domain() && def.result.oid() != Oid::RECORD {
+            let value = result?.ok_or_else(sql_error::unsupported)?;
+            if matches!(value, Datum::Null | Datum::AbsentRow(_) | Datum::UnassignedRow(_)) {
+                return Ok(ScalarValue::NULL);
+            }
+            let fields = resolver.composite_fields(def.result.oid())?;
+            let valid = value.fields(resolver).is_ok_and(|actual| {
+                actual.len() == fields.len() && actual.iter().zip(&fields)
+                    .all(|((_, oid, _), (_, ty))| *oid == ty.oid())
+            });
+            if !valid {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
+                    "returned record type does not match expected record type").into());
+            }
+            return ScalarValue::from_bytes(&def.result, value.display(resolver)?.as_bytes())
+                .map_err(|_| sql_error::invalid_row());
         }
         let mut output = Variable {
             modifier: -1,

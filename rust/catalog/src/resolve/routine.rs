@@ -237,7 +237,14 @@ impl Resolver<'_, '_> {
         let result = match &body {
             query::FunctionBody::Block { result, .. } | query::FunctionBody::SqlQuery { result, .. }
                 if p.proretset == 0 && !result.is_builtin() => {
-                self.domain_type(*result)?.ok_or(Error::InvalidCatalog)?
+                match self.domain_type(*result)? {
+                    Some(domain) => domain,
+                    None if matches!(body, query::FunctionBody::Block { .. }) => {
+                        self.composite_fields(*result)?;
+                        sql_types::SqlType::composite(*result).ok_or(Error::InvalidCatalog)?
+                    }
+                    None => return Err(Error::InvalidCatalog),
+                }
             }
             _ => body.sql_type().ok_or(Error::InvalidCatalog)?,
         };

@@ -537,7 +537,7 @@ impl Session {
             high: usize::MAX,
         };
         let block = body.plpgsql
-            && (result.builtin().is_some() || result.is_domain() || (body.returns_set && result.is_composite()))
+            && (result.builtin().is_some() || result.is_domain() || result.is_composite())
             && parser::anonymous_block(body.source, stack()).is_some_and(|program| {
                 if result.is_domain() {
                     // Domain casts and local assignments need the caller's catalog snapshot.
@@ -548,6 +548,10 @@ impl Session {
                         parser::BlockStatement::Return { .. } | parser::BlockStatement::ReturnQuery(_) | parser::BlockStatement::ReturnNext(_)));
                 }
                 if result.oid() == Oid::RECORD || result.is_composite() {
+                    if !body.returns_set && result.is_composite() && result.oid() != Oid::RECORD {
+                        // Keep simple record constructors on the bound-expression path.
+                        return parser::record_body(body.source, stack()).is_none();
+                    }
                     return (!body.returns_set && !outputs.is_empty()) || parser::block_row_query(&program).is_some();
                 }
                 if body.returns_set {

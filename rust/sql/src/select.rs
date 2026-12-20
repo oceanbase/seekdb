@@ -1017,7 +1017,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
             inverse: (def.inverse != Oid::INVALID).then(|| program(def.inverse, &args)).transpose()?,
             finish: (def.finish != Oid::INVALID).then(|| program(def.finish, &args[..1])).transpose()?,
             initial: match def.initial {
-                Some(s) if state.record_element().is_some() => {
+                Some(s) if state.record_element().is_some() || state.is_composite() => {
                     let expr = binding::aggregate_seed(&binder, s, state)?;
                     codegen::row_expression(&expr, &[])?.evaluate(&[])?
                 }
