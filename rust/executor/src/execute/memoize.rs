@@ -22,7 +22,7 @@ type Batch<'m> = (Vec<Vec<ScalarValue>>, Reservation<'m>);
 
 pub(super) struct Cache<'m> {
     strategy: InnerReuse,
-    entries: HashMap<Option<i64>, Rc<Batch<'m>>>,
+    entries: HashMap<[Option<i64>; 2], Rc<Batch<'m>>>,
     remaining: usize,
 }
 
@@ -42,21 +42,20 @@ impl<'m> Cache<'m> {
         outer: &[ScalarValue],
         run: impl FnOnce() -> Result<Batch<'m>, E>,
     ) -> Result<Rows<'m>, E> {
-        let InnerReuse::Memoize { slot, .. } = self.strategy else {
-            return run().map(Rows::consume);
+        let read = |slot: scalar::InputSlot| outer.get(slot.0).ok_or(Error::MissingInput)?
+            .as_i64().map_err(Error::from);
+        let key = match self.strategy {
+            InnerReuse::Memoize { slot, .. } => [read(slot)?, None],
+            InnerReuse::MemoizePair { slots: [a, b] } => [read(a)?, read(b)?],
+            _ => return run().map(Rows::consume),
         };
-        let key = outer
-            .get(slot.0)
-            .ok_or(Error::MissingInput)?
-            .as_i64()
-            .map_err(Error::from)?;
         if let Some(batch) = self.entries.get(&key) {
             return Ok(Rows::Shared(batch.clone(), 0));
         }
         let (values, mut reservation) = run()?;
         // A large result or a full cache can always fall back to a scan.
         let overhead = std::mem::size_of::<Batch>()
-            + std::mem::size_of::<Option<i64>>()
+            + std::mem::size_of_val(&key)
             + 3 * std::mem::size_of::<usize>();
         let bytes = values
             .iter()

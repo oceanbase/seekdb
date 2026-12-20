@@ -308,6 +308,7 @@ impl Labels {
 pub(in crate::session::explain) struct OnProbe {
     range: Range,
     subject: String,
+    minimum: Option<String>,
     local: Option<String>,
     key: Option<String>,
     filters: Vec<String>,
@@ -333,6 +334,11 @@ impl OnProbe {
         Some(Self {
             range: Range::new(entry)?,
             subject: resolver.plan_term(parent, q, left, true).ok()?,
+            minimum: child.projection.first().and_then(|t| {
+                let Expr::Aggregate(agg) = &t.expression else { return None };
+                if agg.function?.oid != sql_types::postgres::builtins::procedure::MIN_INT4 { return None; }
+                Some(quote(String::from_utf8(t.display_name.to_vec()).ok()?))
+            }),
             local: resolver.plan_term(parent, q, left, false).ok(),
             key: child.projection.first().and_then(|col|
                 resolver.plan_term(None, child, &col.expression, true).ok()),
@@ -347,6 +353,9 @@ impl OnProbe {
         let pad = format!("{pad}      ");
         if !self.negated {
             let Node::Projection { input, expressions: plan::Projection::Prefix(_) } = node else { return None };
+            if let Some(name) = &self.minimum {
+                return self.minimum_path(access, side, input, name, &pad, lines);
+            }
             lines.extend(grouped(access, side, &self.range, input, &format!("{pad}->  "), &format!("{pad}    "), &[])?);
             return Some(());
         }
@@ -517,4 +526,64 @@ pub(super) fn split(
         lines.push(format!("        ->  {scan}"));
     }
     Some(lines)
+}
+
+impl OnProbe {
+    fn minimum_path(
+        &self, access: &Access<'_>, side: &Range, node: &Node, output: &str, pad: &str,
+        lines: &mut Vec<String>,
+    ) -> Option<()> {
+        use super::joined_membership::column;
+        let Node::Join {
+            outer, inner: Inner::Query(plan), method: JoinMethod::NestedLoop { probe: None }, condition,
+        } = node else { return None };
+        if !condition.lateral || condition.output != JoinOutput::Matches || !condition.predicates.is_empty() {
+            return None;
+        }
+        let lhs = base(outer)?;
+        let Node::Filter { input, predicates } = &plan.root else { return None };
+        if predicates.len() != 1 { return None; }
+        let Node::ScalarSubquery { input, .. } = input.as_ref() else { return None };
+        let Node::Limit { input, offset: 0, count: 1 } = input.as_ref() else { return None };
+        let Node::Projection { input, expressions: plan::Projection::Expressions { items, .. } } =
+            input.as_ref() else { return None };
+        let [plan::ProjectionItem::Forward(slot)] = items.as_slice() else { return None };
+        let Node::Filter { input, predicates } = input.as_ref() else { return None };
+        if predicates.len() != self.filters.len() { return None; }
+        let Node::Scan { table, access: ScanAccess::Secondary {
+            index, key: plan::IndexSearch::SignedRange { lower, upper },
+        }} = input.as_ref() else { return None };
+        if (*lower, *upper) != (i64::from(i32::MIN), i64::from(i32::MAX)) { return None; }
+        let binding = access.binding(table).ok()?;
+        let (_, leaf) = binding.leaves().next()?;
+        let meta = leaf.indexes().iter().find(|i| i.oid == *index)?;
+        let index = quote(String::from_utf8(meta.name.clone()).ok()?);
+        let key = quote(String::from_utf8(leaf.codec().columns().get(slot.0)?.name.clone()).ok()?);
+        let range = self.range.relation(access, table, false)?;
+        lines.push(format!("{pad}->  Nested Loop"));
+        let pad = format!("{pad}      ");
+        lines.push(format!("{pad}->  {}", side.path(access, outer, false)?));
+        let pad = match condition.reuse {
+            InnerReuse::MemoizePair { slots: [x, y] } => {
+                let a = column(side, access, lhs, x.0)?;
+                let b = column(side, access, lhs, y.0)?;
+                lines.push(format!("{pad}->  Memoize"));
+                lines.push(format!("{pad}      Cache Key: {a}, {b}"));
+                lines.push(format!("{pad}      Cache Mode: binary"));
+                format!("{pad}      ")
+            }
+            InnerReuse::Scan => pad,
+            _ => return None,
+        };
+        lines.push(format!("{pad}->  Subquery Scan on unnamed_subquery"));
+        lines.push(format!("{pad}      Filter: ({} = unnamed_subquery.{output})", self.subject));
+        lines.push(format!("{pad}      ->  Result"));
+        lines.push(format!("{pad}            Replaces: MinMaxAggregate"));
+        lines.push(format!("{pad}            InitPlan minmax_1"));
+        lines.push(format!("{pad}              ->  Limit"));
+        lines.push(format!("{pad}                    ->  Index Scan using {index} on {range}"));
+        lines.push(format!("{pad}                          Index Cond: ({key} IS NOT NULL)"));
+        lines.push(format!("{pad}                          Filter: {}", and(&self.filters)));
+        Some(())
+    }
 }

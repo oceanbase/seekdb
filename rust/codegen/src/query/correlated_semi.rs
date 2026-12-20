@@ -215,7 +215,7 @@ fn on_keys(
     probes: &[(usize, ScalarProbe<'_>)],
     relation: RelationIndex,
     tested: RelationIndex,
-) -> Option<Keys> {
+) -> Option<(Keys, bool)> {
     let [Predicate::Truth(Expr::Call {
         function: query::Function::ArrayMember,
         operands,
@@ -240,13 +240,25 @@ fn on_keys(
     {
         return None;
     }
-    Keys::new(
-        subject,
-        &probe.target.expression,
-        &probe.predicates,
-        relation,
-        tested,
-    )
+    let (target, minimum) = match &probe.target.expression {
+        Expr::Aggregate(agg)
+            if relation == tested
+                && agg.function?.oid == sql_types::postgres::builtins::procedure::MIN_INT4
+                && agg.filter.is_none()
+                && agg.order.is_empty()
+                && probe.predicates.len() == 1 =>
+        {
+            let [e] = agg.arguments.as_slice() else {
+                return None;
+            };
+            (e, true)
+        }
+        e => (e, false),
+    };
+    Some((
+        Keys::new(subject, target, &probe.predicates, relation, tested)?,
+        minimum,
+    ))
 }
 
 /// For LEFT JOIN, only the null-extended input may be restricted this way.
@@ -262,7 +274,7 @@ pub(super) fn restrict_right<C: PlanCatalog>(
     if !matches!(input.source, Inner::Table(_)) {
         return Ok((input, false));
     }
-    let Some(keys) = on_keys(conditions, probes, relation, relation) else {
+    let Some((keys, minimum)) = on_keys(conditions, probes, relation, relation) else {
         return Ok((input, false));
     };
     let Some((_, ScalarProbe::Rows(probe))) = probes.pop() else {
@@ -271,7 +283,20 @@ pub(super) fn restrict_right<C: PlanCatalog>(
     let inner = super::input(probe.input, &[], &[], &[], catalog, parameters)?;
     let mut columns = Vec::new();
     input.append_columns(&mut columns)?;
-    let root = keys.join(outer_node(input.source), &input.slots, inner)?;
+    let root = if minimum {
+        minimum_join(
+            outer_node(input.source),
+            &input.slots,
+            inner,
+            keys,
+            probe.target,
+            probe.predicates,
+            relation,
+            catalog,
+        )?
+    } else {
+        keys.join(outer_node(input.source), &input.slots, inner)?
+    };
     input.source = Inner::Query(Box::new(PhysicalPlan {
         root,
         output: RowLayout::new(columns),
@@ -298,7 +323,8 @@ pub(super) fn split<C: PlanCatalog>(
     filters: &[Predicate],
     catalog: &C,
 ) -> Result<Option<Split>, C::Error> {
-    let Some(keys) = on_keys(conditions, probes, RelationIndex(1), RelationIndex(0)) else {
+    let Some((keys, false)) = on_keys(conditions, probes, RelationIndex(1), RelationIndex(0))
+    else {
         return Ok(None);
     };
     let [(correlated, x), (subject, y)] = keys.0.as_slice() else {
@@ -368,4 +394,130 @@ impl Split {
             },
         })
     }
+}
+
+/// Evaluate the aggregate for a right-hand candidate, before null extension.
+/// The ordered path stops at the first qualifying non-null value. An empty
+/// scan yields SQL NULL, just as the ordinary aggregate does.
+fn minimum_join<C: PlanCatalog>(
+    outer: Node<C::Table, C::Index>,
+    slots: &[u64],
+    inner: Input<C::Table, C::Index>,
+    keys: Keys,
+    target: query::TargetEntry<'_>,
+    predicates: Vec<Predicate>,
+    relation: RelationIndex,
+    catalog: &C,
+) -> Result<Node<C::Table, C::Index>, C::Error> {
+    use super::{lower, Lowering, ProjectionSpec};
+    use executor::plan::{IndexSearch, ProjectionItem, ScanAccess};
+    let [(group, foreign), (subject, value)] = keys.0.as_slice() else {
+        return Err(Unsupported.into());
+    };
+    let group = slot(slots, *group)?;
+    let subject = slot(slots, *subject)?;
+    let field = slot(&inner.slots, *value)?;
+    let foreign = slot(&inner.slots, *foreign)?;
+    let Inner::Table(table) = inner.source else {
+        return Err(Unsupported.into());
+    };
+    let ty = Oid::INT4.sql_type();
+    let eq = |local, outer| {
+        let param = PhysicalExpr::try_new(PhysicalExprKind::OuterInput(outer), ty.clone())
+            .map_err(|_| Unsupported)?;
+        PhysicalExpr::try_new(
+            PhysicalExprKind::NativeCompare(
+                Comparison::Eq,
+                None,
+                PhysicalExpr::input(local, ty.clone()),
+                param,
+            ),
+            Oid::BOOL.sql_type(),
+        )
+        .map_err(|_| Unsupported)
+    };
+    let index = if catalog.index_scans_enabled() {
+        catalog.positive_key_index(&table, field.0)?
+    } else {
+        None
+    };
+    let result = if let Some(index) = index {
+        let scan = Node::Scan {
+            table,
+            access: ScanAccess::Secondary {
+                index,
+                key: IndexSearch::SignedRange {
+                    lower: i32::MIN.into(),
+                    upper: i32::MAX.into(),
+                },
+            },
+        };
+        let matched = Node::Filter {
+            input: Box::new(scan),
+            predicates: vec![eq(foreign, group)?],
+        };
+        let project = Node::Projection {
+            input: Box::new(matched),
+            expressions: Projection::Expressions {
+                items: vec![ProjectionItem::Forward(field)],
+                memo_slots: 0,
+            },
+        };
+        Node::ScalarSubquery {
+            input: Box::new(Node::Limit {
+                input: Box::new(project),
+                count: 1,
+                offset: 0,
+            }),
+            result_type: ty.clone(),
+        }
+    } else {
+        let mut scope = vec![Vec::new(); relation.0];
+        scope.push(slots.to_vec());
+        let mut spec = ProjectionSpec {
+            projection: vec![target],
+            filter: predicates,
+            ..Default::default()
+        };
+        spec.resolve_aggregates(catalog)?;
+        let lower = Lowering::correlated(&[&scope], std::slice::from_ref(&inner.slots));
+        let scan = Node::BindOuter {
+            input: Box::new(outer_node(Inner::Table(table))),
+        };
+        lower::project_query(spec, lower, scan, Default::default())?
+            .plan
+            .root
+    };
+    let root = Node::Filter {
+        input: Box::new(result),
+        predicates: vec![eq(InputSlot(0), subject)?],
+    };
+    let output = RowLayout::new(vec![sql_types::ColumnDesc::new(ty, true)]);
+    let reuse = if catalog.memoize_enabled() {
+        InnerReuse::MemoizePair {
+            slots: [subject, group],
+        }
+    } else {
+        InnerReuse::Scan
+    };
+    let join = Node::Join {
+        outer: Box::new(outer),
+        inner: Inner::Query(Box::new(PhysicalPlan { root, output })),
+        method: JoinMethod::NestedLoop { probe: None },
+        condition: JoinCondition {
+            reuse,
+            on_probes: vec![],
+            lateral: true,
+            parent_width: 0,
+            predicates: vec![],
+            output: JoinOutput::Matches,
+            left_nulls: None,
+        },
+    };
+    // A scalar aggregate returns at most one match. Drop its result
+    // column before this input participates in outer null extension.
+    Ok(Node::Projection {
+        input: Box::new(join),
+        expressions: Projection::Prefix(slots.len()),
+    })
 }

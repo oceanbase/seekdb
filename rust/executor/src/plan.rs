@@ -299,6 +299,9 @@ pub enum InnerReuse {
     Scan,
     /// Exact integer parameter of a lateral scan, including SQL NULL.
     Memoize { slot: InputSlot, column: u64 },
+    /// A filtered scalar result depends on both the comparison value
+    /// and the parameter of the underlying scan.
+    MemoizePair { slots: [InputSlot; 2] },
     Materialize,
     /// Every join predicate references only the inner table. Prefilter
     /// the buffer and retain the predicates for an unbuffered fallback.
