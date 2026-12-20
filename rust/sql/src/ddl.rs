@@ -1087,12 +1087,24 @@ pub(crate) fn resolve_column_type(
         } else if def.data_type == ColumnKind::Composite {
             let (kind, width) = ColumnKind::catalog_scalar(ty).ok_or_else(sql_error::unsupported)?;
             def.change_type(kind, width);
-            if matches!(ty, sql_types::Oid::VARCHAR_ARRAY | sql_types::Oid::BPCHAR_ARRAY) {
+            if matches!(ty, sql_types::Oid::VARCHAR_ARRAY | sql_types::Oid::BPCHAR_ARRAY | sql_types::Oid::NUMERIC_ARRAY) {
                 let mut element = target;
                 while let Some(parser::CollectionChildren::Array(child)) = element.collection_children() {
                     element = child;
                 }
                 let syntax = parser::expression::type_syntax(element);
+                if ty == sql_types::Oid::NUMERIC_ARRAY {
+                    if syntax.has_precision {
+                        let precision = u16::try_from(syntax.precision).map_err(|_| sql_error::unsupported())?;
+                        let scale = if syntax.has_scale { syntax.scale as i64 } else { 0 };
+                        let scale = i16::try_from(scale).map_err(|_| sql_error::unsupported())?;
+                        let element = sql_types::SqlType::numeric(precision, scale).ok_or_else(sql_error::unsupported)?;
+                        def.sql_type = Some(sql_types::SqlType::from_catalog(
+                            ty, element.typmod(), ty.default_collation(),
+                        ).ok_or_else(sql_error::unsupported)?);
+                    }
+                    return Ok(());
+                }
                 let length = match syntax.argument_count {
                     0 if ty == sql_types::Oid::BPCHAR_ARRAY && parser::expression::explicit_type_name(element).is_none() => Some(1),
                     0 => None,

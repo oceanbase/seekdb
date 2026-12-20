@@ -93,7 +93,7 @@ impl SqlType {
             Oid::INTERVAL => crate::postgres::interval::Range::decode(typmod).is_some(),
             Oid::TIME | Oid::TIME_WITH_TIME_ZONE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ => (-1..=6).contains(&typmod),
             Oid::BIT | Oid::VARBIT => typmod == -1 || (1..=Self::MAX_BITS).contains(&typmod),
-            Oid::NUMERIC => typmod == -1 || NumericSpec::from_typmod(typmod).is_some(),
+            Oid::NUMERIC | Oid::NUMERIC_ARRAY => typmod == -1 || NumericSpec::from_typmod(typmod).is_some(),
             Oid::VARCHAR | Oid::BPCHAR | Oid::VARCHAR_ARRAY | Oid::BPCHAR_ARRAY => {
                 typmod == -1 || (VAR_HEADER + 1..=VAR_HEADER + Self::MAX_CHARACTERS).contains(&typmod)
             }

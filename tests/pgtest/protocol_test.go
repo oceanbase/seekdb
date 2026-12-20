@@ -338,6 +338,34 @@ CREATE TRIGGER after_copy AFTER INSERT ON copy_dispatch FOR EACH STATEMENT EXECU
 	exec("ROLLBACK")
 }
 
+func TestCopyArrayDomain(t *testing.T) {
+	ctx, c := connect(t)
+	exec := func(sql string) []*pgconn.Result {
+		t.Helper()
+		rows, err := c.Exec(ctx, sql).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	exec("BEGIN; CREATE DOMAIN short_words AS varchar(4)[]; CREATE TEMP TABLE words (v short_words)")
+	const sql = "COPY words FROM STDIN"
+	tag, err := c.CopyFrom(ctx, strings.NewReader("{abcd,ef}\n"), sql)
+	if err != nil || tag.String() != "COPY 1" {
+		t.Fatalf("copy into domain got %q, %v", tag, err)
+	}
+	exec("SAVEPOINT valid_words")
+	_, err = c.CopyFrom(ctx, strings.NewReader("{ok}\n{toolong}\n"), sql)
+	if report, ok := err.(*pgconn.PgError); !ok || report.Code != "22001" || !strings.Contains(report.Where, "COPY words, line 2, column v") {
+		t.Fatalf("unexpected array element error %#v", err)
+	}
+	exec("ROLLBACK TO valid_words")
+	if rows := exec("SELECT v FROM words")[0].Rows; len(rows) != 1 || string(rows[0][0]) != "{abcd,ef}" {
+		t.Fatalf("unexpected rows %q", rows)
+	}
+	exec("ROLLBACK")
+}
+
 func TestCopyBatch(t *testing.T) {
 	ctx, c := connect(t)
 	if _, err := c.Exec(ctx, "CREATE TEMP TABLE copy_batch (v int)").ReadAll(); err != nil {

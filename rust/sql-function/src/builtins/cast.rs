@@ -928,7 +928,7 @@ fn convert_representation(
             }
             if target == Oid::NUMERIC_ARRAY {
                 for item in array.elements.iter_mut().flatten() {
-                    let number = postgres_input(std::mem::take(item), Oid::NUMERIC, -1)?;
+                    let number = postgres_input(std::mem::take(item), Oid::NUMERIC, result.typmod())?;
                     *item = postgres_text(&number, Oid::NUMERIC)?;
                 }
             }

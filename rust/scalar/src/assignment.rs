@@ -64,10 +64,10 @@ pub(super) fn apply(
     let result = match source {
         ScalarValueView::Null(_) => Ok(ScalarValue::NULL),
         _ if target_type.oid() == sql_types::Oid::BOOL => Ok(value),
-        _ if matches!(target_type.oid(), Oid::BPCHAR_ARRAY | Oid::VARCHAR_ARRAY)
+        _ if matches!(target_type.oid(), Oid::BPCHAR_ARRAY | Oid::VARCHAR_ARRAY | Oid::NUMERIC_ARRAY)
             && target_type.typmod() > 4 =>
         {
-            let text = crate::postgres::render(&value, source_type.oid())?;
+            let text = crate::postgres::render(&value, source_type.base_type().oid())?;
             crate::postgres::input(text, target_type.oid(), target_type.typmod())
         }
         _ if let Some(target) = target_type.integer_width() => apply_policy(

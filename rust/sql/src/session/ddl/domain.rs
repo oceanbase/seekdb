@@ -37,7 +37,10 @@ impl Session {
                     format!(r#""{}" is not a valid base type for a domain"#, row.typname))
                     .at_offset(base.span().start).into());
             }
-            (row.typtype == "d" || row.typelem != catalog::Oid::INVALID)
+            // Built-in character and numeric arrays need the element typmod
+            // from the declaration. Do not replace it with an unbounded OID.
+            (row.typtype == "d" || (row.typelem != catalog::Oid::INVALID
+                && !matches!(oid, catalog::Oid::BPCHAR_ARRAY | catalog::Oid::VARCHAR_ARRAY | catalog::Oid::NUMERIC_ARRAY)))
                 .then(|| resolver.resolve_type(oid, -1, row.typcollation))
                 .transpose()?
         } else {
