@@ -1685,6 +1685,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                             if self.write_range.is_some() && matches!(result.builtin(), Some(sql_types::Oid::FLOAT8 | sql_types::Oid::NUMERIC)) =>
                             format!("'{text}'::{ty}"),
                         Expr::Null => format!("NULL::{ty}"),
+                        Expr::Literal(l) if self.plan_aliases.is_some() && l.form == LiteralForm::Text =>
+                            format!("{text}::{ty}"),
                         Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. }
                         | Expr::Literal(_) | Expr::Boolean(_) if self.pretty && !text.starts_with('-') => format!("{text}::{ty}"),
                         Expr::Call { function: Function::Sql { .. }, .. } => format!("{text}::{ty}"),

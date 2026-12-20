@@ -25,6 +25,7 @@ pub(in super::super) struct Labels {
 enum Source {
     Table(Range),
     Values(String),
+    Function(String),
     Result,
     Set(Vec<Labels>),
 }
@@ -107,11 +108,28 @@ impl Labels {
                     .collect::<Option<_>>()?;
                 (Source::Values(name), targets, Vec::new())
             }
+            [RangeTableEntry::Generator { argument, alias, name, .. }] if q.filter.is_empty() => {
+                let function = match argument {
+                    query::Expr::Call { function: super::Function::Sql { oid, .. }, .. } =>
+                        resolver.qualified_function_label(*oid).ok()?,
+                    _ => quote(String::from_utf8(name.to_vec()).ok()?),
+                };
+                let base = std::str::from_utf8(alias).ok()?;
+                let alias = quote(sql_types::postgres::identifier::unique(base, used));
+                let label = if alias == function { function } else { format!("{function} {alias}") };
+                let targets = q.projection.iter()
+                    .map(|item| resolver.plan_term(None, q, &item.expression, true).ok())
+                    .collect::<Option<Vec<_>>>()?;
+                (Source::Function(label), targets, Vec::new())
+            }
             [] if q.filter.is_empty() => {
                 let targets = q
                     .projection
                     .iter()
-                    .map(|item| resolver.plan_term(None, q, &item.expression, false).ok())
+                    .map(|item| {
+                        let term = resolver.plan_term(None, q, &item.expression, false).ok()?;
+                        Some(format!("({term})"))
+                    })
                     .collect::<Option<_>>()?;
                 (Source::Result, targets, Vec::new())
             }
@@ -177,6 +195,9 @@ impl Labels {
             } => {
                 if plan::hash_group_keys(sets, input_layout, expressions) && sets.len() == 1 {
                     lines.push(format!("{prefix}HashAggregate"));
+                    if access.settings.is_some_and(|(_, s)| !s.boolean(variables::Key::EnableHashagg)) {
+                        lines.push(format!("{pad}  Disabled: true"));
+                    }
                     let group = keys
                         .iter()
                         .map(|key| self.targets.get(key.slot.0).map(String::as_str))
@@ -245,6 +266,11 @@ impl Labels {
                 for (child, labels) in children.iter().zip(branches) {
                     labels.node(access, child, depth + 1, lines)?;
                 }
+                Some(())
+            }
+            Node::FunctionScan { input: None, .. } => {
+                let Source::Function(label) = &self.source else { return None };
+                lines.push(format!("{prefix}Function Scan on {label}"));
                 Some(())
             }
             Node::Values { .. } => {

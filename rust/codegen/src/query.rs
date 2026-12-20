@@ -948,12 +948,16 @@ fn generate_input<'sql, C: PlanCatalog>(
             let output =
                 spec.projection.iter().map(|t| lower::output_column(&t.expression)).collect::<Result<Vec<_>, _>>()?;
             use sql_types::query::SetOperator;
-            let hashable = catalog.hash_aggregation_enabled()
+            let hashable = !output.is_empty() && (catalog.hash_aggregation_enabled()
+                || output.iter().any(|c| c.sql_type.oid() == sql_types::Oid::XID))
                 && output.iter().all(|c| executor::plan::hashable_group_column(&c.sql_type));
-            let merge_union = operator == SetOperator::Union && !hashable && spec.order.is_empty()
+            if operator == SetOperator::Union && hashable && spec.order.is_empty() {
+                spec.hash_distinct = true;
+            }
+            let merge_union = !output.is_empty() && operator == SetOperator::Union && !hashable && spec.order.is_empty()
                 && branches.len() == 2 && branches.iter().all(|branch| matches!(branch,
                     LogicalPlan::Project { input, .. } if matches!(**input, LogicalPlan::Scan { .. })));
-            let sorted = merge_union || (!hashable && !matches!(operator, SetOperator::Union | SetOperator::UnionAll));
+            let sorted = merge_union || (!output.is_empty() && !hashable && !matches!(operator, SetOperator::Union | SetOperator::UnionAll));
             let keys = || (0..output.len()).map(|i| executor::plan::SortKey {
                 slot: InputSlot(i), descending: false, nulls_first: false,
             }).collect::<Vec<_>>();

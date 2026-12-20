@@ -13,6 +13,8 @@
 // limitations under the License.
 
 //! Ordered grouping and window operators compare bound slots in the incoming rows.
+mod tuple_hash;
+
 use sql_types::{Oid, RowLayout};
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget};
@@ -611,9 +613,9 @@ fn tuple_key(key: &mut Vec<u8>, keys: &[SortKey], row: &[ScalarValue]) -> Result
     Ok(())
 }
 
-/// For hashable keys the right input is drained before the left starts.
-/// ALL consumes one matching count per left row. DISTINCT variants also
-/// remember keys already emitted, even when no right row existed.
+/// The false-tagged build input is drained before the probe starts.
+/// ALL consumes one matching count per probe row. DISTINCT variants also
+/// remember keys already emitted, even when no build row existed.
 pub(super) fn hash_set_op<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
     keys: &[SortKey],
@@ -664,27 +666,20 @@ pub(super) fn hash_set_op<E: From<Error> + From<MemoryLimit>>(
 }
 
 fn distinct_tuples<E: From<Error> + From<MemoryLimit>>(
-    child: &mut Pull<'_, E>, keys: &[SortKey], exprs: &[AggregateExpr],
+    child: &mut Pull<'_, E>, layout: &RowLayout, keys: &[SortKey], exprs: &[AggregateExpr],
     check: &dyn Fn() -> Result<(), E>, budget: &MemoryBudget, run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    let mut retained = budget.reserve();
     let mut pending = None;
     run(&mut |max| {
         if pending.is_none() {
-            let mut groups = std::collections::HashMap::new();
-            let mut key = Vec::new();
+            let mut groups = tuple_hash::Table::new(budget);
             while let Some(batch) = child(max)? {
                 for row in batch {
                     check()?;
-                    tuple_key(&mut key, keys, &row)?;
-                    if !groups.contains_key(&key) {
-                        let values = keys.iter().map(|k| row[k.slot.0].clone()).collect::<Vec<_>>();
-                        retained.grow(row_bytes(&values) + key.len() + 2 * size_of::<(Vec<u8>, Vec<ScalarValue>)>())?;
-                        groups.insert(key.clone(), values);
-                    }
+                    groups.add::<E>(&row, layout, keys)?;
                 }
             }
-            pending = Some(groups.into_values());
+            pending = Some(groups.into_groups());
         }
         let mut out = Vec::new();
         for key in pending.as_mut().ok_or(Error::InvalidProgram)?.take(max.get()) {
@@ -733,12 +728,9 @@ fn distinct_sets<E: From<Error> + From<MemoryLimit>>(
             let key = sets[set].order[0];
             if pending.is_empty() {
                 pending.extend(std::mem::take(&mut groups[set]));
-                // Independent grouping sets preserve their own order. A single
-                // hash grouping leaves any requested ordering to the parent sort.
-                if sets.len() > 1 {
-                    pending.sort_unstable_by_key(|(v, _)| (v.is_none() == key.nulls_first,
-                        if key.descending { *v } else { v.map(|n| !n) }));
-                }
+                // Independent grouping sets preserve their own order.
+                pending.sort_unstable_by_key(|(v, _)| (v.is_none() == key.nulls_first,
+                    if key.descending { *v } else { v.map(|n| !n) }));
             }
             while out.len() < max.get() {
                 let Some((_, value)) = pending.pop() else { break };
@@ -768,9 +760,7 @@ pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
 ) -> Result<(), E> {
     if crate::plan::hash_group_keys(sets, layout, exprs) {
         if let [set] = sets {
-            if set.key_count > 1 || !layout.column(set.order[0].slot.0).is_some_and(|c| c.sql_type.is_signed_integer()) {
-                return distinct_tuples(child, &set.order, exprs, check, budget, run);
-            }
+            return distinct_tuples(child, layout, &set.order, exprs, check, budget, run);
         }
         return distinct_sets(child, sets, exprs, check, budget, run);
     }

@@ -136,6 +136,9 @@ pub(crate) fn finish_set<T, I>(
         root = PhysicalNode::Aggregate {
             input: Box::new(root), input_layout: Arc::new(output.clone()), keys, sets, expressions,
         };
+    } else if distinct && keys.is_empty() {
+        // All zero-column tuples are peers, even without an input sort.
+        root = PhysicalNode::Distinct { input: Box::new(root), input_layout: Arc::new(output.clone()), keys };
     } else if !keys.is_empty() {
         let distinct_keys = distinct.then(|| keys.clone());
         let input_layout = Arc::new(output.clone());

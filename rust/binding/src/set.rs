@@ -38,7 +38,10 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     catalog: &C,
 ) -> error::Result<Option<Query<'sql>>> {
     let union = matches!(set.operator, SetOperator::Union | SetOperator::UnionAll);
+    // Keep distinct UNION branches independently plannable. Real VALUES
+    // lists and literal UNION ALL can still use the compact row storage.
     let values = union
+        && (!context.catalog_types || query.values_list() || set.operator == SetOperator::UnionAll)
         && context.allow_union_values
         && !query.has_into()
         && set.operands.len() >= 2
