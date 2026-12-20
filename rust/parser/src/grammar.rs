@@ -4190,7 +4190,12 @@ peg::parser! {
                 Node::new(Kind::DropSqlFunction, targets).value(behavior)
             }
             / enabled(mode.postgres) kw("alter") kw("domain") name:relation_name()
-                change:(domain_add_check() / validate_constraint() / drop_constraint()) {?
+                change:(domain_add_check() / validate_constraint() / drop_constraint()
+                    / kw("set") kw("not") kw("null") { Node::new(Kind::NotNull,vec![]) }
+                    / kw("drop") kw("not") kw("null") { Node::new(Kind::Nullable,vec![]) }
+                    / kw("add") name:(kw("constraint") n:ident() { n.text })? kw("not") kw("null") {
+                        Node::new(Kind::NotNull,vec![]).text(name.unwrap_or_default())
+                    }) {?
                 Ok(Node::new(Kind::AlterDomain, vec![Node::relation(name)?, change]))
             }
             / enabled(mode.postgres) kw("create") kw("domain") name:relation_name() kw("as")?

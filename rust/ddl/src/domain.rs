@@ -45,6 +45,15 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_domain_constraint_comment(oid, constraint, text)?))
     }
 
+    pub fn drop_domain_not_null(&self, oid: Oid) -> error::Result<()> {
+        self.execute(|catalog| {
+            if let Some(target) = catalog.domain_not_null_for_drop(oid)? {
+                self.delete_objects(&catalog, &[target], DropBehavior::Restrict, &mut [])?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn add_domain_check(&self, oid: Oid, check: catalog::DomainCheck) -> error::Result<()> {
         self.execute(|catalog| self.scan_domain(catalog.stage_domain_check(oid, check)?))
     }
@@ -72,12 +81,15 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let mut rows = row_store::scan(table.codec(), &source, None, None)?;
             while let Some(row) = rows.advance()? {
                 for &slot in &slots {
-                    if !validation.check.accepts_domain_value(&row.values()[slot], self.notice)? {
-                        let column = &table.codec().columns()[slot].name;
-                        return Err(catalog::Error::InvalidDomainData(
-                            String::from_utf8_lossy(column).into_owned(), table.name.clone(),
-                        ).into());
-                    }
+                    let value = &row.values()[slot];
+                    let violation = match &validation.check {
+                        Some(check) if !check.accepts_domain_value(value, self.notice)? =>
+                            catalog::Error::InvalidDomainData,
+                        None if value.is_null() => catalog::Error::NullDomainData,
+                        _ => continue,
+                    };
+                    let column = &table.codec().columns()[slot].name;
+                    return Err(violation(String::from_utf8_lossy(column).into_owned(), table.name.clone()).into());
                 }
             }
         }

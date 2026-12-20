@@ -479,6 +479,8 @@ pub enum Error {
     DomainConstraintNotFound(String, String),
     #[error(r#"column "{0}" of table "{1}" contains values that violate the new constraint"#)]
     InvalidDomainData(String, String),
+    #[error(r#"column "{0}" of table "{1}" contains null values"#)]
+    NullDomainData(String, String),
     #[error(r#"constraint "{0}" for {1} {2} does not exist"#)]
     MissingCommentConstraint(String, &'static str, String),
     #[error(r#"constraint "{0}" of relation "{1}" does not exist"#)]

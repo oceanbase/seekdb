@@ -293,6 +293,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
                 report.constraint = Some(constraint.clone());
                 return Ok(report);
             }
+            Catalog::NullDomainData(..) => Some(SqlState::NOT_NULL_VIOLATION),
             Catalog::DomainNull { domain, schema } => {
                 let mut report = Diagnostic::error(SqlState::NOT_NULL_VIOLATION, catalog.to_string());
                 report.schema = Some(schema.clone());

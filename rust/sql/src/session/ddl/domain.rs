@@ -165,6 +165,16 @@ impl Session {
         let (schema, ty) = resolver.resolve_domain(name)?;
         let name = TableName { schema: &schema, ..name };
         let oid = ty.oid();
+        if action.kind() == parser::NodeKind::NotNull {
+            let name = std::str::from_utf8(action.as_text())?;
+            return ddl.add_domain_check(oid, catalog::DomainCheck {
+                name: (!name.is_empty()).then(|| name.to_owned()),
+                expression: None, validated: true,
+            });
+        }
+        if action.kind() == parser::NodeKind::Nullable {
+            return ddl.drop_domain_not_null(oid);
+        }
         if matches!(action.kind(), parser::NodeKind::Enforced | parser::NodeKind::NotEnforced) {
             let property = if action.kind() == parser::NodeKind::Enforced { "ENFORCED" } else { "NOT ENFORCED" };
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,

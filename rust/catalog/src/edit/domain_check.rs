@@ -27,7 +27,8 @@ pub struct DomainCheck {
 
 pub struct DomainValidation {
     pub scans: Vec<(crate::Relation, Vec<usize>)>,
-    pub check: crate::Check,
+    /// As in DomainCheck, a NOT NULL validation has no expression.
+    pub check: Option<crate::Check>,
 }
 
 impl CatalogEdit<'_> {
@@ -130,6 +131,16 @@ impl CatalogEdit<'_> {
         }
     }
 
+    pub fn domain_not_null_for_drop(&self, oid: Oid) -> Result<Option<ObjectAddress>, Error> {
+        let domain = self.owned_scalar_type(oid, true)?;
+        if domain.typnotnull == 0 {
+            return Ok(None);
+        }
+        let row = self.writer().read.children::<Constraint>(Oid(2666), oid)?
+            .into_iter().find(|c| c.contype == "n").ok_or(Error::InvalidCatalog)?;
+        self.domain_check_for_drop(oid, &row.conname, false)
+    }
+
     pub fn stage_domain_check(
         &self,
         oid: Oid,
@@ -142,6 +153,14 @@ impl CatalogEdit<'_> {
             .resolver()
             .domain_type(oid)?
             .ok_or(Error::InvalidCatalog)?;
+        if check.expression.is_none() {
+            if domain.typnotnull != 0 {
+                return Ok(None);
+            }
+            let mut next = domain.clone();
+            next.typnotnull = 1;
+            w.change(Some(&domain), Some(&next))?;
+        }
         let row = self.insert_domain_check(&domain, ty.base_type(), check)?;
         let validation = self.domain_validation(&domain, &row, true)?;
         w.invalidate_domain_users(oid)?;
@@ -228,7 +247,8 @@ impl CatalogEdit<'_> {
         if scans.is_empty() {
             return Ok(None);
         }
-        let check = read.compile_domain_check(row, 0, &domain.typname)?;
+        let check = (row.contype != "n")
+            .then(|| read.compile_domain_check(row, 0, &domain.typname)).transpose()?;
         Ok(Some(DomainValidation { scans, check }))
     }
 }

@@ -1,0 +1,29 @@
+--disable_query_log
+create domain maybe_number integer;
+create table measured(a maybe_number,b maybe_number);
+insert into measured default values;
+--error 23502
+alter domain maybe_number set not null;
+update measured set a=5;
+--error 23502
+alter domain maybe_number add constraint required_number not null;
+update measured set b=6;
+alter domain maybe_number add constraint required_number not null;
+alter domain maybe_number add constraint other_number not null;
+select conname, pg_get_constraintdef(oid) from pg_constraint where contypid='maybe_number'::regtype;
+select typnotnull from pg_type where typname='maybe_number';
+--error 23502
+update measured set a=null;
+alter domain maybe_number drop not null;
+alter domain maybe_number drop not null;
+update measured set a=null;
+--error 23502
+alter domain maybe_number add not null;
+update measured set a=7;
+alter domain maybe_number set not null;
+select conname, pg_get_constraintdef(oid) from pg_constraint where contypid='maybe_number'::regtype;
+alter domain maybe_number drop constraint maybe_number_not_null;
+update measured set b=null;
+select * from measured;
+drop table measured;
+drop domain maybe_number;
