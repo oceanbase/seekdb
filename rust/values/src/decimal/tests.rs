@@ -226,3 +226,27 @@ fn unmodified_numeric_keeps_result_scale_and_checks_finite_limits() {
         assert_eq!(assigned.warning, None);
     }
 }
+
+#[test]
+fn partial_statistics_align_both_coefficients_before_rounding() {
+    fn part(values: &[&str]) -> NumericAccumulator {
+        let mut state = NumericAccumulator::default();
+        for value in values {
+            state.add(&Decimal::from_sql_text(value.as_bytes()).unwrap(), true).unwrap();
+        }
+        state
+    }
+    let a = part(&["-9223372036854775809", "3"]);
+    let b = part(&["0.000003", "9223372036854775806.2"]);
+    let all = part(&["-9223372036854775809", "3", "0.000003", "9223372036854775806.2"]);
+    for (left, right) in [(&a, &b), (&b, &a)] {
+        let mut merged = left.clone();
+        merged.merge_partial(&right.partial_bytes()).unwrap();
+        merged.merge_partial(&part(&[]).partial_bytes()).unwrap();
+        assert_eq!(merged.clone().total(true).unwrap(), all.clone().total(true).unwrap());
+        assert_eq!(merged.variance(true, false).unwrap(), all.clone().variance(true, false).unwrap());
+    }
+    let mut special = part(&["Infinity"]);
+    special.merge_partial(&part(&["-Infinity"]).partial_bytes()).unwrap();
+    assert_eq!(special.total(false).unwrap().unwrap().to_sql_text(), "NaN");
+}
