@@ -443,6 +443,14 @@ impl Group {
                     *state = State::User(acc);
                     continue;
                 }
+                AggregateExpr::Dependent(slot) => {
+                    if matches!(state, State::Empty) {
+                        let value = row.get(slot.0).ok_or(Error::MissingInput)?;
+                        memory.grow(value.retained_payload_bytes())?;
+                        *state = State::Value(value.clone());
+                    }
+                    continue;
+                }
                 AggregateExpr::Extremum{slot,maximum}=>{
                     let value=row.get(slot.0).ok_or(Error::InvalidRow)?;
                     if value.is_null(){continue;}
@@ -735,6 +743,7 @@ impl Group {
                 AggregateExpr::PartialString { .. } | AggregateExpr::PartialArray { .. }
                 | AggregateExpr::CombineString(_) | AggregateExpr::CombineArray { .. }
                 | AggregateExpr::NumericSum(_) | AggregateExpr::JsonAgg { .. }|AggregateExpr::ArrayAgg{..}|AggregateExpr::StringAgg{..}|AggregateExpr::Extremum{..}=>ScalarValue::NULL,
+                AggregateExpr::Dependent(_) => return Err(Error::InvalidProgram),
                 // Reuse the comparison key, including repeated or reordered projections.
                 AggregateExpr::GroupKey(input) => {
                     keys.iter().position(|key| key.slot == *input)

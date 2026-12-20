@@ -207,6 +207,8 @@ pub enum AggregateExpr {
     Call(AggregateCall),
     Grouping(Vec<InputSlot>),
     GroupKey(InputSlot),
+    /// Proven constant within the group, including the null value.
+    Dependent(InputSlot),
     CountAll,
     Extremum { slot: InputSlot, maximum: bool },
     /// With a key slot, aggregate object fields instead of array elements.

@@ -25,6 +25,7 @@ mod anti;
 mod parameterized;
 mod parallel;
 mod partition;
+mod grouping;
 
 use query::{RelationRef, FulltextMatch, RelationIndex};
 use catalog_types::{FulltextIndex, name_matches};
@@ -97,6 +98,9 @@ pub trait PlanCatalog {
         -> Result<Option<ParallelScan>, Self::Error> { Ok(None) }
     fn parallel_safe(&self, _oid: sql_types::Oid) -> Result<bool, Self::Error> { Ok(false) }
     fn join_methods(&self) -> JoinMethods { JoinMethods::default() }
+    fn grouping_key(&self, _: &RelationRef<'_>, _: &[u64]) -> Result<Option<Vec<u64>>, Self::Error> {
+        Ok(None)
+    }
     fn estimated_groups(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
@@ -919,6 +923,13 @@ fn generate_input<'sql, C: PlanCatalog>(
             || (!spec.group_keys.is_empty() && spec.order.is_empty()
                 && spec.projection.iter().any(|t| matches!(&t.expression, query::Expr::Window(w)
                     if w.specification.partition.is_empty() && w.specification.order.is_empty()))));
+    if catalog.hash_aggregation_enabled() && spec.group_keys.len() > 1
+        && spec.group_sets.is_empty() && spec.order.is_empty() && spec.can_hash_group_inputs()
+        && spec.group_parameters.is_empty() && spec.projection.iter().all(|t| matches!(
+            t.expression, query::Expr::Column(_) | query::Expr::Aggregate(_)))
+    {
+        grouping::reduce(&node, catalog, &mut spec)?;
+    }
     if spec.distinct && spec.distinct_on == 0 && spec.order.is_empty() && catalog.hash_aggregation_enabled() {
         spec.hash_distinct |= !catalog.sort_enabled();
     }

@@ -1074,6 +1074,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         Ok(self.resolver.aggregate(function.oid)?)
     }
 
+    fn grouping_key(&self, source: &RelationRef<'_>, columns: &[u64]) -> error::Result<Option<Vec<u64>>> {
+        Ok(self.resolver.grouping_key(source.id, source.only, columns)?)
+    }
+
     fn estimated_groups(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
         Ok(self.resolver.estimated_groups(source.id, column)?)
     }

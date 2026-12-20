@@ -704,6 +704,52 @@ impl Resolver<'_, '_> {
         Ok((targets, nulls_not_distinct))
     }
 
+    /// Return a smallest immediate unique key among the grouping columns.
+    /// Equality must agree with GROUP BY and nulls must identify one row.
+    pub fn grouping_key(
+        self, table: Oid, only: bool, available: &[u64],
+    ) -> Result<Option<Vec<u64>>> {
+        let Some(class) = self.reader.get::<Class>(table)? else { return Ok(None) };
+        if !matches!(class.relkind.as_str(), "r" | "p")
+            || (!only && class.relkind == "r" && class.relhassubclass != 0
+                && !self.reader.children::<Inheritance>(Oid(2187), table)?.is_empty())
+        {
+            return Ok(None);
+        }
+        let mut best: Option<Vec<u64>> = None;
+        'index: for index in self.reader.index_entries(table)? {
+            let count = usize::try_from(index.indnkeyatts)?;
+            if count == 0 || count >= best.as_ref().map_or(available.len(), Vec::len)
+                || index.indisunique == 0 || index.indisvalid == 0 || index.indimmediate == 0
+                || index.indpred.is_some() || index.indexprs.is_some()
+            {
+                continue;
+            }
+            let mut key = Vec::with_capacity(count);
+            let parts = index.indkey.split_whitespace().zip(index.indclass.split_whitespace())
+                .zip(index.indcollation.split_whitespace());
+            for ((attr, op), collation) in parts.take(count) {
+                let Ok(number) = attr.parse::<u16>() else { continue 'index };
+                if number == 0 { continue 'index; }
+                let field = self.reader.require::<Attribute>((i64::from(table) << 16) | i64::from(number))?;
+                let id = u64::try_from(field._id)?;
+                if !available.contains(&id) || field.attisdropped != 0
+                    || (field.attnotnull == 0 && index.indnullsnotdistinct == 0)
+                    || collation.parse::<u32>().ok() != Some(field.attcollation.0)
+                {
+                    continue 'index;
+                }
+                let op = Oid(op.parse().map_err(|_| Error::InvalidCatalog)?);
+                if self.reader.require::<OperatorClass>(op)?.opcdefault == 0 { continue 'index; }
+                key.push(id);
+            }
+            if key.len() == count {
+                best = Some(key);
+            }
+        }
+        Ok(best)
+    }
+
     pub fn single_index_key_matches(self, oid: Oid, value: &query::Expr) -> Result<bool> {
         use crate::IndexPart;
         let index = self.reader.require::<IndexEntry>(oid)?;
