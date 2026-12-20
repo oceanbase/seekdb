@@ -53,7 +53,8 @@ impl Range {
         }
         let mut name = quote(leaf.name.clone());
         if verbose {
-            name = format!("{}.{name}", self.schema);
+            let schema = if leaf.is_temporary() { "pg_temp" } else { self.schema.as_str() };
+            name = format!("{schema}.{name}");
         }
         if leaf.name != self.alias {
             name.push(' ');
@@ -186,8 +187,8 @@ impl Terms {
             if let Some(scan) = Self::function_scan(resolver, q) { return Some(scan); }
             if let Some(r) = super::records::Records::capture(resolver, q) { return Some(Self::Records(r)); }
         }
+        if let Some(labels) = sets::Labels::capture(resolver, q, verbose) { return Some(Self::Sets(labels)); }
         if !verbose {
-            if let Some(labels) = sets::Labels::capture(resolver, q) { return Some(Self::Sets(labels)); }
             if let Some(labels) = ordered::Labels::capture(resolver, q) { return Some(Self::Ordered(labels)); }
             if let Some(labels) = functions::Labels::capture(resolver, q) {
                 return Some(Self::Functions(labels));

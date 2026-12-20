@@ -17,6 +17,7 @@ use super::{ordered, plan, quote, Access, Node, Query, Range, RangeTableEntry};
 use std::collections::BTreeSet;
 
 pub(in super::super) struct Labels {
+    verbose: bool,
     targets: Vec<String>,
     filters: Vec<String>,
     source: Source,
@@ -27,11 +28,16 @@ enum Source {
     Values(String),
     Function(String),
     Result,
+    Empty(String),
     Set(Vec<Labels>),
 }
 
 impl Labels {
-    pub(super) fn capture(resolver: catalog::Resolver<'_, '_>, query: &Query<'_>) -> Option<Self> {
+    pub(super) fn capture(
+        resolver: catalog::Resolver<'_, '_>,
+        query: &Query<'_>,
+        verbose: bool,
+    ) -> Option<Self> {
         let query = match query.relations.as_slice() {
             [RangeTableEntry::Derived { query: inner, .. }]
                 if query.filter.is_empty()
@@ -47,22 +53,77 @@ impl Labels {
         let query::SetInput::Compound(_) = &query.set.as_ref()?.input else {
             return None;
         };
-        Self::branch(resolver, query, &mut BTreeSet::new())
+        Self::branch(resolver, query, &mut BTreeSet::new(), verbose)
+    }
+
+    fn empty(q: &Query<'_>, verbose: bool) -> Option<Self> {
+        let mut names = BTreeSet::new();
+        let source = match q.set.as_deref().map(|s| &s.input) {
+            Some(query::SetInput::Compound(branches)) => {
+                let inputs = branches
+                    .iter()
+                    .map(|_| {
+                        sql_types::postgres::identifier::unique("unnamed_subquery", &mut names)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("Aggregate on {inputs}")
+            }
+            _ => "Scan on unnamed_subquery".to_owned(),
+        };
+        let targets = q
+            .projection
+            .iter()
+            .map(|item| {
+                let name = quote(String::from_utf8(item.display_name.to_vec()).ok()?);
+                Some(format!("unnamed_subquery.{name}"))
+            })
+            .collect::<Option<_>>()?;
+        Some(Self {
+            verbose,
+            targets,
+            filters: Vec::new(),
+            source: Source::Empty(source),
+        })
     }
 
     fn branch(
         resolver: catalog::Resolver<'_, '_>,
         q: &Query<'_>,
         used: &mut BTreeSet<String>,
+        verbose: bool,
     ) -> Option<Self> {
         if let Some(set) = &q.set {
             if let query::SetInput::Compound(branches) = &set.input {
-                let children = branches
-                    .iter()
-                    .map(|branch| Self::branch(resolver, &branch.query, used))
-                    .collect::<Option<Vec<_>>>()?;
+                use query::SetBranchExecution::{Empty, Pruned, Read};
+                let mut children = Vec::new();
+                for branch in branches {
+                    match branch.execution {
+                        Pruned => continue,
+                        Empty => children.push(Self::empty(&branch.query, verbose)?),
+                        Read => {
+                            children.push(Self::branch(resolver, &branch.query, used, verbose)?)
+                        }
+                    }
+                }
+                match children.len() {
+                    0 => return Self::empty(q, verbose),
+                    1 => return children.pop(),
+                    _ => {}
+                }
+                let mut targets = children.first()?.targets.clone();
+                if let Some(first) = branches.iter().find(|b| b.execution != Pruned) {
+                    if matches!(children[0].source, Source::Table(_)) {
+                        for (target, item) in targets.iter_mut().zip(&first.query.projection) {
+                            if !matches!(item.expression, query::Expr::Column(_)) {
+                                *target = format!("({target})");
+                            }
+                        }
+                    }
+                }
                 return Some(Self {
-                    targets: children.first()?.targets.clone(),
+                    verbose,
+                    targets,
                     filters: Vec::new(),
                     source: Source::Set(children),
                 });
@@ -82,7 +143,13 @@ impl Labels {
                 let filters = q
                     .filter
                     .iter()
-                    .map(|p| super::super::filter(resolver, q, &range.alias, p).ok())
+                    .map(|p| {
+                        if verbose {
+                            term(&query::Expr::Predicate(Box::new(p.clone()))).ok()
+                        } else {
+                            super::super::filter(resolver, q, &range.alias, p).ok()
+                        }
+                    })
                     .collect::<Option<_>>()?;
                 (Source::Table(range), targets, filters)
             }
@@ -108,16 +175,29 @@ impl Labels {
                     .collect::<Option<_>>()?;
                 (Source::Values(name), targets, Vec::new())
             }
-            [RangeTableEntry::Generator { argument, alias, name, .. }] if q.filter.is_empty() => {
+            [RangeTableEntry::Generator {
+                argument,
+                alias,
+                name,
+                ..
+            }] if q.filter.is_empty() => {
                 let function = match argument {
-                    query::Expr::Call { function: super::Function::Sql { oid, .. }, .. } =>
-                        resolver.qualified_function_label(*oid).ok()?,
+                    query::Expr::Call {
+                        function: super::Function::Sql { oid, .. },
+                        ..
+                    } => resolver.qualified_function_label(*oid).ok()?,
                     _ => quote(String::from_utf8(name.to_vec()).ok()?),
                 };
                 let base = std::str::from_utf8(alias).ok()?;
                 let alias = quote(sql_types::postgres::identifier::unique(base, used));
-                let label = if alias == function { function } else { format!("{function} {alias}") };
-                let targets = q.projection.iter()
+                let label = if alias == function {
+                    function
+                } else {
+                    format!("{function} {alias}")
+                };
+                let targets = q
+                    .projection
+                    .iter()
                     .map(|item| resolver.plan_term(None, q, &item.expression, true).ok())
                     .collect::<Option<Vec<_>>>()?;
                 (Source::Function(label), targets, Vec::new())
@@ -136,6 +216,7 @@ impl Labels {
             _ => return None,
         };
         Some(Self {
+            verbose,
             source,
             targets,
             filters,
@@ -164,9 +245,27 @@ impl Labels {
         while let Node::Projection { input, .. } = node {
             node = input;
         }
+        let output = |lines: &mut Vec<String>| {
+            if self.verbose && !self.targets.is_empty() {
+                lines.push(format!("{pad}  Output: {}", self.targets.join(", ")));
+            }
+        };
         match node {
+            Node::Values { rows } if rows.is_empty() => {
+                let Source::Empty(replaces) = &self.source else {
+                    return None;
+                };
+                lines.push(format!("{prefix}Result"));
+                output(lines);
+                if self.verbose {
+                    lines.push(format!("{pad}  Replaces: {replaces}"));
+                }
+                lines.push(format!("{pad}  One-Time Filter: false"));
+                Some(())
+            }
             Node::Limit { input, .. } | Node::Page { input, .. } => {
                 lines.push(format!("{prefix}Limit"));
+                output(lines);
                 self.node(access, input, depth + 1, lines)
             }
             Node::Sort {
@@ -176,6 +275,7 @@ impl Labels {
                 ..
             } => {
                 lines.push(format!("{prefix}Sort"));
+                output(lines);
                 lines.push(format!(
                     "{pad}  Sort Key: {}",
                     ordered::Labels::keys(&self.targets, keys)?
@@ -184,6 +284,7 @@ impl Labels {
             }
             Node::Distinct { input, .. } => {
                 lines.push(format!("{prefix}Unique"));
+                output(lines);
                 self.node(access, input, depth + 1, lines)
             }
             Node::Aggregate {
@@ -195,7 +296,11 @@ impl Labels {
             } => {
                 if plan::hash_group_keys(sets, input_layout, expressions) && sets.len() == 1 {
                     lines.push(format!("{prefix}HashAggregate"));
-                    if access.settings.is_some_and(|(_, s)| !s.boolean(variables::Key::EnableHashagg)) {
+                    output(lines);
+                    if access
+                        .settings
+                        .is_some_and(|(_, s)| !s.boolean(variables::Key::EnableHashagg))
+                    {
                         lines.push(format!("{pad}  Disabled: true"));
                     }
                     let group = keys
@@ -205,6 +310,7 @@ impl Labels {
                     lines.push(format!("{pad}  Group Key: {}", group.join(", ")));
                 } else if keys.is_empty() && sets.is_empty() {
                     lines.push(format!("{prefix}Aggregate"));
+                    output(lines);
                 } else {
                     return None;
                 }
@@ -238,6 +344,7 @@ impl Labels {
                 };
                 let strategy = if *hashed { "HashSetOp" } else { "SetOp" };
                 lines.push(format!("{prefix}{strategy} {}", operator.command()));
+                output(lines);
                 left.node(access, a, depth + 1, lines)?;
                 right.node(access, b, depth + 1, lines)
             }
@@ -269,8 +376,11 @@ impl Labels {
                 Some(())
             }
             Node::FunctionScan { input: None, .. } => {
-                let Source::Function(label) = &self.source else { return None };
+                let Source::Function(label) = &self.source else {
+                    return None;
+                };
                 lines.push(format!("{prefix}Function Scan on {label}"));
+                output(lines);
                 Some(())
             }
             Node::Values { .. } => {
@@ -278,10 +388,12 @@ impl Labels {
                     return None;
                 };
                 lines.push(format!("{prefix}Values Scan on {name}"));
+                output(lines);
                 Some(())
             }
             Node::OneRow if matches!(self.source, Source::Result) => {
                 lines.push(format!("{prefix}Result"));
+                output(lines);
                 Some(())
             }
             Node::Filter { .. } | Node::Scan { .. } => {
@@ -295,7 +407,11 @@ impl Labels {
                 if count != self.filters.len() {
                     return None;
                 }
-                lines.push(format!("{prefix}{}", range.path(access, scan, false)?));
+                lines.push(format!(
+                    "{prefix}{}",
+                    range.path(access, scan, self.verbose)?
+                ));
+                output(lines);
                 if count > 0 {
                     let filter = self.filters.join(" AND ");
                     let filter = if count == 1 {

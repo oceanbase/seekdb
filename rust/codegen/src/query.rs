@@ -15,6 +15,7 @@
 //! Lower a logical query block against the statement's authorized storage handles.
 
 mod product;
+mod set_cost;
 mod parallel;
 
 use query::{RelationRef, FulltextMatch, RelationIndex};
@@ -87,6 +88,7 @@ pub trait PlanCatalog {
         -> Result<Option<ParallelScan>, Self::Error> { Ok(None) }
     fn parallel_safe(&self, _oid: sql_types::Oid) -> Result<bool, Self::Error> { Ok(false) }
     fn join_methods(&self) -> JoinMethods { JoinMethods::default() }
+    fn estimated_groups(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
         -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
@@ -951,17 +953,28 @@ fn generate_input<'sql, C: PlanCatalog>(
             let hashable = !output.is_empty() && (catalog.hash_aggregation_enabled()
                 || output.iter().any(|c| c.sql_type.oid() == sql_types::Oid::XID))
                 && output.iter().all(|c| executor::plan::hashable_group_column(&c.sql_type));
-            if operator == SetOperator::Union && hashable && spec.order.is_empty() {
-                spec.hash_distinct = true;
+            use query::SetBranchExecution::{Read, Empty, Pruned};
+            let live = branches.iter().filter(|(_, state)| *state != Pruned).count();
+            if operator == SetOperator::Union && hashable {
+                spec.hash_distinct = spec.order.is_empty() || live == 1;
+                if live == 1 && catalog.sort_enabled() {
+                    let child = branches.iter().find(|(_, state)| *state == Read).ok_or(Unsupported)?;
+                    if set_cost::prefer_unique(&child.0, catalog)? {
+                        spec.hash_distinct = false;
+                    }
+                }
+            }
+            if live == 0 {
+                spec.distinct = false;
             }
             let merge_union = !output.is_empty() && operator == SetOperator::Union && !hashable && spec.order.is_empty()
-                && branches.len() == 2 && branches.iter().all(|branch| matches!(branch,
+                && live == 2 && branches.iter().filter(|(_, state)| *state != Pruned).all(|(branch, _)| matches!(branch,
                     LogicalPlan::Project { input, .. } if matches!(**input, LogicalPlan::Scan { .. })));
-            let sorted = merge_union || (!output.is_empty() && !hashable && !matches!(operator, SetOperator::Union | SetOperator::UnionAll));
+            let sorted = merge_union || (live == 2 && !output.is_empty() && !hashable && !matches!(operator, SetOperator::Union | SetOperator::UnionAll));
             let keys = || (0..output.len()).map(|i| executor::plan::SortKey {
                 slot: InputSlot(i), descending: false, nulls_first: false,
             }).collect::<Vec<_>>();
-            for branch in branches {
+            for (branch, state) in branches {
                 // Request a compatible index order on plain projections.
                 // A branch with its own ORDER BY or LIMIT is sorted only
                 // after its own semantics have been applied.
@@ -988,7 +1001,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                     };
                 }
                 if child.output_columns.len() != spec.projection.len()
-                    || child
+                    || state == Read && child
                         .output_columns
                         .iter()
                         .zip(&spec.projection)
@@ -996,10 +1009,18 @@ fn generate_input<'sql, C: PlanCatalog>(
                 {
                     return Err(Unsupported.into());
                 }
+                // Bind even discarded inputs so their parameters, privileges
+                // and catalog handles remain part of the statement.
                 parameters.extend(child.parameter_types);
-                children.push(child.plan.root);
+                match state {
+                    Read => children.push(child.plan.root),
+                    Empty => children.push(PhysicalNode::Values { rows: Vec::new() }),
+                    Pruned => {}
+                }
             }
             let input = match operator {
+                _ if live == 0 => PhysicalNode::Values { rows: Vec::new() },
+                _ if live == 1 => children.pop().ok_or(Unsupported)?,
                 SetOperator::Union if merge_union => PhysicalNode::MergeAppend {
                     children: Box::new(children.try_into().map_err(|_| Unsupported)?),
                     input_layout: std::sync::Arc::new(sql_types::RowLayout::new(output.clone())), keys: keys(),

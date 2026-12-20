@@ -839,28 +839,65 @@ fn projected_groups(
     Ok(resolver.estimated_groups(table.id, column.0)?)
 }
 
+fn empty_set_input(q: &query::Query<'_>) -> bool {
+    if let Some(set) = &q.set {
+        return matches!(&set.input, query::SetInput::Compound(children)
+            if !children.is_empty() && children.iter().all(|b| b.execution == query::SetBranchExecution::Pruned));
+    }
+    // Global aggregation and empty grouping sets can still produce a row.
+    if q.grouping.is_some() || !q.having.is_empty()
+        || q.projection.iter().any(|item| item.expression.contains_aggregate()) {
+        return false;
+    }
+    q.filter.iter().any(|p| {
+        if !p.is_immutable() { return false; }
+        let expr = Expr::Predicate(Box::new(p.clone()));
+        constant_value(&expr).and_then(|v| v.truth().ok()).is_some_and(|v| v != scalar::Truth::True)
+    })
+}
+
 // INTERSECT can build on either input, including for bag intersection.
 // Choose before EXPLAIN captures range names and before lowering binds scans.
 // The parent target list retains the original result names and types.
-fn order_intersections(
+fn plan_set_inputs(
     resolver: ::catalog::Resolver<'_, '_>, q: &mut query::Query<'_>,
 ) -> error::Result<()> {
     use sql_types::query::SetOperator;
     for entry in &mut q.relations {
         if let query::RangeTableEntry::Derived { query, .. } = entry {
-            order_intersections(resolver, query)?;
+            plan_set_inputs(resolver, query)?;
         }
     }
     for query in &mut q.subqueries {
-        order_intersections(resolver, query)?;
+        plan_set_inputs(resolver, query)?;
     }
     for cte in &mut q.common_tables {
-        order_intersections(resolver, &mut cte.query)?;
+        plan_set_inputs(resolver, &mut cte.query)?;
     }
     let Some(set) = &mut q.set else { return Ok(()) };
     let query::SetInput::Compound(branches) = &mut set.input else { return Ok(()) };
+    use query::SetBranchExecution::{Empty, Pruned, Read};
     for branch in branches.iter_mut() {
-        order_intersections(resolver, &mut branch.query)?;
+        plan_set_inputs(resolver, &mut branch.query)?;
+        branch.execution = if empty_set_input(&branch.query) { Pruned } else { Read };
+    }
+    match set.operator {
+        SetOperator::Intersect | SetOperator::IntersectAll if branches.iter().any(|b| b.execution == Pruned) => {
+            for branch in branches { branch.execution = Pruned; }
+            return Ok(());
+        }
+        SetOperator::Except | SetOperator::ExceptAll => {
+            if let [left, right] = branches.as_mut_slice() {
+                // An empty right side of EXCEPT DISTINCT still requires
+                // grouping the left. EXCEPT ALL can pass the left through.
+                if left.execution == Pruned {
+                    right.execution = Pruned;
+                } else if right.execution == Pruned && set.operator == SetOperator::Except {
+                    right.execution = Empty;
+                }
+            }
+        }
+        _ => {}
     }
     if matches!(set.operator, SetOperator::Intersect | SetOperator::IntersectAll) {
         if let [a, b] = branches.as_slice() {
@@ -952,7 +989,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     debug_assert!(bound.has_valid_conditions(), "invalid condition before rewrite");
     rewrite::query(&mut bound);
     debug_assert!(bound.has_valid_conditions(), "invalid condition after rewrite");
-    order_intersections(resolver, &mut bound)?;
+    plan_set_inputs(resolver, &mut bound)?;
     observe(&bound)?;
     if matches!(scans, ScanParameters::Execute(_)) {
         for item in &bound.projection {
@@ -1005,6 +1042,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
             return Err(sql_error::unsupported());
         }
         Ok(self.resolver.aggregate(function.oid)?)
+    }
+
+    fn estimated_groups(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
+        Ok(self.resolver.estimated_groups(source.id, column)?)
     }
 
     fn estimated_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {

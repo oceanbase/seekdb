@@ -161,6 +161,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
             branches.push(SetBranch {
                 query: branch,
                 pull_up,
+                execution: Default::default(),
             });
         }
     }

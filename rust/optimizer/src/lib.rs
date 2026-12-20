@@ -88,7 +88,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             SetInput::Values { rows, .. } => LogicalPlan::Values { cells: rows },
             SetInput::Compound(branches) => LogicalPlan::Set {
                 operator: set.operator,
-                branches: branches.into_iter().map(|b| optimize_block(b.query, lateral)).collect::<Result<_, _>>()?,
+                branches: branches.into_iter().map(|b| optimize_block(b.query, lateral).map(|p| (p, b.execution))).collect::<Result<_, _>>()?,
             },
             _ => return Err(Unsupported),
         }

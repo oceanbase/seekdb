@@ -120,7 +120,7 @@ pub(crate) fn finish_set<T, I>(
         let Expr::OutputRef { index, .. } = order.expression else { return Err(LoweringError::Unsupported) };
         keys.push(SortKey { slot: InputSlot(index.0), descending: order.descending, nulls_first: order.nulls_first });
     }
-    let hash = distinct && query.hash_distinct && keys.is_empty() && !output.is_empty()
+    let hash = distinct && query.hash_distinct && !output.is_empty()
         && output.iter().all(|c| executor::plan::hashable_group_column(&c.sql_type));
     if distinct {
         for slot in 0..output.len() {
@@ -131,11 +131,17 @@ pub(crate) fn finish_set<T, I>(
     }
     let output = RowLayout::new(output);
     if hash {
-        let expressions = keys.iter().map(|key| executor::plan::AggregateExpr::GroupKey(key.slot)).collect();
+        let order = keys[..query.order.len()].to_vec();
+        let expressions = (0..output.len()).map(|i| executor::plan::AggregateExpr::GroupKey(InputSlot(i))).collect();
         let sets = vec![executor::plan::GroupingSet { key_count: keys.len(), order: keys.clone() }];
         root = PhysicalNode::Aggregate {
             input: Box::new(root), input_layout: Arc::new(output.clone()), keys, sets, expressions,
         };
+        if !order.is_empty() {
+            root = PhysicalNode::Sort {
+                input: Box::new(root), input_layout: Arc::new(output.clone()), keys: order, presorted: 0,
+            };
+        }
     } else if distinct && keys.is_empty() {
         // All zero-column tuples are peers, even without an input sort.
         root = PhysicalNode::Distinct { input: Box::new(root), input_layout: Arc::new(output.clone()), keys };
