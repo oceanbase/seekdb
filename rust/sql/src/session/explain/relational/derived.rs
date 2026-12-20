@@ -1,0 +1,349 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Retain the output names and qualifiers of a derived relation while
+//! following the physical order of filters, set expansion and grouping.
+use super::*;
+
+pub(in crate::session::explain) struct Labels {
+    alias: String,
+    output: Vec<String>,
+    filters: Vec<String>,
+    child_output: Vec<String>,
+    child_filters: Vec<(String, Option<(u64, query::Comparison, i64)>)>,
+    keys: Vec<String>,
+    table: Option<(Range, Vec<String>)>,
+    verbose: bool,
+}
+
+fn term(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>, e: &Expr) -> Option<String> {
+    if let Expr::Call {
+        function: Function::Procedure(proc),
+        operands,
+        ..
+    } = e
+    {
+        if let [arg] = operands.as_ref() {
+            if e.returns_set() && arg.sql_type()?.oid().is_true_array() {
+                let oid = arg.sql_type()?.oid();
+                if let Some(value) = select::constant_value(arg).filter(|v| !v.is_null()) {
+                    let raw = scalar::type_output(&value, oid).ok()?.replace('\'', "''");
+                    let name = resolver.function_label(proc.oid).ok()?;
+                    return Some(format!("{name}('{raw}'::{})", oid.display_name()));
+                }
+            }
+        }
+    }
+    resolver.plan_term(None, q, e, true).ok()
+}
+
+fn condition(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>, p: &Predicate) -> Option<String> {
+    match p {
+        Predicate::Truth(e) => term(resolver, q, e),
+        _ => term(resolver, q, &Expr::Predicate(Box::new(p.clone()))),
+    }
+}
+
+struct Tree {
+    lines: Vec<String>,
+    pad: String,
+    verbose: bool,
+}
+
+impl Tree {
+    fn node(&mut self, name: &str, output: &[String]) {
+        if self.lines.is_empty() {
+            self.lines.push(name.to_owned());
+        } else {
+            self.lines.push(format!("{}  ->  {name}", self.pad));
+            self.pad.push_str("      ");
+        }
+        if self.verbose && !output.is_empty() {
+            self.attr("Output", &output.join(", "));
+        }
+    }
+    fn attr(&mut self, name: &str, value: &str) {
+        self.lines.push(format!("{}  {name}: {value}", self.pad));
+    }
+    fn filter(&mut self, name: &str, values: &[String]) {
+        match values {
+            [] => {}
+            [value] => self.attr(name, value),
+            items => self.attr(name, &format!("({})", items.join(" AND "))),
+        }
+    }
+}
+
+impl Labels {
+    pub(super) fn capture(
+        resolver: catalog::Resolver<'_, '_>,
+        q: &Query<'_>,
+        verbose: bool,
+    ) -> Option<Self> {
+        let [entry @ RangeTableEntry::Derived { query: child, .. }] = q.relations.as_slice() else {
+            return None;
+        };
+        if !q.order.is_empty()
+            || q.grouping.is_some()
+            || !q.subqueries.is_empty()
+            || q.options.distinct
+            || q.projection.len() != child.projection.len()
+            || child.options.distinct
+            || !child.having.is_empty()
+            || child.limit.is_some()
+            || !child.order.is_empty()
+            || !child.subqueries.is_empty()
+            || (child.grouping.is_none()
+                && !child
+                    .projection
+                    .iter()
+                    .any(|i| i.expression.contains_set_returning_call()))
+        {
+            return None;
+        }
+        let alias = quote(String::from_utf8(entry.visible_name().to_vec()).ok()?);
+        let output = q
+            .projection
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let Expr::Column(query::ColumnRef::Column(v)) = &t.expression else {
+                    return None;
+                };
+                if v.identity != query::ColumnIdentity::Output(query::OutputOrdinal(i)) {
+                    return None;
+                }
+                term(resolver, q, &t.expression)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let filters = q
+            .filter
+            .iter()
+            .map(|p| condition(resolver, q, p))
+            .collect::<Option<Vec<_>>>()?;
+        let child_filters = child
+            .filter
+            .iter()
+            .map(|p| Some((condition(resolver, child, p)?, crate::rows::signed_bound(p))))
+            .collect::<Option<Vec<_>>>()?;
+        let mut keys = vec![];
+        if let Some(group) = &child.grouping {
+            if !group.sets.is_empty() || group.keys.is_empty() {
+                return None;
+            }
+            for k in &group.keys {
+                let e = match &k.expression {
+                    Expr::OutputRef { index, .. } => &child.projection.get(index.0)?.expression,
+                    e => e,
+                };
+                keys.push(term(resolver, child, e)?);
+            }
+        }
+        let child_output = child
+            .projection
+            .iter()
+            .map(|t| {
+                let s = term(resolver, child, &t.expression)?;
+                Some(
+                    if keys.contains(&s) && !matches!(t.expression, Expr::Column(_)) {
+                        format!("({s})")
+                    } else {
+                        s
+                    },
+                )
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let table = match child.relations.as_slice() {
+            [] => None,
+            [entry] => {
+                let range = Range::new(entry)?;
+                let alias = quote(range.alias.clone());
+                let columns = resolver
+                    .plan_attributes(entry.named_table()?.id)
+                    .ok()?
+                    .into_iter()
+                    .map(|s| format!("{alias}.{s}"))
+                    .collect();
+                Some((range, columns))
+            }
+            _ => return None,
+        };
+        Some(Self {
+            alias,
+            output,
+            filters,
+            child_output,
+            child_filters,
+            keys,
+            table,
+            verbose,
+        })
+    }
+
+    pub(super) fn render(self, access: &Access<'_>, root: &Node) -> Option<Vec<String>> {
+        let mut tree = Tree {
+            lines: vec![],
+            pad: String::new(),
+            verbose: self.verbose,
+        };
+        let Node::Projection {
+            input,
+            expressions: plan::Projection::Prefix(n),
+        } = root
+        else {
+            return None;
+        };
+        if *n != self.output.len() {
+            return None;
+        }
+        let mut node = input.as_ref();
+        if !self.filters.is_empty() {
+            let Node::Filter { input, predicates } = node else {
+                return None;
+            };
+            if predicates.len() != self.filters.len() {
+                return None;
+            }
+            tree.node(&format!("Subquery Scan on {}", self.alias), &self.output);
+            tree.filter("Filter", &self.filters);
+            node = input;
+        }
+        if !self.keys.is_empty() {
+            let Node::Aggregate {
+                input,
+                hashed,
+                keys,
+                ..
+            } = node
+            else {
+                return None;
+            };
+            if keys.len() != self.keys.len() {
+                return None;
+            }
+            node = input;
+            let sorted: Vec<_> = self
+                .keys
+                .iter()
+                .map(|s| {
+                    if self.child_output.contains(s) {
+                        s.clone()
+                    } else {
+                        format!("({s})")
+                    }
+                })
+                .collect();
+            if *hashed {
+                tree.node("HashAggregate", &self.child_output);
+                tree.attr("Group Key", &self.keys.join(", "));
+            } else {
+                tree.node("GroupAggregate", &self.child_output);
+                tree.attr("Group Key", &sorted.join(", "));
+                let Node::Sort { input, keys, .. } = node else {
+                    return None;
+                };
+                if keys.len() != sorted.len() {
+                    return None;
+                }
+                tree.node("Sort", &sorted);
+                tree.attr("Sort Key", &sorted.join(", "));
+                node = input;
+            }
+        }
+        let expanded = matches!(node, Node::ProjectSet { .. });
+        match node {
+            Node::ProjectSet { input, targets } => {
+                let output = if self.keys.is_empty() {
+                    &self.child_output
+                } else {
+                    &self.keys
+                };
+                if targets.len() != output.len() {
+                    return None;
+                }
+                tree.node("ProjectSet", output);
+                node = input;
+            }
+            Node::Projection { input, .. } if !self.keys.is_empty() => node = input,
+            _ => return None,
+        }
+        if !self.child_filters.is_empty() {
+            let Node::Filter { input, predicates } = node else {
+                return None;
+            };
+            if predicates.len() != self.child_filters.len() {
+                return None;
+            }
+            node = input;
+        }
+        let mut filters: Vec<_> = self
+            .child_filters
+            .iter()
+            .map(|(text, _)| text.clone())
+            .collect();
+        match (&self.table, node) {
+            (None, Node::OneRow) => {
+                tree.node("Result", &[]);
+                tree.filter("One-Time Filter", &filters);
+            }
+            (
+                Some((range, columns)),
+                Node::Scan {
+                    table,
+                    access: method,
+                },
+            ) => {
+                let output = if expanded { columns } else { &self.keys };
+                match method {
+                    ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => {
+                        tree.node(&range.scan(access, table, self.verbose)?, output);
+                        tree.filter("Filter", &filters);
+                    }
+                    ScanAccess::Secondary {
+                        index,
+                        key: plan::IndexSearch::Tuple(search),
+                    } if search.bitmap => {
+                        let binding = access.binding(table).ok()?;
+                        let (_, leaf) = binding.leaves().next()?;
+                        let index = leaf.indexes().iter().find(|i| i.oid == *index)?;
+                        let name = quote(String::from_utf8(index.name.clone()).ok()?);
+                        let [bound] = search.bound.as_slice() else {
+                            return None;
+                        };
+                        let probe = (index.column, search.comparison, bound.as_i64().ok()??);
+                        let i = self
+                            .child_filters
+                            .iter()
+                            .position(|(_, key)| *key == Some(probe))?;
+                        let check = filters.remove(i);
+                        tree.node(
+                            &format!(
+                                "Bitmap Heap Scan on {}",
+                                range.relation(access, table, self.verbose)?
+                            ),
+                            output,
+                        );
+                        tree.attr("Recheck Cond", &check);
+                        tree.filter("Filter", &filters);
+                        tree.node(&format!("Bitmap Index Scan on {name}"), &[]);
+                        tree.attr("Index Cond", &check);
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        }
+        Some(tree.lines)
+    }
+}
