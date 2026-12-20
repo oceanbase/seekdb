@@ -464,6 +464,17 @@ impl<'s> Resolver<'s, '_> {
         sql.expr(expr)
     }
 
+    /// Label an expression after a derived relation has been pulled into
+    /// the parent plan. Preserve each output's scope while following Vars.
+    pub fn expanded_plan_term(self, query: &Query<'_>, expr: &Expr, qualified: bool) -> Result<String> {
+        let mut sql = Definition::new(self, None);
+        sql.scopes.push(query);
+        sql.show_operators = true;
+        sql.plan_aliases = Some(qualified);
+        sql.expand_outputs = true;
+        sql.expr(expr)
+    }
+
     pub fn scan_term(self, parent: &Query<'_>, query: &Query<'_>, expr: &Expr, alias: &str) -> Result<String> {
         let mut sql = Definition::new(self, None);
         sql.scopes.extend([parent, query]);
@@ -608,6 +619,7 @@ struct Definition<'a, 's, 'p> {
     expand_rows: bool,
     show_operators: bool,
     plan_aliases: Option<bool>,
+    expand_outputs: bool,
     omit_target: bool,
     target_member: Option<&'a str>,
     trigger_type: Option<Oid>,
@@ -638,7 +650,7 @@ fn names<T: AsRef<[u8]>>(items: &[T]) -> Result<String> {
 
 impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn new(resolver: Resolver<'s, 'p>, fields: Option<&'a BTreeMap<u64, String>>) -> Self {
-        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), windows: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, write_params: None, write_range: None, trigger_type: None, plan_aliases: None, omit_target: false, target_member: None }
+        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), windows: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, write_params: None, write_range: None, trigger_type: None, plan_aliases: None, expand_outputs: false, omit_target: false, target_member: None }
     }
 
     fn select(&mut self, q: &'a Query<'a>, labels: Option<&[query::TargetEntry<'_>]>) -> Result<String> {
@@ -1110,6 +1122,13 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
                 self.columns[&table.id].get(&id.0).ok_or(Error::InvalidCatalog)?.clone()
             }
+            (RangeTableEntry::Derived { query, .. }, ColumnIdentity::Output(i)) if self.expand_outputs && levels == 0 => {
+                let output = &query.projection.get(i.0).ok_or(Error::InvalidCatalog)?.expression;
+                self.scopes.push(query);
+                let label = self.expr(output)?;
+                self.scopes.pop();
+                return Ok(if matches!(output, Expr::Column(_)) { label } else { format!("({label})") });
+            }
             (RangeTableEntry::Derived { query, column_aliases, .. }, ColumnIdentity::Output(i)) => {
                 let label = column_aliases
                     .get(i.0)
@@ -1148,6 +1167,28 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             Some(prefix) => format!("{prefix}.{column}"),
             None => column,
         })
+    }
+
+    fn procedure_args(&mut self, oid: Oid, args: &'a [Expr]) -> Result<String> {
+        if self.expand_outputs {
+            let signature = procedure::signature(oid);
+            let mut terms = Vec::with_capacity(args.len());
+            for (index, arg) in args.iter().enumerate() {
+                let mut text = self.expr(arg)?;
+                if let Expr::Literal(literal) = arg {
+                    if literal.form == LiteralForm::Text {
+                        let target = signature.and_then(|s| s.args.get(index)).copied()
+                            .filter(|oid| oid.category() != "P").unwrap_or(literal.return_type.oid());
+                        let ty = self.resolver.format_type(target, None)?;
+                        text.push_str("::");
+                        text.push_str(&ty);
+                    }
+                }
+                terms.push(text);
+            }
+            return Ok(terms.join(", "));
+        }
+        self.args(args)
     }
 
     fn args(&mut self, args: &'a [Expr]) -> Result<String> {
@@ -1751,6 +1792,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                             format!("{text}::{ty}"),
                         Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. }
                         | Expr::Literal(_) | Expr::Boolean(_) if self.pretty && !text.starts_with('-') => format!("{text}::{ty}"),
+                        Expr::Call { .. } if self.expand_outputs && input.returns_set() => format!("(({text}))::{ty}"),
                         Expr::Call { function: Function::Sql { .. }, .. } => format!("{text}::{ty}"),
                         Expr::Call { function: Function::Procedure(p), .. } if p.operator.is_none() && (self.pretty || !self.show_operators) => format!("{text}::{ty}"),
                         Expr::Call { function: Function::Procedure(p), .. } if self.pretty && p.operator.is_some() => format!("{text}::{ty}"),
@@ -1829,7 +1871,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                                     operands.iter().map(|arg| self.sql_argument(arg))
                                         .collect::<Result<Vec<_>>>()?.join(", ")
                                 } else {
-                                    self.args(operands)?
+                                    self.procedure_args(p.oid, operands)?
                                 };
                                 format!("{prefix}{name}({args})")
                             }
@@ -1839,7 +1881,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             },
             Expr::Aggregate(a) => {
                 let n = match a.function { Some(f) => self.resolver.function_label(f.oid)?, None => "GROUPING".into() };
-                let mut args = if a.arguments.is_empty() { "*".into() } else { self.args(&a.arguments)? };
+                let mut args = if a.arguments.is_empty() { "*".into() } else if let Some(f) = a.function {
+                    self.procedure_args(f.oid, &a.arguments)?
+                } else { self.args(&a.arguments)? };
                 if !a.order.is_empty() {
                     args.push_str(&format!(" ORDER BY {}", self.sort_keys(&a.order, KeyContext::LocalOrder)?));
                 }

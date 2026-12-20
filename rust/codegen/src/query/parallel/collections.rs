@@ -25,7 +25,10 @@ fn safe(expr: &PhysicalExpr) -> bool {
         Kind::Convert { input } => {
             matches!(expr.result_type().oid(), Oid::TEXT | Oid::BYTEA)
                 && (input.result_type().is_signed_integer()
-                    || matches!(input.result_type().oid(), Oid::TEXT | Oid::VARCHAR | Oid::UNKNOWN))
+                    || matches!(
+                        input.result_type().oid(),
+                        Oid::TEXT | Oid::VARCHAR | Oid::UNKNOWN
+                    ))
                 && safe(input)
         }
         Kind::Array { inputs, .. } => inputs
@@ -71,6 +74,21 @@ pub(in crate::query) fn rewrite<C: PlanCatalog>(
         | Node::Filter { input, .. }
         | Node::Limit { input, .. } => rewrite(input, catalog)?,
         _ => return Ok(()),
+    }
+    // A sorted group emits rows in key order. A prefix projection can
+    // forward that order unchanged through an expanded view.
+    if let Node::Sort {
+        input,
+        keys,
+        presorted: 0,
+        window_order: false,
+        ..
+    } = node
+    {
+        if grouped_in_order(input, keys) {
+            *node = *std::mem::replace(input, Box::new(Node::OneRow));
+        }
+        return Ok(());
     }
     let Node::Aggregate {
         input,
@@ -218,4 +236,33 @@ pub(in crate::query) fn rewrite<C: PlanCatalog>(
     *expressions = combine;
     *input_layout = RowLayout::new(columns).into();
     Ok(())
+}
+
+fn grouped_in_order<T, I>(mut node: &Node<T, I>, order: &[executor::plan::SortKey]) -> bool {
+    while let Node::Projection {
+        input,
+        expressions: Projection::Prefix(width),
+    } = node
+    {
+        if order.iter().any(|key| key.slot.0 >= *width) {
+            return false;
+        }
+        node = input;
+    }
+    let Node::Aggregate {
+        keys,
+        sets,
+        expressions,
+        hashed: false,
+        ..
+    } = node
+    else {
+        return false;
+    };
+    sets.is_empty() && order.len() <= keys.len() && order.iter().zip(keys).all(|(output, input)| {
+        matches!(expressions.get(output.slot.0), Some(Agg::GroupKey(slot)) if *slot == input.slot)
+            && input.comparison == output.comparison
+            && input.descending == output.descending
+            && input.nulls_first == output.nulls_first
+    })
 }

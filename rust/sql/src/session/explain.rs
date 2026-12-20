@@ -76,11 +76,15 @@ pub(super) fn describe(
     let mut output = None;
     let mut barrier = None;
     let mut relational = None;
+    let mut partial = None;
     let mut page = None;
     let plan = select::plan_observing_rewrite(resolver, analyzed, crate::select::ScanParameters::Execute(&[]), |expanded| {
         if !verbose { barrier = barrier_scan(resolver, expanded, true); }
         if verbose {
             page = relational::page::Labels::capture(resolver, expanded);
+        }
+        if !verbose {
+            partial = relational::partial::Labels::capture(resolver, expanded);
         }
         relational = relational::Terms::capture(resolver, expanded, verbose);
         if verbose && relational.is_none() {
@@ -107,7 +111,8 @@ pub(super) fn describe(
         Some(relational::Terms::Sets(labels)) => labels.render(access, plan.root()),
         _ => None,
     };
-    if let Some(rendered) = set_plan.or_else(|| page.and_then(|labels| labels.render(access, plan.root()))) {
+    if let Some(rendered) = partial.and_then(|labels| labels.render(access, plan.root()))
+        .or(set_plan).or_else(|| page.and_then(|labels| labels.render(access, plan.root()))) {
         lines = rendered;
     } else if let Some((scan, oid, _, parent)) = ordered_heap {
         let root = access.resolve(scan)?;

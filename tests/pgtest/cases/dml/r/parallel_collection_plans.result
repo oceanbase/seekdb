@@ -1,0 +1,15 @@
+QUERY PLAN
+Finalize HashAggregate
+  Group Key: k
+  ->  Gather
+        Workers Planned: 2
+        ->  Partial HashAggregate
+              Group Key: k
+              ->  Parallel Seq Scan on batch_rows
+QUERY PLAN
+Aggregate
+  ->  Gather
+        Workers Planned: 2
+        ->  Parallel Seq Scan on batch_rows
+array_dims
+[1:6000]

@@ -1,0 +1,13 @@
+--disable_query_log
+begin;
+create table batch_rows(k int, v int);
+insert into batch_rows select i%4, i from generate_series(1,6000) as i;
+set parallel_setup_cost=0;
+set parallel_tuple_cost=0;
+set parallel_leader_participation=off;
+set min_parallel_table_scan_size=0;
+set max_parallel_workers_per_gather=2;
+explain (costs off) select k, array_agg(v),string_agg(v::text,'|') from batch_rows group by k;
+explain (costs off) select array_dims(array_agg(z)) from (select k,v from batch_rows) z;
+select array_dims(array_agg(z)) from (select k,v from batch_rows) z;
+rollback;

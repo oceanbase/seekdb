@@ -89,6 +89,7 @@ fn integer(expr: &Expr) -> Option<String> {
 mod functions;
 mod extrema;
 mod ordered;
+pub(super) mod partial;
 mod sets;
 pub(super) mod page;
 mod row_compare;
