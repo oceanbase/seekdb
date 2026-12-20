@@ -670,7 +670,8 @@ impl Session {
                 (inputs, explain::json_columns())
             }
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::CostsOff { .. }) }
-                if query.node.as_query().is_none() && query.node.requires_cte_materialization() => {
+                if query.node.as_query().is_none() && query.node.requires_cte_materialization()
+                    || query.node.with_clause().is_recursive() => {
                 (self.describe_writable_query(query, hints, count)?.0, explain::columns())
             }
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::AnalyzeCostsOff) }

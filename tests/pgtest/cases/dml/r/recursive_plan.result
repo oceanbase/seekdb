@@ -1,0 +1,46 @@
+QUERY PLAN
+Limit
+  Output: steps.n
+  CTE steps
+    ->  Recursive Union
+          ->  Result
+                Output: 1
+          ->  WorkTable Scan on steps steps_1
+                Output: (steps_1.n + 1)
+                Filter: (steps_1.n < 4)
+  ->  CTE Scan on steps
+        Output: steps.n
+QUERY PLAN
+CTE Scan on steps
+  CTE steps
+    ->  Recursive Union
+          ->  Values Scan on "*VALUES*"
+          ->  WorkTable Scan on steps steps_1
+                Filter: (n < 4)
+QUERY PLAN
+CTE Scan on steps
+  Output: steps.n
+  CTE steps
+    ->  Recursive Union
+          ->  Values Scan on "*VALUES*"
+                Output: "*VALUES*".column1
+          ->  WorkTable Scan on steps steps_1
+                Output: (steps_1.n + 1)
+                Filter: (steps_1.n < 4)
+QUERY PLAN
+CTE Scan on x
+  Output: x.a
+  CTE x
+    ->  Recursive Union
+          ->  Values Scan on "*VALUES*"
+                Output: "*VALUES*".column1
+          ->  Nested Loop
+                Output: (z.a || z1.a)
+                Join Filter: (length((z.a || z1.a)) < 5)
+                CTE z
+                  ->  WorkTable Scan on x x_1
+                        Output: x_1.a
+                ->  CTE Scan on z
+                      Output: z.a
+                ->  CTE Scan on z z1
+                      Output: z1.a

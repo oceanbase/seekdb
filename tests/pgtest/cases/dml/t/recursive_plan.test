@@ -1,0 +1,12 @@
+--disable_query_log
+EXPLAIN (VERBOSE, COSTS OFF) WITH RECURSIVE steps(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM steps WHERE n < 4) SELECT * FROM steps LIMIT 3;
+EXPLAIN (COSTS OFF) WITH RECURSIVE steps(n) AS (VALUES (1),(2) UNION SELECT n+1 FROM steps WHERE n < 4) SELECT * FROM steps;
+EXPLAIN (VERBOSE, COSTS OFF) WITH RECURSIVE steps(n) AS (VALUES (1),(2) UNION SELECT n+1 FROM steps WHERE n < 4) SELECT * FROM steps;
+explain (verbose, costs off)
+with recursive x(a) as
+  ((values ('a'), ('b'))
+   union all
+   (with z as not materialized (select * from x)
+    select z.a || z1.a as a from z cross join z as z1
+    where length(z.a || z1.a) < 5))
+select * from x;

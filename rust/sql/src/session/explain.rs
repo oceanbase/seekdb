@@ -17,6 +17,7 @@
 mod json_plan;
 mod relational;
 mod records;
+mod recursive;
 pub(super) mod mutation;
 pub(super) use json_plan::{Analysis, physical_lines, json_columns, json_plan};
 
@@ -35,6 +36,11 @@ pub(super) fn describe(
     verbose: bool,
 ) -> error::Result<QueryRows> {
     if query.node.as_query().is_none() { return mutation::describe(access, query, types, verbose); }
+    if query.node.with_clause().is_recursive() {
+        if let Some(rows) = recursive::describe(access, query, types, verbose)? {
+            return Ok(rows);
+        }
+    }
     let resolver = access.resolver()?;
     let analyzed = select::analyze_select(
         resolver,

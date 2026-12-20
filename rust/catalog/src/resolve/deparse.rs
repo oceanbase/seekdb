@@ -464,12 +464,17 @@ impl<'s> Resolver<'s, '_> {
     /// These relations have no pg_attribute rows.
     pub fn scan_aggregate(self, parents: &[&Query<'_>], query: &Query<'_>, expr: &Expr,
         alias: &str, columns: &[String]) -> Result<(String, String)> {
+        self.scan_terms(parents, query, expr, Some(alias), columns)
+    }
+
+    pub fn scan_terms(self, parents: &[&Query<'_>], query: &Query<'_>, expr: &Expr,
+        alias: Option<&str>, columns: &[String]) -> Result<(String, String)> {
         let mut sql = Definition::new(self, None);
         sql.scopes.extend_from_slice(parents);
         sql.scopes.push(query);
         sql.show_operators = true;
-        sql.plan_aliases = Some(true);
-        sql.target_member = Some(alias);
+        sql.plan_aliases = Some(alias.is_some());
+        sql.target_member = alias;
         sql.columns.insert(Oid::INVALID, columns.iter().enumerate()
             .map(|(i, name)| (i as u64 + 1, name.clone())).collect());
         Ok((sql.expr(expr)?, sql.conditions(&query.filter)?))
