@@ -1,0 +1,41 @@
+QUERY PLAN
+Hash Join
+  Hash Cond: (b.v = c.v)
+  ->  Seq Scan on rhs b
+  ->  Hash
+        ->  Hash Join
+              Hash Cond: (a.k = c.k)
+              ->  Seq Scan on lhs a
+                    Filter: (v < 2)
+              ->  Hash
+                    ->  HashAggregate
+                          Group Key: c.v, c.k
+                          ->  Seq Scan on lookup c
+k	v	k	v
+1	1	4	1
+1	1	4	1
+1	1	5	1
+1	1	5	1
+1	1	6	1
+1	1	6	1
+k	k
+1	4
+1	4
+1	5
+1	5
+1	6
+1	6
+2	1
+2	2
+k	v	k	v
+1	1	4	1
+1	1	4	1
+k	k
+1	4
+1	4
+1	5
+1	5
+1	6
+1	6
+2	1
+2	2

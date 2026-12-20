@@ -209,6 +209,7 @@ pub(super) enum Terms {
     ComputedSemi(computed_semi::Labels),
     Membership(membership::Labels),
     GroupedMembership([Range; 2]),
+    SplitMembership([Range; 3], Vec<String>),
 }
 
 impl Terms {
@@ -378,6 +379,17 @@ impl Terms {
                         filters.push(predicate(p)?);
                     }
                     return Some(Self::FullHash { left: Range::new(l)?, right: Range::new(r)?, keys: keys?, filters });
+                }
+                if let Source::Join { kind: query::JoinKind::Inner, conditions, .. } = q.sources.single_root()? {
+                    if !verbose && matches!(conditions.as_slice(),
+                        [Predicate::Compare { right: Expr::Quantified { any: true, .. }, .. }])
+                    {
+                        let [child] = q.subqueries.as_slice() else { return None };
+                        let [c] = child.relations.as_slice() else { return None };
+                        let filters = q.filter.iter().map(|p| resolver.plan_term(None, q,
+                            &Expr::Predicate(Box::new(p.clone())), false).ok()).collect::<Option<_>>()?;
+                        return Some(Self::SplitMembership([Range::new(l)?, Range::new(r)?, Range::new(c)?], filters));
+                    }
                 }
                 let Source::Join {
                     kind: query::JoinKind::Left,
@@ -1017,7 +1029,8 @@ impl Terms {
             Self::JoinedMembership(labels) => return labels.render(access, node),
             Self::ComputedSemi(labels) => return labels.render(access,root,node),
             Self::GroupedMembership([left, right]) =>
-                return membership::grouped(access, &left, &right, node, "", ""),
+                return membership::grouped(access, &left, &right, node, "", "", &[]),
+            Self::SplitMembership(ranges, filters) => return membership::split(access, ranges, node, filters),
             Self::Membership(labels) => return labels.render(access,node),
         }
         Some(lines)

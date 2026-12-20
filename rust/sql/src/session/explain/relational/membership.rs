@@ -347,7 +347,7 @@ impl OnProbe {
         let pad = format!("{pad}      ");
         if !self.negated {
             let Node::Projection { input, expressions: plan::Projection::Prefix(_) } = node else { return None };
-            lines.extend(grouped(access, side, &self.range, input, &format!("{pad}->  "), &format!("{pad}    "))?);
+            lines.extend(grouped(access, side, &self.range, input, &format!("{pad}->  "), &format!("{pad}    "), &[])?);
             return Some(());
         }
         if !self.filters.is_empty() { return None; }
@@ -444,7 +444,7 @@ fn inner_path(
 /// Follow each probe slot through the build projection to the original
 /// input column. The grouping order can differ from either table's layout.
 pub(super) fn grouped(
-    access: &Access<'_>, left: &Range, right: &Range, node: &Node, prefix: &str, pad: &str,
+    access: &Access<'_>, left: &Range, right: &Range, node: &Node, prefix: &str, pad: &str, filters: &[String],
 ) -> Option<Vec<String>> {
     use super::joined_membership::column;
     let Node::Join {
@@ -453,27 +453,68 @@ pub(super) fn grouped(
     } = node else { return None };
     if condition.output != JoinOutput::Matches || condition.left_nulls.is_some()
         || keys.len() != condition.predicates.len() { return None; }
-    let Node::Scan { table: lhs, .. } = &**outer else { return None };
+    let source = match outer.as_ref() {
+        Node::Filter { predicates, input } if predicates.len() == filters.len() => input.as_ref(),
+        node if filters.is_empty() => node,
+        _ => return None,
+    };
+    let Node::Scan { table: lhs, .. } = source else { return None };
     let Node::Aggregate { hashed: true, input, keys: groups, expressions, .. } = &plan.root
         else { return None };
     let Node::Scan { table: rhs, .. } = &**input else { return None };
-    if groups.len() != keys.len() || expressions.len() != groups.len() { return None; }
+    if expressions.len() != groups.len() || keys.is_empty() { return None; }
     let mut conditions = Vec::new();
-    let mut group_keys = Vec::new();
-    for (i, (l, r)) in keys.iter().enumerate() {
+    let group_keys = groups.iter().map(|k| column(right, access, rhs, k.slot.0)).collect::<Option<Vec<_>>>()?;
+    for (l, r) in keys {
         let plan::AggregateExpr::GroupKey(slot) = expressions.get(r.0)? else { return None };
         let a = column(left, access, lhs, l.0)?;
         let b = column(right, access, rhs, slot.0)?;
         conditions.push(format!("({a} = {b})"));
-        group_keys.push(column(right, access, rhs, groups[i].slot.0)?);
     }
-    Some(vec![
+    let mut lines = vec![
         format!("{prefix}Hash Join"),
         format!("{pad}  Hash Cond: {}", and(&conditions)),
         format!("{pad}  ->  {}", left.scan(access, lhs, false)?),
+    ];
+    if !filters.is_empty() { lines.push(format!("{pad}        Filter: {}", and(filters))); }
+    lines.extend([
         format!("{pad}  ->  Hash"),
         format!("{pad}        ->  HashAggregate"),
         format!("{pad}              Group Key: {}", group_keys.join(", ")),
         format!("{pad}              ->  {}", right.scan(access, rhs, false)?),
-    ])
+    ]);
+    Some(lines)
+}
+
+pub(super) fn split(
+    access: &Access<'_>, [left, right, lookup]: [Range; 3], node: &Node, filters: Vec<String>,
+) -> Option<Vec<String>> {
+    use super::joined_membership::column;
+    let Node::Join {
+        outer, inner: Inner::Table(table), condition,
+        method: JoinMethod::HashPairs { keys, build_left, .. },
+    } = node else { return None };
+    if condition.output != JoinOutput::Matches || condition.left_nulls.is_some() { return None; }
+    let [(group, correlated)] = keys.as_slice() else { return None };
+    let Node::Join {
+        inner: Inner::Query(plan), method: JoinMethod::HashPairs { widths, .. }, ..
+    } = outer.as_ref() else { return None };
+    let Node::Aggregate { input, expressions, .. } = &plan.root else { return None };
+    let plan::AggregateExpr::GroupKey(key) = expressions.get(group.0.checked_sub(widths.0)?)? else { return None };
+    let c = column(&lookup, access, base(input)?, key.0)?;
+    let b = column(&right, access, table, correlated.0)?;
+    let scan = right.scan(access, table, false)?;
+    let mut lines = vec!["Hash Join".into()];
+    if *build_left {
+        lines.push(format!("  Hash Cond: ({b} = {c})"));
+        lines.push(format!("  ->  {scan}"));
+        lines.push("  ->  Hash".into());
+        lines.extend(grouped(access, &left, &lookup, outer, "        ->  ", "            ", &filters)?);
+    } else {
+        lines.push(format!("  Hash Cond: ({c} = {b})"));
+        lines.extend(grouped(access, &left, &lookup, outer, "  ->  ", "      ", &filters)?);
+        lines.push("  ->  Hash".into());
+        lines.push(format!("        ->  {scan}"));
+    }
+    Some(lines)
 }

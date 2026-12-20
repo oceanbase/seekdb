@@ -413,6 +413,13 @@ fn join_tree<C: PlanCatalog>(
         inputs.push((*right, kind, conditions, on_probes));
         node = *left;
     }
+    let split = match (&node, inputs.as_slice()) {
+        (LogicalPlan::Scan { table: left, lock: None, .. },
+         [(LogicalPlan::Scan { table: right, lock: None, .. }, query::JoinKind::Inner, conditions, probes)])
+            if base == 0 && parents.is_empty() && catalog.join_methods().hash && !first_row =>
+                correlated_semi::split(left, right, conditions, probes, filters, catalog)?,
+        _ => None,
+    };
     let cache_key = match (&node, inputs.as_slice()) {
         (LogicalPlan::Scan { table, .. }, [(LogicalPlan::Inline { lateral: true, input, .. }, _, _, _)])
             if base == 0 && parents.is_empty() && catalog.memoize_enabled() =>
@@ -554,6 +561,14 @@ fn join_tree<C: PlanCatalog>(
                     plan.root = PhysicalNode::Filter { input: Box::new(child), predicates };
                 }
             }
+        }
+        if let Some(split) = &split {
+            let Some((_, optimizer::ScalarProbe::Rows(probe))) = on_probes.pop() else { return Err(Unsupported.into()) };
+            let keys = input(probe.input, &[], &[], &[], catalog, parameters)?;
+            let root = split.join(root, &slots[0], inner.source, &inner.slots, keys)?;
+            slots.push(inner.slots);
+            origins.push(inner.origin);
+            return Ok((root, slots, origins));
         }
         let mut pushed = false;
         if kind == query::JoinKind::Left && !lateral && subtree.is_none() {

@@ -41,6 +41,7 @@ impl Keys {
         target: &Expr,
         filters: &[Predicate],
         relation: RelationIndex,
+        tested: RelationIndex,
     ) -> Option<Self> {
         if filters.is_empty() {
             return None;
@@ -83,7 +84,7 @@ impl Keys {
         else {
             return None;
         };
-        pairs.push((key(a, relation)?, key(b, RelationIndex(0))?));
+        pairs.push((key(a, tested)?, key(b, RelationIndex(0))?));
         Some(Self(pairs))
     }
 
@@ -100,7 +101,7 @@ impl Keys {
         if access::key_comparison(*operator) != Some(Comparison::Eq) {
             return None;
         }
-        Self::new(left, right, filters, RelationIndex(0))
+        Self::new(left, right, filters, RelationIndex(0), RelationIndex(0))
     }
 
     pub(super) fn join<T, I>(
@@ -109,83 +110,143 @@ impl Keys {
         slots: &[u64],
         inner: Input<T, I>,
     ) -> Result<Node<T, I>, Unsupported> {
-        let mut layout = Vec::new();
-        inner.append_columns(&mut layout)?;
-        let mut output = Vec::new();
-        let mut group = Vec::new();
-        let mut expressions = Vec::new();
-        let mut keys = Vec::new();
-        let mut predicates = Vec::new();
-        for (a, b) in self.0 {
-            let l = InputSlot(slots.iter().position(|id| *id == a).ok_or(Unsupported)?);
-            let i = InputSlot(
-                inner
-                    .slots
-                    .iter()
-                    .position(|id| *id == b)
-                    .ok_or(Unsupported)?,
-            );
-            let r = InputSlot(output.len());
-            output.push(layout.get(i.0).ok_or(Unsupported)?.clone());
-            group.push(SortKey {
-                slot: i,
-                descending: false,
-                nulls_first: false,
-                comparison: Default::default(),
-            });
-            expressions.push(AggregateExpr::GroupKey(i));
-            keys.push((l, r));
-            // Bucket hashes can collide. Recheck every equality on the
-            // compact aggregate tuple, not the original heap offsets.
-            let input = |slot| PhysicalExpr::input(slot, Oid::INT4.sql_type());
-            predicates.push(
-                PhysicalExpr::try_new(
-                    PhysicalExprKind::NativeCompare(
-                        Comparison::Eq,
-                        None,
-                        input(l),
-                        input(InputSlot(slots.len() + r.0)),
-                    ),
-                    Oid::BOOL.sql_type(),
-                )
-                .map_err(|_| Unsupported)?,
-            );
-        }
-        let width = output.len();
-        let root = Node::Aggregate {
-            hashed: true,
-            input: Box::new(outer_node(inner.source)),
-            input_layout: RowLayout::new(layout).into(),
-            keys: group,
-            sets: Vec::new(),
-            expressions,
-        };
-        let join = Node::Join {
-            outer: Box::new(outer),
-            inner: Inner::Query(Box::new(PhysicalPlan {
-                root,
-                output: RowLayout::new(output),
-            })),
-            method: JoinMethod::HashPairs {
-                keys,
-                build_left: false,
-                widths: (slots.len(), width),
-            },
-            condition: JoinCondition {
-                reuse: InnerReuse::Scan,
-                on_probes: Vec::new(),
-                lateral: false,
-                parent_width: 0,
-                predicates,
-                output: JoinOutput::Matches,
-                left_nulls: None,
-            },
-        };
+        let inner = distinct(inner, self.0.iter().map(|k| k.1))?;
+        let keys = self
+            .0
+            .iter()
+            .enumerate()
+            .map(|(i, (a, _))| Ok((slot(slots, *a)?, InputSlot(i))))
+            .collect::<Result<Vec<_>, Unsupported>>()?;
+        let join = hash(outer, inner, keys, (slots.len(), self.0.len()), false)?;
         Ok(Node::Projection {
             input: Box::new(join),
             expressions: Projection::Prefix(slots.len()),
         })
     }
+}
+
+fn slot(slots: &[u64], id: u64) -> Result<InputSlot, Unsupported> {
+    Ok(InputSlot(
+        slots.iter().position(|s| *s == id).ok_or(Unsupported)?,
+    ))
+}
+
+fn distinct<T, I>(
+    inner: Input<T, I>,
+    ids: impl Iterator<Item = u64>,
+) -> Result<Inner<T, I>, Unsupported> {
+    let mut layout = Vec::new();
+    inner.append_columns(&mut layout)?;
+    let mut output = Vec::new();
+    let mut group = Vec::new();
+    let mut expressions = Vec::new();
+    for id in ids {
+        let i = slot(&inner.slots, id)?;
+        output.push(layout.get(i.0).ok_or(Unsupported)?.clone());
+        group.push(SortKey {
+            slot: i,
+            descending: false,
+            nulls_first: false,
+            comparison: Default::default(),
+        });
+        expressions.push(AggregateExpr::GroupKey(i));
+    }
+    let root = Node::Aggregate {
+        hashed: true,
+        input: Box::new(outer_node(inner.source)),
+        input_layout: RowLayout::new(layout).into(),
+        keys: group,
+        sets: Vec::new(),
+        expressions,
+    };
+    Ok(Inner::Query(Box::new(PhysicalPlan {
+        root,
+        output: RowLayout::new(output),
+    })))
+}
+
+fn hash<T, I>(
+    outer: Node<T, I>,
+    inner: Inner<T, I>,
+    keys: Vec<(InputSlot, InputSlot)>,
+    widths: (usize, usize),
+    build_left: bool,
+) -> Result<Node<T, I>, Unsupported> {
+    // Bucket hashes can collide. Recheck every equality on the compact
+    // aggregate tuple, not the original heap offsets.
+    let input = |slot| PhysicalExpr::input(slot, Oid::INT4.sql_type());
+    let predicates = keys
+        .iter()
+        .map(|&(l, r)| {
+            PhysicalExpr::try_new(
+                PhysicalExprKind::NativeCompare(
+                    Comparison::Eq,
+                    None,
+                    input(l),
+                    input(InputSlot(widths.0 + r.0)),
+                ),
+                Oid::BOOL.sql_type(),
+            )
+            .map_err(|_| Unsupported)
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Node::Join {
+        outer: Box::new(outer),
+        inner,
+        method: JoinMethod::HashPairs {
+            keys,
+            build_left,
+            widths,
+        },
+        condition: JoinCondition {
+            reuse: InnerReuse::Scan,
+            on_probes: Vec::new(),
+            lateral: false,
+            parent_width: 0,
+            predicates,
+            output: JoinOutput::Matches,
+            left_nulls: None,
+        },
+    })
+}
+
+fn on_keys(
+    conditions: &[Predicate],
+    probes: &[(usize, ScalarProbe<'_>)],
+    relation: RelationIndex,
+    tested: RelationIndex,
+) -> Option<Keys> {
+    let [Predicate::Truth(Expr::Call {
+        function: query::Function::ArrayMember,
+        operands,
+        ..
+    })] = conditions
+    else {
+        return None;
+    };
+    let [Expr::Subquery { index, .. }, subject] = operands.as_ref() else {
+        return None;
+    };
+    let [(id, ScalarProbe::Rows(probe))] = probes else {
+        return None;
+    };
+    if id != index
+        || !probe.children.is_empty()
+        || probe.limit.count.is_some()
+        || probe.limit.offset != 0
+        || !probe.order.is_empty()
+        || probe.distinct
+        || !matches!(probe.input, LogicalPlan::Scan { lock: None, .. })
+    {
+        return None;
+    }
+    Keys::new(
+        subject,
+        &probe.target.expression,
+        &probe.predicates,
+        relation,
+        tested,
+    )
 }
 
 /// For LEFT JOIN, only the null-extended input may be restricted this way.
@@ -198,40 +259,10 @@ pub(super) fn restrict_right<C: PlanCatalog>(
     catalog: &mut C,
     parameters: &mut BTreeMap<usize, sql_types::SqlType>,
 ) -> Result<(Input<C::Table, C::Index>, bool), C::Error> {
-    let candidate = || {
-        let [Predicate::Truth(Expr::Call {
-            function: query::Function::ArrayMember,
-            operands,
-            ..
-        })] = conditions.as_slice()
-        else {
-            return None;
-        };
-        let [Expr::Subquery { index, .. }, subject] = operands.as_ref() else {
-            return None;
-        };
-        let [(id, ScalarProbe::Rows(probe))] = probes.as_slice() else {
-            return None;
-        };
-        if id != index
-            || !matches!(input.source, Inner::Table(_))
-            || !probe.children.is_empty()
-            || probe.limit.count.is_some()
-            || probe.limit.offset != 0
-            || !probe.order.is_empty()
-            || probe.distinct
-            || !matches!(probe.input, LogicalPlan::Scan { lock: None, .. })
-        {
-            return None;
-        }
-        Keys::new(
-            subject,
-            &probe.target.expression,
-            &probe.predicates,
-            relation,
-        )
-    };
-    let Some(keys) = candidate() else {
+    if !matches!(input.source, Inner::Table(_)) {
+        return Ok((input, false));
+    }
+    let Some(keys) = on_keys(conditions, probes, relation, relation) else {
         return Ok((input, false));
     };
     let Some((_, ScalarProbe::Rows(probe))) = probes.pop() else {
@@ -247,4 +278,94 @@ pub(super) fn restrict_right<C: PlanCatalog>(
     }));
     conditions.clear();
     Ok((input, true))
+}
+
+pub(super) struct Split {
+    subject: u64,
+    correlated: u64,
+    group: [u64; 2],
+    build_left: bool,
+}
+
+/// An inner join may test a column of A against C correlated only to B.
+/// Join A to distinct (correlation, selected) tuples first. The second
+/// equality restores B; each (A,B) pair then has at most one match.
+pub(super) fn split<C: PlanCatalog>(
+    left: &query::RelationRef<'_>,
+    right: &query::RelationRef<'_>,
+    conditions: &[Predicate],
+    probes: &[(usize, ScalarProbe<'_>)],
+    filters: &[Predicate],
+    catalog: &C,
+) -> Result<Option<Split>, C::Error> {
+    let Some(keys) = on_keys(conditions, probes, RelationIndex(1), RelationIndex(0)) else {
+        return Ok(None);
+    };
+    let [(correlated, x), (subject, y)] = keys.0.as_slice() else {
+        return Ok(None);
+    };
+    let ScalarProbe::Rows(probe) = &probes[0].1 else {
+        return Ok(None);
+    };
+    let LogicalPlan::Scan { table, .. } = &probe.input else {
+        return Ok(None);
+    };
+    let rows = catalog.estimated_rows(table)?.unwrap_or(1000.).max(1.);
+    let estimate = |n: Option<f32>| n.unwrap_or(200.).clamp(1., rows);
+    let distinct = estimate(catalog.estimated_groups(table, *y)?);
+    let pairs = match catalog.estimated_groups(table, *x)? {
+        Some(n) => (n * distinct).min(rows),
+        None => 200f32.min(rows),
+    };
+    let selectivity = if filters.iter().any(|p| access::prefix_filter(p, 1)) {
+        1. / 3.
+    } else {
+        1.
+    };
+    let matched = catalog.estimated_rows(left)?.unwrap_or(1000.) * selectivity * pairs / distinct;
+    let build_left = matched < catalog.estimated_rows(right)?.unwrap_or(1000.);
+    Ok(Some(Split {
+        subject: *subject,
+        correlated: *correlated,
+        group: [*x, *y],
+        build_left,
+    }))
+}
+
+impl Split {
+    pub(super) fn join<T, I>(
+        &self,
+        left: Node<T, I>,
+        a: &[u64],
+        right: Inner<T, I>,
+        b: &[u64],
+        keys: Input<T, I>,
+    ) -> Result<Node<T, I>, Unsupported> {
+        let first = hash(
+            left,
+            distinct(keys, self.group.into_iter())?,
+            vec![(slot(a, self.subject)?, InputSlot(1))],
+            (a.len(), 2),
+            false,
+        )?;
+        let width = a.len() + 2;
+        let joined = hash(
+            first,
+            right,
+            vec![(InputSlot(a.len()), slot(b, self.correlated)?)],
+            (width, b.len()),
+            self.build_left,
+        )?;
+        let items = (0..a.len())
+            .chain(width..width + b.len())
+            .map(|i| executor::plan::ProjectionItem::Forward(InputSlot(i)))
+            .collect();
+        Ok(Node::Projection {
+            input: Box::new(joined),
+            expressions: Projection::Expressions {
+                items,
+                memo_slots: 0,
+            },
+        })
+    }
 }

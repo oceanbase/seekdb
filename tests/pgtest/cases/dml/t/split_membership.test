@@ -1,0 +1,19 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE lhs(k int not null,v int not null);
+CREATE TEMP TABLE rhs(k int not null,v int not null);
+CREATE TEMP TABLE lookup(k int, v int);
+INSERT INTO lhs VALUES(1,1),(2,2),(3,1);
+INSERT INTO rhs VALUES(1,2),(4,1),(2,2);
+INSERT INTO lookup VALUES(1,1),(2,2),(NULL,2);
+INSERT INTO lookup VALUES(1,1),(1,1),(2,NULL);
+insert into rhs values(5,1),(6,1);
+insert into lhs values(1,1);
+insert into lookup values(1,1),(1,1),(null,null);
+explain (costs off) select * from lhs a inner join rhs b on a.k in (select c.k from lookup c where c.v=b.v) where a.v<2;
+select * from lhs a inner join rhs b on a.k in (select c.k from lookup c where c.v=b.v) where a.v<2 order by a.k,b.k;
+select a.k,b.k from lhs a join rhs b on a.k in (select c.k from lookup c where b.v=c.v) order by a.k,b.k;
+select * from lhs a inner join rhs b on a.k in (select c.k from lookup c where c.v=b.v) where a.v<2 and b.k<5 order by a.k,b.k;
+set enable_hashjoin=off;
+select a.k,b.k from lhs a join rhs b on a.k in (select c.k from lookup c where b.v=c.v) order by a.k,b.k;
+rollback;
