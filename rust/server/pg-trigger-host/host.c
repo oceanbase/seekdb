@@ -14,7 +14,9 @@
 
 #include "postgres.h"
 
+#include "catalog/pg_type.h"
 #include "fmgr.h"
+#include "utils/array.h"
 #include "libpq/pqformat.h"
 #include "mb/pg_wchar.h"
 #include "utils/memutils.h"
@@ -62,6 +64,75 @@ invoke(StringInfo input, StringInfo output, FmgrInfo *info)
     }
 }
 
+/* A scalar int4[] crosses the process boundary as dimensions, lower
+ * bounds and nullable, network-order integers. Never copy ArrayType
+ * headers from a caller into the backend. */
+static Datum
+read_int_array(StringInfo input, bool *isnull)
+{
+    int dims[MAXDIM];
+    int bounds[MAXDIM];
+    int ndims;
+    int count;
+    Datum *values;
+    bool *nulls;
+
+    *isnull = pq_getmsgbyte(input);
+    if (*isnull)
+        return (Datum) 0;
+    ndims = pq_getmsgbyte(input);
+    if (ndims > MAXDIM)
+        elog(ERROR, "invalid array dimension count");
+    for (int i = 0; i < ndims; ++i)
+    {
+        dims[i] = pq_getmsgint(input, 4);
+        bounds[i] = pq_getmsgint(input, 4);
+    }
+    ArrayCheckBounds(ndims, dims, bounds);
+    count = ArrayGetNItems(ndims, dims);
+    if (count > input->len - input->cursor)
+        elog(ERROR, "array exceeds request length");
+    values = palloc_array(Datum, count);
+    nulls = palloc_array(bool, count);
+    for (int i = 0; i < count; ++i)
+    {
+        nulls[i] = pq_getmsgbyte(input);
+        values[i] = nulls[i] ? (Datum) 0 : Int32GetDatum(pq_getmsgint(input, 4));
+    }
+    return PointerGetDatum(construct_md_array(values, nulls, ndims, dims, bounds,
+                                              INT4OID, sizeof(int32), true, TYPALIGN_INT));
+}
+
+static void
+send_int_array(StringInfo output, Datum result, bool isnull)
+{
+    ArrayType *array;
+    int count;
+    Datum *values;
+    bool *nulls;
+
+    pq_sendbyte(output, isnull);
+    if (isnull)
+        return;
+    array = DatumGetArrayTypeP(result);
+    if (ARR_ELEMTYPE(array) != INT4OID)
+        elog(ERROR, "unexpected array element type");
+    pq_sendbyte(output, ARR_NDIM(array));
+    for (int i = 0; i < ARR_NDIM(array); ++i)
+    {
+        pq_sendint32(output, ARR_DIMS(array)[i]);
+        pq_sendint32(output, ARR_LBOUND(array)[i]);
+    }
+    deconstruct_array(array, INT4OID, sizeof(int32), true, TYPALIGN_INT,
+                      &values, &nulls, &count);
+    for (int i = 0; i < count; ++i)
+    {
+        pq_sendbyte(output, nulls[i]);
+        if (!nulls[i])
+            pq_sendint32(output, DatumGetInt32(values[i]));
+    }
+}
+
 /* Give V1 extensions access to concrete argument types through
  * get_fn_expr_argtype(), even for a polymorphic SQL declaration. */
 static void
@@ -75,7 +146,7 @@ invoke_scalar(StringInfo input, StringInfo output, FmgrInfo *info)
     info->fn_oid = pq_getmsgint(input, 4);
     expr->funcid = info->fn_oid;
     expr->funcresulttype = pq_getmsgint(input, 4);
-    byval = scalar_by_value(expr->funcresulttype);
+    byval = expr->funcresulttype != INT4ARRAYOID && scalar_by_value(expr->funcresulttype);
     info->fn_strict = pq_getmsgbyte(input);
     info->fn_nargs = pq_getmsgint(input, 2);
     if (info->fn_nargs < 0 || info->fn_nargs > FUNC_MAX_ARGS)
@@ -92,8 +163,11 @@ invoke_scalar(StringInfo input, StringInfo output, FmgrInfo *info)
         param->paramtype = pq_getmsgint(input, 4);
         param->paramtypmod = -1;
         expr->args = lappend(expr->args, param);
-        fcinfo->args[i].value = read_datum(input, scalar_by_value(param->paramtype),
-                                           &fcinfo->args[i].isnull);
+        if (param->paramtype == INT4ARRAYOID)
+            fcinfo->args[i].value = read_int_array(input, &fcinfo->args[i].isnull);
+        else
+            fcinfo->args[i].value = read_datum(input, scalar_by_value(param->paramtype),
+                                               &fcinfo->args[i].isnull);
         if (info->fn_strict && fcinfo->args[i].isnull)
             elog(ERROR, "null passed to strict scalar function");
     }
@@ -101,7 +175,10 @@ invoke_scalar(StringInfo input, StringInfo output, FmgrInfo *info)
     pq_getmsgend(input);
     result = FunctionCallInvoke(fcinfo);
     pq_sendbyte(output, 'F');
-    send_datum(output, expr->funcresulttype, byval, result, fcinfo->isnull);
+    if (expr->funcresulttype == INT4ARRAYOID)
+        send_int_array(output, result, fcinfo->isnull);
+    else
+        send_datum(output, expr->funcresulttype, byval, result, fcinfo->isnull);
 }
 
 /* Fixed-length pass-by-reference type I/O is distinct from varlena

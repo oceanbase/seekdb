@@ -321,6 +321,7 @@ fn scalar_type(oid: Oid) -> bool {
         Oid::BOOL
             | Oid::INT2
             | Oid::INT4
+            | Oid::INT4_ARRAY
             | Oid::INT8
             | Oid::OID
             | Oid::FLOAT4
@@ -429,6 +430,56 @@ fn encode(call: &Call<'_>) -> error::Result<Vec<u8>> {
     Ok(buf)
 }
 
+fn write_int_array(buf: &mut Vec<u8>, raw: &[u8]) -> error::Result<()> {
+    let array = sql_types::postgres::Array::parse(std::str::from_utf8(raw)?, Oid::INT4_ARRAY)
+        .ok_or_else(sql_error::invalid_row)?;
+    buf.push(array.dimensions.len() as u8);
+    for dim in array.dimensions {
+        buf.extend(dim.len.to_be_bytes());
+        buf.extend(dim.lower.to_be_bytes());
+    }
+    for entry in array.elements {
+        buf.push(entry.is_none() as u8);
+        if let Some(s) = entry {
+            let n = s.parse::<i32>().map_err(|_| sql_error::invalid_row())?;
+            buf.extend(n.to_be_bytes());
+        }
+    }
+    Ok(())
+}
+
+fn read_int_array(input: &mut &[u8]) -> error::Result<ScalarValue> {
+    use sql_types::postgres::{Array, ArrayDimension};
+    let [ndims] = take(input)?;
+    if ndims as usize > Array::MAX_DIMENSIONS {
+        return Err(protocol_error());
+    }
+    let mut count = usize::from(ndims != 0);
+    let mut dimensions = Vec::new();
+    for _ in 0..ndims {
+        let len = i32::from_be_bytes(take(input)?);
+        let lower = i32::from_be_bytes(take(input)?);
+        if len <= 0 || lower.checked_add(len).is_none() {
+            return Err(protocol_error());
+        }
+        count = count.checked_mul(len as usize).ok_or_else(protocol_error)?;
+        dimensions.push(ArrayDimension { len, lower });
+    }
+    if count > input.len() {
+        return Err(protocol_error());
+    }
+    let mut elements = Vec::new();
+    for _ in 0..count {
+        elements.push(match take::<1>(input)? {
+            [0] => Some(i32::from_be_bytes(take(input)?).to_string()),
+            [1] => None,
+            _ => return Err(protocol_error()),
+        });
+    }
+    let text = Array { dimensions, elements }.to_string();
+    Ok(ScalarValue::binary(text.into_bytes().into()))
+}
+
 fn write_value(buf: &mut Vec<u8>, ty: &SqlType, datum: &ScalarValue) -> error::Result<()> {
     buf.push(datum.is_null() as u8);
     match datum.view(ty).map_err(|_| sql_error::invalid_row())? {
@@ -436,6 +487,9 @@ fn write_value(buf: &mut Vec<u8>, ty: &SqlType, datum: &ScalarValue) -> error::R
         Value::Signed { value, .. } => buf.extend(value.to_be_bytes()),
         Value::Float32 { value, .. } => buf.extend(u64::from(value.to_bits()).to_be_bytes()),
         Value::Float64 { value, .. } => buf.extend(value.to_bits().to_be_bytes()),
+        Value::Text { bytes, .. } | Value::Binary { bytes, .. } if ty.oid() == Oid::INT4_ARRAY => {
+            write_int_array(buf, bytes)?;
+        }
         Value::Text { bytes, .. } | Value::Binary { bytes, .. } => {
             let len = u32::try_from(bytes.len()).map_err(|_| sql_error::unsupported())?;
             buf.extend(len.to_be_bytes());
@@ -459,6 +513,7 @@ fn read_value(ty: &SqlType, input: &mut &[u8]) -> error::Result<ScalarValue> {
         _ => return Err(protocol_error()),
     }
     Ok(match ty.oid() {
+        Oid::INT4_ARRAY => read_int_array(input)?,
         Oid::TEXT | Oid::VARCHAR | Oid::BPCHAR | Oid::BYTEA => {
             let len = u32::from_be_bytes(take(input)?) as usize;
             let (bytes, rest) = input.split_at_checked(len).ok_or_else(protocol_error)?;

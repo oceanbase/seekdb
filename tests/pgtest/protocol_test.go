@@ -1292,6 +1292,11 @@ CREATE FUNCTION optional_add(int,int) RETURNS int LANGUAGE C AS ` + quoted)
 	if string(row[0]) != "-42" || string(row[1]) != "树" || row[2] != nil || string(row[3]) != "-2" || string(row[4]) != "3" || row[5] != nil {
 		t.Fatalf("scalar results %q", row)
 	}
+	row = exec(`SELECT native_id('[0:1][2:3]={{-2147483648,NULL},{0,2147483647}}'::int[]),
+                       native_id('{}'::int[]), native_id(NULL::int[])`)[0].Rows[0]
+	if string(row[0]) != "[0:1][2:3]={{-2147483648,NULL},{0,2147483647}}" || string(row[1]) != "{}" || row[2] != nil {
+		t.Fatalf("integer array results %q", row)
+	}
 	exec("CREATE FUNCTION implicit_relabel(oid,oid) RETURNS boolean LANGUAGE C STRICT AS " + quoted)
 	exec("CREATE DOMAIN native_domain AS integer")
 	row = exec(`SELECT implicit_relabel(23,20),implicit_relabel(1043,25),

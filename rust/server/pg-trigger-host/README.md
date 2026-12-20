@@ -44,7 +44,9 @@ int8 result. Use `nullable` in place of `strict` only for functions that can
 accept SQL NULLs. The server checks this contract at creation and again at
 execution. Approving a trigger never authorizes it as a scalar function.
 
-Scalar arguments and results use the same types as trigger fields. An
+Scalar arguments and results support the trigger field types and
+`int4[]` (OID 1007). Integer arrays retain dimensions, lower bounds
+and NULL elements when crossing the host boundary. An
 `anyelement` declaration uses OID 2283 and is resolved at the call site.
 Only approve polymorphic functions that handle the actual input types.
 The host supplies the linked backend type routines with a read-only view of
