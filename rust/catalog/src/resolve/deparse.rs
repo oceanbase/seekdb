@@ -174,15 +174,38 @@ impl<'s> Resolver<'s, '_> {
                 }
                 let mut definition = Definition::new(self, Some(&names));
                 definition.show_operators = true;
-                definition.expr(expr)
+                if action.paths.is_empty() {
+                    definition.expr(expr)
+                } else {
+                    let mut value = expr;
+                    // Assignment casts are implicit in the destination.
+                    while let Expr::Call { function: Function::Cast | Function::CatalogCast { .. }, operands, .. } = value {
+                        let [arg] = operands.as_ref() else { break };
+                        value = arg;
+                    }
+                    definition.sql_argument(value)
+                }
             }).collect::<Result<Vec<_>>>()?;
             let Some(dest) = action.target else {
                 return Ok(Some(format!("{head}\n   WHERE {} DO INSTEAD NOTHING;", values[0])));
             };
             let relation = self.relation_label(dest.oid)?.ok_or(Error::InvalidCatalog)?;
             let fields = self.reader.attributes(dest.oid)?;
-            let names = dest.columns.iter().map(|&id| fields.iter().find(|a| a._id as u64 == id)
+            let mut names = dest.columns.iter().map(|&id| fields.iter().find(|a| a._id as u64 == id)
                 .map(|a| quote(a.attname.clone())).ok_or(Error::InvalidCatalog)).collect::<Result<Vec<_>>>()?;
+            for (name, path) in names.iter_mut().zip(&action.paths) {
+                name.push_str(&path.suffix);
+            }
+            if action.select {
+                return Ok(Some(format!("{head} DO  INSERT INTO {relation} ({})  SELECT {};",
+                    names.join(", "), values.join(",\n            "))));
+            }
+            if values.len() > names.len() {
+                let tuples = values.chunks_exact(names.len()).map(|row| format!("({})", row.join(",")))
+                    .collect::<Vec<_>>();
+                return Ok(Some(format!("{head} DO  INSERT INTO {relation} ({}) VALUES {};",
+                    names.join(", "), tuples.join(", "))));
+            }
             if rule.ev_type == "4" {
                 return Ok(Some(format!("{head} DO  DELETE FROM {relation}\n  WHERE ({}.{} = {});",
                     quote(dest.table), names[0], values[0])));

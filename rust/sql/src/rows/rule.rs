@@ -34,7 +34,11 @@ pub(crate) enum RowInput {
         seen: std::collections::HashSet<i64>,
     },
     Projection(UpdateAction),
-    Rule(Vec<(usize, bool, Arc<scalar::PhysicalExpr>)>),
+    Rule {
+        fields: Vec<(usize, bool, Arc<scalar::PhysicalExpr>)>,
+        width: usize,
+        paths: Vec<sql_types::postgres::PartialAssignment<ScalarValue>>,
+    },
 }
 
 impl RowInput {
@@ -56,16 +60,25 @@ pub(crate) struct RuleRows<'w, 'a> {
 impl RuleRows<'_, '_> {
     fn project(&mut self, old: &[ScalarValue], new: &[ScalarValue]) -> error::Result<bool> {
         match self.input {
-            RowInput::Rule(fields) => {
-                let mut row = vec![ScalarValue::NULL; self.target.codec().columns().len()];
-                for (dest, prior, program) in fields.iter() {
-                    row[*dest] = self.writer.session.evaluate_rule(
-                        self.writer.tx,
-                        program,
-                        if *prior { old } else { new },
-                    )?;
+            RowInput::Rule { fields, width, paths } => {
+                let mut inserted = false;
+                for tuple in fields.chunks_exact(*width) {
+                    let mut row = vec![ScalarValue::NULL; self.target.codec().columns().len()];
+                    for (i, (dest, prior, program)) in tuple.iter().enumerate() {
+                        let value = self.writer.session.evaluate_rule(
+                            self.writer.tx, program, if *prior { old } else { new },
+                        )?;
+                        row[*dest] = if let Some(edit) = paths.get_mut(i).filter(|p| !p.path.is_empty()) {
+                            edit.value = value;
+                            scalar::record::assign(&row[*dest], std::slice::from_ref(edit),
+                                engine::MAX_ROW_BYTES, |v| Ok(v.clone()))?
+                        } else {
+                            value
+                        };
+                    }
+                    inserted |= self.writer.direct().insert(self.target, &row, false)?;
                 }
-                self.writer.direct().insert(self.target, &row, false)
+                Ok(inserted)
             }
             RowInput::Projection(projection) => projection.write(self.writer, old, new),
             RowInput::Delete { .. } => Err(sql_error::invalid_row()),

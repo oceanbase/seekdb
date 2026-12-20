@@ -96,7 +96,8 @@ impl Session {
                 if let Some(dest) = rule.target {
                     let target = access.rule_target(&dest, delete)?;
                     let mut projection = Vec::new();
-                    for (id, (old, program)) in dest.columns.into_iter().zip(fields) {
+                    let width = dest.columns.len();
+                    for (id, (old, program)) in dest.columns.into_iter().cycle().zip(fields) {
                         let slot = target
                             .codec()
                             .columns()
@@ -118,7 +119,11 @@ impl Session {
                             seen: Default::default(),
                         }
                     } else {
-                        RowInput::Rule(projection)
+                        RowInput::Rule {
+                            fields: projection,
+                            width,
+                            paths: rule.paths.into_iter().map(|p| p.assignment).collect(),
+                        }
                     };
                     actions.push(RowAction { target, input });
                 } else {

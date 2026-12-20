@@ -53,8 +53,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub fn create_row_rule(
         &self, owner: TableName<'_>, name: &str, target: Option<TableName<'_>>,
         update: bool, delete_column: Option<&str>, fields: Vec<(bool, query::Expr)>,
+        insert: Option<catalog::RuleInsert>,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_row_rule(owner, name, target, update, delete_column, fields)?))
+        self.execute(|catalog| Ok(catalog.stage_row_rule(owner, name, target, update, delete_column, fields, insert)?))
     }
 
     pub fn change_insert_rule(

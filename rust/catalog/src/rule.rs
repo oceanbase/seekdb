@@ -215,11 +215,14 @@ impl InsertAction {
             kind: DependencyKind::Auto,
         }];
         for &num in &self.attributes {
-            deps.push(DependencyEdge {
+            let edge = DependencyEdge {
                 dependent,
                 referenced: ObjectAddress::column(self.target, num)?,
                 kind: DependencyKind::Normal,
-            });
+            };
+            if !deps.contains(&edge) {
+                deps.push(edge);
+            }
         }
         for edge in DependencyEdge::references(dependent, refs, None)? {
             if !deps.contains(&edge) {
@@ -289,10 +292,66 @@ impl Reader<'_> {
     }
 }
 
+/// Store attribute numbers, including the positions of dropped fields,
+/// so renames never redirect an action to a different column.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub enum RuleStep {
+    Field(usize),
+    Index(i32),
+}
+
+pub struct RuleInsert {
+    pub select: bool,
+    pub columns: Vec<(u64, Vec<RuleStep>)>,
+}
+
+pub struct RulePath {
+    pub suffix: String,
+    pub assignment: sql_types::postgres::PartialAssignment<values::ScalarValue>,
+}
+
+impl Resolver<'_, '_> {
+    pub fn resolve_rule_path(self, mut ty: sql_types::SqlType, steps: &[RuleStep]) -> Result<RulePath> {
+        use sql_types::postgres::{identifier::quote, AssignmentStep, PartialAssignment};
+        use values::ScalarValue;
+        let mut path = Vec::new();
+        let mut suffix = String::new();
+        for step in steps {
+            let base = ty.base_type();
+            match *step {
+                RuleStep::Field(attr) => {
+                    let slots = self.composite_slots(base.oid())?;
+                    let (name, child) = slots.get(attr).and_then(Option::as_ref).ok_or(Error::InvalidCatalog)?;
+                    suffix.push('.');
+                    suffix.push_str(&quote(name.clone()));
+                    let slot = slots[..attr].iter().flatten().count();
+                    ty = child.clone();
+                    let fields = slots.into_iter().flatten().map(|(_, ty)| ty).collect();
+                    path.push(AssignmentStep::Field { slot, fields });
+                }
+                RuleStep::Index(key) => {
+                    let (array, element) = if let Some(oid) = base.record_element() {
+                        (Oid::TEXT_ARRAY, self.domain_type(oid)?.or_else(|| sql_types::SqlType::composite(oid))
+                            .ok_or(Error::InvalidCatalog)?)
+                    } else {
+                        (base.oid(), base.oid().array_element().ok_or(Error::UnsupportedView)?.sql_type())
+                    };
+                    suffix.push_str(&format!("[{key}]"));
+                    ty = element;
+                    path.push(AssignmentStep::Element { array, index: ScalarValue::integer(key) });
+                }
+            }
+        }
+        Ok(RulePath { suffix, assignment: PartialAssignment { path, target: ty, value: ScalarValue::NULL } })
+    }
+}
+
 /// Attribute numbers and image selectors are kept separately from the typed
 /// expressions so that the row-expression codec can track column dependencies.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct StoredRowRule {
+    pub select: bool,
+    pub paths: Vec<Vec<RuleStep>>,
     pub target: Option<Oid>,
     pub attributes: Vec<i64>,
     pub old: Vec<bool>,
@@ -308,6 +367,8 @@ pub struct RuleTarget {
 }
 
 pub struct RowRule {
+    pub select: bool,
+    pub paths: Vec<RulePath>,
     pub target: Option<RuleTarget>,
     pub fields: Vec<(bool, query::Expr)>,
 }
@@ -332,8 +393,14 @@ impl StoredRowRule {
         {
             return Err(Error::InvalidCatalog);
         }
+        let mut paths = Vec::new();
         let target = if let Some(oid) = stored.target {
-            if stored.attributes.len() != values.len() || rule.is_instead != 0 || rule.ev_qual != "<>" {
+            let width = stored.attributes.len();
+            if width == 0 || values.len() % width != 0 || rule.is_instead != 0 || rule.ev_qual != "<>"
+                || (stored.paths.is_empty() && width != values.len())
+                || (!stored.paths.is_empty() && (width != stored.paths.len() || rule.ev_type != "3"))
+                || (stored.select && width != values.len())
+            {
                 return Err(Error::InvalidCatalog);
             }
             let dest = reader.require::<Class>(oid)?;
@@ -342,6 +409,9 @@ impl StoredRowRule {
                 let column = reader.require::<Attribute>((i64::from(oid) << 16) | num)?;
                 if column.attisdropped != 0 || !column.attgenerated.is_empty() {
                     return Err(Error::InvalidCatalog);
+                }
+                if let Some(path) = stored.paths.get(columns.len()) {
+                    paths.push(reader.resolver().resolve_rule_path(column.type_ref(reader)?, path)?);
                 }
                 columns.push(column._id.try_into()?);
             }
@@ -359,7 +429,7 @@ impl StoredRowRule {
         let deps = InsertAction {
             target: stored.target.unwrap_or(source.oid), attributes: stored.attributes, values: None,
         }.dependencies(rule, &refs)?;
-        Ok((RowRule { target, fields: stored.old.into_iter().zip(values).collect() }, deps))
+        Ok((RowRule { select: stored.select, paths, target, fields: stored.old.into_iter().zip(values).collect() }, deps))
     }
 }
 

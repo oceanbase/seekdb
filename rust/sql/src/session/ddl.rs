@@ -884,7 +884,7 @@ impl Session {
                                 key: None, assignments, condition: None, output: catalog::RuleOutput::None,
                             })?;
                         } else {
-                            ddl.create_row_rule(owner, name, dest, update, delete_column, fields)?;
+                            ddl.create_row_rule(owner, name, dest, update, delete_column, fields, None)?;
                         }
                     } else {
                         let target = target.map(|table| self.lookup_name(tx, table)).transpose()?;

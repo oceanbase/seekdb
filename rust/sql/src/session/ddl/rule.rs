@@ -46,3 +46,54 @@ pub(super) fn image_expression(node: &parser::Node) -> Option<catalog::ImageExpr
         .collect::<Option<_>>()?;
     Some(catalog::ImageExpression::Compare { op, pairs })
 }
+
+/// A VALUES action may produce several target rows for each NEW image.
+/// Resolve each target once and bind every row to the same leaf types.
+pub(super) fn insert_action(
+    resolver: catalog::Resolver<'_, '_>,
+    dest: &catalog_types::Table,
+    rule: &parser::ViewRuleSyntax<'_>,
+    mut bind: impl FnMut(&parser::Node, sql_types::SqlType) -> error::Result<query::Expr>,
+) -> error::Result<(catalog::RuleInsert, Vec<(bool, query::Expr)>)> {
+    let (_, targets) = rule.action.simple_insert_target().ok_or_else(sql_error::unsupported)?;
+    let rows = rule.action.insert_value_rows().ok_or_else(sql_error::unsupported)?;
+    let mut columns = Vec::new();
+    let mut types = Vec::new();
+    let mut seen = std::collections::HashMap::new();
+    for node in targets {
+        let (column, tail) = node.array_assignment_target().unwrap_or((node, &[]));
+        let (name, fields) = column.column_path().and_then(|path| path.split_first())
+            .ok_or_else(sql_error::unsupported)?;
+        let col = dest.columns.iter().find(|c| c.name == name.as_text())
+            .ok_or_else(|| sql_error::undefined_column(name.as_text()))?;
+        let mut ty = col.column_type.sql_type.clone();
+        let mut path = Vec::new();
+        for part in fields.iter().chain(tail) {
+            let step = if part.kind() == parser::NodeKind::Ident {
+                let attr = resolver.composite_slots(ty.base_type().oid())?.iter()
+                    .position(|field| field.as_ref().is_some_and(|(n, _)| n.as_bytes() == part.as_text()))
+                    .ok_or_else(|| sql_error::undefined_column(part.as_text()))?;
+                catalog::RuleStep::Field(attr)
+            } else {
+                let literal = part.literal().filter(|l| l.kind == parser::LiteralKind::Integer)
+                    .ok_or_else(sql_error::unsupported)?;
+                catalog::RuleStep::Index(literal.integer.try_into()?)
+            };
+            ty = resolver.resolve_rule_path(ty, std::slice::from_ref(&step))?.assignment.target;
+            path.push(step);
+        }
+        if seen.insert(col.id, path.is_empty()).is_some_and(|whole| whole || path.is_empty()) {
+            return Err(sql_error::syntax());
+        }
+        columns.push((col.id, path));
+        types.push(ty);
+    }
+    let mut fields = Vec::new();
+    for row in rows {
+        if row.len() != types.len() || row.is_empty() { return Err(sql_error::syntax()); }
+        for (expr, ty) in row.iter().zip(&types) {
+            fields.push((false, bind(expr, ty.clone())?));
+        }
+    }
+    Ok((catalog::RuleInsert { select: rule.select, columns }, fields))
+}

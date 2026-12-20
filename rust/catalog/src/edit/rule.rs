@@ -103,6 +103,7 @@ impl CatalogEdit<'_> {
     pub fn stage_row_rule(
         &self, view: TableName<'_>, name: &str, target: Option<TableName<'_>>,
         update: bool, delete_column: Option<&str>, fields: Vec<(bool, query::Expr)>,
+        insert: Option<crate::RuleInsert>,
     ) -> Result<(), Error> {
         check_name(name)?;
         let owner = self.lock_definition(view, &["r"], catalog_storage::ObjectLockMode::AccessExclusive)?;
@@ -111,20 +112,36 @@ impl CatalogEdit<'_> {
             return Err(Error::RuleExists(name.into(), view.table.into()));
         }
         let mut attributes = Vec::new();
+        let mut paths = Vec::new();
+        let select = insert.as_ref().is_some_and(|i| i.select);
         let target = if let Some(name) = target {
             let table = self.lock_definition(name, &["r"], catalog_storage::ObjectLockMode::RowExclusive)?;
             if table.oid == owner.oid || table.oid < Oid(crate::FIRST)
                 || (owner.relpersistence != "t" && table.relpersistence == "t") {
                 return Err(Error::UnsupportedView);
             }
-            for column in w.read.attributes(table.oid)?.iter().filter(|a| a.attisdropped == 0) {
-                if delete_column.is_some_and(|field| field != column.attname) { continue; }
+            let columns = w.read.attributes(table.oid)?;
+            let visible = || columns.iter().filter(|a| a.attisdropped == 0);
+            let mut add = |column: &Attribute| -> Result<(), Error> {
                 if !column.attgenerated.is_empty() || !column.attidentity.is_empty() {
                     return Err(Error::UnsupportedView);
                 }
                 attributes.push(column.attnum);
+                Ok(())
+            };
+            if let Some(insert) = insert {
+                for (id, path) in insert.columns {
+                    let column = visible().find(|c| c._id as u64 == id).ok_or(Error::InvalidCatalog)?;
+                    add(column)?;
+                    paths.push(path);
+                }
+            } else {
+                for column in visible() {
+                    if delete_column.is_some_and(|field| field != column.attname) { continue; }
+                    add(column)?;
+                }
+                if attributes.len() != fields.len() { return Err(Error::UnsupportedView); }
             }
-            if attributes.len() != fields.len() { return Err(Error::UnsupportedView); }
             Some(table.oid)
         } else {
             None
@@ -134,7 +151,7 @@ impl CatalogEdit<'_> {
         let mut values = crate::expression::store_expressions(&w.read.resolver(), owner.oid, expressions, &mut refs)?;
         self.lock_references(&refs)?;
         let qual = if target.is_none() { values.take().ok_or(Error::InvalidCatalog)? } else { "<>".into() };
-        let action = crate::rule::StoredRowRule { target, attributes, old, values };
+        let action = crate::rule::StoredRowRule { select, paths, target, attributes, old, values };
         let rule = Rewrite {
             oid: w.oid()?, rulename: name.into(), ev_class: owner.oid,
             ev_type: if delete_column.is_some() { "4" } else if update { "2" } else { "3" }.into(), ev_enabled: "O".into(),

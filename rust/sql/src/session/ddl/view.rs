@@ -126,7 +126,6 @@ impl Session {
             schema: rule.view.schema.map(parser::Node::as_text), name: rule.view.table.as_text(),
         })?;
         let owner = resolver.relation(view)?.ok_or(catalog::Error::TableNotFound)?;
-        if owner.is_view() == rule.table_update { return Err(sql_error::unsupported()); }
         let action = rule.action;
         let target = binding::write_target(action).ok_or_else(sql_error::unsupported)?;
         let dest = self.lookup_name(tx, (&target.source).into())?;
@@ -136,6 +135,18 @@ impl Session {
             Some(table) => table.metadata(),
             None => crate::rows::view_metadata(&table)?,
         };
+        if !owner.is_view() && !rule.table_update && !rule.instead && rule.condition.is_none()
+            && rule.output.is_none() && matches!(target.kind, WriteKind::Insert)
+        {
+            let source = owner.open()?.metadata();
+            let image = catalog::TableName { schema: view.schema, table: "new" };
+            let (insert, fields) = super::rule::insert_action(resolver, &columns, &rule, |node, ty| {
+                self.bind_row_expression(image, resolver, source.clone(), node, ::ddl::ExpressionUse::Assignment(ty))
+            })?;
+            return ddl.create_row_rule(view, std::str::from_utf8(rule.name)?, Some(dest), false,
+                None, fields, Some(insert));
+        }
+        if owner.is_view() == rule.table_update { return Err(sql_error::unsupported()); }
         let schema = if rule.table_update { columns.clone() } else { crate::rows::view_metadata(&owner)? };
         let event = match target.kind {
             WriteKind::Insert => Event::Insert,

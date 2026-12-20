@@ -2120,7 +2120,7 @@ peg::parser! {
         // image, just like the corresponding VALUES action.
         rule insert_rule_select() -> Node
             = kw("insert") kw("into") table:relation_name()
-              columns:("(" _ names:(insert_column() ++ ("," _)) ")" _ { names })?
+              columns:("(" _ names:((array_target() / insert_column()) ++ ("," _)) ")" _ { names })?
               kw("select") fields:expr_list(0) &(";" / ![_]) {?
                 let source = Node::new(Kind::Table, vec![Node::relation(table)?]);
                 let values = Node::new(Kind::ValueList, vec![Node::new(Kind::ValueVector, fields)]);
@@ -3686,8 +3686,10 @@ peg::parser! {
               kw("on") event:(kw("insert") { Kind::Insert } / kw("update") { Kind::Update } / kw("delete") { Kind::Delete })
               kw("to") view:relation_name() condition:(kw("where") expr:expr(0) {expr})?
               kw("do") instead:(kw("instead") {true} / kw("also")? {false})
-              action:(update() / insert_rule_select() / insert() / delete())
+              item:(action:insert_rule_select() { (action, true) }
+                / action:(update() / insert() / delete()) { (action, false) })
               output:(kw("returning") value:(star() / expr(0)) {value})? {?
+                let (action, select) = item;
                 let rewrite = instead && output.is_none() && action.kind == Kind::Update
                     && ((event == Kind::Delete && condition.is_none())
                         || (event == Kind::Insert && condition.as_ref().is_some_and(|c| c.exists_query().is_some())));
@@ -3704,7 +3706,7 @@ peg::parser! {
                     }
                 }
                 Ok(Node::new(Kind::PgViewRule, vec![Node::relation(view)?, action,
-                    Node::optional(condition), Node::optional(output)]).text(name.text).value(u64::from(instead) | (u64::from(rewrite) << 1)))
+                    Node::optional(condition), Node::optional(output)]).text(name.text).value(u64::from(instead) | (u64::from(rewrite) << 1) | (u64::from(select) << 2)))
             }
             / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
               kw("on") kw("delete") kw("to") view:relation_name() kw("do") kw("also")?
