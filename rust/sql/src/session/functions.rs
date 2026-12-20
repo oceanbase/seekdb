@@ -1081,6 +1081,13 @@ impl Calls<'_> {
                 let rows = self.session.block_rows(self.access, oid, args).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
             }
+            (SessionFunction::RegexpSplitTable, [input, pattern, flags @ ..]) => {
+                let rows = (|| -> error::Result<_> {
+                    let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();
+                    Ok(sql_function::regexp_split(text_arg(input)?, text_arg(pattern)?, flags, true)?)
+                })().map_err(function_error)?;
+                Ok(Box::new(rows.into_iter().map(|value| vec![system_view::text(value)])))
+            }
             (SessionFunction::RegexpMatches, [input, pattern, flags @ ..]) => {
                 let rows = (|| -> error::Result<_> {
                     let flags = flags.first().map(text_arg).transpose()?.unwrap_or_default();

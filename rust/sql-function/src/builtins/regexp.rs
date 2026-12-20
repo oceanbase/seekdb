@@ -133,6 +133,21 @@ fn translate(pattern: &str) -> Result<String, Diagnostic> {
                     prefer(&mut out, begin, input.clone().nth(5) == Some('?'));
                 }
             }
+            '{' if !class && input.peek().is_some_and(char::is_ascii_digit) => {
+                let bounds = input
+                    .clone()
+                    .take(20)
+                    .take_while(|c| *c != '}')
+                    .collect::<String>();
+                if input.clone().nth(bounds.len()) == Some('}') {
+                    let (lo, hi) = bounds.split_once(',').unwrap_or((&bounds, &bounds));
+                    if let Ok(lo) = lo.parse::<u64>() {
+                        if lo > 255 || hi.parse::<u64>().is_ok_and(|hi| hi < lo || hi > 255) {
+                            return Err(invalid("invalid repetition count(s)"));
+                        }
+                    }
+                }
+            }
             '*' | '?' if !class => {
                 // Bound the number of possible transitions across adjacent
                 // optional atoms before constructing an automaton.
@@ -348,15 +363,30 @@ impl Pattern {
     pub(crate) fn visit(
         &self,
         input: &str,
+        first: usize,
+        occurrence: usize,
         mut consume: impl FnMut(Captures<'_, str>),
     ) -> Result<(), Diagnostic> {
-        let mut start = 0;
+        // SQL positions count characters. Keep the complete string for
+        // left anchors and lookbehind even with a non-default start.
+        let Some(mut start) = input
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(input.len()))
+            .nth(first - 1)
+        else {
+            return Ok(());
+        };
+        let mut index = 0;
         while let Some(captures) = self.captures(input, start)? {
             let whole = captures.get(0).unwrap();
             let empty = whole.start() == whole.end();
             start = whole.end();
-            consume(captures);
-            if !self.global {
+            index += 1;
+            if occurrence == 0 || occurrence == index {
+                consume(captures);
+            }
+            if occurrence == index {
                 break;
             }
             if empty {
@@ -386,7 +416,7 @@ pub fn regexp_matches(
         return Err(report);
     }
     let mut results = Vec::new();
-    re.visit(input, |group| {
+    re.visit(input, 1, usize::from(!re.global), |group| {
         let first = usize::from(group.len() > 1);
         results.push(
             (first..group.len())
@@ -441,4 +471,148 @@ pub fn regexp_prefix(pattern: &str) -> Option<(String, bool)> {
         }
     }
     (!prefix.is_empty() && !prefix.contains(char::from(0))).then_some((prefix, exact))
+}
+
+use crate::{FunctionCall, FunctionError};
+use values::ScalarValue;
+
+fn report(error: Diagnostic) -> FunctionError {
+    FunctionError::Function(Box::new(error))
+}
+
+fn number(
+    call: &FunctionCall<'_>,
+    index: usize,
+    name: &str,
+    default: i32,
+    range: impl std::ops::RangeBounds<i32>,
+) -> Result<usize, FunctionError> {
+    let n = if index >= call.arguments().len() {
+        default
+    } else {
+        call.int4(index)?
+    };
+    if !range.contains(&n) {
+        return Err(report(Diagnostic::error(
+            SqlState::INVALID_PARAMETER_VALUE,
+            format!("invalid value for parameter \"{name}\": {n}"),
+        )));
+    }
+    Ok(n as usize)
+}
+
+fn flags(call: &FunctionCall<'_>, index: usize) -> Result<String, FunctionError> {
+    if call.arguments().len() <= index {
+        Ok(String::new())
+    } else {
+        Ok(call.text(index)?.into_owned())
+    }
+}
+
+fn compile(source: &str, flags: &str, name: &str) -> Result<Pattern, Diagnostic> {
+    let pattern = Pattern::compile(source, flags)?;
+    if pattern.global {
+        return Err(Diagnostic::error(
+            SqlState::INVALID_PARAMETER_VALUE,
+            format!("{name}() does not support the \"global\" option"),
+        ));
+    }
+    Ok(pattern)
+}
+
+pub(crate) fn regexp_like(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let pattern = compile(&call.text(1)?, &flags(call, 2)?, "regexp_like").map_err(report)?;
+    Ok(ScalarValue::boolean(
+        pattern.is_match(&call.text(0)?).map_err(report)?,
+    ))
+}
+
+pub(crate) fn regexp_count(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let start = number(call, 2, "start", 1, 1..)?;
+    let pattern = compile(&call.text(1)?, &flags(call, 3)?, "regexp_count").map_err(report)?;
+    let mut count = 0;
+    pattern
+        .visit(&call.text(0)?, start, 0, |_| count += 1)
+        .map_err(report)?;
+    Ok(ScalarValue::bigint(count))
+}
+
+pub(crate) fn regexp_search(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let position = call.return_type().oid() == sql_types::Oid::INT4;
+    let start = number(call, 2, "start", 1, 1..)?;
+    let occurrence = number(call, 3, "n", 1, 1..)?;
+    let end = position && number(call, 4, "endoption", 0, 0..=1)? == 1;
+    let option = 4 + usize::from(position);
+    let group = number(call, option + 1, "subexpr", 0, 0..)?;
+    let name = if position {
+        "regexp_instr"
+    } else {
+        "regexp_substr"
+    };
+    let pattern = compile(&call.text(1)?, &flags(call, option)?, name).map_err(report)?;
+    let input = call.text(0)?;
+    let mut matched = None;
+    pattern
+        .visit(&input, start, occurrence, |c| {
+            matched = c.get(group).map(|m| m.range())
+        })
+        .map_err(report)?;
+    match matched {
+        Some(range) if position => {
+            let byte = if end { range.end } else { range.start };
+            Ok(ScalarValue::bigint(
+                input[..byte].chars().count() as i64 + 1,
+            ))
+        }
+        Some(range) => call.text_result(&input[range]),
+        None if position => Ok(ScalarValue::bigint(0)),
+        None => Ok(ScalarValue::NULL),
+    }
+}
+
+pub(crate) fn replace_at(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let start = number(call, 3, "start", 1, 1..)?;
+    let occurrence = number(call, 4, "n", 1, 0..)?;
+    let re = Pattern::compile(&call.text(1)?, &flags(call, 5)?).map_err(report)?;
+    let result =
+        super::extended::replace_matches(&call.text(0)?, &re, &call.text(2)?, start, occurrence)
+            .map_err(report)?;
+    call.text_result(&result)
+}
+
+pub fn regexp_split(
+    input: &str,
+    pattern: &str,
+    flags: &str,
+    table: bool,
+) -> Result<Vec<String>, Diagnostic> {
+    let name = if table {
+        "regexp_split_to_table"
+    } else {
+        "regexp_split_to_array"
+    };
+    let re = compile(pattern, flags, name)?;
+    let mut parts = Vec::new();
+    let mut end = 0;
+    re.visit(input, 1, 0, |captures| {
+        let delimiter = captures.get(0).unwrap();
+        // Ignore zero-width delimiters at the edges or immediately after
+        // the preceding delimiter. Non-empty delimiters keep empty fields.
+        if delimiter.start() == delimiter.end()
+            && (delimiter.start() == end || delimiter.start() == input.len())
+        {
+            return;
+        }
+        parts.push(input[end..delimiter.start()].to_owned());
+        end = delimiter.end();
+    })?;
+    parts.push(input[end..].to_owned());
+    Ok(parts)
+}
+
+pub(crate) fn split_array(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let parts =
+        regexp_split(&call.text(0)?, &call.text(1)?, &flags(call, 2)?, false).map_err(report)?;
+    let array = sql_types::postgres::Array::vector(1, parts.into_iter().map(Some).collect());
+    call.text_result(&array.to_string())
 }

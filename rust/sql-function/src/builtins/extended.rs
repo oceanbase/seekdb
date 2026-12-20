@@ -256,10 +256,21 @@ pub fn regexp_replace(
     replacement: &str,
     flags: &str,
 ) -> Result<String, sql_error::Diagnostic> {
-    let re = super::regexp::Pattern::compile(pattern, flags)?;
+    let re = super::regexp::Pattern::compile(pattern, flags).map_err(|mut error| {
+        if flags.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            error.hint = Some("If you meant to use regexp_replace() with a start parameter, cast the fourth argument to integer explicitly.".into());
+        }
+        error
+    })?;
+    replace_matches(input, &re, replacement, 1, usize::from(!re.global))
+}
+
+pub(super) fn replace_matches(
+    input: &str, re: &super::regexp::Pattern, replacement: &str, start: usize, occurrence: usize,
+) -> Result<String, sql_error::Diagnostic> {
     let mut result = String::new();
     let mut end = 0;
-    re.visit(input, |group| {
+    re.visit(input, start, occurrence, |group| {
         let matched = group.get(0).unwrap();
         result.push_str(&input[end..matched.start()]);
         let mut chars = replacement.chars();
