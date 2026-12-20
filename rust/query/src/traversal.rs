@@ -210,6 +210,7 @@ mod tests {
     fn replacement_visits_sort_keys_and_both_frame_offsets_once() {
         let offset = |index| {
             Some(Box::new(BoundFrameOffset {
+                implicit_cast: false,
                 value: parameter(index),
                 interval_unit: None,
             }))
@@ -243,6 +244,7 @@ mod tests {
                 },
                 frame_offsets: [offset(4), offset(5)],
                 frame_written: true,
+                reference: None,
                 ignore_nulls: false,
             })),
         ]);

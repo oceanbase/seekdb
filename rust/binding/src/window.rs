@@ -70,6 +70,8 @@ struct ResolvedWindowSpec {
 
 pub(super) struct WindowSpecInput<'sql> {
     reference: Option<&'sql [u8]>,
+    direct_reference: bool,
+    reference_offset: Option<usize>,
     partition: Vec<OperandInput<'sql>>,
     order: Vec<SortInput<OperandInput<'sql>>>,
     first_sort: Option<&'sql Node>,
@@ -87,6 +89,7 @@ impl<'sql> WindowSpecInput<'sql> {
         routine: ::sql_types::postgres::routines::Routine,
         arguments: Vec<Expr>,
         ignore_nulls: bool,
+        offset: Option<usize>,
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         location: ColumnScope,
@@ -95,7 +98,17 @@ impl<'sql> WindowSpecInput<'sql> {
         if !scope.query_windows || scope.set_output
             || !matches!(location, ColumnScope::FieldList | ColumnScope::Order)
         {
-            return Err(crate::diagnostic::window("window functions are not allowed here"));
+            let clause = match location {
+                ColumnScope::Where => "in WHERE",
+                ColumnScope::On => "in JOIN conditions",
+                ColumnScope::Group => "in GROUP BY",
+                ColumnScope::Having | ColumnScope::HavingAggregate => "in HAVING",
+                ColumnScope::NamedWindow => "in window definitions",
+                ColumnScope::From => "in functions in FROM",
+                _ => "here",
+            };
+            let error = crate::diagnostic::window(format!("window functions are not allowed {clause}"));
+            return Err(crate::diagnostic::locate(error, offset));
         }
         use sql_types::postgres::builtins::procedure as proc;
         let ignores_frame = routine.kind == sql_types::postgres::routines::ProcedureKind::Window
@@ -118,6 +131,7 @@ impl<'sql> WindowSpecInput<'sql> {
             frame: specification.frame.shape,
             frame_offsets: specification.frame.offsets,
             frame_written: specification.explicit,
+            reference: self.reference.filter(|_| self.direct_reference).map(<[u8]>::to_vec),
             ignore_nulls,
         }))))
     }
@@ -136,6 +150,8 @@ impl<'sql> WindowSpecInput<'sql> {
         };
         Some(Self {
             reference,
+            direct_reference: spec.direct_reference(),
+            reference_offset: spec.reference().map(|node| node.span().start),
             frame,
             partition: spec
                 .partition()
@@ -174,7 +190,9 @@ impl<'sql> WindowSpecInput<'sql> {
                 .iter()
                 .find(|definition| catalog.identifier_names_equal(reference, definition.name))
                 .ok_or_else(|| {
-                    crate::diagnostic::window(format!("window {} does not exist", String::from_utf8_lossy(reference)))
+                    let error = sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_OBJECT,
+                        format!("window \"{}\" does not exist", String::from_utf8_lossy(reference)));
+                    crate::diagnostic::locate(error.into(), self.reference_offset)
                 })?;
             if inherited.frame.is_some() && (name.is_some() || self.frame.is_some()) {
                 return Err(crate::diagnostic::window(format!(
@@ -194,7 +212,7 @@ impl<'sql> WindowSpecInput<'sql> {
             result = inherited.specification.clone();
             inherited_frame = inherited.frame.as_ref();
         }
-        if self.order.iter().any(|key| {
+        if !context.catalog_types && self.order.iter().any(|key| {
             matches!(
                 &key.value,
                 OperandInput::Constant(Expr::SignedInteger { .. })
@@ -236,7 +254,9 @@ impl<'sql> WindowSpecInput<'sql> {
                 if value.has_window(scope) {
                     return Err(match frame {
                         Err(error) => frame_error(error),
-                        Ok(_) => crate::diagnostic::window("window function calls cannot be nested"),
+                        Ok(_) => crate::diagnostic::locate(
+                            crate::diagnostic::window("window functions are not allowed in window definitions"),
+                            input.call_offset()),
                     });
                 }
                 if location == ColumnScope::NamedWindow && value.uses_query_scope(scope, false) {
@@ -306,6 +326,7 @@ impl<'sql> WindowSpecInput<'sql> {
                             return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_COLUMN_REFERENCE,
                                 format!("argument of {label} must not contain variables")).at_offset(location).into());
                         }
+                        let mut implicit_cast = false;
                         if unit.is_none() && context.catalog_types {
                             let builtins = catalog.builtins().ok_or_else(sql_error::unsupported)?;
                             let target = if frame.unit == parser::FrameUnit::Range {
@@ -313,6 +334,8 @@ impl<'sql> WindowSpecInput<'sql> {
                                     .map(|ty| ty.oid()).ok_or_else(sql_error::unsupported)?;
                                 range_offset_type(builtins, ty, &value, location)?
                             } else { Oid::INT8 };
+                            implicit_cast = !matches!(value, Expr::Literal(_) | Expr::Null)
+                                && value.sql_type().is_some_and(|ty| ty.oid() != target && ty.oid() != Oid::UNKNOWN);
                             value = crate::overload::coerce(builtins, value, target.sql_type(), Coercion::Implicit)?;
                         }
                         let interval_unit = if let Some(node) = unit {
@@ -333,6 +356,7 @@ impl<'sql> WindowSpecInput<'sql> {
                             None
                         };
                         *offset = Some(Box::new(BoundFrameOffset {
+                            implicit_cast,
                             value,
                             interval_unit,
                         }));
@@ -476,7 +500,9 @@ pub(crate) fn named_window_order(
                 .iter()
                 .any(|&prior| equal(name, named_window(&definitions[prior]).0))
             {
-                return (order, Some(crate::diagnostic::window("window is defined more than once")));
+                let error = crate::diagnostic::window(format!(
+                    "window \"{}\" is already defined", String::from_utf8_lossy(name)));
+                return (order, Some(crate::diagnostic::locate(error, Some(definitions[index].span().start))));
             }
             pending.pop();
             states[index] = DefinitionState::Ordered;

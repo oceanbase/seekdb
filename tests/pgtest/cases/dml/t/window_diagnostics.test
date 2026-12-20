@@ -1,0 +1,34 @@
+--disable_query_log
+create temp table empsalary(salary int);
+create temp table tenk1(unique1 int, four int, ten int);
+SELECT rank() OVER (ORDER BY length('abc'));
+--error 42P20
+SELECT rank() OVER (ORDER BY rank() OVER (ORDER BY random()));
+--error 42P20
+SELECT * FROM empsalary WHERE row_number() OVER (ORDER BY salary) < 10;
+--error 42P20
+SELECT * FROM empsalary INNER JOIN tenk1 ON row_number() OVER (ORDER BY salary) < 10;
+--error 42P20
+SELECT rank() OVER (ORDER BY 1), count(*) FROM empsalary GROUP BY 1;
+--error 42P20
+DELETE FROM empsalary WHERE (rank() OVER (ORDER BY random())) > 10;
+--error 42P20
+DELETE FROM empsalary RETURNING rank() OVER (ORDER BY random());
+--error 42P20
+SELECT count(*) OVER w FROM tenk1 WINDOW w AS (ORDER BY unique1), w AS (ORDER BY unique1);
+--error 42601
+SELECT rank() OVER (PARTITION BY four, ORDER BY ten) FROM tenk1;
+--error 42809
+SELECT count() OVER () FROM tenk1;
+--error 42809
+SELECT generate_series(1, 100) OVER () FROM empsalary;
+select rank() over (order by 1);
+select rank() over (partition by 1);
+--error 42P20
+select sum(1) over (order by rank() over());
+--error 42P20
+select sum(rank() over()) over();
+--error 42704
+select count(*) over absent;
+--error 42P20
+select lag(1) over (order by 1) as t group by 1;

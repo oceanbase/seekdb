@@ -1125,6 +1125,10 @@ pub struct FrameEndpoint<'a> {
 }
 
 impl<'a> WindowSpec<'a> {
+    pub fn direct_reference(self) -> bool {
+        child(self.0, Kind::WindowSpec).is_none() && window_has_reference(self.0)
+    }
+
     pub fn reference(self) -> Option<&'a Node> {
         window_has_reference(self.0).then(|| window_reference(self.0))
     }

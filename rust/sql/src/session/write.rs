@@ -347,6 +347,14 @@ impl Returning {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
                 "RETURNING must have at least one column").at_offset(start).into());
         }
+        if let Some(index) = analyzed.query.projection.iter().position(|p| p.expression.contains_window()) {
+            let error = sql_error::Diagnostic::error(sql_error::SqlState::WINDOWING_ERROR,
+                "window functions are not allowed in RETURNING");
+            return Err(match query.node.as_query().and_then(|q| q.projections().nth(index)) {
+                Some(target) => error.at_offset(target.expression().as_node().span().start).into(),
+                None => error.into(),
+            });
+        }
         // RETURNING expressions run on captured row images. Lift singleton
         // subqueries before planning so the scan planner never has to reopen
         // an outer image inside a nested VALUES relation.

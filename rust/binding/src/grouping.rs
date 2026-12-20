@@ -89,6 +89,7 @@ impl<'sql> GroupingInput<'sql> {
         scope: &Namespace<'_, 'sql>,
         context: BindingContext<'_>,
         parameters: &impl crate::BindingCatalog,
+        query: parser::query::Query<'sql>,
     ) -> error::Result<Option<Grouping>> {
         let mut keys = Vec::with_capacity(self.keys.len());
         let mut explicit_direction = false;
@@ -107,7 +108,12 @@ impl<'sql> GroupingInput<'sql> {
                             None,
                         ).into());
                     };
-                    if column.expression.has_aggregate(scope) || column.expression.has_window(scope) {
+                    if column.expression.has_window(scope) {
+                        let offset = query.projections().nth(index).map(|item| item.expression().span().start);
+                        return Err(crate::diagnostic::locate(
+                            crate::diagnostic::window("window functions are not allowed in GROUP BY"), offset));
+                    }
+                    if column.expression.has_aggregate(scope) {
                         return Err(crate::diagnostic::grouping());
                     }
                     output(index, column)

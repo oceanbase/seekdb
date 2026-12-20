@@ -265,7 +265,9 @@ impl<C: Catalog> Context<'_, C> {
         } else {
             routine.result
         };
-        if routine.kind != kind
+        // An aggregate used with OVER keeps its aggregate pg_proc kind.
+        let window_aggregate = kind == ProcedureKind::Window && routine.kind == ProcedureKind::Aggregate;
+        if (routine.kind != kind && !window_aggregate)
             || result.map(|ty| ty.oid()) != Some(expected)
             || !routine.accepts_arity(arguments.len())
             || arguments.iter().enumerate().any(|(index, arg)| {

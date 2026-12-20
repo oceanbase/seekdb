@@ -340,8 +340,9 @@ impl<'s> Resolver<'s, '_> {
         // Plain column projections need no synthetic aliases. Use the
         // same identifier and line layout for both pg_get_viewdef modes,
         // retaining redundant predicate parentheses in the default mode.
-        if !pretty && matches!(query.relations.as_slice(), [RangeTableEntry::Table(_)])
-            && query.projection.iter().all(|t| matches!(t.expression, Expr::Column(_)))
+        let plain = matches!(query.relations.as_slice(), [RangeTableEntry::Table(_)])
+            && query.projection.iter().all(|t| matches!(t.expression, Expr::Column(_)));
+        if !pretty && (plain || query.projection.iter().any(|t| t.expression.contains_window()))
         {
             let mut out = Definition::new(self, None);
             out.pretty = true;
@@ -587,6 +588,7 @@ struct Definition<'a, 's, 'p> {
     resolver: Resolver<'s, 'p>,
     scopes: Vec<&'a Query<'a>>,
     joins: Vec<JoinNames>,
+    windows: Vec<Vec<(String, String)>>,
     fields: Option<&'a BTreeMap<u64, String>>,
     pretty: bool,
     keep_predicate_parens: bool,
@@ -624,11 +626,12 @@ fn names<T: AsRef<[u8]>>(items: &[T]) -> Result<String> {
 
 impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn new(resolver: Resolver<'s, 'p>, fields: Option<&'a BTreeMap<u64, String>>) -> Self {
-        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, write_params: None, write_range: None, trigger_type: None, plan_aliases: None, omit_target: false, target_member: None }
+        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), windows: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, write_params: None, write_range: None, trigger_type: None, plan_aliases: None, omit_target: false, target_member: None }
     }
 
     fn select(&mut self, q: &'a Query<'a>, labels: Option<&[query::TargetEntry<'_>]>) -> Result<String> {
         self.push_query(q)?;
+        self.windows.push(Vec::new());
         let mut sql = String::new();
         if !q.common_tables.is_empty() {
             let mut definitions = Vec::new();
@@ -758,6 +761,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             if !q.having.is_empty() {
                 sql.push_str(&format!(" HAVING {}", self.conditions(&q.having)?));
             }
+        }
+        let windows = self.windows.pop().ok_or(Error::InvalidCatalog)?;
+        if !windows.is_empty() {
+            sql.push_str(if self.pretty { "\n  WINDOW " } else { " WINDOW " });
+            let definitions = windows.into_iter().map(|(name, spec)| format!("{name} AS ({spec})"));
+            sql.push_str(&definitions.collect::<Vec<_>>().join(", "));
         }
         if !q.order.is_empty() {
             sql.push_str(if self.pretty { "\n  ORDER BY " } else { " ORDER BY " });
@@ -1843,7 +1852,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                                 }
                                 let direction =
                                     if kind == FrameBound::Preceding { "PRECEDING" } else { "FOLLOWING" };
-                                format!("{} {direction}", self.expr(&offset.value)?)
+                                let value = match &offset.value {
+                                    Expr::Call { function: Function::Cast | Function::CatalogCast { .. }, operands, .. }
+                                        if offset.implicit_cast && operands.len() == 1 => &operands[0],
+                                    value => value,
+                                };
+                                format!("{} {direction}", self.expr(value)?)
                             }
                         })
                     };
@@ -1868,7 +1882,17 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     self.args(&w.arguments)?
                 };
                 let nulls = if w.ignore_nulls { " IGNORE NULLS" } else { "" };
-                format!("{n}({args}){nulls} OVER ({})", parts.join(" "))
+                let spec = parts.join(" ");
+                let over = if let (Some(reference), Some(windows)) = (&w.reference, self.windows.last_mut()) {
+                    let name = display_name(reference, self.pretty)?;
+                    if !windows.iter().any(|(key, _)| *key == name) {
+                        windows.push((name.clone(), spec));
+                    }
+                    name
+                } else {
+                    format!("({spec})")
+                };
+                format!("{n}({args}){nulls} OVER {over}")
             }
             Expr::Coalesce { operands, return_type: ty, .. } if ty.builtin() == Some(Oid::TEXT) => {
                 let args = operands.iter().map(|arg| {

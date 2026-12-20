@@ -818,7 +818,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                 None
             };
             let grouping = if let Some(grouping) = grouping {
-                let Some(grouping) = grouping.bind(&output, context, catalog)? else {
+                let Some(grouping) = grouping.bind(&output, context, catalog, query)? else {
                     return Ok(None);
                 };
                 Some(grouping)

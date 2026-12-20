@@ -41,6 +41,15 @@ pub(crate) struct CallInput<'sql> {
     window: Option<WindowSpecInput<'sql>>,
 }
 
+impl OperandInput<'_> {
+    pub(super) fn call_offset(&self) -> Option<usize> {
+        match self {
+            Self::Call(call) => call.offset,
+            _ => None,
+        }
+    }
+}
+
 impl<'sql> CallInput<'sql> {
     pub(super) fn keyword(name: &'sql str) -> Self {
         Self {
@@ -228,6 +237,11 @@ impl<'sql> CallInput<'sql> {
         }
         match call {
             BoundCall::Scalar(value) => {
+                if self.window.is_some() {
+                    let error = wrong_kind(format!(
+                        "OVER specified, but {} is not a window function nor an aggregate function", self.name));
+                    return Err(crate::diagnostic::locate(error.into(), self.offset));
+                }
                 if self.scalar_arguments().is_none() {
                     return Err(wrong_kind(format!(
                         "{} is not an aggregate or window function",
@@ -239,18 +253,19 @@ impl<'sql> CallInput<'sql> {
             }
             BoundCall::Aggregate(function, mut arguments, result_type) => {
                 if arguments.is_empty() && !self.star {
-                    return Err(wrong_kind(format!(
-                        "{}(*) must be used to call a parameterless aggregate function",
-                        self.name
-                    ))
-                    .into());
+                    let error = wrong_kind(format!(
+                        "{}(*) must be used to call a parameterless aggregate function", self.name));
+                    return Err(crate::diagnostic::locate(error.into(), self.offset));
                 }
                 if let Some(window) = &self.window {
                     if self.distinct || !self.order.is_empty() {
                         return Err(sql_error::unsupported());
                     }
                     if arguments.iter().any(|value| value.has_window(scope)) {
-                        return Err(crate::diagnostic::window("window function calls cannot be nested"));
+                        return Err(crate::diagnostic::locate(
+                        crate::diagnostic::window("window function calls cannot be nested"),
+                        arguments.iter().position(|value| value.has_window(scope))
+                            .and_then(|index| self.arguments.get(index)?.call_offset())));
                     }
                     if let Some(test) = self.filter.as_deref() {
                         let Some(test) = test.bind(scope, context, argument_scope, catalog)? else { return Ok(None) };
@@ -278,7 +293,7 @@ impl<'sql> CallInput<'sql> {
                     }
                     // Resolve the arguments and frame for privilege checks
                     // before planning decides which windows can execute.
-                    return window.bind_call(function, arguments, false, scope, context, location, catalog);
+                    return window.bind_call(function, arguments, false, self.offset, scope, context, location, catalog);
                 }
                 let mut order = Vec::with_capacity(self.order.len());
                 for key in &self.order {
@@ -356,9 +371,10 @@ impl<'sql> CallInput<'sql> {
                     return Err(sql_error::unsupported());
                 }
                 if arguments.iter().any(|value| value.has_window(scope)) {
-                    return Err(crate::diagnostic::window(
-                        "window function calls cannot be nested",
-                    ));
+                    return Err(crate::diagnostic::locate(
+                        crate::diagnostic::window("window function calls cannot be nested"),
+                        arguments.iter().position(|value| value.has_window(scope))
+                            .and_then(|index| self.arguments.get(index)?.call_offset())));
                 }
                 use sql_types::postgres::builtins::procedure as proc;
                 if self.ignore_nulls.is_some() && !matches!(function.oid,
@@ -369,7 +385,7 @@ impl<'sql> CallInput<'sql> {
                     return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
                         format!("function {} does not allow RESPECT/IGNORE NULLS", self.name)).into());
                 }
-                window.bind_call(function, arguments, self.ignore_nulls.unwrap_or(false), scope, context, location, catalog)
+                window.bind_call(function, arguments, self.ignore_nulls.unwrap_or(false), self.offset, scope, context, location, catalog)
             }
         }
     }

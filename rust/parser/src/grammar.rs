@@ -1383,7 +1383,17 @@ peg::parser! {
                 / kw("current_date") / kw("current_timestamp") / kw("localtimestamp")
                 / kw("current_time") / kw("localtime") / kw("current_catalog") / kw("current_role")
                 / kw("current_schema") / kw("current_user") / kw("user") / kw("session_user") / kw("system_user")
-            ) value:atom(level) { (value,true) }
+            ) value:atom(level) failure:position!() sql:captured(0) {?
+                if value.kind == Kind::WindowFunction {
+                    let window = &value.children[1];
+                    let clause = window.children.first().unwrap_or(window);
+                    let start = clause.start;
+                    let end = start + sql[start..].iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
+                    Err(diagnostics.record("function in FROM",crate::Span { start, end }, failure))
+                } else {
+                    Ok((value,true))
+                }
+            }
         ) ordinality:(enabled(source.1) kw("with") kw("ordinality"))? alias:table_alias()?
             columns:(enabled(source.1) (enabled(alias.is_none()) kw("as") / enabled(alias.is_some())) "(" _
                 cols:(enabled(mode.postgres) fields:((name:ident() ty:pg_cast_type() {
@@ -1561,7 +1571,7 @@ peg::parser! {
             }
         rule window_bound(level: usize) -> Node
             = kw("current") kw("row") { Node::new(Kind::WindowBound,vec![]).value(1) }
-            / value:(start:position!() kw("unbounded") {
+            / value:(start:position!() kw("unbounded") &(kw("preceding") / kw("following")) {
                     Node::new(Kind::WindowInterval,vec![Node::new(Kind::Ident,vec![]).text("unbounded".into())]).text("unbounded".into()).value(1).at(start,start+9)
                 }
                 / start:position!() value:(enabled(mode.postgres) v:expr(level+1) { v } / number() / parameter()) end:position!() {
@@ -1586,24 +1596,25 @@ peg::parser! {
             }
         rule window_name() -> Name = !(kw("rows") / kw("commit") / kw("end") / kw("except")
             / kw("intersect") / kw("lateral") / kw("minus") / kw("over") / kw("rollback") / kw("window")) name:ident() { name }
-        rule window_spec(level: usize) -> Node = start:position!() "(" _
+        rule window_spec(level: usize) -> Node = start:position!() "(" _ first:position!()
             name:(!(kw("partition") kw("by")) !(enabled(mode.postgres) (kw("range") / kw("groups"))) value:window_name() { value })?
-            partition:(kw("partition") kw("by") values:expr_list(level) { values })?
+            partition:(kw("partition") kw("by") values:((!(enabled(mode.postgres) kw("order")) e:expr(level) { e } / expected!("partition expression")) ++ ("," _)) { values })?
             order:(kw("order") kw("by") values:(order_item(level) ++ ("," _)) { values })?
             frame:window_frame(level)? ")" end:position!() _ {
                 let mut spec=vec![];
                 if let Some(partition)=partition { spec.push(Node::new(Kind::ExprList,partition)); }
                 if let Some(order)=order { spec.push(Node::new(Kind::Order,order)); }
                 spec.extend(frame);
-                let mut children=vec![Node::new(Kind::WindowSpec,spec)];children.extend(name.map(Node::name));
+                let mut children=vec![Node::new(Kind::WindowSpec,spec).at(first,end-1)];children.extend(name.map(Node::name));
                 Node::new(Kind::Window,children).at(start,end)
             }
         rule window(level: usize) -> Node = window_spec(level) / name:window_name() {
             let (start,end)=(name.start,name.end);
             Node::new(Kind::Window,vec![Node::name(name)]).at(start,end)
         }
-        rule named_window(level: usize) -> Node = name:window_name() kw("as") window:window_spec(level) {
-            Node::new(Kind::NamedWindow,vec![Node::name(name),window])
+        rule named_window(level: usize) -> Node = name:window_name() kw("as") start:position!() window:window_spec(level) {
+            let end=window.end;
+            Node::new(Kind::NamedWindow,vec![Node::name(name),window]).at(start,end)
         }
         rule limit_value() -> Node = parameter() / type_size()
         rule limit_expr() -> Node

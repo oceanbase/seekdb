@@ -320,6 +320,8 @@ pub struct Window {
     pub frame: Frame,
     pub frame_offsets: [Option<Box<BoundFrameOffset>>; 2],
     pub frame_written: bool,
+    /// Direct OVER name references retain their spelling for stored views.
+    pub reference: Option<Vec<u8>>,
     pub ignore_nulls: bool,
 }
 
@@ -340,6 +342,7 @@ pub struct Frame {
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BoundFrameOffset {
+    pub implicit_cast: bool,
     pub value: Expr,
     pub interval_unit: Option<Box<BoundIntervalUnit>>,
 }
