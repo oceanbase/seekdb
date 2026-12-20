@@ -2213,16 +2213,19 @@ peg::parser! {
                 / select(0))
             alias:(enabled(matches!(values.kind,Kind::ValueList|Kind::AssignList)) kw("as") name:ident()
                 columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })? { (name,columns.unwrap_or_default()) })?
-            conflict:(enabled(mode.postgres && !replace) kw("on") kw("conflict")
-                keys:("(" _ keys:(conflict_key() ++ ("," _)) ")" _ pred:(kw("where") value:expr(0) { value })? {
-                    (Node::new(Kind::InsertColumns,keys),pred)
+            conflict:(enabled(mode.postgres && !replace) start:position!() kw("on") kw("conflict")
+                keys:(location:position!() "(" _ keys:(conflict_key() ++ ("," _)) ")" _ pred:(kw("where") value:expr(0) { value })? {
+                    (Node::new(Kind::InsertColumns,keys).at(location, location + 1),pred)
                 } / kw("on") kw("constraint") name:ident() { (Node::name(name),None) })? kw("do")
                 action:(kw("nothing") { (0u64, None) }
-                    / enabled(keys.is_some()) kw("select") lock:(kw("for") kw("update"))?
-                    guard:(kw("where") value:expr(0) { value })? { (if lock.is_some() { 2u64 } else { 1 }, Some((vec![],guard))) }
-                    / enabled(keys.is_some()) kw("update") kw("set") list:assignments()
+                    / enabled(keys.is_some()) kw("select") lock:(kw("for") strength:(
+                        kw("update") { 2u64 } / kw("no") kw("key") kw("update") { 3 }
+                        / kw("share") { 4 } / kw("key") kw("share") { 5 }) { strength })?
+                    guard:(kw("where") value:expr(0) { value })? { (lock.unwrap_or(1), Some((vec![],guard))) }
+                    / kw("update") kw("set") list:assignments()
                     guard:(kw("where") value:expr(0) { value })? { (0u64, Some((list,guard))) }) {
-                    (keys,action)
+                    let keys = keys.or_else(|| action.1.is_some().then(|| (Node::new(Kind::InsertColumns, vec![]), None)));
+                    (keys,action,start)
                 })?
             duplicate:(enabled(!replace && conflict.is_none()) kw("on") kw("duplicate") kw("key") kw("update") values:assignments() { values })? {?
                 let mut values = values;
@@ -2252,7 +2255,7 @@ peg::parser! {
                             }
                         }
                         match conflict {
-                            Some((Some((keys, predicate)), (select, action))) => {
+                            Some((Some((keys, predicate)), (select, action), start)) => {
                                 let mut parts = vec![keys];
                                 if let Some(predicate) = predicate {
                                     parts.push(Node::new(Kind::ConflictPredicate, vec![predicate]));
@@ -2261,9 +2264,9 @@ peg::parser! {
                                     parts.push(Node::new(Kind::AssignList, assignments));
                                     if let Some(guard) = guard { parts.push(Node::new(Kind::Where, vec![guard])); }
                                 }
-                                node.children.push(Node::new(Kind::ConflictTarget, parts).value(select.into()));
+                                node.children.push(Node::new(Kind::ConflictTarget, parts).value(select).at(start, start + 2));
                             }
-                            Some((None, _)) => node.children.push(Node::new(Kind::OnConflictDoNothing, vec![])),
+                            Some((None, _, _)) => node.children.push(Node::new(Kind::OnConflictDoNothing, vec![])),
                             None => {}
                         }
                         node.value(overriding.unwrap_or_default())

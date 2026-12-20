@@ -194,7 +194,7 @@ impl Writer<'_> {
         self.lock_old(table, row, engine::RowLockMode::Update)
     }
 
-    fn lock_old(&self, table: &Relation, row: &[ScalarValue], mode: engine::RowLockMode) -> error::Result<()> {
+    pub(crate) fn lock_old(&self, table: &Relation, row: &[ScalarValue], mode: engine::RowLockMode) -> error::Result<()> {
         let key = row_store::row_key(table.codec(), row)?;
         self.engine.lock_row(self.tx, self.statement, table.leaf()?.base, &key, mode, true)?;
         Ok(())

@@ -371,6 +371,7 @@ fn element_type(resolver: Resolver<'_, '_>, ty: &sql_types::SqlType) -> Result<s
 
 fn conflict(
     resolver: Resolver<'_, '_>,
+    guard: Option<&parser::Node>,
     plan: &WritePlan,
     table: &Relation,
     root: &mut Tree,
@@ -414,7 +415,26 @@ fn conflict(
             .map(|c| Ok(qualified("excluded", ident(&c.name)?)))
             .collect::<Result<_>>()?
     };
+    // The bound record has lost the distinction between a reference to
+    // the entire input tuple and an explicit ROW of its fields.
     let names = fields(table, &quote(table.name.clone()))?;
+    if let [Predicate::NullTest { operand: Expr::Call { function: query::Function::Record, operands, .. }, negated }] = predicates {
+        let test = if *negated { "IS NOT NULL" } else { "IS NULL" };
+        if let Some((subject, _)) = guard.and_then(parser::Node::null_test) {
+            if matches!(subject.wildcard_path(), Some([row]) if row.as_text() == b"excluded") {
+                root.detail(format!("Conflict Filter: (excluded.* {test})"));
+                return Ok(());
+            }
+            if subject.row_expression().is_some() && !operands.is_empty() {
+                let terms = operands.iter().map(|value| {
+                    let term = resolver.write_term("", &names, &params, value)?;
+                    Ok(format!("({term} {test})"))
+                }).collect::<Result<Vec<_>>>()?;
+                root.detail(format!("Conflict Filter: {}", and(&terms)));
+                return Ok(());
+            }
+        }
+    }
     let filter = predicates
         .iter()
         .map(|p| render(resolver, &names, &params, p))
@@ -619,7 +639,11 @@ fn render_write(
             return Ok(tree);
         }
     }
-    let label = relation(&table, verbose);
+    let mut label = relation(&table, verbose);
+    if let Some(alias) = query.node.insert_target_alias().filter(|_| plan.conflict_terms().is_some()) {
+        label.push(' ');
+        label.push_str(&ident(alias)?);
+    }
     let name = quote(table.name.clone());
     let range = if verbose { name.as_str() } else { "" };
     if let Some(tree) = membership::describe(resolver, plan, &table, command, verbose)? {
@@ -677,7 +701,7 @@ fn render_write(
             root.0.extend(update.0);
             return finish(root);
         }
-        conflict(resolver, plan, &table, &mut root)?;
+        conflict(resolver, query.node.conflict_filter(), plan, &table, &mut root)?;
         let multiple = terms.input_rows > 1;
         let mut input = Tree::node(if multiple { r#"Values Scan on "*VALUES*""# } else { "Result" });
         if verbose && terms.input_rows != 0 {

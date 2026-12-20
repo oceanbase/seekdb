@@ -521,8 +521,16 @@ impl WritePlan {
 
     pub(super) fn conflict_terms(&self) -> Option<(&[engine::TabletId], &'static str, &[query::Predicate])> {
         let conflict = self.conflict.as_ref()?;
-        let action = if conflict.select_lock.is_some() { "SELECT" }
-            else if conflict.update.is_some() { "UPDATE" } else { "NOTHING" };
+        use parser::query::ConflictSelect::*;
+        let action = match conflict.select_lock {
+            Some(Unlocked) => "SELECT",
+            Some(Update) => "SELECT FOR UPDATE",
+            Some(NoKeyUpdate) => "SELECT FOR NO KEY UPDATE",
+            Some(Share) => "SELECT FOR SHARE",
+            Some(KeyShare) => "SELECT FOR KEY SHARE",
+            None if conflict.update.is_some() => "UPDATE",
+            None => "NOTHING",
+        };
         Some((&conflict.arbiters, action, &conflict.conditions))
     }
 
@@ -577,7 +585,25 @@ impl WritePlan {
                 return Self::insert_query(access, mutation, types, Some(query));
             }
             let mut plan = Self::compile(access, mutation, types)?;
-            plan.returning = Some(Returning::bind(access, query, types, &plan.target, &mut Vec::new(), false, ranges)?);
+            plan.returning = Some(Returning::bind(access, query, types, &plan.target, &mut Vec::new(), false, ranges)
+                .map_err(|error| {
+                    // Let RETURNING bind first so a real relation or image
+                    // alias named excluded can shadow the action namespace.
+                    if mutation.node.conflict_update() || mutation.node.conflict_select() {
+                        if let Some(report) = error.downcast_ref::<sql_error::LocatedDiagnostic>() {
+                            if report.diagnostic.state == sql_error::SqlState::UNDEFINED_TABLE
+                                && projection.find_column_reference(|parts| matches!(parts, [row, _]
+                                    if row.as_text() == b"excluded" && row.span().start == report.offset)).is_some()
+                            {
+                                let mut invalid = sql_error::Diagnostic::error(sql_error::SqlState::UNDEFINED_TABLE,
+                                    r#"invalid reference to FROM-clause entry for table "excluded""#);
+                                invalid.detail = Some(r#"There is an entry for table "excluded", but it cannot be referenced from this part of the query."#.into());
+                                return invalid.at_offset(report.offset).into();
+                            }
+                        }
+                    }
+                    error
+                })?);
             return Ok(plan);
         }
         if let Some((keys, insert)) = write.node.conflict_target() {

@@ -15,6 +15,7 @@
 use super::{Access, ExecContext};
 use crate::rows::BindingId;
 use catalog::Relation;
+use parser::query::ConflictSelect;
 use sql_error::{Diagnostic, SqlState};
 use values::ScalarValue;
 
@@ -63,7 +64,7 @@ pub(super) struct Conflict {
     expressions: Vec<row_store::RowExpression>,
     excluded: Vec<(usize, row_store::RowExpression)>,
     projected: Vec<Option<std::sync::Arc<scalar::PhysicalExpr>>>,
-    pub(super) select_lock: Option<bool>,
+    pub(super) select_lock: Option<ConflictSelect>,
     guard: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
     pub(super) update: Option<crate::CompiledWrite<BindingId>>,
     pub(super) parameters: Vec<Option<sql_types::SqlType>>,
@@ -87,6 +88,38 @@ impl Conflict {
         let layers = &insert.target.views;
         let input = layers.last().map_or(columns, |v| v.metadata.columns.as_slice());
         let source_id = |id| crate::write::WriteView::base_id(layers, id);
+        let alias = write.node.insert_target_alias().unwrap_or(table.name.as_bytes());
+        let visible = || input.iter().filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible);
+        let clause = write.node.conflict_clause().ok_or_else(sql_error::syntax)?;
+        if write.node.conflict_update() || write.node.conflict_select() {
+            for (target, _) in clause.update_assignments() {
+                if let Some([prefix, ..]) = target.column_path().filter(|path| path.len() > 1) {
+                    if prefix.as_text() == alias && !visible().any(|c| c.name == alias) {
+                        let mut report = Diagnostic::error(SqlState::UNDEFINED_COLUMN, format!(
+                            r#"column "{}" of relation "{}" does not exist"#, std::str::from_utf8(alias)?, table.name));
+                        report.hint = Some("SET target columns cannot be qualified with the relation name.".into());
+                        return Err(report.at_offset(prefix.span().start).into());
+                    }
+                }
+            }
+            if let Some(reference) = clause.find_column_reference(|path|
+                matches!(path, [row, field] if row.as_text() == b"excluded"
+                    && (alias == b"excluded" || !visible().any(|c| c.name == field.as_text()))))
+            {
+                let [row, field] = reference.column_path().ok_or_else(sql_error::syntax)? else {
+                    return Err(sql_error::syntax());
+                };
+                if alias == b"excluded" {
+                    return Err(Diagnostic::error(SqlState::AMBIGUOUS_ALIAS,
+                        r#"table reference "excluded" is ambiguous"#).at_offset(row.span().start).into());
+                }
+                let mut report = Diagnostic::error(SqlState::UNDEFINED_COLUMN,
+                    format!("column excluded.{} does not exist", std::str::from_utf8(field.as_text())?));
+                report.hint = binding::suggest_column(field.as_text(),
+                    visible().map(|c| (&b"excluded"[..], c.name.as_slice())));
+                return Err(report.at_offset(row.span().start).into());
+            }
+        }
         let mut projected = Vec::new();
         let mut partition_nulls = false;
         use parser::query::ConflictTarget;
@@ -143,6 +176,12 @@ impl Conflict {
                 arbiters.push(tablet);
             }
             ConflictTarget::Columns(names) => {
+                if names.is_empty() {
+                    let mut report = Diagnostic::error(SqlState::SYNTAX_ERROR,
+                        "ON CONFLICT DO UPDATE requires inference specification or constraint name");
+                    report.hint = Some("For example, ON CONFLICT (column_name).".into());
+                    return Err(report.at_offset(write.node.conflict_clause().ok_or_else(sql_error::syntax)?.span().start).into());
+                }
                 let resolver = access.resolver()?;
                 let lookup = binding::state::Binder::simple(resolver);
                 let bind = |node: &parser::Node| binding::bind_table_expression(
@@ -189,13 +228,13 @@ impl Conflict {
                                 && c.name == name.as_text()
                         })
                         .ok_or_else(|| {
-                            Diagnostic::error(
-                                SqlState::UNDEFINED_COLUMN,
-                                format!(
-                                    "column \"{}\" does not exist",
-                                    String::from_utf8_lossy(name.as_text())
-                                ),
-                            )
+                            let mut report = Diagnostic::error(SqlState::UNDEFINED_COLUMN,
+                                format!(r#"column "{}" does not exist"#, String::from_utf8_lossy(name.as_text())));
+                            let excluded = (write.node.conflict_update() || write.node.conflict_select()).then_some(&b"excluded"[..]);
+                            report.hint = binding::suggest_column(name.as_text(),
+                                std::iter::once(alias).chain(excluded).flat_map(|source|
+                                    visible().map(move |c| (source, c.name.as_slice()))));
+                            report.at_offset(write.node.inference_location().unwrap_or(node.span().start))
                         })?;
                     let id = source_id(input[slot].id).ok_or_else(sql_error::unsupported)?;
                     require(catalog::InferenceKey::Column(id), input[slot].column_type.sql_type.clone())?;
@@ -258,7 +297,7 @@ impl Conflict {
                 }
             }
         }
-        let select_lock = write.node.conflict_select().then(|| write.node.conflict_lock());
+        let select_lock = write.node.conflict_lock();
         if arbiters.is_empty() {
             return Err(Diagnostic::error(
                 SqlState::INVALID_COLUMN_REFERENCE,
@@ -366,7 +405,7 @@ impl Conflict {
                 let compile = |source| crate::write::prepare_action(
                     access.resolver()?, source, binding::state::Parameters::Prepared(&params),
                     |name, kind| match select_lock {
-                        Some(lock) => access.conflict_read(name, lock),
+                        Some(lock) => access.conflict_read(name, lock != ConflictSelect::Unlocked),
                         None => access.action_target(name, kind, crate::write::ViewCommand::Conflict),
                     }, true);
                 let update = compile(
@@ -465,7 +504,7 @@ impl Conflict {
                 // The conflicting version can come from an earlier input,
                 // a different arbiter key or a nested trigger. A plain DO
                 // SELECT can read it. Locking it again is a cardinality error.
-                if self.select_lock != Some(false) {
+                if self.select_lock != Some(ConflictSelect::Unlocked) {
                     let leaf = table.route(before.values())?;
                     let key = row_store::row_key(leaf.codec(), &leaf.leaf_values(before.values())?)?;
                     if writer.writer.snapshot.changed_by_owner(leaf.leaf()?.base.tablet, &key)? {
@@ -489,9 +528,17 @@ impl Conflict {
                     }
                 }
                 found = true;
-                if self.select_lock == Some(true) || (self.select_lock.is_none() && !self.guard.is_empty()) {
+                let mode = match self.select_lock {
+                    Some(ConflictSelect::Update) => Some(engine::RowLockMode::Update),
+                    Some(ConflictSelect::NoKeyUpdate) => Some(engine::RowLockMode::NoKeyUpdate),
+                    Some(ConflictSelect::Share) => Some(engine::RowLockMode::Share),
+                    Some(ConflictSelect::KeyShare) => Some(engine::RowLockMode::KeyShare),
+                    None if !self.guard.is_empty() => Some(engine::RowLockMode::Update),
+                    _ => None,
+                };
+                if let Some(mode) = mode {
                     let leaf = table.route(before.values())?;
-                    writer.writer.reserve_old_key(leaf, &leaf.leaf_values(before.values())?)?;
+                    writer.writer.lock_old(leaf, &leaf.leaf_values(before.values())?, mode)?;
                 }
                 Ok(scalar::matches_filter(&self.guard, before, values, eval)?)
             };

@@ -37,6 +37,15 @@ pub enum ExplainFormat {
     Extended,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ConflictSelect {
+    Unlocked,
+    Update,
+    NoKeyUpdate,
+    Share,
+    KeyShare,
+}
+
 pub enum LockClause<'a> {
     KeyShare,
     KeyShareNoWait,

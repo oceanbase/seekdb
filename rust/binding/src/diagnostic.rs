@@ -182,24 +182,31 @@ pub(crate) fn schema_lookup(error: error::Error, tables: &crate::Scope<'_>, pres
 }
 
 pub(crate) fn column_hint(name: &[u8], tables: &crate::Scope<'_>) -> Option<String> {
+    suggest_column(name, tables.iter().flat_map(|table| {
+        let relation = table.relation.visible_name();
+        table.columns.iter().filter(|c| c.visibility == crate::ColumnVisibility::Visible)
+            .map(move |c| (relation, c.name.as_slice()))
+    }))
+}
+
+/// Find at most two closest visible columns in the supplied namespace.
+pub fn suggest_column<'a>(
+    name: &[u8], columns: impl Iterator<Item = (&'a [u8], &'a [u8])>,
+) -> Option<String> {
     let input = std::str::from_utf8(name).ok()?;
     let mut best = 3.min(name.len() / 2);
     let mut matches = Vec::new();
-    for table in tables {
-        for column in &table.columns {
-            if column.visibility != crate::ColumnVisibility::Visible || column.name.is_empty() {
-                continue;
-            }
-            let Ok(actual) = std::str::from_utf8(&column.name) else { continue };
-            let Some(distance) = edit_distance(input, actual, best) else { continue };
-            if distance < best {
-                best = distance;
-                matches.clear();
-            }
-            if matches.len() < 3 {
-                let relation = String::from_utf8_lossy(table.relation.visible_name());
-                matches.push(format!(r#""{relation}.{actual}""#));
-            }
+    for (relation, column) in columns {
+        if column.is_empty() { continue; }
+        let Ok(actual) = std::str::from_utf8(column) else { continue };
+        let Some(distance) = edit_distance(input, actual, best) else { continue };
+        if distance < best {
+            best = distance;
+            matches.clear();
+        }
+        if matches.len() < 3 {
+            let relation = String::from_utf8_lossy(relation);
+            matches.push(format!(r#""{relation}.{actual}""#));
         }
     }
     match matches.as_slice() {

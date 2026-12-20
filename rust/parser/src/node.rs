@@ -848,8 +848,28 @@ impl Node {
         self.children.iter().any(|n| n.kind == Kind::ConflictTarget && n.value != 0)
     }
 
-    pub fn conflict_lock(&self) -> bool {
-        self.children.iter().any(|n| n.kind == Kind::ConflictTarget && n.value == 2)
+    pub fn conflict_clause(&self) -> Option<&Self> {
+        self.children.iter().find(|node| node.kind == Kind::ConflictTarget)
+    }
+
+    pub fn inference_location(&self) -> Option<usize> {
+        Some(self.conflict_clause()?.children.first()?.start)
+    }
+
+    pub fn conflict_filter(&self) -> Option<&Self> {
+        self.conflict_clause()?.children.iter().find(|n| n.kind == Kind::Where)?.children.first()
+    }
+
+    pub fn conflict_lock(&self) -> Option<crate::query::ConflictSelect> {
+        use crate::query::ConflictSelect::*;
+        match self.conflict_clause()?.value {
+            1 => Some(Unlocked),
+            2 => Some(Update),
+            3 => Some(NoKeyUpdate),
+            4 => Some(Share),
+            5 => Some(KeyShare),
+            _ => None,
+        }
     }
 
     pub fn conflict_update(&self) -> bool {
@@ -883,7 +903,37 @@ impl Node {
         } else {
             table.as_named_query_table()?.name
         };
-        let mut todo = vec![&mut assignments];
+        // Expand a qualified star in a multi-column assignment before
+        // converting its fields to parameters. A bare row stays one value.
+        let mut items = Vec::new();
+        for item in assignments.into_children() {
+            let [lhs, rhs] = item.children.as_slice() else { return None };
+            if let (Some(names), Some(values)) = (lhs.row_expression(), rhs.row_expression()) {
+                let mut expanded = Vec::new();
+                for value in values {
+                    if let Some([row]) = value.wildcard_path().filter(|path|
+                        matches!(path, [row] if row.as_text() == b"excluded" || row.as_text() == target.as_text()))
+                    {
+                        for (slot, field) in columns.iter().enumerate() {
+                            if visible(slot) {
+                                let name = Self::new(Kind::Ident, vec![]).text(std::str::from_utf8(field).ok()?.to_owned()).value(1);
+                                expanded.push(Self::new(Kind::Column, vec![row.copy_subtree(), name]));
+                            }
+                        }
+                    } else {
+                        expanded.push(value.copy_subtree());
+                    }
+                }
+                if names.len() != expanded.len() { return None; }
+                items.extend(names.iter().zip(expanded).map(|(name, value)|
+                    Self::new(Kind::Assignment, vec![name.copy_subtree(), value])));
+            } else {
+                items.push(item);
+            }
+        }
+        assignments = Self::new(Kind::AssignList, items);
+        let mut todo: Vec<_> = assignments.children.iter_mut()
+            .filter_map(|item| item.children.get_mut(1)).collect();
         todo.extend(guard.as_mut());
         while let Some(node) = todo.pop() {
             if node.kind == Kind::Parameter {
@@ -894,7 +944,10 @@ impl Node {
             }
             // Whole rows use the exposed relation's field order, including
             // computed view columns. Never expose the physical row locator.
-            if let Some([row]) = node.wildcard_path() {
+            let whole = node.wildcard_path().or_else(|| node.column_path().filter(|path|
+                matches!(path, [row] if !columns.iter().enumerate()
+                    .any(|(slot, &name)| visible(slot) && name == row.as_text()))));
+            if let Some([row]) = whole {
                 let excluded = row.as_text() == b"excluded";
                 if excluded || row.as_text() == target.as_text() {
                     let mut fields = Vec::new();

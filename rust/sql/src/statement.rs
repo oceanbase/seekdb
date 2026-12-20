@@ -285,7 +285,8 @@ impl ParsedStatement<'_> {
         }
         if node.conflict_select() && node.returning_projection().is_none() {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
-                "ON CONFLICT DO SELECT requires a RETURNING clause").into());
+                "ON CONFLICT DO SELECT requires a RETURNING clause")
+                .at_offset(node.conflict_clause().ok_or_else(sql_error::syntax)?.span().start).into());
         }
         Ok(Statement::Write(WriteSource { node, source: self.source, settings: self.settings }))
     }
