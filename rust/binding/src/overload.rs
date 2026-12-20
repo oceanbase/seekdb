@@ -1083,21 +1083,7 @@ fn bind_comparison(
         if a.is_composite() && b.is_composite()
             && matches!(operator, sql_types::postgres::Comparison::Eq | sql_types::postgres::Comparison::Ne)
         {
-            let fields = catalog.composite_fields(a.oid())?;
-            if a != b {
-                let other = catalog.composite_fields(b.oid())?;
-                if fields.len() != other.len() {
-                    return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
-                        "cannot compare record types with different numbers of columns").into());
-                }
-                for (index, ((_, lhs), (_, rhs))) in fields.iter().zip(&other).enumerate() {
-                    if lhs.oid() != rhs.oid() {
-                        return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
-                            format!("cannot compare dissimilar column types {} and {} at record column {}",
-                                catalog.type_label(lhs.oid())?, catalog.type_label(rhs.oid())?, index + 1)).into());
-                    }
-                }
-            }
+            record::check_comparable(catalog, &a, &b)?;
             return Ok(query::ComparisonOperator::Native(operator));
         }
     }
@@ -1331,6 +1317,23 @@ pub(crate) fn qualified_operator(
     positions: &[usize],
 ) -> error::Result<Expr> {
     let schema = schema.filter(|name| !name.is_empty());
+    if matches!(symbol, "*=" | "*<>") {
+        // An operator between two uncast ROW constructors is resolved on
+        // the corresponding fields. A cast makes it a record operator.
+        if let (Expr::Call { function: Function::Record, operands: a, return_type: at, .. },
+            Expr::Call { function: Function::Record, operands: b, return_type: bt, .. }) = (&left, &right)
+        {
+            if at.record_fields().is_some() && bt.record_fields().is_some() {
+                if a.len() != b.len() {
+                    return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                        "unequal number of entries in row expressions").into());
+                }
+                for (x, y) in a.iter().zip(b.iter()) {
+                    resolve_operator(catalog, symbol, &[input(x), input(y)])?;
+                }
+            }
+        }
+    }
     if let (Some(lhs), Some(rhs)) = (left.sql_type(), right.sql_type()) {
         if let Some(def) = catalog.operator_function(schema, symbol, lhs.oid(), rhs.oid())? {
             return match def {
@@ -1586,6 +1589,14 @@ fn apply_signature(
 ) -> error::Result<BoundCall> {
     let source = syntax.map_or(&[][..], |call| call.source);
     let proc = selected.routine;
+    use sql_types::postgres::builtins::procedure::{RECORD_IMAGE_EQ, RECORD_IMAGE_NE};
+    if matches!(proc.oid, RECORD_IMAGE_EQ | RECORD_IMAGE_NE) {
+        if let [left, right] = values.as_slice() {
+            if let (Some(a), Some(b)) = (left.sql_type(), right.sql_type()) {
+                record::check_comparable(catalog, &a, &b)?;
+            }
+        }
+    }
     let array_arg = source.last().and_then(parser::Node::variadic_argument);
     if let Some(arg) = array_arg {
         if values.last().and_then(Expr::sql_type).and_then(|ty| ty.base_type().oid().array_element()).is_none() {

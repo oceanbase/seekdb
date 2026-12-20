@@ -22,6 +22,31 @@ use values::{NullOrder, ScalarValue};
 use scalar::{Decimal, Error, InputSlot};
 use std::cmp::Ordering;
 
+/// Attach the live descriptor to named record keys once per execution.
+/// This comparison layout is private to the operator. The output still
+/// carries the original named type, including its catalog identity.
+pub(super) fn comparison_layout<'a>(
+    layout: &'a RowLayout,
+    keys: &[SortKey],
+    eval: scalar::EvalContext<'_>,
+) -> Result<std::borrow::Cow<'a, RowLayout>, Error> {
+    let mut columns = None;
+    for key in keys {
+        let ty = &layout.column(key.slot.0).ok_or(Error::MissingInput)?.sql_type;
+        if ty.is_composite() {
+            let fields = eval.functions.services.composite_types(ty.oid())?;
+            let descriptor = sql_types::SqlType::anonymous_record(
+                fields.into_iter().map(|field| (String::new(), field)).collect(),
+            ).ok_or(Error::TypeMismatch)?;
+            columns.get_or_insert_with(|| layout.columns().to_vec())[key.slot.0].sql_type = descriptor;
+        }
+    }
+    Ok(match columns {
+        Some(columns) => std::borrow::Cow::Owned(RowLayout::new(columns)),
+        None => std::borrow::Cow::Borrowed(layout),
+    })
+}
+
 pub(super) fn same_group(
     previous: &[ScalarValue],
     row: &[ScalarValue],

@@ -477,6 +477,8 @@ macro_rules! builtin_procedures {
             GENERATE_SUBSCRIPTS_REVERSE = 1191: generate_subscripts(ANYARRAY, INT4, BOOL) -> INT4, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::GenerateSubscripts(Oid::ANYARRAY));
             UNNEST = 2331: unnest(ANYARRAY) -> ANYELEMENT, null Strict, Immutable, Always, scalar(session), implementation Implementation::Session(SessionFunction::Unnest(Oid::ANYARRAY));
             CURRENT_SCHEMAS = 1403: current_schemas(BOOL) -> NAME_ARRAY, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::CurrentSchemas);
+            RECORD_IMAGE_EQ = 3181: record_image_eq(RECORD, RECORD) -> BOOL, null Strict, Immutable, Propagate, scalar(record_image), operator 3188 "*=";
+            RECORD_IMAGE_NE = 3182: record_image_ne(RECORD, RECORD) -> BOOL, null Strict, Immutable, Propagate, scalar(record_image), operator 3189 "*<>";
             ROW_TO_JSON = 3155: row_to_json(RECORD) -> JSON, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToJson(None));
             TO_JSON = 3176: to_json(ANYELEMENT) -> JSON, null Strict, Stable, Always, scalar(session), implementation Implementation::Session(SessionFunction::ToJson(None));
             LTRIM_TEXT_TEXT = 875: ltrim(TEXT, TEXT) -> TEXT, null Strict, Immutable, Propagate, scalar(ltrim_text);

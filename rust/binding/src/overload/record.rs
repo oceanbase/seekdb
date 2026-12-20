@@ -32,6 +32,30 @@ pub(crate) fn anonymous(fields: Vec<Expr>) -> error::Result<Expr> {
     })
 }
 
+pub(super) fn check_comparable(catalog: &dyn Builtins, a: &SqlType, b: &SqlType) -> error::Result<()> {
+    if a == b {
+        return Ok(());
+    }
+    let descriptor = |ty: &SqlType| match ty.record_fields() {
+        Some(fields) => Ok(fields.to_vec()),
+        None => catalog.composite_fields(ty.oid()),
+    };
+    let fields = descriptor(a)?;
+    let other = descriptor(b)?;
+    if fields.len() != other.len() {
+        return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+            "cannot compare record types with different numbers of columns").into());
+    }
+    for (index, ((_, lhs), (_, rhs))) in fields.iter().zip(&other).enumerate() {
+        if lhs.oid() != rhs.oid() {
+            return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                format!("cannot compare dissimilar column types {} and {} at record column {}",
+                    catalog.type_label(lhs.oid())?, catalog.type_label(rhs.oid())?, index + 1)).into());
+        }
+    }
+    Ok(())
+}
+
 fn named(oid: Oid) -> error::Result<SqlType> {
     SqlType::composite(oid).ok_or_else(sql_error::unsupported)
 }

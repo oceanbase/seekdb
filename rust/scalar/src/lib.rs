@@ -53,6 +53,11 @@ pub fn compare_for_ordering(
             std::str::from_utf8(b).map_err(|_| Error::InvalidText)?,
         ).map_err(|_| Error::InvalidText);
     }
+    if let (ScalarValueView::Text { declaration, bytes: a, .. }, ScalarValueView::Text { bytes: b, .. }) = (left, right) {
+        if let Some(fields) = declaration.record_fields() {
+            return record::field_order(a, b, fields.iter().map(|(_, ty)| ty));
+        }
+    }
     Ok(left.compare_for_ordering(right, nulls)?)
 }
 mod control;
@@ -340,7 +345,13 @@ impl PreparedComparison {
                         Truth::Unknown
                     });
                 }
-                let ordering = compare_choice(left.view(left_type)?, right.view(right_type)?, *collation)?;
+                let ordering = if left_type.is_composite() && right_type.is_composite() {
+                    let types = context.functions.services.composite_types(left_type.oid())?;
+                    record::field_order(left.as_bytes()?.ok_or(Error::TypeMismatch)?,
+                        right.as_bytes()?.ok_or(Error::TypeMismatch)?, types.iter())?
+                } else {
+                    compare_choice(left.view(left_type)?, right.view(right_type)?, *collation)?
+                };
                 Ok(Truth::from(operation.test(ordering)))
             }
         }

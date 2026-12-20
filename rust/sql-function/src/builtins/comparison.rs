@@ -17,6 +17,19 @@ use charset::TextCollation;
 use sql_types::{postgres::Comparison, Oid};
 use values::ScalarValue;
 
+/// Compare the stored field images without SQL coercion or collation.
+/// Decoding the record framing removes any optional quoting while
+/// preserving NULL fields and the original scale of numeric fields.
+pub(crate) fn record_image(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let fields = |index| {
+        let bytes = call.value(index)?.as_bytes()?.ok_or(FunctionError::TypeMismatch)?;
+        values::record::parse(bytes).map_err(|_| FunctionError::InvalidText)
+    };
+    let equal = fields(0)? == fields(1)?;
+    let positive = call.info.description.function_oid == sql_types::postgres::builtins::procedure::RECORD_IMAGE_EQ;
+    Ok(ScalarValue::boolean(equal == positive))
+}
+
 pub(crate) fn integer_cmp(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
     let left = call.value(0)?.as_i64()?.ok_or(FunctionError::TypeMismatch)?;
     let right = call.value(1)?.as_i64()?.ok_or(FunctionError::TypeMismatch)?;

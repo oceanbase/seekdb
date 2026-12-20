@@ -48,6 +48,29 @@ fn decode(bytes: Option<Vec<u8>>, ty: SqlType) -> Result<ScalarValue, Error> {
     postgres::input(s, target, ty.typmod())
 }
 
+/// Record equality and ordering use each field's SQL semantics. Within
+/// a non-null record, NULLs sort after non-NULL fields and tie each other.
+pub(super) fn field_order<'a>(
+    left: &[u8],
+    right: &[u8],
+    types: impl ExactSizeIterator<Item = &'a SqlType>,
+) -> Result<std::cmp::Ordering, Error> {
+    let left = parse(left)?;
+    let right = parse(right)?;
+    if left.len() != types.len() || right.len() != types.len() {
+        return Err(Error::InvalidText);
+    }
+    for ((a, b), ty) in left.into_iter().zip(right).zip(types) {
+        let lhs = decode(a, ty.clone())?;
+        let rhs = decode(b, ty.clone())?;
+        let order = super::compare_for_ordering(lhs.view(ty)?, rhs.view(ty)?, super::NullOrder::Last)?;
+        if !order.is_eq() {
+            return Ok(order);
+        }
+    }
+    Ok(std::cmp::Ordering::Equal)
+}
+
 pub(super) fn expand(value: &ScalarValue, types: Vec<SqlType>) -> Result<Vec<ScalarValue>, Error> {
     if value.is_null() {
         return Ok(vec![ScalarValue::NULL; types.len()]);

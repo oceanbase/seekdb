@@ -916,26 +916,30 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::MemoryLimit>>(
         }
         PhysicalNode::Sort { input_layout, keys, presorted, .. } => {
             open(&mut |child| {
-                let mut sort = Sort::new(keys, input_layout, &check, memory)?.with_prefix(*presorted)?;
+                let layout = crate::groups::comparison_layout(input_layout, keys, eval)?;
+                let mut sort = Sort::new(keys, &layout, &check, memory)?.with_prefix(*presorted)?;
                 run(&mut |max| sort.next_batch(child, max))
             })
         }
         PhysicalNode::SetOp { input_layout, keys, operator, .. } => {
             open(&mut |child| {
-                crate::groups::set_op(child, keys, input_layout, *operator, memory, &check, run)
+                let layout = crate::groups::comparison_layout(input_layout, keys, eval)?;
+                crate::groups::set_op(child, keys, &layout, *operator, memory, &check, run)
             })
         }
         PhysicalNode::Distinct { input_layout, keys, .. } => {
             open(&mut |child| {
-                crate::groups::distinct(child, keys, input_layout, memory, run)
+                let layout = crate::groups::comparison_layout(input_layout, keys, eval)?;
+                crate::groups::distinct(child, keys, &layout, memory, run)
             })
         }
         PhysicalNode::Aggregate { input_layout, keys, sets, expressions, .. } => {
             open(&mut |child| {
+                let layout = crate::groups::comparison_layout(input_layout, keys, eval)?;
                 if sets.is_empty() {
-                    crate::groups::aggregate(child, keys, input_layout, expressions, eval, &check, memory, run)
+                    crate::groups::aggregate(child, keys, &layout, expressions, eval, &check, memory, run)
                 } else {
-                    crate::groups::grouping_sets(child, sets, input_layout, expressions, eval, &check, memory, run)
+                    crate::groups::grouping_sets(child, sets, &layout, expressions, eval, &check, memory, run)
                 }
             })
         }
