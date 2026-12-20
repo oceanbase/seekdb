@@ -66,7 +66,14 @@ impl<C: Catalog> Context<'_, C> {
     }
 
     pub(super) fn query(&mut self, q: &mut Query<'_>) -> Result<(), Error<C::Error>> {
-        if q.lock.is_some()
+        // Store row marks by range-table index, never by a displayed
+        // alias which can change during view expansion or deparsing.
+        if q.lock.is_none() && !q.lock_targets.is_empty()
+            || q.lock_targets.iter().any(|i| i.0 >= q.relations.len()) {
+            return Err(Error::InvalidDefinition);
+        }
+        if matches!(q.lock, Some(crate::QueryLock::DurationOverflow | crate::QueryLock::InvalidFraction))
+            || matches!(q.lock, Some(crate::QueryLock::WaitMicros(n)) if n != 0)
             || q.output_target.is_some()
             || !q.hints.items.is_empty()
             || q.hints.enable_hidden_rowid

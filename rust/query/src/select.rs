@@ -26,9 +26,9 @@ pub struct Query<'sql> {
     pub options: SelectOptions,
     #[serde(skip)]
     pub hints: QueryHints<'sql>,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<QueryLock>,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lock_targets: Vec<super::RelationIndex>,
     #[serde(skip)]
     pub output_target: Option<OutputTarget<'sql>>,
@@ -243,7 +243,7 @@ pub struct SelectOptions {
     pub calc_found_rows: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum QueryLock {
     KeyShare,
     KeyShareNoWait,

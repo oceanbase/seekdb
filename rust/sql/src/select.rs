@@ -213,6 +213,7 @@ pub(crate) enum ScanParent {
 
 pub(crate) struct CompiledQuery<T, I> {
     pub(crate) requires_transaction: bool,
+    pub(crate) locks_rows: bool,
     expanded: bool,
     plan: PhysicalPlan<T, I>,
     parameter_types: BTreeMap<usize, SqlType>,
@@ -777,16 +778,22 @@ fn authorize_row_locks(
         // Move a single unfiltered lock into the view's scan. Never lock
         // the entire inner relation on behalf of a filtered outer query.
         if query.filter.is_empty() && query.limit.is_none() {
-            if let [RangeTableEntry::View { table, query: child }] = &mut query.relations[..] {
-                child.lock = query.lock.take();
-                authorize_row_locks(resolver, child, Some(table.id))?;
+            if let [RangeTableEntry::View { query: child, .. }] = &mut query.relations[..] {
+                if child.lock.is_none() {
+                    child.lock = query.lock.take();
+                    query.lock_targets.clear();
+                }
             }
         }
     }
     for child in &mut query.subqueries { authorize_row_locks(resolver, child, via)?; }
     for cte in &mut query.common_tables { authorize_row_locks(resolver, &mut cte.query, via)?; }
     for source in &mut query.relations {
-        if let RangeTableEntry::Derived { query, .. } = source { authorize_row_locks(resolver, query, via)?; }
+        match source {
+            RangeTableEntry::Derived { query, .. } => authorize_row_locks(resolver, query, via)?,
+            RangeTableEntry::View { table, query } => authorize_row_locks(resolver, query, Some(table.id))?,
+            _ => (),
+        }
     }
     Ok(())
 }
@@ -991,6 +998,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
         }
     }
     let requires_transaction = bound.requires_transaction();
+    let locks_rows = bound.locks_rows();
     let optimizer::OptimizedQuery { plan: logical, unused_sources } = optimizer::optimize(bound)?;
     let mut storage = StorageCatalog { resolver, scans, catalog: &mut catalog, tables, index_scan, joins };
     for source in unused_sources {
@@ -1000,6 +1008,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
     let mut plan = make_plan(physical, origins)?;
     plan.requires_transaction = requires_transaction;
+    plan.locks_rows = locks_rows;
     plan.expanded = expanded;
     plan.timeout_hint_us = timeout_hint_us;
     Ok(plan)
@@ -1260,5 +1269,5 @@ fn make_plan<T, I>(
             original_name,
         })
     }).collect::<error::Result<_>>()?;
-    Ok(CompiledQuery { requires_transaction: false, expanded: false, plan, parameter_types, columns, timeout_hint_us: None })
+    Ok(CompiledQuery { requires_transaction: false, locks_rows: false, expanded: false, plan, parameter_types, columns, timeout_hint_us: None })
 }

@@ -156,6 +156,11 @@ impl Expr {
 }
 
 impl<'sql> Query<'sql> {
+    /// A view can introduce row marks absent from the caller's SQL.
+    pub fn locks_rows(&self) -> bool {
+        self.lock.is_some() || self.any_child(&mut |q, _| q.locks_rows())
+    }
+
     pub fn requires_transaction(&self) -> bool {
         self.any_root(&mut Expr::requires_transaction)
     }

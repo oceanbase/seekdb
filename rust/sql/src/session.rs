@@ -1194,30 +1194,11 @@ impl Session {
     ) -> error::Result<Reply> {
         let (types, parameters) = execution_parameters(prepared);
         if query.node.contains_query_lock() {
-            self.mode_fixed = true;
-            let implicit = self.active.is_none() && self.autocommit();
-            // Lock waits can restart this statement. Never expose a partial
-            // result or session changes from a discarded snapshot.
-            let (columns, rows, changes) = self.with_statement(implicit, |session, access, _, control, pending| {
+            return self.locking_read(emit, |access, _| {
                 let plan = plan_read(access, query, types, ScanParameters::Execute(parameters))?;
-                let parameters = crate::relation_names::bind(access, types, parameters)?;
-                let checks = RefCell::new(crate::rows::DeferredChecks::default());
-                let functions = functions::Calls::new(session, access).with_checks(&checks);
-                let limit = output_batch_size(&plan, access)?;
-                let mut rows = Vec::new();
-                functions.evaluate(|eval| {
-                    plan.execute(&parameters, access, control, eval, |mut batches| {
-                        while let Some(batch) = batches.next_batch(limit)? { rows.extend(batch); }
-                        Ok(())
-                    })
-                })?;
-                let changes = functions.changes();
-                pending.append(checks.into_inner());
-                Ok((plan.columns().to_vec(), rows, changes))
-            })?;
-            emit(&columns, rows, ObjectNames(None))?;
-            self.publish_settings(changes);
-            return Ok(Reply::Rows);
+                let parameters = crate::relation_names::bind(access, types, parameters)?.into_owned();
+                Ok(ReadExecution::Ordinary(plan, parameters))
+            });
         }
         let settings = self.compile_settings();
         let Some(Setting::Text(mode)) = self.settings.get(Key::PlanCacheMode) else { unreachable!() };
@@ -1247,6 +1228,37 @@ impl Session {
     fn sort_target(&self) -> usize {
         let Some(Setting::Integer(kb)) = self.settings.get(Key::WorkMem) else { unreachable!() };
         usize::try_from(*kb * 1024).unwrap_or(usize::MAX)
+    }
+
+    // Lock waits can restart this statement. Never expose a partial
+    // result or session changes from a discarded snapshot.
+    fn locking_read(
+        &mut self,
+        emit: &mut impl FnMut(&[crate::SelectColumn], Vec<Vec<ScalarValue>>, ObjectNames<'_>) -> error::Result<()>,
+        compile: impl Fn(&Access<'_>, &mut PointReads) -> error::Result<ReadExecution>,
+    ) -> error::Result<Reply> {
+        self.mode_fixed = true;
+        let implicit = self.active.is_none() && self.autocommit();
+        let (columns, rows, changes) = self.with_statement(implicit, |session, access, _, control, pending| {
+            let execution = compile(access, &mut PointReads::default())?;
+            let (plan, parameters) = execution.parts();
+            let checks = RefCell::new(crate::rows::DeferredChecks::default());
+            let functions = functions::Calls::new(session, access).with_checks(&checks);
+            let limit = output_batch_size(plan, access)?;
+            let mut rows = Vec::new();
+            functions.evaluate(|eval| {
+                plan.execute(parameters, access, control, eval, |mut batches| {
+                    while let Some(batch) = batches.next_batch(limit)? { rows.extend(batch); }
+                    Ok(())
+                })
+            })?;
+            let changes = functions.changes();
+            pending.append(checks.into_inner());
+            Ok((plan.columns().to_vec(), rows, changes))
+        })?;
+        emit(&columns, rows, ObjectNames(None))?;
+        self.publish_settings(changes);
+        Ok(Reply::Rows)
     }
 
     fn execute_read(
@@ -1295,6 +1307,10 @@ impl Session {
                 snapshot: self.instance.engine().snapshot(None)?,
             };
             let execution = compile(&access, &mut self.point_reads);
+            if execution.as_ref().is_ok_and(|plan| plan.parts().0.locks_rows) {
+                drop(access);
+                return self.locking_read(emit, compile);
+            }
             let requires_owner = execution.as_ref().is_ok_and(|plan| plan.parts().0.requires_transaction);
             if let Some(_locks) = if requires_owner { None } else { access.snapshot.try_statement_locks(reads.take().into_keys())? } {
                 self.next = TransactionOverrides::default();
@@ -1306,7 +1322,15 @@ impl Session {
         }
         // Rebind under a normal owner when a lock needs to wait. No rows
         // have been sent. The entire query uses one post-wait data view.
-        let (columns, changes) = self.read_with_checks(compile, run, Some(&checks))?;
+        // The transaction-bound expansion can see a newly replaced view.
+        // Switch before the first batch and rebind in a statement context.
+        let output = self.read_with_checks(&compile, |session, access, execution| {
+            if execution.parts().0.locks_rows { return Ok(None); }
+            run(session, access, execution).map(Some)
+        }, Some(&checks))?;
+        let Some((columns, changes)) = output else {
+            return self.locking_read(emit, compile);
+        };
         if !implicit {
             self.deferred.finish_command(checks.into_inner(), &self.activity.constraints);
         }

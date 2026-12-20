@@ -812,6 +812,39 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
             }
         }
+        if let Some(lock) = &q.lock {
+            use query::QueryLock::*;
+            let (strength, wait) = match lock {
+                DefaultWait => ("UPDATE", ""),
+                WaitMicros(0) => ("UPDATE", " NOWAIT"),
+                SkipLocked => ("UPDATE", " SKIP LOCKED"),
+                NoKeyUpdate => ("NO KEY UPDATE", ""),
+                NoKeyUpdateNoWait => ("NO KEY UPDATE", " NOWAIT"),
+                NoKeyUpdateSkipLocked => ("NO KEY UPDATE", " SKIP LOCKED"),
+                Share => ("SHARE", ""),
+                ShareNoWait => ("SHARE", " NOWAIT"),
+                ShareSkipLocked => ("SHARE", " SKIP LOCKED"),
+                KeyShare => ("KEY SHARE", ""),
+                KeyShareNoWait => ("KEY SHARE", " NOWAIT"),
+                KeyShareSkipLocked => ("KEY SHARE", " SKIP LOCKED"),
+                _ => return Err(Error::InvalidCatalog),
+            };
+            let mut targets: Vec<_> = q.lock_targets.iter().map(|i| i.0).collect();
+            if targets.is_empty() {
+                targets.extend(0..q.relations.len());
+            }
+            for i in targets {
+                let alias = if self.pretty {
+                    self.visible_alias(0, i)?
+                } else if let Some(alias) = self.alias(0, i)? {
+                    alias
+                } else {
+                    display_name(q.relations[i].visible_name(), false)?
+                };
+                sql.push_str(if self.pretty { "\n FOR " } else { " FOR " });
+                sql.push_str(&format!("{strength} OF {alias}{wait}"));
+            }
+        }
         self.scopes.pop();
         self.joins.pop();
         Ok(sql)
@@ -949,7 +982,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 };
                 if self.pretty {
                     if !matches!(entry, RangeTableEntry::Table(_) | RangeTableEntry::CommonTable { alias: None, .. })
-                        && !entry.visible_name().is_empty() {
+                        && (!entry.visible_name().is_empty() || matches!(entry, RangeTableEntry::Derived { .. })) {
                         sql.push(' ');
                         sql.push_str(&self.visible_alias(0, index.0)?);
                     }
@@ -1015,7 +1048,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         let mut used = std::collections::BTreeSet::new();
         for (level, query) in self.scopes.iter().take(depth).enumerate() {
             for (i, entry) in query.relations.iter().enumerate() {
-                let base = utf8(entry.visible_name())?;
+                let base = match entry {
+                    RangeTableEntry::Derived { alias, .. } if alias.is_empty() => "unnamed_subquery",
+                    _ => utf8(entry.visible_name())?,
+                };
                 let candidate = sql_types::postgres::identifier::unique(base, &mut used);
                 if level + 1 == depth && i == index {
                     return display_name(candidate.as_bytes(), true);
