@@ -280,7 +280,12 @@ impl Writer<'_> {
             if assigned.is_some_and(|ids| !ids.contains(&storage.codec().columns()[*slot].id)) {
                 continue;
             }
-            let value = scalar::record::normalize(&row[*slot], types)?;
+            let value = scalar::record::normalize(&row[*slot], types, |oid, field| -> error::Result<()> {
+                for check in self.resolver.domain_input_checks(oid)? {
+                    check.verify("", std::slice::from_ref(field), Some(self.notice))?;
+                }
+                Ok(())
+            })?;
             row.to_mut()[*slot] = value;
         }
         for (slot, program) in storage.generated_columns() {

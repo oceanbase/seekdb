@@ -205,6 +205,19 @@ impl CatalogEdit<'_> {
         }
         let mut tables = std::collections::BTreeMap::<Oid, BTreeSet<Oid>>::new();
         for dep in users {
+            if row.convalidated != 0 && dep.classid == TypeDefinition::DEF.oid {
+                let ty = read.require::<TypeDefinition>(dep.objid)?;
+                if ty.typtype == "r" && read.require::<RangeDefinition>(ty.oid)?.rngsubtype == dep.refobjid {
+                    // Heap validation sees a range datum, not a slot containing
+                    // the domain itself. Do not silently skip its endpoints.
+                    let subtype = read.require::<TypeDefinition>(dep.refobjid)?;
+                    for user in read.type_references(ty.oid)? {
+                        if user.classid == Class::DEF.oid && user.objsubid > 0 {
+                            read.reject_stored_domain_field(&subtype, &user)?;
+                        }
+                    }
+                }
+            }
             if dep.classid == Class::DEF.oid && dep.objsubid > 0 {
                 tables.entry(dep.objid).or_default().insert(dep.refobjid);
             }
@@ -254,6 +267,20 @@ impl CatalogEdit<'_> {
 }
 
 impl Reader<'_> {
+    fn reject_stored_domain_field(self, domain: &TypeDefinition, dep: &Dependency) -> Result<Class, Error> {
+        let outer = self.require::<Class>(dep.objid)?;
+        if outer.relkind == "r" {
+            let attr = self.require::<Attribute>(
+                (i64::from(outer.oid) << 16) | i64::from(dep.objsubid),
+            )?;
+            return Err(Error::CompositeTypeInUse(
+                domain.typname.clone(),
+                format!(r#"column "{}.{}""#, outer.relname, attr.attname),
+            ));
+        }
+        Ok(outer)
+    }
+
     // A field embedded in a stored record has no independent column slot.
     // An unused descriptor or a view alone does not require a heap scan.
     fn check_enclosing_types(
@@ -275,16 +302,7 @@ impl Reader<'_> {
                 if dep.classid != Class::DEF.oid || dep.objsubid == 0 {
                     continue;
                 }
-                let outer = self.require::<Class>(dep.objid)?;
-                if outer.relkind == "r" {
-                    let attr = self.require::<Attribute>(
-                        (i64::from(outer.oid) << 16) | i64::from(dep.objsubid),
-                    )?;
-                    return Err(Error::CompositeTypeInUse(
-                        domain.typname.clone(),
-                        format!(r#"column "{}.{}""#, outer.relname, attr.attname),
-                    ));
-                }
+                let outer = self.reject_stored_domain_field(domain, &dep)?;
                 pending.push(outer.oid);
             }
         }

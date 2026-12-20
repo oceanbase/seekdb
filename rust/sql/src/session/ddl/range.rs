@@ -63,7 +63,7 @@ pub(super) fn bind<'a>(
         .into());
     }
     let input = if row.typtype == "d" {
-        row.typbasetype
+        resolver.domain_type(subtype)?.ok_or(catalog::Error::InvalidCatalog)?.base_type().oid()
     } else {
         subtype
     };

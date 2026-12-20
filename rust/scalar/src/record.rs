@@ -34,6 +34,7 @@ fn decode(bytes: Option<Vec<u8>>, ty: SqlType) -> Result<ScalarValue, Error> {
     };
     let s = String::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
     // A nested composite is already represented by its record text.
+    let ty = ty.base_type();
     let Some(target) = ty.builtin() else {
         parse(s.as_bytes())?;
         return Ok(postgres::text(s));
@@ -154,24 +155,31 @@ pub fn assign<E>(
     Ok(current)
 }
 
-pub fn normalize(value: &ScalarValue, types: &[SqlType]) -> Result<ScalarValue, Error> {
+pub fn normalize<E: From<Error>>(
+    value: &ScalarValue,
+    types: &[SqlType],
+    mut check: impl FnMut(Oid, &ScalarValue) -> Result<(), E>,
+) -> Result<ScalarValue, E> {
     if value.is_null() {
         return Ok(ScalarValue::NULL);
     }
-    let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
+    let bytes = value.as_bytes().map_err(Error::from)?.ok_or(Error::TypeMismatch)?;
     if types.is_empty() && bytes == b"()" {
         return Ok(value.clone());
     }
     let fields = parse(bytes)?;
     if fields.len() != types.len() {
-        return Err(Error::InvalidText);
+        return Err(Error::InvalidText.into());
     }
-    let values = fields
-        .into_iter()
-        .zip(types.iter().cloned())
-        .map(|(field, ty)| decode(field, ty))
-        .collect::<Result<Vec<_>, _>>()?;
-    construct(values, types)
+    let mut values = Vec::with_capacity(types.len());
+    for (field, ty) in fields.into_iter().zip(types) {
+        let value = decode(field, ty.clone())?;
+        if ty.is_domain() {
+            check(ty.oid(), &value)?;
+        }
+        values.push(value);
+    }
+    Ok(construct(values, types)?)
 }
 
 pub fn construct(values: Vec<ScalarValue>, types: &[SqlType]) -> Result<ScalarValue, Error> {
@@ -183,7 +191,7 @@ pub fn construct(values: Vec<ScalarValue>, types: &[SqlType]) -> Result<ScalarVa
         if v.is_null() {
             continue;
         }
-        let ty = ty.builtin().unwrap_or(Oid::TEXT);
+        let ty = ty.base_type().builtin().unwrap_or(Oid::TEXT);
         let s=if ty==Oid::BOOL {if v.as_i64()?==Some(0) {"f".to_owned()} else {"t".to_owned()}} else {postgres::render(v,ty)?};
         values::record::append(&mut result, s.as_bytes());
     }

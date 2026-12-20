@@ -161,7 +161,7 @@ pub(super) struct Calls<'a> {
     domain_checks: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, std::sync::Arc<[catalog::Check]>>>,
     view_filters: RefCell<std::collections::BTreeMap<Oid, Arc<super::ReadPlan>>>,
     comparisons: RefCell<std::collections::BTreeMap<Oid, Arc<scalar::PhysicalExpr>>>,
-    record_fields: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, Vec<sql_types::SqlType>>>,
+    record_fields: RefCell<std::collections::BTreeMap<sql_types::postgres::Oid, std::sync::Arc<[sql_types::SqlType]>>>,
     config: OnceCell<std::sync::Arc<variables::instance::Snapshot>>,
 }
 
@@ -864,7 +864,11 @@ Ok(self.access.resolver()?.constraint_definition(
                         entry.insert(fields.into_iter().map(|(_, ty)| ty).collect())
                     }
                 };
-                Ok(scalar::record::normalize(value, fields)?)
+                let fields = std::sync::Arc::clone(fields);
+                drop(cache);
+                scalar::record::normalize(value, &fields, |oid, field| {
+                    self.invoke(DomainInput(oid), std::slice::from_ref(field)).map(|_| ())
+                })
             }
             (EnumRange(oid), [_] | [_, _]) => {
                 let resolver = self.access.resolver()?;

@@ -96,7 +96,7 @@ impl CatalogEdit<'_> {
         }
         let class = w.read.require::<OperatorClass>(spec.opclass)?;
         let input = if base.typtype == "d" {
-            base.typbasetype
+            w.read.resolver().domain_type(base.oid)?.ok_or(Error::InvalidCatalog)?.base_type().oid()
         } else {
             base.oid
         };

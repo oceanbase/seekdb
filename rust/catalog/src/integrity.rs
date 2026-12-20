@@ -792,7 +792,11 @@ impl Reader<'_> {
             let base = self.require::<TypeDefinition>(range.rngsubtype)?;
             let class = self.require::<OperatorClass>(range.rngsubopc)?;
             ensure(main.typtype == "r" && multi.typtype == "m" && multi.typacl.is_none() && main.typowner == multi.typowner)?;
-            let input = if base.typtype == "d" { base.typbasetype } else { base.oid };
+            let input = if base.typtype == "d" {
+                self.resolver().domain_type(base.oid)?.ok_or(Error::InvalidCatalog)?.base_type().oid()
+            } else {
+                base.oid
+            };
             ensure(class.opcmethod == crate::opclass::BTREE && class.accepts(input))?;
             ensure((range.rngcollation == Oid::INVALID) == (base.typcollation == Oid::INVALID))?;
             if range.rngcollation != Oid::INVALID {

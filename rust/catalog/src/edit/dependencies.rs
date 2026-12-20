@@ -781,6 +781,26 @@ impl DependencyClosure<'_> {
                 }
             }
         }
+        // RESTRICT describes direct dependencies. CASCADE also reports
+        // objects reached through a chain of derived domain types.
+        if roots.iter().any(|root| root.class_id == TypeDefinition::DEF.oid) {
+            for id in self.order.iter().rev() {
+                if id.class_id != TypeDefinition::DEF.oid || roots.contains(id) {
+                    continue;
+                }
+                let ty = read.require::<TypeDefinition>(id.object_id)?;
+                if ty.typtype != "d" { continue; }
+                let label = format!("type {}", resolver.format_type(ty.oid, None)?);
+                let Some(parent) = tables.iter().position(|name| name == &label) else { continue };
+                let mut pos = parent + 1;
+                for user in resolver.type_dependents_except(ty.oid, |object| roots.contains(&object))? {
+                    if !tables.contains(&user.object) {
+                        tables.insert(pos, user.object);
+                        pos += 1;
+                    }
+                }
+            }
+        }
         let dropping_schema = roots.iter().any(|r| r.class_id == Namespace::DEF.oid);
         // Deletion is topological. Namespace members are reported in
         // creation order, independently of their catalog's class OID.

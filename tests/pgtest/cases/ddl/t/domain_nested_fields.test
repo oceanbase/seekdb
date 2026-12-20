@@ -1,0 +1,27 @@
+--disable_query_log
+create domain greater int check(value > 0) not null;
+create type comp as (x greater);
+create table holder (a comp);
+insert into holder values ('(3)');
+--error 23514
+insert into holder values ('(0)');
+--error 23502
+insert into holder values ('()');
+select a,(a).x from holder;
+--error 23514
+select '(0)'::comp;
+drop table holder;
+drop type comp;
+drop domain greater;
+create domain level1 as int;
+create domain level2 as level1;
+create domain level3 as level2;
+create type bounds as range(subtype=level3);
+create table held(v bounds);
+insert into held values('(-1,3]');
+--error 0A000
+alter domain level1 add constraint c check(value >= 0);
+drop table held;
+drop type bounds;
+alter domain level1 add constraint c check(value >= 0);
+drop domain level1 cascade;

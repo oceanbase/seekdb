@@ -205,6 +205,14 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
         return Ok(value);
     }
     let fields = catalog.composite_fields(oid)?;
+    let field_value = |value: Expr, ty: SqlType| {
+        if ty.is_domain() && value.sql_type().as_ref() != Some(&ty) {
+            let base = coerce(catalog, value, ty.base_type().clone(), Coercion::Explicit)?;
+            super::call(Function::DomainCast(ty.oid()), vec![base], ty)
+        } else {
+            coerce(catalog, value, ty, Coercion::Explicit)
+        }
+    };
     match value {
         Expr::Null => super::call(Function::Cast, vec![Expr::Null], target),
         Expr::Call {
@@ -223,7 +231,7 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
                 .into_vec()
                 .into_iter()
                 .zip(fields)
-                .map(|(v, (_, ty))| coerce(catalog, v, ty, Coercion::Explicit))
+                .map(|(v, (_, ty))| field_value(v, ty))
                 .collect::<error::Result<_>>()?;
             construct(Function::Record, values, oid)
         }
@@ -254,7 +262,7 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
                             form: LiteralForm::Text,
                         })),
                     };
-                    coerce(catalog, expr, ty, Coercion::Explicit)
+                    field_value(expr, ty)
                 })
                 .collect::<error::Result<_>>()?;
             construct(Function::RecordLiteral, operands, oid)
