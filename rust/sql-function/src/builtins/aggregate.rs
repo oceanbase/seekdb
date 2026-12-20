@@ -82,6 +82,9 @@ pub struct AggregateInfo {
 #[derive(Debug)]
 enum Program {
     Unary(Transition, Finalize),
+    Exact(Transition, Finalize),
+    PartialExact(Transition),
+    CombineExact(Finalize),
     Scalar(Box<crate::FunctionInfo>),
     Moments(Oid),
     PartialMoments { paired: bool },
@@ -210,7 +213,7 @@ impl FunctionManager {
             return Some(AggregateInfo {
                 initial: AggregateState::Empty,
                 strict: definition.transition_strict,
-                program: Program::Unary(integer_average, numeric_avg),
+                program: Program::Exact(integer_average, numeric_avg),
             });
         }
         // pg_aggregate stores the seed in the transition type's text format.
@@ -231,10 +234,18 @@ impl FunctionManager {
             }
             FunctionRegistry::final_function(definition.final_function)?
         };
+        let step = FunctionRegistry::transition(definition.transition)?;
+        let program = if state == Oid::INTERNAL && definition.transition != procedure::INTERVAL_AVG_ACCUM {
+            // Only the validated numeric and integer INTERNAL pairs above
+            // have a transferable exact state.
+            Program::Exact(step, finalize)
+        } else {
+            Program::Unary(step, finalize)
+        };
         Some(AggregateInfo {
             initial: initial.map_or(AggregateState::Empty, AggregateState::Integer),
             strict: definition.transition_strict,
-            program: Program::Unary(FunctionRegistry::transition(definition.transition)?, finalize),
+            program,
         })
     }
 }
@@ -248,12 +259,25 @@ impl AggregateInfo {
         Some((prepare(Program::PartialMoments { paired }), prepare(Program::CombineMoments { paired, finish })))
     }
 
+    pub fn split_exact(&self) -> Option<(Self, Self)> {
+        let (step, finish) = match self.program {
+            Program::Exact(step, finish) => (step, finish),
+            Program::CountPair if matches!(self.initial, AggregateState::Integer(0)) =>
+                (increment_rows as Transition, int8_result as Finalize),
+            _ => return None,
+        };
+        Some((
+            Self { initial: self.initial.clone(), strict: self.strict, program: Program::PartialExact(step) },
+            Self { initial: self.initial.clone(), strict: true, program: Program::CombineExact(finish) },
+        ))
+    }
+
     pub fn is_partial(&self) -> bool {
-        matches!(self.program, Program::PartialMoments { .. })
+        matches!(self.program, Program::PartialMoments { .. } | Program::PartialExact(_))
     }
 
     pub fn is_combine(&self) -> bool {
-        matches!(self.program, Program::CombineMoments { .. })
+        matches!(self.program, Program::CombineMoments { .. } | Program::CombineExact(_))
     }
 
     pub fn advance(
@@ -270,7 +294,28 @@ impl AggregateInfo {
             return Ok(state);
         }
         match self.program {
-            Program::Unary(step, _) => step(state, value),
+            Program::Unary(step, _) | Program::Exact(step, _) | Program::PartialExact(step) => step(state, value),
+            Program::CombineExact(_) => {
+                let bytes = value.ok_or(FunctionError::MissingInput)?.as_bytes()?.ok_or(FunctionError::InvalidRow)?;
+                match bytes.split_first() {
+                    Some((0, data)) => {
+                        let part = i128::from_le_bytes(data.try_into().map_err(|_| FunctionError::InvalidRow)?);
+                        let sum = state.integer()?.unwrap_or_default().checked_add(part)
+                            .ok_or(FunctionError::IntegerDomainOutOfRange)?;
+                        Ok(AggregateState::Integer(sum))
+                    }
+                    Some((1, data)) => {
+                        let mut sum = match state {
+                            AggregateState::Empty => Box::default(),
+                            AggregateState::Numeric(sum) => sum,
+                            _ => return Err(FunctionError::InvalidRow),
+                        };
+                        sum.merge_partial(data).map_err(FunctionError::Decimal)?;
+                        Ok(AggregateState::Numeric(sum))
+                    }
+                    _ => Err(FunctionError::InvalidRow),
+                }
+            }
             Program::Scalar(ref call) => {
                 let value = value.ok_or(FunctionError::MissingInput)?;
                 let prior = match state {
@@ -301,7 +346,16 @@ impl AggregateInfo {
 
     pub fn finish(&self, state: AggregateState) -> Result<ScalarValue, FunctionError> {
         match self.program {
-            Program::Unary(_, finish) => finish(state),
+            Program::Unary(_, finish) | Program::Exact(_, finish) | Program::CombineExact(finish) => finish(state),
+            Program::PartialExact(_) => {
+                let bytes = match state {
+                    AggregateState::Empty => return Ok(ScalarValue::NULL),
+                    AggregateState::Integer(n) => [ &[0][..], &n.to_le_bytes() ].concat(),
+                    AggregateState::Numeric(n) => [ &[1][..], &n.partial_bytes() ].concat(),
+                    _ => return Err(FunctionError::InvalidRow),
+                };
+                Ok(ScalarValue::binary(bytes.into()))
+            }
             Program::Scalar(_) => match state {
                 AggregateState::Empty => Ok(ScalarValue::NULL),
                 AggregateState::Scalar(v) => Ok(v),

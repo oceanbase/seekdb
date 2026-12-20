@@ -1060,6 +1060,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         // resolve local columns in their own range tables.
         if let Some(fields) = self.fields.filter(|_| self.scopes.len() <= levels + 1) {
             let ColumnRef::Column(var) = c else { return Err(Error::InvalidCatalog) };
+            if let ColumnIdentity::Output(slot) = var.identity {
+                return fields.get(&(slot.0 as u64 + 1)).cloned().ok_or(Error::InvalidCatalog);
+            }
             let ColumnIdentity::Catalog(id) = var.identity else { return Err(Error::InvalidCatalog) };
             if id.0 == crate::TABLE_OID_COLUMN && !fields.contains_key(&id.0) {
                 return Ok(crate::TABLE_OID_NAME.into());

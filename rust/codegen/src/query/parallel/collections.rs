@@ -23,13 +23,19 @@ fn safe(expr: &PhysicalExpr) -> bool {
     match expr.kind() {
         Kind::Input(_) | Kind::Constant(_) => true,
         Kind::Convert { input } => {
-            matches!(expr.result_type().oid(), Oid::TEXT | Oid::BYTEA)
-                && (input.result_type().is_signed_integer()
-                    || matches!(
-                        input.result_type().oid(),
-                        Oid::TEXT | Oid::VARCHAR | Oid::UNKNOWN
-                    ))
-                && safe(input)
+            let target = expr.result_type().oid();
+            let source = input.result_type();
+            let text = matches!(target, Oid::TEXT | Oid::BYTEA)
+                && (source.is_signed_integer() || matches!(source.oid(), Oid::TEXT | Oid::VARCHAR | Oid::UNKNOWN));
+            let numeric = source.is_signed_integer() && matches!(target, Oid::INT8 | Oid::FLOAT8 | Oid::NUMERIC);
+            (text || numeric) && safe(input)
+        }
+        Kind::Call { function, arguments, .. } => {
+            use sql_types::postgres::builtins::procedure::*;
+            matches!(function.oid(),
+                INT8_FROM_INT2 | INT8_FROM_INT4 | FLOAT8_FROM_INT2 | FLOAT8_FROM_INT4 |
+                FLOAT8_FROM_INT8 | NUMERIC_FROM_INT2 | NUMERIC_FROM_INT4 | NUMERIC_FROM_INT8)
+                && arguments.iter().all(|arg| safe(arg))
         }
         Kind::Array { inputs, .. } => inputs
             .iter()
@@ -117,7 +123,7 @@ pub(in crate::query) fn rewrite<C: PlanCatalog>(
         // projected base columns and construct each record in the parent.
         if let Node::Projection { input: source, .. } = &mut **input {
             if let Some(table) = simple(source) {
-                if let Some(scan) = catalog.parallel_scan(table, false, false)? {
+                if let Some(scan) = catalog.parallel_scan(table, false, false, 1)? {
                     let child = std::mem::replace(source, Box::new(Node::OneRow));
                     **source = Node::Gather {
                         input: child,
@@ -136,7 +142,29 @@ pub(in crate::query) fn rewrite<C: PlanCatalog>(
         } if order.len() == keys.len() => &**input,
         source => source,
     };
-    let Some(table) = simple(source) else {
+    let (table, append) = if let Some(table) = simple(source) {
+        (table, None)
+    } else if let Node::Projection {
+        input, expressions: Projection::Expressions { items, .. },
+    } = source {
+        let Node::Append { children } = &**input else { return Ok(()) };
+        if !keys.is_empty() || !expressions.iter().all(|e| matches!(e, Agg::Call(_)))
+            || items.iter().any(|item| matches!(item, ProjectionItem::Compute { expr, .. } if !safe(expr))) {
+            return Ok(());
+        }
+        // Every branch needs a worker-safe scan. The ranges from one
+        // branch cover the full locator domain of every other branch.
+        let mut candidate: Option<(_, crate::ParallelScan)> = None;
+        for child in children {
+            let Some((table, _)) = child.forwarded_scan() else { return Ok(()) };
+            let Some(scan) = catalog.parallel_scan(table, false, true, children.len())? else { return Ok(()) };
+            if candidate.as_ref().is_none_or(|(_, best)| best.splits.len() < scan.splits.len()) {
+                candidate = Some((table, scan));
+            }
+        }
+        let Some((table, scan)) = candidate else { return Ok(()) };
+        (table, Some(scan))
+    } else {
         return Ok(());
     };
     if !keys.iter().all(|k| {
@@ -164,6 +192,13 @@ pub(in crate::query) fn rewrite<C: PlanCatalog>(
         let output = InputSlot(i);
         let column = ColumnDesc::new(Oid::BYTEA.sql_type(), true);
         match *expr {
+            Agg::Call(ref call) if append.is_some() => {
+                let Some((worker, leader)) = call.parallel_calls(output) else { return Ok(()) };
+                collection = true;
+                columns.push(column);
+                partial.push(Agg::Call(worker));
+                combine.push(Agg::Call(leader));
+            }
             Agg::GroupKey(slot) => {
                 let Some(col) = input_layout.column(slot.0) else {
                     return Ok(());
@@ -225,12 +260,17 @@ pub(in crate::query) fn rewrite<C: PlanCatalog>(
     if !collection {
         return Ok(());
     }
-    let Some(mut scan) = catalog.parallel_scan(table, false, keys.is_empty())? else {
-        return Ok(());
+    let is_append = append.is_some();
+    let mut scan = match append {
+        Some(scan) => scan,
+        None => {
+            let Some(scan) = catalog.parallel_scan(table, false, keys.is_empty(), 1)? else { return Ok(()) };
+            scan
+        }
     };
     let index = match source {
         Node::Projection { expressions: Projection::Expressions { items, .. }, .. }
-            if keys.is_empty() && catalog.index_scans_enabled() => match items.as_slice() {
+            if !is_append && keys.is_empty() && catalog.index_scans_enabled() => match items.as_slice() {
                 [ProjectionItem::Forward(slot)] => catalog.parallel_aggregate_index(table, slot.0, &mut scan)?,
                 _ => None,
             },

@@ -184,7 +184,7 @@ impl Labels {
                 });
             }
         }
-        let query = match query.relations.as_slice() {
+        let (query, outer) = match query.relations.as_slice() {
             [RangeTableEntry::Derived { query: inner, .. }]
                 if query.filter.is_empty()
                     && query
@@ -192,14 +192,19 @@ impl Labels {
                         .iter()
                         .all(|item| item.expression.contains_aggregate()) =>
             {
-                inner
+                (inner.as_ref(), Some(query))
             }
-            _ => query,
+            _ => (query, None),
         };
         let query::SetInput::Compound(_) = &query.set.as_ref()?.input else {
             return None;
         };
-        Self::branch(resolver, query, &mut BTreeSet::new(), verbose)
+        let mut labels = Self::branch(resolver, query, &mut BTreeSet::new(), verbose)?;
+        if let Some(outer) = outer.filter(|_| verbose) {
+            let mut term = resolver.plan_renderer(outer, catalog::Oid::INVALID, "", Some(labels.targets.clone())).ok()?;
+            labels.targets = outer.projection.iter().map(|item| term(&item.expression).ok()).collect::<Option<_>>()?;
+        }
+        Some(labels)
     }
 
     fn empty(q: &Query<'_>, verbose: bool) -> Option<Self> {
@@ -406,6 +411,62 @@ impl Labels {
         })
     }
 
+    fn parallel_aggregate(
+        &self, access: &Access<'_>, local: &Node, workers: usize, depth: usize, lines: &mut Vec<String>,
+    ) -> Option<()> {
+        let Source::Set(branches) = &self.source else { return None };
+        let Node::Aggregate { input, expressions, .. } = local else { return None };
+        if !expressions.iter().all(|e| matches!(e, plan::AggregateExpr::Call(call) if call.is_partial())) {
+            return None;
+        }
+        let Node::Projection { input, expressions: plan::Projection::Expressions { items, .. } } = &**input
+            else { return None };
+        let Node::Append { children } = &**input else { return None };
+        if branches.len() != children.len() { return None; }
+        let mut slots = Vec::new();
+        let mut visit = |slot: scalar::InputSlot| {
+            if !slots.contains(&slot.0) { slots.push(slot.0); }
+        };
+        for item in items {
+            match item {
+                plan::ProjectionItem::Forward(slot) => visit(*slot),
+                plan::ProjectionItem::Compute { expr, .. } => expr.visit_inputs(&mut visit),
+                plan::ProjectionItem::Constant(_) => (),
+            }
+        }
+        let prefix = |offset| {
+            let level = depth + offset;
+            if level == 0 { String::new() } else { format!("{}->  ", " ".repeat(level * 6 - 4)) }
+        };
+        let pad = |offset| " ".repeat((depth + offset) * 6 + 2);
+        let partial = self.targets.iter().map(|s| format!("PARTIAL {s}")).collect::<Vec<_>>();
+        lines.push(format!("{}Finalize Aggregate", prefix(0)));
+        if self.verbose {
+            lines.push(format!("{}Output: {}", pad(0), self.targets.join(", ")));
+        }
+        lines.push(format!("{}Gather", prefix(1)));
+        if self.verbose {
+            let states = partial.iter().map(|s| format!("({s})")).collect::<Vec<_>>();
+            lines.push(format!("{}Output: {}", pad(1), states.join(", ")));
+        }
+        lines.push(format!("{}Workers Planned: {workers}", pad(1)));
+        lines.push(format!("{}Partial Aggregate", prefix(2)));
+        if self.verbose {
+            lines.push(format!("{}Output: {}", pad(2), partial.join(", ")));
+        }
+        lines.push(format!("{}Parallel Append", prefix(3)));
+        for (branch, child) in branches.iter().zip(children) {
+            let Source::Table(range, _) = &branch.source else { return None };
+            let (table, _) = child.forwarded_scan()?;
+            lines.push(format!("{}Parallel {}", prefix(4), range.scan(access, table, self.verbose)?));
+            if self.verbose {
+                let output = slots.iter().map(|&i| branch.targets.get(i).map(String::as_str)).collect::<Option<Vec<_>>>()?;
+                lines.push(format!("{}Output: {}", pad(4), output.join(", ")));
+            }
+        }
+        Some(())
+    }
+
     pub(in super::super) fn render(&self, access: &Access<'_>, root: &Node) -> Option<Vec<String>> {
         let mut lines = Vec::new();
         self.node(access, root, 0, &mut lines)?;
@@ -596,6 +657,12 @@ impl Labels {
                 sets,
                 expressions,
             } => {
+                if let Node::Gather { input: local, splits, keys: order, .. } = &**input {
+                    if order.is_empty() && expressions.iter().all(|e|
+                        matches!(e, plan::AggregateExpr::Call(call) if call.is_combine())) {
+                        return self.parallel_aggregate(access, local, splits.len() + 1, depth, lines);
+                    }
+                }
                 if plan::hash_group_keys(sets, input_layout, expressions) && sets.len() == 1 {
                     lines.push(format!("{prefix}HashAggregate"));
                     output(lines);

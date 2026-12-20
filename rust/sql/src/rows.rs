@@ -926,7 +926,7 @@ impl ReadCatalog for &Access<'_> {
         Ok(Some(index.storage))
     }
 
-    fn parallel_scan(&self, table: &BindingId, index: bool, bounded_output: bool)
+    fn parallel_scan(&self, table: &BindingId, index: bool, bounded_output: bool, branches: usize)
         -> error::Result<Option<codegen::ParallelScan>> {
         use variables::{Key, Value};
         let Some((_, settings)) = self.settings else { return Ok(None) };
@@ -949,7 +949,7 @@ impl ReadCatalog for &Access<'_> {
         // Each Gather owns scoped OS threads. Bound the per-statement
         // fanout even if both configuration limits are very large.
         let requested = self.resolver()?.parallel_workers(relation.oid())?;
-        let count = requested.unwrap_or(2).min(workers as usize).min(8);
+        let count = requested.unwrap_or(branches.max(2)).min(workers as usize).min(8);
         if count == 0 { return Ok(None); }
         let rows = f64::from(self.resolver()?.estimated_rows(relation.oid())?.unwrap_or(1000.));
         let width = if index { 16 } else { 28 + 4 * relation.codec().layout().len() };

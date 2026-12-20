@@ -52,7 +52,7 @@ pub(super) fn choose<C: PlanCatalog>(
     {
         return Ok(None);
     }
-    let Some(scan) = catalog.parallel_scan(table, index, !spec.distinct)? else { return Ok(None) };
+    let Some(scan) = catalog.parallel_scan(table, index, !spec.distinct, 1)? else { return Ok(None) };
     let mut computed = false;
     for item in &spec.projection {
         let expr = &item.expression;

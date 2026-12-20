@@ -97,7 +97,7 @@ pub struct ParallelScan {
 pub trait PlanCatalog {
     fn parallel_aggregate_index(&self, _table: &Self::Table, _slot: usize, _scan: &mut ParallelScan)
         -> Result<Option<Self::Index>, Self::Error> { Ok(None) }
-    fn parallel_scan(&self, _table: &Self::Table, _index: bool, _first: bool)
+    fn parallel_scan(&self, _table: &Self::Table, _index: bool, _first: bool, _branches: usize)
         -> Result<Option<ParallelScan>, Self::Error> { Ok(None) }
     fn parallel_safe(&self, _oid: sql_types::Oid) -> Result<bool, Self::Error> { Ok(false) }
     fn join_methods(&self) -> JoinMethods { JoinMethods::default() }

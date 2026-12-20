@@ -41,11 +41,18 @@ impl AggregateCall {
     }
 
     pub fn partition_calls(&self, state: InputSlot) -> Option<(Self, Self)> {
-        let (partial, combine) = self.function.split_moments(self.second.is_some())?;
-        Some((
+        Some(self.split(state, self.function.split_moments(self.second.is_some())?))
+    }
+
+    pub fn parallel_calls(&self, state: InputSlot) -> Option<(Self, Self)> {
+        Some(self.split(state, self.function.split_exact()?))
+    }
+
+    fn split(&self, state: InputSlot, (partial, combine): (AggregateInfo, AggregateInfo)) -> (Self, Self) {
+        (
             Self { input: self.input, second: self.second, function: partial },
             Self { input: Some(state), second: None, function: combine },
-        ))
+        )
     }
 
     pub fn is_partial(&self) -> bool { self.function.is_partial() }

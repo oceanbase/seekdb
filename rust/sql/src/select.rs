@@ -156,7 +156,7 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> { Ok(None) }
     fn parallel_aggregate_index(&self, _table: &Self::Table, _slot: usize, _scan: &mut codegen::ParallelScan)
         -> error::Result<Option<Self::Index>> { Ok(None) }
-    fn parallel_scan(&self, _table: &Self::Table, _index: bool, _first: bool)
+    fn parallel_scan(&self, _table: &Self::Table, _index: bool, _first: bool, _branches: usize)
         -> error::Result<Option<codegen::ParallelScan>> { Ok(None) }
     fn sort_enabled(&self) -> bool { true }
     fn presorted_aggregate_enabled(&self) -> bool { true }
@@ -1161,9 +1161,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         self.catalog.parallel_aggregate_index(table, slot, scan)
     }
 
-    fn parallel_scan(&self, table: &Self::Table, index: bool, first: bool)
+    fn parallel_scan(&self, table: &Self::Table, index: bool, first: bool, branches: usize)
         -> error::Result<Option<codegen::ParallelScan>> {
-        self.catalog.parallel_scan(table, index, first)
+        self.catalog.parallel_scan(table, index, first, branches)
     }
 
     fn parallel_safe(&self, oid: sql_types::Oid) -> error::Result<bool> {

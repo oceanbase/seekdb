@@ -72,6 +72,8 @@ impl Hash for FunctionInfo {
 }
 
 impl FunctionInfo {
+    pub fn oid(&self) -> Oid { self.description.function_oid }
+
     pub fn set_stored_input(&mut self) {
         self.stored_input = true;
     }

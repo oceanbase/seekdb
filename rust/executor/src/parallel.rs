@@ -62,7 +62,7 @@ fn partial<T, I, E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
     params: &[ScalarValue], eval: EvalContext<'_>, memory: &MemoryBudget,
     control: ExecContext<'_>, run: &mut Run<'_, E>,
 ) -> Result<(), E> {
-    if matches!(node, Node::Scan { .. }) {
+    if matches!(node, Node::Scan { .. } | Node::Append { .. }) {
         return send_rows(Scan(source), run);
     }
     let input = node.unary_input().ok_or(Error::MissingInput)?;
@@ -77,21 +77,37 @@ pub(super) fn gather<R: StatementReader>(
 ) -> Result<(), R::Error> {
     let mut scan = input;
     while let Some(child) = scan.unary_input() { scan = child; }
-    let Node::Scan { table, access } = scan else { return Err(Error::MissingInput.into()) };
     let slots = input.scan_slots().ok_or(Error::MissingInput)?;
-    let storage = reader.prepare_selected(table, &slots)?;
-    let layout = R::layout(&storage);
-    let probe;
-    let index = match access {
-        ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => None,
-        ScanAccess::Secondary { index, key: IndexSearch::Tuple(key) } if splits.is_empty() || keys.is_empty() => {
-            probe = reader.prepare_index(&storage, index)?;
-            Some((&probe, key))
+    let mut stores = Vec::new();
+    let mut probe = None;
+    match scan {
+        Node::Scan { table, access } => {
+            let storage = reader.prepare_selected(table, &slots)?;
+            match access {
+                ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => (),
+                ScanAccess::Secondary { index, key: IndexSearch::Tuple(key) } if splits.is_empty() || keys.is_empty() => {
+                    probe = Some((reader.prepare_index(&storage, index)?, key));
+                }
+                _ => return Err(Error::MissingInput.into()),
+            }
+            stores.push((storage, None));
+        }
+        Node::Append { children } if keys.is_empty() => {
+            for child in children {
+                let (table, mapping) = child.forwarded_scan().ok_or(Error::MissingInput)?;
+                let selected = slots.iter().map(|&i| mapping.get(i).copied().ok_or(Error::MissingInput))
+                    .collect::<Result<Vec<_>, _>>()?;
+                stores.push((reader.prepare_selected(table, &selected)?, Some(mapping)));
+            }
         }
         _ => return Err(Error::MissingInput.into()),
-    };
-    let ordered = index.is_some();
-    let snapshot = reader.snapshot(&storage, index)?;
+    }
+    let ordered = probe.is_some();
+    let mut branches = Vec::new();
+    for (storage, mapping) in &stores {
+        let index = probe.as_ref().map(|(index, key)| (index, *key));
+        branches.push((reader.snapshot(storage, index)?, R::layout(storage), mapping.as_deref()));
+    }
     let mut start = match leader_end {
         None => i64::MIN,
         Some(end) if keys.is_empty() && end < splits.first().copied().unwrap_or(i64::MAX) => end + 1,
@@ -106,13 +122,43 @@ pub(super) fn gather<R: StatementReader>(
     ranges.push(start..=i64::MAX);
     let count = ranges.len();
     let stop = AtomicBool::new(false);
+    // Each participant visits its slice of every branch using the
+    // statement's pinned snapshots. Keep at most one heap cursor open.
+    let open = |range: std::ops::RangeInclusive<i64>| {
+        let mut arms = branches.iter();
+        let stop = &stop;
+        let mut active = None;
+        let mut index = if ordered { Some(branches[0].0.ordered(range.clone())?) } else { None };
+        Ok::<_, R::Error>(move || -> Result<Option<Row>, R::Error> {
+            if stop.load(Ordering::Acquire) { return Ok(None); }
+            control.check()?;
+            if let Some(rows) = &mut index { return rows.next().transpose(); }
+            loop {
+                if active.is_none() {
+                    let Some((snapshot, layout, mapping)) = arms.next() else { return Ok(None) };
+                    active = Some((snapshot.open(range.clone())?, *layout, *mapping));
+                }
+                let (cursor, layout, mapping) = active.as_mut().ok_or(Error::MissingInput)?;
+                let Some(row) = cursor.advance()? else {
+                    active = None;
+                    continue;
+                };
+                let values = row.into_row_values(layout).map_err(Error::from)?;
+                if let Some(columns) = mapping {
+                    let row = columns.iter().map(|&i| values.get(i).cloned().ok_or(Error::MissingInput))
+                        .collect::<Result<Row, _>>()?;
+                    return Ok(Some(row));
+                }
+                return Ok(Some(values));
+            }
+        })
+    };
     std::thread::scope(|scope| {
         let mut streams = Vec::new();
         for range in ranges {
             let (send, channel) = sync_channel(0);
             streams.push(Stream { channel, batch: Vec::new().into_iter().peekable(), done: false });
-            let snapshot = &snapshot;
-            let stop = &stop;
+            let open = &open;
             std::thread::Builder::new().name("sql-gather".into()).stack_size(4 << 20)
                 .spawn_scoped(scope, move || {
                     let result: Result<(), R::Error> = scalar::with_standalone_context(|eval| {
@@ -122,17 +168,7 @@ pub(super) fn gather<R: StatementReader>(
                             control.spill_limit().map(|n| n / (count as u64 + 1)),
                         );
                         memory.sort_target = control.sort_target;
-                        let mut cursor = if ordered { None } else { Some(snapshot.open(range.clone())?) };
-                        let mut index = if ordered { Some(snapshot.ordered(range)?) } else { None };
-                        let mut source = || {
-                            if stop.load(Ordering::Acquire) { return Ok(None); }
-                            control.check()?;
-                            if let Some(rows) = &mut index { return rows.next().transpose(); }
-                            let Some(row) = cursor.as_mut().ok_or(Error::MissingInput)?.advance()? else {
-                                return Ok(None);
-                            };
-                            Ok(Some(row.into_row_values(layout).map_err(Error::from)?))
-                        };
+                        let mut source = open(range)?;
                         partial(input, &mut source, params, eval, &memory, control, &mut |pull| {
                             while let Some(batch) = pull(NonZeroUsize::new(64).unwrap())? {
                                 if send.send(Ok(Some(batch))).is_err() { break; }
@@ -162,14 +198,7 @@ pub(super) fn gather<R: StatementReader>(
             Ok(streams[slot].batch.next())
         };
         let result = if let Some(end) = leader_end {
-            let mut cursor = if ordered { None } else { Some(snapshot.open(i64::MIN..=end)?) };
-            let mut index = if ordered { Some(snapshot.ordered(i64::MIN..=end)?) } else { None };
-            let mut source = || {
-                control.check()?;
-                if let Some(rows) = &mut index { return rows.next().transpose(); }
-                let Some(row) = cursor.as_mut().ok_or(Error::MissingInput)?.advance()? else { return Ok(None) };
-                Ok(Some(row.into_row_values(layout).map_err(Error::from)?))
-            };
+            let mut source = open(i64::MIN..=end)?;
             scalar::with_standalone_context(|eval| {
                 let eval = EvalContext { control: control.execution(), ..eval };
                 let mut memory = MemoryBudget::new(

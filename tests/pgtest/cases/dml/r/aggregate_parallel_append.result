@@ -1,0 +1,19 @@
+QUERY PLAN
+Finalize Aggregate
+  Output: avg(xparts.v), variance(xparts.v), sum(xparts.k), regr_count((xparts.i)::double precision, (xparts.k)::double precision)
+  ->  Gather
+        Output: (PARTIAL avg(xparts.v)), (PARTIAL variance(xparts.v)), (PARTIAL sum(xparts.k)), (PARTIAL regr_count((xparts.i)::double precision, (xparts.k)::double precision))
+        Workers Planned: 2
+        ->  Partial Aggregate
+              Output: PARTIAL avg(xparts.v), PARTIAL variance(xparts.v), PARTIAL sum(xparts.k), PARTIAL regr_count((xparts.i)::double precision, (xparts.k)::double precision)
+              ->  Parallel Append
+                    ->  Parallel Seq Scan on public.xparts
+                          Output: xparts.v, xparts.k, xparts.i
+                    ->  Parallel Seq Scan on public.yparts
+                          Output: yparts.n, yparts.other, yparts.j
+avg	variance	sum	regr_count
+-1.6374925000000000	14.0790044167583333	9223372036854775808	3
+avg	variance	sum	regr_count
+-1.6374925000000000	14.0790044167583333	9223372036854775808	3
+avg	variance	sum	regr_count
+NULL	NULL	NULL	0

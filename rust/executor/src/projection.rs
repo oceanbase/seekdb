@@ -93,7 +93,7 @@ pub(super) fn scan_slots<T, I>(mut node: &crate::plan::PhysicalNode<T, I>) -> Op
                     }
                 }
             }
-            PhysicalNode::Scan { .. } => {
+            PhysicalNode::Scan { .. } | PhysicalNode::Append { .. } => {
                 let mut slots = selected?;
                 slots.sort_unstable();
                 slots.dedup();

@@ -660,6 +660,21 @@ pub enum PhysicalNode<T, I> {
 }
 
 impl<T, I> PhysicalNode<T, I> {
+    /// An Append arm can run directly on a worker snapshot if all of
+    /// its outputs are unmodified slots of a full scan.
+    pub fn forwarded_scan(&self) -> Option<(&T, Vec<usize>)> {
+        let Self::Projection { input, expressions: Projection::Expressions { items, .. } } = self else {
+            return None;
+        };
+        let Self::Scan { table, access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) } =
+            &**input else { return None };
+        let slots = items.iter().map(|item| match item {
+            ProjectionItem::Forward(slot) => Some(slot.0),
+            _ => None,
+        }).collect::<Option<_>>()?;
+        Some((table, slots))
+    }
+
     pub fn scan_slots(&self) -> Option<Vec<usize>> {
         crate::projection::scan_slots(self)
     }
