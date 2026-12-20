@@ -852,9 +852,9 @@ impl ReadCatalog for &Access<'_> {
     }
 
     fn tuple_index(
-        &mut self, table: &BindingId, filters: &[query::Predicate], order: &[u64],
+        &mut self, table: &BindingId, filters: &[query::Predicate], order: &[u64], bounded: bool,
     ) -> error::Result<Option<(Oid, executor::plan::TupleSearch)>> {
-        tuple::choose(self, table, filters, order)
+        tuple::choose(self, table, filters, order, bounded)
     }
 
     fn find_index<V>(

@@ -107,6 +107,7 @@ pub(super) fn choose(
     table: &BindingId,
     filter: &[Predicate],
     order: &[u64],
+    bounded: bool,
 ) -> error::Result<Option<(Oid, TupleSearch)>> {
     if table.is_virtual() || access.resolve(table)?.has_row_security() {
         return Ok(None);
@@ -123,10 +124,9 @@ pub(super) fn choose(
         let codec = relation.codec();
         for index in relation.indexes().iter().filter(|index| !index.partial) {
             let target = relation.index_target(index.oid)?;
-            // A filtered top-one order can stop the index immediately after
-            // finding the first qualifying heap row. Compact unique keys omit
-            // NULLs and cannot provide the full ordering.
-            if !filter.is_empty() {
+            // An ordered scan can stop after the requested prefix.
+            // Compact unique keys omit NULLs and cannot supply every row.
+            if bounded || !filter.is_empty() {
                 let matches = match target.encoding {
                     row_store::IndexEncoding::Signed => !target.unique && order == [target.column],
                     row_store::IndexEncoding::Tuple => target.parts.iter().take(order.len()).map(|part| {

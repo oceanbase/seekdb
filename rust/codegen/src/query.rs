@@ -108,7 +108,7 @@ pub trait PlanCatalog {
     fn require_base(&mut self, table: &Self::Table) -> Result<(), Self::Error>;
     fn fulltext(&mut self, table: &Self::Table) -> Result<Vec<FulltextIndex>, Self::Error>;
     fn tuple_index(
-        &mut self, table: &Self::Table, filter: &[query::Predicate], order: &[u64],
+        &mut self, table: &Self::Table, filter: &[query::Predicate], order: &[u64], bounded: bool,
     ) -> Result<Option<(Self::Index, executor::plan::TupleSearch)>, Self::Error>;
     fn index<V>(
         &mut self,
@@ -731,7 +731,7 @@ fn generate_block<'sql, C: PlanCatalog>(
                 spec.lock = Some(scan_lock(policy, &input.origin, &input.slots, 0)?);
             }
             let mut access = scan(
-                &mut spec, relation, &table, &mut input, catalog, parallel, limit.count == Some(1),
+                &mut spec, relation, &table, &mut input, catalog, parallel, limit,
             )?;
             if spec.lock.is_some() && matches!(access, AccessStrategy::Fulltext { .. }) {
                 return Err(Unsupported.into());
@@ -960,7 +960,7 @@ fn scan<C: PlanCatalog>(
     input: &mut ScanTable<C::Table>,
     catalog: &mut C,
     parallel: bool,
-    first: bool,
+    limit: optimizer::RowLimit,
 ) -> Result<AccessStrategy<C::Index>, C::Error> {
     let hint = source.index_hints.as_ref();
     if hint.is_some_and(|h| h.multiple) {
@@ -1038,13 +1038,14 @@ fn scan<C: PlanCatalog>(
             }
         }
     }
-    if hint.is_none() && !parallel && (spec.filter.is_empty() || first) && spec.lock.is_none()
+    if hint.is_none() && !parallel && (spec.filter.is_empty() || limit.count == Some(1)) && spec.lock.is_none()
         && !spec.distinct && spec.group_keys.is_empty() && spec.group_sets.is_empty()
         && spec.having.is_empty() && !spec.order.is_empty() && catalog.index_scans_enabled()
-        && spec.projection.iter().all(|item| matches!(
-            &item.expression, query::Expr::Column(query::ColumnRef::Column(var))
-                if var.column_type.sql_type.oid() != sql_types::Oid::XID
-        ))
+        && spec.projection.iter().enumerate().all(|(i, item)| {
+            matches!(&item.expression, query::Expr::Column(query::ColumnRef::Column(var))
+                if var.column_type.sql_type.oid() != sql_types::Oid::XID)
+                || (limit.count.is_some() && spec.final_outputs.contains(&i))
+        })
     {
         use query::{ColumnRef, Expr};
         let order = spec.order.iter().map(|key| {
@@ -1057,14 +1058,20 @@ fn scan<C: PlanCatalog>(
             Some(var.catalog_id()?.0)
         }).collect::<Option<Vec<_>>>();
         if let Some(order) = order {
-            if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter, &order)? {
-                spec.order.clear();
+            // A short prefix can justify ordered heap fetches even when
+            // the index does not cover all projected columns.
+            let bounded = if let Some(count) = limit.count {
+                let rows = catalog.estimated_rows(source)?.unwrap_or(1000.);
+                (limit.offset.saturating_add(count) as f32) < rows / 10.
+            } else { false };
+            if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter, &order, bounded)? {
+                spec.input_order = (0..order.len()).collect();
                 return Ok(AccessStrategy::Index { storage, value: executor::plan::IndexSearch::Tuple(key) });
             }
         }
     }
     if hint.is_none() && !spec.filter.is_empty() {
-        if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter, &[])? {
+        if let Some((storage, key)) = catalog.tuple_index(&input.handle, &spec.filter, &[], false)? {
             return Ok(AccessStrategy::Index { storage, value: executor::plan::IndexSearch::Tuple(key) });
         }
     }
