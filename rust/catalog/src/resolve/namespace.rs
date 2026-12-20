@@ -237,6 +237,13 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Ok(self.reader.require::<Class>(relation)?.reltype)
     }
 
+    pub fn temporary_type_dependency(self, schema: &str, oid: Oid) -> Result<bool> {
+        if temporary_schema(schema) || oid.is_builtin() { return Ok(false); }
+        let ty = self.reader.require::<TypeDefinition>(oid)?;
+        let namespace = self.reader.require::<Namespace>(ty.typnamespace)?;
+        Ok(temporary_schema(&namespace.nspname))
+    }
+
     pub fn composite_fields(self, oid: Oid) -> Result<Vec<(String, sql_types::SqlType)>> {
         Ok(self.composite_slots(oid)?.into_iter().flatten().collect())
     }

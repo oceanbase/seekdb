@@ -748,7 +748,7 @@ impl Session {
             let result = if utility {
                 self.sql_utility(owner, source.as_bytes(), def.volatility, control, pending).map(Some)
             } else {
-                self.function_query(access, source.as_bytes(), &names, &def.args, &def.result, Some((args, control)))
+                self.function_query(access, source.as_bytes(), &names, &def.args, &def.result, Some((args, control)), None)
             };
             self.block_depth.set(depth);
             return result?.ok_or_else(sql_error::invalid_row);
@@ -787,6 +787,17 @@ impl Session {
         }
         let resolver = access.resolver()?;
         let (source, names, def) = resolver.block_function(oid)?;
+        if matches!(def.body, query::FunctionBody::SqlQuery { .. }) && def.returns_set {
+            let probe = self.cancellation_probe();
+            let control = self.nested_control(access.owner.ok_or_else(sql_error::unsupported)?, &probe)?;
+            let mut rows = Vec::new();
+            self.block_depth.set(depth + 1);
+            let result = self.function_query(access, source.as_bytes(), &names, &def.args, &def.result,
+                Some((args, control)), Some(&mut rows));
+            self.block_depth.set(depth);
+            result?;
+            return Ok(rows);
+        }
         let query::FunctionBody::Block { outputs, .. } = &def.body else {
             return Err(sql_error::invalid_row());
         };

@@ -136,6 +136,7 @@ impl Session {
         &self, access: &crate::session::Access<'_>, source: &[u8], names: &[String],
         args: &[SqlType], result: &SqlType,
         call: Option<(&[values::ScalarValue], executor::ExecContext<'_>)>,
+        mut rows: Option<&mut Vec<Vec<values::ScalarValue>>>,
     ) -> error::Result<Option<values::ScalarValue>> {
         use binding::state::{Binder, Parameters};
         let mut parsed = crate::session::parse(source, self.compile_settings())?;
@@ -172,7 +173,18 @@ impl Session {
         let mut analyzed = crate::select::analyze_select(resolver, b"", query,
             crate::select::SelectPurpose::Execute(Parameters::Prepared(&params)), || Ok(access))?;
         let discard = result.oid() == Oid::VOID;
-        if !discard {
+        if result.is_composite() {
+            let fields = resolver.composite_fields(result.oid())?;
+            if fields.len() != analyzed.query.projection.len() {
+                return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
+                    format!("return type mismatch in function declared to return {}", resolver.format_type(result.oid(), None)?)).into());
+            }
+            let lookup = Binder::simple(resolver);
+            for (column, (_, ty)) in analyzed.query.projection.iter_mut().zip(fields) {
+                column.expression = binding::assignment_expression(&lookup, column.expression.clone(), ty.clone())?;
+                column.sql_type = Some(column.expression.try_return_type().unwrap_or(&ty).clone());
+            }
+        } else if !discard {
             let [column] = analyzed.query.projection.as_mut_slice() else {
                 return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
                     "return type mismatch in function declared to return a scalar").into());
@@ -189,7 +201,11 @@ impl Session {
         let mut value = values::ScalarValue::NULL;
         functions.evaluate(|eval| {
             plan.execute(parameters, access, control, eval, |mut batches| {
-                if discard {
+                if let Some(rows) = rows.as_deref_mut() {
+                    while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())? {
+                        rows.extend(batch);
+                    }
+                } else if discard {
                     // Even unused outputs can have effects on each input row.
                     while batches.next_batch(std::num::NonZeroUsize::new(64).unwrap())?.is_some() {}
                 } else if let Some(rows) = batches.next_batch(std::num::NonZeroUsize::MIN)? {
@@ -454,6 +470,7 @@ impl Session {
             version: std::num::NonZeroU64::MIN,
             columns,
         };
+        let messages = notices;
         let mut notices = Vec::new();
         let stack = || parser::StackBounds {
             low: 0,
@@ -607,6 +624,8 @@ impl Session {
         } else {
             None
         };
+        let row_query = !body.language_c && !body.plpgsql && !body.internal && !body.standard
+            && body.returns_set && result.is_composite();
         let query_body = !body.language_c && !body.plpgsql && !body.returns_set && result.builtin().is_some()
             && parser::parse(body.source, crate::statement::postgres_mode(self.compile_settings()),
                 parser::ParseMode::Sql, parser::StackBounds { low: 0, high: usize::MAX }).ok().is_some_and(|p| {
@@ -614,7 +633,7 @@ impl Session {
                         || p.root().as_query().is_some_and(|query| result.oid() == Oid::VOID || !query.sources().is_empty()
                         || query.projections().any(|item| item.node().contains_subquery()))
                 });
-        let value = if let Some(native) = native { native } else if query_body {
+        let value = if let Some(native) = native { native } else if query_body || row_query {
             let tx = ddl.storage().transaction();
             let access = crate::session::Access {
                 statement: None,
@@ -638,14 +657,14 @@ impl Session {
                             crate::select::ScanParameters::Describe)?;
                     }
                     crate::Statement::Select { .. } => {
-                        self.function_query(&access, body.source, &names, &args, &result, None)?;
+                        self.function_query(&access, body.source, &names, &args, &result, None, None)?;
                     }
                     _ => return Err(sql_error::unsupported()),
                 }
             } else {
-                self.function_query(&access, body.source, &names, &args, &result, None)?;
+                self.function_query(&access, body.source, &names, &args, &result, None, None)?;
             }
-            query::FunctionBody::SqlQuery { result: result.oid() }
+            query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new() }
         } else if block {
             query::FunctionBody::Block { result: result.oid(), outputs }
         } else {
@@ -723,7 +742,7 @@ impl Session {
             if !body.plpgsql && !body.standard && !body.returns_set && result.builtin().is_some()
                 && invokes_routine(&expr)
             {
-                query::FunctionBody::SqlQuery { result: result.oid() }
+                query::FunctionBody::SqlQuery { result: result.oid(), outputs: Vec::new() }
             } else {
                 query::FunctionBody::Expression(Box::new(expr))
             }
@@ -736,6 +755,12 @@ impl Session {
         if block && volatility != Volatility::Volatile && !parser::anonymous_block(body.source, stack())
             .is_some_and(|program| read_only_return(&program)) {
             return Err(sql_error::unsupported());
+        }
+        if result.is_composite() && resolver.temporary_type_dependency(name.schema, result.oid())? {
+            let mut note = super::super::Notice::new("NOTICE", SqlState::SUCCESSFUL_COMPLETION,
+                format!(r#"function "{}" will be effectively temporary"#, name.table));
+            note.detail = Some(format!("It depends on temporary type {}.", resolver.format_type(result.oid(), None)?));
+            messages.0.push(note);
         }
         ddl.create_function(
             name,

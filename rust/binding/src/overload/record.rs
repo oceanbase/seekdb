@@ -67,6 +67,11 @@ pub(crate) fn whole_row(
                 };
                 oid
             }
+            RangeTableEntry::Generator { function_source: true, argument, ordinality: false, .. }
+                if !table.null_extended && argument.sql_type().is_some_and(|ty| ty.is_composite()) =>
+            {
+                argument.sql_type().ok_or_else(sql_error::unsupported)?.oid()
+            }
             // A scalar table function is also a scalar when referenced by
             // its range name, independently of the output column's name.
             RangeTableEntry::Generator { function_source: true, argument, ordinality: false, .. }

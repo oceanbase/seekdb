@@ -187,7 +187,9 @@ impl Resolver<'_, '_> {
             }
         }
         // Named result types follow the relation's current live attributes.
-        if let query::FunctionBody::Block { result, outputs } = &mut body {
+        if let query::FunctionBody::Block { result, outputs }
+            | query::FunctionBody::SqlQuery { result, outputs } = &mut body
+        {
             if result.as_builtin().is_none() && p.proretset != 0 {
                 if !outputs.is_empty() { return Err(Error::InvalidCatalog); }
                 *outputs = self.composite_fields(*result)?.into_iter().map(|(name, ty)| (name, ty.oid())).collect();
@@ -196,8 +198,8 @@ impl Resolver<'_, '_> {
         }
         if (matches!(&body, query::FunctionBody::Block { outputs, .. } if
                 p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || !notices.is_empty()))
-            || matches!(&body, query::FunctionBody::SqlQuery { .. } if
-                p.prolang != Proc::SQL || p.proretset != 0 || !notices.is_empty())
+            || matches!(&body, query::FunctionBody::SqlQuery { outputs, .. } if
+                p.prolang != Proc::SQL || (p.proretset != 0) == outputs.is_empty() || !notices.is_empty())
             || matches!(&body, query::FunctionBody::Native { .. }) != (p.prolang == Proc::C)
             || matches!(&body, query::FunctionBody::Native { library, .. } if
                 library.is_empty() || Some(library) != p.probin.as_ref() || p.proretset != 0 || !notices.is_empty())

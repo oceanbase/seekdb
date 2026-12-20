@@ -84,8 +84,9 @@ pub struct SqlFunction {
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FunctionBody {
     Expression(Box<crate::Expr>),
-    /// Scalar LANGUAGE SQL with a FROM clause. Rebind prosrc on invocation.
-    SqlQuery { result: Oid },
+    /// Rebind prosrc on invocation. The live result layout follows the
+    /// named composite and is reconstructed from the caller's snapshot.
+    SqlQuery { result: Oid, #[serde(skip)] outputs: Vec<(String, Oid)> },
     /// A PostgreSQL V1 entry point. The link symbol is stored in prosrc.
     Native { result: Oid, library: String },
     /// The PL/pgSQL program in prosrc is parsed and bound at execution.
@@ -96,8 +97,8 @@ impl FunctionBody {
     pub fn sql_type(&self) -> Option<sql_types::SqlType> {
         match self {
             Self::Expression(expr) => expr.try_return_type().cloned(),
-            Self::SqlQuery { result } | Self::Native { result, .. } => result.as_builtin().map(Oid::sql_type),
-            Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type).or_else(|| SqlType::composite(*result)),
+            Self::Native { result, .. } => result.as_builtin().map(Oid::sql_type),
+            Self::SqlQuery { result, .. } | Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type).or_else(|| SqlType::composite(*result)),
         }
     }
 }
@@ -182,7 +183,7 @@ impl crate::Expr {
             if let Some(Implementation::Session(f)) = function.implementation() {
                 return f.output_fields().to_vec();
             }
-            if let Some(FunctionBody::Block { outputs, .. }) = sql.as_ref().map(|f| &f.body) {
+            if let Some(FunctionBody::Block { outputs, .. } | FunctionBody::SqlQuery { outputs, .. }) = sql.as_ref().map(|f| &f.body) {
                 return outputs.iter().map(|(name, ty)| (name.as_str(), *ty)).collect();
             }
         }
