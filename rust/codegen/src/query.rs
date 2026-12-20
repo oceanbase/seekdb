@@ -16,6 +16,7 @@
 
 mod product;
 mod set_cost;
+mod ordered_union;
 mod parallel;
 
 use query::{RelationRef, FulltextMatch, RelationIndex};
@@ -94,6 +95,10 @@ pub trait PlanCatalog {
         -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
         self.distinct_index(table, keys, required)
     }
+    /// A separate scan handle for each selected leaf, paired with an
+    /// ascending, NULLS LAST index on the requested expression if available.
+    fn ordered_leaves(&self, _table: &Self::Table, _key: &query::Expr)
+        -> Result<Vec<(Self::Table, Option<Self::Index>)>, Self::Error> { Ok(Vec::new()) }
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
         -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> { Ok(None) }
     fn sort_enabled(&self) -> bool { true }
@@ -1046,8 +1051,12 @@ fn generate_input<'sql, C: PlanCatalog>(
         )),
         LogicalPlan::Inline { .. } => {
             ordered_subquery(&mut node, &mut spec);
+            let order = ordered_union::request(&spec, &node);
             let mut parameters = Default::default();
             let mut child = input(node, &[], &[], catalog, &mut parameters)?;
+            if let Some(order) = order {
+                ordered_union::apply(&mut spec, &mut child, order, catalog)?;
+            }
             set_cost::merge_ordered_prefix(&mut spec, &mut child);
             let mut plan = lower::project_query(spec, Lowering::new(&child.slots), outer_node(child.source), limit)?;
             plan.parameter_types.extend(parameters);

@@ -398,7 +398,6 @@ impl<'tx> IndexReader for Access<'tx> {
         use scalar::Comparison;
         let BaseRead::Stored { table, reads, extended } = base else { return Err(sql_error::invalid_row()) };
         let leaf = index_leaf(table, reads)?;
-        let Probe::Secondary(index, encoding, id) = probe else { return Err(sql_error::invalid_row()) };
         let lower = (!key.bound.is_empty() && key.comparison != Comparison::Le).then_some(key.bound.as_slice());
         let upper = (!key.bound.is_empty() && key.comparison != Comparison::Ge).then_some(key.bound.as_slice());
         let need_cid = extended.as_ref().is_some_and(has_command);
@@ -421,6 +420,17 @@ impl<'tx> IndexReader for Access<'tx> {
             }
             Ok(values)
         };
+        if matches!(probe, Probe::Clustered) && key.bound.is_empty() {
+            let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
+            let mut cursor = scan(table, leaf, read, ScanBounds::Full)?;
+            return Ok(Box::new(std::iter::from_fn(move || {
+                cursor.advance_with_writer().transpose().map(|result| {
+                    let (row, writer) = result?;
+                    finish(row.into_values(), writer)
+                })
+            })));
+        }
+        let Probe::Secondary(index, encoding, id) = probe else { return Err(sql_error::invalid_row()) };
         if *encoding == IndexEncoding::Signed && !key.bound.is_empty() {
             let [value] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
             let codec = table.codec();

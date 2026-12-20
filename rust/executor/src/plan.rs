@@ -217,13 +217,14 @@ pub struct IndexNestedLoopJoin<T, I> {
     pub outer_slot: InputSlot,
 }
 
+#[derive(Clone)]
 pub enum Projection {
     Expressions { items: Vec<ProjectionItem>, memo_slots: usize },
     /// Keep the leading output columns, discarding hidden sort keys.
     Prefix(usize),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ProjectionItem {
     Forward(InputSlot),
     Constant(ScalarValue),

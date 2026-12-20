@@ -1,0 +1,73 @@
+QUERY PLAN
+Limit
+  ->  Merge Append
+        Sort Key: ((parts.a || parts.b))
+        ->  Index Scan using parts_ab on parts
+        ->  Index Scan using fragments_ab on fragments parts_1
+        ->  Index Scan using labels_pkey on labels
+        ->  Index Scan using extra_labels_pkey on extra_labels labels_1
+ab
+ab
+ab
+cd
+dc
+ef
+fe
+mn
+nm
+coalesce
+nm
+vw
+wv
+xy
+xy
+null
+QUERY PLAN
+Merge Append
+  Sort Key: parent_keys.id
+  ->  Index Scan using parent_keys_pkey on parent_keys
+  ->  Sort
+        Sort Key: parent_keys_1.id
+        ->  Seq Scan on more_keys parent_keys_1
+  ->  Index Scan using peer_keys_pkey on peer_keys
+coalesce
+-2
+1
+2
+3
+4
+4
+5
+6
+id
+1
+2
+3
+5
+id
+6
+5
+4
+id
+-2
+1
+1
+2
+3
+4
+4
+5
+5
+6
+coalesce
+
+aa
+ab
+cd
+ef
+mn
+vw
+xy
+中文
+null
+null

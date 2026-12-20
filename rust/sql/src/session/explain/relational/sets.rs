@@ -24,7 +24,7 @@ pub(in super::super) struct Labels {
 }
 
 enum Source {
-    Table(Range),
+    Table(Range, Vec<query::Expr>),
     Values(String),
     Function(String),
     Subquery { alias: String, child: Box<Labels> },
@@ -214,7 +214,7 @@ impl Labels {
                 }
                 let mut targets = children.first()?.targets.clone();
                 if let Some(first) = branches.iter().find(|b| b.execution != Pruned) {
-                    if matches!(children[0].source, Source::Table(_)) {
+                    if matches!(children[0].source, Source::Table(..)) {
                         for (target, item) in targets.iter_mut().zip(&first.query.projection) {
                             if !matches!(item.expression, query::Expr::Column(_)) {
                                 *target = format!("({target})");
@@ -268,7 +268,7 @@ impl Labels {
                         }
                     })
                     .collect::<Option<_>>()?;
-                (Source::Table(range), targets, filters)
+                (Source::Table(range, q.projection.iter().map(|t| t.expression.clone()).collect()), targets, filters)
             }
             [RangeTableEntry::Derived { query, .. }]
                 if query.options.values_list && q.filter.is_empty() =>
@@ -344,6 +344,54 @@ impl Labels {
         let mut lines = Vec::new();
         self.node(access, root, 0, &mut lines)?;
         Some(lines)
+    }
+
+    // The executor balances binary merges. Display their actual input scans
+    // together, retaining the namespace of each inheritance arm.
+    fn merge_inputs(
+        access: &Access<'_>, branches: &[Labels], node: &Node, depth: usize,
+        lines: &mut Vec<String>, names: &mut BTreeSet<String>,
+    ) -> Option<()> {
+        let [branch] = branches else {
+            let Node::MergeAppend { children, .. } = node else { return None };
+            let mid = branches.len() / 2;
+            Self::merge_inputs(access, &branches[..mid], &children[0], depth, lines, names)?;
+            return Self::merge_inputs(access, &branches[mid..], &children[1], depth, lines, names);
+        };
+        if let Source::Table(range, expressions) = &branch.source {
+            if let Node::MergeAppend { children, .. } = node {
+                for child in children.iter() {
+                    Self::merge_inputs(access, branches, child, depth, lines, names)?;
+                }
+                return Some(());
+            }
+            let mut scan = node;
+            while let Node::Projection { input, .. } | Node::Sort { input, .. } = scan {
+                scan = input;
+            }
+            if let Node::Scan { table, .. } = scan {
+                let binding = access.binding(table).ok()?;
+                let (slot, _) = binding.leaves().next()?;
+                if slot > 0 && binding.table.has_descendants() {
+                    let alias = sql_types::postgres::identifier::unique(&range.alias, names);
+                    let quoted = quote(alias.clone());
+                    let fields = binding.table.codec().columns().iter().map(|column| {
+                        let name = quote(String::from_utf8(column.name.clone()).ok()?);
+                        Some((column.id, format!("{quoted}.{name}")))
+                    }).collect::<Option<_>>()?;
+                    let resolver = access.resolver().ok()?;
+                    let targets = expressions.iter().map(|expr|
+                        resolver.write_term(&quoted, &fields, &[], expr).ok()
+                    ).collect::<Option<_>>()?;
+                    let leaf = Self {
+                        source: Source::Table(Range { alias, schema: range.schema.clone() }, Vec::new()),
+                        targets, verbose: branch.verbose, filters: branch.filters.clone(),
+                    };
+                    return leaf.node(access, node, depth, lines);
+                }
+            }
+        }
+        branch.node(access, node, depth, lines)
     }
 
     fn node(
@@ -497,7 +545,13 @@ impl Labels {
                             "{pad}  Sort Key: {}",
                             ordered::Labels::keys(&self.targets, keys)?
                         ));
-                        children.as_slice()
+                        let mut names = branches.iter().filter_map(|branch| match &branch.source {
+                            Source::Table(range, _) => Some(range.alias.clone()),
+                            _ => None,
+                        }).collect();
+                        let mid = branches.len() / 2;
+                        Self::merge_inputs(access, &branches[..mid], &children[0], depth + 1, lines, &mut names)?;
+                        return Self::merge_inputs(access, &branches[mid..], &children[1], depth + 1, lines, &mut names);
                     }
                     _ => return None,
                 };
@@ -550,7 +604,7 @@ impl Labels {
                 Some(())
             }
             Node::Filter { .. } | Node::Scan { .. } => {
-                let Source::Table(range) = &self.source else {
+                let Source::Table(range, _) = &self.source else {
                     return None;
                 };
                 let (scan, count) = match node {

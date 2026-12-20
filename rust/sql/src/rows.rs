@@ -817,6 +817,11 @@ impl ReadCatalog for &Access<'_> {
         tuple::ordered_index(self, table, keys, required, true)
     }
 
+    fn ordered_leaves(&self, table: &BindingId, key: &query::Expr)
+        -> error::Result<Vec<(BindingId, Option<Oid>)>> {
+        tuple::ordered_leaves(self, table, key)
+    }
+
     fn distinct_index(&self, table: &BindingId, keys: &[u64], required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
         tuple::ordered_index(self, table, keys, required, false)

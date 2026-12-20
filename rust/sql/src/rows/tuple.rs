@@ -170,6 +170,67 @@ pub(crate) fn text_equality(predicate: &Predicate) -> Option<(&Expr, ScalarValue
     Some((key, bound))
 }
 
+/// Keep the parent row shape for the executor, but compare index
+/// expressions in each leaf's own column namespace.
+pub(super) fn ordered_leaves(
+    access: &Access<'_>, table: &BindingId, expr: &Expr,
+) -> error::Result<Vec<(BindingId, Option<Oid>)>> {
+    if table.is_virtual() || access.settings.is_some_and(|(_, s)| !s.boolean(variables::Key::EnableIndexscan)) {
+        return Ok(Vec::new());
+    }
+    let relation = access.resolve(table)?;
+    if relation.has_row_security() || relation.is_partitioned() {
+        return Ok(Vec::new());
+    }
+    let expr = match text_key(expr) {
+        Some(key) => key,
+        None if expr.try_return_type().is_some_and(|ty| ty.is_signed_integer()) => expr,
+        _ => return Ok(Vec::new()),
+    };
+    let resolver = access.resolver()?;
+    let mut paths = Vec::new();
+    for (slot, leaf) in access.binding(table)?.leaves() {
+        let mut key = expr.clone();
+        let mut valid = true;
+        key.substitute_columns(&mut |mut var, levels| {
+            let Some(id) = var.catalog_id().filter(|_| levels == 0 && !var.generated) else {
+                valid = false;
+                return None;
+            };
+            let Ok(ids) = leaf.leaf_ids(&[id.0]).map(|v| v[0]) else {
+                valid = false;
+                return None;
+            };
+            var.identity = query::ColumnIdentity::Catalog(CatalogColumnId(ids));
+            Some(Expr::Column(ColumnRef::Column(var)))
+        });
+        if !valid { return Ok(Vec::new()); }
+        let mut path = None;
+        for index in leaf.indexes().iter().filter(|i| !i.partial) {
+            let target = leaf.index_target(index.oid)?;
+            let matches = match target.encoding {
+                row_store::IndexEncoding::Tuple => resolver.single_index_key_matches(index.oid, &key)?,
+                row_store::IndexEncoding::Signed => {
+                    matches!(&key, Expr::Column(ColumnRef::Column(v)) if v.catalog_id() == Some(CatalogColumnId(target.column)))
+                        && (!target.unique || leaf.codec().columns().iter().any(|c| c.id == target.column && c.not_null_for_read))
+                }
+                _ => false,
+            };
+            if matches {
+                path = Some(index.oid);
+                break;
+            }
+        }
+        paths.push((slot, path));
+    }
+    let mut bindings = access.bindings.borrow_mut();
+    Ok(paths.into_iter().map(|(slot, path)| {
+        let id = BindingId { version: table.version, source: super::ScanSource::Stored(bindings.len()) };
+        bindings.push(super::Binding { table: relation.clone(), selected: Some(vec![slot]) });
+        (id, path)
+    }).collect())
+}
+
 pub(super) fn choose(
     access: &Access<'_>,
     table: &BindingId,
