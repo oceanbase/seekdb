@@ -55,6 +55,7 @@ impl Probe {
 
 pub(super) struct Labels {
     key: String,
+    aggregate_keys: Vec<String>,
     order: Vec<String>,
 }
 impl Labels {
@@ -88,7 +89,12 @@ impl Labels {
             };
             order.push(label);
         }
-        Some(Self { key, order })
+        let aggregate_keys = q.projection.iter().filter_map(|item| {
+            let Expr::Aggregate(agg) = &item.expression else { return None };
+            let [arg] = agg.arguments.as_slice() else { return None };
+            term(arg)
+        }).collect();
+        Some(Self { key, aggregate_keys, order })
     }
 
     pub(super) fn render(
@@ -98,6 +104,9 @@ impl Labels {
         mut node: &Node,
         filters: &[String],
     ) -> Option<Vec<String>> {
+        if let Some(lines) = self.inherited(access, source, node) {
+            return Some(lines);
+        }
         let mut head = vec![];
         let mut result = String::from("Result");
         match node {
@@ -277,5 +286,68 @@ impl Labels {
         ]);
         head.extend(tail);
         Some(head)
+    }
+}
+
+impl Labels {
+    fn inherited(&self, access: &Access<'_>, source: &Range, mut node: &Node) -> Option<Vec<String>> {
+        use sql_types::postgres::identifier::unique;
+        let mut lines = Vec::new();
+        let mut tail = Vec::new();
+        if let Node::Distinct { input, .. } = node {
+            let Node::Sort { keys, input, .. } = &**input else { return None };
+            let labels = keys.iter().map(|k| format!("((InitPlan minmax_{}).col1)", k.slot.0 + 1))
+                .collect::<Vec<_>>();
+            lines.push("Unique".to_owned());
+            tail.extend(["  ->  Sort".into(), format!("        Sort Key: {}", labels.join(", ")),
+                "        ->  Result".into(), "              Replaces: MinMaxAggregate".into()]);
+            node = input;
+        } else {
+            lines.extend(["Result".into(), "  Replaces: MinMaxAggregate".into()]);
+        }
+        while let Node::Projection { input, .. } = node { node = input; }
+        let Node::ScalarApply { outer, probes } = node else { return None };
+        if !matches!(&**outer, Node::OneRow) || probes.len() != self.aggregate_keys.len() {
+            return None;
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for (i, (probe, key)) in probes.iter().zip(&self.aggregate_keys).enumerate() {
+            let Node::Limit { input, offset: 0, count: 1 } = &probe.input else { return None };
+            let Node::MergeAppend { keys, .. } = &**input else { return None };
+            let [sort] = keys.as_slice() else { return None };
+            let direction = if sort.descending { " DESC" } else { "" };
+            let parent = quote(unique(&source.alias, &mut names));
+            lines.extend([
+                format!("  InitPlan minmax_{}", i + 1),
+                "    ->  Limit".to_owned(),
+                "          ->  Merge Append".to_owned(),
+                format!("                Sort Key: {parent}.{key}{direction}"),
+            ]);
+            // The executor implements a multi-way merge as a balanced tree.
+            let mut pending = vec![&**input];
+            while let Some(child) = pending.pop() {
+                if let Node::MergeAppend { children, .. } = child {
+                    pending.push(&children[1]);
+                    pending.push(&children[0]);
+                    continue;
+                }
+                let Node::Scan { table, access: ScanAccess::Secondary {
+                    index, key: plan::IndexSearch::Endpoint(bounds),
+                } } = child else { return None };
+                let binding = access.binding(table).ok()?;
+                let (_, leaf) = binding.leaves().next()?;
+                let meta = leaf.indexes().iter().find(|i| i.oid == *index)?;
+                let index = quote(String::from_utf8(meta.name.clone()).ok()?);
+                let range = Range { alias: unique(&source.alias, &mut names), schema: source.schema.clone() };
+                let relation = range.relation(access, table, false)?;
+                let backward = if bounds.reverse ^ bounds.descending { " Backward" } else { "" };
+                lines.push(format!("                ->  Index Only Scan{backward} using {index} on {relation}"));
+                if !meta.partial {
+                    lines.push(format!("                      Index Cond: ({key} IS NOT NULL)"));
+                }
+            }
+        }
+        lines.extend(tail);
+        Some(lines)
     }
 }

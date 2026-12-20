@@ -195,7 +195,7 @@ pub(super) fn apply<C: PlanCatalog>(
 }
 
 // Balance the binary pull operators to keep their stack depth logarithmic.
-fn merge<T, I>(
+pub(super) fn merge<T, I>(
     mut nodes: Vec<Node<T, I>>,
     key: SortKey,
     layout: &Arc<sql_types::RowLayout>,

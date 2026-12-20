@@ -89,6 +89,13 @@ impl Default for JoinMethods {
     }
 }
 
+pub struct ExtremumPath<T, I> {
+    pub table: T,
+    pub index: I,
+    pub descending: bool,
+    pub nulls_first: bool,
+}
+
 pub struct ParallelScan {
     pub leader_end: Option<i64>,
     pub splits: Vec<i64>,
@@ -116,6 +123,8 @@ pub trait PlanCatalog {
         -> Result<Vec<(Self::Table, f32)>, Self::Error> { Ok(Vec::new()) }
     /// A separate scan handle for each selected leaf, paired with an
     /// ascending, NULLS LAST index on the requested expression if available.
+    fn extremum_leaves(&self, _table: &Self::Table, _column: u64)
+        -> Result<Vec<ExtremumPath<Self::Table, Self::Index>>, Self::Error> { Ok(Vec::new()) }
     fn ordered_leaves(&self, _table: &Self::Table, _key: &query::Expr)
         -> Result<Vec<(Self::Table, Option<Self::Index>)>, Self::Error> { Ok(Vec::new()) }
     fn parameter_index(&self, _table: &Self::Table, _key: &query::Expr)
@@ -1057,6 +1066,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                         let plan = extrema::first_row(spec, input.handle, value)?;
                         return Ok((plan, ColumnOrigins::SingleTable(input.origin)));
                     }
+                }
+                if let Some(plan) = extrema::inherited(&mut spec, &input, catalog)? {
+                    return Ok((plan, ColumnOrigins::SingleTable(input.origin)));
                 }
                 if let Some(access) = extrema::choose(&spec, &input, catalog)? {
                     let plan = extrema::project(spec, PhysicalNode::Scan { table: input.handle, access }, catalog.hash_aggregation_enabled())?;

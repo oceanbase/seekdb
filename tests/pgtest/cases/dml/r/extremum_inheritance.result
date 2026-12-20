@@ -1,0 +1,69 @@
+min	max
+NULL	NULL
+QUERY PLAN
+Result
+  Replaces: MinMaxAggregate
+  InitPlan minmax_1
+    ->  Limit
+          ->  Merge Append
+                Sort Key: base_values.k
+                ->  Index Only Scan using base_key on base_values base_values_1
+                      Index Cond: (k IS NOT NULL)
+                ->  Index Only Scan using asc_key on ascending_values base_values_2
+                      Index Cond: (k IS NOT NULL)
+                ->  Index Only Scan Backward using rev_key on reversed_values base_values_3
+                      Index Cond: (k IS NOT NULL)
+                ->  Index Only Scan using filter_key on filtered_values base_values_4
+  InitPlan minmax_2
+    ->  Limit
+          ->  Merge Append
+                Sort Key: base_values_5.k DESC
+                ->  Index Only Scan Backward using base_key on base_values base_values_6
+                      Index Cond: (k IS NOT NULL)
+                ->  Index Only Scan Backward using asc_key on ascending_values base_values_7
+                      Index Cond: (k IS NOT NULL)
+                ->  Index Only Scan using rev_key on reversed_values base_values_8
+                      Index Cond: (k IS NOT NULL)
+                ->  Index Only Scan Backward using filter_key on filtered_values base_values_9
+min	max
+-9223372036854775808	9223372036854775807
+QUERY PLAN
+Unique
+  InitPlan minmax_1
+    ->  Limit
+          ->  Merge Append
+                Sort Key: base_values.k
+                ->  Index Only Scan using base_key on base_values base_values_1
+                      Index Cond: (k IS NOT NULL)
+                ->  Index Only Scan using asc_key on ascending_values base_values_2
+                      Index Cond: (k IS NOT NULL)
+                ->  Index Only Scan Backward using rev_key on reversed_values base_values_3
+                      Index Cond: (k IS NOT NULL)
+                ->  Index Only Scan using filter_key on filtered_values base_values_4
+  InitPlan minmax_2
+    ->  Limit
+          ->  Merge Append
+                Sort Key: base_values_5.k DESC
+                ->  Index Only Scan Backward using base_key on base_values base_values_6
+                      Index Cond: (k IS NOT NULL)
+                ->  Index Only Scan Backward using asc_key on ascending_values base_values_7
+                      Index Cond: (k IS NOT NULL)
+                ->  Index Only Scan using rev_key on reversed_values base_values_8
+                      Index Cond: (k IS NOT NULL)
+                ->  Index Only Scan Backward using filter_key on filtered_values base_values_9
+  ->  Sort
+        Sort Key: ((InitPlan minmax_1).col1), ((InitPlan minmax_2).col1)
+        ->  Result
+              Replaces: MinMaxAggregate
+min	max
+11	18
+min	max
+11	12
+min	max
+-3	10
+min	max
+-33	20
+min	max
+-3	20
+min	max
+-3	10

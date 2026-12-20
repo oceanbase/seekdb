@@ -148,6 +148,8 @@ pub(crate) trait ReadCatalog {
     }
     fn aggregation_partitions(&self, _table: &Self::Table)
         -> error::Result<Vec<(Self::Table, f32)>> { Ok(Vec::new()) }
+    fn extremum_leaves(&self, _table: &Self::Table, _column: u64)
+        -> error::Result<Vec<codegen::ExtremumPath<Self::Table, Self::Index>>> { Ok(Vec::new()) }
     fn ordered_leaves(&self, _table: &Self::Table, _key: &query::Expr)
         -> error::Result<Vec<(Self::Table, Option<Self::Index>)>> { Ok(Vec::new()) }
     fn parameter_index(&self, _table: &Self::Table, _key: &query::Expr)
@@ -1139,6 +1141,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     fn aggregation_partitions(&self, table: &Self::Table)
         -> error::Result<Vec<(Self::Table, f32)>> {
         self.catalog.aggregation_partitions(table)
+    }
+
+    fn extremum_leaves(&self, table: &Self::Table, column: u64)
+        -> error::Result<Vec<codegen::ExtremumPath<Self::Table, Self::Index>>> {
+        self.catalog.extremum_leaves(table, column)
     }
 
     fn ordered_leaves(&self, table: &Self::Table, key: &query::Expr)

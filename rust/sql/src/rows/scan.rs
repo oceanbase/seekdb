@@ -427,7 +427,9 @@ impl<'tx> IndexReader for Access<'tx> {
         -> error::Result<Option<i64>> {
         let Probe::Secondary(index, encoding, _) = probe else { return Err(sql_error::invalid_row()) };
         Ok(row_store::signed_endpoint(index, *encoding, &bounds.prefix,
-            bounds.lower, bounds.upper, bounds.reverse)?)
+            bounds.lower, bounds.upper, bounds.reverse, row_store::KeyOrder {
+                descending: bounds.descending, nulls_first: bounds.nulls_first,
+            })?)
     }
 
     fn tuple_rows<'a>(

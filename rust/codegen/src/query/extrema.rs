@@ -54,7 +54,11 @@ fn extremum(spec: &ProjectionSpec<'_>) -> Option<(u64, bool)> {
     {
         return None;
     }
-    let Expr::Aggregate(agg) = &target.expression else {
+    target_key(spec, &target.expression)
+}
+
+fn target_key(spec: &ProjectionSpec<'_>, expr: &Expr) -> Option<(u64, bool)> {
+    let Expr::Aggregate(agg) = expr else {
         return None;
     };
     if agg.filter.is_some() || !agg.order.is_empty() {
@@ -78,11 +82,75 @@ fn extremum(spec: &ProjectionSpec<'_>) -> Option<(u64, bool)> {
     Some((id, reverse))
 }
 
+/// Each extremum owns a separate scalar probe. A global Limit above
+/// the ordered leaf streams selects the best non-NULL candidate, including
+/// when some (or all) of the selected leaves are empty.
+pub(super) fn inherited<'sql, C: PlanCatalog>(
+    spec: &mut ProjectionSpec<'sql>, input: &ScanTable<C::Table>, catalog: &C,
+) -> Result<Option<super::LoweredQuery<'sql, C::Table, C::Index>>, C::Error> {
+    use executor::plan::{PhysicalNode as Node, ScalarProbe, ProbeKind, SortKey};
+    use sql_types::{ColumnDesc, RowLayout};
+    if !input.ordinary || !catalog.index_scans_enabled() || !spec.filter.is_empty()
+        || !spec.group_keys.is_empty() || !spec.group_sets.is_empty() || !spec.having.is_empty()
+        || spec.distinct_on != 0 || spec.lock.is_some() || spec.requested_order != 0
+        || spec.projection.is_empty() {
+        return Ok(None);
+    }
+    let mut probes = Vec::new();
+    let mut replacements = Vec::new();
+    for item in &spec.projection {
+        let Some((id, reverse)) = target_key(spec, &item.expression) else { return Ok(None) };
+        let Some(ty) = item.sql_type.clone() else { return Ok(None) };
+        let paths = catalog.extremum_leaves(&input.handle, id)?;
+        if paths.len() < 2 { return Ok(None); }
+        let leaves = paths.into_iter().map(|path| {
+            let bounds = IndexEndpoint {
+                prefix: vec![], lower: i64::MIN, upper: i64::MAX, parameter: None, reverse,
+                descending: path.descending, nulls_first: path.nulls_first,
+            };
+            Node::Scan {
+                table: path.table,
+                access: ScanAccess::Secondary { index: path.index, key: IndexSearch::Endpoint(bounds) },
+            }
+        }).collect();
+        let key = SortKey {
+            comparison: sql_types::query::SortComparison::Default, slot: scalar::InputSlot(0),
+            descending: reverse, nulls_first: false,
+        };
+        let layout = std::sync::Arc::new(RowLayout::new(vec![ColumnDesc::new(ty.clone(), true)]));
+        let merge = super::ordered_union::merge(leaves, key, &layout);
+        replacements.push(Expr::Subquery {
+            index: probes.len(), width: 1, return_type: Some(ty), nullable: true,
+            display_width: Default::default(), kind: query::SubqueryKind::Scalar,
+        });
+        probes.push(ScalarProbe {
+            input: Node::Limit { input: Box::new(merge), count: 1, offset: 0 },
+            kind: ProbeKind::Scalar, independent: true,
+        });
+    }
+    let mut spec = std::mem::take(spec);
+    let lower = super::Lowering::new(&[]).with_scalars(probes.len());
+    let root = Node::ScalarApply { outer: Box::new(Node::OneRow), probes };
+    let mut originals = Vec::new();
+    for (target, replacement) in spec.projection.iter_mut().zip(replacements) {
+        for key in &mut spec.order {
+            if key.expression == target.expression { key.expression = replacement.clone(); }
+        }
+        originals.push(std::mem::replace(&mut target.expression, replacement));
+    }
+    spec.hash_distinct = false;
+    let mut plan = super::lower::project_query(spec, lower, root, Default::default())?;
+    for (item, expr) in plan.output_columns.iter_mut().zip(originals) {
+        item.expression = expr;
+    }
+    Ok(Some(plan))
+}
+
 fn bounds(spec: &ProjectionSpec<'_>) -> Option<(Vec<u64>, IndexEndpoint)> {
     let (id, reverse) = extremum(spec)?;
     let mut keys = vec![];
     let mut endpoint = IndexEndpoint {
-        lower: i64::MIN, upper: i64::MAX, prefix: vec![], parameter: None, reverse,
+        lower: i64::MIN, upper: i64::MAX, prefix: vec![], parameter: None, reverse, descending: false, nulls_first: false,
     };
     for p in &spec.filter {
         let Predicate::Compare {
@@ -142,6 +210,7 @@ pub(super) fn correlated<'sql, C: PlanCatalog>(
         let Node::Scan { table, .. } = *std::mem::replace(input, Box::new(Node::OneRow)) else { unreachable!() };
         let bounds = IndexEndpoint {
             prefix: vec![], lower: i64::MIN, upper: i64::MAX, reverse, parameter: Some((slot, op)),
+            descending: false, nulls_first: false,
         };
         Node::Scan { table, access: ScanAccess::Secondary { index: path.storage, key: IndexSearch::Endpoint(bounds) } }
     } else if op == Comparison::Eq {

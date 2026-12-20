@@ -106,6 +106,7 @@ pub fn signed_partition<R: RowRead>(read: &R, lower: i64, upper: i64) -> Result<
 /// columns instead start with a marker (0 for values, 1 for NULL).
 pub fn signed_endpoint<R: RowRead>(
     read: &R, encoding: IndexEncoding, prefix: &[i64], lower: i64, upper: i64, reverse: bool,
+    order: row_format::KeyOrder,
 ) -> Result<Option<i64>, Error> {
     use std::ops::Bound::Excluded;
     if lower > upper { return Ok(None); }
@@ -114,10 +115,14 @@ pub fn signed_endpoint<R: RowRead>(
         IndexEncoding::Signed if prefix.is_empty() => {}
         IndexEncoding::Tuple => {
             for &n in prefix { row_format::append_key(&mut start, &ScalarValue::bigint(n))?; }
-            start.push(0);
+            start.push(u8::from(order.nulls_first));
         }
         _ => return Err(Error::InvalidRow),
     }
+    // DESC complements the value bytes, independently of the NULL
+    // marker. Complementing a signed integer commutes with sign-bit bias.
+    let (lower, upper) = if order.descending { (!upper, !lower) } else { (lower, upper) };
+    let reverse = reverse ^ order.descending;
     let offset = start.len();
     let mut end = start.clone();
     start.extend_from_slice(&key(lower));
@@ -136,7 +141,8 @@ pub fn signed_endpoint<R: RowRead>(
         .map_err(Error::Engine)?;
     let Some(item) = rows.next() else { return Ok(None) };
     let (bytes, _) = item.map_err(Error::Engine)?;
-    LocatorBitmap::locator(bytes.get(offset..).ok_or(Error::InvalidRow)?).map(Some)
+    let n = LocatorBitmap::locator(bytes.get(offset..).ok_or(Error::InvalidRow)?)?;
+    Ok(Some(if order.descending { !n } else { n }))
 }
 
 pub fn lookup<R: RowRead>(

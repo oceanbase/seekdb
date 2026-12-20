@@ -72,6 +72,8 @@ pub struct TupleSearch {
 #[derive(Clone)]
 pub struct IndexEndpoint {
     pub parameter: Option<(scalar::InputSlot, scalar::Comparison)>,
+    pub descending: bool,
+    pub nulls_first: bool,
     pub prefix: Vec<i64>,
     pub lower: i64,
     pub upper: i64,

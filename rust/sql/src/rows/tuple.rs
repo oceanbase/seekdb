@@ -177,6 +177,51 @@ pub(crate) fn text_equality(predicate: &Predicate) -> Option<(&Expr, ScalarValue
     Some((key, bound))
 }
 
+/// MIN/MAX ignores NULLs. An index omitting exactly those entries
+/// covers the aggregate even though it cannot cover a general scan.
+pub(super) fn extremum_leaves(
+    access: &Access<'_>, table: &BindingId, column: u64,
+) -> error::Result<Vec<codegen::ExtremumPath<BindingId, Oid>>> {
+    use row_store::{IndexEncoding, KeyOrder, KeyPart};
+    if table.is_virtual() || access.settings.is_some_and(|(_, s)|
+        !s.boolean(variables::Key::EnableIndexscan) || !s.boolean(variables::Key::EnableIndexonlyscan)) {
+        return Ok(Vec::new());
+    }
+    let relation = access.resolve(table)?;
+    if !relation.has_descendants() || relation.has_row_security() { return Ok(Vec::new()); }
+    let resolver = access.resolver()?;
+    let mut paths = Vec::new();
+    for (slot, leaf) in access.binding(table)?.leaves() {
+        let id = leaf.leaf_ids(&[column])?[0];
+        let mut best = None;
+        for index in leaf.indexes() {
+            let target = leaf.index_target(index.oid)?;
+            let order = match (target.encoding, target.parts.as_slice()) {
+                (IndexEncoding::Signed, []) if target.column == id => KeyOrder::default(),
+                (IndexEncoding::Tuple, [KeyPart::Column(pos, order)])
+                    if leaf.codec().columns().get(*pos).is_some_and(|c| c.id == id) => *order,
+                _ => continue,
+            };
+            if index.partial {
+                let Some(Expr::Predicate(test)) = resolver.index_predicate(index.oid)? else { continue };
+                let Predicate::NullTest { operand: Expr::Column(ColumnRef::Column(v)), negated: true } = *test
+                    else { continue };
+                if v.catalog_id() != Some(CatalogColumnId(id)) { continue; }
+            }
+            best = Some((index.oid, order));
+            break;
+        }
+        let Some((index, order)) = best else { return Ok(Vec::new()) };
+        paths.push((slot, index, order));
+    }
+    let mut bindings = access.bindings.borrow_mut();
+    Ok(paths.into_iter().map(|(slot, index, order)| {
+        let id = BindingId { version: table.version, source: super::ScanSource::Stored(bindings.len()) };
+        bindings.push(super::Binding { table: relation.clone(), selected: Some(vec![slot]) });
+        codegen::ExtremumPath { table: id, index, descending: order.descending, nulls_first: order.nulls_first }
+    }).collect())
+}
+
 /// Keep the parent row shape for the executor, but compare index
 /// expressions in each leaf's own column namespace.
 pub(super) fn ordered_leaves(

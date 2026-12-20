@@ -855,6 +855,11 @@ impl ReadCatalog for &Access<'_> {
         }).collect())
     }
 
+    fn extremum_leaves(&self, table: &BindingId, column: u64)
+        -> error::Result<Vec<codegen::ExtremumPath<BindingId, Oid>>> {
+        tuple::extremum_leaves(self, table, column)
+    }
+
     fn ordered_leaves(&self, table: &BindingId, key: &query::Expr)
         -> error::Result<Vec<(BindingId, Option<Oid>)>> {
         tuple::ordered_leaves(self, table, key)
