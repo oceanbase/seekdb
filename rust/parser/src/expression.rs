@@ -513,10 +513,10 @@ impl Node {
         (call.kind == Kind::ArrayConstructor).then(|| call_arguments(call))
     }
 
-    pub fn array_comparison(&self) -> Option<(&str, bool, &[Node])> {
+    pub fn array_comparison(&self) -> Option<(&str, bool, usize, &[Node])> {
         let call = self.unparenthesized();
         (call.kind == Kind::ArrayComparison)
-            .then(|| (call.text.as_str(), call.value != 0, call_arguments(call)))
+            .then(|| (call.text.as_str(), call.value & 1 != 0, (call.value >> 1) as usize, call_arguments(call)))
     }
 
     pub fn array_membership_operands(&self) -> Option<&[Node]> {

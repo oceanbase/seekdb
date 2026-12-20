@@ -517,8 +517,8 @@ impl<'a> Lowering<'a> {
                 let mut types = procedure.argument_types(operands);
                 types[1] = if let Some(element) = declaration.enum_element() {
                     element.clone()
-                } else if declaration.builtin() == Some(Oid::TEXT_ARRAY) {
-                    Oid::TEXT.sql_type()
+                } else if let Some(element) = declaration.base_type().oid().array_element() {
+                    element.sql_type()
                 } else {
                     return Err(LoweringError::Unsupported);
                 };

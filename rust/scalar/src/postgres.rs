@@ -54,46 +54,6 @@ pub fn diagnostic_value(value: &ScalarValue, source: Oid) -> Result<String, Erro
     Ok(result)
 }
 
-pub(super) fn like_pattern(pattern: &ScalarValue, escape: &ScalarValue) -> Result<String, Error> {
-    let (Some(pattern), Some(escape)) = (pattern.as_bytes()?, escape.as_bytes()?) else {
-        return Err(Error::TypeMismatch);
-    };
-    let mut escape = std::str::from_utf8(escape)
-        .map_err(|_| Error::InvalidText)?
-        .chars();
-    let marker = escape.next();
-    let invalid = || {
-        Error::Function(Box::new(sql_error::Diagnostic::error(
-            sql_error::SqlState::INVALID_ESCAPE_SEQUENCE,
-            "invalid escape sequence",
-        )))
-    };
-    if escape.next().is_some() {
-        return Err(invalid());
-    }
-    let mut chars = std::str::from_utf8(pattern)
-        .map_err(|_| Error::InvalidText)?
-        .chars();
-    let mut out = String::from(r"\A");
-    while let Some(c) = chars.next() {
-        let literal = match c {
-            c if Some(c) == marker => chars.next().ok_or_else(invalid)?,
-            '%' => {
-                out.push_str(".*");
-                continue;
-            }
-            '_' => {
-                out.push('.');
-                continue;
-            }
-            c => c,
-        };
-        out.push_str(&regex::escape(literal.encode_utf8(&mut [0; 4])));
-    }
-    out.push_str(r"\z");
-    Ok(out)
-}
-
 pub fn text_array(elements: Vec<Option<String>>) -> ScalarValue {
     text(Array::vector(1, elements).to_string())
 }

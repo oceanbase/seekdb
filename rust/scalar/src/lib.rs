@@ -1339,7 +1339,7 @@ impl PhysicalExpr {
             PhysicalExprKind::Like { input, pattern, escape, cache, insensitive } => {
                 let (input, pattern, escape) = (child(input)?, child(pattern)?, child(escape)?);
                 if pattern.is_null() || escape.is_null() { return Ok(ScalarValue::NULL); }
-                let pattern = postgres::like_pattern(&pattern, &escape)?;
+                let pattern = sql_function::like_pattern(&pattern, &escape)?;
                 let Some(input) = input.as_bytes()? else { return Ok(ScalarValue::NULL) };
                 let input = std::str::from_utf8(input).map_err(|_| Error::InvalidText)?;
                 let compiled;
@@ -1356,6 +1356,7 @@ impl PhysicalExpr {
             PhysicalExprKind::ArrayComparison { input, array, function, all } => {
                 let mut arguments = [child(input)?, ScalarValue::NULL];
                 let enum_type = array.result_type().enum_element();
+                let element_type = array.result_type().base_type().oid().array_element();
                 let array = child(array)?;
                 let Some(bytes) = array.as_bytes()? else { return Ok(ScalarValue::NULL) };
                 let literal = std::str::from_utf8(bytes).map_err(|_| Error::InvalidText)?;
@@ -1365,7 +1366,10 @@ impl PhysicalExpr {
                     context.check_iteration(index)?;
                     arguments[1] = match (enum_type, element) {
                         (_, None) => ScalarValue::NULL,
-                        (None, Some(text)) => postgres::text(text),
+                        (None, Some(text)) => match element_type.ok_or(Error::InvalidProgram)? {
+                            Oid::TEXT => postgres::text(text),
+                            ty => postgres::input(text, ty, -1)?,
+                        },
                         (Some(ty), Some(id)) => ScalarValue::named_enum(ty,
                             Oid(id.parse().map_err(|_| Error::InvalidText)?))?,
                     };

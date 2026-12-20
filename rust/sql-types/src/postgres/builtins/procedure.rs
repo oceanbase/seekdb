@@ -783,6 +783,10 @@ macro_rules! builtin_procedures {
             // Operators on arrays, bit strings, and regular expressions
             NAMEREGEXEQ = 79: nameregexeq(NAME, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: false, negate: false }, operator 639 "~";
             NAMEREGEXNE = 1252: nameregexne(NAME, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: false, negate: true }, operator 640 "!~";
+            TEXTLIKE = 850: textlike(TEXT, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(text_like), operator 1209 "~~";
+            TEXTNLIKE = 851: textnlike(TEXT, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(text_like), operator 1210 "!~~";
+            TEXTICLIKE = 1633: texticlike(TEXT, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(text_like), operator 1627 "~~*";
+            TEXTICNLIKE = 1634: texticnlike(TEXT, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(text_like), operator 1628 "!~~*";
             TEXTREGEXEQ = 1254: textregexeq(TEXT, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: false, negate: false }, operator 641 "~";
             TEXTREGEXNE = 1256: textregexne(TEXT, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: false, negate: true }, operator 642 "!~";
             BPCHARREGEXEQ = 1658: bpcharregexeq(BPCHAR, TEXT) -> BOOL, null Strict, Immutable, Propagate, scalar(regex), implementation Implementation::Regex { insensitive: false, negate: false }, operator 1055 "~";

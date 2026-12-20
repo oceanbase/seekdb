@@ -59,7 +59,7 @@ pub(crate) enum OperandInput<'sql> {
     StatementTimestamp { keyword: bool, explicit_precision: bool, utc: bool, with_zone: bool, precision: sql_types::FractionalSecondsPrecision },
     Array(query::Function, Box<[Self]>),
     Subscript(&'sql Node, &'sql [Node], Box<[Self]>),
-    ArrayComparison(&'sql str, bool, Box<[Self]>),
+    ArrayComparison(&'sql str, bool, usize, Box<[Self]>),
     ArraySubquery(Box<Self>),
     MinMax(bool, Box<[Self]>),
     Coalesce(Box<[Self]>, &'sql [Node]),
@@ -139,8 +139,8 @@ impl<'sql> OperandInput<'sql> {
                     elements.iter().map(read).collect::<Option<_>>()?,
                 ));
             }
-            if let Some((op, all, [value, array])) = node.array_comparison() {
-                return Some(Self::ArrayComparison(op, all, Box::new([read(value)?, read(array)?])));
+            if let Some((op, all, pos, [value, array])) = node.array_comparison() {
+                return Some(Self::ArrayComparison(op, all, pos, Box::new([read(value)?, read(array)?])));
             }
             if let Some([value, array]) = node.array_membership_operands() {
                 return Some(Self::Array(
@@ -389,7 +389,7 @@ impl<'sql> OperandInput<'sql> {
             Self::Column(_) | Self::InsertedColumn(_) | Self::MatchAgainst(..)
             | Self::ElasticMatch { .. } | Self::MatchScore => true,
             Self::BinaryOperator { operands, .. } => operands.iter().any(Self::references_column),
-            Self::ArrayComparison(_, _, operands) | Self::Array(_, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
+            Self::ArrayComparison(_, _, _, operands) | Self::Array(_, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
             | Self::Coalesce(operands, _) | Self::NullIf(operands) => operands.iter().any(Self::references_column),
             Self::Record(values) => values.iter().any(Self::references_column),
             Self::StatementTimestamp { .. } | Self::Temporal(..) => false,
@@ -696,7 +696,7 @@ impl<'sql> OperandInput<'sql> {
                     return_type: SqlType::varchar(width, collation),
                 }
             }
-            Self::ArrayComparison(_, _, operands) | Self::Array(_, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
+            Self::ArrayComparison(_, _, _, operands) | Self::Array(_, operands) | Self::Subscript(_, _, operands) | Self::MinMax(_, operands)
             | Self::Coalesce(operands, _) | Self::NullIf(operands) => {
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
                 let mut values = Vec::with_capacity(operands.len());
@@ -711,8 +711,9 @@ impl<'sql> OperandInput<'sql> {
                     Self::Array(query::Function::ArrayConstructor, _) => {
                         return crate::overload::array_constructor(catalog, values).map(Some);
                     }
-                    Self::ArrayComparison(op, all, _) => {
-                        return crate::overload::array_comparison(catalog, op, *all, values).map(Some);
+                    Self::ArrayComparison(op, all, pos, _) => {
+                        return crate::overload::array_comparison(catalog, op, *all, values)
+                            .map_err(|err| crate::diagnostic::locate(err, Some(*pos))).map(Some);
                     }
                     Self::Subscript(base, axes, _) => {
                         return crate::subscript::read(catalog, base, axes, values).map(Some);

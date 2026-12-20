@@ -712,9 +712,8 @@ impl<C: Catalog> Context<'_, C> {
                     }
                 } else if input.sql_type().map(|ty| ty.base_type().oid()) != proc.args.first().copied()
                     || result.oid() != Oid::BOOL || procedure.operator.is_none()
-                    || array.sql_type().map(|ty| ty.oid()) != Some(Oid::TEXT_ARRAY)
-                    || !matches!(Function::Procedure(procedure).implementation(),
-                        Some(sql_types::postgres::routines::Implementation::Regex { .. }))
+                    || proc.result != Oid::BOOL || proc.args.len() != 2
+                    || array.sql_type().and_then(|ty| ty.base_type().oid().array_element()) != Some(proc.args[1])
                 {
                     return Err(Error::InvalidDefinition);
                 }

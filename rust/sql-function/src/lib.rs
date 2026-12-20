@@ -52,5 +52,6 @@ mod tests;
 pub type SetRows = Box<dyn Iterator<Item = Result<Vec<values::ScalarValue>, FunctionError>>>;
 pub use builtins::numeric::numeric_series;
 pub use builtins::timestamp_ops::timestamp_series;
+pub use builtins::like::like_pattern;
 pub use builtins::regexp::{regexp_matches, regexp_prefix, regexp_split};
 pub use builtins::extended::{interval, make_interval, regexp_replace, replace_native_text};

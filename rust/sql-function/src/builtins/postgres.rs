@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! PostgreSQL session services and polymorphic scalar procedures.
-use super::cast::{append_output, postgres_text as render, text};
+use super::cast::{append_output, text};
 use crate::{FunctionCall, FunctionError as Error};
 use sql_types::{
     postgres::{

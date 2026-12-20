@@ -1181,26 +1181,26 @@ pub(crate) fn array_comparison(
             "op ANY/ALL (array) requires array on right side"))?;
     // Resolve the scalar operator once, retaining its coercion of the left operand.
     let mut probe = call(Function::Cast, vec![Expr::Null], element.sql_type())?;
-    if all && symbol == "<>" {
-        // For strict equality, x <> ALL(a) is NOT (x = ANY(a)), including
-        // empty arrays and unknown results caused by null elements.
+    if all && symbol == "<>" && matches!(element, Oid::TEXT | Oid::UUID | Oid::INT2 | Oid::INT4 | Oid::INT8)
+        && input(&left).is_none_or(|oid| oid == element) {
+        // Preserve the hashed membership path for exact comparisons.
         let mut value = left;
         comparison(catalog, sql_types::postgres::Comparison::Ne, &mut value, &mut probe)?;
-        if !matches!(element, Oid::TEXT | Oid::UUID | Oid::INT2 | Oid::INT4 | Oid::INT8)
-            || probe.sql_type().map(|ty| ty.oid()) != Some(element) {
-            return Err(sql_error::unsupported());
-        }
         let member = call(Function::ArrayMember, vec![array, value], Oid::BOOL.sql_type())?;
         return Ok(Expr::Predicate(Box::new(query::Predicate::Not(member))));
     }
-    let Expr::Call { function: Function::Procedure(procedure), operands, .. } =
-        operator(catalog, symbol, left, probe)? else { return Err(sql_error::unsupported()) };
+    let operation = operator(catalog, symbol, left, probe)?;
+    if operation.sql_type().is_none_or(|t| t.oid() != Oid::BOOL) {
+        return Err(Diagnostic::error(SqlState::WRONG_OBJECT_TYPE,
+            "op ANY/ALL (array) requires operator to yield boolean").into());
+    }
+    let Expr::Call { function: Function::Procedure(procedure), operands, .. } = operation
+        else { return Err(sql_error::unsupported()) };
     let [left, pattern] = <[_; 2]>::try_from(operands.into_vec()).map_err(|_| sql_error::unsupported())?;
-    if element != Oid::TEXT || pattern.sql_type().map(|ty| ty.oid()) != Some(element)
-        || !matches!(Function::Procedure(procedure).implementation(),
-            Some(Implementation::Regex { .. }))
-    {
-        return Err(sql_error::unsupported());
+    let target = pattern.sql_type().ok_or_else(sql_error::unsupported)?.oid();
+    if element != target {
+        let ty = target.array_type().ok_or_else(sql_error::unsupported)?;
+        array = coerce(catalog, array, ty.sql_type(), Coercion::Implicit)?;
     }
     Ok(Expr::Call {
         function: Function::ArrayComparison { procedure, all },

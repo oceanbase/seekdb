@@ -242,7 +242,7 @@ enum Tail {
     In(bool, Node, usize, usize),
     Member(Node, usize),
     ArrayMember(Node, usize),
-    ArrayComparison(String, bool, Node, usize),
+    ArrayComparison(String, bool, Node, usize, usize),
     Is(bool, Node),
     Normalized(bool, Option<Node>, usize),
     Overlaps(Node),
@@ -326,9 +326,9 @@ impl Tail {
                 node.expression(start, end)
             }
             Tail::Member(right,end) => Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("JSON_MEMBER_OF".into()),vec![value,right]).expression(start,end),
-            Tail::ArrayComparison(symbol, all, right, end) =>
+            Tail::ArrayComparison(symbol, all, right, end, pos) =>
                 Node::callable(Kind::ArrayComparison, vec![value, right])
-                    .text(symbol.into()).value(all.into()).expression(start, end),
+                    .text(symbol.into()).value(((pos as u64) << 1) | u64::from(all)).expression(start, end),
             Tail::ArrayMember(right,end) => Node::callable(Kind::ArrayMembership,vec![value,right]).expression(start,end),
             Tail::Is(negated, test) => { let end=test.end; Node::new(Kind::Is, vec![value, test]).value(u64::from(negated)).expression(start, end) },
         }
@@ -1193,13 +1193,13 @@ peg::parser! {
                 let date:Node=right?;let end=date.end;
                 Node::named_call(Kind::Function,Node::new(Kind::Ident,vec![]).text("date_add".into()),vec![date,quantity,unit]).expression(start,end)
             }
-            left:(@) pos:position!() op:syntax_text(<$("+" / "-")>) _ right:@ {
+            left:(@) pos:position!() op:syntax_text(<$("+" / "-")>) _ !(enabled(mode.postgres) (kw("any") / kw("some") / kw("all"))) right:@ {
                 Node::binary(op.into(),left?,right?).map(|node| node.value(pos as u64))
             }
             --
             left:(@) op:(s:syntax_text(<$("*" / "/" / "%")>) _ { s }
                 / enabled(!mode.postgres) kw("div") { "div" }
-                / enabled(!mode.postgres) kw("mod") { "mod" }) right:@ { Node::binary(op.into(),left?,right?) }
+                / enabled(!mode.postgres) kw("mod") { "mod" }) !(enabled(mode.postgres) (kw("any") / kw("some") / kw("all"))) right:@ { Node::binary(op.into(),left?,right?) }
             --
             left:(@) "^" _ right:@ { Node::caret(mode.postgres, left?, right?) }
             --
@@ -1227,20 +1227,20 @@ peg::parser! {
                         Node::new(kind,vec![query]).value(operator_start as u64).expression(start,end).map(|right| Tail::Compare(op.into(),right,operator_start))
                     }
                     / enabled(mode.postgres && op != "<=>") kw("all") "(" _ value:expr(level+1) ")" end:position!() _ {
-                        Tail::ArrayComparison(if op == "!=" { "<>" } else { op }.into(), true, value, end)
+                        Tail::ArrayComparison(if op == "!=" { "<>" } else { op }.into(), true, value, end, operator_start)
                     }
                     / enabled(mode.postgres && !matches!(op, "=" | "<=>")) (kw("any") / kw("some"))
                         "(" _ value:expr(level+1) ")" end:position!() _ {
-                        Tail::ArrayComparison(if op == "!=" { "<>" } else { op }.into(), false, value, end)
+                        Tail::ArrayComparison(if op == "!=" { "<>" } else { op }.into(), false, value, end, operator_start)
                     }
                     / enabled(op=="=") start:position!() kw("all") "(" _ value:expr(level+1) ")" end:position!() _ {?
                         Node::new(Kind::All,vec![value]).expression(start,end).map(|right| Tail::Compare(op.into(),right,operator_start))
                     }
                     / enabled(op=="=") (kw("any") / kw("some")) "(" _ value:expr(level+1) ")" end:position!() _ { Tail::ArrayMember(value,end) }
                     / right:predicate(level) { Tail::Compare(op.into(),right,operator_start) }) { tail }
-            / enabled(mode.postgres) op:syntax_text(<$("!~*" / "!~" / "~*" / "~")>) _
+            / enabled(mode.postgres) pos:position!() op:syntax_text(<$("!~*" / "!~" / "~*" / "~" / "*" / "/" / "%" / "+" / "-")>) _
                 all:(kw("all") { true } / (kw("some") / kw("any")) { false })
-                "(" _ value:expr(level+1) ")" end:position!() _ { Tail::ArrayComparison(op.into(), all, value, end) }
+                "(" _ value:expr(level+1) ")" end:position!() _ { Tail::ArrayComparison(op.into(), all, value, end, pos) }
             / enabled(mode.postgres) kw("is") negated:kw("not")? kw("distinct") kw("from") right:predicate(level) {
                 Tail::Distinct(negated.is_some(), right)
             }
@@ -1253,7 +1253,17 @@ peg::parser! {
             / enabled(mode.postgres) kw("overlaps") right:predicate(level) { Tail::Overlaps(right) }
             / kw("is") negated:kw("not")? test:null_literal() { Tail::Is(negated.is_some(), test) }
         rule predicate_tail(level: usize) -> Tail
-            = kw("sounds") kw("like") right:simple_expr(level) { Tail::SoundsLike(right) }
+            = enabled(mode.postgres) pos:position!() negated:kw("not")?
+                insensitive:(kw("like") {false} / kw("ilike") {true})
+                all:(kw("all") {true} / (kw("any") / kw("some")) {false})
+                "(" _ value:expr(level+1) ")" end:position!() _ {
+                    let symbol = match (negated.is_some(), insensitive) {
+                        (false, false) => "~~", (true, false) => "!~~",
+                        (false, true) => "~~*", (true, true) => "!~~*",
+                    };
+                    Tail::ArrayComparison(symbol.into(), all, value, end, pos)
+                }
+            / kw("sounds") kw("like") right:simple_expr(level) { Tail::SoundsLike(right) }
             / kw("member") kw("of")? "(" _ value:simple_expr(level+1) ")" end:position!() _ { Tail::Member(value,end) }
             / start:position!() negated:kw("not")? tail:(kw("between")
                   symmetric:(enabled(mode.postgres) flag:(kw("symmetric") { true } / kw("asymmetric") { false }) { flag })?
