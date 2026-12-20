@@ -43,6 +43,10 @@ impl Node {
         self.merge_scope().map_or(&[], |scope| &scope.children)
     }
 
+    pub fn simple_merge_equality(&self) -> bool {
+        self.merge_scope().is_some_and(|scope| scope.value & 4 != 0)
+    }
+
     pub fn merge_returns_rows(&self) -> bool {
         self.merge_scope().is_some_and(|scope| scope.value & 1 != 0)
     }
@@ -151,6 +155,12 @@ impl Node {
         labels.extend(names(std::slice::from_ref(&source)));
         let mut scope = Self::new(Kind::MergeScope, labels.into_iter().map(Self::copy_subtree).collect())
             .value(output.is_some().into());
+        if matches!(predicate.binary_expression(), Some((super::ast::BinaryOperator::Equal, l, r))
+            if l.column_path().is_some() && r.column_path().is_some())
+            && !branches.iter().any(|b| matches!(b.action, MergeAction::Nothing))
+        {
+            scope.value |= 4;
+        }
         for guard in branches.iter().filter_map(|branch| branch.guard.as_ref()) {
             if let Some(node) = guard.find_column_reference(|path| path.last().is_some_and(|name|
                 matches!(name.as_text(), b"ctid" | b"xmin" | b"xmax" | b"cmin" | b"cmax")))

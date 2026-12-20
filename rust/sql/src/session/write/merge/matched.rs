@@ -39,21 +39,24 @@ impl WritePlan {
         rest: &[parser::Node],
     ) -> error::Result<Self> {
         let selection = write.node.merge_match_query();
+        let pair = write.node.simple_merge_equality();
+        let mut arms = Vec::new();
         let mut inputs = Vec::new();
         let mut compile = |node: &parser::Node| {
             let matched = matches!(
                 node.kind(),
                 parser::NodeKind::Update | parser::NodeKind::Delete
             ) && !node.missing_merge_source();
-            let mut capture = (selection.is_some() && matched).then(Vec::new);
+            let mut capture = super::Capture { fields: Vec::new(), pair, arm: None };
             let action = Self::compile_action(
                 access,
                 WriteSource { node, ..write },
                 types,
-                capture.as_mut(),
+                (pair || (selection.is_some() && matched)).then_some(&mut capture),
                 &[],
             )?;
-            inputs.push(capture);
+            arms.push(capture.arm);
+            inputs.push(matched.then_some(capture.fields));
             Ok::<_, error::Error>(action)
         };
         // Bind and authorize every action before choosing any candidates.
@@ -65,6 +68,10 @@ impl WritePlan {
                     join.include(other);
                 }
             }
+        }
+        if let Some(arms) = arms.into_iter().collect::<Option<Vec<_>>>() {
+            plan.pair = super::PairJoin::plan(access, arms)?.map(Box::new);
+            if plan.pair.is_some() { return Ok(plan); }
         }
         if let Some(node) = selection {
             let target = match &plan.target.table {

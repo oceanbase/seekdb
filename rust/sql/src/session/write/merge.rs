@@ -22,6 +22,14 @@ use super::{
 use crate::rows::DeferredChecks;
 use std::collections::HashSet;
 use std::num::NonZeroUsize;
+mod pair;
+pub(in crate::session) use pair::PairJoin;
+pub(super) use pair::Arm;
+pub(super) struct Capture {
+    pub fields: Vec<query::Expr>,
+    pub pair: bool,
+    pub arm: Option<Arm>,
+}
 mod matched;
 pub(super) use matched::MatchedJoin;
 
@@ -187,6 +195,7 @@ impl Session {
                 .as_ref()
                 .map(|out| (out.columns.clone(), Vec::new())),
         };
+        let paired = plan.pair.take();
         let matched = plan.matched.take();
         let mut rest = std::mem::take(&mut plan.actions);
         let mut actions: Vec<_> = std::iter::once(plan).chain(&mut rest).collect();
@@ -202,6 +211,23 @@ impl Session {
             }
             None => matched.is_some(),
         };
+        if let Some(pair) = paired {
+            let table = relation.ok_or_else(sql_error::invalid_row)?;
+            events.bind(writer, table)?;
+            writer.prepare_references(self.instance.catalog()?, table)?;
+            let checks = Default::default();
+            let functions = crate::session::functions::Calls::new(self, access).with_checks(&checks);
+            let candidates = functions.evaluate(|eval| pair.candidates(access, control, input.parameters, eval))?;
+            pending.append(checks.into_inner());
+            for run in candidates.chunk_by(|a, b| a.action == b.action) {
+                result.append_action(self.execute_action(
+                    access, writer, control, pending, after, actions[run[0].action], relation,
+                    input, ActionRows::Matched(run, &mut modified),
+                )?)?;
+            }
+            after.collect(writer, pending);
+            return Ok(result);
+        }
         if ordered {
             first = actions
                 .iter()

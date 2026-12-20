@@ -48,6 +48,7 @@ pub(super) struct WritePlan {
     pub(super) source: Option<super::ReadPlan>,
     actions: Vec<WritePlan>,
     matched: Option<Box<merge::MatchedJoin>>,
+    pub(super) pair: Option<Box<merge::PairJoin>>,
     key_width: usize,
     conflict: Option<Conflict>,
     returning: Option<Returning>,
@@ -604,7 +605,7 @@ impl WritePlan {
 
     fn compile_action(
         access: &Access<'_>, write: crate::WriteSource<'_>, types: binding::state::Parameters<'_>,
-        capture: Option<&mut Vec<query::Expr>>, ranges: &[String],
+        capture: Option<&mut merge::Capture>, ranges: &[String],
     ) -> error::Result<Self> {
         if let Some((mutation, projection)) = write.node.returning_projection() {
             let mut aliases = [None, None];
@@ -632,7 +633,7 @@ impl WritePlan {
                 return Self::joined(access, mutation, types, target, Some(query), capture);
             }
             if mutation.node.insert_select().is_some() && mutation.node.is_merge_action() {
-                return Self::insert_query(access, mutation, types, Some(query));
+                return Self::insert_query(access, mutation, types, Some(query), capture);
             }
             let mut plan = Self::compile(access, mutation, types)?;
             plan.returning = Some(Returning::bind(access, query, types, &plan.target, &mut Vec::new(), false, ranges)
@@ -671,7 +672,7 @@ impl WritePlan {
                     .any(query::Expr::contains_set_returning_call))
                 {
                     let node = write.node.project_insert_row().ok_or_else(sql_error::unsupported)?;
-                    return Self::insert_query(access, crate::WriteSource { node: &node, ..write }, types, None);
+                    return Self::insert_query(access, crate::WriteSource { node: &node, ..write }, types, None, None);
                 }
             }
             let mut root = crate::write::lower_action(resolver, write, target.kind, table, bound, false)?;
@@ -699,9 +700,9 @@ impl WritePlan {
             // Bind against each physical layout before writing anything. Child
             // columns need not share the parent's IDs, order, or primary key.
             let children = Self::compile_children(access, &root, family, write, types, false)?;
-            return Ok(Self { join: None, assignment: None, startup: Vec::new(), target: root, conflict: None, returning: None, actions: Vec::new(), matched: None, key_width: 0, source: None, children });
+            return Ok(Self { join: None, assignment: None, startup: Vec::new(), target: root, conflict: None, returning: None, actions: Vec::new(), matched: None, pair: None, key_width: 0, source: None, children });
         }
-        Self::insert_query(access, write, types, None)
+        Self::insert_query(access, write, types, None, capture)
     }
 
     fn compile_children(
@@ -735,10 +736,11 @@ impl WritePlan {
     fn insert_query(
         access: &Access<'_>, write: crate::WriteSource<'_>, types: binding::state::Parameters<'_>,
         returning: Option<crate::QuerySource<'_>>,
+        capture: Option<&mut merge::Capture>,
     ) -> error::Result<Self> {
         let query = write.node.insert_select().ok_or_else(sql_error::unsupported)?;
         let input = crate::QuerySource { node: query, source: write.source, settings: write.settings };
-        Self::projected(access, input, types, 0, None, returning, false, None, |inputs| {
+        Self::projected(access, input, types, 0, None, returning, false, capture, |inputs| {
             let node = write.node.insert_parameter_row(inputs.len()).ok_or_else(sql_error::unsupported)?;
             let row = crate::WriteSource { node: &node, ..write };
             let params = binding::state::Parameters::Prepared(inputs);
@@ -757,7 +759,7 @@ impl WritePlan {
         types: binding::state::Parameters<'_>,
         target: parser::query::NamedTable<'_>,
         returning: Option<crate::QuerySource<'_>>,
-        capture: Option<&mut Vec<query::Expr>>,
+        capture: Option<&mut merge::Capture>,
     ) -> error::Result<Self> {
         let kind = match write.node.kind() {
             parser::NodeKind::Delete => crate::WriteKind::Delete,
@@ -830,7 +832,7 @@ impl WritePlan {
         locator: Option<(catalog_types::Column, bool)>,
         returning: Option<crate::QuerySource<'_>>,
         missing_source: bool,
-        capture: Option<&mut Vec<query::Expr>>,
+        capture: Option<&mut merge::Capture>,
         target: impl FnOnce(&[Option<sql_types::SqlType>]) -> error::Result<crate::CompiledWrite<crate::rows::BindingId>>,
     ) -> error::Result<Self> {
         let resolver = access.resolver()?;
@@ -868,7 +870,10 @@ impl WritePlan {
         };
         if let Some(capture) = capture {
             // Heap locators and logical OLD images come from WriteInput.
-            capture.extend(output.iter().skip(key_width).map(|entry| entry.expression.clone()));
+            capture.fields.extend(output.iter().skip(key_width).map(|entry| entry.expression.clone()));
+            if capture.pair {
+                capture.arm = merge::Arm::bind(access, &analyzed.query, &target, missing_source, key_width);
+            }
         }
         let join = if input.settings.explain_write {
             super::explain::mutation::Join::capture(access, resolver, &analyzed.query, &target, missing_source)
@@ -894,7 +899,7 @@ impl WritePlan {
             super::explain::mutation::Assignment::capture(resolver, &analyzed.query, &conditions)
         } else { None };
         let source = analyzed.plan(resolver)?;
-        Ok(Self {join, assignment, startup, target, conflict: None, returning, actions: Vec::new(), matched: None, key_width, source: Some(source), children: Vec::new()})
+        Ok(Self {join, assignment, startup, target, conflict: None, returning, actions: Vec::new(), matched: None, pair: None, key_width, source: Some(source), children: Vec::new()})
     }
 
     pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {

@@ -685,6 +685,47 @@ fn render_write(
             return Ok(tree);
         }
     }
+    if let Some(pair) = &plan.pair {
+        let mut inputs = Vec::with_capacity(2);
+        for side in [&pair.target, &pair.source] {
+            let mut label = relation(&side.table, verbose);
+            let range = ident(&side.alias)?;
+            if side.alias != side.table.name.as_bytes() {
+                label.push(' ');
+                label.push_str(&range);
+            }
+            let key = ident(&side.table.codec().columns()[side.key].name)?;
+            inputs.push((label, qualified(&range, key)));
+        }
+        let mut root = Tree::node(format!("Merge on {}", inputs[0].0));
+        if pair.source_outer { inputs.reverse(); }
+        let kind = match (pair.preserve_outer, pair.preserve_inner) {
+            (true, true) => "Full Join",
+            (true, false) => "Left Join",
+            (false, true) => "Right Join",
+            (false, false) => "Join",
+        };
+        let method = if pair.hash { "Hash" } else { "Merge" };
+        let mut join = Tree::node(format!("{method} {kind}"));
+        join.detail(format!("{method} Cond: ({} = {})", inputs[0].1, inputs[1].1));
+        for (i, (label, key)) in inputs.into_iter().enumerate() {
+            let scan = Tree::node(format!("Seq Scan on {label}"));
+            if !pair.hash {
+                let mut sort = Tree::node("Sort");
+                sort.detail(format!("Sort Key: {key}"));
+                sort.child(scan);
+                join.child(sort);
+            } else if i == 1 {
+                let mut hash = Tree::node("Hash");
+                hash.child(scan);
+                join.child(hash);
+            } else {
+                join.child(scan);
+            }
+        }
+        root.child(join);
+        return Ok(root);
+    }
     let mut label = relation(&table, verbose);
     if let Some(alias) = query.node.insert_target_alias().filter(|_| plan.conflict_terms().is_some()) {
         label.push(' ');

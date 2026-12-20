@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE TEMP TABLE accounts(id int, balance int);
+CREATE TEMP TABLE ledger(k int, delta int);
+INSERT INTO accounts VALUES (1,10),(2,20),(3,30);
+INSERT INTO ledger VALUES (3,7),(2,8),(4,9);
+EXPLAIN (COSTS OFF) MERGE INTO accounts t USING ledger s ON t.id=s.k WHEN MATCHED THEN DELETE;
+BEGIN;
+MERGE INTO accounts t USING ledger s ON t.id=s.k WHEN MATCHED THEN DELETE RETURNING t.*;
+ROLLBACK;
+ALTER TABLE accounts ADD PRIMARY KEY(id);
+ANALYZE accounts;
+EXPLAIN (COSTS OFF) MERGE INTO accounts t USING ledger s ON t.id=s.k WHEN MATCHED THEN UPDATE SET balance=0;
+EXPLAIN (COSTS OFF) MERGE INTO accounts t USING ledger s ON t.id=s.k WHEN NOT MATCHED THEN INSERT VALUES(s.k,s.delta);
+BEGIN;
+MERGE INTO accounts t USING ledger s ON t.id=s.k
+WHEN MATCHED AND s.k=2 THEN UPDATE SET balance=t.balance+s.delta
+WHEN MATCHED THEN DELETE
+WHEN NOT MATCHED THEN INSERT VALUES(s.k,s.delta)
+RETURNING merge_action(),old,new;
+ROLLBACK;
+DELETE FROM ledger WHERE k=2;
+MERGE INTO accounts t USING ledger s ON t.id=s.k
+WHEN MATCHED THEN UPDATE SET balance=t.balance-s.delta
+WHEN NOT MATCHED THEN INSERT VALUES(s.k,s.delta)
+WHEN NOT MATCHED BY SOURCE AND t.id=1 THEN UPDATE SET balance=0
+WHEN NOT MATCHED BY SOURCE THEN DELETE
+RETURNING merge_action(),old,new;
+SELECT * FROM accounts ORDER BY id;
