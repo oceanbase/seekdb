@@ -27,6 +27,7 @@ use values::ScalarValue;
 pub(super) struct Accumulator {
     body: String,
     keys: HashSet<String>,
+    pub(super) last_key: Option<ScalarValue>,
 }
 
 impl Accumulator {

@@ -12,3 +12,5 @@ SELECT json_object_agg_unique_strict('a',v) FROM (VALUES (null::int),(1)) t(v);
 SELECT jsonb_object_agg_unique(i%2,i) FROM generate_series(0,3) g(i);
 --error 22004
 SELECT json_object_agg(NULL,1);
+SELECT json_object_agg(DISTINCT k,v) AS pairs FROM (VALUES ('z',1),('a',2),('a',1),('z',1),('b',1)) t(k,v);
+SELECT json_object_agg(DISTINCT k,v ORDER BY v DESC,k) AS pairs FROM (VALUES ('a',1),('a',2),('a',1),('b',1)) t(k,v);

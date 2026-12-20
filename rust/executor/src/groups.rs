@@ -370,6 +370,19 @@ impl Group {
                         };
                     }
                     if *distinct {
+                        if let (AggregateExpr::JsonAgg { key: Some(key), .. }, State::Json { data, last }) = (expr, &mut *state) {
+                            let current = row.get(key.0).ok_or(Error::InvalidRow)?;
+                            let ty = &layout.column(key.0).ok_or(Error::InvalidRow)?.sql_type;
+                            if let Some(previous) = data.last_key.as_ref() {
+                                if scalar::compare_for_ordering(current.view(ty).map_err(Error::from)?,
+                                    previous.view(ty).map_err(Error::from)?, NullOrder::Last)? != Ordering::Equal {
+                                    if let Some(v) = last.take() { memory.release(v.retained_payload_bytes()); }
+                                }
+                                memory.release(previous.retained_payload_bytes());
+                            }
+                            memory.grow(current.retained_payload_bytes())?;
+                            data.last_key = Some(current.clone());
+                        }
                         // Compare in the original SQL type, before converting SQL
                         // NULL and a JSON null into the same JSON representation.
                         let last = match state {

@@ -403,7 +403,8 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         }
                     }
                 };
-                if aggregate.distinct && (!matches!(kind, AggregateFunction::Count | AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg
+                if aggregate.distinct && kind != AggregateFunction::JsonObjectAgg
+                    && (!matches!(kind, AggregateFunction::Count | AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg
                     | AggregateFunction::BoolAnd | AggregateFunction::BoolOr | AggregateFunction::Every)
                     || aggregate.arguments.len() != 1) {
                     return Err(LoweringError::Unsupported);
@@ -421,14 +422,26 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     slot_expressions.push(test);
                     Some(slot)
                 } else { None };
-                if aggregate.distinct && matches!(kind, AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg | AggregateFunction::Count) {
-                    let order = aggregate.order.first();
-                    let key = PhysicalSortKey {
-                        slot: scalar::InputSlot(slots.len()),
-                        descending: order.is_some_and(|key| key.descending),
-                        nulls_first: order.is_some_and(|key| key.nulls_first),
-                    };
-                    if distinct_order.replace(key).is_some() {
+                if aggregate.distinct && matches!(kind, AggregateFunction::ArrayAgg | AggregateFunction::JsonAgg
+                    | AggregateFunction::JsonObjectAgg | AggregateFunction::Count) {
+                    // DISTINCT compares the complete argument tuple. Explicit
+                    // ORDER BY terms lead, then any remaining arguments.
+                    let mut keys = Vec::with_capacity(aggregate.arguments.len());
+                    for order in &aggregate.order {
+                        let i = aggregate.arguments.iter().position(|arg| arg == &order.expression)
+                            .ok_or(LoweringError::Unsupported)?;
+                        keys.push(PhysicalSortKey {
+                            slot: scalar::InputSlot(slots.len() + i),
+                            descending: order.descending, nulls_first: order.nulls_first,
+                        });
+                    }
+                    for i in 0..aggregate.arguments.len() {
+                        let slot = scalar::InputSlot(slots.len() + i);
+                        if !keys.iter().any(|k| k.slot == slot) {
+                            keys.push(PhysicalSortKey { slot, descending: false, nulls_first: false });
+                        }
+                    }
+                    if distinct_order.replace(keys).is_some() {
                         return Err(LoweringError::Unsupported);
                     }
                 } else if !aggregate.order.is_empty() && kind != AggregateFunction::ArrayAgg {
@@ -548,7 +561,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
                             AggregateExpr::JsonAgg {
                                 kind: aggregate.function.and_then(|f| sql_types::postgres::builtins::procedure::json_aggregate(f.oid))
                                     .ok_or(LoweringError::Unsupported)?,
-                                slot: next, key: Some(slot), filter: filter_slot, distinct: false, structured: false,
+                                slot: next, key: Some(slot), filter: filter_slot, distinct: aggregate.distinct, structured: false,
                             }
                         });
                         let mut column = output_column(first)?;
@@ -692,11 +705,11 @@ pub(super) fn project_with_probes<'sql, T, I>(
     let mut group_order = group_keys.clone();
     // Sort within each group so DISTINCT needs just the previous value,
     // leaving the full stream intact for ordinary aggregates.
-    if let Some(key) = distinct_order {
+    if let Some(keys) = distinct_order {
         if !aggregate_order.is_empty() {
             return Err(LoweringError::Unsupported);
         }
-        group_order.push(key);
+        group_order.extend(keys);
     }
     let order_condition = match order_filters {
         Some(mut filters) if filters.len() == 1 => filters.pop(),
