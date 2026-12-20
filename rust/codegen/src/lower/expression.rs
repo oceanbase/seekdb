@@ -125,14 +125,26 @@ impl<'a> Lowering<'a> {
                 // Combine nullable booleans before ANY/ALL examines each inner row.
                 if fields.len() != left.len() { return Err(LoweringError::Unsupported); }
                 use query::Comparison::{Eq, Ne, Lt, Le, Gt, Ge};
+                let mut pair = None;
                 let comparison = match operator.operation() {
                     Some(op @ (Eq | Ne)) => {
                         let mut pairs = Vec::with_capacity(fields.len());
+                        let mut slots = Vec::new();
+                        let hashable = fields.len() == 2 && predicates.is_empty()
+                            && crate::access::key_comparison(*operator) == Some(if *any { Eq } else { Ne });
                         for (lhs, field) in left.into_iter().zip(fields) {
                             let rhs = self.expression(field)?;
+                            if hashable && lhs.result_type().is_signed_integer() && rhs.result_type().is_signed_integer() {
+                                if let Some((l,r)) = lhs.input_slot().zip(rhs.input_slot()) {
+                                    if l.0 < outer_width && r.0 >= outer_width {
+                                        slots.push((l, scalar::InputSlot(r.0 - outer_width)));
+                                    }
+                                }
+                            }
                             let cmp = self.compare(*operator, ComparisonType::Value, lhs, rhs)?;
                             pairs.push(Self::build(cmp, Oid::BOOL.sql_type())?);
                         }
+                        pair = slots.try_into().ok();
                         let kind = if op == Eq { PhysicalExprKind::And(pairs) } else { PhysicalExprKind::Or(pairs) };
                         Self::build(kind, Oid::BOOL.sql_type())?
                     }
@@ -165,7 +177,7 @@ impl<'a> Lowering<'a> {
                     }
                     _ => return Err(LoweringError::Unsupported),
                 };
-                SubqueryTest::Quantified { comparison, any: *any, text: None, membership: None }
+                SubqueryTest::Quantified { comparison, any: *any, text: None, pair, membership: None }
             }
             optimizer::SubqueryTest::Quantified { operator, right, left: lhs, any } => {
                 let integer = |expr: &Expr| {
@@ -199,7 +211,7 @@ impl<'a> Lowering<'a> {
                     self.compare(*operator, ComparisonType::Value, left, right)?,
                     Oid::BOOL.sql_type(),
                 )?;
-                SubqueryTest::Quantified { comparison, any: *any, text: None, membership }
+                SubqueryTest::Quantified { comparison, any: *any, text: None, pair: None, membership }
             }
         };
         self.inputs.pop();

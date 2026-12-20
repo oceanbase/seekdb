@@ -231,6 +231,7 @@ pub(super) fn prepare<C: PlanCatalog>(
         comparison,
         any: true,
         text: None,
+        pair: None,
         membership,
     };
     let Node::Projection { input, .. } = plans.pop().ok_or(Unsupported)?.input else {

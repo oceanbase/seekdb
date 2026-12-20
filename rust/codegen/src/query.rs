@@ -1236,6 +1236,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 let scan = input(outer, &[], &[], &[], catalog, &mut parameters)?;
                 columns = scan.columns;
                 (outer_node(scan.source),vec![scan.slots],vec![scan.origin])
+            } else if target.is_none() && spec.filter.is_empty()
+                && product::prefer_left_buffer(&outer, &spec.filter, catalog)? {
+                product::build_reversed(outer, &mut spec, catalog, &mut parameters)?
             } else {
                 join_inputs(outer, &[], &mut spec.filter, catalog, &mut parameters)?
             };
@@ -1252,7 +1255,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             if let Some((method, equality)) = computed {
                 anti = Some(method);
                 physical = executor::plan::SubqueryTest::Quantified {
-                    comparison: equality, any: true, text: None, membership: None,
+                    comparison: equality, any: true, text: None, pair: None, membership: None,
                 };
             }
             if let (optimizer::SubqueryTest::Quantified {
@@ -1280,6 +1283,18 @@ fn generate_input<'sql, C: PlanCatalog>(
                     scalar::PhysicalExprKind::Not(comparison.clone()), sql_types::Oid::BOOL.sql_type(),
                 ).map_err(|_| Unsupported)?;
                 *any = !*any;
+            }
+            if let executor::plan::SubqueryTest::Quantified { pair, .. } = &mut physical {
+                if pair.is_some() {
+                    product::reuse_cross_input(&mut outer);
+                    // An independent child plan has already materialized its rows.
+                    // Avoid a second, potentially much larger index on its product.
+                    if let Inner::Query(plan) = &mut inner.source {
+                        product::reuse_cross_input(&mut plan.root);
+                        *pair = None;
+                    }
+                    if negated { *pair = None; }
+                }
             }
             let logical = test;
             let test = physical;

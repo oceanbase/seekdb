@@ -497,6 +497,9 @@ pub enum SubqueryTest {
         comparison: Arc<PhysicalExpr>,
         any: bool,
         text: Option<TextProbe>,
+        /// Direct integer pairs for row equality. Each tuple holds an
+        /// outer slot and a local inner slot.
+        pair: Option<[(InputSlot, InputSlot); 2]>,
         /// Direct integer inputs for an independent equality membership test.
         membership: Option<(InputSlot, InputSlot)>,
     },

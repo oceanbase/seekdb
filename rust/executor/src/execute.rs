@@ -766,6 +766,11 @@ fn instantiate_node<R: StatementReader>(
                         *membership
                     }
                 };
+                let mut pair = match test {
+                    SubqueryTest::Quantified { pair, .. } => *pair,
+                    _ => None,
+                };
+                let mut pair_keys = None;
                 let mut text = match test {
                     SubqueryTest::Quantified { text: Some(probe), .. } if probe.hashed() => Some(probe),
                     _ => None,
@@ -828,6 +833,18 @@ fn instantiate_node<R: StatementReader>(
                                     }
                                 }
                                 if matched { selected.push(left); }
+                                continue;
+                            }
+                            if let Some([(a, x), (b, y)]) = pair.take() {
+                                pair_keys = pair_keys::build(&storage, reader, [x, y], control, memory)?
+                                    .map(|index| ([a,b],index));
+                            }
+                            if let Some(([a,b],index)) = &pair_keys {
+                                let x = left.get(a.0).ok_or(Error::MissingInput)?.as_i64().map_err(Error::from)?;
+                                let y = left.get(b.0).ok_or(Error::MissingInput)?.as_i64().map_err(Error::from)?;
+                                if index.accepts(x,y,matches!(test,SubqueryTest::Quantified { any:true,.. })) {
+                                    selected.push(left);
+                                }
                                 continue;
                             }
                             if let Some((outer, inner)) = membership.take() {
@@ -1402,6 +1419,7 @@ fn join_rows<R: StatementReader>(
     })
 }
 mod inner;
+mod pair_keys;
 mod project_set;
 
 fn compare_probe_row(

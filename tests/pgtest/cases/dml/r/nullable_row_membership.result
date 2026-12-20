@@ -1,0 +1,51 @@
+QUERY PLAN
+Nested Loop
+  Join Filter: (NOT (ANY ((a.k = (hashed SubPlan any_1).col1) AND (b.n = (hashed SubPlan any_1).col2))))
+  ->  Seq Scan on options b
+  ->  Materialize
+        ->  Seq Scan on numbers a
+  SubPlan any_1
+    ->  Seq Scan on numbers
+k	v	n
+1	5	6
+2	6	5
+3	7	5
+3	7	6
+QUERY PLAN
+Seq Scan on numbers
+  Filter: (NOT (ANY ((k = (SubPlan any_1).col1) AND (v = (SubPlan any_1).col2))))
+  SubPlan any_1
+    ->  Materialize
+          ->  Nested Loop
+                ->  Seq Scan on options b
+                ->  Materialize
+                      ->  Seq Scan on numbers a
+k	v
+k	v
+3	7
+k	v
+1	5
+x	y
+1	7
+3	7
+x	y
+1	7
+2	NULL
+3	6
+3	7
+3	NULL
+NULL	7
+x	y
+1	5
+x	y
+1	5
+1	7
+1	NULL
+2	NULL
+3	6
+3	7
+3	NULL
+NULL	5
+NULL	6
+NULL	7
+NULL	NULL

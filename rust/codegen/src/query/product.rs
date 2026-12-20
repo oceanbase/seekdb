@@ -400,3 +400,20 @@ pub(super) fn build_reversed<C: PlanCatalog>(
         vec![left.origin, right.origin],
     ))
 }
+
+/// Buffer a repeatedly scanned, independent side of a Cartesian product.
+/// The executor can fall back to rescanning if the buffer would exceed its budget.
+pub(super) fn reuse_cross_input<T,I>(mut node: &mut PhysicalNode<T,I>) {
+    while let PhysicalNode::Projection {input,..} = node {
+        node = input;
+    }
+    if let PhysicalNode::Join {
+        inner: Inner::Table(_), method: JoinMethod::NestedLoop { probe: None }, condition, ..
+    } = node {
+        if !condition.lateral && condition.predicates.is_empty() && condition.on_probes.is_empty()
+            && condition.output == JoinOutput::Matches && condition.left_nulls.is_none()
+            && matches!(condition.reuse, InnerReuse::Scan) {
+            condition.reuse = InnerReuse::Materialize;
+        }
+    }
+}
