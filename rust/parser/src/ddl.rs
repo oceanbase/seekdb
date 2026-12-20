@@ -3057,6 +3057,7 @@ pub struct FunctionSyntax<'a> {
 }
 
 pub struct SqlBodySyntax<'a> {
+    pub settings: &'a [Node],
     pub cost: Option<&'a [u8]>,
     pub leakproof: bool,
     pub defaults: Vec<Option<&'a Node>>,
@@ -3130,7 +3131,9 @@ impl Node {
                 symbol: self.children[3].children.first().map(Node::as_text),
                 parallel: match self.value >> 10 { 1 => "s", 2 => "r", _ => "u" },
                 leakproof: self.value & 512 != 0,
-                cost: self.children.get(4).map(Node::as_text),
+                cost: self.children.get(4).filter(|n| n.kind != Kind::SetParameter).map(Node::as_text),
+                settings: &self.children[self.children.iter().position(|n| n.kind == Kind::SetParameter)
+                    .unwrap_or(self.children.len())..],
                 strict: self.value & 32 != 0,
                 volatility: match (self.value >> 1) & 7 {
                     2 => FunctionVolatility::Immutable,

@@ -140,6 +140,36 @@ impl Session {
         ))
     }
 
+    pub(super) fn check_function_settings(&self, settings: &[parser::Node]) -> error::Result<()> {
+        use sql_error::{Diagnostic, SqlState};
+        for action in settings {
+            let name = if action.as_text().eq_ignore_ascii_case(b"seed") {
+                "seed"
+            } else {
+                let key = Self::session_key(action.as_text())?;
+                let Some(value) = self.parameter_input(key, action)? else { continue };
+                // Function definition runs with a statement snapshot. Check
+                // transaction mode changes before testing function-local scope.
+                match key {
+                    Key::TransactionDeferrable => return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
+                        "SET TRANSACTION [NOT] DEFERRABLE must be called before any query").into()),
+                    Key::TransactionIsolation if value != *self.parameter(key, &self.config.snapshot().effective) =>
+                        return Err(Diagnostic::error(SqlState::ACTIVE_SQL_TRANSACTION,
+                            "SET TRANSACTION ISOLATION LEVEL must be called before any query").into()),
+                    Key::TransactionIsolation | Key::TransactionReadOnly => key.name(),
+                    _ => continue,
+                }
+            };
+            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                format!(r#"parameter "{name}" cannot be set locally in functions"#)).into());
+        }
+        if !settings.is_empty() {
+            // Do not create a routine whose per-call environment cannot be restored.
+            return Err(sql_error::unsupported());
+        }
+        Ok(())
+    }
+
     pub(super) fn parameter_input(
         &self,
         key: Key,

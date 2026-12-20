@@ -217,6 +217,9 @@ impl Session {
             super::missing_object("schema", name.schema, SqlState::INVALID_SCHEMA_NAME, true, notices)?;
             return Ok(drop_tag);
         }
+        if let Some(body) = &syntax.body {
+            self.check_function_settings(body.settings)?;
+        }
         // A C input function may introduce its own shell return type.
         // Its byte layout and permitted host signature are checked together
         // when CREATE TYPE completes the shell.

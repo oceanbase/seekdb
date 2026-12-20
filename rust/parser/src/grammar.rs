@@ -3374,6 +3374,7 @@ peg::parser! {
             }
             / kw("immutable") { (2,None) }
             / kw("cost") cost:number() { (11, Some(cost)) }
+            / kw("set") setting:parameter_assignment() { (15, Some(setting)) }
             / kw("leakproof") { (12, None) }
             / kw("parallel") mode:(kw("safe") { 13 } / kw("restricted") { 14 } / kw("unsafe") { 8 }) { (mode,None) }
             / kw("stable") { (3,None) }
@@ -3948,6 +3949,7 @@ peg::parser! {
                 let mut parallel = None;
                 let mut cost = None;
                 let mut leakproof = false;
+                let mut settings = Vec::new();
                 let (mut language, mut body, mut volatility, mut strict) = (None, None, None, None);
                 for (key, value) in options {
                     match key {
@@ -3958,6 +3960,7 @@ peg::parser! {
                         8 | 13 | 14 if parallel.is_none() => parallel = Some(key),
                         11 if cost.is_none() => cost = value,
                         12 if !leakproof => leakproof = true,
+                        15 => settings.extend(value),
                         _ => return Err("conflicting or redundant options"),
                     }
                 }
@@ -3971,6 +3974,7 @@ peg::parser! {
                 let mode = u64::from(language == Some(10)) * 256 + u64::from(language == Some(9)) * 128 + u64::from(replace.is_some()) * 64 + u64::from(strict.unwrap_or(false)) * 32 + u64::from(plpgsql) * 16 + u64::from(volatility.unwrap_or(4)) * 2 + u64::from(set.is_some());
                 let mut children = vec![Node::relation(name)?, Node::new(Kind::ExprList,args),result,body];
                 children.extend(cost);
+                children.extend(settings);
                 Ok(Node::new(Kind::CreateSqlFunction, children).value(mode | u64::from(leakproof) << 9 | parallel << 10))
             }
             / enabled(mode.postgres) kw("alter") kw("function") name:relation_name()
