@@ -133,6 +133,7 @@ pub(super) enum Terms {
     ValuesAggregate,
     PlainAggregate {
         source: Range,
+        detail: Option<(Vec<String>, Vec<String>)>,
         filters: Vec<String>,
         extrema: Option<extrema::Labels>,
     },
@@ -423,13 +424,19 @@ impl Terms {
                     resolver.plan_term(None, child, &t.expression, verbose).ok()).collect::<Option<_>>()?;
                 Some(Self::GroupedInput { source, input, output, verbose })
             }
-            [entry] if !verbose && q.having.is_empty() && q.subqueries.is_empty()
+            [entry] if (!verbose || q.grouping.as_ref().is_none_or(|g| g.keys.is_empty()))
+                && q.having.is_empty() && q.subqueries.is_empty()
                 && q.projection.iter().any(|item| item.expression.contains_aggregate()) => {
                 let source = Range::new(entry)?;
                 let filters = q.filter.iter()
                     .map(|p| term(&Expr::Predicate(Box::new(p.clone())), false))
                     .collect::<Option<_>>()?;
-                Some(Self::PlainAggregate { source, filters, extrema: extrema::Labels::capture(resolver,q) })
+                let detail = if verbose {
+                    let targets = q.projection.iter().map(|item| term(&item.expression, false)).collect::<Option<_>>()?;
+                    let attributes = resolver.plan_attributes(entry.named_table()?.id).ok()?;
+                    Some((targets, attributes))
+                } else { None };
+                Some(Self::PlainAggregate { source, filters, detail, extrema: extrema::Labels::capture(resolver,q) })
             }
             [l] if q.grouping.is_some() && verbose && q.filter.is_empty() => {
                 let g = q.grouping.as_ref()?;
@@ -744,7 +751,7 @@ impl Terms {
                 lines.push("Aggregate".into());
                 lines.push(r#"  ->  Values Scan on "*VALUES*""#.into());
             }
-            Self::PlainAggregate { source, filters, extrema } => {
+            Self::PlainAggregate { source, filters, detail, extrema } => {
                 if let Some(labels) = extrema {
                     if let Some(plan) = labels.render(access, &source, node, &filters) {return Some(plan);}
                 }
@@ -753,16 +760,28 @@ impl Terms {
                 if let Node::Sort { input: sorted, keys: order, presorted: 0, .. } = input.as_ref() {
                     if *hashed || !sets.is_empty() || !filters.is_empty() { return None; }
                     let labels = ordered::input_names(access, sorted, order)?;
-                    let scan = source.scan(access, base(sorted)?, false)?;
+                    let scan = source.scan(access, base(sorted)?, detail.is_some())?;
                     if keys.is_empty() {
                         lines.push("Aggregate".into());
                     } else {
                         lines.push("GroupAggregate".into());
                         lines.push(format!("  Group Key: {}", ordered::Labels::keys(&labels, keys)?));
                     }
+                    let scan_output = if let Some((targets, _)) = &detail {
+                        lines.push(format!("  Output: {}", targets.join(", ")));
+                        Some(ordered::projection_names(access, sorted)?.join(", "))
+                    } else { None };
                     lines.push("  ->  Sort".into());
-                    lines.push(format!("        Sort Key: {}", ordered::Labels::keys(&labels, order)?));
+                    let mut sort_names = labels;
+                    if let Some(output) = &scan_output {
+                        lines.push(format!("        Output: {output}"));
+                        for name in &mut sort_names {
+                            *name = format!("{}.{}", quote(source.alias.clone()), name);
+                        }
+                    }
+                    lines.push(format!("        Sort Key: {}", ordered::Labels::keys(&sort_names, order)?));
                     lines.push(format!("        ->  {scan}"));
+                    if let Some(output) = scan_output { lines.push(format!("              Output: {output}")); }
                     return Some(lines);
                 }
                 if !keys.is_empty() { return None; }
@@ -776,9 +795,13 @@ impl Terms {
                 } else if !filters.is_empty() {
                     return None;
                 }
-                let scan = source.scan(access, base(child)?, false)?;
+                let scan = source.scan(access, base(child)?, detail.is_some())?;
                 lines.push("Aggregate".into());
+                if let Some((output, _)) = &detail { lines.push(format!("  Output: {}", output.join(", "))); }
                 lines.push(format!("  ->  {scan}"));
+                if let Some((_, columns)) = &detail {
+                    if !columns.is_empty() { lines.push(format!("        Output: {}", columns.join(", "))); }
+                }
                 match filters.as_slice() {
                     [] => {}
                     [term] => lines.push(format!("        Filter: {term}")),

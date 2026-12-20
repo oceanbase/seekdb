@@ -1893,7 +1893,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             Expr::Aggregate(a) => {
                 let n = match a.function { Some(f) => self.resolver.function_label(a.ordered_alias.unwrap_or(f.oid))?, None => "GROUPING".into() };
                 let ordered = a.function.is_some_and(|f| procedure::ordered_set(f.oid).is_some());
-                let mut args = if !ordered && a.arguments.is_empty() { "*".into() } else if let Some(f) = a.function {
+                let mut args = if self.plan_aliases.is_some() && matches!(a.arguments.as_slice(), [Expr::Null])
+                    && a.function.and_then(|p| procedure::signature(p.oid)).is_some_and(|s| s.args == [Oid::ANY]) {
+                    "NULL::unknown".into()
+                } else if !ordered && a.arguments.is_empty() { "*".into() } else if let Some(f) = a.function {
                     self.procedure_args(f.oid, &a.arguments)?
                 } else { self.args(&a.arguments)? };
                 if !a.order.is_empty() {

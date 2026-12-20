@@ -1,0 +1,46 @@
+QUERY PLAN
+Aggregate
+  Output: count(*)
+  ->  Seq Scan on public.agg_simplify
+        Output: a, not_null_col, nullable_col
+QUERY PLAN
+Aggregate
+  Output: count(*)
+  ->  Seq Scan on public.agg_simplify
+        Output: a, not_null_col, nullable_col
+QUERY PLAN
+Aggregate
+  Output: count(NULL::unknown)
+  ->  Seq Scan on public.agg_simplify
+        Output: a, not_null_col, nullable_col
+QUERY PLAN
+Aggregate
+  Output: count(nullable_col)
+  ->  Seq Scan on public.agg_simplify
+        Output: a, not_null_col, nullable_col
+QUERY PLAN
+Aggregate
+  Output: count(DISTINCT not_null_col)
+  ->  Sort
+        Output: not_null_col
+        Sort Key: agg_simplify.not_null_col
+        ->  Seq Scan on public.agg_simplify
+              Output: not_null_col
+QUERY PLAN
+Aggregate
+  Output: count(not_null_col ORDER BY not_null_col)
+  ->  Sort
+        Output: not_null_col
+        Sort Key: agg_simplify.not_null_col
+        ->  Seq Scan on public.agg_simplify
+              Output: not_null_col
+count	count	count	count	count	count
+4	4	0	2	4	3
+count	count
+4	2
+count	count
+2	0
+count	count
+0	0
+balk
+NULL

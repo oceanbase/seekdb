@@ -865,6 +865,40 @@ fn order_view_filters(
 
 mod set_inputs;
 
+/// A non-null constant or a local NOT NULL column contributes exactly
+/// one row. Don't discard computations, outer references, join-nullable
+/// columns, DISTINCT inputs or ordering requirements.
+fn simplify_count(resolver: ::catalog::Resolver<'_, '_>, bound: &mut query::Query<'_>) -> error::Result<()> {
+    use query::Expr;
+    use sql_types::postgres::builtins::procedure as proc;
+
+    let plain = matches!(bound.relations.as_slice(), [query::RangeTableEntry::Table(_)]);
+    let mut supported = None;
+    for target in &mut bound.projection {
+        let Expr::Aggregate(call) = &mut target.expression else { continue };
+        let Some(function) = &mut call.function else { continue };
+        if function.oid != proc::COUNT_ANY || call.distinct || !call.order.is_empty() { continue; }
+        let [arg] = call.arguments.as_slice() else { continue };
+        if !matches!(arg, Expr::Literal(_) | Expr::Boolean(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. })
+            && !(plain && matches!(arg, Expr::Column(_)) && !arg.nullable())
+        {
+            continue;
+        }
+        if supported.is_none() {
+            let input = resolver.aggregate(proc::COUNT_ANY)?;
+            let star = resolver.aggregate(proc::COUNT_STAR)?;
+            supported = Some(resolver.routine_support(proc::COUNT_ANY)? == proc::INT8INC_SUPPORT
+                && input.transition == proc::INT8INC_ANY && star.transition == proc::INT8INC
+                && input.initial_value == star.initial_value && input.final_function == star.final_function);
+        }
+        if supported == Some(true) {
+            function.oid = proc::COUNT_STAR;
+            call.arguments.clear();
+        }
+    }
+    Ok(())
+}
+
 /// EXPLAIN can inspect the actual expanded tree before optimization consumes it.
 pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     resolver: ::catalog::Resolver<'_, '_>,
@@ -941,6 +975,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     debug_assert!(bound.has_valid_conditions(), "invalid condition before rewrite");
     rewrite::query(&mut bound);
     debug_assert!(bound.has_valid_conditions(), "invalid condition after rewrite");
+    simplify_count(resolver, &mut bound)?;
     set_inputs::plan(resolver, &mut bound)?;
     observe(&bound)?;
     if matches!(scans, ScanParameters::Execute(_)) {
