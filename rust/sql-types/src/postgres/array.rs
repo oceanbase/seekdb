@@ -39,6 +39,8 @@ impl Oid {
             Self::VARBIT_ARRAY => Self::VARBIT,
             Self::BOOL_ARRAY => Self::BOOL,
             Self::RECORD_ARRAY => Self::RECORD,
+            Self::JSON_ARRAY => Self::JSON,
+            Self::JSONB_ARRAY => Self::JSONB,
             Self::NUMERIC_ARRAY => Self::NUMERIC,
             Self::INT2_VECTOR_ARRAY => Self::INT2_VECTOR,
             Self::XID_ARRAY => Self::XID,

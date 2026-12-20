@@ -165,7 +165,7 @@ enum AggregateFunction {
 }
 
 fn json_structured(argument: &Expr) -> bool {
-    matches!(argument, Expr::Call { function: query::Function::JsonRecord, .. })
+    matches!(argument, Expr::Call { function: query::Function::JsonRecord { .. }, .. })
         || argument.sql_type().is_some_and(|ty| ty.is_composite() || ty.oid().is_true_array())
 }
 

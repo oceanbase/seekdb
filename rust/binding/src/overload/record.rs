@@ -226,30 +226,73 @@ pub(crate) fn bind_json_rows(
         if keys && i % 2 == 0 {
             continue;
         }
-        let Expr::Call { function, return_type, operands, .. } = value else { continue };
-        let labels = match function {
-            Function::WholeRow(id, 0) if return_type.oid() == Oid::RECORD => {
-                let table = tables.iter().find(|t| t.id == *id).ok_or_else(sql_error::unsupported)?;
-                table.columns.iter().filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible)
-                    .map(|c| c.name.clone()).collect::<Vec<_>>()
-            }
-            Function::Record | Function::RecordLiteral => (1..=operands.len()).map(|i| format!("f{i}").into_bytes()).collect(),
-            _ => continue,
-        };
-        if labels.len() != operands.len() { return Err(sql_error::unsupported()); }
-        let mut args = Vec::with_capacity(1 + labels.len());
-        args.push(std::mem::replace(value, Expr::Null));
-        for label in labels {
-            args.push(crate::scalar::text_literal(std::borrow::Cow::Owned(label),
-                Oid::TEXT.sql_type().text_collation().ok_or_else(sql_error::invalid_row)?,
-                LiteralForm::Text).ok_or_else(sql_error::unsupported)?);
+        bind_json_value(tables, value)?;
+    }
+    if direct && matches!(values.first(), Some(Expr::Call { function: Function::JsonRecord { .. }, .. })) {
+        let mut record = std::mem::replace(&mut values[0], Expr::Null);
+        if let [_, flag] = values {
+            let Expr::Call { function, operands, nullable, .. } = &mut record else { unreachable!() };
+            *function = Function::JsonRecord { pretty: true };
+            *nullable = flag.nullable();
+            let mut args = std::mem::take(operands).into_vec();
+            args.insert(1, std::mem::replace(flag, Expr::Null));
+            *operands = args.into();
         }
-        *value = Expr::Call { function: Function::JsonRecord, operands: args.into(), return_type: Oid::JSON.sql_type(),
-            nullable: false, sql: None };
+        *expr = record;
     }
-    if direct && matches!(values, [Expr::Call { function: Function::JsonRecord, .. }]) {
-        *expr = std::mem::replace(&mut values[0], Expr::Null);
+    Ok(())
+}
+
+// Record arrays lose their anonymous field names once reduced to array
+// text. Serialize their elements while the input descriptor is available.
+// Preserve the original argument for DISTINCT, which compares SQL rows.
+fn bind_json_value(tables: &crate::Scope<'_>, value: &mut Expr) -> error::Result<()> {
+    use sql_types::postgres::builtins::procedure::ARRAY_AGG;
+    match value {
+        Expr::Aggregate(agg) if !agg.distinct && agg.function.is_some_and(|f| f.oid == ARRAY_AGG)
+            && matches!(agg.return_type.as_ref().map(SqlType::oid), Some(Oid::RECORD_ARRAY)) => {
+            let [element] = agg.arguments.as_mut_slice() else { return Err(sql_error::invalid_row()) };
+            bind_json_value(tables, element)?;
+            if matches!(element, Expr::Call { function: Function::JsonRecord { .. }, .. }) {
+                agg.return_type = Some(Oid::JSON_ARRAY.sql_type());
+            }
+            return Ok(());
+        }
+        Expr::Call { function: Function::ArrayConstructor, operands, return_type, .. }
+            if return_type.oid() == Oid::RECORD_ARRAY => {
+            for field in operands.iter_mut() { bind_json_value(tables, field)?; }
+            if operands.iter().all(|v| matches!(v, Expr::Null | Expr::Call { function: Function::JsonRecord { .. }, .. })) {
+                *return_type = Oid::JSON_ARRAY.sql_type();
+            } else {
+                return Err(sql_error::unsupported());
+            }
+            return Ok(());
+        }
+        _ => {}
     }
+    let Expr::Call { function, return_type, operands, .. } = value else { return Ok(()) };
+    let labels = match function {
+        Function::WholeRow(id, 0) if return_type.oid() == Oid::RECORD => {
+            let table = tables.iter().find(|t| t.id == *id).ok_or_else(sql_error::unsupported)?;
+            table.columns.iter().filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible)
+                .map(|c| c.name.clone()).collect::<Vec<_>>()
+        }
+        Function::Record | Function::RecordLiteral => (1..=operands.len()).map(|i| format!("f{i}").into_bytes()).collect(),
+        _ => return Ok(()),
+    };
+    if labels.len() != operands.len() { return Err(sql_error::unsupported()); }
+    for field in operands.iter_mut() {
+        bind_json_value(tables, field)?;
+    }
+    let mut args = Vec::with_capacity(1 + labels.len());
+    args.push(std::mem::replace(value, Expr::Null));
+    for label in labels {
+        args.push(crate::scalar::text_literal(std::borrow::Cow::Owned(label),
+            Oid::TEXT.sql_type().text_collation().ok_or_else(sql_error::invalid_row)?,
+            LiteralForm::Text).ok_or_else(sql_error::unsupported)?);
+    }
+    *value = Expr::Call { function: Function::JsonRecord { pretty: false }, operands: args.into(), return_type: Oid::JSON.sql_type(),
+        nullable: false, sql: None };
     Ok(())
 }
 

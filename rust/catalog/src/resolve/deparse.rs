@@ -1533,8 +1533,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     let nulls = if *absent { "" } else { " NULL ON NULL" };
                     format!("JSON_ARRAY({}{nulls} RETURNING {ty})", self.args(operands)?)
                 }
-                Function::JsonRecord => format!("row_to_json({})",
-                    self.args(operands.get(..1).ok_or(Error::InvalidCatalog)?)?),
+                Function::JsonRecord { pretty } => format!("row_to_json({})",
+                    self.args(operands.get(..1 + usize::from(*pretty)).ok_or(Error::InvalidCatalog)?)?),
                 Function::ArrayConstructor => format!("ARRAY[{}]", self.args(operands)?),
                 Function::ArrayComparison { procedure, all } => {
                     let [value, array] = operands.as_ref() else { return Err(Error::InvalidCatalog) };

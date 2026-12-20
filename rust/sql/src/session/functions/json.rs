@@ -20,6 +20,35 @@ fn quote(value: &str) -> error::Result<String> {
     serde_json::to_string(value).map_err(|_| sql_error::invalid_row())
 }
 
+// The optional pretty flag separates only the outer row fields or
+// array elements. Leave nested values, including embedded JSON, intact.
+pub(super) fn line_feeds(raw: String) -> String {
+    let mut depth = 0usize;
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut result = String::new();
+    let mut start = 0;
+    for (i, byte) in raw.bytes().enumerate() {
+        if escaped { escaped = false; continue; }
+        match byte {
+            b'\\' if quoted => escaped = true,
+            b'"' => quoted = !quoted,
+            _ if quoted => {}
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            b',' if depth == 1 => {
+                result.push_str(&raw[start..=i]);
+                result.push_str("\n ");
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start == 0 { return raw; }
+    result.push_str(&raw[start..]);
+    result
+}
+
 pub(super) fn record(args: &[ScalarValue]) -> error::Result<String> {
     let mut out = String::from("{");
     for (i, pair) in args.chunks_exact(2).enumerate() {

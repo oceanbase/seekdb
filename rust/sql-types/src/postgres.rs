@@ -253,6 +253,8 @@ types! {
     JSONB = 3802, "jsonb", -1;
     XML = 142, "xml", -1;
     JSON = 114, "json", -1;
+    JSON_ARRAY = 199, "_json", -1;
+    JSONB_ARRAY = 3807, "_jsonb", -1;
     PG_NODE_TREE = 194, "pg_node_tree", -1;
     TABLE_AM_HANDLER = 269, "table_am_handler", 4, catalog_only;
     INDEX_AM_HANDLER = 325, "index_am_handler", 4, catalog_only;
@@ -522,6 +524,8 @@ impl Oid {
             Self::INT8 => "bigint",
             Self::INT2_VECTOR_ARRAY => "int2vector[]",
             Self::RECORD_ARRAY => "record[]",
+            Self::JSON_ARRAY => "json[]",
+            Self::JSONB_ARRAY => "jsonb[]",
             Self::XID_ARRAY => "xid[]",
             Self::OID_VECTOR_ARRAY => "oidvector[]",
             Self::TIMESTAMPTZ_ARRAY => "timestamp with time zone[]",

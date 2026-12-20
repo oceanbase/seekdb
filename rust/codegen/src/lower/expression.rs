@@ -550,11 +550,15 @@ impl<'a> Lowering<'a> {
                     arguments,
                 }
             }
-            Expr::Call { function: query::Function::JsonRecord, operands, .. } => {
+            Expr::Call { function: query::Function::JsonRecord { pretty }, operands, .. } => {
                 use sql_types::postgres::routines::SessionFunction;
                 let Some((Expr::Call { operands: fields, .. }, names)) = operands.split_first() else {
                     return Err(LoweringError::Unsupported);
                 };
+                let (pretty, names) = if *pretty {
+                    let (flag, names) = names.split_first().ok_or(LoweringError::Unsupported)?;
+                    (Some(self.expression(flag)?), names)
+                } else { (None, names) };
                 if names.len() != fields.len() { return Err(LoweringError::Unsupported); }
                 let mut arguments = Vec::with_capacity(2 * fields.len());
                 for (name, field) in names.iter().zip(fields) {
@@ -564,7 +568,13 @@ impl<'a> Lowering<'a> {
                         function: SessionFunction::ToJson(Some(ty)), arguments: vec![self.expression(field)?],
                     }, Oid::JSON.sql_type())?);
                 }
-                PhysicalExprKind::SessionCall { function: SessionFunction::JsonRecord, arguments }
+                let record = PhysicalExprKind::SessionCall { function: SessionFunction::JsonRecord, arguments };
+                if let Some(flag) = pretty {
+                    PhysicalExprKind::SessionCall {
+                        function: SessionFunction::ToJson(Some(Oid::JSON)),
+                        arguments: vec![Self::build(record, Oid::JSON.sql_type())?, flag],
+                    }
+                } else { record }
             }
             Expr::Call { function: query::Function::ArrayConstructor, operands, return_type, .. } =>
                 PhysicalExprKind::Array {

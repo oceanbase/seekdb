@@ -691,9 +691,14 @@ impl<C: Catalog> Context<'_, C> {
                     return Err(Error::InvalidDefinition);
                 }
             }
-            Function::JsonRecord => {
+            Function::JsonRecord { pretty } => {
                 let Some((Expr::Call { function: Function::WholeRow(..) | Function::Record | Function::RecordLiteral,
                     operands: fields, .. }, names)) = operands.split_first() else { return Err(Error::InvalidDefinition) };
+                let names = if pretty {
+                    let Some((flag, names)) = names.split_first() else { return Err(Error::InvalidDefinition) };
+                    if flag.sql_type().and_then(|t| t.builtin()) != Some(TypeOid::BOOL) { return Err(Error::InvalidDefinition) }
+                    names
+                } else { names };
                 if result.oid() != TypeOid::JSON || names.len() != fields.len()
                     || !names.iter().all(|e| e.sql_type().and_then(|t| t.builtin()) == Some(TypeOid::TEXT)) {
                     return Err(Error::InvalidDefinition);

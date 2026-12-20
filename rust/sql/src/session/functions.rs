@@ -459,6 +459,10 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
             (ToJsonb(Some(ty)), [value]) => {
                 Ok(scalar::postgres_input(self.to_json(value, ty)?, Oid::JSONB, -1)?)
             }
+            (ToJson(Some(ty)), [value, pretty]) => {
+                let raw = self.to_json(value, ty)?;
+                Ok(text(if pretty.as_i64() == Ok(Some(1)) { json::line_feeds(raw) } else { raw }))
+            }
             (ToJson(Some(ty)), [value]) => self.to_json(value, ty).map(text),
             (JsonArray { absent, binary }, args) => {
                 if absent && args.iter().any(ScalarValue::is_null) {
