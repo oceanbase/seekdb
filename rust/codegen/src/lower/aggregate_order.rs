@@ -118,3 +118,30 @@ pub(super) fn choose(targets: &[&Expr], groups: &[&Expr]) -> Vec<SortKey> {
     }
     best.cloned().unwrap_or_default()
 }
+
+/// Choose a grouping order whose leading comparison keys satisfy the
+/// requested result order. Output slots and input slots need not coincide.
+pub(super) fn group_prefix(
+    groups: &[executor::plan::SortKey],
+    required: &[executor::plan::SortKey],
+    outputs: &[executor::plan::AggregateExpr],
+) -> Option<Vec<executor::plan::SortKey>> {
+    let mut order = Vec::with_capacity(groups.len());
+    for key in required {
+        let executor::plan::AggregateExpr::GroupKey(slot) = outputs.get(key.slot.0)? else {
+            return None;
+        };
+        if !groups.iter().any(|g| g.slot == *slot && g.comparison == key.comparison) {
+            return None;
+        }
+        if !order.iter().any(|g: &executor::plan::SortKey| g.slot == *slot) {
+            order.push(executor::plan::SortKey { slot: *slot, ..*key });
+        }
+    }
+    for group in groups {
+        if !order.iter().any(|g| g.slot == group.slot) {
+            order.push(*group);
+        }
+    }
+    Some(order)
+}

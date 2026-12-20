@@ -53,16 +53,37 @@ fn field_hash(value: &ScalarValue, ty: Oid) -> Result<u32, Error> {
     Ok(hash_bytes_extended(bytes, 0) as u32)
 }
 
-fn tuple_hash(row: &[ScalarValue], layout: &RowLayout, keys: &[SortKey]) -> Result<u32, Error> {
+fn tuple_hash(
+    row: &[ScalarValue],
+    layout: &RowLayout,
+    keys: &[SortKey],
+    equality: &mut Vec<u8>,
+) -> Result<u32, Error> {
+    equality.clear();
     let mut hash = 0u32;
     for key in keys {
         let slot = key.slot.0;
-        let ty = layout
-            .column(slot)
-            .ok_or(Error::MissingInput)?
-            .sql_type
-            .oid();
-        hash = hash.rotate_left(1) ^ field_hash(row.get(slot).ok_or(Error::MissingInput)?, ty)?;
+        let ty = &layout.column(slot).ok_or(Error::MissingInput)?.sql_type;
+        let value = row.get(slot).ok_or(Error::MissingInput)?;
+        let component = if let Some(fields) = ty.record_fields().filter(|_| !value.is_null()) {
+            // A record's text retains scale and quoting. SQL equality is on
+            // the typed fields, so both the hash and collision key must be too.
+            equality.push(4);
+            let types = fields.iter().map(|(_, ty)| ty.clone()).collect();
+            let values = scalar::record::expand(value, types)?;
+            let mut record = 0u32;
+            for (v, (_, field)) in values.iter().zip(fields) {
+                super::append_field_key(equality, v)?;
+                record = record
+                    .wrapping_mul(31)
+                    .wrapping_add(field_hash(v, field.oid())?);
+            }
+            record
+        } else {
+            super::append_field_key(equality, value)?;
+            field_hash(value, ty.oid())?
+        };
+        hash = hash.rotate_left(1) ^ component;
     }
     // PostgreSQL applies the MurmurHash3 finalizer before selecting a bucket.
     hash = (hash ^ (hash >> 16)).wrapping_mul(0x85ebca6b);
@@ -146,8 +167,7 @@ impl<'a, V: 'a> Table<'a, V> {
         if self.members >= self.slots.len() * 9 / 10 {
             self.grow()?;
         }
-        super::tuple_key(&mut self.key, keys, row)?;
-        let hash = tuple_hash(row, layout, keys)?;
+        let hash = tuple_hash(row, layout, keys, &mut self.key)?;
         let index = match probe(&self.slots, hash, &self.key) {
             Ok(found) => found,
             Err(vacant) => {

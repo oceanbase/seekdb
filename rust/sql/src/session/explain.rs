@@ -448,7 +448,9 @@ fn filter(
                 let range = sql_types::postgres::identifier::quote(range.to_owned());
                 return Ok(format!("({range}.*)::{ty}"));
             }
-            if matches!(function, Function::Record | Function::RecordLiteral) && result.is_composite() {
+            if (matches!(function, Function::Record | Function::RecordLiteral) && result.is_composite())
+                || (matches!(function, Function::ArrayConstructor) && result.record_element().is_some())
+            {
                 if let Some(data)=select::constant_value(value).and_then(|v|v.into_bytes().ok()) {
                     let ty = resolver.format_type(result.oid(), None)?;
                     let raw = std::str::from_utf8(&data).map_err(|_| sql_error::invalid_row())?;
@@ -473,6 +475,20 @@ fn filter(
                 rhs.push_str("::name");
             }
             Ok(format!("({} {} {rhs})", expression(left)?, operator.operation().ok_or_else(sql_error::unsupported)?.symbol()))
+        }
+        Predicate::Truth(Expr::Call {function,operands,..}) if operands.len()==2
+            && operands[0].sql_type().is_some_and(|t|t.is_composite()) => {
+            let (procedure,quantifier) = match function {
+                Function::Procedure(p) => (p,None),
+                Function::ArrayComparison{procedure,all} => (procedure,Some(if *all{"ALL"}else{"ANY"})),
+                _=>return expression(&Expr::Predicate(Box::new(predicate.clone()))),
+            };
+            let Some(op) = procedure.operator.and_then(sql_types::postgres::builtins::operator) else {
+                return expression(&Expr::Predicate(Box::new(predicate.clone())));
+            };
+            let mut right=expression(&operands[1])?;
+            if let Some(q)=quantifier {right=format!("{q} ({right})");}
+            Ok(format!("({} {} {right})",expression(&operands[0])?,op.name.symbol()))
         }
         other => expression(&Expr::Predicate(Box::new(other.clone()))),
     }

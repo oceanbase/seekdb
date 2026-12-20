@@ -22,6 +22,8 @@ pub(in super::super) struct Labels {
     ranges: Vec<Range>,
     keys: Vec<(String, String)>,
     conditions: Vec<[String; 2]>,
+    having: Option<String>,
+    aggregate: bool,
 }
 
 // A stored full scan opens one sequential cursor for each selected leaf.
@@ -59,11 +61,12 @@ fn scan(
 impl Labels {
     pub(super) fn capture(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
         let group = q.grouping.as_ref()?;
-        if group.keys.len() < 2
+        if group.keys.is_empty()
+            || (group.keys.len() < 2 && q.having.is_empty())
             || !group.sets.is_empty()
-            || !q.order.is_empty()
             || !q.filter.is_empty()
-            || !q.having.is_empty()
+            || q.having.len() > 1
+            || (q.relations.len() > 1 && (!q.having.is_empty() || !q.order.is_empty()))
             || q.options.distinct
             || q.relations.is_empty()
             || q.relations.len() > 2
@@ -143,14 +146,28 @@ impl Labels {
                 _ => return None,
             }
         }
+        let having = match q.having.first() {
+            Some(p) => Some(super::super::filter(resolver, q, &ranges[0].alias, p).ok()?),
+            None => None,
+        };
         Some(Self {
             ranges,
             keys,
             conditions,
+            having,
+            aggregate: q
+                .projection
+                .iter()
+                .any(|t| t.expression.contains_aggregate()),
         })
     }
 
     pub(super) fn render(&self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        if self.ranges.len() == 1
+            && (self.having.is_some() || matches!(node, Node::Aggregate { hashed: false, .. }))
+        {
+            return self.group_scan(access, node);
+        }
         let Node::Aggregate {
             hashed: true,
             keys,
@@ -252,6 +269,99 @@ impl Labels {
                 }
             }
             _ => return None,
+        }
+        Some(lines)
+    }
+}
+
+impl Labels {
+    fn group_scan(&self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let mut filter = None;
+        let node = if let Node::Filter { input, predicates } = node {
+            if predicates.len() != 1 {
+                return None;
+            }
+            filter = Some(self.having.as_ref()?);
+            &**input
+        } else {
+            node
+        };
+        let Node::Aggregate {
+            input,
+            keys,
+            hashed,
+            sets,
+            ..
+        } = node
+        else {
+            return None;
+        };
+        if !sets.is_empty() || keys.is_empty() {
+            return None;
+        }
+        let kind = if *hashed {
+            "HashAggregate"
+        } else if self.aggregate {
+            "GroupAggregate"
+        } else {
+            "Group"
+        };
+        let mut lines = vec![kind.to_string()];
+        let names = self.keys.iter().map(|p| p.0.clone()).collect::<Vec<_>>();
+        let pushed = filter.is_none() && self.having.is_some();
+        if !pushed {
+            let labels = keys
+                .iter()
+                .map(|key| names.get(key.slot.0).map(String::as_str))
+                .collect::<Option<Vec<_>>>()?;
+            lines.push(format!("  Group Key: {}", labels.join(", ")));
+        }
+        if let Some(label) = filter {
+            lines.push(format!("  Filter: {label}"));
+        }
+        let (mut scan, pad) = match &**input {
+            Node::Sort {
+                input,
+                keys,
+                presorted,
+                ..
+            } => {
+                let kind = if *presorted > 0 {
+                    "Incremental Sort"
+                } else {
+                    "Sort"
+                };
+                lines.push(format!("  ->  {kind}"));
+                lines.push(format!(
+                    "        Sort Key: {}",
+                    super::ordered::Labels::keys(&names, keys)?
+                ));
+                if *presorted > 0 {
+                    lines.push(format!(
+                        "        Presorted Key: {}",
+                        super::ordered::Labels::keys(&names, keys.get(..*presorted)?)?
+                    ));
+                }
+                (&**input, "        ")
+            }
+            _ => (&**input, "  "),
+        };
+        while let Node::Projection { input, .. } = scan {
+            scan = input;
+        }
+        if pushed {
+            let Node::Filter { input, predicates } = scan else {
+                return None;
+            };
+            if predicates.len() != 1 {
+                return None;
+            }
+            scan = input;
+        }
+        let name = self.ranges[0].path(access, scan, false)?;
+        lines.push(format!("{pad}->  {name}"));
+        if pushed {
+            lines.push(format!("{pad}      Filter: {}", self.having.as_ref()?));
         }
         Some(lines)
     }

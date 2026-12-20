@@ -1,0 +1,28 @@
+b	a
+z	(1.0)
+y	NULL
+x	(1.00)
+b	()
+a	(2)
+QUERY PLAN
+HashAggregate
+  Group Key: a
+  Filter: (a *= '(1.0)'::rec_measurement)
+  ->  Seq Scan on gr
+a	count
+(1.0)	2
+QUERY PLAN
+HashAggregate
+  Group Key: a
+  Filter: (a *= ANY ('{(1.00)}'::rec_measurement[]))
+  ->  Seq Scan on gr
+a	count
+a	count
+()	1
+QUERY PLAN
+GroupAggregate
+  ->  Seq Scan on gr
+        Filter: (a = '(1.00)'::rec_measurement)
+a	count
+(1.0)	2
+a	count

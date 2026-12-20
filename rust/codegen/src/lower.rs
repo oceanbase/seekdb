@@ -55,6 +55,8 @@ pub(super) struct ProjectionSpec<'sql> {
     pub having: Vec<Predicate>,
     pub group_keys: Vec<SortKey>,
     pub dependent_keys: Vec<usize>,
+    pub fixed_group: bool,
+    pub hash_record: bool,
     pub group_sets: Vec<Vec<usize>>,
     pub order: Vec<SortKey>,
     pub distinct: bool,
@@ -1309,12 +1311,13 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 order.extend_from_slice(&group_order[group_keys.len()..]);
                 sets.push(executor::plan::GroupingSet { order, key_count: members.len() });
             }
-            let ordered_groups = !group_keys.is_empty() && query.input_order.len() == group_keys.len()
+            let ordered_groups = !group_keys.is_empty() && (query.fixed_group || query.input_order.len() == group_keys.len())
                 && group_order.len() == group_keys.len();
             let hashed = query.hash_group && !ordered_groups && sets.is_empty()
                 && !group_keys.is_empty() && group_order.len() == group_keys.len()
                 && group_keys.iter().all(|k| input_layout.column(k.slot.0)
-                    .is_some_and(|c| executor::plan::hashable_group_column(&c.sql_type)));
+                    .is_some_and(|c| executor::plan::hashable_group_column(&c.sql_type)
+                        || (query.hash_record && c.sql_type.is_composite())));
             if hashed && !query.dependent_keys.is_empty()
                 && !aggregates.iter().any(|a| matches!(a, AggregateExpr::Grouping(_) | AggregateExpr::OrderedSet(_)))
             {
@@ -1328,6 +1331,18 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     }
                 }
                 group_keys.retain(|key| !query.dependent_keys.contains(&key.slot.0));
+            }
+            if !hashed && !ordered_groups && sets.is_empty() && !query.distinct && post_group.is_none()
+                && !expand && window_plans.is_empty() && group_order.len() == group_keys.len()
+                && !group_keys.is_empty() && !query.group_keys.is_empty()
+            {
+                if let Some(keys) = ordering.as_deref() {
+                    if let Some(order) = aggregate_order::group_prefix(&group_keys, keys, &aggregates) {
+                        group_order = order.clone();
+                        group_keys = order;
+                        ordering = None;
+                    }
+                }
             }
             if !hashed && sets.is_empty() && !group_order.is_empty() && !ordered_groups {
                 root = PhysicalNode::Sort {

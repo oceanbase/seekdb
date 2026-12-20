@@ -1,0 +1,15 @@
+--disable_query_log
+create type rec_measurement as (v numeric);
+create temp table gr(a rec_measurement, b text);
+insert into gr values (row(1.0),'z'),(row(1.00),'x'),(row(2),'a'),(row(null),'b'),(null,'y');
+select b,a from gr group by a,b order by b desc;
+explain (costs off) select a,count(*) from gr group by a having a *= row(1.0)::rec_measurement;
+select a,count(*) from gr group by a having a *= row(1.0)::rec_measurement;
+explain (costs off) select a,count(*) from gr group by a having a *= any(array[row(1.00)::rec_measurement]);
+select a,count(*) from gr group by a having a *= any(array[row(1.00)::rec_measurement]);
+select a,count(*) from gr group by a having a *= row(null)::rec_measurement;
+explain (costs off) select a,count(*) from gr group by a having a = row(1.00)::rec_measurement;
+select a,count(*) from gr group by a having a = row(1.00)::rec_measurement;
+select a,count(*) from gr group by a having a = row(3)::rec_measurement;
+drop table gr;
+drop type rec_measurement;

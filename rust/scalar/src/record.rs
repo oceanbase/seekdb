@@ -93,7 +93,7 @@ pub(super) fn field_order<'a>(
     Ok(std::cmp::Ordering::Equal)
 }
 
-pub(super) fn expand(value: &ScalarValue, types: Vec<SqlType>) -> Result<Vec<ScalarValue>, Error> {
+pub fn expand(value: &ScalarValue, types: Vec<SqlType>) -> Result<Vec<ScalarValue>, Error> {
     if value.is_null() {
         return Ok(vec![ScalarValue::NULL; types.len()]);
     }

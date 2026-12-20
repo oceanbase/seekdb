@@ -1075,6 +1075,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         Ok(self.resolver.aggregate(function.oid)?)
     }
 
+    fn hashable_record(&self, oid: sql_types::Oid) -> error::Result<bool> {
+        Ok(self.resolver.composite_fields(oid)?.iter().all(|(_, ty)|
+            executor::plan::hashable_group_column(ty) && ty.oid().array_element().is_none()))
+    }
+
     fn grouping_key(&self, source: &RelationRef<'_>, columns: &[u64]) -> error::Result<Option<Vec<u64>>> {
         Ok(self.resolver.grouping_key(source.id, source.only, columns)?)
     }

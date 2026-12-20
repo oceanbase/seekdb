@@ -98,6 +98,7 @@ pub trait PlanCatalog {
         -> Result<Option<ParallelScan>, Self::Error> { Ok(None) }
     fn parallel_safe(&self, _oid: sql_types::Oid) -> Result<bool, Self::Error> { Ok(false) }
     fn join_methods(&self) -> JoinMethods { JoinMethods::default() }
+    fn hashable_record(&self, _: sql_types::Oid) -> Result<bool, Self::Error> { Ok(false) }
     fn grouping_key(&self, _: &RelationRef<'_>, _: &[u64]) -> Result<Option<Vec<u64>>, Self::Error> {
         Ok(None)
     }
@@ -971,6 +972,9 @@ fn generate_input<'sql, C: PlanCatalog>(
     if let LogicalPlan::Filter { input, predicates } = node {
         spec.filter = predicates;
         node = *input;
+    }
+    if matches!(node, LogicalPlan::Scan { .. }) && !spec.having.is_empty() {
+        grouping::restrict(catalog, &mut spec)?;
     }
     if !parents.is_empty() && !matches!(node, LogicalPlan::ScalarApply { .. } | LogicalPlan::Set { .. }) {
         // The child receives the completed FROM prefix, just like a scalar

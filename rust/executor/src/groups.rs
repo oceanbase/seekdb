@@ -803,22 +803,27 @@ fn tuple_key(key: &mut Vec<u8>, keys: &[SortKey], row: &[ScalarValue]) -> Result
     key.clear();
     for field in keys {
         let value = row.get(field.slot.0).ok_or(Error::MissingInput)?;
-        if value.is_null() {
-            key.push(0);
-        } else if let Ok(Some(n)) = value.as_i64() {
-            key.push(1);
-            key.extend_from_slice(&n.to_ne_bytes());
-        } else if let Ok(Some(number)) = value.as_decimal() {
-            let bytes = decimal_key(number);
-            key.push(3);
-            key.extend_from_slice(&bytes.len().to_ne_bytes());
-            key.extend_from_slice(bytes.as_bytes());
-        } else {
-            let bytes = value.as_bytes().map_err(Error::from)?.ok_or(Error::InvalidRow)?;
-            key.push(2);
-            key.extend_from_slice(&bytes.len().to_ne_bytes());
-            key.extend_from_slice(bytes);
-        }
+        append_field_key(key, value)?;
+    }
+    Ok(())
+}
+
+fn append_field_key(key: &mut Vec<u8>, value: &ScalarValue) -> Result<(), Error> {
+    if value.is_null() {
+        key.push(0);
+    } else if let Ok(Some(n)) = value.as_i64() {
+        key.push(1);
+        key.extend_from_slice(&n.to_ne_bytes());
+    } else if let Ok(Some(number)) = value.as_decimal() {
+        let bytes = decimal_key(number);
+        key.push(3);
+        key.extend_from_slice(&bytes.len().to_ne_bytes());
+        key.extend_from_slice(bytes.as_bytes());
+    } else {
+        let bytes = value.as_bytes().map_err(Error::from)?.ok_or(Error::InvalidRow)?;
+        key.push(2);
+        key.extend_from_slice(&bytes.len().to_ne_bytes());
+        key.extend_from_slice(bytes);
     }
     Ok(())
 }

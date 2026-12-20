@@ -124,3 +124,57 @@ pub(super) fn reduce<C: PlanCatalog>(
     }
     Ok(())
 }
+
+/// A record image operator can distinguish two representations of the
+/// same logical group. Only logical equality to a constant fixes its key.
+pub(super) fn restrict<C: PlanCatalog>(
+    catalog: &C,
+    spec: &mut ProjectionSpec<'_>,
+) -> Result<(), C::Error> {
+    let [key] = spec.group_keys.as_slice() else {
+        return Ok(());
+    };
+    if !spec.group_sets.is_empty() || !spec.group_parameters.is_empty() || !spec.order.is_empty() {
+        return Ok(());
+    }
+    let expr = match &key.expression {
+        Expr::OutputRef { index, .. } => &spec.projection[index.0].expression,
+        e => e,
+    };
+    let Some(var) = column(expr) else {
+        return Ok(());
+    };
+    let ty = &var.column_type.sql_type;
+    if !ty.is_composite() {
+        return Ok(());
+    }
+    if let [Predicate::Compare {
+        left,
+        right,
+        operator,
+        ..
+    }] = spec.having.as_slice()
+    {
+        let fixed = |v: &Expr| {
+            v.is_immutable()
+                && !v.depends_on_row()
+                && !v.uses_parameter()
+                && v.sql_type().is_some_and(|other| other.oid() == ty.oid())
+        };
+        if matches!(operator, query::ComparisonOperator::Native(Comparison::Eq))
+            && ((left == expr && fixed(right)) || (right == expr && fixed(left)))
+        {
+            spec.filter.append(&mut spec.having);
+            spec.fixed_group = true;
+            return Ok(());
+        }
+    }
+    if catalog.hash_aggregation_enabled()
+        && spec.can_hash_group_inputs()
+        && catalog.hashable_record(ty.oid())?
+    {
+        spec.hash_group = true;
+        spec.hash_record = true;
+    }
+    Ok(())
+}
