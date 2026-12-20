@@ -366,6 +366,26 @@ impl StatementRows<'_, '_> {
                     return Err(crate::diagnostic::deferred_arbiter(storage, key));
                 }
             }
+            // No concurrent writer can race a precheck of our temporary
+            // heap. Avoid allocating a tuple position for a known conflict.
+            // The normal insert remains authoritative for other arbiters.
+            if storage.is_temporary() {
+                for index in &leaf.indexes {
+                    if !index.unique || index.predicate.is_some()
+                        || (!targets.is_empty() && !targets.contains(&index.tablet))
+                    {
+                        continue;
+                    }
+                    let Some((_, Some(slots))) = storage.unique_key(index.tablet) else { continue };
+                    if slots.iter().any(|&slot| row[slot].is_null()) { continue; }
+                    let columns = slots.iter().map(|&slot| leaf.codec.columns()[slot].id).collect::<Vec<_>>();
+                    let Ok(probe) = leaf.unique_probe(Some(index), &columns) else { continue };
+                    let values = slots.iter().map(|&slot| row[slot].clone()).collect::<Vec<_>>();
+                    let view = self.writer.engine.statement_current_snapshot(self.writer.tx, self.writer.statement)?;
+                    let read = self.writer.engine.read(probe.tablet, &view, None)?;
+                    if probe.contains(&read, &values)? { return Ok(false); }
+                }
+            }
             // The base row and earlier index entries may already be staged
             // when a later unique index reports a conflict.
             let result = self.writer.engine.with_savepoint(self.writer.tx, || insert().map_err(error::Error::from));

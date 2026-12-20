@@ -565,7 +565,8 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
             }
             expressions.push(ProjectionInput::Expression(operand));
         } else if let Some(qualifiers) = node.wildcard_path().filter(|path| {
-            path.len() <= 2 && path.iter().all(|part| supported_identifier(part.as_text()))
+            path.len() <= 2 && path.iter().all(|part| supported_identifier(part.as_text())
+                || (context.catalog_types && parser::query::identifier_is_quoted(part)))
         }) {
             expressions.push(ProjectionInput::Star(qualifiers));
         } else {
