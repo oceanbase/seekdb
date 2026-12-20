@@ -1,0 +1,69 @@
+--disable_query_log
+--delimiter //
+create or replace function array_elem_check(numeric) returns numeric as $$
+declare
+  x numeric(4,2)[1];
+begin
+  x[1] := $1;
+  return x[1];
+end$$ language plpgsql//
+--delimiter ;
+--error 22003
+select array_elem_check(121.00);
+select array_elem_check(1.23456);
+create domain mynums as numeric(4,2)[1];
+--delimiter //
+create or replace function array_elem_check(numeric) returns numeric as $$
+declare
+  x mynums;
+begin
+  x[1] := $1;
+  return x[1];
+end$$ language plpgsql//
+--delimiter ;
+--error 22003
+select array_elem_check(121.00);
+select array_elem_check(1.23456);
+create domain mynums2 as mynums;
+--delimiter //
+create or replace function array_elem_check(numeric) returns numeric as $$
+declare
+  x mynums2;
+begin
+  x[1] := $1;
+  return x[1];
+end$$ language plpgsql//
+--delimiter ;
+--error 22003
+select array_elem_check(121.00);
+select array_elem_check(1.23456);
+drop function array_elem_check(numeric);
+create domain orderedpair as int[2] check (value[1] < value[2]);
+select array[1,2]::orderedpair;
+--error 23514
+select array[2,1]::orderedpair;
+create temp table op (f1 orderedpair);
+insert into op values (array[1,2]);
+--error 23514
+insert into op values (array[2,1]);
+update op set f1[2] = 3;
+--error 23514
+update op set f1[2] = 0;
+select * from op;
+--delimiter //
+create or replace function array_elem_check(int) returns int as $$
+declare
+  x orderedpair := '{1,2}';
+begin
+  x[2] := $1;
+  return x[2];
+end$$ language plpgsql//
+--delimiter ;
+select array_elem_check(3);
+--error 23514
+select array_elem_check(-1);
+drop function array_elem_check(int);
+drop table op;
+drop domain orderedpair;
+drop domain mynums2;
+drop domain mynums;

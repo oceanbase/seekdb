@@ -134,6 +134,7 @@ impl Session {
             variables.insert(
                 name.to_owned(),
                 Variable {
+                    modifier: -1,
                     ty,
                     value,
                     tableoid: Some(tableoid),
@@ -144,6 +145,7 @@ impl Session {
             variables.insert(
                 name.to_owned(),
                 Variable {
+                    modifier: -1,
                     tableoid: None,
                     ty,
                     value,

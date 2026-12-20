@@ -186,6 +186,7 @@ enum SqlSite<'a> {
     Execute(usize, &'a [u8]),
     Perform(usize, &'a [u8]),
     Assignment(parser::Span, &'a [u8]),
+    Coercion(usize),
     Return(usize, &'a [u8]),
 }
 
@@ -222,6 +223,7 @@ impl BlockFrame<'_> {
                 skipped = "SELECT ".len();
                 (pos, sql, "RETURN", "PL/pgSQL expression")
             }
+            SqlSite::Coercion(pos) => (pos, &[][..], "assignment", ""),
             SqlSite::Assignment(span, query) => {
                 // Only the right hand side is parsed as a SELECT. Positions in
                 // the server error refer to the entire assignment in the body.
@@ -239,7 +241,9 @@ impl BlockFrame<'_> {
         let location = function.location(offset, operation);
         // A position belongs to this command. Preserve any inner location
         // already attached by a nested routine and add only our call site.
-        let context = if let Some(position) = report.position.take() {
+        let context = if matches!(site, SqlSite::Coercion(_)) {
+            location
+        } else if let Some(position) = report.position.take() {
             let position = prefix + position.saturating_sub(skipped).max(1);
             report.internal_query = Some(Box::new(sql_error::InternalQuery {
                 sql: sql.into_owned(), position,
@@ -259,6 +263,7 @@ impl BlockFrame<'_> {
 
     fn set_found(&mut self, found: bool) {
         self.variables.insert("found".into(), Variable {
+            modifier: -1,
             tableoid: None, ty: Oid::BOOL, value: Datum::Text(if found { "t" } else { "f" }.into()),
         });
     }
@@ -317,6 +322,7 @@ fn specialize_array(
 }
 
 struct Variable {
+    modifier: i32,
     tableoid: Option<Oid>,
     ty: Oid,
     value: Datum,
@@ -387,11 +393,16 @@ impl Variable {
         if !self.ty.is_builtin() && matches!(value, Datum::Text(_) | Datum::Null)
             && resolver.domain_type(self.ty)?.is_some()
         {
-            let (_, scalar) = value.bind(resolver, self.ty)?;
+            let (declared, scalar) = value.bind(resolver, self.ty)?;
             for check in resolver.domain_input_checks(self.ty)? {
                 check.verify("", std::slice::from_ref(&scalar), None)?;
             }
-            self.value = value;
+            self.value = Datum::read(resolver, declared, scalar)?;
+            return Ok(());
+        }
+        if let (true, Datum::Text(text)) = (self.modifier != -1, &value) {
+            let scalar = scalar::postgres_input(text.clone(), self.ty, self.modifier)?;
+            self.value = Datum::read(resolver, self.ty.sql_type(), scalar)?;
             return Ok(());
         }
         let valid = match &value {
@@ -531,9 +542,9 @@ fn block_parameters(
     for (i, (ty, value)) in types.iter().zip(args).enumerate() {
         let value = Datum::read(resolver, ty.clone(), value.clone())?;
         if let Some(name) = names.get(i).filter(|s| !s.is_empty()) {
-            variables.insert(name.clone(), Variable { tableoid: None, ty: ty.oid(), value: value.clone() });
+            variables.insert(name.clone(), Variable { modifier: -1, tableoid: None, ty: ty.oid(), value: value.clone() });
         }
-        variables.insert(format!("${}", i + 1), Variable { tableoid: None, ty: ty.oid(), value });
+        variables.insert(format!("${}", i + 1), Variable { modifier: -1, tableoid: None, ty: ty.oid(), value });
     }
     Ok(variables)
 }
@@ -837,6 +848,7 @@ impl Session {
             return Ok(ScalarValue::binary(Default::default()));
         }
         let mut output = Variable {
+            modifier: -1,
             tableoid: None, ty: def.result.oid(),
             value: Datum::Null,
         };
@@ -1004,7 +1016,7 @@ impl Session {
                 Step::Run(statement) | Step::Repeat(statement) => statement,
                 Step::IntegerLoop(name, mut range, body, shadowed, ran) => {
                     if let Some(value) = range.next() {
-                        frame.variables.insert(name.into(), Variable { tableoid: None, ty: Oid::INT4, value: Datum::Text(value.to_string()) });
+                        frame.variables.insert(name.into(), Variable { modifier: -1, tableoid: None, ty: Oid::INT4, value: Datum::Text(value.to_string()) });
                         stack.push(Step::IntegerLoop(name, range, body, shadowed, true));
                         stack.extend(body.iter().rev().map(Step::Run));
                     } else {
@@ -1079,6 +1091,7 @@ impl Session {
                             let mut saved = Vec::new();
                             for (name, text) in [("sqlerrm", report.message.as_str()), ("sqlstate", report.state.code())] {
                                 let old = frame.variables.insert(name.into(), Variable {
+                                    modifier: -1,
                                     tableoid: None, ty: Oid::TEXT, value: Datum::Text(text.to_owned()),
                                 });
                                 saved.push((name, old));
@@ -1092,7 +1105,7 @@ impl Session {
                         }
                     }
                 }
-                BlockStatement::Declare { name, schema, ty, array, row_type, initial } => {
+                BlockStatement::Declare { name, schema, ty, modifiers, array, row_type, initial } => {
                     // A local refcursor carries a portal name, not its row data.
                     let cursor = ty == "refcursor" && !*array && !*row_type
                         && schema.as_deref().is_none_or(|s| s == "pg_catalog");
@@ -1106,6 +1119,20 @@ impl Session {
                             format!("type \"{ty}\" does not exist"),
                         )
                     })?;
+                    let modifier = match modifiers.as_slice() {
+                        [] => -1,
+                        [precision] | [precision, _] if oid == Oid::NUMERIC => {
+                            let scale = modifiers.get(1).copied().unwrap_or_default();
+                            SqlType::numeric((*precision).try_into()?, scale.try_into()?)
+                                .ok_or_else(sql_error::unsupported)?.typmod()
+                        }
+                        [length] if matches!(oid, Oid::BPCHAR | Oid::VARCHAR) => {
+                            let size = i32::try_from(*length)?.checked_add(4).ok_or_else(sql_error::unsupported)?;
+                            SqlType::from_catalog(oid, size, oid.default_collation())
+                                .ok_or_else(sql_error::unsupported)?.typmod()
+                        }
+                        _ => return Err(sql_error::unsupported()),
+                    };
                     let oid = if *array {
                         resolver.array_type_oid(oid)?.ok_or_else(sql_error::unsupported)?
                     } else { oid };
@@ -1115,7 +1142,7 @@ impl Session {
                         Datum::Row(resolver.composite_fields(oid)?.into_iter()
                             .map(|(name, ty)| (name, ty, Datum::Null)).collect())
                     } else { Datum::Null };
-                    let mut variable = Variable { tableoid: None, ty: oid, value };
+                    let mut variable = Variable { modifier, tableoid: None, ty: oid, value };
                     if let Some(query) = initial {
                         let (source, value) = self.block_scalar(&access, query, frame, control)?;
                         variable.assign(resolver, value.for_assignment(resolver, source, oid)?)?;
@@ -1282,20 +1309,22 @@ impl Session {
                 BlockStatement::AssignElement { span, name, index, query } => {
                     let assign = || -> error::Result<(Oid, Datum)> {
                         let variable = frame.variables.get(name).ok_or_else(sql_error::syntax)?;
-                        let element = variable.ty.array_element().ok_or_else(sql_error::unsupported)?;
                         let (ty, base) = variable.value.bind(resolver, variable.ty)?;
+                        let array_type = ty.base_type().oid();
+                        let element = array_type.array_element().ok_or_else(sql_error::unsupported)?;
                         let (_, key) = self.block_scalar(&access, index, frame, control)?;
                         let (_, key) = key.bind(resolver, Oid::INT4)?;
                         let (source, value) = self.block_scalar(&access, query, frame, control)?;
                         let (_, value) = value.for_assignment(resolver, source, element)?.bind(resolver, element)?;
                         let array = scalar::assign_array(
-                            &base, variable.ty, engine::MAX_ROW_BYTES, std::iter::once(Ok((key, value))),
+                            &base, array_type, engine::MAX_ROW_BYTES, std::iter::once(Ok((key, value))),
                         )?;
                         Ok((variable.ty, Datum::read(resolver, ty, array)?))
                     };
                     let (ty, value) = assign()
                         .map_err(|err| frame.sql_error(err, SqlSite::Assignment(*span, query)))?;
-                    frame.assign_variable(resolver, name, ty, value)?;
+                    frame.assign_variable(resolver, name, ty, value)
+                        .map_err(|err| frame.sql_error(err, SqlSite::Coercion(span.start)))?;
                 }
                 BlockStatement::AssignField { span, name, field, query } => {
                     let (ty, value) = self.block_scalar(&access, query, frame, control)
@@ -1306,7 +1335,8 @@ impl Session {
                 BlockStatement::Read { span, name, query } => {
                     let (ty, value) = self.block_scalar(&access, query, frame, control)
                         .map_err(|err| frame.sql_error(err, SqlSite::Assignment(*span, query)))?;
-                    frame.assign_variable(resolver, name, ty, value)?;
+                    frame.assign_variable(resolver, name, ty, value)
+                        .map_err(|err| frame.sql_error(err, SqlSite::Coercion(span.start)))?;
                 }
                 BlockStatement::Field {
                     name,
