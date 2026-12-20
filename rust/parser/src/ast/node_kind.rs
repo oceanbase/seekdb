@@ -77,6 +77,7 @@ pub enum NodeKind {
     ExplainVerboseCostsOff,
     ExplainPgJson,
     ExplainPgJsonCostsOff,
+    ExplainPgAnalyzeCostsOff,
     ExplainPgVerboseJson,
     ExplainPgAnalyzeJson,
     ExplainCreateAs,

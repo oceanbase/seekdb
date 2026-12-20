@@ -195,7 +195,18 @@ impl Arm {
     }
 }
 
+#[derive(Default)]
+pub(in crate::session) struct JoinStats {
+    pub inputs: [Option<(usize, usize)>; 2],
+    pub joined: u64,
+    pub inserted: u64,
+    pub updated: u64,
+    pub deleted: u64,
+    pub returned: usize,
+}
+
 pub(in crate::session) struct PairJoin {
+    pub stats: JoinStats,
     pub target: Side,
     pub source: Side,
     pub hash: bool,
@@ -262,6 +273,7 @@ impl PairJoin {
             (keep_target, keep_source)
         };
         Ok(Some(Self {
+            stats: JoinStats::default(),
             target,
             source,
             hash,
@@ -273,14 +285,15 @@ impl PairJoin {
     }
 
     pub(super) fn candidates(
-        &self,
+        &mut self,
         access: &Access<'_>,
         control: ExecContext<'_>,
         params: &[ScalarValue],
         eval: scalar::EvalContext<'_>,
     ) -> Result<Vec<Candidate>> {
         let mut retained = 0;
-        let mut scan = |side: &Side| -> Result<Vec<Keyed>> {
+        let mut scan = |index: usize, side: &Side| -> Result<Vec<Keyed>> {
+            let start = retained;
             let read = access.instance.engine().read(
                 side.table.leaf()?.base.tablet,
                 &access.snapshot,
@@ -299,6 +312,7 @@ impl PairJoin {
                 control.account_bytes(&mut retained, std::mem::size_of::<Keyed>())?;
                 input.push(Keyed { key, row });
             }
+            self.stats.inputs[index] = Some((input.len(), retained - start));
             Ok(input)
         };
         let (outer, inner) = if self.source_outer {
@@ -306,11 +320,11 @@ impl PairJoin {
         } else {
             (&self.target, &self.source)
         };
-        let mut left = scan(outer)?;
+        let mut left = scan(0, outer)?;
         let mut right = if left.is_empty() && !self.preserve_inner {
             Vec::new()
         } else {
-            scan(inner)?
+            scan(1, inner)?
         };
         let mut out = Vec::new();
         let null_target = vec![ScalarValue::NULL; self.target.table.codec().columns().len()];
@@ -322,8 +336,10 @@ impl PairJoin {
                 links * std::mem::size_of::<Option<usize>>() + right.len().div_ceil(8),
             )?;
         }
+        let mut joined = 0;
         let mut emit = |outer: Option<&Keyed>, inner: Option<&Keyed>| -> Result<()> {
             control.check()?;
+            joined += 1;
             let (target, source) = if self.source_outer {
                 (inner, outer)
             } else {
@@ -362,6 +378,7 @@ impl PairJoin {
         } else {
             self.merge_join(&mut left, &mut right, &mut emit)?;
         }
+        self.stats.joined = joined;
         Ok(out)
     }
 

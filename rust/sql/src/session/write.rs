@@ -1279,6 +1279,10 @@ impl Session {
         (types, parameters): (binding::state::Parameters<'_>, &[ScalarValue]),
         scope: RuleScope,
     ) -> error::Result<WriteResult> {
+        let analyze = write.settings.explain_write;
+        if analyze && (write.node.merge_read().is_some() || write.node.requires_cte_materialization()) {
+            return Err(sql_error::unsupported());
+        }
         if let Some(node) = write.node.merge_read() {
             let query = crate::QuerySource { node, source: write.source, settings: write.settings };
             let plan = super::compile_read(access, query, types)?;
@@ -1298,8 +1302,15 @@ impl Session {
         }
         let mut plan = self.bind_mutation(access, writer, write, types, scope)?;
         let parameters = crate::relation_names::bind(access, types, parameters)?;
-        self.run_mutation(access, writer, control, pending, after, &mut plan,
-            MutationInput { parameters: &parameters, ..Default::default() }, write.node.merge_actions().is_some())
+        if analyze && plan.pair.is_none() {
+            return Err(sql_error::unsupported());
+        }
+        let mut result = self.run_mutation(access, writer, control, pending, after, &mut plan,
+            MutationInput { parameters: &parameters, ..Default::default() }, write.node.merge_actions().is_some())?;
+        if analyze {
+            result.returned = Some(super::explain::mutation::analyzed_merge(&plan)?);
+        }
+        Ok(result)
     }
 
     fn bind_mutation(

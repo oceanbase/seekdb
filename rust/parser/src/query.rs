@@ -31,6 +31,7 @@ pub enum IdentityOverride {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExplainFormat {
+    AnalyzeCostsOff,
     CostsOff { verbose: bool },
     Json { verbose: bool, analyze: bool, buffers: bool },
     Access,
@@ -241,6 +242,8 @@ impl Node {
     pub fn explained_select(&self) -> Option<(&Node, ExplainFormat)> {
         match (self.kind, self.children.as_slice()) {
             (Kind::Explain, [query]) if query.kind == Kind::Select => Some((query, ExplainFormat::Access)),
+            (Kind::Explain, [format, query]) if query.kind == Kind::Merge && format.kind == Kind::ExplainPgAnalyzeCostsOff =>
+                Some((query, ExplainFormat::AnalyzeCostsOff)),
             (Kind::Explain, [format, query]) if query.kind == Kind::Insert && format.kind == Kind::ExplainPgJsonCostsOff =>
                 Some((query, ExplainFormat::Json { verbose: false, analyze: false, buffers: false })),
             (Kind::Explain, [format, query]) if matches!(query.kind, Kind::Delete | Kind::Insert | Kind::Update | Kind::Merge)

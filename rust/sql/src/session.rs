@@ -652,7 +652,7 @@ impl Session {
                 if query.node.as_query().is_none() && query.node.requires_cte_materialization() => {
                 (self.describe_writable_query(query, hints, count)?.0, explain::columns())
             }
-            Statement::Select { query, explain: Some(parser::query::ExplainFormat::CostsOff { .. }) }
+            Statement::Select { query, explain: Some(parser::query::ExplainFormat::CostsOff { .. } | parser::query::ExplainFormat::AnalyzeCostsOff) }
                 if query.node.as_query().is_none() => {
                 let plan = write::WritePlan::compile(&self.read_access()?, crate::WriteSource {
                     node: query.node, source: query.source, settings: query.settings,
@@ -1079,6 +1079,11 @@ impl Session {
                 }
                 reply => Ok(reply),
             },
+            Statement::Select { query, explain: Some(parser::query::ExplainFormat::AnalyzeCostsOff) } => {
+                self.mode_fixed = true;
+                self.write(query.analyzed_write(), prepared, &mut emit)
+                    .map(|_| Reply::Rows).map_err(|err| parsed.locate(err))
+            }
             Statement::Select { query, explain: Some(parser::query::ExplainFormat::Json { analyze: true, buffers, verbose }) } => {
                 self.mode_fixed = true;
                 let implicit = self.autocommit() && self.active.is_none();

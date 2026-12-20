@@ -5290,7 +5290,14 @@ peg::parser! {
         pub rule statistics_options() -> Node = _ methods:stats_method()+ (";" _)* { Node::new(Kind::StatsOptions,methods) }
         pub rule expression_list() -> Node = _ values:expr_list(0) { Node::new(Kind::ExprList, values) }
         pub rule expression() -> Node = _ value:expr(0) { value }
-        rule explain_costs_off() = kw("costs") (kw("off") / kw("false") / "0" _)
+        rule explain_off() = kw("off") / kw("false") / "0" _
+        rule analyze_text_option() -> u8
+            = kw("analyze") (kw("on") / kw("true") / "1" _)? { 1 }
+            / kw("timing") explain_off() { 2 }
+            / kw("summary") explain_off() { 4 }
+            / kw("costs") explain_off() { 8 }
+            / kw("buffers") explain_off() { 16 }
+        rule explain_costs_off() = kw("costs") explain_off()
         rule explain_verbose() = kw("verbose") (kw("on") / kw("true") / "1" _)?
         rule explain_creation() -> Node
             = enabled(mode.postgres) kw("explain") analyze:(
@@ -5305,7 +5312,8 @@ peg::parser! {
             }
         rule explain() -> Node = (kw("explain") / kw("describe") / kw("desc")) hints()?
             format:(enabled(mode.postgres) "(" _ kind:(
-                    kw("analyze") "," _ kw("buffers") "," _ kw("format") kw("json") { Kind::ExplainPgBuffersJson }
+                    options:(analyze_text_option() ++ ("," _)) enabled(options.iter().fold(0, |bits, opt| bits | opt) == 0b11111) { Kind::ExplainPgAnalyzeCostsOff }
+                    / kw("analyze") "," _ kw("buffers") "," _ kw("format") kw("json") { Kind::ExplainPgBuffersJson }
                     / kw("analyze") "," _ kw("format") kw("json") { Kind::ExplainPgAnalyzeJson }
                     / explain_verbose() "," _ kw("format") kw("json") { Kind::ExplainPgVerboseJson }
                     / kw("format") kw("json") "," _ explain_verbose() { Kind::ExplainPgVerboseJson }

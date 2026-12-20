@@ -211,7 +211,7 @@ impl Session {
             }
             None => matched.is_some(),
         };
-        if let Some(pair) = paired {
+        if let Some(mut pair) = paired {
             let table = relation.ok_or_else(sql_error::invalid_row)?;
             events.bind(writer, table)?;
             writer.prepare_references(self.instance.catalog()?, table)?;
@@ -220,11 +220,22 @@ impl Session {
             let candidates = functions.evaluate(|eval| pair.candidates(access, control, input.parameters, eval))?;
             pending.append(checks.into_inner());
             for run in candidates.chunk_by(|a, b| a.action == b.action) {
-                result.append_action(self.execute_action(
-                    access, writer, control, pending, after, actions[run[0].action], relation,
+                let action = &mut actions[run[0].action];
+                let change = self.execute_action(
+                    access, writer, control, pending, after, action, relation,
                     input, ActionRows::Matched(run, &mut modified),
-                )?)?;
+                )?;
+                if let Reply::Command(_, Some(n)) = change.reply {
+                    match action.target.kind {
+                        crate::WriteKind::Insert => pair.stats.inserted += n,
+                        crate::WriteKind::Update => pair.stats.updated += n,
+                        crate::WriteKind::Delete => pair.stats.deleted += n,
+                    }
+                }
+                result.append_action(change)?;
             }
+            pair.stats.returned = result.returned.as_ref().map_or(0, |(_, rows)| rows.len());
+            actions[0].pair = Some(pair);
             after.collect(writer, pending);
             return Ok(result);
         }

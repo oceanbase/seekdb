@@ -612,6 +612,76 @@ fn triggered(
     Ok(root)
 }
 
+pub(in crate::session) fn analyzed_merge(plan: &WritePlan) -> Result<QueryRows> {
+    Ok(pair_tree(plan, false, true)?.rows())
+}
+
+fn pair_tree(plan: &WritePlan, verbose: bool, analyze: bool) -> Result<Tree> {
+    let pair = plan.pair.as_ref().ok_or_else(sql_error::unsupported)?;
+    let stats = &pair.stats;
+    let node = |label: String, rows: Option<u64>| {
+        if !analyze {
+            Tree::node(label)
+        } else if let Some(n) = rows {
+            Tree::node(format!("{label} (actual rows={n}.00 loops=1)"))
+        } else {
+            Tree::node(format!("{label} (never executed)"))
+        }
+    };
+    let mut inputs = Vec::with_capacity(2);
+    for side in [&pair.target, &pair.source] {
+        let mut label = relation(&side.table, verbose);
+        let range = ident(&side.alias)?;
+        if side.alias != side.table.name.as_bytes() {
+            label.push(' ');
+            label.push_str(&range);
+        }
+        let key = ident(&side.table.codec().columns()[side.key].name)?;
+        inputs.push((label, qualified(&range, key)));
+    }
+    let mut root = node(format!("Merge on {}", inputs[0].0), Some(stats.returned as u64));
+    if analyze && stats.joined > 0 {
+        let skipped = stats.joined.checked_sub(stats.inserted + stats.updated + stats.deleted)
+            .ok_or_else(sql_error::invalid_row)?;
+        let counts = [("inserted", stats.inserted), ("updated", stats.updated),
+            ("deleted", stats.deleted), ("skipped", skipped)];
+        let text = counts.into_iter().filter(|(_, n)| *n > 0)
+            .map(|(label, n)| format!("{label}={n}")).collect::<Vec<_>>().join(" ");
+        root.detail(format!("Tuples: {text}"));
+    }
+    if pair.source_outer { inputs.reverse(); }
+    let kind = match (pair.preserve_outer, pair.preserve_inner) {
+        (true, true) => "Full Join",
+        (true, false) => "Left Join",
+        (false, true) => "Right Join",
+        (false, false) => "Join",
+    };
+    let method = if pair.hash { "Hash" } else { "Merge" };
+    let mut join = node(format!("{method} {kind}"), Some(stats.joined));
+    join.detail(format!("{method} Cond: ({} = {})", inputs[0].1, inputs[1].1));
+    for (i, (label, key)) in inputs.into_iter().enumerate() {
+        let rows = stats.inputs[i].map(|(n, _)| n as u64);
+        let scan = node(format!("Seq Scan on {label}"), rows);
+        if !pair.hash {
+            let mut sort = node("Sort".into(), rows);
+            sort.detail(format!("Sort Key: {key}"));
+            if let Some((_, bytes)) = stats.inputs[i].filter(|_| analyze) {
+                sort.detail(format!("Sort Method: quicksort  Memory: {}kB", bytes.div_ceil(1024)));
+            }
+            sort.child(scan);
+            join.child(sort);
+        } else if i == 1 {
+            let mut hash = node("Hash".into(), rows);
+            hash.child(scan);
+            join.child(hash);
+        } else {
+            join.child(scan);
+        }
+    }
+    root.child(join);
+    Ok(root)
+}
+
 pub(super) fn describe(
     access: &Access<'_>,
     query: crate::QuerySource<'_>,
@@ -685,46 +755,8 @@ fn render_write(
             return Ok(tree);
         }
     }
-    if let Some(pair) = &plan.pair {
-        let mut inputs = Vec::with_capacity(2);
-        for side in [&pair.target, &pair.source] {
-            let mut label = relation(&side.table, verbose);
-            let range = ident(&side.alias)?;
-            if side.alias != side.table.name.as_bytes() {
-                label.push(' ');
-                label.push_str(&range);
-            }
-            let key = ident(&side.table.codec().columns()[side.key].name)?;
-            inputs.push((label, qualified(&range, key)));
-        }
-        let mut root = Tree::node(format!("Merge on {}", inputs[0].0));
-        if pair.source_outer { inputs.reverse(); }
-        let kind = match (pair.preserve_outer, pair.preserve_inner) {
-            (true, true) => "Full Join",
-            (true, false) => "Left Join",
-            (false, true) => "Right Join",
-            (false, false) => "Join",
-        };
-        let method = if pair.hash { "Hash" } else { "Merge" };
-        let mut join = Tree::node(format!("{method} {kind}"));
-        join.detail(format!("{method} Cond: ({} = {})", inputs[0].1, inputs[1].1));
-        for (i, (label, key)) in inputs.into_iter().enumerate() {
-            let scan = Tree::node(format!("Seq Scan on {label}"));
-            if !pair.hash {
-                let mut sort = Tree::node("Sort");
-                sort.detail(format!("Sort Key: {key}"));
-                sort.child(scan);
-                join.child(sort);
-            } else if i == 1 {
-                let mut hash = Tree::node("Hash");
-                hash.child(scan);
-                join.child(hash);
-            } else {
-                join.child(scan);
-            }
-        }
-        root.child(join);
-        return Ok(root);
+    if plan.pair.is_some() {
+        return pair_tree(plan, verbose, false);
     }
     let mut label = relation(&table, verbose);
     if let Some(alias) = query.node.insert_target_alias().filter(|_| plan.conflict_terms().is_some()) {

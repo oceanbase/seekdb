@@ -65,6 +65,13 @@ pub(crate) struct WriteSource<'sql> {
     pub(crate) settings: CompileSettings,
 }
 
+impl<'sql> QuerySource<'sql> {
+    pub(crate) fn analyzed_write(mut self) -> WriteSource<'sql> {
+        self.settings.explain_write = true;
+        WriteSource { node: self.node, settings: self.settings, source: self.source }
+    }
+}
+
 pub(crate) enum Statement<'sql> {
     Copy(parser::CopySyntax<'sql>),
     CopyQuery(parser::CopyQuerySyntax<'sql>, &'sql [u8], CompileSettings),
