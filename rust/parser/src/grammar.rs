@@ -5026,9 +5026,9 @@ peg::parser! {
             = enabled(mode.postgres) options:(
                 kw("analyze") { (false, true, false) }
                 / kw("vacuum") full:kw("full")? analyze:kw("analyze")? { (true, analyze.is_some(), full.is_some()) }
-            ) table:relation_name() columns:("(" _ fields:(ident() ++ ("," _)) ")" _ { fields })? {?
-                if !options.1 && columns.is_some() { return Err("ANALYZE"); }
-                let mut children = vec![Node::relation(table)?];
+            ) table:relation_name()? columns:("(" _ fields:(ident() ++ ("," _)) ")" _ { fields })? {?
+                if columns.is_some() && (!options.1 || table.is_none()) { return Err("ANALYZE table"); }
+                let mut children = vec![Node::optional(table.map(Node::relation).transpose()?)];
                 children.extend(columns.unwrap_or_default().into_iter().map(Node::name));
                 Ok(Node::new(Kind::PgMaintenance, children).value(u64::from(options.0) | (u64::from(options.1) << 1) | (u64::from(options.2) << 2)))
             }

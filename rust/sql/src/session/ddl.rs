@@ -913,11 +913,21 @@ impl Session {
                 if row_rule || target.is_some() { "CREATE RULE" } else { "DROP RULE" }
             }
             Maintenance { table, vacuum, analyze, full, columns } => {
-                let name = self.lookup_name(tx, table)?;
-                if full {
-                    ddl.vacuum_full(name, &columns)?;
+                let maintain = |name: catalog::TableName<'_>| {
+                    if full {
+                        ddl.vacuum_full(name, &columns)?;
+                    }
+                    ddl.maintain_table(name, &columns, analyze)
+                };
+                if let Some(table) = table {
+                    maintain(self.lookup_name(tx, table)?)?;
+                } else {
+                    let snapshot = self.instance.engine().catalog_snapshot(tx)?;
+                    let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
+                    for (schema, table) in resolver.maintenance_tables(catalog::Oid(self.settings.current_role()))? {
+                        maintain(catalog::TableName { schema: &schema, table: &table })?;
+                    }
                 }
-                ddl.maintain_table(name, &columns, analyze)?;
                 if vacuum { "VACUUM" } else { "ANALYZE" }
             }
             Comment(target, object, text) => {

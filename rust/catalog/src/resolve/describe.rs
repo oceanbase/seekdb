@@ -33,6 +33,25 @@ impl Trigger {
 }
 
 impl Resolver<'_, '_> {
+    /// Unqualified VACUUM and ANALYZE include tables outside search_path,
+    /// but never a different backend's temporary schema.
+    pub fn maintenance_tables(self, actor: Oid) -> Result<Vec<(String, String)>> {
+        use sql_types::postgres::acl::Privileges;
+        let mut tables = Vec::new();
+        for class in self.reader.all::<Class>()? {
+            if class.oid < Oid(FIRST) || class.relfilenode.0 == 0
+                || !matches!(class.relkind.as_str(), "r" | "m") || class.relispopulated == 0 {
+                continue;
+            }
+            let schema = self.reader.require::<Namespace>(class.relnamespace)?.nspname;
+            if self.path.can_access(&schema)
+                && self.reader.has_acl(&class, actor, Privileges::MAINTAIN, Default::default())? {
+                tables.push((schema, class.relname));
+            }
+        }
+        Ok(tables)
+    }
+
     pub fn check_dependencies(self) -> Result<()> {
         self.reader.verify_dependencies()
     }

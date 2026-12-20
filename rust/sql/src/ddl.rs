@@ -75,7 +75,7 @@ pub(crate) enum DdlStatement<'sql> {
         target: Option<TableReference<'sql>>,
     },
     Maintenance {
-        table: TableReference<'sql>,
+        table: Option<TableReference<'sql>>,
         vacuum: bool,
         full: bool,
         analyze: bool,
@@ -431,10 +431,10 @@ pub(crate) fn prepare_ddl<'a>(
         }
         NodeKind::PgMaintenance => {
             let (name, vacuum, analyze, full, fields) = node.pg_maintenance().ok_or_else(sql_error::syntax)?;
-            let table = TableReference {
+            let table = name.map(|name| TableReference {
                 schema: name.schema.map(Node::as_text),
                 name: name.table.as_text(),
-            };
+            });
             let columns = fields.iter().map(|c| std::str::from_utf8(c.as_text())).collect::<Result<_, _>>()?;
             DdlStatement::Maintenance { table, vacuum, analyze, full, columns }
         }
