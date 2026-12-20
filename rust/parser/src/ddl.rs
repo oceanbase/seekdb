@@ -2257,6 +2257,10 @@ pub enum AlterConstraintSyntax<'a> {
 }
 
 impl Node {
+    pub fn domain_default(&self) -> Option<&Self> {
+        (self.kind == Kind::ColumnDefault).then(|| self.children.first()).flatten()
+    }
+
     pub fn not_null_column(&self) -> Option<&[u8]> {
         (self.kind == Kind::NotNull).then(|| self.children.first().map(Node::as_text)).flatten()
     }

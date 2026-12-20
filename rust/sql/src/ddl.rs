@@ -127,7 +127,7 @@ pub(crate) enum DdlStatement<'sql> {
     },
     RenameEnumValue(TableReference<'sql>, &'sql str, &'sql str),
     AlterDomain(TableReference<'sql>, &'sql Node, DropBehavior),
-    CreateDomain(TableReference<'sql>, &'sql Node, Option<&'sql Node>, &'sql [Node]),
+    CreateDomain(TableReference<'sql>, &'sql Node, &'sql [Node]),
     DropType { targets: Vec<TableReference<'sql>>, behavior: DropBehavior, domain: bool, if_exists: bool },
     CreateComposite(CreateTable<'sql>),
     AlterTypeName {
@@ -511,8 +511,7 @@ pub(crate) fn prepare_ddl<'a>(
             } else if node.kind() == NodeKind::AlterDomain {
                 DdlStatement::AlterDomain(target, &elements[0], drop_behavior(&elements[0]))
             } else if node.kind() == NodeKind::CreateDomain {
-                DdlStatement::CreateDomain(target, &elements[0],
-                    (elements[1].kind() != NodeKind::Missing).then_some(&elements[1]), &elements[2..])
+                DdlStatement::CreateDomain(target, &elements[0], &elements[1..])
             } else if node.kind() == NodeKind::CreateComposite {
                 DdlStatement::CreateComposite(CreateTable {
                     foreign_server: None,

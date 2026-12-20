@@ -1092,10 +1092,10 @@ impl Session {
                 ddl.create_enum(resolver.creation_target(table_name(target)?)?, &labels)?;
                 "CREATE TYPE"
             }
-            CreateDomain(target, base, default, checks) => {
+            CreateDomain(target, base, attributes) => {
                 let snapshot = self.instance.engine().catalog_snapshot(tx)?;
                 let resolver = self.instance.catalog()?.resolver(&snapshot).with_search_path(self.search_path());
-                self.create_domain(ddl, resolver, target, base, default, checks)?;
+                self.create_domain(ddl, resolver, target, base, attributes)?;
                 "CREATE DOMAIN"
             }
             AlterDomain(target, action, behavior) => {

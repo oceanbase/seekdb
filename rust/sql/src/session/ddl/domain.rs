@@ -23,8 +23,7 @@ impl Session {
         resolver: Resolver<'_, '_>,
         target: crate::TableReference<'_>,
         base: &parser::Node,
-        default: Option<&parser::Node>,
-        checks: &[parser::Node],
+        attributes: &[parser::Node],
     ) -> error::Result<()> {
         let name = resolver.creation_target(table_name(target)?)?;
         // The domain depends on its declared base type. Creating it
@@ -33,6 +32,11 @@ impl Session {
             let row = resolver
                 .type_definition(oid)?
                 .ok_or(catalog::Error::InvalidCatalog)?;
+            if row.typtype == "p" {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
+                    format!(r#""{}" is not a valid base type for a domain"#, row.typname))
+                    .at_offset(base.span().start).into());
+            }
             (row.typtype == "d" || row.typelem != catalog::Oid::INVALID)
                 .then(|| resolver.resolve_type(oid, -1, row.typcollation))
                 .transpose()?
@@ -50,6 +54,59 @@ impl Session {
             // storage tier of a table column is not part of a domain type.
             resolver.resolve_type(declared.oid(), declared.typmod(), declared.collation_oid())?
         };
+        use parser::NodeKind as K;
+        use sql_error::{Diagnostic, SqlState};
+        let mut default = None;
+        let mut nullability = None;
+        let mut checks = Vec::new();
+        for attr in attributes {
+            let invalid = SqlState::INVALID_OBJECT_DEFINITION;
+            let syntax = SqlState::SYNTAX_ERROR;
+            let unsupported = SqlState::FEATURE_NOT_SUPPORTED;
+            let (state, message) = match attr.kind() {
+                K::ColumnDefault => {
+                    if default.is_none() {
+                        default = attr.domain_default();
+                        continue;
+                    }
+                    (syntax, "multiple default expressions")
+                }
+                K::Nullable | K::NotNull => {
+                    let not_null = attr.kind() == K::NotNull;
+                    match nullability.replace(not_null) {
+                        Some(previous) if previous != not_null => (syntax, "conflicting NULL/NOT NULL constraints"),
+                        Some(true) => (invalid, "redundant NOT NULL constraint definition"),
+                        _ if attr.not_null_no_inherit() => (invalid, "not-null constraints for domains cannot be marked NO INHERIT"),
+                        _ => {
+                            if not_null { checks.push(attr); }
+                            continue;
+                        }
+                    }
+                }
+                K::CheckConstraint => {
+                    if !attr.check_constraint().ok_or_else(sql_error::syntax)?.no_inherit {
+                        checks.push(attr);
+                        continue;
+                    }
+                    (invalid, "check constraints for domains cannot be marked NO INHERIT")
+                }
+                K::UniqueKey => (syntax, "unique constraints not possible for domains"),
+                K::ColumnPrimaryKey => (syntax, "primary key constraints not possible for domains"),
+                K::ForeignKey => (syntax, "foreign key constraints not possible for domains"),
+                K::IdentityColumn => (unsupported, "specifying GENERATED not supported for domains"),
+                K::ConstraintTiming | K::ConstraintInitially =>
+                    (unsupported, "specifying constraint deferrability not supported for domains"),
+                K::Enforced | K::NotEnforced =>
+                    (invalid, "specifying constraint enforceability not supported for domains"),
+                K::Collation if ty.collation_oid() == catalog::Oid::INVALID => {
+                    return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
+                        format!("collations are not supported by type {}", resolver.format_type(ty.oid(), None)?))
+                        .at_offset(base.span().start).into());
+                }
+                _ => return Err(sql_error::unsupported()),
+            };
+            return Err(Diagnostic::error(state, message).at_offset(attr.span().start).into());
+        }
         let default = default.filter(|n| n.kind() != parser::NodeKind::Null || ty.is_domain());
         if !ty.supports_value() && (default.is_some() || !checks.is_empty()) {
             return Err(sql_error::unsupported());
@@ -84,7 +141,9 @@ impl Session {
             .iter()
             .map(|node| {
                 if node.kind() == parser::NodeKind::NotNull {
-                    return Ok(catalog::DomainCheck { name: None, expression: None, validated: true });
+                    let name = std::str::from_utf8(node.as_text())?;
+                    let name = (!name.is_empty()).then(|| name.to_owned());
+                    return Ok(catalog::DomainCheck { name, expression: None, validated: true });
                 }
                 let check = node.check_constraint().ok_or_else(sql_error::syntax)?;
                 self.bind_domain_check(name, resolver, &ty, check)
@@ -106,6 +165,11 @@ impl Session {
         let (schema, ty) = resolver.resolve_domain(name)?;
         let name = TableName { schema: &schema, ..name };
         let oid = ty.oid();
+        if matches!(action.kind(), parser::NodeKind::Enforced | parser::NodeKind::NotEnforced) {
+            let property = if action.kind() == parser::NodeKind::Enforced { "ENFORCED" } else { "NOT ENFORCED" };
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                format!("CHECK constraints cannot be marked {property}")).at_offset(action.span().start).into());
+        }
         match action.alter_constraint() {
             Some(AddCheck(check)) => {
                 let check = self.bind_domain_check(name, resolver, &ty, check)?;

@@ -2812,6 +2812,35 @@ peg::parser! {
             }
         rule check_state() -> Kind
             = kw("not") kw("enforced") { Kind::NotEnforced } / kw("enforced") { Kind::Enforced }
+        // Domain properties have their own locations: unlike a column CHECK,
+        // explicit enforceability and timing clauses are rejected separately.
+        rule domain_check() -> Node
+            = begin:position!() name:constraint_name()? kw("check") "(" _ start:position!()
+              value:expr(0) end:position!() ")" _ local:(kw("no") kw("inherit"))? finish:position!() {
+                let state = Node::new(Kind::Enforced,vec![]).value(local.is_some().into());
+                Node::new(Kind::CheckConstraint,vec![Node::optional(name),value.at(start,end),state])
+                    .value(1).at(begin,finish)
+            }
+        rule domain_attribute() -> Node
+            = domain_check()
+            / constraint_property()
+            / begin:position!() name:(kw("constraint") n:ident() { n.text })? attr:(
+                kw("default") start:position!() value:column_default_expr() end:position!() {
+                    Node::new(Kind::ColumnDefault,vec![value.at(start,end)])
+                }
+                / kw("not") kw("null") local:(kw("no") kw("inherit"))? {
+                    Node::new(Kind::NotNull,vec![]).value(local.is_some().into())
+                }
+                / kw("null") { Node::new(Kind::Nullable,vec![]) }
+                / kw("unique") { Node::new(Kind::UniqueKey,vec![]) }
+                / kw("primary") kw("key") { Node::new(Kind::ColumnPrimaryKey,vec![]) }
+                / reference_clause() { Node::new(Kind::ForeignKey,vec![]) }
+                / identity_definition()
+            ) end:position!() { attr.text(name.unwrap_or_default()).at(begin,end) }
+        rule domain_add_check() -> Node
+            = kw("add") value:domain_check() prop:constraint_property()? invalid:(kw("not") kw("valid"))? {
+                prop.unwrap_or_else(|| value.value(if invalid.is_some() { 2 } else { 1 }))
+            }
         rule add_check() -> Node = kw("add") value:check_constraint() invalid:(kw("not") kw("valid"))? { value.value(if invalid.is_some() { 2 } else { 1 }) }
         rule validate_constraint() -> Node = kw("validate") kw("constraint") name:ident() { Node::new(Kind::ValidateConstraint,vec![Node::name(name)]) }
         rule drop_constraint() -> Node = kw("drop") kw("constraint") present:if_exists()? name:ident() behavior:drop_behavior() { Node::new(Kind::DropConstraint,vec![Node::name(name)]).value(behavior | present.is_some() as u64) }
@@ -4161,14 +4190,17 @@ peg::parser! {
                 Node::new(Kind::DropSqlFunction, targets).value(behavior)
             }
             / enabled(mode.postgres) kw("alter") kw("domain") name:relation_name()
-                change:(add_check() / validate_constraint() / drop_constraint()) {?
+                change:(domain_add_check() / validate_constraint() / drop_constraint()) {?
                 Ok(Node::new(Kind::AlterDomain, vec![Node::relation(name)?, change]))
             }
-            / enabled(mode.postgres) kw("create") kw("domain") name:relation_name() kw("as")? base:data_type()
-                default:(kw("default") value:expr(0) { value })?
-                checks:(check_constraint() / kw("not") kw("null") { Node::new(Kind::NotNull, vec![]) })* {?
-                let mut children = vec![Node::relation(name)?, base, Node::optional(default)];
-                children.extend(checks);
+            / enabled(mode.postgres) kw("create") kw("domain") name:relation_name() kw("as")?
+                start:position!() base:data_type() end:position!()
+                collation:(kw("collate") start:position!() value:expression_collation() end:position!() {
+                    value.with_kind(Kind::Collation).at(start,end)
+                })? attrs:domain_attribute()* {?
+                let mut children = vec![Node::relation(name)?, base.at(start,end)];
+                children.extend(collation);
+                children.extend(attrs);
                 Ok(Node::new(Kind::CreateDomain, children))
             }
             / enabled(mode.postgres) kw("drop") kind:(kw("type") { Kind::DropType } / kw("domain") { Kind::DropDomain })
