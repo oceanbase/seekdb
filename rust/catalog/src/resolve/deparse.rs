@@ -342,7 +342,7 @@ impl<'s> Resolver<'s, '_> {
         // retaining redundant predicate parentheses in the default mode.
         let plain = matches!(query.relations.as_slice(), [RangeTableEntry::Table(_)])
             && query.projection.iter().all(|t| matches!(t.expression, Expr::Column(_)));
-        if !pretty && (plain || query.projection.iter().any(|t|
+        if !pretty && (plain || query.grouping.is_some() || query.projection.iter().any(|t|
             t.expression.contains_window() || t.expression.contains_aggregate()))
         {
             let mut out = Definition::new(self, None);
@@ -971,7 +971,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             Source::Join { kind, left, right, conditions, keys, using_alias } => {
                 let left = self.source(*left)?;
                 let right_sql = self.source(*right)?;
-                let right = if matches!(q.sources.get(*right), Some(Source::Join { .. })) {
+                // Non-pretty view definitions parenthesize every join.
+                // Pretty output only needs parentheses around a right subtree.
+                let wrap = self.pretty && self.keep_predicate_parens;
+                let right = if !wrap && matches!(q.sources.get(*right), Some(Source::Join { .. })) {
                     format!("({right_sql})")
                 } else {
                     right_sql
@@ -992,7 +995,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     if let Some(alias) = using_alias {
                         sql.push_str(&format!(" AS {}", display_name(alias, true)?));
                     }
-                    return Ok(sql);
+                    return Ok(if wrap { format!("({sql})") } else { sql });
                 }
                 // Bound predicates survive a rename of only one side of USING.
                 if !conditions.is_empty() {
@@ -1000,7 +1003,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 } else if matches!(kind, JoinKind::Left | JoinKind::Right | JoinKind::Full) {
                     sql.push_str(" ON TRUE");
                 }
-                Ok(sql)
+                Ok(if wrap { format!("({sql})") } else { sql })
             }
         }
     }
@@ -1800,6 +1803,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         Expr::Null => format!("NULL::{ty}"),
                         Expr::Literal(l) if self.plan_aliases.is_some() && l.form == LiteralForm::Text =>
                             format!("{text}::{ty}"),
+                        Expr::Column(ColumnRef::Coalesced { .. }) if self.keep_predicate_parens => format!("({text})::{ty}"),
                         Expr::Column(_) | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. }
                         | Expr::Literal(_) | Expr::Boolean(_) if self.pretty && !text.starts_with('-')
                             && !(self.keep_predicate_parens && matches!(input, Expr::Literal(l) if l.form == LiteralForm::Decimal)) => format!("{text}::{ty}"),
