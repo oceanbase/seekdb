@@ -433,6 +433,9 @@ macro_rules! builtin_procedures {
             TO_CHAR_TIMESTAMP = 2049: to_char(TIMESTAMP, TEXT) -> TEXT, null Strict, Stable, Always, scalar(format_temporal);
             TO_CHAR_TIMESTAMPTZ = 1770: to_char(TIMESTAMPTZ, TEXT) -> TEXT, null Strict, Stable, Always, scalar(format_temporal);
             TO_CHAR_INTERVAL = 1768: to_char(INTERVAL, TEXT) -> TEXT, null Strict, Stable, Always, scalar(format_temporal);
+            TO_CHAR_NUMERIC = 1772: to_char(NUMERIC, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(format_number);
+            TO_CHAR_FLOAT4 = 1775: to_char(FLOAT4, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(format_number);
+            TO_CHAR_FLOAT8 = 1776: to_char(FLOAT8, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(format_number);
             TO_CHAR_INT4_TEXT = 1773: to_char(INT4, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(format_integer);
             TO_CHAR_INT8_TEXT = 1774: to_char(INT8, TEXT) -> TEXT, null Strict, Stable, Propagate, scalar(format_integer);
             PG_GET_VIEWDEF_TEXT = 1640: pg_get_viewdef(TEXT) -> TEXT, null Strict, Stable, Always, scalar(view_definition), implementation Implementation::ViewDefinition;

@@ -12,14 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! PostgreSQL integer to_char. First measure the whole template so a trailing
+//! PostgreSQL numeric to_char. First measure the whole template so a trailing
 //! sign or fill modifier can affect earlier digits, then emit in template order.
 //! The two passes borrow the format string and never expand it into a node list.
 
 use crate::{FunctionCall, FunctionError};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::Oid;
-use values::ScalarValue;
+use values::{Decimal, ScalarValue, ScalarValueView};
 
 #[derive(Clone, Copy)]
 enum Part {
@@ -47,55 +47,57 @@ fn parts(pattern: &str) -> impl Iterator<Item = Part> + '_ {
     use Part::*;
     let mut chars = pattern.chars();
     let mut quoted = false;
-    std::iter::from_fn(move || loop {
-        let c = chars.next()?;
-        if c == '"' {
-            quoted = !quoted;
-            continue;
-        }
-        if c == '\\' && (quoted || chars.as_str().starts_with('"')) {
-            return chars.next().map(Literal);
-        }
-        if quoted {
-            return Some(Literal(c));
-        }
-        // Keywords have uppercase and lowercase spellings. Unrecognized
-        // characters (including multibyte literals) pass through unchanged.
-        let token = match c {
-            '9' => Digit,
-            '0' => Zero,
-            '.' | 'D' | 'd' => Decimal,
-            ',' | 'G' | 'g' => Group,
-            'L' | 'l' => Currency,
-            'B' | 'b' => Blank,
-            'V' | 'v' => Scale,
-            'E' | 'e'
-                if chars
-                    .as_str()
-                    .starts_with(if c == 'E' { "EEE" } else { "eee" }) =>
-            {
-                chars.nth(2);
-                Scientific
+    std::iter::from_fn(move || {
+        loop {
+            let c = chars.next()?;
+            if c == '"' {
+                quoted = !quoted;
+                continue;
             }
-            _ => {
-                let mut rest = chars.clone();
-                let pair = match (c, rest.next()) {
-                    ('F', Some('M')) | ('f', Some('m')) => Fill,
-                    ('M', Some('I')) | ('m', Some('i')) => Minus,
-                    ('P', Some('L')) | ('p', Some('l')) => Plus,
-                    ('P', Some('R')) | ('p', Some('r')) => Brackets,
-                    ('S', Some('G')) | ('s', Some('g')) => Both,
-                    ('S', Some('P')) | ('s', Some('p')) => Spell,
-                    ('T', Some('H')) | ('t', Some('h')) => Ordinal(c == 'T'),
-                    ('R', Some('N')) | ('r', Some('n')) => Roman(c == 'R'),
-                    ('S' | 's', _) => return Some(Sign),
-                    _ => return Some(Literal(c)),
-                };
-                chars = rest;
-                pair
+            if c == '\\' && (quoted || chars.as_str().starts_with('"')) {
+                return chars.next().map(Literal);
             }
-        };
-        return Some(token);
+            if quoted {
+                return Some(Literal(c));
+            }
+            // Keywords have uppercase and lowercase spellings. Unrecognized
+            // characters (including multibyte literals) pass through unchanged.
+            let token = match c {
+                '9' => Digit,
+                '0' => Zero,
+                '.' | 'D' | 'd' => Decimal,
+                ',' | 'G' | 'g' => Group,
+                'L' | 'l' => Currency,
+                'B' | 'b' => Blank,
+                'V' | 'v' => Scale,
+                'E' | 'e'
+                    if chars
+                        .as_str()
+                        .starts_with(if c == 'E' { "EEE" } else { "eee" }) =>
+                {
+                    chars.nth(2);
+                    Scientific
+                }
+                _ => {
+                    let mut rest = chars.clone();
+                    let pair = match (c, rest.next()) {
+                        ('F', Some('M')) | ('f', Some('m')) => Fill,
+                        ('M', Some('I')) | ('m', Some('i')) => Minus,
+                        ('P', Some('L')) | ('p', Some('l')) => Plus,
+                        ('P', Some('R')) | ('p', Some('r')) => Brackets,
+                        ('S', Some('G')) | ('s', Some('g')) => Both,
+                        ('S', Some('P')) | ('s', Some('p')) => Spell,
+                        ('T', Some('H')) | ('t', Some('h')) => Ordinal(c == 'T'),
+                        ('R', Some('N')) | ('r', Some('n')) => Roman(c == 'R'),
+                        ('S' | 's', _) => return Some(Sign),
+                        _ => return Some(Literal(c)),
+                    };
+                    chars = rest;
+                    pair
+                }
+            };
+            return Some(token);
+        }
     })
 }
 
@@ -167,10 +169,10 @@ impl Format {
                 }
                 Decimal if f.decimal => return Err(syntax("multiple decimal points")),
                 Decimal if f.scale.is_some() => {
-                    return Err(syntax(r#"cannot use "V" and decimal point together"#))
+                    return Err(syntax(r#"cannot use "V" and decimal point together"#));
                 }
                 Scale if f.decimal => {
-                    return Err(syntax(r#"cannot use "V" and decimal point together"#))
+                    return Err(syntax(r#"cannot use "V" and decimal point together"#));
                 }
                 Decimal => f.decimal = true,
                 Scale => {
@@ -246,7 +248,7 @@ impl Format {
         } else {
             value
         };
-        Ok(self.fixed(pattern, value))
+        Ok(self.fixed(pattern, &value.to_string()))
     }
 
     fn signs(&self, negative: bool) -> (Option<char>, Option<char>) {
@@ -277,19 +279,24 @@ impl Format {
         (prefix, None)
     }
 
-    fn fixed(&self, pattern: &str, value: i64) -> String {
+    fn fixed(&self, pattern: &str, value: &str) -> String {
         use Part::*;
-        let digits = value.unsigned_abs().to_string();
+        let negative = value.starts_with('-');
+        let unsigned = value.trim_start_matches('-');
+        let (digits, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+        let special = matches!(digits, "NaN" | "Infinity");
         let overflow = digits.len() > self.before;
         let pad = self.before.saturating_sub(digits.len());
-        let places = if self.fill && !overflow {
-            self.keep_fraction
+        let places = if special && !overflow {
+            0
+        } else if self.fill && !overflow {
+            self.keep_fraction.max(fraction.trim_end_matches('0').len())
         } else {
             self.after
         };
-        let hide_zero = value == 0 && self.first_zero.is_none() && places > 0;
+        let hide_zero = digits == "0" && self.first_zero.is_none() && places > 0;
         let first = pad.min(self.first_zero.unwrap_or(pad));
-        let (mut prefix, suffix) = self.signs(value < 0);
+        let (mut prefix, suffix) = self.signs(negative);
         let mut output = String::with_capacity(pattern.len() + 2);
         let mut position = 0;
         let mut started = false;
@@ -317,11 +324,16 @@ impl Format {
                         });
                         started = true;
                     } else if i == self.before {
-                        if self.after > 0 || overflow {
+                        if (self.after > 0 && !special) || overflow {
                             output.push('.');
                         }
                     } else if i <= self.before + places {
-                        output.push(if overflow { '#' } else { '0' });
+                        let digit = fraction
+                            .as_bytes()
+                            .get(i - self.before - 1)
+                            .copied()
+                            .unwrap_or(b'0');
+                        output.push(if overflow { '#' } else { digit as char });
                         started = true;
                     }
                     if i + 1 == self.before + usize::from(self.decimal) + places {
@@ -334,12 +346,16 @@ impl Format {
                 Group if !self.fill => output.push(' '),
                 // LC_MONETARY=C supplies a single blank currency marker.
                 Currency => output.push(' '),
-                Both => output.push(if value < 0 { '-' } else { '+' }),
-                Plus if value >= 0 => output.push('+'),
-                Minus if value < 0 => output.push('-'),
+                Both => output.push(if negative { '-' } else { '+' }),
+                Plus if !negative => output.push('+'),
+                Minus if negative => output.push('-'),
                 Plus | Minus if !self.fill => output.push(' '),
-                Ordinal(upper) if !self.decimal && !overflow && value >= 0 => {
-                    let suffix = match (value % 100, value % 10) {
+                Ordinal(upper) if !self.decimal && !overflow && !negative => {
+                    let last = digits
+                        .get(digits.len().saturating_sub(2)..)
+                        .and_then(|s| s.parse::<u8>().ok())
+                        .unwrap_or(0);
+                    let suffix = match (last, last % 10) {
                         (11..=13, _) => "TH",
                         (_, 1) => "ST",
                         (_, 2) => "ND",
@@ -443,5 +459,145 @@ pub(crate) fn format_integer(call: &FunctionCall<'_>) -> Result<ScalarValue, Fun
     let pattern = call.text(1)?;
     let rendered =
         Format::parse(&pattern)?.render(&pattern, value, call.argument_type(0)?.oid())?;
+    Ok(super::cast::text(rendered))
+}
+
+fn scientific_decimal(value: &Decimal, places: usize) -> String {
+    let mut digits = value.coefficient().magnitude().to_str_radix(10);
+    let mut exponent = if value.is_zero() {
+        0
+    } else {
+        digits.len() as i32 - i32::from(value.scale()) - 1
+    };
+    let width = places + 1;
+    if digits.len() > width {
+        let round = digits.as_bytes()[width] >= b'5';
+        digits.truncate(width);
+        if round {
+            let mut bytes = digits.into_bytes();
+            let carry = bytes.iter_mut().rev().all(|d| {
+                if *d == b'9' {
+                    *d = b'0';
+                    true
+                } else {
+                    *d += 1;
+                    false
+                }
+            });
+            if carry {
+                exponent += 1;
+                bytes[0] = b'1';
+            }
+            digits = String::from_utf8(bytes).expect("decimal digits");
+        }
+    }
+    digits.extend(std::iter::repeat_n('0', width - digits.len()));
+    if places > 0 {
+        digits.insert(1, '.');
+    }
+    let sign = if value.is_negative() { '-' } else { ' ' };
+    format!("{sign}{digits}e{exponent:+03}")
+}
+
+impl Format {
+    fn nonfinite_scientific(&self) -> String {
+        format!(
+            " {}.{}",
+            "#".repeat(self.before),
+            "#".repeat(self.after + 4)
+        )
+    }
+
+    fn render_decimal(&self, pattern: &str, value: &Decimal) -> Result<String, FunctionError> {
+        if self.scientific {
+            return Ok(if value.is_finite() {
+                scientific_decimal(value, self.after)
+            } else {
+                self.nonfinite_scientific()
+            });
+        }
+        if self.roman {
+            let n = if value.is_finite() {
+                i64::try_from(value.round_to_i128_saturating()).unwrap_or(0)
+            } else {
+                0
+            };
+            return Ok(roman(pattern, n, self.fill));
+        }
+        let value = if let Some(scale) = self.scale {
+            let multiplier =
+                Decimal::postgres_input(&format!("1e{scale}")).map_err(FunctionError::Decimal)?;
+            value
+                .mul(&multiplier, &Oid::NUMERIC.sql_type())
+                .map_err(FunctionError::Decimal)?
+        } else {
+            value
+                .rescale(self.after as i32, true)
+                .map_err(FunctionError::Decimal)?
+        };
+        let rounded = value
+            .rescale(self.after as i32, true)
+            .map_err(FunctionError::Decimal)?;
+        Ok(self.fixed(pattern, &rounded.to_sql_text()))
+    }
+
+    fn render_float(&mut self, pattern: &str, mut value: f64, single: bool) -> String {
+        if self.scientific {
+            if !value.is_finite() {
+                return self.nonfinite_scientific();
+            }
+            let sign = if value.is_sign_negative() { '-' } else { ' ' };
+            let raw = format!("{:.*e}", self.after, value.abs());
+            let (coefficient, exponent) = raw.split_once('e').expect("exponential format");
+            let exponent: i32 = exponent.parse().expect("floating-point exponent");
+            return format!("{sign}{coefficient}e{exponent:+03}");
+        }
+        if self.roman {
+            return roman(pattern, value.round_ties_even() as i64, self.fill);
+        }
+        if let Some(scale) = self.scale {
+            let multiple = 10f64.powi(scale as i32);
+            value = if single {
+                f64::from(value as f32 * multiple as f32)
+            } else {
+                value * multiple
+            };
+        }
+        let raw = if value.is_infinite() {
+            if value < 0.0 {
+                "-Infinity".to_owned()
+            } else {
+                "Infinity".to_owned()
+            }
+        } else {
+            value.to_string()
+        };
+        let pre = if value.is_finite() {
+            format!("{:.0}", value.abs()).len()
+        } else {
+            raw.trim_start_matches('-').len()
+        };
+        let precision: usize = if single { 6 } else { 15 };
+        self.after = self.after.min(precision.saturating_sub(pre));
+        self.keep_fraction = self.keep_fraction.min(self.after);
+        if value.is_finite() {
+            self.fixed(pattern, &format!("{:.*}", self.after, value))
+        } else {
+            self.fixed(pattern, &raw)
+        }
+    }
+}
+
+pub(crate) fn format_number(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
+    let pattern = call.text(1)?;
+    let mut format = Format::parse(&pattern)?;
+    let rendered = match call.view(0)? {
+        ScalarValueView::Decimal { value, .. } => format.render_decimal(&pattern, value)?,
+        ScalarValueView::Float32 { value, .. } => {
+            format.render_float(&pattern, f64::from(value), true)
+        }
+        ScalarValueView::Float64 { value, .. } => format.render_float(&pattern, value, false),
+        _ => return Err(FunctionError::TypeMismatch),
+    };
     Ok(super::cast::text(rendered))
 }
