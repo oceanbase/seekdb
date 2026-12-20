@@ -1,0 +1,15 @@
+--disable_query_log
+create temp table wr(x int, d date, t timetz, n numeric, f float8);
+insert into wr values(1,'2024-02-29','10:00 BST','-inf','-inf'),(2,'2025-02-28','11:00 BST',1,1),(3,'2025-03-01','12:00 BST',2.1,2.1),(4,'2025-03-03','12:30 BST','inf','inf'),(5,null,null,'NaN','NaN');
+select x, sum(x) over (order by d range between '1 year' preceding and '1 year' following) as years, count(*) over (order by t desc range between '40 min' preceding and '1 hour' following) as hours from wr order by x;
+select x,first_value(x) over w, last_value(x) over w from wr window w as (order by n range between 1.1 preceding and 'inf' following);
+select x,first_value(x) over w, last_value(x) over w from wr window w as (order by f desc range between 'inf' preceding and 1.1 following);
+--error 22013
+select count(*) over (order by d range '-1 year' preceding) from wr;
+--error 22013
+select count(*) over (order by n range 'NaN' preceding) from wr;
+--error 0A000
+select count(*) over (order by d range 1 preceding) from wr;
+--error 42P20
+select count(*) over (order by x,t range 1 preceding) from wr;
+drop table wr;

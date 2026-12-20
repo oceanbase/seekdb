@@ -55,6 +55,8 @@ impl Position {
         rows: &[Row],
         peers: &[SortKey],
         starts: &[usize],
+        layout: &sql_types::RowLayout,
+        eval: scalar::EvalContext<'_>,
     ) -> Result<Selection, Error> {
         let bound = |kind: FrameBound, end: bool| -> Result<usize, Error> {
             let len = rows.len();
@@ -66,24 +68,21 @@ impl Position {
                 FrameBound::Preceding | FrameBound::Following => {
                     let slot = frame.offsets[trailing].ok_or(Error::InvalidProgram)?;
                     let side = if end { "ending" } else { "starting" };
-                    let offset = rows[0]
-                        .get(slot.0)
-                        .ok_or(Error::MissingInput)?
-                        .as_i64()?
-                        .ok_or_else(|| {
-                            Error::Function(Box::new(Diagnostic::error(
-                                SqlState::NULL_VALUE_NOT_ALLOWED,
-                                format!("frame {side} offset must not be null"),
-                            )))
-                        })?;
+                    let value = rows[0].get(slot.0).ok_or(Error::MissingInput)?;
+                    if value.is_null() {
+                        return Err(Error::Function(Box::new(Diagnostic::error(
+                            SqlState::NULL_VALUE_NOT_ALLOWED,
+                            format!("frame {side} offset must not be null"),
+                        ))));
+                    }
+                    if frame.unit == FrameUnit::Range {
+                        return self.range_bound(rows, peers, layout, eval, value, kind, end);
+                    }
+                    let offset = value.as_i64()?.ok_or(Error::InvalidRow)?;
                     if offset < 0 {
                         return Err(Error::Function(Box::new(Diagnostic::error(
                             SqlState::INVALID_PRECEDING_OR_FOLLOWING_SIZE,
-                            if frame.unit == FrameUnit::Range {
-                                "invalid preceding or following size in window function".into()
-                            } else {
-                                format!("frame {side} offset must not be negative")
-                            },
+                            format!("frame {side} offset must not be negative"),
                         ))));
                     }
                     if kind == FrameBound::Preceding {
@@ -101,47 +100,12 @@ impl Position {
                     let group = self.dense_rank as i128 - 1 + current + trailing as i128;
                     starts[group.clamp(0, starts.len() as i128 - 1) as usize]
                 }
-                FrameUnit::Range if kind == FrameBound::CurrentRow => {
+                FrameUnit::Range => {
                     if end {
                         self.peer_end
                     } else {
                         self.peer_start
                     }
-                }
-                FrameUnit::Range => {
-                    let [key] = peers else {
-                        return Err(Error::InvalidProgram);
-                    };
-                    let read = |i: usize| {
-                        rows[i]
-                            .get(key.slot.0)
-                            .ok_or(Error::MissingInput)?
-                            .as_i64()
-                            .map_err(Error::from)
-                    };
-                    let Some(value) = read(self.row)? else {
-                        return Ok(if end { self.peer_end } else { self.peer_start });
-                    };
-                    let boundary =
-                        i128::from(value) + if key.descending { -current } else { current };
-                    let (mut lo, mut hi) = (0, len);
-                    while lo < hi {
-                        let mid = lo + (hi - lo) / 2;
-                        let before = match read(mid)? {
-                            None => key.nulls_first,
-                            Some(n) => {
-                                let ord = i128::from(n).cmp(&boundary);
-                                let ord = if key.descending { ord.reverse() } else { ord };
-                                ord.is_lt() || end && ord.is_eq()
-                            }
-                        };
-                        if before {
-                            lo = mid + 1;
-                        } else {
-                            hi = mid;
-                        }
-                    }
-                    lo
                 }
             })
         };
@@ -162,5 +126,58 @@ impl Position {
             keep,
             right.clamp(lo, hi)..hi,
         ]))
+    }
+}
+
+impl Position {
+    fn range_bound(
+        &self,
+        rows: &[Row],
+        peers: &[SortKey],
+        layout: &sql_types::RowLayout,
+        eval: scalar::EvalContext<'_>,
+        offset: &values::ScalarValue,
+        kind: FrameBound,
+        end: bool,
+    ) -> Result<usize, Error> {
+        let [key] = peers else {
+            return Err(Error::InvalidProgram);
+        };
+        let read = |i: usize| rows[i].get(key.slot.0).ok_or(Error::MissingInput);
+        let base = read(self.row)?;
+        if base.is_null() {
+            return Ok(if end { self.peer_end } else { self.peer_start });
+        }
+        let ty = layout
+            .column(key.slot.0)
+            .ok_or(Error::MissingInput)?
+            .sql_type
+            .oid();
+        let subtract = (kind == FrameBound::Preceding) != key.descending;
+        let boundary = sql_function::RangeBound::new(
+            ty,
+            base,
+            offset,
+            subtract,
+            eval.functions.services.time_zone(),
+        )?;
+        let (mut lo, mut hi) = (0, rows.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let value = read(mid)?;
+            let before = if value.is_null() {
+                key.nulls_first
+            } else {
+                let ord = boundary.compare_value(value)?;
+                let ord = if key.descending { ord.reverse() } else { ord };
+                ord.is_lt() || end && ord.is_eq()
+            };
+            if before {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        Ok(lo)
     }
 }

@@ -20,6 +20,7 @@ pub(crate) use timestamp_ops::{age, date_bin, isfinite_timestamp, timestamp_diff
 mod calendar;
 pub(crate) use calendar::{date_difference, date_isfinite, extract_calendar, make_date, make_time, make_timestamp};
 mod clock;
+pub(crate) mod range_bound;
 pub(crate) mod timestamp_input;
 mod float;
 mod float_math;

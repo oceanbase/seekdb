@@ -985,7 +985,7 @@ pub(crate) fn integer_pl_date(call: &FunctionCall<'_>) -> Result<ScalarValue, Er
     shift_date(call.value(1)?, call.value(0)?, false)
 }
 
-fn date_midnight(value: &ScalarValue) -> Result<ScalarValue, Error> {
+pub(super) fn date_midnight(value: &ScalarValue) -> Result<ScalarValue, Error> {
     let days = value.as_i64()?.ok_or(Error::InvalidTemporal)?;
     super::clock::convert_calendar(days, Oid::DATE, &Oid::TIMESTAMP.sql_type(), None)
         .map(ScalarValue::bigint)

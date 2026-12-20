@@ -255,7 +255,7 @@ pub(crate) fn window_rows<E: From<Error> + From<MemoryLimit>>(
             }
             let mut row = rows[position.row].clone();
             let selected = if let Some(frame) = frame {
-                position.select(frame, &rows, peers, &groups)?
+                position.select(frame, &rows, peers, &groups, layout, eval)?
             } else {
                 Selection::prefix(position.peer_end)
             };
