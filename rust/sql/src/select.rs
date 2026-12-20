@@ -336,14 +336,24 @@ impl<T, I> CompiledQuery<T, I> {
 
     /// Only the main scan is supplied by the writer. Nested reads, including
     /// reads of the same relation, retain the original statement snapshot.
-    pub(crate) fn returning_input(&mut self) -> error::Result<&mut Vec<Vec<ScalarValue>>> {
+    pub(crate) fn returning_input(&mut self, versions: usize) -> error::Result<&mut Vec<Vec<ScalarValue>>> {
         let PhysicalNode::Projection { input, .. } = &mut self.plan.root else {
             return Err(sql_error::unsupported());
         };
         let PhysicalNode::ScalarApply { outer, .. } = input.as_mut() else {
             return Err(sql_error::unsupported());
         };
-        if matches!(outer.as_ref(), PhysicalNode::Scan { .. }) {
+        if !matches!(outer.as_ref(), PhysicalNode::Images { .. }) {
+            // The synthetic FROM consists of the target followed by its
+            // OLD/NEW aliases. Only replace this exact input shape.
+            let mut input = outer.as_ref();
+            for _ in 0..versions {
+                let PhysicalNode::Join { outer, inner: executor::plan::Inner::Table(_), .. } = input else {
+                    return Err(sql_error::unsupported());
+                };
+                input = outer;
+            }
+            if !matches!(input, PhysicalNode::Scan { .. }) { return Err(sql_error::unsupported()); }
             **outer = PhysicalNode::Images { rows: Vec::new() };
         }
         let PhysicalNode::Images { rows } = outer.as_mut() else {

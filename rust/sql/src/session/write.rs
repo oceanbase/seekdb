@@ -66,11 +66,14 @@ struct Returning {
     output: Vec<String>,
     needs_xmin: bool,
     needs_xmax: bool,
-    images: bool,
+    versions: Vec<RowVersion>,
     source_width: usize,
     columns: Vec<crate::SelectColumn>,
     projection: ReturningProjection,
 }
+
+#[derive(Clone, Copy)]
+enum RowVersion { Old, New }
 
 enum ReturningProjection {
     Row(Vec<std::sync::Arc<scalar::PhysicalExpr>>),
@@ -255,7 +258,9 @@ impl Returning {
             }
             needs_query = !query.subqueries.is_empty() &&
                 (0..query.projection.len()).any(|i| query.scalar_projection(i).is_none());
-            if !images.is_empty() && needs_query { return Err(sql_error::unsupported()); }
+            if needs_query && query.relations.len() != 1 + images.len() {
+                return Err(sql_error::unsupported());
+            }
             if needs_query {
                 needs_xmin = query.visit_returning_columns(|_, _, id| id == Some(catalog::XMIN_COLUMN));
                 needs_xmax = query.visit_returning_columns(|_, _, id| id == Some(catalog::XMAX_COLUMN));
@@ -337,12 +342,13 @@ impl Returning {
         })?;
         let columns = read.columns().to_vec();
         let projection = if needs_query {
-            read.returning_input()?;
+            read.returning_input(images.len())?;
             ReturningProjection::Query(Box::new(read))
         } else {
             ReturningProjection::Row(expressions)
         };
-        Ok(Self { output, columns, projection, needs_xmin, needs_xmax, images: !images.is_empty(), source_width: captured.len() })
+        let versions = images.iter().map(|(_, new)| if *new { RowVersion::New } else { RowVersion::Old }).collect();
+        Ok(Self { output, columns, projection, needs_xmin, needs_xmax, versions, source_width: captured.len() })
     }
 }
 
@@ -1215,7 +1221,7 @@ impl Session {
         let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
         let functions = super::functions::Calls::new(self, access).with_checks(&checks);
         writer.returned = plan.returning.as_ref().map(|_| Vec::new());
-        writer.return_images = plan.returning.as_ref().is_some_and(|output| output.images || plan.target.rule_image.is_some());
+        writer.return_images = plan.returning.as_ref().is_some_and(|output| !output.versions.is_empty() || plan.target.rule_image.is_some());
         writer.return_xids = plan.returning.as_ref().is_some_and(|r| r.needs_xmin || r.needs_xmax);
         writer.return_old_xmin = plan.returning.as_ref().is_some_and(|output| output.needs_xmin);
         let destination = plan.target.table.destination(relation)?;
@@ -1310,7 +1316,7 @@ impl Session {
                         values[i] = values[width + i].clone();
                         values[2 * width + i] = values[i].clone();
                     }
-                    if !output.images {
+                    if output.versions.is_empty() {
                         values.drain(width..3 * width);
                     }
                 }
@@ -1323,25 +1329,46 @@ impl Session {
                 } else {
                     ScalarValue::NULL
                 };
-                if system {
-                    let slot = values.len();
-                    let Target::Table(table) = destination else { return Err(sql_error::unsupported()) };
-                    crate::rows::append_system_columns(table, &mut values)?;
-                    values[slot] = ScalarValue::bigint(leaf.into());
-                    values.push(xmin.clone());
-                    if table.is_temporary() && crate::rows::has_heap_locator(table) {
-                        let word = crate::rows::command_word(access.commands, table, &values)?;
-                        values.extend([ScalarValue::bigint(word.into()), ScalarValue::bigint(word.into())]);
-                    }
-                }
                 let xmax = match action {
                     catalog::TriggerEvent::Delete => writer.tx.exposed_id() as u32,
                     catalog::TriggerEvent::Update if insert => writer.tx.id() as u32,
                     _ => 0,
                 };
-                let slot = if system { values.len() } else { width };
-                values.insert(slot, ScalarValue::bigint(i64::from(xmax)));
-                if !system {
+                let xmax = ScalarValue::bigint(i64::from(xmax));
+                if system {
+                    let Target::Table(table) = destination else { return Err(sql_error::unsupported()) };
+                    let mut combined = Vec::new();
+                    let mut append = |offset: usize, relation: catalog::Oid, present: bool| -> error::Result<()> {
+                        if !present {
+                            // An absent version has the exact same slot layout
+                            // as the target including the system attributes.
+                            let extra = usize::from(crate::rows::has_heap_locator(table))
+                                * (1 + 2 * usize::from(table.is_temporary()));
+                            combined.resize(combined.len() + width + 3 + extra, ScalarValue::NULL);
+                            return Ok(());
+                        }
+                        let mut row = values.get(offset..offset + width).ok_or_else(sql_error::invalid_row)?.to_vec();
+                        crate::rows::append_system_columns(table, &mut row)?;
+                        row[width] = ScalarValue::bigint(relation.into());
+                        row.push(xmin.clone());
+                        if table.is_temporary() && crate::rows::has_heap_locator(table) {
+                            let word = crate::rows::command_word(access.commands, table, &row)?;
+                            row.extend([ScalarValue::bigint(word.into()), ScalarValue::bigint(word.into())]);
+                        }
+                        row.push(xmax.clone());
+                        combined.extend(row);
+                        Ok(())
+                    };
+                    append(0, leaf, true)?;
+                    for version in &output.versions {
+                        match version {
+                            RowVersion::Old => append(width, old_table, action != catalog::TriggerEvent::Insert)?,
+                            RowVersion::New => append(2 * width, leaf, action != catalog::TriggerEvent::Delete)?,
+                        }
+                    }
+                    values = combined;
+                } else {
+                    values.insert(width, xmax);
                     // Joined writes append captured source columns after the target.
                     let slot = width + 1;
                     values.insert(slot, xmin);
@@ -1356,7 +1383,7 @@ impl Session {
                         }
                     };
                     values.insert(slot + 2, tid(&values[..width])?);
-                    if output.images {
+                    if !output.versions.is_empty() {
                         let start = slot + 3;
                         let versions = start + width * 2;
                         let old_tid = tid(&values[start..start + width])?;
@@ -1383,7 +1410,7 @@ impl Session {
                     }).collect::<error::Result<Vec<_>>>()
                 })?,
                 ReturningProjection::Query(read) => {
-                    let input = read.returning_input()?;
+                    let input = read.returning_input(output.versions.len())?;
                     input.clear();
                     for image in images {
                         input.push(project(image, true)?.into_values());
