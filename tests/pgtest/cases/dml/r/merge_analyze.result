@@ -1,0 +1,21 @@
+trace_plan
+Merge on stock t (actual rows=0.00 loops=1)
+  Tuples: inserted=1 updated=1 deleted=1 skipped=1
+  ->  Merge Left Join (actual rows=4.00 loops=1)
+        Merge Cond: (s.code = t.sku)
+        ->  Sort (actual rows=4.00 loops=1)
+              Sort Key: s.code
+              Sort Method: quicksort  Memory: variable
+              ->  Seq Scan on adjustments s (actual rows=4.00 loops=1)
+        ->  Sort (actual rows=3.00 loops=1)
+              Sort Key: t.sku
+              Sort Method: quicksort  Memory: variable
+              ->  Seq Scan on stock t (actual rows=3.00 loops=1)
+sku	qty
+1	3
+3	7
+4	8
+sku	qty
+1	3
+2	7
+3	2

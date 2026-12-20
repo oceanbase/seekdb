@@ -192,8 +192,24 @@ enum SqlSite<'a> {
     Return(usize, &'a [u8]),
 }
 
+struct ScalarSet {
+    ty: Oid,
+    rows: Vec<Vec<ScalarValue>>,
+    retained: usize,
+}
+
+impl ScalarSet {
+    fn push(&mut self, value: ScalarValue, control: executor::ExecContext<'_>) -> error::Result<()> {
+        let row = vec![value];
+        control.account_rows(&mut self.retained, std::slice::from_ref(&row))?;
+        self.rows.push(row);
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct BlockFrame<'a> {
+    output: Option<&'a mut ScalarSet>,
     cursor_names: std::collections::BTreeSet<String>,
     relations: Vec<crate::rows::CommonRows>,
     function: Option<FunctionSource<'a>>,
@@ -858,7 +874,7 @@ impl Session {
         let mut notices = Notices::default();
         self.block_depth.set(depth + 1);
         let result =
-            self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables, pending, Some((oid, &access.snapshot)), Vec::new());
+            self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None, variables, pending, Some((oid, &access.snapshot)), Vec::new(), None);
         self.block_depth.set(depth);
         self.notices.borrow_mut().extend(notices.0);
         if def.result.oid() == Oid::VOID {
@@ -884,6 +900,7 @@ impl Session {
 
     pub(in crate::session) fn block_rows(
         &self, access: &Access<'_>, oid: Oid, args: &[ScalarValue], polymorphic: Option<Oid>,
+        pending: Option<&mut crate::rows::DeferredChecks>,
     ) -> error::Result<Vec<Vec<ScalarValue>>> {
         let depth = self.block_depth.get();
         if depth >= 16 {
@@ -909,6 +926,22 @@ impl Session {
             return Err(sql_error::invalid_row());
         };
         let variables = block_parameters(resolver, &names, &def.args, args)?;
+        if def.returns_set && outputs.is_empty() && def.result.builtin().is_some() {
+            let owner = access.owner.ok_or_else(sql_error::unsupported)?;
+            let notice = |message| self.function_notice(message);
+            let ddl = self.ddl_context(owner)?.with_notice(&notice);
+            let mut notices = Notices::default();
+            let mut set = ScalarSet { ty: def.result.oid(), rows: Vec::new(), retained: 0 };
+            self.block_depth.set(depth + 1);
+            let result = self.interpret_block(&ddl, source.as_bytes(), &mut notices, &mut None,
+                variables, pending, Some((oid, &access.snapshot)), Vec::new(), Some(&mut set));
+            self.block_depth.set(depth);
+            self.notices.borrow_mut().extend(notices.0);
+            if !matches!(result?, None | Some(Datum::Void)) {
+                return Err(sql_error::unsupported());
+            }
+            return Ok(set.rows);
+        }
         let program = parser::anonymous_block(source.as_bytes(), parser::StackBounds {
             low: 0, high: usize::MAX,
         }).ok_or_else(sql_error::unsupported)?;
@@ -946,7 +979,7 @@ impl Session {
         settings: &mut Option<Box<variables::SessionSettings>>,
         pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<()> {
-        let result = self.interpret_block(ddl, source, notices, settings, BTreeMap::new(), Some(pending), None, Vec::new())?;
+        let result = self.interpret_block(ddl, source, notices, settings, BTreeMap::new(), Some(pending), None, Vec::new(), None)?;
         if !matches!(result, None | Some(Datum::Void)) {
             return Err(sql_error::syntax());
         }
@@ -964,6 +997,7 @@ impl Session {
         pending: Option<&mut crate::rows::DeferredChecks>,
         function: Option<(Oid, &engine::Snapshot)>,
         relations: Vec<crate::rows::CommonRows>,
+        output: Option<&mut ScalarSet>,
     ) -> error::Result<Option<Datum>> {
         let program = parser::anonymous_block(
             source,
@@ -987,6 +1021,7 @@ impl Session {
             Some(FunctionSource { name, body: source, caller_snapshot: read_only.then_some(caller) })
         } else { None };
         let mut frame = BlockFrame {
+            output,
             cursor_names: Default::default(),
             function, relations,
             changes: BTreeMap::new(),
@@ -1293,14 +1328,50 @@ impl Session {
                             "CONTINUE cannot be used outside a loop").into());
                     }
                 }
-                BlockStatement::ForQuery { names, query, body } => {
+                BlockStatement::ForQuery { names, dynamic, query, body } => {
                     for BlockTarget { name, field } in names {
                         let target = frame.variables.get(name).ok_or_else(sql_error::syntax)?;
                         if names.len() > 1 && field.is_none() && target.accepts_row() {
                             return Err(sql_error::syntax());
                         }
                     }
-                    let rows = self.read_block_rows(&access, query, None, control, frame)?;
+                    let rows = if *dynamic {
+                        let text = match self.block_query(&access, query, frame, control)? {
+                            Datum::Text(sql) => sql,
+                            Datum::Null => return Err(sql_error::Diagnostic::error(
+                                sql_error::SqlState::NULL_VALUE_NOT_ALLOWED,
+                                "query string argument of EXECUTE is null",
+                            ).into()),
+                            _ => return Err(sql_error::unsupported()),
+                        };
+                        // The generated statement has its own namespace. Only
+                        // the expression producing the string references PL locals.
+                        let parsed = parse(text.as_bytes(), self.compile_settings())?;
+                        let params = (Parameters::Simple, &[] as &[ScalarValue]);
+                        let result = match parsed.classify()? {
+                            crate::Statement::Select { query, explain: None } => {
+                                if snapshot.is_some() && query.node.contains_query_lock() {
+                                    return Err(sql_error::unsupported());
+                                }
+                                nested.query(query, params, None, frame.checks.as_ref())
+                            }
+                            crate::Statement::Select { query, explain: Some(parser::query::ExplainFormat::AnalyzeCostsOff) }
+                                if snapshot.is_none() => {
+                                let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
+                                nested.write(pending, query.analyzed_write(), params)
+                                    .and_then(|(_, rows)| rows.ok_or_else(sql_error::invalid_row))
+                            }
+                            crate::Statement::Write(write) if snapshot.is_none() => {
+                                let pending = frame.checks.as_mut().ok_or_else(sql_error::unsupported)?.get_mut();
+                                nested.write(pending, write, params)
+                                    .and_then(|(_, rows)| rows.ok_or_else(sql_error::unsupported))
+                            }
+                            _ => return Err(sql_error::unsupported()),
+                        };
+                        BlockRows::from_query(result.map_err(|err| parsed.locate(err))?)?
+                    } else {
+                        self.read_block_rows(&access, query, None, control, frame)?
+                    };
                     if rows.rows.len() == 0 {
                         frame.set_found(false);
                         frame.assign_into(resolver, names, rows.record(resolver, None)?)?;
@@ -1456,7 +1527,26 @@ impl Session {
                         value.value.clone()
                     }));
                 }
-                BlockStatement::ReturnQuery(_) | BlockStatement::ReturnNext(_) => return Err(sql_error::unsupported()),
+                BlockStatement::ReturnNext(name) => {
+                    let set = frame.output.as_mut().ok_or_else(sql_error::unsupported)?;
+                    let value = frame.variables.get(name).ok_or_else(sql_error::syntax)?.value.clone();
+                    let mut output = Variable { ty: set.ty, modifier: -1, tableoid: None, value: Datum::Null };
+                    output.assign(resolver, value)?;
+                    set.push(output.value.bind(resolver, output.ty)?.1, control)?;
+                }
+                BlockStatement::ReturnQuery(query) => {
+                    let rows = self.read_block_rows(&access, query, None, control, frame)?;
+                    let set = frame.output.as_mut().ok_or_else(sql_error::unsupported)?;
+                    if rows.columns.len() != 1 || rows.columns[0].1.oid() != set.ty {
+                        return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
+                            "structure of query does not match function result type").into());
+                    }
+                    frame.row_count = rows.rows.len() as u64;
+                    for mut row in rows.rows {
+                        set.push(row.pop().ok_or_else(sql_error::invalid_row)?, control)?;
+                    }
+                    frame.set_found(frame.row_count != 0);
+                }
                 BlockStatement::Return { offset, query } => {
                     let value = self.block_query(&access, query, frame, control).map_err(|err| {
                         frame.sql_error(err, SqlSite::Return(*offset, query.strip_prefix(b"SELECT ").unwrap_or(query)))

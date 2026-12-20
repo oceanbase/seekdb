@@ -1171,7 +1171,8 @@ impl Calls<'_> {
     ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, scalar::Error> {
         match (function, arguments) {
             (SessionFunction::Block { oid, polymorphic, returns_set: true, .. }, args) => {
-                let rows = self.session.block_rows(self.access, oid, args, polymorphic).map_err(function_error)?;
+                let rows = self.session.block_rows(self.access, oid, args, polymorphic,
+                    self.checks.map(|queue| queue.borrow_mut()).as_deref_mut()).map_err(function_error)?;
                 Ok(Box::new(rows.into_iter()))
             }
             (SessionFunction::StringToTable, [input, delimiter, rest @ ..]) => {

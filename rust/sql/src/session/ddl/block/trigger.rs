@@ -251,6 +251,7 @@ impl Session {
             Some(pending),
             Some((trigger.function, &snapshot)),
             relations,
+            None,
         );
         self.block_depth.set(depth);
         self.notices.borrow_mut().extend(notices.0);

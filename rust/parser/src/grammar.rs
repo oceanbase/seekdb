@@ -53,7 +53,7 @@ pub enum BlockStatement {
     Continue,
     Noop,
     IntegerLoop { name: String, first: Vec<u8>, last: Vec<u8>, body: Vec<BlockStatement> },
-    ForQuery { names: Vec<BlockTarget>, query: Vec<u8>, body: Vec<BlockStatement> },
+    ForQuery { names: Vec<BlockTarget>, dynamic: bool, query: Vec<u8>, body: Vec<BlockStatement> },
     While { condition: Vec<u8>, body: Vec<BlockStatement> },
     Raise { offset: usize, level: RaiseLevel, sqlstate: Option<String>, format: Vec<u8>, arguments: Vec<Vec<u8>>, options: Vec<(String, Vec<u8>)> },
     Utility { offset: usize, query: Vec<u8> },
@@ -74,7 +74,7 @@ pub fn block_row_query(program: &[BlockStatement]) -> Option<&[u8]> {
     match program {
         [ReturnQuery(sql)] => Some(sql),
         [Declare { name, schema: None, ty, array: false, row_type: false, initial: None, .. },
-         ForQuery { names, query, body }]
+         ForQuery { names, dynamic: false, query, body }]
             if ty == "record" && matches!(names.as_slice(), [BlockTarget { name: var, field: None }] if var == name)
                 && matches!(body.as_slice(), [ReturnNext(row)] if row == name) => Some(query),
         _ => None,
@@ -3630,9 +3630,11 @@ peg::parser! {
                     last: [b"SELECT (".as_slice(), last, b")::int4"].concat(),
                 }
             }
-            / depth(level) kw("for") names:(block_target() ++ ("," _)) kw("in") query:$(select(level+1)) kw("loop")
-              body:block_body(level+1) kw("end") kw("loop") {
-                BlockStatement::ForQuery { names, query:query.to_vec(), body }
+            / depth(level) kw("for") names:(block_target() ++ ("," _)) kw("in")
+              input:(kw("execute") value:$(expr(level+1)) { (true, [b"SELECT ".as_slice(), value].concat()) }
+                    / query:$(select(level+1)) { (false, query.to_vec()) })
+              kw("loop") body:block_body(level+1) kw("end") kw("loop") {
+                BlockStatement::ForQuery { names, dynamic: input.0, query: input.1, body }
             }
             / depth(level) kw("while") condition:$(expr(level+1)) kw("loop")
               body:block_body(level+1) kw("end") kw("loop") {

@@ -201,7 +201,7 @@ impl Resolver<'_, '_> {
             }
         }
         if (matches!(&body, query::FunctionBody::Block { outputs, .. } if
-                p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || !notices.is_empty()))
+                p.prolang != Proc::PLPGSQL || (p.proretset == 0 && !outputs.is_empty()) || !notices.is_empty()))
             || matches!(&body, query::FunctionBody::SqlQuery { outputs, .. } if
                 p.prolang != Proc::SQL || (p.proretset == 0 && !outputs.is_empty()) || !notices.is_empty())
             || matches!(&body, query::FunctionBody::Native { .. }) != (p.prolang == Proc::C)

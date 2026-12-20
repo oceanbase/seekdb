@@ -525,6 +525,9 @@ impl Session {
                 if result.oid() == Oid::RECORD || result.is_composite() {
                     return parser::block_row_query(&program).is_some();
                 }
+                if body.returns_set {
+                    return result.builtin().is_some();
+                }
                 if matches!(program.last(), Some(parser::BlockStatement::If { .. })) {
                     return true;
                 }
