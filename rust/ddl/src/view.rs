@@ -45,9 +45,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn create_view_rule(
-        &self, view: TableName<'_>, name: &str, target: TableName<'_>, action: catalog::ViewRule,
+        &self, view: TableName<'_>, name: &str, target: TableName<'_>, replace: bool, action: catalog::ViewRule,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_view_rule(view, name, target, action)?))
+        self.execute(|catalog| Ok(catalog.stage_view_rule(view, name, target, replace, action)?))
     }
 
     pub fn create_row_rule(

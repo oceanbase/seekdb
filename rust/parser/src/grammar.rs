@@ -3733,7 +3733,7 @@ peg::parser! {
                 fields.extend(actions);
                 Ok(Node::new(Kind::PgRule, fields).text(name.text).value(32 | u64::from(instead)))
             }
-            / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
+            / enabled(mode.postgres) kw("create") replace:(kw("or") kw("replace"))? kw("rule") name:ident() kw("as")
               kw("on") event:(kw("insert") { Kind::Insert } / kw("update") { Kind::Update } / kw("delete") { Kind::Delete })
               kw("to") view:relation_name() condition:(kw("where") expr:expr(0) {expr})?
               kw("do") instead:(kw("instead") {true} / kw("also")? {false})
@@ -3757,7 +3757,8 @@ peg::parser! {
                     }
                 }
                 Ok(Node::new(Kind::PgViewRule, vec![Node::relation(view)?, action,
-                    Node::optional(condition), Node::optional(output)]).text(name.text).value(u64::from(instead) | (u64::from(rewrite) << 1) | (u64::from(select) << 2)))
+                    Node::optional(condition), Node::optional(output)]).text(name.text).value(u64::from(instead) | (u64::from(rewrite) << 1) | (u64::from(select) << 2)
+                        | (u64::from(replace.is_some()) << 3)))
             }
             / enabled(mode.postgres) kw("create") kw("rule") name:ident() kw("as")
               kw("on") kw("delete") kw("to") view:relation_name() kw("do") kw("also")?

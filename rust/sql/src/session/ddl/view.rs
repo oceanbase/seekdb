@@ -135,7 +135,7 @@ impl Session {
             Some(table) => table.metadata(),
             None => crate::rows::view_metadata(&table)?,
         };
-        if !owner.is_view() && !rule.table_update && !rule.instead && rule.condition.is_none()
+        if !owner.is_view() && !rule.table_update && !rule.replace && !rule.instead && rule.condition.is_none()
             && rule.output.is_none() && matches!(target.kind, WriteKind::Insert)
         {
             let source = owner.open()?.metadata();
@@ -199,14 +199,14 @@ impl Session {
                 }
                 Some(std::str::from_utf8(alias)?.to_owned())
             } else { None };
-            return ddl.create_view_rule(view, std::str::from_utf8(rule.name)?, dest, catalog::ViewRule {
+            return ddl.create_view_rule(view, std::str::from_utf8(rule.name)?, dest, rule.replace, catalog::ViewRule {
                 event: if insert { Event::Insert } else { Event::Delete }, target: table.oid(),
                 instead: true, key, assignments, condition: None, output, exists_alias,
             });
         }
         let condition = rule.condition.map(|expr| bind(!matches!(event, Event::Insert),
             expr, ::ddl::ExpressionUse::Filter)).transpose()?;
-        ddl.create_view_rule(view, std::str::from_utf8(rule.name)?, dest, catalog::ViewRule {
+        ddl.create_view_rule(view, std::str::from_utf8(rule.name)?, dest, rule.replace, catalog::ViewRule {
             event, target: table.oid(), instead: rule.instead, key, assignments, condition, output, exists_alias: None,
         })
     }

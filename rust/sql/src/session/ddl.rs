@@ -931,7 +931,7 @@ impl Session {
                             let columns = columns.ok_or_else(sql_error::unsupported)?;
                             let assignments = columns.columns.iter().zip(fields)
                                 .map(|(column, (_, value))| (column.id, value)).collect();
-                            ddl.create_view_rule(owner, name, table, catalog::ViewRule {
+                            ddl.create_view_rule(owner, name, table, false, catalog::ViewRule {
                                 exists_alias: None,
                                 event: catalog::TriggerEvent::Insert, instead: false,
                                 target: resolver.relation(table)?.ok_or(catalog::Error::TableNotFound)?.oid(),

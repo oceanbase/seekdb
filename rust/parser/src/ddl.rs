@@ -2384,7 +2384,7 @@ impl Node {
         let [view, action, condition, output] = self.children.as_slice() else { return None };
         (self.kind == Kind::PgViewRule).then(|| ViewRuleSyntax {
             name: self.as_text(), view: TableNameSyntax::from_relation(view),
-            select: self.value & 4 != 0, instead: self.value & 1 != 0, table_update: self.value & 2 != 0, action,
+            replace: self.value & 8 != 0, select: self.value & 4 != 0, instead: self.value & 1 != 0, table_update: self.value & 2 != 0, action,
             condition: (condition.kind != Kind::Missing).then_some(condition),
             output: (output.kind != Kind::Missing).then_some(output),
         })
@@ -3220,6 +3220,7 @@ pub struct StatementRuleSyntax<'a> {
 }
 
 pub struct ViewRuleSyntax<'a> {
+    pub replace: bool,
     pub select: bool,
     pub table_update: bool,
     pub name: &'a [u8],

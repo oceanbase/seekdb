@@ -60,7 +60,7 @@ impl CatalogEdit<'_> {
     }
 
     pub fn stage_view_rule(
-        &self, view: TableName<'_>, name: &str, target: TableName<'_>, action: crate::ViewRule,
+        &self, view: TableName<'_>, name: &str, target: TableName<'_>, replace: bool, action: crate::ViewRule,
     ) -> Result<(), Error> {
         check_name(name)?;
         let owner = self.lock_definition(view, &["v", "r"], catalog_storage::ObjectLockMode::AccessExclusive)?;
@@ -74,9 +74,15 @@ impl CatalogEdit<'_> {
             crate::TriggerEvent::Insert => "3", crate::TriggerEvent::Update => "2",
             crate::TriggerEvent::Delete => "4", _ => return Err(Error::UnsupportedView),
         };
+        let mut previous = None;
         for old in w.read.children::<Rewrite>(Oid(2693), owner.oid)? {
-            if old.rulename == name { return Err(Error::RuleExists(name.into(), view.table.into())); }
-            if old.ev_type == event { return Err(Error::UnsupportedView); }
+            if old.rulename == name {
+                if !replace { return Err(Error::RuleExists(name.into(), view.table.into())); }
+                if old.ev_type == "1" { return Err(Error::UnsupportedView); }
+                previous = Some(old);
+            } else if old.ev_type == event {
+                return Err(Error::UnsupportedView);
+            }
         }
         let dest_fields = w.read.attributes(dest.oid)?;
         let field = |id: u64| dest_fields.iter().find(|a| a.attisdropped == 0 && crate::rule::rule_column(&dest, a) == id)
@@ -92,12 +98,27 @@ impl CatalogEdit<'_> {
         let stored = crate::rule::StoredViewRule { target: dest.oid, attributes, key, values, output: action.output, exists_alias: action.exists_alias };
         let json = serde_json::to_string(&stored).map_err(|_| Error::InvalidCatalog)?;
         let rule = Rewrite {
-            oid: w.oid()?, rulename: name.into(), ev_class: owner.oid, ev_type: event.into(),
-            ev_enabled: "O".into(), is_instead: action.instead.into(),
+            oid: match &previous { Some(old) => old.oid, None => w.oid()? },
+            rulename: name.into(), ev_class: owner.oid, ev_type: event.into(),
+            ev_enabled: previous.as_ref().map_or_else(|| "O".into(), |old| old.ev_enabled.clone()),
+            is_instead: action.instead.into(),
             ev_qual: condition.unwrap_or_else(|| "<>".into()), ev_action: format!("VIEW {json}"),
         };
         let (_, deps) = crate::rule::StoredViewRule::load(w.read, &rule)?;
-        self.publish_rule(owner, rule, deps)
+        if let Some(old) = previous {
+            // Retain the OID and incoming references. Only the dependencies
+            // of the action itself change when the definition is replaced.
+            for edge in w.read.outgoing(ObjectAddress::rule(old.oid))? {
+                w.remove(&edge)?;
+            }
+            w.change(Some(&old), Some(&rule))?;
+            for edge in deps {
+                w.record_dependency(edge.dependent, edge.referenced, edge.kind)?;
+            }
+            w.invalidate_relation(owner.oid)
+        } else {
+            self.publish_rule(owner, rule, deps)
+        }
     }
 
     pub fn stage_row_rule(
