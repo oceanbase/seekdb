@@ -27,8 +27,18 @@ struct Window {
     ranking: bool,
 }
 
+enum Source {
+    Table(Range),
+    Scalar,
+    Pair {
+        left: Range,
+        right: Range,
+        terms: [String; 2],
+    },
+}
+
 pub(super) struct Labels {
-    range: Range,
+    source: Source,
     windows: Vec<Option<Window>>,
     targets: Vec<String>,
     inputs: Vec<String>,
@@ -122,12 +132,44 @@ impl Labels {
         {
             return None;
         }
-        let [source] = q.relations.as_slice() else {
-            return None;
+        let source = match q.relations.as_slice() {
+            [RangeTableEntry::Derived { query, .. }]
+                if query.relations.is_empty()
+                    && matches!(query.projection.as_slice(),[t] if matches!(t.expression, Expr::Subquery {..})) =>
+            {
+                Source::Scalar
+            }
+            [source] => Source::Table(Range::new(source)?),
+            [left, right] => {
+                let [query::Predicate::Compare {
+                    left: a, right: b, ..
+                }] = q.filter.as_slice()
+                else {
+                    return None;
+                };
+                let Expr::Column(query::ColumnRef::Column(var)) = a else {
+                    return None;
+                };
+                let terms = if var.relation.0 == 0 { [a, b] } else { [b, a] };
+                let label = |e| resolver.plan_term(None, q, e, true).ok();
+                Source::Pair {
+                    left: Range::new(left)?,
+                    right: Range::new(right)?,
+                    terms: [label(terms[0])?, label(terms[1])?],
+                }
+            }
+            _ => return None,
         };
-        let range = Range::new(source)?;
-        let qualified = derived.is_some() || verbose;
-        let term = |e: &Expr| resolver.plan_term(None, q, e, qualified).ok();
+        let qualified = derived.is_some() || verbose || matches!(source, Source::Pair { .. });
+        let term = |e: &Expr| {
+            if matches!(source, Source::Scalar)
+                && matches!(e,Expr::Column(query::ColumnRef::Column(v)) if v.identity==query::ColumnIdentity::Output(query::OutputOrdinal(0)))
+            {
+                Some("(InitPlan expr_1).col1".into())
+            } else {
+                resolver.plan_term(None, q, e, qualified).ok()
+            }
+        };
         let mut inputs = Vec::new();
         let mut targets = Vec::new();
         let mut windows = Vec::new();
@@ -212,7 +254,7 @@ impl Labels {
         }
         let hidden_keys = inputs.iter().any(|key| !targets.contains(key));
         Some(Self {
-            range,
+            source,
             windows,
             targets,
             inputs,
@@ -325,7 +367,17 @@ impl Labels {
             push(&mut lines, depth, format!("Subquery Scan on {name}"));
             depth += 1;
         }
-        let scan = self.range.path(access, node, self.verbose)?;
+        if matches!(self.source, Source::Scalar) {
+            let Node::ScalarSubquery { input, .. } = node else {
+                return None;
+            };
+            if initplans != 0
+                || !matches!(&**input,Node::Projection {input,..} if matches!(&**input,Node::OneRow))
+            {
+                return None;
+            }
+            initplans += 1;
+        }
         let mut targets = self.targets.clone();
         let mut lower = self.inputs.clone();
         let mut outputs = Vec::new();
@@ -466,7 +518,47 @@ impl Labels {
                 depth += 1;
             }
         }
-        push(&mut lines, depth, scan);
+        match &self.source {
+            Source::Scalar => push(&mut lines, depth, "Result".into()),
+            Source::Table(range) => {
+                push(&mut lines, depth, range.path(access, node, self.verbose)?)
+            }
+            Source::Pair { left, right, terms } => {
+                use executor::plan::{Inner, JoinMethod, JoinOutput};
+                let Node::Join {
+                    outer,
+                    inner: Inner::Table(rhs),
+                    method: JoinMethod::Merge { keys },
+                    condition,
+                } = node
+                else {
+                    return None;
+                };
+                if keys.len() != 1
+                    || condition.predicates.len() != 1
+                    || condition.output != JoinOutput::Matches
+                    || condition.left_nulls.is_some()
+                    || self.verbose
+                {
+                    return None;
+                }
+                push(&mut lines, depth, "Merge Join".into());
+                attr(
+                    &mut lines,
+                    depth,
+                    "Merge Cond",
+                    &format!("({} = {})", terms[0], terms[1]),
+                );
+                for (label, scan) in terms.iter().zip([
+                    left.path(access, outer, false)?,
+                    right.scan(access, rhs, false)?,
+                ]) {
+                    render_sort(&mut lines, depth + 1, std::slice::from_ref(label), 0, None);
+                    push(&mut lines, depth + 2, scan);
+                }
+                return Some(lines);
+            }
+        }
         if self.verbose {
             attr(&mut lines, depth, "Output", &self.inputs.join(", "));
         }

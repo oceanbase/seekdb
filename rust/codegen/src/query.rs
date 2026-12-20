@@ -15,6 +15,7 @@
 //! Lower a logical query block against the statement's authorized storage handles.
 
 mod product;
+mod reduce;
 mod set_cost;
 mod ordered_union;
 mod window;
@@ -323,6 +324,8 @@ fn join_tree<C: PlanCatalog>(
     if matches!(node, LogicalPlan::OneRow) {
         return Ok((PhysicalNode::OneRow, Vec::new(), Vec::new()));
     }
+    let prefer_merge = base == 0 && parents.is_empty()
+        && reduce::outer(&mut node, filters, catalog, first_row)?;
     let request = if base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
         && catalog.index_scans_enabled() {
         parameterized::request(&node, first_row)
@@ -496,7 +499,7 @@ fn join_tree<C: PlanCatalog>(
             {
                 if let Some(i) = inner.slots.iter().position(|id| *id == key) {
                     let inner = InputSlot(i);
-                    if methods.hash {
+                    if methods.hash && !prefer_merge {
                         method = Some(JoinMethod::Hash { outer: outer_slots, inner });
                     } else if let (true, [outer]) = (methods.merge, outer_slots.as_slice()) {
                         method = Some(JoinMethod::Merge { keys: vec![(*outer, inner)] });
