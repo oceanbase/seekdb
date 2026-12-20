@@ -215,9 +215,15 @@ impl TypeDefinition {
             if expected != *self {
                 return Err(Error::InvalidCatalog);
             }
+        } else if self.oid < Oid(FIRST) {
+            let mut expected = crate::bootstrap::information_types()
+                .find(|row| row.oid == self.oid).ok_or(Error::InvalidCatalog)?;
+            expected.typacl.clone_from(&self.typacl);
+            if expected != *self {
+                return Err(Error::InvalidCatalog);
+            }
         } else {
-            if self.oid < Oid(FIRST)
-                || !matches!(self.typtype.as_str(), "b" | "e" | "d" | "r" | "m" | "p")
+            if !matches!(self.typtype.as_str(), "b" | "e" | "d" | "r" | "m" | "p")
             {
                 return Err(Error::InvalidCatalog);
             }

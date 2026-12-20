@@ -598,7 +598,11 @@ trait Seed: Copy {
 }
 
 fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
-    Oid::BUILTINS.iter().map(|&ty| TypeDefinition {
+    Oid::BUILTINS.iter().copied().map(builtin_type).chain(information_types())
+}
+
+fn builtin_type(ty: Oid) -> TypeDefinition {
+    TypeDefinition {
         oid: ty,
         typname: ty.name().into(),
         typnamespace: PG_CATALOG,
@@ -620,6 +624,21 @@ fn builtin_types() -> impl Iterator<Item = TypeDefinition> {
             _ => ty.array_element().map_or(Oid::INVALID, std::convert::identity),
         },
         typarray: ty.array_type().map_or(Oid::INVALID, std::convert::identity),
+    }
+}
+
+/// Unconstrained domains defined by information_schema.sql. Seed and
+/// validate both directions of the array link from the same definitions.
+pub(crate) fn information_types() -> impl Iterator<Item = TypeDefinition> {
+    [
+        (Oid::VARCHAR, Oid(13474), Oid(13473), "character_data"),
+        (Oid::NAME, Oid(13476), Oid(13475), "sql_identifier"),
+    ].into_iter().flat_map(|(ty, oid, array, name)| {
+        let mut domain = builtin_type(ty).domain(oid, name, Oid(13207), -1);
+        domain.typcollation = Oid::C_COLLATION;
+        domain.typarray = array;
+        let array = domain.array_row(format!("_{name}"));
+        [domain, array]
     })
 }
 
