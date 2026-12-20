@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! Fixed-size fields precede the row locator in exclusion index entries.
-use super::{Circle, Int4Range, Oid, Point};
+use super::{Circle, Geometry, Int4Range, Oid, Point};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExclusionOperator {
@@ -21,11 +21,13 @@ pub enum ExclusionOperator {
     Overlaps,
     Adjacent,
     CircleOverlap,
+    BoxOverlap,
 }
 
 impl ExclusionOperator {
     pub fn from_oid(oid: super::Oid) -> Option<Self> {
         match oid.0 {
+            500 => Some(Self::BoxOverlap),
             1513 => Some(Self::CircleOverlap),
             3882 => Some(Self::Equal),
             3888 => Some(Self::Overlaps),
@@ -36,6 +38,7 @@ impl ExclusionOperator {
 
     pub fn oid(self) -> super::Oid {
         super::Oid(match self {
+            Self::BoxOverlap => 500,
             Self::CircleOverlap => 1513,
             Self::Equal => 3882,
             Self::Overlaps => 3888,
@@ -46,17 +49,17 @@ impl ExclusionOperator {
     pub fn symbol(self) -> &'static str {
         match self {
             Self::Equal => "=",
-            Self::Overlaps | Self::CircleOverlap => "&&",
+            Self::Overlaps | Self::BoxOverlap | Self::CircleOverlap => "&&",
             Self::Adjacent => "-|-",
         }
     }
 }
 
-/// Two bits per key for PostgreSQL's maximum of 32 index columns.
+/// Up to 32 keys. Keep the operator type intact for each field.
 /// The catalog stores the original operator OIDs in pg_constraint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExclusionOps {
-    bits: u64,
+    fields: [ExclusionOperator; 32],
     count: u8,
 }
 
@@ -65,27 +68,13 @@ impl ExclusionOps {
         if ops.is_empty() || ops.len() > 32 {
             return None;
         }
-        let bits = ops.iter().rev().fold(0, |bits, op| (bits << 2) | match op {
-            ExclusionOperator::CircleOverlap => 0,
-            ExclusionOperator::Equal => 1,
-            ExclusionOperator::Overlaps => 2,
-            ExclusionOperator::Adjacent => 3,
-        });
-        Some(Self { bits, count: ops.len() as u8 })
+        let mut fields = [ExclusionOperator::Equal; 32];
+        fields[..ops.len()].copy_from_slice(ops);
+        Some(Self { fields, count: ops.len() as u8 })
     }
 
     pub fn operators(self) -> impl Iterator<Item = ExclusionOperator> {
-        let mut bits = self.bits;
-        (0..self.count).map(move |_| {
-            let next = match bits & 3 {
-                1 => ExclusionOperator::Equal,
-                2 => ExclusionOperator::Overlaps,
-                3 => ExclusionOperator::Adjacent,
-                _ => ExclusionOperator::CircleOverlap,
-            };
-            bits >>= 2;
-            next
-        })
+        self.fields.into_iter().take(self.key_count())
     }
 
     pub fn key_count(self) -> usize {
@@ -102,6 +91,7 @@ impl ExclusionOps {
             let (field, rest) = key.split_at_checked(op.width())?;
             key = rest;
             Some(match op {
+                ExclusionOperator::BoxOverlap => Geometry::Rect(rectangle(field)?).to_string(),
                 ExclusionOperator::CircleOverlap => circle(field)?.to_string(),
                 _ => Int4Range::read_key(field)?.to_string(),
             })
@@ -115,6 +105,7 @@ impl ExclusionOps {
             left = l;
             right = r;
             let conflict = match op {
+                ExclusionOperator::BoxOverlap => super::point::boxes_overlap(rectangle(a)?, rectangle(b)?),
                 ExclusionOperator::CircleOverlap => circle(a)?.overlaps(circle(b)?),
                 ExclusionOperator::Equal => Int4Range::read_key(a)? == Int4Range::read_key(b)?,
                 ExclusionOperator::Overlaps => Int4Range::read_key(a)?.overlaps(Int4Range::read_key(b)?),
@@ -129,17 +120,26 @@ impl ExclusionOps {
 impl ExclusionOperator {
     pub fn input_type(self) -> Oid {
         match self {
+            Self::BoxOverlap => Oid::BOX,
             Self::CircleOverlap => Oid::CIRCLE,
             _ => Oid::INT4_RANGE,
         }
     }
 
     fn width(self) -> usize {
-        match self { Self::CircleOverlap => 24, _ => 17 }
+        match self { Self::BoxOverlap => 32, Self::CircleOverlap => 24, _ => 17 }
     }
 
     pub fn append(self, key: &mut Vec<u8>, value: &[u8]) -> Option<()> {
         match self {
+            Self::BoxOverlap => {
+                let Geometry::Rect(corners) = Geometry::parse(std::str::from_utf8(value).ok()?, Oid::BOX).ok()?
+                    else { return None };
+                for Point(x, y) in corners {
+                    key.extend_from_slice(&x.to_be_bytes());
+                    key.extend_from_slice(&y.to_be_bytes());
+                }
+            }
             Self::CircleOverlap => {
                 let disk = Circle::parse(std::str::from_utf8(value).ok()?).ok()?;
                 for v in [disk.center.0, disk.center.1, disk.radius] {
@@ -150,6 +150,12 @@ impl ExclusionOperator {
         }
         Some(())
     }
+}
+
+fn rectangle(field: &[u8]) -> Option<[Point; 2]> {
+    let mut parts = field.chunks_exact(8);
+    let mut next = || Some(f64::from_be_bytes(parts.next()?.try_into().ok()?));
+    Some([Point(next()?, next()?), Point(next()?, next()?)])
 }
 
 fn circle(field: &[u8]) -> Option<Circle> {

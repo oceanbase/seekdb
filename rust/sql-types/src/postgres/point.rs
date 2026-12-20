@@ -208,6 +208,12 @@ pub struct Line([f64; 3]);
 
 const EPSILON: f64 = 1e-6;
 
+/// BOX stores the upper right corner first. Touching boundaries overlap.
+pub(super) fn boxes_overlap([hi, lo]: [Point; 2], [other_hi, other_lo]: [Point; 2]) -> bool {
+    lo.0 <= other_hi.0 + EPSILON && other_lo.0 <= hi.0 + EPSILON
+        && lo.1 <= other_hi.1 + EPSILON && other_lo.1 <= hi.1 + EPSILON
+}
+
 fn equal(a: f64, b: f64) -> bool {
     a == b || (a - b).abs() <= EPSILON
 }

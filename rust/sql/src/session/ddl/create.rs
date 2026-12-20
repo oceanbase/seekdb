@@ -357,6 +357,7 @@ impl Session {
                         (Some(sql_types::Oid::INT4_RANGE), b"=") => ExclusionOperator::Equal,
                         (Some(sql_types::Oid::INT4_RANGE), b"&&") => ExclusionOperator::Overlaps,
                         (Some(sql_types::Oid::INT4_RANGE), b"-|-") => ExclusionOperator::Adjacent,
+                        (Some(sql_types::Oid::BOX), b"&&") => ExclusionOperator::BoxOverlap,
                         (Some(sql_types::Oid::CIRCLE), b"&&") => ExclusionOperator::CircleOverlap,
                         _ => return Err(sql_error::unsupported()),
                     });

@@ -81,7 +81,7 @@ impl IndexPart {
             Expr::Call { function: query::Function::ArrayConstructor, .. } => "array".into(),
             _ => "expr".into(),
         };
-        let label = matches!(ty.builtin(), Some(Oid::CIRCLE | Oid::INT4_RANGE))
+        let label = matches!(ty.builtin(), Some(Oid::BOX | Oid::CIRCLE | Oid::INT4_RANGE))
             .then(|| reader.resolver().index_expression_label(relation, &value, true)).transpose()?;
         Ok(Self::Expression(Box::new(IndexExpression { value, record: key, name, label }), options))
     }
