@@ -543,6 +543,11 @@ impl Group {
                 call.finish(state.clone())
             }
             State::Json { data, .. } => data.finish(expr),
+            State::Array { array, .. } => {
+                let AggregateExpr::ArrayAgg { element, .. } = expr else { return Err(Error::InvalidProgram) };
+                scalar::collect_array(array.items.clone(), *element)
+            }
+            State::Text(bytes) => Ok(ScalarValue::binary(bytes.clone().into())),
             State::NumericSum(value) | State::Extremum(value) => Ok(value.clone()),
             State::Number(n) => number_result(expr, Some(*n)),
             State::Empty if matches!(expr, AggregateExpr::Count(_) | AggregateExpr::CountAll) =>

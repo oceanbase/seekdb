@@ -812,11 +812,22 @@ pub(super) fn project_with_probes<'sql, T, I>(
                 AggregateExpr::JsonAgg {
                     kind, key, slot, filter: None, distinct: false, structured: json_structured(argument),
                 }
+            } else if function == AggregateFunction::StringAgg {
+                let [value, delimiter] = window.arguments.as_slice() else { return Err(LoweringError::Unsupported); };
+                let slot = scalar::InputSlot(slots.len());
+                for argument in [value, delimiter] {
+                    slots.push(lowering.expression(argument)?);
+                    columns.push(output_column(argument)?);
+                }
+                AggregateExpr::StringAgg { slot, delimiter: scalar::InputSlot(slot.0 + 1) }
             } else if let [value] = window.arguments.as_slice() {
                 let slot = scalar::InputSlot(slots.len());
                 let column = output_column(value)?;
                 let expr = match function {
                     AggregateFunction::Count => AggregateExpr::Count(slot),
+                    AggregateFunction::ArrayAgg => AggregateExpr::ArrayAgg {
+                        slot, element: column.sql_type.oid(), order: Vec::new(), filter: None, distinct: false,
+                    },
                     AggregateFunction::Sum => {
                         if let Some(call) = executor::plan::AggregateCall::new(def.clone(), Some(slot)) {
                             AggregateExpr::Call(call)

@@ -88,6 +88,7 @@ impl<'sql> WindowSpecInput<'sql> {
         &self,
         routine: ::sql_types::postgres::routines::Routine,
         arguments: Vec<Expr>,
+        aggregate_result: Option<sql_types::SqlType>,
         ignore_nulls: bool,
         offset: Option<usize>,
         scope: &Namespace<'_, 'sql>,
@@ -116,7 +117,10 @@ impl<'sql> WindowSpecInput<'sql> {
         let Some(specification) = self.bind(None, ignores_frame, scope, context, location, catalog)? else {
             return Ok(None);
         };
-        let return_type = if matches!(routine.result, sql_types::Oid::ANYELEMENT | sql_types::Oid::ANYCOMPATIBLE) {
+        let return_type = if let Some(result) = aggregate_result {
+            // Preserve the actual array/element type chosen by overload resolution.
+            result
+        } else if matches!(routine.result, sql_types::Oid::ANYELEMENT | sql_types::Oid::ANYCOMPATIBLE) {
             arguments.first().and_then(Expr::sql_type).ok_or_else(sql_error::unsupported)?
         } else {
             routine.result.sql_type()

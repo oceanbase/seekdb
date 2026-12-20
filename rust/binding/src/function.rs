@@ -235,6 +235,14 @@ impl<'sql> CallInput<'sql> {
                 return Err(crate::diagnostic::locate(error.into(), self.offset));
             }
         }
+        let check_nested = |arguments: &[Expr]| -> error::Result<()> {
+            if let Some(index) = arguments.iter().position(|value| value.has_window(scope)) {
+                let offset = self.arguments.get(index).and_then(OperandInput::call_offset);
+                return Err(crate::diagnostic::locate(
+                    crate::diagnostic::window("window function calls cannot be nested"), offset));
+            }
+            Ok(())
+        };
         match call {
             BoundCall::Scalar(value) => {
                 if self.window.is_some() {
@@ -261,12 +269,7 @@ impl<'sql> CallInput<'sql> {
                     if self.distinct || !self.order.is_empty() {
                         return Err(sql_error::unsupported());
                     }
-                    if arguments.iter().any(|value| value.has_window(scope)) {
-                        return Err(crate::diagnostic::locate(
-                        crate::diagnostic::window("window function calls cannot be nested"),
-                        arguments.iter().position(|value| value.has_window(scope))
-                            .and_then(|index| self.arguments.get(index)?.call_offset())));
-                    }
+                    check_nested(&arguments)?;
                     if let Some(test) = self.filter.as_deref() {
                         let Some(test) = test.bind(scope, context, argument_scope, catalog)? else { return Ok(None) };
                         if test.has_window(scope) {
@@ -293,7 +296,8 @@ impl<'sql> CallInput<'sql> {
                     }
                     // Resolve the arguments and frame for privilege checks
                     // before planning decides which windows can execute.
-                    return window.bind_call(function, arguments, false, self.offset, scope, context, location, catalog);
+                    return window.bind_call(function, arguments, Some(result_type), false,
+                        self.offset, scope, context, location, catalog);
                 }
                 let mut order = Vec::with_capacity(self.order.len());
                 for key in &self.order {
@@ -370,12 +374,7 @@ impl<'sql> CallInput<'sql> {
                 if self.filter.is_some() || self.distinct || !self.order.is_empty() {
                     return Err(sql_error::unsupported());
                 }
-                if arguments.iter().any(|value| value.has_window(scope)) {
-                    return Err(crate::diagnostic::locate(
-                        crate::diagnostic::window("window function calls cannot be nested"),
-                        arguments.iter().position(|value| value.has_window(scope))
-                            .and_then(|index| self.arguments.get(index)?.call_offset())));
-                }
+                check_nested(&arguments)?;
                 use sql_types::postgres::builtins::procedure as proc;
                 if self.ignore_nulls.is_some() && !matches!(function.oid,
                     proc::FIRST_VALUE | proc::LAST_VALUE | proc::NTH_VALUE |
@@ -385,7 +384,8 @@ impl<'sql> CallInput<'sql> {
                     return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
                         format!("function {} does not allow RESPECT/IGNORE NULLS", self.name)).into());
                 }
-                window.bind_call(function, arguments, self.ignore_nulls.unwrap_or(false), self.offset, scope, context, location, catalog)
+                window.bind_call(function, arguments, None, self.ignore_nulls.unwrap_or(false),
+                    self.offset, scope, context, location, catalog)
             }
         }
     }
