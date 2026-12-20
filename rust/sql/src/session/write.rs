@@ -136,8 +136,7 @@ pub(super) fn returning_labels(
         let ty = column.descriptor.sql_type.base_type();
         if let Some(record) = ty.record_element().or_else(|| ty.is_composite().then_some(ty.oid())) {
             if let std::collections::btree_map::Entry::Vacant(entry) = labels.records.entry(record) {
-                entry.insert(access.resolver()?.composite_fields(record)?.iter()
-                    .map(|(_, ty)| ty.base_type().oid()).collect());
+                entry.insert(super::record_output_types(access, record)?);
             }
         }
         let Some(kind) = column.descriptor.sql_type.builtin() else { continue };

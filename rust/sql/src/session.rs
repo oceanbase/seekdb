@@ -69,6 +69,19 @@ enum Labels<'a> {
     Saved(&'a SavedLabels),
 }
 
+// Array metadata preserves a domain's OID. Its fields, if any, belong
+// to the underlying composite, while the cached key stays the declared OID.
+fn record_output_types(access: &Access<'_>, oid: Oid) -> error::Result<Vec<Oid>> {
+    let resolver = access.resolver()?;
+    let base = if let Some(domain) = resolver.domain_type(oid)? {
+        if !domain.base_type().is_composite() { return Ok(Vec::new()); }
+        domain.base_type().oid()
+    } else {
+        oid
+    };
+    Ok(resolver.composite_fields(base)?.iter().map(|(_, ty)| ty.base_type().oid()).collect())
+}
+
 impl ObjectNames<'_> {
     /// Materialized RETURNING results may be encoded after their statement
     /// snapshot closes. Use the same tuple descriptor as the execution.
@@ -78,8 +91,7 @@ impl ObjectNames<'_> {
         }
         if !ty.is_composite() { return Ok(Vec::new()); }
         match self.0 {
-            Some(Labels::Live(_, access)) => Ok(access.resolver()?.composite_fields(ty.oid())?
-                .iter().map(|(_, ty)| ty.base_type().oid()).collect()),
+            Some(Labels::Live(_, access)) => record_output_types(access, ty.oid()),
             Some(Labels::Saved(saved)) => Ok(saved.records.get(&ty.oid()).cloned().unwrap_or_default()),
             None => Ok(Vec::new()),
         }
