@@ -51,7 +51,7 @@ impl Session {
                 .map(|c| c.id)
                 .collect::<Vec<_>>();
             if let Some(rule) = access.resolver()?.table_update_rule(source.oid(), event)? {
-                if returning || source.has_descendants() {
+                if (returning && rule.output != catalog::RuleOutput::Row) || source.has_descendants() {
                     return Err(sql_error::unsupported());
                 }
                 let slot = |id| {
@@ -59,7 +59,12 @@ impl Session {
                         .position(|&column| column == id)
                         .ok_or(catalog::Error::InvalidCatalog)
                 };
-                let key = slot(rule.key.ok_or(catalog::Error::InvalidCatalog)?.0)?;
+                let column = rule.key.ok_or(catalog::Error::InvalidCatalog)?.0;
+                // An index can be dropped after the rule was created.
+                if event == catalog::TriggerEvent::Delete && !crate::write::unique_rule_key(source, column) {
+                    return Err(sql_error::unsupported());
+                }
+                let key = slot(column)?;
                 let mut fields = Vec::new();
                 for (id, mut expr) in rule.assignments {
                     source.virtual_columns().expand_row(&mut expr);

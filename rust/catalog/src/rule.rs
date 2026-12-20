@@ -131,7 +131,8 @@ impl StoredViewRule {
         if fields.len() != stored.attributes.len() { return Err(Error::InvalidCatalog); }
         if table_update {
             if fields.is_empty() || stored.key.is_none_or(|(dest, src)| dest != src)
-                || condition.is_some() || rule.is_instead == 0 || stored.output != RuleOutput::None
+                || condition.is_some() || rule.is_instead == 0
+                || !(stored.output == RuleOutput::None || (event == TriggerEvent::Delete && stored.output == RuleOutput::Row))
                 || !matches!((event, &stored.exists_alias),
                     (TriggerEvent::Insert, Some(_)) | (TriggerEvent::Delete, None))
             { return Err(Error::InvalidCatalog); }

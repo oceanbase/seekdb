@@ -117,6 +117,16 @@ pub(crate) struct PrimaryKeyLookup {
     pub value: i64,
 }
 
+/// In a self-rewriting DELETE, equality on an immediate unique key
+/// matches exactly the scanned row when the key is non-NULL.
+pub(crate) fn unique_rule_key(table: &catalog::Relation, id: u64) -> bool {
+    table.indexes().iter().any(|index| {
+        !index.exclusion && !index.partial && index.timing == catalog::ConstraintTiming::Immediate
+            && table.index_target(index.oid).is_ok_and(|target| target.unique
+                && table.leaf().is_ok_and(|leaf| leaf.unique_probe(Some(target), &[id]).is_ok()))
+    })
+}
+
 impl PrimaryKeyLookup {
     fn bind(write: &query::BoundWrite) -> Option<Self> {
         let query::BoundWrite::Delete { filter } = write else { return None };

@@ -159,6 +159,8 @@ impl Session {
         };
         let output = match image {
             _ if rule.output.is_empty() => RuleOutput::None,
+            Some([]) if rule.table_update => RuleOutput::Row,
+            _ if rule.table_update => return Err(sql_error::unsupported()),
             Some([name]) if name.as_text() == b"old" => RuleOutput::Old,
             Some([name]) if name.as_text() == b"new" => RuleOutput::New,
             _ => {
@@ -215,7 +217,8 @@ impl Session {
             let field = columns.columns.iter().find(|c| c.id == id).ok_or_else(sql_error::unsupported)?;
             if id != source || owner.oid() != table.oid() || assignments.iter().any(|(dest, _)| *dest == id)
                 || !field.column_type.sql_type.is_signed_integer() || relation.has_descendants()
-                || (crate::write::PrimaryKeyLookup { column: id, value: 0 }).index(&relation).is_none() {
+                || if insert { (crate::write::PrimaryKeyLookup { column: id, value: 0 }).index(&relation).is_none() }
+                    else { !crate::write::unique_rule_key(&relation, id) } {
                 return Err(sql_error::unsupported());
             }
             let exists_alias = if let Some(condition) = rule.condition {

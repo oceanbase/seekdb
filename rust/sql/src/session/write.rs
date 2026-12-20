@@ -1268,7 +1268,10 @@ impl Session {
             plan.run_rules(access, writer, target, control, pending, input, &mut rules)?;
         }
         let replaced = statement.as_ref().is_some_and(|rule| rule.instead && rule.condition.is_none());
-        let events = plan.events(target);
+        let events = match (&writer.update_rule, plan.event()) {
+            (Some(rule), catalog::TriggerEvent::Delete) => StatementEvents::rule_update(target, rule),
+            _ => plan.events(target),
+        };
         if !replaced { after.begin(writer, target, &events, pending)?; }
         writer.merge = merging;
         let mut result = if merging {
@@ -1528,7 +1531,11 @@ impl Session {
                     rows
                 }
             };
-            changed = rows.len() as u64;
+            // An INSTEAD action can emit rows for a different command.
+            // Its UPDATE tuples do not count as deleted rows.
+            if writer.update_rule.is_none() {
+                changed = rows.len() as u64;
+            }
             Some((output.columns.clone(), rows))
         } else { None };
         let settings = functions.changes();

@@ -527,8 +527,12 @@ impl StatementWriter for StatementRows<'_, '_> {
 
     fn delete(&mut self, storage: &Relation, row: &[ScalarValue]) -> error::Result<bool> {
         if self.writer.filter_statement(row, &[])? { return Ok(false); }
-        if self.writer.update_rule.is_some() {
-            self.update_by_rule(storage, row, row)?;
+        if let Some(rule) = &self.writer.update_rule {
+            // SQL equality does not match NULL to itself. The UPDATE
+            // captures its own RETURNING row, but no DELETE was performed.
+            if !row[rule.key].is_null() {
+                self.update_by_rule(storage, row, row)?;
+            }
             return Ok(false);
         }
         let leaf = storage.route(row)?;
