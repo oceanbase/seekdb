@@ -115,7 +115,7 @@ pub(super) fn choose<C: PlanCatalog>(
     ) else {
         return Ok(None);
     };
-    if catalog.bitmap_key(table, v.0)?.is_none() {
+    if catalog.bitmap_key(table, v.0, false)?.is_none() {
         return Ok(None);
     }
     let signed = |path: &super::OrderedIndex<C::Index>| !path.fetch_heap && path.positions == [0];

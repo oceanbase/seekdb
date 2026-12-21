@@ -224,7 +224,7 @@ impl Choice {
                         }),
                     }),
                 };
-            } else if let Some(index) = catalog.bitmap_key(lhs, id)? {
+            } else if let Some(index) = catalog.bitmap_key(lhs, id, false)? {
                 *path = ScanAccess::Secondary {
                     index,
                     key: IndexSearch::Tuple(TupleSearch {

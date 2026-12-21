@@ -150,7 +150,7 @@ pub(crate) trait ReadCatalog {
         filters: &[query::Predicate], virtuals: query::VirtualColumns, parameters: ScanParameters<'_>) -> error::Result<Self::Table>;
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
-    fn bitmap_key(&self, _: &Self::Table, _: u64) -> error::Result<Option<Self::Index>> { Ok(None) }
+    fn bitmap_key(&self, _: &Self::Table, _: u64, _range: bool) -> error::Result<Option<Self::Index>> { Ok(None) }
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
         self.distinct_index(table, keys, required)
@@ -439,6 +439,7 @@ fn scan_explanation<'a, I>(
     access: &'a ScanAccess<I>, index_name: impl FnOnce(&'a I) -> &'a [u8],
 ) -> (&'static [u8], Option<&'a [u8]>) {
     match access {
+        ScanAccess::BitmapOr(_) => (b"BITMAP HEAP SCAN", None),
         ScanAccess::Fulltext(search) => (b"FULLTEXT INDEX SEARCH", Some(&search.index_name)),
         ScanAccess::Ann(search) => (b"HNSW INDEX SEARCH", Some(&search.index_name)),
         ScanAccess::Table(PrimaryScan::ParallelRanges(_)) => (b"PARALLEL TABLE SCAN", None),
@@ -1310,8 +1311,8 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         self.catalog.hash_aggregation_enabled()
     }
 
-    fn bitmap_key(&self, table: &Self::Table, key: u64) -> error::Result<Option<Self::Index>> {
-        self.catalog.bitmap_key(table, key)
+    fn bitmap_key(&self, table: &Self::Table, key: u64, range: bool) -> error::Result<Option<Self::Index>> {
+        self.catalog.bitmap_key(table, key, range)
     }
     fn index_scans_enabled(&self) -> bool {
         self.index_scan

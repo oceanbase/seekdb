@@ -122,6 +122,8 @@ pub enum IndexSearch {
 }
 
 pub enum ScanAccess<I> {
+    /// Union index hits by physical row locator before visiting the heap.
+    BitmapOr(Vec<(I, TupleSearch)>),
     Table(PrimaryScan),
     Secondary { index: I, key: IndexSearch },
     Ann(AnnSearch),

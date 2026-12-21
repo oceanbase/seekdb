@@ -1406,6 +1406,18 @@ fn scan<R: StatementReader>(
                 run,
             )
         }
+        ScanAccess::BitmapOr(paths) => {
+            let storage = prepare()?;
+            let probes = paths.iter().map(|(index, _)| reader.prepare_index(&storage, index))
+                .collect::<Result<Vec<_>, _>>()?;
+            let searches = probes.iter().zip(paths.iter().map(|(_, key)| key)).collect::<Vec<_>>();
+            let mut check = || Ok(control.check()?);
+            let mut rows = reader.tuple_rows(&storage, &searches, &mut check)?;
+            send_rows(Scan(move || {
+                control.check()?;
+                rows.next().transpose()
+            }), run)
+        }
         ScanAccess::Secondary { index, key } => {
             let storage = prepare()?;
             let probe = reader.prepare_index(&storage, index)?;
@@ -1467,7 +1479,7 @@ fn scan<R: StatementReader>(
             } else { key };
             if let IndexSearch::Tuple(bounds) = key {
                 let mut check = || Ok(control.check()?);
-                let mut rows = reader.tuple_rows(&storage, &probe, bounds, &mut check)?;
+                let mut rows = reader.tuple_rows(&storage, &[(&probe, bounds)], &mut check)?;
                 return send_rows(Scan(move || {
                     control.check()?;
                     rows.next().transpose()

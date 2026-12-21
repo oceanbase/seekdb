@@ -19,6 +19,7 @@ mod dimensions;
 mod point_join;
 mod single_row;
 mod derived_probe;
+mod or_join;
 mod multiplicity;
 mod reduce;
 mod set_cost;
@@ -186,7 +187,7 @@ pub trait PlanCatalog {
     fn memoize_enabled(&self) -> bool { true }
     fn presorted_aggregate_enabled(&self) -> bool { true }
     fn hash_aggregation_enabled(&self) -> bool { true }
-    fn bitmap_key(&self, _: &Self::Table, _: u64) -> Result<Option<Self::Index>, Self::Error> { Ok(None) }
+    fn bitmap_key(&self, _: &Self::Table, _: u64, _range: bool) -> Result<Option<Self::Index>, Self::Error> { Ok(None) }
     fn index_scans_enabled(&self) -> bool { true }
     type Table;
     type Index;
@@ -2190,7 +2191,12 @@ fn generate_input<'sql, C: PlanCatalog>(
             let dimensions = if target.is_none() && direct.is_none() && chain.is_none() {
                 dimensions::Path::choose(catalog, &node, &spec)?
             } else { None };
-            let (root, slots, origins) = if let Some(chain) = chain {
+            let disjunction = if target.is_none() && parents.is_empty() && direct.is_none() {
+                or_join::Path::choose(catalog, &node, &spec)?
+            } else { None };
+            let (root, slots, origins) = if let Some(path) = disjunction {
+                path.build(node, &mut spec, catalog, &mut parameters)?
+            } else if let Some(chain) = chain {
                 chain.build(node, &mut spec, catalog, &mut parameters)?
             } else if let Some(path) = dimensions {
                 path.build(node, &mut spec, catalog, &mut parameters)?

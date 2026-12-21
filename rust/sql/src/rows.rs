@@ -852,7 +852,7 @@ impl ReadCatalog for &Access<'_> {
     fn fulltext_indexes(&mut self, _: &BindingId) -> error::Result<Vec<FulltextIndex>> {
         Ok(Vec::new())
     }
-    fn bitmap_key(&self, table: &BindingId, key: u64) -> error::Result<Option<Oid>> {
+    fn bitmap_key(&self, table: &BindingId, key: u64, range: bool) -> error::Result<Option<Oid>> {
         if table.is_virtual() || self.settings.is_some_and(|(_, s)| !s.boolean(variables::Key::EnableBitmapscan)) {
             return Ok(None);
         }
@@ -862,7 +862,8 @@ impl ReadCatalog for &Access<'_> {
         }
         for index in relation.indexes().iter().filter(|i| !i.partial && i.column == key) {
             let target = relation.index_target(index.oid)?;
-            if matches!(target.encoding, row_store::IndexEncoding::Signed | row_store::IndexEncoding::Tuple) {
+            if target.encoding == row_store::IndexEncoding::Signed
+                || (!range && target.encoding == row_store::IndexEncoding::Tuple) {
                 return Ok(Some(index.oid));
             }
         }

@@ -251,6 +251,7 @@ pub(super) enum Terms {
     Exists(exists::Labels),
     Exclusion(joins::Exclusion),
     GroupedProduct(joins::grouped::Labels),
+    Disjunction(joins::disjunction::Labels),
     ProjectedHash(joins::projected::Labels),
     DerivedProbe(joins::derived_probe::Labels),
     SingleRow(joins::single_row::Labels),
@@ -322,6 +323,9 @@ impl Terms {
             return Some(Self::SingleRow(labels));
         }
         if !verbose {
+            if let Some(labels) = joins::disjunction::Labels::capture(resolver, q) {
+                return Some(Self::Disjunction(labels));
+            }
             if let Some(labels) = joins::derived_probe::Labels::capture(resolver, q) {
                 return Some(Self::DerivedProbe(labels));
             }
@@ -829,6 +833,7 @@ impl Terms {
             Self::LateralJoin(labels) => return labels.render(access, node),
             Self::WholeRow(labels) => return labels.render(access, root),
             Self::GroupedProduct(labels) => return labels.render(access, node),
+            Self::Disjunction(labels) => return labels.render(access, root),
             Self::ProjectedHash(labels) => return labels.render(access, node),
             Self::DerivedProbe(labels) => return labels.render(access, node),
             Self::SingleRow(labels) => return labels.render(access, root),

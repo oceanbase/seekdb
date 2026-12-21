@@ -251,7 +251,7 @@ pub(super) fn choose<C: PlanCatalog>(
                     right: right.storage,
                 }
             } else {
-                if !catalog.hash_aggregation_enabled() || catalog.bitmap_key(r, rs[y.0])?.is_none()
+                if !catalog.hash_aggregation_enabled() || catalog.bitmap_key(r, rs[y.0], false)?.is_none()
                 {
                     return Ok(None);
                 }
