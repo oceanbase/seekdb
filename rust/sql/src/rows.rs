@@ -971,6 +971,10 @@ impl ReadCatalog for &Access<'_> {
         Ok(None)
     }
 
+    fn covering_scans_enabled(&self) -> bool {
+        self.settings.is_some_and(|(_, s)| s.boolean(variables::Key::EnableIndexonlyscan))
+    }
+
     fn stored_column(&self, table: &BindingId, slot: usize) -> error::Result<Option<u64>> {
         if table.is_virtual() { return Ok(None); }
         Ok(self.resolve(table)?.codec().columns().get(slot).map(|column| column.id))

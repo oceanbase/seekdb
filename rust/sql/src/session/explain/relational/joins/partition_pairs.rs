@@ -139,20 +139,16 @@ impl Labels {
         } else {
             return None;
         };
-        let ranges = q
-            .relations
-            .iter()
-            .chain(child)
-            .map(|entry| match entry {
-                RangeTableEntry::Derived { query, .. } => {
-                    let [source] = query.relations.as_slice() else {
-                        return None;
-                    };
-                    Range::new(source)
+        let mut ranges = Vec::new();
+        for entry in q.relations.iter().chain(child) {
+            if let RangeTableEntry::Derived { query, .. } = entry {
+                for source in &query.relations {
+                    ranges.push(Range::new(source)?)
                 }
-                _ => Range::new(entry),
-            })
-            .collect::<Option<_>>()?;
+            } else {
+                ranges.push(Range::new(entry)?);
+            }
+        }
         let targets = q
             .projection
             .iter()
@@ -279,6 +275,12 @@ fn subtree(
         }
     }
     if let Some((outer, inner, c)) = singleton::nested(join) {
+        if c.lateral
+            && matches!(c.output, JoinOutput::PreserveLeft { .. })
+            && c.predicates.len() == 1
+        {
+            return lookup_chain(access, ranges, number, outer, inner);
+        }
         if c.lateral && c.predicates.is_empty() && c.output == JoinOutput::Matches {
             return lateral_scan(access, ranges, number, outer, inner);
         }
@@ -686,4 +688,73 @@ fn scan_width(relation: &catalog::Relation) -> usize {
         + 2
         + usize::from(tid)
         + 2 * usize::from(tid && relation.is_temporary())
+}
+
+fn lookup_chain(
+    access: &Access<'_>,
+    ranges: &[Range],
+    number: usize,
+    outer: &Node,
+    inner: &Node,
+) -> Option<Vec<String>> {
+    let [driver, a, b] = ranges else { return None };
+    let Node::BindOuter { input } = project(inner) else {
+        return None;
+    };
+    let Node::IndexNestedLoopJoin(pair) = input.as_ref() else {
+        return None;
+    };
+    let Node::Scan {
+        table,
+        access:
+            plan::ScanAccess::Secondary {
+                index,
+                key:
+                    plan::IndexSearch::Outer {
+                        slot,
+                        position: 0,
+                        covered,
+                    },
+            },
+    } = pair.outer.as_ref()
+    else {
+        return None;
+    };
+    let (left, probe) = leaf(access, driver, number, outer, slot.0)?;
+    let lookup = |base: &Range,
+                  table: &super::super::BindingId,
+                  index: sql_types::Oid,
+                  covered: bool,
+                  value: String| {
+        let range = Range {
+            schema: base.schema.clone(),
+            alias: format!("{}_{number}", base.alias),
+        };
+        let binding = access.binding(table).ok()?;
+        let (_, child) = binding.leaves().next()?;
+        let idx = child.indexes().iter().find(|i| i.oid == index)?;
+        let name = quote(String::from_utf8(idx.name.clone()).ok()?);
+        let key = access
+            .resolver()
+            .ok()?
+            .index_definition(index, 1, true)
+            .ok()??;
+        let mode = if covered {
+            "Index Only Scan"
+        } else {
+            "Index Scan"
+        };
+        let lines = vec![
+            format!(
+                "{mode} using {name} on {}",
+                range.relation(access, table, false)?
+            ),
+            format!("  Index Cond: ({key} = {value})"),
+        ];
+        Some((lines, format!("{}.{key}", quote(range.alias))))
+    };
+    let (first, key) = lookup(a, table, *index, *covered, probe)?;
+    let (second, _) = lookup(b, &pair.inner.table, pair.inner.index, false, key)?;
+    let local = scope::join("Nested Loop", None, first, second);
+    Some(scope::join("Nested Loop Left Join", None, left, local))
 }

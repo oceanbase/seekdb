@@ -196,6 +196,18 @@ count
 3
 count
 4
+v	k	i	low
+2	2	0	2
+2	2	0	2
+2	2	1	2
+2	2	1	2
+v	k	i	low
+16	NULL	NULL	NULL
+v	k	i	low
+2	2	0	2
+2	2	0	2
+2	2	1	2
+2	2	1	2
 k	i	v	j
 2	0	2	2
 2	0	2	4

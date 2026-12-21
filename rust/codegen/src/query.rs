@@ -205,6 +205,7 @@ pub trait PlanCatalog {
     }
     fn probe_partitions(&self, _: &Self::Table, _: &Self::Table)
         -> Result<Vec<(Self::Table, Self::Table, f32)>, Self::Error> { Ok(Vec::new()) }
+    fn covering_scans_enabled(&self) -> bool { false }
     /// Resolve a physical scan slot before a lateral projection.
     fn stored_column(&self, _table: &Self::Table, _slot: usize)
         -> Result<Option<u64>, Self::Error> { Ok(None) }
@@ -1765,6 +1766,9 @@ fn join_tree<C: PlanCatalog>(
             root = product::gate_parameter(root);
         } else if binary && lateral && kind == query::JoinKind::Left && !first_row {
             if let Some(widths) = partition_widths {
+                if methods.partitionwise && methods.nested_loop && catalog.index_scans_enabled() {
+                    lateral_join::partitions::chain(catalog, &mut root, &slots[0], widths)?;
+                }
                 lateral_join::qualify::partition_filter(catalog, &mut root, width, widths)?;
             }
             if let Some(keys) = driver_keys {

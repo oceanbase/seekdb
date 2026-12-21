@@ -270,7 +270,7 @@ pub(in super::super) fn count<C: PlanCatalog>(
                 key: IndexSearch::Outer {
                     slot: probe,
                     position: 0,
-                    covered: key == check,
+                    covered: key == check && catalog.covering_scans_enabled(),
                 },
             },
         };
@@ -303,5 +303,179 @@ pub(in super::super) fn count<C: PlanCatalog>(
         });
     }
     **rows = Node::Append { children };
+    Ok(())
+}
+
+/// The projected key can parameterize both local scans if it is also
+/// their join key. Keep the lateral target list inside the left join so
+/// an unmatched driver row never evaluates the computed expressions.
+pub(in super::super) fn chain<C: PlanCatalog>(
+    catalog: &C,
+    root: &mut Node<C::Table, C::Index>,
+    driver: &[u64],
+    widths: (usize, usize),
+) -> Result<(), C::Error> {
+    use executor::plan::{IndexNestedLoopJoin, IndexProbe, IndexSearch};
+    let Node::Join {
+        outer,
+        inner: Inner::Query(q),
+        method: JoinMethod::NestedLoop { probe: None },
+        condition,
+    } = &*root
+    else {
+        return Ok(());
+    };
+    if !condition.lateral
+        || !matches!(condition.output, JoinOutput::PreserveLeft { .. })
+        || condition.reuse != InnerReuse::Scan
+    {
+        return Ok(());
+    }
+    let width = driver.len();
+    let Some((probe, output)) = equality(condition, width) else {
+        return Ok(());
+    };
+    let (scan, filters) = match outer.as_ref() {
+        Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
+        n => (n, &[][..]),
+    };
+    let Some(base) = table(scan) else {
+        return Ok(());
+    };
+    let Node::Projection { input, expressions } = &q.root else {
+        return Ok(());
+    };
+    let Projection::Expressions {
+        items,
+        memo_slots: 0,
+    } = expressions
+    else {
+        return Ok(());
+    };
+    let Node::BindOuter { input } = input.as_ref() else {
+        return Ok(());
+    };
+    let Node::Join {
+        outer,
+        inner: Inner::Table(right),
+        condition: local,
+        method,
+    } = input.as_ref()
+    else {
+        return Ok(());
+    };
+    if local.lateral || local.output != JoinOutput::Matches {
+        return Ok(());
+    }
+    let Some(left) = table(outer) else {
+        return Ok(());
+    };
+    if local.left_nulls.is_some() || !local.on_probes.is_empty() || local.predicates.len() != 1 {
+        return Ok(());
+    }
+    // The local hash slots exclude the enclosing row. The ON predicate
+    // retains that row in its input when rechecked by the index join.
+    let (a, b) = match method {
+        JoinMethod::Hash { outer, inner } if outer.len() == 1 => (outer[0], *inner),
+        JoinMethod::HashPairs { keys, .. } if keys.len() == 1 => keys[0],
+        _ => return Ok(()),
+    };
+    if !matches!(items.get(output.0),Some(Item::Forward(i)) if i.0==width+a.0) {
+        return Ok(());
+    }
+    let (Some(x), Some(y)) = (
+        catalog.stored_column(left, a.0)?,
+        catalog.stored_column(right, b.0)?,
+    ) else {
+        return Ok(());
+    };
+    let pairs =
+        catalog.aligned_partitions([base, left], [driver[probe.0], x], i64::MIN..=i64::MAX)?;
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    let others = catalog.aligned_partitions([left, right], [x, y], i64::MIN..=i64::MAX)?;
+    if others.len() != pairs.len() {
+        return Ok(());
+    }
+    let mut covered = catalog.covering_scans_enabled();
+    let mut check = |slot: InputSlot| {
+        if (width..width + widths.0).contains(&slot.0) && slot.0 != width + a.0 {
+            covered = false
+        }
+    };
+    for item in items {
+        match item {
+            Item::Forward(i) => check(*i),
+            Item::Compute { expr, .. } => expr.visit_inputs(&mut check),
+            Item::Constant(_) => {}
+        }
+    }
+    let mut children = vec![];
+    for ([(d, _), (l, _)], [_, (r, _)]) in pairs.into_iter().zip(others) {
+        let (Some(li), Some(ri)) = (catalog.leaf_key(&l, x)?.1, catalog.leaf_key(&r, y)?.1) else {
+            return Ok(());
+        };
+        let mut outer = outer_node(Inner::Table(d));
+        if !filters.is_empty() {
+            outer = Node::Filter {
+                input: Box::new(outer),
+                predicates: filters.to_vec(),
+            }
+        }
+        let seek = Node::Scan {
+            table: l,
+            access: ScanAccess::Secondary {
+                index: li,
+                key: IndexSearch::Outer {
+                    slot: probe,
+                    position: 0,
+                    covered,
+                },
+            },
+        };
+        let pair = Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+            outer: Box::new(seek),
+            inner: IndexProbe {
+                table: r,
+                index: ri,
+            },
+            outer_slot: a,
+            suffix: None,
+            condition: JoinCondition {
+                reuse: InnerReuse::Scan,
+                on_probes: vec![],
+                lateral: false,
+                parent_width: local.parent_width,
+                predicates: local.predicates.clone(),
+                output: JoinOutput::Matches,
+                left_nulls: None,
+            },
+        });
+        let root = Node::Projection {
+            input: Box::new(Node::BindOuter {
+                input: Box::new(pair),
+            }),
+            expressions: expressions.clone(),
+        };
+        children.push(Node::Join {
+            outer: Box::new(outer),
+            inner: Inner::Query(Box::new(PhysicalPlan {
+                root,
+                output: q.output.clone(),
+            })),
+            condition: JoinCondition {
+                reuse: InnerReuse::Scan,
+                on_probes: vec![],
+                lateral: true,
+                parent_width: 0,
+                predicates: condition.predicates.clone(),
+                output: condition.output,
+                left_nulls: None,
+            },
+            method: JoinMethod::NestedLoop { probe: None },
+        });
+    }
+    *root = Node::Append { children };
     Ok(())
 }

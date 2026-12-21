@@ -175,6 +175,7 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Option<Self::Index>> { Ok(None) }
     fn probe_partitions(&self, _: &Self::Table, _: &Self::Table)
         -> error::Result<Vec<(Self::Table, Self::Table, f32)>> { Ok(Vec::new()) }
+    fn covering_scans_enabled(&self) -> bool { false }
     fn stored_column(&self, _table: &Self::Table, _slot: usize)
         -> error::Result<Option<u64>> { Ok(None) }
     fn leaf_key(&self, _table: &Self::Table, _column: u64)
@@ -1347,6 +1348,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         -> error::Result<Vec<(Self::Table, Self::Table, f32)>> {
         self.catalog.probe_partitions(table, probe)
     }
+    fn covering_scans_enabled(&self) -> bool { self.catalog.covering_scans_enabled() }
     fn stored_column(&self, table: &Self::Table, slot: usize) -> error::Result<Option<u64>> {
         self.catalog.stored_column(table, slot)
     }
