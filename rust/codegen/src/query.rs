@@ -1299,6 +1299,9 @@ fn join_tree<C: PlanCatalog>(
                 method: method.unwrap_or(JoinMethod::NestedLoop { probe }),
             },
         };
+        if !parents.is_empty() {
+            root = product::gate_parameter(root);
+        }
         if binary && kind == query::JoinKind::Full && methods.hash && parents.is_empty() && !first_row
             && conditions.iter().all(query::Predicate::is_immutable)
         {
@@ -1443,7 +1446,11 @@ fn lower_probes<C: PlanCatalog>(
         };
         let cover_array = probe.kind == query::SubqueryKind::Array
             && values_join::prefer_covering(catalog, &probe)?;
-        let (input, slots, origins) = join_inputs(probe.input, parents, &mut Vec::new(), catalog, parameters)?;
+        let (mut input, slots, origins) = join_inputs(probe.input, parents, &mut Vec::new(), catalog, parameters)?;
+        if probe.kind == query::SubqueryKind::Set && !parents.is_empty()
+            && probe.predicates.is_empty() && catalog.join_methods().nested_loop {
+            product::first_match(&mut input);
+        }
         let lock = if let Some(policy) = policy {
             // BindOuter prefixes the candidate's physical key with the parent row.
             Some(scan_lock(policy, &origins[0], &slots[0], width)?)

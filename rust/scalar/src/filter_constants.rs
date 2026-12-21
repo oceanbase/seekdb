@@ -134,7 +134,8 @@ pub fn bind_filter_constants<'a>(
 /// Keep variable, volatile and scope-dependent expressions per row.
 pub fn startup_test(test: &PhysicalExpr) -> bool {
     let fixed = |e: &PhysicalExpr| matches!(e.kind(),
-        Kind::Constant(_) | Kind::StatementTimestamp { .. } | Kind::Parameter { .. });
+        Kind::Constant(_) | Kind::StatementTimestamp { .. } | Kind::Parameter { .. }
+        | Kind::OuterInput(_));
     match test.kind() {
         Kind::IsNull(e) | Kind::IsNotNull(e) => matches!(e.kind(),
             Kind::Call { function, arguments, volatility: Volatility::Stable, .. }

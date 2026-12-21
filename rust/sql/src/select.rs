@@ -1043,6 +1043,11 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     if bound.relations.len() <= collapse.join {
         associate::left_inputs(&mut bound);
     }
+    for child in &mut bound.subqueries {
+        if child.relations.len() <= collapse.join && associate::has_outer_gate(child) {
+            associate::left_inputs(child);
+        }
+    }
     associate::post_filter(&mut bound);
     full::validate(&bound)?;
     observe(&bound)?;

@@ -276,6 +276,10 @@ fn child(lines: &mut Vec<String>, subtree: Vec<String>) {
 
 impl Tree {
     fn capture(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>, id: SourceId) -> Option<Self> {
+        Self::scoped(resolver, None, q, id)
+    }
+
+    fn scoped(resolver: catalog::Resolver<'_, '_>, parent: Option<&Query<'_>>, q: &Query<'_>, id: SourceId) -> Option<Self> {
         let (left, right, kind, conditions) = match q.sources.get(id)? {
             Source::Table(i) => {
                 let entry = q.relations.get(i.0)?;
@@ -317,7 +321,7 @@ impl Tree {
                 ..
             } => (*left, *right, *kind, conditions),
         };
-        let input = Box::new(Self::capture(resolver, q, left)?);
+        let input = Box::new(Self::scoped(resolver, parent, q, left)?);
         if let (JoinKind::Inner, Source::Table(r), [query::Predicate::Compare { left: a, right: b, operator, .. }])
             = (kind, q.sources.get(right)?, conditions.as_slice())
         {
@@ -383,7 +387,7 @@ impl Tree {
             .filter(|_| !unconditional)
             .map(|p| {
                 resolver
-                    .plan_term(None, q, &Expr::Predicate(Box::new(p.clone())), true)
+                    .plan_term(parent, q, &Expr::Predicate(Box::new(p.clone())), true)
                     .ok()
             })
             .collect::<Option<_>>()?;
@@ -433,7 +437,7 @@ impl Tree {
                 .collect(),
             equality,
             left: input,
-            right: Box::new(Self::capture(resolver, q, right)?),
+            right: Box::new(Self::scoped(resolver, parent, q, right)?),
             on,
         })
     }
@@ -448,6 +452,14 @@ impl Tree {
             return labels.render(access, n);
         }
         if let Node::Filter { input, predicates } = n {
+            if matches!(**input, Node::Join { .. }) && matches!(predicates.as_slice(), [p] if scalar::startup_test(p)) {
+                let mut tree = self;
+                let Self::Join { on, .. } = &mut tree else { return None };
+                if on.len() != 1 { return None; }
+                let mut lines = vec!["Result".into(), format!("  One-Time Filter: {}", on.pop()?)];
+                child(&mut lines, tree.render(access, input, filters)?);
+                return Some(lines);
+            }
             if matches!(self, Self::Join { .. }) && matches!(**input, Node::OneRow) {
                 return empty::Labels::branch(&self, n);
             }
@@ -859,4 +871,50 @@ fn term(
         }
     }
     resolver.plan_term(None, q, e, qualified).ok()
+}
+
+pub(in super::super) struct JoinedExists {
+    outer: Range,
+    inner: Tree,
+}
+
+impl JoinedExists {
+    pub(super) fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let [outer] = q.relations.as_slice() else {
+            return None;
+        };
+        let [sub] = q.subqueries.as_slice() else {
+            return None;
+        };
+        if q.projection.len()!=1 || !q.filter.is_empty() || !q.order.is_empty()
+            || !sub.filter.is_empty() || sub.grouping.is_some()
+            || !sub.sources.nodes.iter().any(|(_,source)|matches!(source,
+                Source::Join{conditions,..} if conditions.iter().any(|p|p.any_child(Expr::references_outer)))) {
+            return None;
+        }
+        Some(Self {
+            outer: Range::new(outer)?,
+            inner: Tree::scoped(r, Some(q), sub, sub.sources.root_id()?)?,
+        })
+    }
+
+    pub(super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let Node::ScalarApply { outer, probes } = project(node) else {
+            return None;
+        };
+        let [probe] = probes.as_slice() else {
+            return None;
+        };
+        if !matches!(probe.kind, plan::ProbeKind::Exists) || probe.independent {
+            return None;
+        }
+        let Node::BindOuter { input } = project(&probe.input) else {
+            return None;
+        };
+        let mut lines = vec![self.outer.path(access, outer, false)?];
+        let mut sub = vec!["SubPlan exists_1".to_owned()];
+        child(&mut sub, self.inner.render(access, input, &mut Vec::new())?);
+        lines.extend(sub.into_iter().map(|s| format!("  {s}")));
+        Some(lines)
+    }
 }

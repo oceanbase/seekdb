@@ -511,3 +511,101 @@ pub(super) fn gate_right<T, I>(
         },
     }
 }
+
+/// A join predicate consisting of a comparison of parent slots and
+/// constants is fixed for one invocation of the correlated subplan.
+/// The join condition sees a prefixed row, the startup filter sees only
+/// EvalContext::outer, so convert those offsets explicitly.
+pub(super) fn gate_parameter<T, I>(mut node: PhysicalNode<T, I>) -> PhysicalNode<T, I> {
+    use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
+    let PhysicalNode::Join {
+        outer,
+        inner,
+        condition,
+        method: JoinMethod::NestedLoop { probe: None },
+    } = &mut node
+    else {
+        return node;
+    };
+    if condition.lateral
+        || condition.parent_width == 0
+        || condition.left_nulls.is_some()
+        || !condition.on_probes.is_empty()
+        || !matches!(condition.reuse, InnerReuse::Scan)
+    {
+        return node;
+    }
+    if matches!(condition.output, JoinOutput::PreserveLeft { .. }) {
+        if gated(inner)
+            || matches!((&**outer, &*inner),
+            (PhysicalNode::Join{inner:first,..},Inner::Table(_)) if gated(first))
+        {
+            condition.reuse = InnerReuse::Materialize;
+        }
+        return node;
+    }
+    if !matches!(condition.output, JoinOutput::Matches) || !matches!(inner, Inner::Table(_)) {
+        return node;
+    }
+    let [test] = condition.predicates.as_slice() else {
+        return node;
+    };
+    let mut parent = false;
+    let mapped = test
+        .kind()
+        .clone()
+        .try_map_children(|expr| match expr.kind() {
+            Kind::Input(slot) if slot.0 < condition.parent_width => {
+                parent = true;
+                PhysicalExpr::try_new(Kind::OuterInput(*slot), expr.result_type().clone())
+                    .map_err(|_| ())
+            }
+            Kind::Constant(_) => Ok(expr),
+            _ => Err(()),
+        });
+    let Ok(kind) = mapped else { return node };
+    let Ok(test) = PhysicalExpr::try_new(kind, test.result_type().clone()) else {
+        return node;
+    };
+    if !parent || !scalar::startup_test(&test) {
+        return node;
+    }
+    condition.predicates.clear();
+    condition.reuse = InnerReuse::Materialize;
+    PhysicalNode::Filter {
+        input: Box::new(node),
+        predicates: vec![test],
+    }
+}
+
+fn gated<T, I>(source: &Inner<T, I>) -> bool {
+    matches!(source,Inner::Query(q)
+        if matches!(&q.root,PhysicalNode::Filter{input,predicates}
+            if matches!(**input,PhysicalNode::Join{..}) && predicates.len()==1
+                && scalar::startup_test(&predicates[0])))
+}
+
+// EXISTS can stop on the first preserved tuple. Avoid building the
+// entire last hash table before seeing whether the parent gate opens.
+pub(super) fn first_match<T, I>(root: &mut PhysicalNode<T, I>) {
+    let PhysicalNode::Join {
+        outer,
+        inner: Inner::Table(_),
+        condition,
+        method,
+    } = root
+    else {
+        return;
+    };
+    if matches!(method, JoinMethod::Hash { .. })
+        && condition.predicates.len() == 1
+        && condition.on_probes.is_empty()
+        && condition.left_nulls.is_none()
+        && !condition.lateral
+        && matches!(condition.output, JoinOutput::PreserveLeft { .. })
+        && matches!(&**outer,PhysicalNode::Join{inner,..} if gated(inner))
+    {
+        *method = JoinMethod::NestedLoop { probe: None };
+        condition.reuse = InnerReuse::Materialize;
+    }
+}

@@ -250,6 +250,7 @@ pub(super) enum Terms {
     RowFilter(quantified::RowFilter),
     Exists(exists::Labels),
     Exclusion(joins::Exclusion),
+    JoinedExists(joins::JoinedExists),
     GroupedProduct(joins::grouped::Labels),
     ArrayJoin(joins::array::Labels),
     InheritedLookup(joins::coalesced::Labels),
@@ -430,6 +431,9 @@ impl Terms {
             if let Some(labels) = joins::product::Labels::capture(resolver, q) { return Some(Self::LateralProduct(labels)); }
             if let Some(labels) = joins::witness::Labels::capture(resolver, q) { return Some(Self::Witness(labels)); }
             if let Some(labels) = joins::guard::Guard::capture(resolver, q) { return Some(Self::Guard(labels)); }
+            if let Some(labels) = joins::JoinedExists::capture(resolver, q) {
+                return Some(Self::JoinedExists(labels));
+            }
             if let Some(labels) = joins::Exclusion::capture(resolver, q) {
                 return Some(Self::Exclusion(labels));
             }
@@ -1377,6 +1381,7 @@ impl Terms {
             }
             Self::Exists(labels) => return labels.render(access, node),
             Self::Exclusion(labels) => return labels.render(access, node),
+            Self::JoinedExists(labels) => return labels.render(access, node),
             Self::PairMembership(labels) => return labels.render(access, node),
             Self::JoinedMembership(labels) => return labels.render(access, node),
             Self::ComputedSemi(labels) => return labels.render(access,root,node),

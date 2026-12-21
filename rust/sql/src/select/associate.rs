@@ -205,8 +205,28 @@ fn expose_input(tree: &Sources<Predicate>, upper: usize, filtered: bool) -> Opti
     if !keys.is_empty() {
         return None;
     }
-    let Source::Table(b) = tree.get(*left)? else {
-        return None;
+    let b = match tree.get(*left)? {
+        Source::Table(i) => i,
+        // Keep the gated product intact. A subsequent strict test on
+        // its preserved input can run after the outer equality.
+        Source::Join {
+            kind: JoinKind::Inner,
+            left,
+            conditions,
+            ..
+        } if outer_gate(conditions) => {
+            let Source::Table(i) = tree.get(*left)? else {
+                return None;
+            };
+            let [Predicate::Compare { operator, .. }] = child.as_slice() else {
+                return None;
+            };
+            if codegen::key_comparison(*operator)? != Comparison::Eq {
+                return None;
+            }
+            i
+        }
+        _ => return None,
     };
     // The second comparison must reject a null-extended B. A strict
     // operator alone does not suffice when its argument is an expression.
@@ -216,7 +236,8 @@ fn expose_input(tree: &Sources<Predicate>, upper: usize, filtered: bool) -> Opti
             left: Expr::Column(ColumnRef::Column(x)),
             right: Expr::Column(ColumnRef::Column(y)),
             ..
-        }] = tests else {
+        }] = tests
+        else {
             return None;
         };
         if test.is_immutable()
@@ -228,10 +249,14 @@ fn expose_input(tree: &Sources<Predicate>, upper: usize, filtered: bool) -> Opti
             None
         }
     };
-    if connects(conditions, *a) == Some(Comparison::Eq)
-        && matches!(connects(child, *c), Some(Comparison::Lt | Comparison::Gt
-            | Comparison::Le | Comparison::Ge | Comparison::Ne))
-    {
+    let prefer = match connects(child, *c) {
+        Some(Comparison::Eq) => matches!(tree.get(*left)?, Source::Join { .. }),
+        Some(
+            Comparison::Lt | Comparison::Gt | Comparison::Le | Comparison::Ge | Comparison::Ne,
+        ) => true,
+        _ => false,
+    };
+    if prefer && connects(conditions, *a) == Some(Comparison::Eq) {
         return Some(i);
     }
     if !filtered {
@@ -339,4 +364,17 @@ pub(super) fn post_filter(q: &mut Query<'_>) {
         operator: query::ComparisonOperator::Native(Comparison::Eq),
         comparison_type: query::ComparisonType::Value,
     };
+}
+
+fn outer_gate(tests: &[Predicate]) -> bool {
+    matches!(tests, [test @ Predicate::Compare {left,right,..}]
+        if test.is_immutable() && (left.references_outer() || right.references_outer())
+            && [left,right].iter().all(|e|matches!(e,Expr::OuterColumn {..}|Expr::SignedInteger{..})))
+}
+
+pub(super) fn has_outer_gate(q: &Query<'_>) -> bool {
+    q.sources.nodes.iter().any(|(_, s)| {
+        matches!(s,Source::Join{
+        kind:JoinKind::Inner,conditions,..} if outer_gate(conditions))
+    })
 }
