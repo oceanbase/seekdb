@@ -158,9 +158,11 @@ mod joined_membership;
 mod pair_membership;
 mod exists;
 mod window;
+mod exists_probe;
 
 pub(super) enum Terms {
     Window(window::Labels),
+    ExistsProbe(exists_probe::Labels),
     RowCompare(row_compare::Labels),
     GroupedJoin(group_join::Labels),
     RecursiveJoin(recursive_join::Labels),
@@ -273,6 +275,9 @@ impl Terms {
                 || matches!(&q.relations[..], [RangeTableEntry::Derived { query, .. }] if query.options.values_list))
         {
             return Some(Self::ValuesAggregate);
+        }
+        if let Some(labels) = exists_probe::Labels::capture(resolver, q, verbose) {
+            return Some(Self::ExistsProbe(labels));
         }
         if let Some(labels) = window::Labels::capture(resolver, q, verbose) {
             return Some(Self::Window(labels));
@@ -718,6 +723,7 @@ impl Terms {
             Self::ValuesJoin(labels) => return labels.render(access, node),
             Self::LateralMembership(labels) => return labels.render(access, node),
             Self::ProbeFilter(labels) => return labels.render(access, node),
+            Self::ExistsProbe(labels) => return labels.render(access, node),
             Self::Window(labels) => return labels.render(access, root),
             Self::RowCompare(labels) => return labels.render(access, root),
             Self::GroupedJoin(labels) => return labels.render(access, root),

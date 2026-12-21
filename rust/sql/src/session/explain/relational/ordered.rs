@@ -58,7 +58,8 @@ impl Range {
                 let (_, leaf) = binding.leaves().next()?;
                 let index = leaf.indexes().iter().find(|i| i.oid == *index)?;
                 let name = quote(String::from_utf8(index.name.clone()).ok()?);
-                let method = if matches!(key,IndexSearch::Tuple(t) if t.heap.is_some()) { "Index Scan" } else { "Index Only Scan" };
+                let method = if matches!(key,IndexSearch::Tuple(t) if t.heap.is_some()
+                    && !matches!(t.heap, Some(executor::plan::HeapFetch::Member { covered: true, .. }))) { "Index Scan" } else { "Index Only Scan" };
                 format!("{method} using {name} on {relation}")
             }
             _ => return None,
