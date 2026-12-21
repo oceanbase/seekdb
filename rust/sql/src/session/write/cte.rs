@@ -276,7 +276,8 @@ pub(in crate::session) fn walk_definitions(
 ) -> error::Result<Vec<CommonRows>> {
     let mut retained = 0;
     let mut common: Vec<CommonRows> = Vec::new();
-    for definition in query.node.materialized_with_clause().definitions() {
+    let definitions = binding::ordered_ctes(query.node.materialized_with_clause())?;
+    for definition in definitions {
         let name = definition.name.as_text();
         if common.iter().any(|entry| entry.name == name) {
             return Err(Diagnostic::error(
@@ -311,12 +312,13 @@ pub(in crate::session) fn walk_definitions(
                 read_part(&scope, part, types, control, &mut visit)?
             }
         };
-        if definition.columns.len() > columns.len() {
-            return Err(Diagnostic::error(
-                SqlState::INVALID_COLUMN_REFERENCE,
-                "WITH query has more column names than columns",
-            )
-            .into());
+        binding::check_alias_count(&definition, columns.len())?;
+        if distinct && columns.iter().any(|c| matches!(c.descriptor.sql_type.base_type().oid(),
+            sql_types::Oid::VARBIT | sql_types::Oid::BIT)) {
+            let mut error = Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                "could not implement recursive UNION");
+            error.detail = Some("All column datatypes must be hashable.".into());
+            return Err(error.into());
         }
         for (column, alias) in columns.iter_mut().zip(definition.columns) {
             column.name = alias.as_text().to_vec();
@@ -452,9 +454,13 @@ fn validate_step(
 ) -> error::Result<()> {
     use crate::select::{SelectPurpose, analyze_select};
     let term = analyze_select(access.resolver()?, b"", part, SelectPurpose::Execute(types), || Ok(access))?.query;
-    if term.projection.iter().any(|column| column.expression.contains_aggregate()) {
-        return Err(Diagnostic::error(SqlState::INVALID_RECURSION,
-            "aggregate functions are not allowed in a recursive query's recursive term").into());
+    if let Some(i) = term.projection.iter().position(|column| column.expression.contains_aggregate()) {
+        let error = Diagnostic::error(SqlState::INVALID_RECURSION,
+            "aggregate functions are not allowed in a recursive query's recursive term");
+        if let Some(target) = part.node.as_query().and_then(|q| q.projections().nth(i)) {
+            return Err(error.at_offset(target.node().span().start).into());
+        }
+        return Err(error.into());
     }
     if (term.grouping.is_some() && work.implicit_suffix == Some(0)) || !term.having.is_empty() || !term.order.is_empty() || term.limit.is_some() {
         return Err(sql_error::unsupported());

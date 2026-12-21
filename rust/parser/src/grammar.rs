@@ -1988,7 +1988,12 @@ peg::parser! {
                 flag:(kw("not") kw("materialized") { false } / kw("materialized") { true }) { flag })? "(" _
             body:(query:query_expression(level+1) { Ok(query) }
                 / enabled(mode.postgres && level == 0)
-                  &(kw("insert") / kw("update") / kw("delete") / kw("merge")) write:write_statement() { Err(write) }) ")" _
+                  prefix:with_clause(level+1)? &(kw("insert") / kw("update") / kw("delete") / kw("merge"))
+                  write:write_statement() {
+                    let mut statement = write;
+                    statement.children.extend(prefix);
+                    Err(statement)
+                  }) ")" _
             search:search_clause()? cycle:cycle_clause(level)? {?
                 let columns = columns.unwrap_or_default();
                 let mut cte = match body {

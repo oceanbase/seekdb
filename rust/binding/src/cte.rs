@@ -102,7 +102,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
     context: BindingContext<'_>,
     catalog: &C,
 ) -> error::Result<Option<Vec<CommonTableExpr<'sql>>>> {
-    let tables = clause.definitions();
+    let tables = ordered_ctes(clause)?;
     let mut definitions: Vec<CommonTableExpr<'sql>> = Vec::with_capacity(tables.len());
     for table in tables {
         let materialized = table.materialized;
@@ -142,7 +142,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
                 state: &state,
                 ..frame
             };
-            bind_recursive_table(table, &column_aliases, frame, context, catalog, output)?
+            bind_recursive_table(&table, &column_aliases, frame, context, catalog, output)?
         } else {
             bind_query_with_output(
                 table.query,
@@ -174,6 +174,9 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
                 .any(|column| column.expression.operand_type().is_none())
         {
             return Ok(None);
+        }
+        if context.catalog_types {
+            check_alias_count(&table, query.projection.len())?;
         }
         let Some(columns) = table_columns(&query, &column_aliases, context)? else {
             return Ok(None);
@@ -212,7 +215,8 @@ fn table_columns(
         Some(SetInput::Recursive(_, Some(t))) => t.width(),
         _ => 0,
     };
-    if !aliases.is_empty() && aliases.len() + generated != query.projection.len() {
+    if !aliases.is_empty() && aliases.len() + generated != query.projection.len()
+        && (!context.catalog_types || aliases.len() + generated > query.projection.len()) {
         return Err(crate::diagnostic::query_width());
     }
     let rollup = query
@@ -281,72 +285,11 @@ fn working_table_sources(
     (count, illegal_join)
 }
 
-/// Split a recursive UNION or UNION ALL into a seed and a
-/// single reference to the work table. Non-recursive siblings do not iterate.
-pub fn recursive_terms<'sql>(
-    table: &CommonTable<'sql>,
-    context: BindingContext<'_>,
-) -> error::Result<Option<(&'sql Node, &'sql Node)>> {
-    let Some(syntax) = table.query.as_query() else { return Ok(None) };
-    let name = table.name.as_text();
-    let traversal = table.search.is_some() || table.cycle.is_some();
-    if self_references(syntax, name, context) == 0 {
-        if traversal {
-            return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
-                "WITH query is not recursive").at_offset(table.name.span().start).into());
-        }
-        return Ok(None);
-    }
-    let Some(set) = syntax.set_query() else {
-        return Err(crate::diagnostic::invalid_recursion("recursive query requires UNION"));
-    };
-    let [anchor, step] = set.operands else { return Err(sql_error::unsupported()) };
-    if !matches!(set.operator, SetOperator::UnionAll | SetOperator::Union) || syntax.with_clause().definitions().len() != 0
-        || !syntax.has_only_binding_clauses(false) || syntax.limit().is_some() || syntax.order().len() != 0 {
-        return Err(sql_error::unsupported());
-    }
-    let seed = anchor.as_query().ok_or_else(sql_error::unsupported)?;
-    if self_references(seed, name, context) > 0 {
-        return Err(crate::diagnostic::invalid_recursion("recursive reference in the non-recursive term"));
-    }
-    let term = step.as_query().ok_or_else(sql_error::unsupported)?;
-    if traversal {
-        use sql_error::{Diagnostic, SqlState};
-        if seed.set_query().is_some() {
-            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
-                "with a SEARCH or CYCLE clause, the left side of the UNION must be a SELECT").into());
-        }
-        if term.set_query().is_some() {
-            return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
-                "with a SEARCH or CYCLE clause, the right side of the UNION must be a SELECT").into());
-        }
-        if working_table_sources(term, name, context).0 == 0
-            || term.with_clause().definitions().any(|c| table_name_matches(c.name.as_text(), name, context))
-        {
-            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, format!(
-                r#"with a SEARCH or CYCLE clause, the recursive reference to WITH query "{}" must be at the top level of its right-hand SELECT"#,
-                String::from_utf8_lossy(name))).into());
-        }
-    }
-    // A nested WITH can read the current working table. Repeated
-    // references to its output still use that single recursive scan.
-    let mut direct = 0;
-    let mut illegal = false;
-    for block in std::iter::once(term).chain(term.with_clause().definitions()
-        .filter_map(|definition| definition.query.as_query()))
-    {
-        let (count, nullable) = working_table_sources(block, name, context);
-        direct += count;
-        illegal |= nullable;
-    }
-    if direct != 1 || illegal || self_references(term, name, context) != 1 {
-        return Err(crate::diagnostic::invalid_recursion("invalid recursive reference"));
-    }
-    Ok(Some((anchor, step)))
-}
+mod recursion;
+pub use recursion::{recursive_terms, ordered_ctes, check_alias_count};
 
 fn bind_recursive_table<'sql, C: BindingCatalog>(
-    table: CommonTable<'sql>,
+    table: &CommonTable<'sql>,
     aliases: &[&[u8]],
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
@@ -479,7 +422,7 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     let traversal = if table.search.is_some() || table.cycle.is_some() {
         use sql_types::Oid;
         let names = working_columns.iter().map(|c| c.name.as_slice()).collect::<Vec<_>>();
-        let (search_keys, cycle_keys) = traversal_columns(&table, &names)?;
+        let (search_keys, cycle_keys) = traversal_columns(table, &names)?;
         let mut spec = query::TraversalSpec { search: None, cycle: None };
         if let Some(s) = table.search {
             let ty = if s.breadth {
