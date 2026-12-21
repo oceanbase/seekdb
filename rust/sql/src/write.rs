@@ -138,10 +138,11 @@ fn rule_index(table: &catalog::Relation, id: u64) -> Option<(&[u8], row_store::U
     })
 }
 
-/// For DELETE ... WHERE key = constant rewritten as UPDATE ... WHERE
-/// key = OLD.key the equality restricts both sides of the join.
+/// A rule joins the UPDATE target to OLD on a unique column. A point
+/// restriction propagates to both scans. Otherwise buffer the OLD keys.
 pub(crate) struct DeleteRuleJoin {
-    pub key: PrimaryKeyLookup,
+    pub column: u64,
+    pub value: Option<i64>,
     pub slot: usize,
     pub index: Option<(Vec<u8>, row_store::UniqueProbe)>,
     pub source: String,
@@ -150,15 +151,16 @@ pub(crate) struct DeleteRuleJoin {
 }
 
 impl DeleteRuleJoin {
-    pub fn bind(resolver: catalog::Resolver<'_, '_>, table: &catalog::Relation, key: PrimaryKeyLookup,
+    pub fn bind(resolver: catalog::Resolver<'_, '_>, table: &catalog::Relation, key: Option<PrimaryKeyLookup>,
         alias: &[u8], only: bool) -> error::Result<Option<Box<Self>>> {
         if !table.has_rules || table.has_descendants() { return Ok(None); }
         // The catalog already checked that OLD and the target have the
         // same attribute number. Only the target is a physical column ID.
         let rule = resolver.table_update_rule(table.oid(), catalog::TriggerEvent::Delete)?;
-        if rule.and_then(|r| r.key).map(|(id, _)| id) != Some(key.column) { return Ok(None); }
-        let (name, probe) = rule_index(table, key.column).ok_or_else(sql_error::unsupported)?;
-        let slot = table.codec().columns().iter().position(|c| c.id == key.column).ok_or_else(sql_error::invalid_row)?;
+        let Some((column, _)) = rule.and_then(|r| r.key) else { return Ok(None) };
+        if key.is_some_and(|key| key.column != column) { return Ok(None); }
+        let (name, probe) = rule_index(table, column).ok_or_else(sql_error::unsupported)?;
+        let slot = table.codec().columns().iter().position(|c| c.id == column).ok_or_else(sql_error::invalid_row)?;
         let relation = catalog::TableName { schema: &table.schema_name, table: &table.name };
         let inherited = !only && resolver.relation(relation)?.is_some_and(|r| r.inheritance_target());
         let alias = std::str::from_utf8(alias)?;
@@ -168,8 +170,8 @@ impl DeleteRuleJoin {
             (false, false) => table.name.clone(),
             _ => format!("{}_1", table.name),
         };
-        let index = (!inherited).then(|| (name.to_vec(), probe));
-        Ok(Some(Box::new(Self { key, slot, index, source, target, inherited })))
+        let index = (key.is_some() && !inherited).then(|| (name.to_vec(), probe));
+        Ok(Some(Box::new(Self { column, value: key.map(|k| k.value), slot, index, source, target, inherited })))
     }
 }
 

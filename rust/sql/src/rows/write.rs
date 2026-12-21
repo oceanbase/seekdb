@@ -534,12 +534,32 @@ impl StatementWriter for StatementRows<'_, '_> {
             Ok(Some(ScanBounds::PrimaryKey(row_store::LocatorBitmap::locator(locator)?)))
         };
         if let Some(join) = self.delete_join {
+            let Some(value) = join.value else {
+                // Collect keys before any assignment. A rule may change
+                // its own match key, and NULL never equals another NULL.
+                let read = self.writer.engine.read(storage.leaf()?.base.tablet, snapshot, None)?;
+                let mut keys = Vec::new();
+                let mut originals = scan(storage, storage, &read, ScanBounds::Full)?;
+                while let Some(old) = originals.advance()? {
+                    if let Some(key) = old.values()[join.slot].as_i64().map_err(scalar::Error::from)? {
+                        keys.try_reserve(1).map_err(|_| sql_error::Diagnostic::error(
+                            sql_error::SqlState::OUT_OF_MEMORY, "out of memory"))?;
+                        keys.push(key);
+                    }
+                }
+                let mut targets = scan(storage, storage, &read, ScanBounds::Full)?;
+                while let Some(target) = targets.advance()? {
+                    let key = target.values()[join.slot].as_i64().map_err(scalar::Error::from)?;
+                    if key.is_some_and(|k| keys.contains(&k)) { consume(target)?; }
+                }
+                return Ok(());
+            };
             let bounds = || match &join.index {
-                Some((_, probe)) => probe_bound(probe, join.key.value),
+                Some((_, probe)) => probe_bound(probe, value),
                 None => Ok(Some(ScanBounds::Full)),
             };
             let matches = |row: &Row| -> error::Result<bool> {
-                Ok(row.values()[join.slot].as_i64().map_err(scalar::Error::from)? == Some(join.key.value))
+                Ok(row.values()[join.slot].as_i64().map_err(scalar::Error::from)? == Some(value))
             };
             let Some(outer) = bounds()? else { return Ok(()) };
             let read = self.writer.engine.read(storage.leaf()?.base.tablet, snapshot, None)?;

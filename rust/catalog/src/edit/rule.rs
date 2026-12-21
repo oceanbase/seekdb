@@ -357,14 +357,14 @@ impl CatalogEdit<'_> {
         w.invalidate_relation(owner.oid)
     }
 
-    pub fn drop_rule(&self, view: TableName<'_>, name: &str) -> Result<(), Error> {
+    pub fn drop_rule(&self, view: TableName<'_>, name: &str, behavior: DropBehavior) -> Result<(), Error> {
         let owner = self.lock_definition(view, &["v", "r", "p"], catalog_storage::ObjectLockMode::AccessExclusive)?;
         let w = self.writer();
         let rule = w
             .read
             .lookup::<Rewrite>(Oid(2693), &relation_name_key(owner.oid, name))?
             .ok_or_else(|| Error::MissingRule(name.into(), view.table.into()))?;
-        self.dependency_closure(&[ObjectAddress::rule(rule.oid)], DropBehavior::Restrict)?
+        self.dependency_closure(&[ObjectAddress::rule(rule.oid)], behavior)?
             .apply()
     }
 }

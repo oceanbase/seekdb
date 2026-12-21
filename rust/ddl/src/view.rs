@@ -58,22 +58,20 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute(|catalog| Ok(catalog.stage_row_rule(owner, name, target, update, delete_column, fields, insert)?))
     }
 
-    pub fn change_insert_rule(
+    pub fn drop_rule(&self, view: TableName<'_>, rule: &str, behavior: catalog::DropBehavior) -> error::Result<()> {
+        self.execute(|catalog| Ok(catalog.drop_rule(view, rule, behavior)?))
+    }
+
+    pub fn create_insert_rule(
         &self,
         view: TableName<'_>,
         rule: &str,
-        target: Option<TableName<'_>>,
+        target: TableName<'_>,
         update: bool,
         expressions: Vec<query::Expr>,
         images: Vec<catalog::ImageExpression>,
     ) -> error::Result<()> {
-        self.execute(|catalog| {
-            match target {
-                Some(table) => catalog.stage_insert_rule(view, rule, table, update, expressions, images)?,
-                None => catalog.drop_rule(view, rule)?,
-            }
-            Ok(())
-        })
+        self.execute(|catalog| Ok(catalog.stage_insert_rule(view, rule, target, update, expressions, images)?))
     }
 
     pub fn materialize(

@@ -65,6 +65,7 @@ pub(crate) enum DdlStatement<'sql> {
     StatementRule(parser::StatementRuleSyntax<'sql>),
     ViewRule(parser::ViewRuleSyntax<'sql>),
     Rule {
+        cascade: bool,
         row_rule: bool,
         delete_column: Option<&'sql str>,
         values: &'sql [Node],
@@ -433,6 +434,7 @@ pub(crate) fn prepare_ddl<'a>(
             }
             let (view, target, update, if_exists) = node.pg_rule().ok_or_else(sql_error::syntax)?;
             DdlStatement::Rule {
+                cascade: node.rule_cascade(),
                 row_rule: node.row_rule(),
                 delete_column: node.delete_rule_column().map(std::str::from_utf8).transpose()?,
                 values: node.rule_values(),

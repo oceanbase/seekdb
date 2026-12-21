@@ -2460,6 +2460,10 @@ impl Node {
         self.kind == Kind::PgRule && self.value & 4 != 0
     }
 
+    pub fn rule_cascade(&self) -> bool {
+        self.kind == Kind::PgRule && self.children.len() == 1 && self.value & 64 != 0
+    }
+
     pub fn pg_rule(&self) -> Option<(TableNameSyntax<'_>, Option<TableNameSyntax<'_>>, bool, bool)> {
         (self.kind == Kind::PgRule).then(|| (
             TableNameSyntax::from_relation(&self.children[0]),

@@ -4106,8 +4106,9 @@ peg::parser! {
                 parts.extend(items);
                 Ok(Node::new(Kind::PgRule, parts).text(name.text).value(4 | u64::from(update)))
             }
-            / enabled(mode.postgres) kw("drop") kw("rule") optional:if_exists()? name:ident() kw("on") view:relation_name() {?
-                Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?]).text(name.text).value(u64::from(optional.is_some()) << 1))
+            / enabled(mode.postgres) kw("drop") kw("rule") optional:if_exists()? name:ident() kw("on") view:relation_name() behavior:drop_behavior() {?
+                Ok(Node::new(Kind::PgRule, vec![Node::relation(view)?]).text(name.text)
+                    .value((u64::from(optional.is_some()) << 1) | (behavior << 5)))
             }
             / enabled(mode.postgres) kw("do") before:(kw("language") language_name("plpgsql"))? body:sql_body()
                 (enabled(before.is_none()) kw("language") language_name("plpgsql"))? {

@@ -510,13 +510,13 @@ fn delete_rule(
     }
     if join.inherited { root.detail(format!("Update on {dest}")); }
     let mut nested = Tree::node("Nested Loop");
-    let predicate = equality(filters, join.key.column)?;
+    let predicate = join.value.map(|_| equality(filters, join.column)).transpose()?;
     let scan = |range: &str| -> Result<Scan> {
         let alias = quote(range.to_owned());
         let names = fields(table, if verbose { &alias } else { "" })?;
-        let term = render(resolver, &names, &[], &predicate)?;
         let index = join.index.as_ref().map(|(name, _)| ident(name)).transpose()?;
-        let (keys, filters) = if index.is_some() { (vec![term], vec![]) } else { (vec![], vec![term]) };
+        let terms = predicate.iter().map(|p| render(resolver, &names, &[], p)).collect::<Result<Vec<_>>>()?;
+        let (keys, filters) = if index.is_some() { (terms, vec![]) } else { (vec![], terms) };
         Ok(Scan { label: label(range), output: Vec::new(), index, equal: true, keys, filters })
     };
     let mut target = scan(&join.target)?;
@@ -525,7 +525,7 @@ fn delete_rule(
     let names = fields(table, if verbose { &alias } else { "" })?;
     let mut consumed = false;
     for filter in filters {
-        if !consumed && filter == &predicate {
+        if !consumed && Some(filter) == predicate.as_ref() {
             consumed = true;
         } else {
             original.filters.push(render(resolver, &names, &[], filter)?);
@@ -543,8 +543,8 @@ fn delete_rule(
             value.read_columns(&mut reads);
         }
         target.output.extend(reads.iter().filter_map(|id| names.get(id).cloned()));
-        let key = names.get(&join.key.column).ok_or_else(sql_error::invalid_row)?;
-        let old_key = fields(table, &s)?.remove(&join.key.column).ok_or_else(sql_error::invalid_row)?;
+        let key = names.get(&join.column).ok_or_else(sql_error::invalid_row)?;
+        let old_key = fields(table, &s)?.remove(&join.column).ok_or_else(sql_error::invalid_row)?;
         original.output.extend([format!("{s}.ctid"), old_key]);
         if !join.inherited { target.output.push(format!("{t}.ctid")); }
         if !target.output.contains(key) { target.output.push(key.clone()); }
@@ -557,8 +557,19 @@ fn delete_rule(
         }
         nested.detail(format!("Output: {}", output.join(", ")));
     }
-    nested.child(target.tree());
-    nested.child(original.tree());
+    if predicate.is_none() {
+        let key = |alias: &str| fields(table, &quote(alias.to_owned()))?.remove(&join.column)
+            .ok_or_else(sql_error::invalid_row);
+        nested.detail(format!("Join Filter: ({} = {})", key(&join.source)?, key(&join.target)?));
+        let mut buffer = Tree::node("Materialize");
+        if verbose { buffer.detail(format!("Output: {}", original.output.join(", "))); }
+        buffer.child(original.tree());
+        nested.child(target.tree());
+        nested.child(buffer);
+    } else {
+        nested.child(target.tree());
+        nested.child(original.tree());
+    }
     root.child(nested);
     Ok(root)
 }
