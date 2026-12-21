@@ -25,6 +25,7 @@ use sql_types::{postgres::routines::Volatility, RowLayout};
 use std::sync::Arc;
 
 mod product;
+mod array;
 
 type Keys = (InputSlot, InputSlot);
 
@@ -229,6 +230,7 @@ fn hash<T, I>(node: &mut Node<T, I>, (outer, inner): Keys) {
 }
 
 pub(super) fn reduce<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Result<(), Unsupported> {
+    if array::reduce(root, slots)? { return Ok(()); }
     let Some(s) = Shape::inspect(root, slots) else {
         return product::reduce(root, slots);
     };

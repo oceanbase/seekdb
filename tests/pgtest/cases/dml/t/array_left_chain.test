@@ -1,0 +1,24 @@
+--disable_query_log
+explain (costs off)
+select * from
+(values (1, array[5,6]), (2, array[6,7])) as src(keyid,tags)
+left join (values (1, 5), (2, 6), (2, null)) as details(ref,tag) on ref = keyid
+left join unnest(tags) as expanded(code) on code = tag;
+
+select * from
+(values (1, array[5,6]), (2, array[6,7])) as src(keyid,tags)
+left join (values (1, 5), (2, 6), (2, null)) as details(ref,tag) on ref = keyid
+left join unnest(tags) as expanded(code) on code = tag;
+
+SELECT a.id,b.bid,b.val,u.v FROM
+ (VALUES (1,ARRAY[7,7,8]),(2,ARRAY[]::int[]),(3,ARRAY[10]),(4,NULL::int[]),(5,ARRAY[NULL,2])) a(id,x)
+ LEFT JOIN (VALUES (1,7),(1,7),(1,9),(2,1),(4,2),(5,NULL),(5,2)) b(bid,val) ON b.bid=a.id
+ LEFT JOIN unnest(a.x) u(v) ON u.v=b.val ORDER BY 1,3,4;
+SELECT a.id,b.bid,b.val,u.v FROM
+ (VALUES (1,ARRAY[7,8]),(2,ARRAY[10]),(3,ARRAY[1])) a(id,x)
+ LEFT JOIN (VALUES (1,7),(2,1)) b(bid,val) ON a.id=b.bid
+ LEFT JOIN unnest(a.x) u(v) ON b.val=u.v ORDER BY 1;
+SELECT a.id,b.bid,u.v FROM
+ (VALUES (1,ARRAY[7,8]),(2,ARRAY[10])) a(id,x)
+ LEFT JOIN (VALUES (1,ARRAY[1,2]),(2,ARRAY[3])) b(bid,ys) ON b.bid=a.id
+ LEFT JOIN unnest(b.ys) u(v) ON u.v=b.bid ORDER BY 1;
