@@ -35,6 +35,7 @@ enum Branch {
         left: Box<Branch>,
         right: Box<Branch>,
         full: bool,
+        gate: Option<String>,
     },
 }
 
@@ -142,9 +143,28 @@ impl<'a, 's, 'p> Inputs<'a, 's, 'p> {
             ..
         } = source
         {
-            let [Predicate::Compare {
+            let scalar = |p: &Predicate| {
+                matches!(
+                    p,
+                    Predicate::Compare {
+                        left: Expr::Subquery { .. },
+                        ..
+                    } | Predicate::Compare {
+                        right: Expr::Subquery { .. },
+                        ..
+                    }
+                )
+            };
+            let (p, gate) = match conditions.as_slice() {
+                [p] => (p, None),
+                [a, b] if *kind == JoinKind::Inner && scalar(a) != scalar(b) => {
+                    (if scalar(a) { b } else { a }, Some(self.constant.clone()))
+                }
+                _ => return None,
+            };
+            let Predicate::Compare {
                 left: x, right: y, ..
-            }] = conditions.as_slice()
+            } = p
             else {
                 return None;
             };
@@ -160,6 +180,7 @@ impl<'a, 's, 'p> Inputs<'a, 's, 'p> {
                 left: Box::new(self.branch(*left, Some(x))?),
                 right: Box::new(self.branch(*right, Some(y))?),
                 full: *kind == JoinKind::Full,
+                gate,
             });
         }
         let e = key?;
@@ -210,6 +231,48 @@ impl<'a, 's, 'p> Inputs<'a, 's, 'p> {
     }
 }
 
+// A zero-width, single-row driver controls opening the guarded branch.
+// Check both the independent Result and its scalar test before describing it.
+fn guarded(node: &Node) -> Option<&Node> {
+    let Node::Join {
+        outer,
+        inner: Inner::Query(plan),
+        condition,
+        method: JoinMethod::NestedLoop { probe: None },
+    } = node
+    else {
+        return None;
+    };
+    if !condition.predicates.is_empty() || condition.output != JoinOutput::Matches {
+        return None;
+    }
+    let Node::Projection {
+        input,
+        expressions: Projection::Prefix(0),
+    } = outer.as_ref()
+    else {
+        return None;
+    };
+    let Node::Filter { input, predicates } = input.as_ref() else {
+        return None;
+    };
+    let Node::ScalarApply { outer, probes } = input.as_ref() else {
+        return None;
+    };
+    let [probe] = probes.as_slice() else {
+        return None;
+    };
+    if predicates.len() != 1
+        || !matches!(**outer, Node::OneRow)
+        || !probe.independent
+        || !matches!(probe.kind, executor::plan::ProbeKind::Scalar)
+        || !matches!(project(&probe.input), Node::OneRow)
+    {
+        return None;
+    }
+    Some(&plan.root)
+}
+
 impl Branch {
     fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
         match self {
@@ -235,7 +298,13 @@ impl Branch {
                 rows.insert(at, format!("  Filter: {label}"));
                 Some(rows)
             }
-            Self::Pair { left, right, full } => {
+            Self::Pair {
+                left,
+                right,
+                full,
+                gate,
+            } => {
+                let node = if gate.is_some() { guarded(node)? } else { node };
                 let Node::Join {
                     outer,
                     inner: Inner::Query(rhs),
@@ -261,14 +330,25 @@ impl Branch {
                     _ => return None,
                 };
                 let mut lines = vec![name.into()];
+                if matches!(&*left, Self::Pair { gate: Some(_), .. }) {
+                    lines.extend(["  InitPlan expr_1".into(), "    ->  Result".into()]);
+                }
                 child(&mut lines, left.render(access, outer)?);
                 let mut rows = right.render(access, &rhs.root)?;
-                if full {
+                if full || matches!(condition.reuse, InnerReuse::Materialize) {
                     let mut replay = vec!["Materialize".to_owned()];
                     child(&mut replay, rows);
                     rows = replay;
                 }
                 child(&mut lines, rows);
+                if let Some(value) = gate {
+                    let mut result = vec![
+                        "Result".into(),
+                        format!("  One-Time Filter: ((InitPlan expr_1).col1 = {value})"),
+                    ];
+                    child(&mut result, lines);
+                    return Some(result);
+                }
                 Some(lines)
             }
         }

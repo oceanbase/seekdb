@@ -28,6 +28,7 @@ pub(super) struct Step {
     left: Option<Predicate>,
     right: Predicate,
     full: bool,
+    pub(super) gate: Option<Predicate>,
 }
 
 fn strict(e: &Expr) -> bool {
@@ -128,7 +129,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, filters: &[Predicate]) -> Option<V
         if !leaf(right) {
             return None;
         }
-        inputs.push((*kind, conditions, on_probes.is_empty()));
+        inputs.push((*kind, conditions, on_probes.as_slice()));
         first = left;
     }
     if !leaf(first) || inputs.first()?.0 != JoinKind::Full {
@@ -144,23 +145,66 @@ pub(super) fn request(node: &LogicalPlan<'_>, filters: &[Predicate]) -> Option<V
     let mut steps = Vec::new();
     let mut key = expr;
     let mut done = false;
-    for (i, (kind, conditions, no_probes)) in inputs.iter().enumerate() {
+    for (i, (kind, conditions, probes)) in inputs.iter().enumerate() {
         if done {
             steps.push(None);
             continue;
         }
         let range = inputs.len() - i;
-        let [p @ Predicate::Compare {
+        let (p, gate) = match (conditions.as_slice(), *probes) {
+            ([p], []) => (p, None),
+            ([a, b], [(id, optimizer::ScalarProbe::Rows(probe))])
+                if *kind == JoinKind::Inner
+                    && range == 1
+                    && probe.independent
+                    && matches!(probe.input, LogicalPlan::OneRow) =>
+            {
+                // l = scalar and l = constant imply scalar = constant. Put
+                // the guard on this inner join only, below null extension.
+                let guard = |p: &Predicate| {
+                    let Predicate::Compare {
+                        left,
+                        right,
+                        operator,
+                        ..
+                    } = p
+                    else {
+                        return None;
+                    };
+                    if access::key_comparison(*operator) != Some(Comparison::Eq) {
+                        return None;
+                    }
+                    let (col, scalar) = if matches!(right, Expr::Subquery { .. }) {
+                        (left, right)
+                    } else {
+                        (right, left)
+                    };
+                    if !same(key, col)
+                        || !matches!(scalar,Expr::Subquery{index,width:1,kind:query::SubqueryKind::Scalar,..} if index==id)
+                        || scalar.sql_type()? != key.sql_type()?
+                    {
+                        return None;
+                    }
+                    Some(restriction(scalar))
+                };
+                if let Some(g) = guard(a) {
+                    (b, Some(g))
+                } else {
+                    (a, Some(guard(b)?))
+                }
+            }
+            _ => return None,
+        };
+        let p @ Predicate::Compare {
             left: a,
             right: b,
             operator,
             ..
-        }] = conditions.as_slice()
+        } = p
         else {
             return None;
         };
-        if !no_probes
-            || !p.is_immutable()
+        if !p.is_immutable()
             || p.any_child(Expr::references_outer)
             || access::key_comparison(*operator) != Some(Comparison::Eq)
             || a.sql_type()? != expr.sql_type()?
@@ -204,6 +248,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, filters: &[Predicate]) -> Option<V
             left: (!descend).then(|| restriction(l)),
             right: restriction(r),
             full,
+            gate,
         }));
         key = l;
         done = !descend;
@@ -217,6 +262,9 @@ impl Step {
         mut outer: Node<C::Table, C::Index>,
         slots: &[Vec<u64>],
         inner: Input<C::Table, C::Index>,
+        gate: Option<Gate<C::Table, C::Index>>,
+        mut prefix: Vec<sql_types::ColumnDesc>,
+        repeated_key: bool,
     ) -> Result<(Node<C::Table, C::Index>, Vec<u64>, super::ColumnOrigin), C::Error> {
         let mut columns = Vec::new();
         inner.append_columns(&mut columns)?;
@@ -234,6 +282,9 @@ impl Step {
             input: Box::new(super::outer_node(inner.source)),
             predicates: vec![lower.predicate(&self.right)?],
         };
+        if gate.is_some() {
+            prefix.extend_from_slice(&columns);
+        }
         let root = Node::Join {
             outer: Box::new(outer),
             inner: Inner::Query(Box::new(PhysicalPlan {
@@ -241,7 +292,13 @@ impl Step {
                 output: RowLayout::new(columns),
             })),
             condition: JoinCondition {
-                reuse: InnerReuse::Scan,
+                // For an inner pair many occurrences of the selected key
+                // would otherwise reopen its restricted right scan.
+                reuse: if !self.full && repeated_key {
+                    InnerReuse::Materialize
+                } else {
+                    InnerReuse::Scan
+                },
                 on_probes: vec![],
                 predicates: vec![],
                 parent_width: 0,
@@ -261,6 +318,52 @@ impl Step {
                 JoinMethod::NestedLoop { probe: None }
             },
         };
+        let root = if let Some(gate) = gate {
+            gate.wrap(root, RowLayout::new(prefix))
+        } else {
+            root
+        };
         Ok((root, inner.slots, inner.origin))
+    }
+}
+
+pub(super) struct Gate<T, I> {
+    pub(super) probes: Vec<executor::plan::ScalarProbe<T, I>>,
+    pub(super) predicate: std::sync::Arc<scalar::PhysicalExpr>,
+}
+
+impl<T, I> Gate<T, I> {
+    fn wrap(self, input: Node<T, I>, output: RowLayout) -> Node<T, I> {
+        // The driving side produces a single zero-width row on success,
+        // or no rows at all. Only success opens the guarded input.
+        let values = Node::ScalarApply {
+            outer: Box::new(Node::OneRow),
+            probes: self.probes,
+        };
+        let test = Node::Filter {
+            input: Box::new(values),
+            predicates: vec![self.predicate],
+        };
+        let driver = Node::Projection {
+            input: Box::new(test),
+            expressions: executor::plan::Projection::Prefix(0),
+        };
+        Node::Join {
+            outer: Box::new(driver),
+            inner: Inner::Query(Box::new(PhysicalPlan {
+                root: input,
+                output,
+            })),
+            condition: JoinCondition {
+                reuse: InnerReuse::Scan,
+                on_probes: vec![],
+                predicates: vec![],
+                parent_width: 0,
+                lateral: false,
+                output: JoinOutput::Matches,
+                left_nulls: None,
+            },
+            method: JoinMethod::NestedLoop { probe: None },
+        }
     }
 }

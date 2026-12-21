@@ -527,8 +527,9 @@ fn join_tree<C: PlanCatalog>(
     let prefer_merge = if (ordered_extension || lateral_append || fixed_keys.is_some()) && inputs.len() > 1 {
         match (&node, inputs.last()) {
             (LogicalPlan::Scan { table: a, .. }, Some((LogicalPlan::Scan { table: b, relation, .. },
-                query::JoinKind::Left | query::JoinKind::Inner, on, _))) if on.len() == 1 => {
-                match access::join_equality(&on[0], *relation) {
+                query::JoinKind::Left | query::JoinKind::Inner, on, _)))
+                if on.len() == 1 || fixed_keys.is_some() => {
+                match on.iter().find_map(|p| access::join_equality(p, *relation)) {
                     Some((v, key)) if v.column_type.sql_type.is_signed_integer() =>
                         reduce::prefer_merge(catalog, a, v.catalog_id().ok_or(Unsupported)?.0, b, key)?,
                     _ => false,
@@ -638,6 +639,10 @@ fn join_tree<C: PlanCatalog>(
     let mut slots = vec![Vec::new(); base];
     let outer = input(node, &[], &slots, parents, catalog, parameters)?;
     if let Some(columns) = output_columns.as_deref_mut() { outer.append_columns(columns)?; }
+    let mut gated_columns = Vec::new();
+    if fixed_keys.as_ref().is_some_and(|steps| steps.iter().flatten().any(|s| s.gate.is_some())) {
+        outer.append_columns(&mut gated_columns)?;
+    }
     let mut projected = Vec::new();
     if inputs.len() != 1 || !filters.is_empty() { merge_order = None; }
     let ordered_full = base == 0 && matches!(inputs.as_slice(),
@@ -802,7 +807,13 @@ fn join_tree<C: PlanCatalog>(
             }
         }
         if let Some(step) = fixed_keys.as_mut().and_then(Vec::pop).flatten() {
-            let (joined, fields, origin) = step.build::<C>(root, &slots, inner)?;
+            let gate = if let Some(test) = &step.gate {
+                let (ids, probes) = on_probes.into_iter().unzip();
+                let probes = lower_probes(probes, &[], false, catalog, parameters)?;
+                let predicate = Lowering::join(Vec::new()).with_scalar_ids(ids).predicate(test)?;
+                Some(full_constant::Gate { probes, predicate })
+            } else { None };
+            let (joined, fields, origin) = step.build::<C>(root, &slots, inner, gate, std::mem::take(&mut gated_columns), prefer_merge)?;
             root = joined;
             slots.push(fields);
             origins.push(origin);

@@ -1,0 +1,30 @@
+QUERY PLAN
+Merge Full Join
+  InitPlan expr_1
+    ->  Result
+  ->  Result
+        One-Time Filter: ((InitPlan expr_1).col1 = 8)
+        ->  Nested Loop
+              ->  Seq Scan on a_src l
+                    Filter: (k = 8)
+              ->  Materialize
+                    ->  Seq Scan on b_src m
+                          Filter: (k = 8)
+  ->  Materialize
+        ->  Seq Scan on c_src r
+              Filter: (k = 8)
+k	k	k
+8	8	8
+8	8	8
+8	8	8
+8	8	8
+8	8	8
+8	8	8
+8	8	8
+8	8	8
+k	k	k
+NULL	NULL	8
+NULL	NULL	8
+k	k	k
+NULL	NULL	8
+NULL	NULL	8
