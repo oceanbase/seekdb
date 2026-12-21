@@ -334,6 +334,8 @@ pub enum JoinMethod {
     HashRightSemi { keys: Vec<(InputSlot,InputSlot)>, widths:(usize,usize) },
     /// Stream exclusion keys on the left and return unmatched right rows.
     MergeRightAnti { exclusion: InputSlot, candidate: InputSlot },
+    /// Use a right-hand merge key as the ordered driver of a left join.
+    MergeFromRight { keys: Vec<(InputSlot, InputSlot)> },
     /// Full merge driven by an ordered right input. Both sides are sorted.
     OrderedFull { keys: Vec<(InputSlot, InputSlot)>, descending: Vec<bool> },
 }

@@ -14,6 +14,7 @@ SELECT l.id FROM me_l l WHERE NOT EXISTS (
  SELECT 1 FROM me_r a JOIN me_r b ON a.z=b.x WHERE b.y=l.k) ORDER BY 1;
 SELECT l.id FROM me_l l WHERE NOT EXISTS (
  SELECT 1 FROM me_r a LEFT JOIN me_r b ON a.z=b.x WHERE b.x=l.k AND a.y=l.id) ORDER BY 1;
+SELECT l.id,e.x FROM me_l l LEFT JOIN (SELECT d.x FROM me_r c JOIN me_r d ON c.y=d.x) e ON l.k=e.x ORDER BY 1,2;
 DELETE FROM me_r;
 SELECT l.id FROM me_l l WHERE NOT EXISTS (
  SELECT 1 FROM me_r a LEFT JOIN me_r b ON a.z=b.x WHERE b.x=l.k) ORDER BY 1;

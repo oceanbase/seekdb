@@ -478,6 +478,23 @@ fn join_tree<C: PlanCatalog>(
         inputs.push((*right, kind, conditions, on_probes));
         node = *left;
     }
+    let ordered_extension = base == 0 && parents.is_empty() && !first_row && catalog.sort_enabled()
+        && catalog.join_methods().merge && matches!(inputs.first(),
+            Some((right, query::JoinKind::Left, _, _)) if sorted_inputs::forwards_join_key(right));
+    let prefer_merge = if ordered_extension && inputs.len() > 1 {
+        match (&node, inputs.last()) {
+            (LogicalPlan::Scan { table: a, .. }, Some((LogicalPlan::Scan { table: b, relation, .. },
+                query::JoinKind::Left | query::JoinKind::Inner, on, _))) if on.len() == 1 => {
+                match access::join_equality(&on[0], *relation) {
+                    Some((v, key)) if v.column_type.sql_type.is_signed_integer() =>
+                        reduce::prefer_merge(catalog, a, v.catalog_id().ok_or(Unsupported)?.0, b, key)?,
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    } else { prefer_merge };
+    let input_count = inputs.len();
     let split = match (&node, inputs.as_slice()) {
         (LogicalPlan::Scan { table: left, lock: None, .. },
          [(LogicalPlan::Scan { table: right, lock: None, .. }, query::JoinKind::Inner, conditions, probes)])
@@ -899,7 +916,11 @@ fn join_tree<C: PlanCatalog>(
         if methods.merge && !lateral && probes.is_empty() && method.is_none() && !first_row
             && parents.is_empty() && left_nulls.is_none() && !anti
         {
-            method = sorted_inputs::common(&root, &inner.source, &conditions, width, &mut lowering);
+            method = if ordered_extension && prefix == input_count && kind == query::JoinKind::Left {
+                sorted_inputs::merge_extension(&inner.source, &conditions, width, &mut lowering)
+            } else {
+                sorted_inputs::common(&root, &inner.source, &conditions, width, &mut lowering)
+            };
             if method.is_some() && catalog.index_scans_enabled() {
                 if let Some(expr) = &order_column {
                     sorted_inputs::order_scan(catalog, &mut inner.source, expr)?;

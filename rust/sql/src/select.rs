@@ -548,7 +548,7 @@ fn describe_node<'a, T, I>(
                 JoinMethod::CountedHash { .. } => ("Hash Join",false),
                 JoinMethod::HashRightSemi { .. } => ("Hash Right Semi Join",false),
                 JoinMethod::MergeRightAnti { .. } => ("Merge Right Anti Join", false),
-                JoinMethod::Merge { .. } | JoinMethod::MergeUsing { .. } | JoinMethod::OrderedFull { .. } => ("Merge Join", false),
+                JoinMethod::Merge { .. } | JoinMethod::MergeUsing { .. } | JoinMethod::MergeFromRight { .. } | JoinMethod::OrderedFull { .. } => ("Merge Join", false),
             };
             writeln!(description, "{label}")?;
             describe_node(description, outer, indent + 2, table_name, index_name)?;

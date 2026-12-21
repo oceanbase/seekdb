@@ -21,6 +21,78 @@ use executor::plan::{
 use query::{Expr, Predicate};
 use scalar::InputSlot;
 
+/// Projecting either side of a strict inner merge key preserves its
+/// order. Verify the logical column identity before it becomes a slot.
+pub(super) fn forwards_join_key(node: &LogicalPlan<'_>) -> bool {
+    let LogicalPlan::Inline {
+        input,
+        lateral: false,
+        ..
+    } = node
+    else {
+        return false;
+    };
+    let LogicalPlan::Project { input, columns, .. } = &**input else {
+        return false;
+    };
+    let [item] = columns.as_slice() else {
+        return false;
+    };
+    let LogicalPlan::Join {
+        kind: query::JoinKind::Inner,
+        conditions,
+        left,
+        right,
+        ..
+    } = &**input
+    else {
+        return false;
+    };
+    let (LogicalPlan::Scan { .. }, LogicalPlan::Scan { .. }, [p]) =
+        (&**left, &**right, conditions.as_slice())
+    else {
+        return false;
+    };
+    let Predicate::Compare {
+        left,
+        right,
+        operator,
+        ..
+    } = p
+    else {
+        return false;
+    };
+    super::access::key_comparison(*operator) == Some(query::Comparison::Eq)
+        && matches!(item.expression, Expr::Column(_))
+        && (left == &item.expression || right == &item.expression)
+}
+
+pub(super) fn merge_extension<T, I>(
+    right: &Inner<T, I>,
+    conditions: &[Predicate],
+    width: usize,
+    lower: &mut super::Lowering<'_>,
+) -> Option<JoinMethod> {
+    let Inner::Query(plan) = right else {
+        return None;
+    };
+    let Node::Projection { input, .. } = &plan.root else {
+        return None;
+    };
+    if !matches!(
+        input.as_ref(),
+        Node::Join {
+            method: JoinMethod::Merge { .. },
+            ..
+        }
+    ) || conditions.len() != 1
+    {
+        return None;
+    }
+    let (l, r) = reduce::subtree_key(conditions, width, lower)?;
+    (r.0 == 0).then_some(JoinMethod::MergeFromRight { keys: vec![(l, r)] })
+}
+
 pub(super) fn order_column(node: &LogicalPlan<'_>) -> Option<Expr> {
     let LogicalPlan::Inline {
         input,

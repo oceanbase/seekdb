@@ -63,7 +63,7 @@ fn extract(row: &[ScalarValue], keys: &JoinMethod, left: bool) -> Result<Option<
         }
         return Ok(None);
     }
-    let (JoinMethod::Merge { keys } | JoinMethod::OrderedFull {keys,..}) = keys else {
+    let (JoinMethod::Merge { keys } | JoinMethod::MergeFromRight {keys} | JoinMethod::OrderedFull {keys,..}) = keys else {
         return Err(Error::InvalidRow);
     };
     let read = |(a, b): &Slots| field(if left { a } else { b });
@@ -144,6 +144,12 @@ where
             rows.sort_unstable_by(|a, b| (a.0.is_none(), &a.0, a.1).cmp(&(b.0.is_none(), &b.0, b.1)));
         }
         control.check()?;
+    }
+    if let JoinMethod::MergeFromRight {keys} = keys {
+        let JoinOutput::PreserveLeft {null_width} = output else { return Err(Error::InvalidRow.into()) };
+        if keys.len()!=1 || left_nulls.is_some() {return Err(Error::InvalidProgram.into());}
+        reserved.grow(lhs.len())?;
+        return preserve_right(&rhs,&lhs,null_width,JoinOutput::Matches,Some(&[false]),control,run,accept);
     }
     if let Some(width) = left_nulls {
         reserved.grow(rhs.len())?;

@@ -172,6 +172,51 @@ fn project(mut n: &Node) -> &Node {
     n
 }
 
+pub(in super::super) struct Exclusion {
+    outer: Range,
+    inner: Tree,
+    keys: [String; 2],
+}
+
+impl Exclusion {
+    pub(super) fn capture(resolver:catalog::Resolver<'_, '_>, q:&Query<'_>) -> Option<Self> {
+        let [query::Predicate::Exists {negated:true,..}]=q.filter.as_slice() else {return None};
+        let [sub]=q.subqueries.as_slice() else {return None};
+        let [table]=q.relations.as_slice() else {return None};
+        if sub.relations.len()<2 {return None;}
+        let [query::Predicate::Compare{left,right,operator,..}]=sub.filter.as_slice() else {return None};
+        if codegen::key_comparison(*operator)!=Some(query::Comparison::Eq) {return None;}
+        let (probe,key)=match (left,right) {
+            (Expr::OuterColumn{levels:1,value},e@Expr::Column(_)) |
+            (e@Expr::Column(_),Expr::OuterColumn{levels:1,value}) => (value,e),
+            _=>return None,
+        };
+        Some(Self {
+            outer:Range::new(table)?,
+            inner:Tree::capture(resolver,sub,sub.sources.root_id()?)?,
+            keys:[term(resolver,q,&Expr::Column(probe.clone()),true)?,term(resolver,sub,key,true)?],
+        })
+    }
+
+    pub(super) fn render(self,access:&Access<'_>,node:&Node)->Option<Vec<String>> {
+        let Node::Join{outer,inner:Inner::Query(plan),method:JoinMethod::Merge{keys},condition}=node else {return None};
+        if keys.len()!=1 || condition.output!=JoinOutput::Anti || condition.predicates.len()!=1 {return None}
+        let lhs=vec![self.outer.path(access,outer,false)?];
+        let rhs=self.inner.render(access,project(&plan.root),&mut Vec::new())?;
+        let [a,b]=self.keys;
+        let mut lines=vec!["Merge Anti Join".into(),format!("  Merge Cond: ({a} = {b})")];
+        child(&mut lines,sorted(lhs,&a));
+        child(&mut lines,sorted(rhs,&b));
+        Some(lines)
+    }
+}
+
+fn sorted(rows:Vec<String>, key:&str) -> Vec<String> {
+    let mut lines = vec!["Sort".into(), format!("  Sort Key: {key}")];
+    child(&mut lines,rows);
+    lines
+}
+
 fn child(lines: &mut Vec<String>, subtree: Vec<String>) {
     for (i, line) in subtree.into_iter().enumerate() {
         let prefix = if i == 0 { "  ->  " } else { "      " };
@@ -508,6 +553,13 @@ impl Tree {
                             format!("  Hash Cond: ({} = {})", terms[0], terms[1]),
                         ]
                     }
+                    JoinMethod::MergeFromRight { keys } if keys.len() == 1 && on.len() == 1
+                        && matches!(condition.output,JoinOutput::PreserveLeft {..}) => {
+                        let [a,b] = equality?.pop()?;
+                        std::mem::swap(&mut lhs,&mut rhs);
+                        rhs=sorted(rhs,&a);
+                        vec!["Merge Right Join".into(),format!("  Merge Cond: ({b} = {a})")]
+                    }
                     JoinMethod::OrderedFull { keys, .. } if keys.len() == on.len() => {
                         std::mem::swap(&mut lhs, &mut rhs);
                         let terms = equality?
@@ -547,11 +599,6 @@ impl Tree {
                     JoinMethod::Merge { keys } if keys.len() == 1 && on.len() == 1
                         && matches!(outer.as_ref(), Node::Scan { .. }) && matches!(inner, Inner::Table(_)) => {
                         let [a,b] = equality?.pop()?;
-                        let sorted = |rows, key| {
-                            let mut lines = vec!["Sort".into(), format!("  Sort Key: {key}")];
-                            child(&mut lines,rows);
-                            lines
-                        };
                         lhs = sorted(lhs, &a);
                         rhs = sorted(rhs, &b);
                         vec![format!("Merge{suffix} Join"),format!("  Merge Cond: ({a} = {b})")]

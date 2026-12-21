@@ -244,6 +244,7 @@ pub(super) enum Terms {
     },
     RowFilter(quantified::RowFilter),
     Exists(exists::Labels),
+    Exclusion(joins::Exclusion),
     NestedExists([Range; 2], membership::OnProbe),
     PairMembership(pair_membership::Labels),
     JoinedMembership(joined_membership::Labels),
@@ -283,6 +284,11 @@ impl Terms {
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
+        if !verbose {
+            if let Some(labels) = joins::Exclusion::capture(resolver, q) {
+                return Some(Self::Exclusion(labels));
+            }
+        }
         if let Some(labels) = quantified::ScalarAggregate::capture(resolver, q, verbose) {
             return Some(Self::ScalarAggregate(labels));
         }
@@ -1130,6 +1136,7 @@ impl Terms {
                 lines.extend(subplan.into_iter().map(|s| format!("  {s}")));
             }
             Self::Exists(labels) => return labels.render(access, node),
+            Self::Exclusion(labels) => return labels.render(access, node),
             Self::PairMembership(labels) => return labels.render(access, node),
             Self::JoinedMembership(labels) => return labels.render(access, node),
             Self::ComputedSemi(labels) => return labels.render(access,root,node),

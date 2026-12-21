@@ -750,7 +750,7 @@ fn instantiate_node<R: StatementReader>(
                             }).transpose(), *exclusion, *candidate, control, run,
                         );
                     }
-                    JoinMethod::Merge { .. } | JoinMethod::MergeUsing { .. } | JoinMethod::OrderedFull { .. } => {
+                    JoinMethod::Merge { .. } | JoinMethod::MergeUsing { .. } | JoinMethod::MergeFromRight { .. } | JoinMethod::OrderedFull { .. } => {
                         let layout = storage.layout::<R>();
                         let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;
                         return crate::merge_join::execute(
