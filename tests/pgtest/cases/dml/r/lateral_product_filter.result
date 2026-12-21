@@ -1,0 +1,41 @@
+QUERY PLAN
+Nested Loop
+  Output: (i41.f1), (i8.q1), (i8.q2), (i42.f1), (i43.f1), ((19))
+  ->  Hash Join
+        Output: i41.f1, i42.f1, i8.q1, i8.q2, i43.f1, 19
+        Hash Cond: (i41.f1 = i42.f1)
+        ->  Nested Loop
+              Output: i8.q1, i8.q2, i43.f1, i41.f1
+              ->  Nested Loop
+                    Output: i8.q1, i8.q2, i43.f1
+                    ->  Seq Scan on pg_temp.py i8
+                          Output: i8.q1, i8.q2
+                          Filter: (i8.q1 = 0)
+                    ->  Seq Scan on pg_temp.px i43
+                          Output: i43.f1
+                          Filter: (i43.f1 = 0)
+              ->  Seq Scan on pg_temp.px i41
+                    Output: i41.f1
+        ->  Hash
+              Output: i42.f1
+              ->  Seq Scan on pg_temp.px i42
+                    Output: i42.f1
+  ->  Limit
+        Output: (i41.f1), (i8.q1), (i8.q2), (i42.f1), (i43.f1), ((19))
+        ->  Seq Scan on pg_temp.pz
+              Output: i41.f1, i8.q1, i8.q2, i42.f1, i43.f1, (19)
+f1	q1	q2	c1	c2	c3
+0	0	17	0	0	19
+2	0	17	2	0	19
+3	0	17	3	0	19
+5	0	17	5	0	19
+f1	q1	q2	c3	c2	c1
+0	2	23	37	2	0
+0	2	29	37	2	0
+2	2	23	37	2	2
+2	2	29	37	2	2
+3	2	23	37	2	3
+3	2	29	37	2	3
+5	2	23	37	2	5
+5	2	29	37	2	5
+f1	q1	q2	c1	c2	c3

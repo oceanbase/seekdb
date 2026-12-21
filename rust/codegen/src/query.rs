@@ -2294,8 +2294,15 @@ fn generate_input<'sql, C: PlanCatalog>(
             } else { None };
             let preserved = if target.is_none() && parents.is_empty() && direct.is_none() && spec.filter.is_empty()
                 && catalog.join_methods().nested_loop { dimensions::preserved::request(&node) } else { None };
+            let pulled = if target.is_none() && parents.is_empty() && catalog.join_methods().hash
+                && catalog.join_methods().nested_loop && !first_row {
+                dimensions::projected::Path::choose(&node,&spec.filter)
+            } else {None};
             let (root, slots, origins) = if let Some(path) = disjunction {
                 path.build(node, &mut spec, catalog, &mut parameters)?
+            } else if let Some(path)=pulled {
+                spec.filter.clear();
+                path.build(node,catalog,&mut parameters)?
             } else if let Some(test) = preserved {
                 dimensions::preserved::build(node, test, catalog, &mut parameters)?
             } else if let Some(chain) = chain {

@@ -267,6 +267,7 @@ pub(super) enum Terms {
     DependentJoin(joins::dependent::Labels),
     ScopeJoin(joins::scope::Labels),
     RestrictedJoin(joins::restricted::Labels),
+    PulledJoin(joins::pulled::Labels),
     LimitedJoin(joins::limited::Labels),
     OptionalProduct(joins::optional::Labels),
     DerivedProbe(joins::derived_probe::Labels),
@@ -411,6 +412,9 @@ impl Terms {
         if verbose {
             if let Some(labels) = joins::restricted::Labels::capture(resolver, q) {
                 return Some(Self::RestrictedJoin(labels));
+            }
+            if let Some(labels) = joins::pulled::Labels::capture(resolver, q) {
+                return Some(Self::PulledJoin(labels));
             }
             if let Some(labels) = joins::limited::Labels::capture(resolver, q) {
                 return Some(Self::LimitedJoin(labels));
@@ -921,6 +925,7 @@ impl Terms {
             Self::DependentJoin(labels) => return labels.render(access, node),
             Self::ScopeJoin(labels) => return labels.render(access, node),
             Self::RestrictedJoin(labels) => return labels.render(access, node),
+            Self::PulledJoin(labels) => return labels.render(access, node),
             Self::LimitedJoin(labels) => return labels.render(access, node),
             Self::OptionalProduct(labels) => return labels.render(access, node),
             Self::DerivedProbe(labels) => return labels.render(access, node),
