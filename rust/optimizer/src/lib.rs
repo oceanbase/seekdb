@@ -101,11 +101,17 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
                     let child = query.subqueries.get(index).ok_or(Unsupported)?;
                     let grouped = child.grouping.is_some() || !child.having.is_empty()
                         || child.projection.iter().any(|c| c.expression.contains_aggregate());
-                    if (child.options.values_list || grouped && matches!(left, Expr::Row(_)))
+                    // An ordinary derived table nested inside LATERAL can
+                    // still inherit ancestors beyond its immediate parent.
+                    let parameterized = lateral || !independent_probe(child, 1);
+                    if (parameterized || child.options.values_list || grouped && matches!(left, Expr::Row(_)))
                         && !independent_probe(child, 0)
                     {
                         let mut expr = Expr::Predicate(Box::new(predicate.clone()));
-                        projected_row_test(&mut expr, &mut row_tests);
+                        // Keep the complete child plan under the parent bindings.
+                        // A parameterized row comparison runs for each candidate,
+                        // so volatile fields must stay in the row test.
+                        row_test(&mut expr, &mut row_tests, parameterized);
                         if matches!(expr, Expr::Subquery { .. }) {
                             *predicate = Predicate::Truth(expr);
                             continue;
@@ -728,22 +734,57 @@ fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
 
 // Keep a three-valued probe for quantified projections that cannot
 // use the array path, including composite and cross-type comparisons.
-fn projected_row_test(expr:&mut Expr, tests:&mut std::collections::BTreeMap<usize,(Expr,query::ComparisonOperator,bool)>) {
-    if let Expr::Predicate(p)=expr {
-        if let Predicate::Compare {left,operator,right:Expr::Quantified{query,any},..}=p.as_ref() {
-            if let Expr::Subquery{index,width,..}=query.as_ref() {
-                if *width == left.value_width() && (matches!(operator.operation(),Some(query::Comparison::Eq | query::Comparison::Ne))
-                    || matches!(operator,query::ComparisonOperator::NamedComparison {..}))
-                    && left.is_immutable() && !left.contains_aggregate() {
-                    tests.insert(*index,(left.clone(),*operator,*any));
-                    *expr=Expr::Subquery{index:*index,width:1,kind:SubqueryKind::Scalar,
-                        return_type:Some(sql_types::Oid::BOOL.sql_type()),nullable:true,display_width:expr.width()};
+fn projected_row_test(
+    expr: &mut Expr,
+    tests: &mut std::collections::BTreeMap<usize, (Expr, query::ComparisonOperator, bool)>,
+) {
+    row_test(expr, tests, false);
+}
+
+fn row_test(
+    expr: &mut Expr,
+    tests: &mut std::collections::BTreeMap<usize, (Expr, query::ComparisonOperator, bool)>,
+    parameterized: bool,
+) {
+    fn has_probe(e: &Expr) -> bool {
+        matches!(e, Expr::Subquery { .. }) || e.any_child(has_probe)
+    }
+    if let Expr::Predicate(p) = expr {
+        if let Predicate::Compare {
+            left,
+            operator,
+            right: Expr::Quantified { query, any },
+            ..
+        } = p.as_ref()
+        {
+            if let Expr::Subquery { index, width, .. } = query.as_ref() {
+                if *width == left.value_width()
+                    && (matches!(
+                        operator.operation(),
+                        Some(query::Comparison::Eq | query::Comparison::Ne)
+                    ) || matches!(operator, query::ComparisonOperator::NamedComparison { .. }))
+                    && (left.is_immutable()
+                        || parameterized
+                            && !left.contains_window()
+                            && !left.contains_set_returning_call()
+                            && !has_probe(left))
+                    && !left.contains_aggregate()
+                {
+                    tests.insert(*index, (left.clone(), *operator, *any));
+                    *expr = Expr::Subquery {
+                        index: *index,
+                        width: 1,
+                        kind: SubqueryKind::Scalar,
+                        return_type: Some(sql_types::Oid::BOOL.sql_type()),
+                        nullable: true,
+                        display_width: expr.width(),
+                    };
                     return;
                 }
             }
         }
     }
-    expr.for_each_child_mut(|child|projected_row_test(child,tests));
+    expr.for_each_child_mut(|child| projected_row_test(child, tests));
 }
 
 fn plan_probes<'sql>(
