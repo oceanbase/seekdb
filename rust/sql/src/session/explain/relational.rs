@@ -191,6 +191,7 @@ pub(super) enum Terms {
     GroupKeys(group_keys::Labels),
     Quantified(quantified::Labels),
     AggregateProbe(Range),
+    ScalarAggregate(quantified::ScalarAggregate),
     Derived(derived::Labels),
     Ordered(ordered::Labels),
     Sets(sets::Labels),
@@ -281,6 +282,9 @@ impl Terms {
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
+        if let Some(labels) = quantified::ScalarAggregate::capture(resolver, q, verbose) {
+            return Some(Self::ScalarAggregate(labels));
+        }
         if !verbose && q.filter.is_empty() && q.having.is_empty() && q.order.is_empty()
             && !q.options.distinct && q.subqueries.is_empty() && q.limit.is_none()
             && q.projection.iter().all(|t| matches!(t.expression, Expr::Aggregate(_)))
@@ -769,6 +773,7 @@ impl Terms {
             Self::GroupProbe(labels) => return labels.render(access, node),
             Self::GroupKeys(labels) => return labels.render(access, node),
             Self::ValueRows(values) => return values.render(node),
+            Self::ScalarAggregate(labels) => return labels.render(access, node),
             Self::AggregateProbe(range) => return quantified::render_aggregate(range, access, node),
             Self::Quantified(labels) => return labels.render(root, node),
             Self::Derived(labels) => return labels.render(access, root),

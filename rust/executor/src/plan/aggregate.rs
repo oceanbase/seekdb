@@ -55,6 +55,10 @@ impl AggregateCall {
         )
     }
 
+    pub fn unary_input(&self) -> Option<InputSlot> {
+        self.input.filter(|_| self.second.is_none())
+    }
+
     pub fn is_partial(&self) -> bool { self.function.is_partial() }
     pub fn is_combine(&self) -> bool { self.function.is_combine() }
 

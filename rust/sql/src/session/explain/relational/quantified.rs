@@ -511,3 +511,83 @@ pub(super) fn render_aggregate(range: Range, access: &Access<'_>, node: &Node) -
     Some(vec!["Aggregate".into(), format!("  ->  {}", range.scan(access, base(input)?, false)?),
         "  SubPlan any_1".into(), "    ->  Result".into()])
 }
+
+/// A scalar subquery over an ungrouped aggregate supplies a single
+/// expression to its caller, including when the input scan is empty.
+pub(super) struct ScalarAggregate {
+    outer: String,
+    inner: String,
+    scan: Option<(Range, String)>,
+    verbose: bool,
+}
+
+impl ScalarAggregate {
+    pub(super) fn capture(resolver: catalog::Resolver<'_, '_>, mut q: &Query<'_>, verbose: bool) -> Option<Self> {
+        fn aggregate<'a>(q: &'a Query<'_>) -> Option<(&'a query::ProcedureRef, &'a Expr)> {
+            let [target] = q.projection.as_slice() else { return None };
+            let Expr::Aggregate(call) = &target.expression else { return None };
+            let [arg] = call.arguments.as_slice() else { return None };
+            if call.filter.is_some() || call.distinct || !call.order.is_empty() { return None; }
+            Some((call.function.as_ref()?, arg))
+        }
+        while let [entry] = q.relations.as_slice() {
+            let [target] = q.projection.as_slice() else { return None };
+            if !matches!(target.expression, Expr::Column(_)) { return None; }
+            q = match entry {
+                RangeTableEntry::CommonTable { reference, .. } if reference.levels == 0 =>
+                    &q.common_tables.get(reference.index)?.query,
+                RangeTableEntry::Derived { query, .. } => query,
+                _ => return None,
+            };
+        }
+        if !q.relations.is_empty() { return None; }
+        let (outer, Expr::Subquery { index, kind: query::SubqueryKind::Scalar, .. }) = aggregate(q)? else { return None };
+        let sub = q.subqueries.get(*index)?;
+        let (inner, arg @ Expr::Column(_)) = aggregate(sub)? else { return None };
+        let [entry] = sub.relations.as_slice() else { return None };
+        let scan = if let Some(range) = Range::new(entry) {
+            Some((range, resolver.plan_term(None, sub, arg, true).ok()?))
+        } else { None };
+        Some(Self {
+            outer: resolver.function_label(outer.oid).ok()?,
+            inner: resolver.function_label(inner.oid).ok()?,
+            scan, verbose,
+        })
+    }
+
+    pub(super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        fn bare(mut node: &Node) -> &Node {
+            while let Node::Projection { input, expressions: plan::Projection::Prefix(1) } = node {
+                node = input;
+            }
+            node
+        }
+        fn input(node: &Node) -> Option<&Node> {
+            let Node::Aggregate { keys, input, expressions, hashed: false, .. } = bare(node) else { return None };
+            if !keys.is_empty() { return None; }
+            let slot = match expressions.as_slice() {
+                [plan::AggregateExpr::Extremum { slot, .. }] => *slot,
+                [plan::AggregateExpr::Call(call)] => call.unary_input()?,
+                _ => return None,
+            };
+            (slot.0 == 0).then(|| bare(input))
+        }
+        let Node::ScalarSubquery { input: init, .. } = input(node)? else { return None };
+        let leaf = input(init)?;
+        let (scan, column) = match (leaf, self.scan) {
+            (Node::Values { rows }, None) if rows.iter().all(|row| row.len() == 1) => (
+                r#"Values Scan on "*VALUES*""#.to_owned(), r#""*VALUES*".column1"#.to_owned()),
+            (leaf, Some((range, column))) => (range.scan(access, base(leaf)?, self.verbose)?, column),
+            _ => return None,
+        };
+        let mut lines = vec!["Aggregate".to_owned()];
+        if self.verbose { lines.push(format!("  Output: {}((InitPlan expr_1).col1)", self.outer)); }
+        lines.extend(["  InitPlan expr_1".into(), "    ->  Aggregate".into()]);
+        if self.verbose { lines.push(format!("          Output: {}({column})", self.inner)); }
+        lines.push(format!("          ->  {scan}"));
+        if self.verbose { lines.push(format!("                Output: {column}")); }
+        // ScalarSubquery emits one result tuple, supplying NULL if its input is empty.
+        lines.push("  ->  Result".into());
+        Some(lines)
+    }
+}

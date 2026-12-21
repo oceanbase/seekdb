@@ -1,0 +1,15 @@
+--disable_query_log
+explain (verbose,costs off)
+with items as (select id from (values (2),(3),(4)) v(id)),
+     result as (select min((select max(id) from items)) as val)
+select val from result;
+explain (costs off)
+with a as (select id from (values (1),(2)) v(id)),
+     b as (select max((select sum(id) from a)) as agg)
+select agg from b;
+create temp table orders(n int);
+insert into orders values(3),(4);
+explain (verbose,costs off)
+select min((select sum(n) from orders));
+select min((select sum(n) from orders));
+DROP TABLE orders;
