@@ -327,6 +327,7 @@ pub(super) enum Terms {
     Unit(joins::unit::Labels),
     ConstantScan(joins::constant_scan::Labels),
     Forwarded(joins::forwarded::Labels),
+    FilteredSemi(joins::filtered_semi::Labels),
     Parameterized(joins::parameterized::Labels),
     AppendJoin(joins::append::Labels),
     ForwardAppend(joins::append::forward::Labels),
@@ -632,6 +633,9 @@ impl Terms {
             }
             if let Some(labels) = joins::forwarded::Labels::capture(resolver, q) {
                 return Some(Self::Forwarded(labels));
+            }
+            if let Some(labels) = joins::filtered_semi::Labels::capture(resolver, q) {
+                return Some(Self::FilteredSemi(labels));
             }
             if let Some(labels) = joins::parameterized::Labels::capture(resolver, q) { return Some(Self::Parameterized(labels)); }
             if let Some(labels) = joins::singleton::Labels::capture(resolver, q) { return Some(Self::Singleton(labels)); }
@@ -1188,6 +1192,7 @@ impl Terms {
             Self::Unit(labels) => return labels.render(access, node),
             Self::ConstantScan(labels) => return labels.render(access, node),
             Self::Forwarded(labels) => return labels.render(access, node),
+            Self::FilteredSemi(labels) => return labels.render(access, node),
             Self::Parameterized(labels) => return labels.render(access, root),
             Self::AppendJoin(labels) => return labels.render(access, root),
             Self::ForwardAppend(labels) => return labels.render(access, root),

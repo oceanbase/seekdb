@@ -2570,6 +2570,11 @@ fn generate_input<'sql, C: PlanCatalog>(
             {
                 exists::unique_probe(catalog, &inner, &slots[0], &predicates)?
             } else { None };
+            let methods = catalog.join_methods();
+            let filter_inner = unlocked && !negated && !first_row && parents.is_empty()
+                && slots.len() == 1 && spec.filter.is_empty() && methods.nested_loop
+                && !methods.hash && !methods.merge && !predicates.is_empty();
+            let group_inner = filter_inner && correlated_semi::FilteredKey::prefer_groups(catalog, &inner, &test)?;
             let streaming=branch.is_some();
             let mut inner = if let Some(path)=branch {
                 branch_membership::build(path,*inner,catalog,&mut parameters)?
@@ -2832,7 +2837,15 @@ fn generate_input<'sql, C: PlanCatalog>(
             }
             let logical = test;
             let test = physical;
-            let root = if let Some(method) = anti {
+            let filtered_key = if filter_inner && matches!(inner.source, Inner::Table(_))
+            {
+                correlated_semi::FilteredKey::choose(slots[0].len(), &logical, &test, &predicates)
+            } else { None };
+            let root = if let Some(key) = filtered_key {
+                let mut layout = Vec::new();
+                inner.append_columns(&mut layout)?;
+                key.join(outer, inner.source, layout, group_inner, slots[0].len())?
+            } else if let Some(method) = anti {
                 let executor::plan::SubqueryTest::Quantified {comparison,..}=test else {return Err(Unsupported.into())};
                 predicates.push(comparison);
                 let reuse = if matches!(method, executor::plan::JoinMethod::NestedLoop { .. }) {

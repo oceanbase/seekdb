@@ -685,3 +685,169 @@ fn minimum_join<C: PlanCatalog>(
         expressions: Projection::Prefix(slots.len()),
     })
 }
+
+/// With a loop semi join the inner side needs just the comparison key.
+/// Evaluate local NULL restrictions before projecting and buffering it.
+pub(super) struct FilteredKey {
+    column: InputSlot,
+    tests: Vec<std::sync::Arc<PhysicalExpr>>,
+    equality: std::sync::Arc<PhysicalExpr>,
+}
+
+impl FilteredKey {
+    // If grouping removes enough repeated candidates, pay the one-time
+    // hash build instead of repeatedly comparing the same inner keys.
+    pub(super) fn prefer_groups<C: PlanCatalog>(
+        catalog: &C,
+        inner: &LogicalPlan<'_>,
+        test: &SubqueryTest,
+    ) -> Result<bool, C::Error> {
+        let (
+            LogicalPlan::Scan { table, .. },
+            SubqueryTest::Quantified {
+                right: Expr::Column(ColumnRef::Column(key)),
+                any: true,
+                ..
+            },
+        ) = (inner, test)
+        else {
+            return Ok(false);
+        };
+        let Some(id) = key.catalog_id() else {
+            return Ok(false);
+        };
+        if !catalog.hash_aggregation_enabled() {
+            return Ok(false);
+        }
+        Ok(
+            matches!((catalog.estimated_groups(table,id.0)?,catalog.estimated_rows(table)?),
+            (Some(groups),Some(rows)) if groups*2.0<=rows),
+        )
+    }
+
+    pub(super) fn choose(
+        width: usize,
+        test: &SubqueryTest,
+        physical: &executor::plan::SubqueryTest,
+        filters: &[std::sync::Arc<PhysicalExpr>],
+    ) -> Option<Self> {
+        let SubqueryTest::Quantified {
+            operator,
+            left,
+            right,
+            any: true,
+        } = test
+        else {
+            return None;
+        };
+        if filters.is_empty()
+            || access::key_comparison(*operator) != Some(Comparison::Eq)
+            || ![left, right]
+                .iter()
+                .all(|e| e.sql_type().is_some_and(|t| t.is_signed_integer()))
+        {
+            return None;
+        }
+        let executor::plan::SubqueryTest::Quantified { comparison, .. } = physical else {
+            return None;
+        };
+        let mut column = None;
+        comparison.visit_inputs(&mut |i| {
+            if i.0 >= width {
+                column = Some(i)
+            }
+        });
+        let column = column?;
+        if !matches!(left, Expr::Column(ColumnRef::Column(_)))
+            || !matches!(right, Expr::Column(ColumnRef::Column(_)))
+        {
+            return None;
+        }
+        let tests = filters
+            .iter()
+            .map(|p| {
+                let PhysicalExprKind::IsNotNull(x) = p.kind() else {
+                    return None;
+                };
+                x.input_slot()?;
+                super::lateral_join::remap(p, &|i| i.checked_sub(width))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let equality = super::lateral_join::remap(comparison, &|i| {
+            if i < width {
+                Some(i)
+            } else {
+                (i == column.0).then_some(width)
+            }
+        })?;
+        Some(Self {
+            column: InputSlot(column.0 - width),
+            tests,
+            equality,
+        })
+    }
+
+    pub(super) fn join<T, I>(
+        self,
+        outer: Node<T, I>,
+        source: Inner<T, I>,
+        layout: Vec<sql_types::ColumnDesc>,
+        group: bool,
+        width: usize,
+    ) -> Result<Node<T, I>, Unsupported> {
+        let output = RowLayout::new(vec![layout.get(self.column.0).ok_or(Unsupported)?.clone()]);
+        let filtered = Node::Filter {
+            input: Box::new(outer_node(source)),
+            predicates: self.tests,
+        };
+        let root = if group {
+            Node::Aggregate {
+                hashed: true,
+                input: Box::new(filtered),
+                input_layout: RowLayout::new(layout).into(),
+                keys: vec![SortKey {
+                    slot: self.column,
+                    descending: false,
+                    nulls_first: false,
+                    comparison: Default::default(),
+                }],
+                sets: Vec::new(),
+                expressions: vec![AggregateExpr::GroupKey(self.column)],
+            }
+        } else {
+            Node::Projection {
+                input: Box::new(filtered),
+                expressions: Projection::Expressions {
+                    items: vec![executor::plan::ProjectionItem::Forward(self.column)],
+                    memo_slots: 0,
+                },
+            }
+        };
+        let join = Node::Join {
+            outer: Box::new(outer),
+            inner: Inner::Query(Box::new(PhysicalPlan { root, output })),
+            method: JoinMethod::NestedLoop { probe: None },
+            condition: JoinCondition {
+                output: if group {
+                    JoinOutput::Matches
+                } else {
+                    JoinOutput::Semi
+                },
+                reuse: InnerReuse::Materialize,
+                predicates: vec![self.equality],
+                on_probes: vec![],
+                left_nulls: None,
+                lateral: false,
+                parent_width: 0,
+            },
+        };
+        Ok(if group {
+            Node::Projection {
+                input: Box::new(join),
+                expressions: Projection::Prefix(width),
+            }
+        } else {
+            join
+        })
+    }
+}
