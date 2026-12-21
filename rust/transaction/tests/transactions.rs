@@ -1194,3 +1194,54 @@ fn bootstrap_metadata_keys_cannot_be_forged_by_normal_writers() {
         &[Mutation::put(&key, &[1])]), Err(Error::InvalidBatch));
     engine.abort(&tx).unwrap();
 }
+
+#[test]
+fn a_durable_metadata_prefix_cannot_publish_without_the_decision_or_installer() {
+    let (_dir, wal) = new_wal();
+    let engine = Arc::new(recover(wal.clone()));
+    let id = TabletId(73);
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    engine.stage_tablet_creation(&tx, &[id]).unwrap();
+    write(&engine, &tx, id, &[Mutation::put(b"k", b"data")]).unwrap();
+    let CommitProgress::Install(receipt) = engine.commit_with_storage(&tx).unwrap() else {
+        panic!("expected a durable receipt");
+    };
+    let decision = receipt.lsn();
+    let version = receipt.publish().unwrap();
+    drop((tx, engine));
+
+    // Copy the intact WAL prefix to another instance, stopping exactly
+    // between the last metadata row and the transaction decision.
+    let (_other, prefix) = new_wal();
+    let mut recovery = Recovery::open(wal.clone(), None).unwrap();
+    recovery.validate_physical_coverage(&[]).unwrap();
+    let log = RecoveryLog::open(&wal).unwrap();
+    let end = log.replay_from(0, |entry| {
+        if entry.lsn < decision {
+            prefix.submit_for_apply(entry.payload, 0)?.wait()?.mark_applied()?;
+            recovery.apply_record(entry.lsn, entry.scn, entry.payload).unwrap();
+        } else {
+            assert_eq!(entry.lsn, decision);
+            assert_eq!(entry.scn, version);
+            assert!(recovery.live_tablets().is_empty());
+            let result = recovery.apply_record_with_effects(entry.lsn, entry.scn, entry.payload, |_| Err(()));
+            assert!(matches!(result, Err(transaction::EffectCommitError::Install(()))));
+            assert!(recovery.live_tablets().is_empty());
+            recovery.apply_record_with_effects(entry.lsn, entry.scn, entry.payload, |pending| {
+                assert_eq!(pending.effects[0].created_tablets().unwrap().collect::<Vec<_>>(), [id]);
+                Ok::<_, ()>(())
+            }).unwrap();
+        }
+        Ok::<_, wal::Error>(())
+    }).unwrap();
+    recovery.seal(end).unwrap();
+    assert_eq!(recovery.live_tablets(), [id]);
+    let key = transaction::MetadataKey::Tablet(id).encode();
+    for (db, published) in [(recover(prefix), false), (recovery.promote().unwrap(), true)] {
+        let view = db.snapshot(None).unwrap();
+        let data = view.reader().read_batch(&view, id, &[b"k"]).unwrap();
+        let meta = view.reader().read_batch(&view, storage_row::METADATA_TABLET, &[&key]).unwrap();
+        assert_eq!(data, [published.then(|| b"data".to_vec())]);
+        assert_eq!(meta, [published.then(|| vec![1])]);
+    }
+}
