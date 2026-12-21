@@ -24,7 +24,7 @@ pub(in super::super) struct Labels {
     reversed: bool,
 }
 
-pub(super) fn index(
+pub(in super::super) fn index(
     access: &Access<'_>,
     table: &super::super::BindingId,
     oid: sql_types::Oid,

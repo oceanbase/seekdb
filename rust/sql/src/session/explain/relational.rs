@@ -1078,8 +1078,8 @@ impl Terms {
                         Some(Self::Semi {
                             left,
                             right,
-                            condition: join.join(" AND "),
-                            filters: local.join(" AND "),
+                            condition: joins::conjunction(&join),
+                            filters: if local.is_empty() { String::new() } else { joins::conjunction(&local) },
                         })
                     }
                     [Predicate::Compare { right: Expr::Quantified { any: true, .. }, .. }]
@@ -1586,6 +1586,19 @@ impl Terms {
                 condition,
                 filters,
             } => {
+                if let Node::IndexNestedLoopJoin(probe) = node {
+                    let table = &probe.inner.table;
+                    let (index, key) = joins::movable::index(access, table, probe.inner.index)?;
+                    let outer = ordered::input_name(access, &probe.outer, probe.outer_slot.0)?;
+                    lines.push("Nested Loop".into());
+                    lines.push(format!("  ->  {}", left.scan(access, base(&probe.outer)?, false)?));
+                    lines.push(format!("  ->  Index Scan using {index} on {}", right.relation(access, table, false)?));
+                    lines.push(format!("        Index Cond: ({key} = {}.{outer})", quote(left.alias)));
+                    if !filters.is_empty() {
+                        lines.push(format!("        Filter: {filters}"));
+                    }
+                    return Some(lines);
+                }
                 let Node::SubqueryFilter {
                     outer,
                     inner: Inner::Table(inner),

@@ -1,0 +1,22 @@
+QUERY PLAN
+Nested Loop
+  ->  Seq Scan on requests a
+  ->  Index Scan using offers_pkey on offers b
+        Index Cond: (k = a.ref)
+        Filter: (cost > 0)
+n	ref
+1	4
+3	7
+4	4
+n	ref
+1	4
+4	4
+n	ref
+2	NULL
+5	9
+6	6
+7	5
+n	ref
+1	4
+4	4
+5	9

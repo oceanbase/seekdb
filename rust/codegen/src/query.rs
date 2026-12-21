@@ -2564,6 +2564,12 @@ fn generate_input<'sql, C: PlanCatalog>(
             let unique_member = if allow_semi && predicates.is_empty() && !first_row && spec.filter.is_empty() {
                 joined_membership::unique_member(catalog, &inner, &test)?
             } else { false };
+            let unique_probe = if unlocked && !negated && !first_row && parents.is_empty()
+                && spec.filter.is_empty() && slots.len() == 1 && matches!(outer, PhysicalNode::Scan { .. })
+                && matches!(test.as_ref(), optimizer::SubqueryTest::Exists { negated: false })
+            {
+                exists::unique_probe(catalog, &inner, &slots[0], &predicates)?
+            } else { None };
             let streaming=branch.is_some();
             let mut inner = if let Some(path)=branch {
                 branch_membership::build(path,*inner,catalog,&mut parameters)?
@@ -2630,6 +2636,28 @@ fn generate_input<'sql, C: PlanCatalog>(
                 anti::projected(catalog, &columns, &slots, &mut outer, &mut inner, &test, &mut lowering, merge)?
             } else { None };
             let (mut predicates, mut physical) = lowering.subquery(&inner.slots, &predicates, &test)?;
+            if let (Some((outer_slot, key)), Inner::Table(table)) = (unique_probe, &inner.source) {
+                use executor::plan::{InnerReuse, JoinCondition, JoinOutput, Projection};
+                if let Some(path) = catalog.strict_point_index(table, key)?
+                    .filter(|p| !p.fetch_heap && p.positions == [0])
+                {
+                    let Inner::Table(table) = inner.source else { unreachable!() };
+                    let probe = PhysicalNode::IndexNestedLoopJoin(IndexNestedLoopJoin {
+                        outer: Box::new(outer), inner: IndexProbe { table, index: path.storage },
+                        outer_slot, suffix: None,
+                        condition: JoinCondition {
+                            reuse: InnerReuse::Scan, on_probes: Vec::new(), lateral: false,
+                            parent_width: 0, predicates, output: JoinOutput::Matches, left_nulls: None,
+                        },
+                    });
+                    let root = PhysicalNode::Projection {
+                        input: Box::new(probe), expressions: Projection::Prefix(slots[0].len()),
+                    };
+                    let mut plan = lower::project_query(spec, lowering, root, limit)?;
+                    plan.parameter_types.extend(parameters);
+                    return Ok((plan, ColumnOrigins::Relations(origins)));
+                }
+            }
             if point_anti && anti::point(catalog, &mut inner.source, &inner.slots, &inner.columns,
                 &physical, anti.as_ref(), &test)? {
                 use executor::plan::{InnerReuse, JoinCondition, JoinMethod, JoinOutput};

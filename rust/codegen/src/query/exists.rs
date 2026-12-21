@@ -427,3 +427,85 @@ pub(super) fn parallel_semi<C: PlanCatalog>(
         scalar::InputSlot(key),
     )))
 }
+
+/// A positive EXISTS may emit the matching pair and project away the inner
+/// columns only if the correlation alone proves at most one matching row.
+/// Local restrictions still have to be checked on that row.
+pub(super) fn unique_probe<C: PlanCatalog>(
+    catalog: &C,
+    inner: &LogicalPlan<'_>,
+    slots: &[u64],
+    predicates: &[Predicate],
+) -> Result<Option<(scalar::InputSlot, u64)>, C::Error> {
+    let methods = catalog.join_methods();
+    let LogicalPlan::Scan {
+        table, lock: None, ..
+    } = inner
+    else {
+        return Ok(None);
+    };
+    if !methods.nested_loop
+        || methods.hash
+        || methods.merge
+        || !catalog.index_scans_enabled()
+        || table.index_hints.is_some()
+        || table.sampling.is_some()
+        || predicates.len() < 2
+    {
+        return Ok(None);
+    }
+    let mut probe = None;
+    for p in predicates {
+        let Predicate::Compare {
+            operator,
+            left,
+            right,
+            ..
+        } = p
+        else {
+            return Ok(None);
+        };
+        let Some(op) = super::access::key_comparison(*operator) else {
+            return Ok(None);
+        };
+        if !p.is_immutable() {
+            return Ok(None);
+        }
+        let (a, b) = match (left, right) {
+            (
+                Expr::OuterColumn {
+                    levels: 1,
+                    value: ColumnRef::Column(a),
+                },
+                Expr::Column(ColumnRef::Column(b)),
+            )
+            | (
+                Expr::Column(ColumnRef::Column(b)),
+                Expr::OuterColumn {
+                    levels: 1,
+                    value: ColumnRef::Column(a),
+                },
+            ) => (a, b),
+            (Expr::Column(ColumnRef::Column(_)), Expr::SignedInteger { .. }) => continue,
+            _ => return Ok(None),
+        };
+        if probe.is_some()
+            || op != Comparison::Eq
+            || !a.column_type.sql_type.is_signed_integer()
+            || a.column_type.sql_type != b.column_type.sql_type
+        {
+            return Ok(None);
+        }
+        let (Some(x), Some(y)) = (a.catalog_id(), b.catalog_id()) else {
+            return Ok(None);
+        };
+        let Some(slot) = slots.iter().position(|id| *id == x.0) else {
+            return Ok(None);
+        };
+        if !catalog.strict_join_key(table, y.0)? {
+            return Ok(None);
+        }
+        probe = Some((scalar::InputSlot(slot), y.0));
+    }
+    Ok(probe)
+}
