@@ -169,6 +169,12 @@ impl<'sql> TailInput<'sql> {
                 OrderInput::Position(pos) => {
                     let index = (*pos as usize).wrapping_sub(1);
                     let Some(column) = output.get(index) else {
+                        if scope.set_output && context.catalog_types {
+                            return Err(sql_error::Diagnostic::error(
+                                sql_error::SqlState::INVALID_COLUMN_REFERENCE,
+                                format!("ORDER BY position {pos} is not in select list"),
+                            ).into());
+                        }
                         return Err(LookupError::UnknownColumn(pos.to_string().into_bytes(),
                             ColumnScope::Order, None).into());
                     };
