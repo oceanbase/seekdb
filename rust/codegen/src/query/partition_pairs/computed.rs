@@ -20,8 +20,8 @@ use scalar::PhysicalExpr;
 use std::sync::Arc;
 
 pub(in super::super) mod chain;
-pub(super) mod semi;
 pub(super) mod merge;
+pub(super) mod semi;
 
 pub(in super::super) struct Request {
     keys: [Expr; 2],
@@ -58,6 +58,10 @@ fn keyed<T, I>(
             predicates: filters.to_vec(),
         };
     }
+    with_key(node, width, expr)
+}
+
+fn with_key<T, I>(node: Node<T, I>, width: usize, expr: &Arc<PhysicalExpr>) -> Node<T, I> {
     let mut items = (0..width)
         .map(|i| Item::Forward(InputSlot(i)))
         .collect::<Vec<_>>();
@@ -165,7 +169,7 @@ impl Request {
         };
         let [a, b] = &self.keys;
         let pairs = catalog.expression_partitions([left, right], &[[a, b]])?;
-        if pairs.is_empty() {
+        if pairs.is_empty() && self.filters.iter().any(|v| !v.is_empty()) {
             return Ok(());
         }
         let left_key = Lowering::join(vec![l]).expression(a)?;
@@ -186,6 +190,39 @@ impl Request {
             .chain(x + 1..x + 1 + y)
             .map(|i| Item::Forward(InputSlot(i)))
             .collect::<Vec<_>>();
+        if pairs.is_empty() {
+            let (Some((l, n)), Some((r, m))) = (
+                global::append(catalog, left, right)?,
+                global::append(catalog, right, left)?,
+            ) else {
+                return Ok(());
+            };
+            // Prefer building on a direct key. It needs no expression
+            // evaluation before the probe side can start producing rows.
+            let build_left = match (left_key.input_slot(), right_key.input_slot()) {
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                _ => n < m,
+            };
+            let join = chain::keyed_hash(
+                with_key(l, x, &left_key),
+                with_key(r, y, &right_key),
+                layout.columns().to_vec(),
+                x + 1,
+                vec![(InputSlot(x), InputSlot(y))],
+                build_left,
+                JoinKind::Inner,
+            );
+            *root = Node::Projection {
+                input: Box::new(join),
+                expressions: Projection::Expressions {
+                    items: visible,
+                    memo_slots: 0,
+                },
+            };
+            spec.filter.clear();
+            return Ok(());
+        }
         let mut children = vec![];
         for [(left, n), (right, m)] in pairs {
             let n = Path::filtered_rows(catalog, &left, &self.filters[0], n)?;

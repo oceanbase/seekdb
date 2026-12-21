@@ -42,6 +42,15 @@ fn field(expr: &Expr) -> Option<&Var> {
 }
 
 pub(in super::super::super) fn equality(p: &Predicate) -> Option<[&Var; 2]> {
+    let [a, b] = variables(p)?;
+    match (a.relation.0, b.relation.0) {
+        (0, 1) => Some([a, b]),
+        (1, 0) => Some([b, a]),
+        _ => None,
+    }
+}
+
+pub(in super::super) fn variables(p: &Predicate) -> Option<[&Var; 2]> {
     let Predicate::Compare {
         left,
         right,
@@ -63,12 +72,7 @@ pub(in super::super::super) fn equality(p: &Predicate) -> Option<[&Var; 2]> {
     {
         return None;
     }
-    let (a, b) = (field(left)?, field(right)?);
-    match (a.relation.0, b.relation.0) {
-        (0, 1) => Some([a, b]),
-        (1, 0) => Some([b, a]),
-        _ => None,
-    }
+    Some([field(left)?, field(right)?])
 }
 
 pub(in super::super::super) struct Request {
@@ -255,7 +259,28 @@ impl Request {
         };
         let groups = catalog.join_subtrees(tables, &self.routes, tests)?;
         if groups.is_empty() {
-            return Ok(false);
+            if scans.is_some()
+                || self.routes.len() != 1
+                || tests.iter().any(|t| !t.is_empty())
+                || !catalog
+                    .aligned_partitions(tables, self.routes[0], i64::MIN..=i64::MAX)?
+                    .is_empty()
+            {
+                return Ok(false);
+            }
+            let [a, b] = tables;
+            let (Some((left, n)), Some((right, m))) = (
+                global::append(catalog, a, b)?,
+                global::append(catalog, b, a)?,
+            ) else {
+                return Ok(false);
+            };
+            *root = computed::chain::keyed_hash(left, right, columns, x, keys, n < m, self.kind);
+            if self.kind == JoinKind::Inner {
+                dedup_keys(spec, &self.routes)
+            }
+            spec.filter.clear();
+            return Ok(true);
         }
         let branch = |side: usize, leaves: Vec<(C::Table, f32)>| -> Result<_, C::Error> {
             let mut count = 0.;

@@ -19,6 +19,7 @@ use scalar::PhysicalExprKind as Kind;
 mod chain;
 mod full_chain;
 mod levels;
+mod global;
 mod external;
 mod driver;
 mod merge;
@@ -282,6 +283,7 @@ impl Labels {
                 return Some(lines);
             }
         }
+        let original = root;
         let (root, aggregate) = match project(root) {
             Node::Aggregate { input, keys, .. } if keys.is_empty() => (input.as_ref(), true),
             node => (node, false),
@@ -341,6 +343,8 @@ impl Labels {
                 .as_ref()
                 .and_then(|terms| terms.render(access, &self.ranges, join))
                 .or_else(|| self.empty_build(access, join))
+                .or_else(|| (first == 0).then(|| global::render(access, &self.ranges,
+                    if aggregate || sort.is_some() { node } else { original })).flatten())
                 .or_else(|| (first == 1).then(|| levels::render(access,&self.ranges,join,i+first,&mut numbers)).flatten())
                 .or_else(|| full_chain::render(access, &self.ranges, &self.using, i + first, join))
                 .or_else(|| subtree(access, &self.ranges, i + first, join))?;
@@ -585,7 +589,13 @@ fn subtree(
         let key = prefix_key(access, ancestors, number, outer, l.0)?;
         (lines, key)
     };
-    let right = leaf(access, last, number, &inner.root, r.0)?;
+    let mut right = leaf(access, last, number, &inner.root, r.0)?;
+    let mut left = left;
+    if number == 0 && ancestors.len()==1 && matches!(outer.as_ref(),Node::Append{..})
+        && matches!(inner.root,Node::Append{..}) {
+        left.1=levels::key(access,outer,l.0,left.1)?;
+        right.1=levels::key(access,&inner.root,r.0,right.1)?;
+    }
     let ((probe, a), (build, b)) = if *build_left {
         (right, left)
     } else {

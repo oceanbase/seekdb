@@ -3250,6 +3250,10 @@ fn generate_input<'sql, C: PlanCatalog>(
                 let computed = target.is_none() && parents.is_empty() && !startup && window.is_none()
                     && !ordered && !methods.hash && methods.merge && catalog.sort_enabled()
                     && lateral_join::computed::eligible(&spec);
+                let global = if methods.partitionwise && target.is_none() && parents.is_empty()
+                    && !startup && window.is_none() && !ordered && !regroup && !aggregate_lookup {
+                    partition_pairs::global::Request::choose(catalog, &node, &spec)
+                } else { None };
                 let mut empty_side = if methods.partitionwise && methods.hash && target.is_none()
                     && parents.is_empty() && !startup && window.is_none() && !ordered {
                     partition_pairs::projected::empty::Request::choose(&node, &spec)
@@ -3332,6 +3336,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 }
                 if let Some(path) = expression_chain {
                     path.apply(catalog, &mut result.0, &result.1, &mut spec)?;
+                }
+                if let Some(request) = global {
+                    request.apply(catalog, &mut result.0, &result.1, &mut spec)?;
                 }
                 if !path.is_empty() { grouping::merge_order(&mut spec, path); }
                 spec.window_presorted = window.is_some_and(|request| request.ordered);

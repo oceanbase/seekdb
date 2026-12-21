@@ -1556,6 +1556,22 @@ fn scan<R: StatementReader>(
                     bound: vec![value.clone()], comparison: scalar::Comparison::Eq, bitmap: true,
                 });
                 &bound
+            } else if let IndexSearch::OuterSigned { slot, comparison } = key {
+                use scalar::Comparison::*;
+                let value = outer.and_then(|row| row.get(slot.0)).ok_or(Error::MissingInput)?;
+                let Some(n) = value.as_i64().map_err(Error::from)? else {
+                    return run(&mut |_| Ok(None));
+                };
+                let limits = match comparison {
+                    Lt => n.checked_sub(1).map(|end| (i64::MIN, end)),
+                    Le => Some((i64::MIN, n)),
+                    Gt => n.checked_add(1).map(|start| (start, i64::MAX)),
+                    Ge => Some((n, i64::MAX)),
+                    _ => return Err(Error::InvalidProgram.into()),
+                };
+                let Some((lower, upper)) = limits else { return run(&mut |_| Ok(None)) };
+                bound = IndexSearch::SignedRange { lower, upper };
+                &bound
             } else if let IndexSearch::OuterRange { slot, comparison } = key {
                 let value = outer.and_then(|row| row.get(slot.0)).ok_or(Error::MissingInput)?;
                 if value.is_null() {
