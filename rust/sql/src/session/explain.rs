@@ -92,6 +92,7 @@ pub(super) fn describe(
     let mut partial = None;
     let mut page = None;
     let mut product = None;
+    let mut pruned = None;
     let plan = select::plan_observing_rewrite(resolver, analyzed, crate::select::ScanParameters::Execute(&[]), |expanded| {
         if !verbose { barrier = barrier_scan(resolver, expanded, true); }
         if verbose {
@@ -101,12 +102,16 @@ pub(super) fn describe(
         if !verbose {
             partial = relational::partial::Labels::capture(resolver, expanded);
         }
+        pruned = relational::Pruned::capture(resolver, expanded);
         relational = relational::Terms::capture(resolver, expanded, verbose);
         if verbose && relational.is_none() {
             output = describe_output(resolver, expanded, false)?;
         }
         Ok(())
     })?;
+    if let Some(lines) = pruned.and_then(|p| p.render(access, &plan, verbose)) {
+        return Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()));
+    }
     if let Some(lines) = product.and_then(|p| p.render(access, plan.root(), verbose)) {
         return Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()));
     }

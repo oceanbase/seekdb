@@ -1,0 +1,26 @@
+--disable_query_log
+CREATE TEMP TABLE costs(k int, n bigint);
+INSERT INTO costs VALUES (1,11),(1,12),(2,23);
+SELECT k FROM (
+  WITH prices AS (SELECT * FROM costs p)
+  SELECT c.k, (SELECT n FROM prices WHERE prices.k=c.k) AS price
+  FROM costs c
+) d;
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT k FROM (
+  WITH prices AS MATERIALIZED (SELECT * FROM costs p)
+  SELECT c.k, (SELECT n FROM prices WHERE prices.k=c.k) AS price
+  FROM costs c
+) d;
+SELECT k FROM (
+  WITH prices AS MATERIALIZED (SELECT * FROM costs p)
+  SELECT c.k, (SELECT n FROM prices WHERE prices.k=c.k) AS price
+  FROM costs c
+) d;
+--error 21000
+SELECT price FROM (
+  WITH prices AS (SELECT * FROM costs p)
+  SELECT c.k, (SELECT n FROM prices WHERE prices.k=c.k) AS price
+  FROM costs c
+) d;
+DROP TABLE costs;

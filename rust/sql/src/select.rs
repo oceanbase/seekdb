@@ -232,6 +232,7 @@ pub(crate) struct CompiledQuery<T, I> {
     pub(crate) requires_transaction: bool,
     pub(crate) locks_rows: bool,
     expanded: bool,
+    pub(crate) retained_ctes: Option<Vec<(usize, PhysicalPlan<T, I>)>>,
     plan: PhysicalPlan<T, I>,
     parameter_types: BTreeMap<usize, SqlType>,
     columns: Vec<SelectColumn>,
@@ -1019,6 +1020,8 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     debug_assert!(bound.has_valid_conditions(), "invalid condition after rewrite");
     simplify_count(resolver, &mut bound)?;
     set_inputs::plan(resolver, &mut bound)?;
+    let mut discarded = Vec::new();
+    let retained = optimizer::prune_scalar_outputs(&mut bound, &mut discarded);
     observe(&bound)?;
     if matches!(scans, ScanParameters::Execute(_)) {
         for item in &bound.projection {
@@ -1027,14 +1030,33 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     }
     let requires_transaction = bound.requires_transaction();
     let locks_rows = bound.locks_rows();
-    let optimizer::OptimizedQuery { plan: logical, unused_sources } = optimizer::optimize(bound)?;
     let mut storage = StorageCatalog { resolver, scans, catalog: &mut catalog, tables, index_scan, joins };
-    for source in unused_sources {
+    let mut init_plans = None;
+    if let Some(indices) = retained {
+        let [query::RangeTableEntry::Derived { query, .. }] = bound.relations.as_mut_slice() else {
+            return Err(sql_error::invalid_row());
+        };
+        let mut plans = Vec::new();
+        // Pull-based definitions have no remaining readers. Compile them
+        // normally for EXPLAIN, without opening a scan at execution.
+        for &i in indices.iter().rev() {
+            let definition = query.common_tables.remove(i);
+            let optimized = optimizer::optimize(definition.query)?;
+            discarded.extend(optimized.unused_sources);
+            let (lowered, _) = codegen::generate(optimized.plan, &mut storage, parallel)?;
+            plans.push((i, lowered.plan));
+        }
+        plans.reverse();
+        init_plans = Some(plans);
+    }
+    let optimizer::OptimizedQuery { plan: logical, unused_sources } = optimizer::optimize(bound)?;
+    for source in unused_sources.into_iter().chain(discarded) {
         storage.take_handle(&source)?;
     }
     let (physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
     let mut plan = make_plan(physical, origins)?;
+    plan.retained_ctes = init_plans;
     if index_scan && joins.nested_loop {
         catalog_paths::restrict(&catalog, plan.root_mut())?;
     }
@@ -1331,5 +1353,5 @@ fn make_plan<T, I>(
             original_name,
         })
     }).collect::<error::Result<_>>()?;
-    Ok(CompiledQuery { requires_transaction: false, locks_rows: false, expanded: false, plan, parameter_types, columns, timeout_hint_us: None })
+    Ok(CompiledQuery { requires_transaction: false, locks_rows: false, expanded: false, retained_ctes: None, plan, parameter_types, columns, timeout_hint_us: None })
 }

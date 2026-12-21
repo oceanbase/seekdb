@@ -1,0 +1,16 @@
+k
+1
+1
+2
+QUERY PLAN
+Subquery Scan on d
+  Output: d.k
+  ->  Seq Scan on pg_temp.costs c
+        Output: c.k, NULL::bigint
+        CTE prices
+          ->  Seq Scan on pg_temp.costs p
+                Output: p.k, p.n
+k
+1
+1
+2

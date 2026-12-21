@@ -159,6 +159,7 @@ mod group_probe;
 mod group_keys;
 mod quantified;
 mod derived;
+pub(super) use derived::Pruned;
 mod membership;
 mod computed_semi;
 mod joined_membership;

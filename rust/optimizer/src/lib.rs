@@ -15,6 +15,7 @@
 //! Construct the initial logical operator tree from a rewritten bound query.
 
 mod cte;
+pub use cte::prune_scalar_outputs;
 mod grouping;
 mod scalar_projection;
 mod logical_plan;

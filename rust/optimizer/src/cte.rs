@@ -109,3 +109,70 @@ fn collect_unused<'sql>(block: Query<'sql>, unused: &mut Vec<RelationRef<'sql>>)
         }
     }
 }
+
+/// A plain derived projection need not run scalar sublinks whose outputs
+/// the caller ignores. Preserve slot numbers with typed nulls. Keep the
+/// original bindings for authorization and the plans of materialized WITH
+/// definitions that had consumers before projection pruning.
+pub fn prune_scalar_outputs<'sql>(
+    outer: &mut Query<'sql>,
+    unused: &mut Vec<RelationRef<'sql>>,
+) -> Option<Vec<usize>> {
+    use query::{ColumnIdentity, ColumnRef, Expr, Function, SubqueryKind};
+    let [RangeTableEntry::Derived { query, .. }] = outer.relations.as_mut_slice() else { return None };
+    if query.subqueries.is_empty() || outer.set.is_some() || !outer.filter.is_empty()
+        || outer.grouping.is_some() || !outer.order.is_empty() || !outer.having.is_empty()
+        || !outer.subqueries.is_empty() || query.options.distinct || query.set.is_some()
+        || query.grouping.is_some() || !query.order.is_empty() || !query.having.is_empty()
+        || !query.filter.is_empty() || query.locks_rows()
+        || !query.relations.iter().all(|r| matches!(r, RangeTableEntry::Table(_)))
+    {
+        return None;
+    }
+    let mut needed = vec![false; query.projection.len()];
+    for item in &outer.projection {
+        let Expr::Column(ColumnRef::Column(var)) = &item.expression else { return None };
+        let ColumnIdentity::Output(index) = var.identity else { return None };
+        *needed.get_mut(index.0)? = true;
+    }
+    // Only discard the subquery array as a whole. A surviving scalar
+    // reference would require translating all its sibling probe indexes.
+    let mut removed = vec![false; query.subqueries.len()];
+    let mut slots = Vec::new();
+    for (slot, target) in query.projection.iter().enumerate() {
+        let Expr::Subquery { index, kind: SubqueryKind::Scalar, width: 1, .. } = &target.expression else {
+            if !matches!(target.expression, Expr::Column(_) | Expr::Literal(_) | Expr::Null) { return None; }
+            continue;
+        };
+        if needed[slot] { return None; }
+        *removed.get_mut(*index)? = true;
+        slots.push((slot, target.sql_type.clone().or_else(|| target.expression.sql_type())?));
+    }
+    if removed.contains(&false) { return None; }
+    let mut keep = std::collections::BTreeSet::new();
+    for sub in &query.subqueries {
+        if !sub.common_tables.is_empty() || !sub.subqueries.is_empty() || sub.set.is_some() { return None; }
+        for source in &sub.relations {
+            match source {
+                RangeTableEntry::CommonTable { reference, .. } if reference.levels == 0 => {
+                    let def = query.common_tables.get(reference.index)?;
+                    if def.materialized {
+                        if !def.query.relations.iter().all(|r| matches!(r, RangeTableEntry::Table(_)))
+                            || !def.query.subqueries.is_empty() || def.query.set.is_some() { return None; }
+                        keep.insert(reference.index);
+                    }
+                }
+                RangeTableEntry::Table(_) => {}
+                _ => return None,
+            }
+        }
+    }
+    for (i, ty) in slots {
+        query.projection[i].expression = Expr::Call {
+            function: Function::Cast, sql: None, operands: Box::new([Expr::Null]),
+            return_type: ty, nullable: true,
+        };
+    }
+    for sub in std::mem::take(&mut query.subqueries) { collect_unused(sub, unused); }
+    Some(keep.into_iter().collect())
+}

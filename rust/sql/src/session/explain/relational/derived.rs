@@ -524,3 +524,58 @@ impl Expanded {
         Some(tree.lines)
     }
 }
+
+/// Labels for a width-preserving projection whose dead sublinks have been
+/// replaced by typed nulls. Match each scan to its own physical binding.
+pub(in crate::session::explain) struct Pruned {
+    alias: String,
+    output: Vec<String>,
+    scan: Range,
+    fields: Vec<String>,
+    definitions: Vec<Option<(String, Range, Vec<String>)>>,
+}
+
+impl Pruned {
+    pub(in crate::session::explain) fn capture(
+        resolver: catalog::Resolver<'_, '_>, q: &Query<'_>,
+    ) -> Option<Self> {
+        let [entry @ RangeTableEntry::Derived { query, .. }] = q.relations.as_slice() else { return None };
+        if !query.projection.iter().any(|item| matches!(&item.expression,
+            Expr::Call { function: Function::Cast, operands, .. } if matches!(&**operands, [Expr::Null]))) {
+            return None;
+        }
+        let columns = |q: &Query<'_>| q.projection.iter().map(|item|
+            term(resolver, q, &item.expression)).collect::<Option<Vec<_>>>();
+        let [source] = query.relations.as_slice() else { return None };
+        let definitions = query.common_tables.iter().map(|def| {
+            let [table] = def.query.relations.as_slice() else { return None };
+            Some((quote(std::str::from_utf8(&def.name).ok()?.to_owned()),
+                Range::new(table)?, columns(&def.query)?))
+        }).collect();
+        Some(Self {
+            alias: quote(std::str::from_utf8(entry.visible_name()).ok()?.to_owned()),
+            output: columns(q)?, scan: Range::new(source)?, fields: columns(query)?, definitions,
+        })
+    }
+
+    pub(in crate::session::explain) fn render(
+        self, access: &Access<'_>, plan: &crate::session::ReadPlan, verbose: bool,
+    ) -> Option<Vec<String>> {
+        let plans = plan.retained_ctes.as_ref()?;
+        let Node::Projection { expressions: plan::Projection::Prefix(width), input } = plan.root() else {
+            return None;
+        };
+        if *width != self.output.len() { return None; }
+        let mut lines = vec![format!("Subquery Scan on {}", self.alias)];
+        if verbose { lines.push(format!("  Output: {}", self.output.join(", "))); }
+        lines.push(format!("  ->  {}", self.scan.scan(access, base(input)?, verbose)?));
+        if verbose { lines.push(format!("        Output: {}", self.fields.join(", "))); }
+        for (index, projection) in plans {
+            let (name, range, fields) = self.definitions.get(*index)?.as_ref()?;
+            lines.push(format!("        CTE {name}"));
+            lines.push(format!("          ->  {}", range.scan(access, base(&projection.root)?, verbose)?));
+            if verbose { lines.push(format!("                Output: {}", fields.join(", "))); }
+        }
+        Some(lines)
+    }
+}
