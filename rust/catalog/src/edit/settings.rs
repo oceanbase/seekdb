@@ -31,6 +31,7 @@ impl ClusterEdit<'_> {
             .map(|name| w.read.role_id(name))
             .transpose()?
             .unwrap_or(Oid::INVALID);
+        w.pin_role(role)?;
         let id = DbRoleSetting::id(db, role);
         let old = w.read.get::<DbRoleSetting>(id)?;
         let mut entries = old

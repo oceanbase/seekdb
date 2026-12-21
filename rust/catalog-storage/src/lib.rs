@@ -34,6 +34,7 @@ pub enum ObjectLockKind {
     OperatorFamily,
     Publication,
     SchemaMember,
+    Role,
 
 }
 

@@ -55,6 +55,29 @@ pub struct RoleDefinition<'a> {
     pub parents: Vec<&'a str>,
 }
 
+impl Writer<'_> {
+    fn lock_role_object(self, oid: Oid, mode: catalog_storage::ObjectLockMode) -> Result<(), Error> {
+        self.tx.lock(catalog_storage::LockObject {
+            kind: catalog_storage::ObjectLockKind::Role,
+            id: GLOBAL.lock_key(oid)?,
+        }, mode, false)?;
+        Ok(())
+    }
+
+    /// Keep a removable role alive until its new dependency commits.
+    pub(super) fn pin_role(self, oid: Oid) -> Result<(), Error> {
+        if oid < Oid(FIRST) {
+            return Ok(());
+        }
+        self.lock_role_object(oid, catalog_storage::ObjectLockMode::AccessShare)?;
+        let current = self.tx.view()?;
+        if ClusterCatalog.shared(current.as_ref()).get::<Role>(oid)?.is_none() {
+            return Err(Error::RoleNotFound);
+        }
+        Ok(())
+    }
+}
+
 impl ClusterEdit<'_> {
     pub fn create_role(&self, actor: Oid, definition: RoleDefinition<'_>) -> Result<(), Error> {
         let RoleDefinition {
@@ -161,7 +184,7 @@ impl ClusterEdit<'_> {
         }
         let mut missing = Vec::new();
         let mut dropping = std::collections::BTreeSet::new();
-        let mut roles = Vec::new();
+        let mut ids = Vec::new();
         for target in names {
             let name = target.ok_or(Error::SpecialDropRole)?;
             let Some(role) = read.lookup::<Role>(Oid(2676), name.as_bytes())? else {
@@ -184,10 +207,21 @@ impl ClusterEdit<'_> {
                 return Err(Error::PinnedRole(name.into()));
             }
             if dropping.insert(role.oid) {
-                self.lock_role_row(role.oid)?;
-                roles.push(role);
+                w.lock_role_object(role.oid, catalog_storage::ObjectLockMode::AccessExclusive)?;
+                ids.push(role.oid);
             }
         }
+        if ids.is_empty() {
+            return Ok(missing);
+        }
+        // Dependency writers that held a shared role lock may have committed while we waited.
+        // Re-read by the original OIDs, including the row versions used for deletion.
+        let snapshot = self.tx.view()?;
+        let current = self.catalog.edit(self.tx, snapshot.as_ref());
+        let w = current.shared();
+        let read = w.read;
+        let roles = ids.into_iter().map(|id| read.get::<Role>(id)?.ok_or(Error::TupleDeleted))
+            .collect::<Result<Vec<_>, Error>>()?;
         // A role or a member can disappear with its memberships. A grantor
         // can disappear only if all of its grants are removed in this command.
         let mut removing = std::collections::BTreeMap::new();
@@ -244,6 +278,7 @@ impl ClusterEdit<'_> {
             }
         }
         for role in &roles {
+            current.lock_role_row(role.oid)?;
             w.remove(role)?;
         }
         Ok(missing)

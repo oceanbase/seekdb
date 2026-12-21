@@ -190,7 +190,7 @@ impl<'a> CatalogTransaction<'a> {
         }
     }
 
-    fn change_record(&self, tablet: TabletId, observed: Option<u64>, change: Mutation<'_>) -> Result<(), TabletError> {
+    fn change_record(&self, tablet: TabletId, mut observed: Option<u64>, change: Mutation<'_>) -> Result<(), TabletError> {
         let tx = self.tx;
         let start = std::time::Instant::now();
         let (timeout, expired) = tx.wait_limit(start);
@@ -205,6 +205,11 @@ impl<'a> CatalogTransaction<'a> {
                     crate::catalog_step("record");
                     return Ok(());
                 }
+                Err(crate::WriteError::Tablet(TabletError::Transaction(crate::TransactionError::Outcome(
+                    error::transaction::Failure::StaleWrite,
+                )))) if observed.is_some() && change.is_insert() => {
+                    end.map_err(TabletError::Transaction)?;
+                }
                 Err(crate::WriteError::Tablet(err)) => return Err(err),
                 Err(crate::WriteError::Conflict(release)) => {
                     end.map_err(TabletError::Transaction)?;
@@ -218,26 +223,23 @@ impl<'a> CatalogTransaction<'a> {
                     if !ready {
                         return Err(TabletError::Transaction(expired));
                     }
-                    if change.is_insert() {
-                        let current = self
-                            .engine
-                            .catalog_snapshot(tx)
-                            .map_err(TabletError::Transaction)?;
-                        if self
-                            .engine
-                            .read(tablet, &current, None)?
-                            .get_many(&[change.key()])?
-                            .pop()
-                            .flatten()
-                            .is_some()
-                        {
-                            return Err(TabletError::Transaction(
-                                crate::TransactionError::Outcome(
-                                    error::transaction::Failure::DuplicateKey { row: 0 },
-                                ),
-                            ));
-                        }
-                    }
+                }
+            }
+            if change.is_insert() {
+                // A transaction can claim and release the same unique key before commit.
+                // Retry the insertion against the publication we just checked. The write
+                // still arbitrates ownership if a third transaction acquires the key.
+                let current = self.engine.catalog_snapshot(tx).map_err(TabletError::Transaction)?;
+                if self.engine.read(tablet, &current, None)?.get_many(&[change.key()])?.pop().flatten().is_some() {
+                    return Err(TabletError::Transaction(crate::TransactionError::Outcome(
+                        error::transaction::Failure::DuplicateKey { row: 0 },
+                    )));
+                }
+                if observed.is_some() {
+                    observed = Some(current.version());
+                }
+                if start.elapsed() >= timeout {
+                    return Err(TabletError::Transaction(expired));
                 }
             }
         }

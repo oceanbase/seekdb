@@ -130,7 +130,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub fn drop_roles<'a>(&self, session: catalog::Oid, names: &[Option<&'a str>], if_exists: bool, path: catalog::SearchPath<'_>)
         -> error::Result<Vec<&'a str>> {
-        self.catalog.lock_settings(&self.storage)?;
         self.execute_cluster(|catalog| Ok(catalog.drop_roles(self.actor, session, names, if_exists, self.catalog.database_oid(), path)?))
     }
 

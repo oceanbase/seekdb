@@ -1249,3 +1249,56 @@ fn repeatable_read_identity_follows_the_oid_while_role_scan_keeps_its_snapshot()
         "SELECT current_user='next_login',pg_get_userbyid(oid)='next_login' FROM pg_roles WHERE rolname='first_login'").unwrap();
     assert_eq!(observed, query(&mut reader, "SELECT true,true").unwrap());
 }
+
+#[test]
+fn drop_waiting_on_rename_does_not_block_independent_role_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config.clone(), || false, 2);
+    let mut peer = Session::new(instance.main.clone(), config, || false, 3);
+    for sql in ["CREATE ROLE original", "CREATE ROLE grp", "CREATE ROLE mem", "BEGIN",
+        "ALTER ROLE original RENAME TO retained", "CREATE ROLE original"] {
+        query(&mut holder, sql).unwrap();
+    }
+    let identities = "SELECT oid, rolname FROM pg_roles WHERE rolname IN ('original','retained') ORDER BY oid";
+    let expected = query(&mut holder, identities).unwrap();
+    assert_eq!(expected.len(), 2);
+    let job = std::thread::spawn(move || {
+        query(&mut waiter, "SET lock_timeout='10s'").unwrap();
+        query(&mut waiter, "DROP ROLE original")
+    });
+    assert!(wait_for_conflict(&instance, &job));
+    query(&mut peer, "SET lock_timeout='2s'").unwrap();
+    query(&mut peer, "GRANT grp TO mem").unwrap();
+    query(&mut holder, "COMMIT").unwrap();
+    let diag = crate::into_diagnostic(job.join().unwrap().unwrap_err()).unwrap();
+    assert_eq!(diag.state, sql_error::SqlState::INTERNAL_ERROR);
+    assert_eq!(query(&mut peer, identities).unwrap(), expected);
+}
+
+#[test]
+fn repeatable_read_rename_rechecks_a_transient_unique_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    for sql in ["CREATE ROLE first_role", "CREATE ROLE second_role", "BEGIN",
+        "ALTER ROLE first_role RENAME TO transient", "ALTER ROLE transient RENAME TO first_role"] {
+        query(&mut holder, sql).unwrap();
+    }
+    query(&mut waiter, "SET lock_timeout='10s'").unwrap();
+    query(&mut waiter, "SET default_transaction_isolation='repeatable read'").unwrap();
+    query(&mut waiter, "BEGIN").unwrap();
+    let expected = query(&mut waiter, "SELECT oid FROM pg_roles WHERE rolname='second_role'").unwrap();
+    let job = std::thread::spawn(move || {
+        query(&mut waiter, "ALTER ROLE second_role RENAME TO transient")?;
+        query(&mut waiter, "COMMIT")
+    });
+    assert!(wait_for_conflict(&instance, &job));
+    query(&mut holder, "COMMIT").unwrap();
+    job.join().unwrap().unwrap();
+    assert_eq!(query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='transient'").unwrap(), expected);
+}

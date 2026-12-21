@@ -250,6 +250,7 @@ impl Writer<'_> {
                     return Err(Error::MembershipCycle(role.rolname.clone(), member.rolname));
                 }
             }
+            self.pin_role(parent)?;
             self.insert(&Membership {
                 oid: self.oid()?,
                 roleid: parent,
@@ -264,6 +265,13 @@ impl Writer<'_> {
     }
 
     pub(super) fn remove_membership(self, row: &Membership) -> Result<(), Error> {
+        // Concurrent drops of the two endpoints may select the same grant.
+        let key = row_store::key(i64::from(row.oid));
+        match self.tx.lock_row(Membership::DEF.tablet(GLOBAL), &key, self.read.snapshot.version())? {
+            catalog_storage::RowLockResult::Locked => {}
+            catalog_storage::RowLockResult::Deleted => return Err(Error::TupleDeleted),
+            catalog_storage::RowLockResult::Updated => return Err(Error::TupleUpdated),
+        }
         if let Some(edge) = row.grant_dependency() {
             self.remove(&edge)?;
         }
@@ -281,13 +289,22 @@ impl Writer<'_> {
         Ok(())
     }
 
+    fn pin_membership(self, row: &Membership) -> Result<(), Error> {
+        for oid in BTreeSet::from([row.roleid, row.member, row.grantor]) {
+            self.pin_role(oid)?;
+        }
+        Ok(())
+    }
+
     fn save_grants(self, mut old: Grants, new: Grants) -> Result<(), Error> {
         for (key, row) in new {
             if let Some(before) = old.remove(&key) {
                 if before != row {
+                    self.pin_membership(&row)?;
                     self.change(Some(&before), Some(&row))?;
                 }
             } else {
+                self.pin_membership(&row)?;
                 self.insert(&row)?;
                 if let Some(edge) = row.grant_dependency() {
                     self.insert(&edge)?;

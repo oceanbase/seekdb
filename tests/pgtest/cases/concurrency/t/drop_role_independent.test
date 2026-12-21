@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE ROLE first_drop;
+CREATE ROLE second_drop;
+CREATE ROLE grp;
+CREATE ROLE mem;
+--connect peer
+SET lock_timeout='2s';
+--switch default
+BEGIN;
+DROP ROLE first_drop;
+--switch peer
+DROP ROLE second_drop;
+GRANT grp TO mem;
+--switch default
+ROLLBACK;
+SELECT rolname FROM pg_roles WHERE rolname IN ('first_drop','second_drop') ORDER BY rolname;
+DROP ROLE first_drop,grp,mem;
