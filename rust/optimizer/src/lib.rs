@@ -67,7 +67,8 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     // The semi-join path has a single, flat inner scan. Nested and
     // sibling subqueries need independent probes on the current row.
     let probes = query.subqueries.len() > 1
-        || query.subqueries.iter().any(|child| !child.subqueries.is_empty());
+        || query.subqueries.iter().any(|child| !child.subqueries.is_empty())
+            && (lateral || !independent_membership_chain(&query));
     for predicate in &mut query.filter {
         let cast = project_membership_cast(predicate, &mut query.subqueries);
         nested_membership(predicate, probes || cast);
@@ -499,6 +500,33 @@ fn row_limit(limit: &query::Limit) -> Result<RowLimit, Unsupported> {
         count: limit.count.as_ref().map(integer).transpose()?,
         offset: limit.offset.as_ref().map(integer).transpose()?.unwrap_or_default(),
     })
+}
+
+// A standalone positive IN can consume a projected semi-join as a set.
+// Keep probes for correlated, negated and three-valued contexts.
+fn independent_membership_chain(q: &Query<'_>) -> bool {
+    let [middle] = q.subqueries.as_slice() else { return false };
+    let [inner] = middle.subqueries.as_slice() else { return false };
+    let key = |p: &Predicate| match p {
+        Predicate::Compare { left: Expr::Column(query::ColumnRef::Column(v)), operator,
+            right: Expr::Quantified { query, any: true }, .. } =>
+            matches!(query.as_ref(), Expr::Subquery { index: 0, width: 1, .. })
+                && v.column_type.sql_type.is_signed_integer()
+                && operator.operation() == Some(query::Comparison::Eq),
+        _ => false,
+    };
+    q.filter.iter().any(key)
+        && matches!(middle.filter.as_slice(), [p] if key(p))
+        && matches!(middle.projection.as_slice(), [t] if matches!(t.expression, Expr::Column(_)))
+        && matches!(middle.relations.as_slice(), [RangeTableEntry::Table(_)])
+        && middle.grouping.is_none() && middle.having.is_empty() && middle.set.is_none()
+        && middle.limit.is_none() && middle.lock.is_none() && middle.order.is_empty()
+        && !middle.options.distinct && simple_subquery(inner)
+        && matches!(inner.relations.as_slice(), [RangeTableEntry::Table(_)])
+        && matches!(inner.projection.as_slice(), [t] if t.expression.is_immutable()
+            && t.expression.sql_type().is_some_and(|ty| ty.is_signed_integer()))
+        && inner.filter.iter().all(Predicate::is_immutable)
+        && independent_probe(inner, 0) && independent_probe(middle, 0)
 }
 
 // A strict cast is still allowed to return NULL on a non-NULL input.

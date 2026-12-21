@@ -56,6 +56,24 @@ k	p	k	p	?column?	p
 25	5	25	13	25	10
 NULL	NULL	13	13	NULL	NULL
 NULL	NULL	NULL	NULL	13	10
+k	i
+5	0
+5	0
+13	0
+25	0
+k	i
+5	0
+5	0
+13	0
+25	0
+k	i
+13	0
+k	i
+1	0
+2	0
+10	0
+12	0
+19	0
 x	y	label	x	y	label
 2	3	1	0	5	2
 2	3	1	2	7	3

@@ -2767,6 +2767,18 @@ fn generate_input<'sql, C: PlanCatalog>(
                 }
             }
             if allow_semi && methods.partitionwise && parents.is_empty() && !first_row {
+                if methods.nested_loop && methods.merge && catalog.index_scans_enabled()
+                    && catalog.sort_enabled() && predicates.is_empty() {
+                    if let Some(root) = partition_pairs::membership::driver::build(
+                        catalog, &outer, &slots[0], &columns, &mut inner, &test, &spec,
+                    )? {
+                        spec.filter.clear();
+                        spec.order.clear();
+                        let mut plan = lower::project_query(spec, lowering, root, limit)?;
+                        plan.parameter_types.extend(parameters);
+                        return Ok((plan, ColumnOrigins::Relations(origins)));
+                    }
+                }
                 if let Some(root) = partition_pairs::membership::build(catalog, &outer, &slots[0],
                     &inner, &predicates, &test, &spec.filter)? {
                     spec.filter.clear();

@@ -19,6 +19,7 @@ use scalar::PhysicalExprKind as Kind;
 mod chain;
 mod full_chain;
 mod external;
+mod driver;
 mod grouped;
 mod independent;
 mod probe;
@@ -142,6 +143,9 @@ impl Labels {
         r: catalog::Resolver<'_, '_>,
         q: &Query<'_>,
     ) -> Option<Self> {
+        if let Some(ranges)=driver::ranges(q) {
+            return Some(Self{ ranges, using:vec![],targets:vec![],independent:None });
+        }
         let child = if q.relations.len() == 1 || q.relations.len() == 2 && q.subqueries.len() == 1 {
             let [query] = q.subqueries.as_slice() else {
                 return None;
@@ -202,6 +206,9 @@ impl Labels {
         access: &Access<'_>,
         root: &Node,
     ) -> Option<Vec<String>> {
+        if let Some(lines) = driver::render(access, &self.ranges, project(root)) {
+            return Some(lines);
+        }
         if let Some(lines) = ordered_key::render(access, &self.ranges, project(root)) {
             return Some(lines);
         }
@@ -531,6 +538,8 @@ fn predicate(
             let args = inputs.iter().map(|arg| predicate(arg, term)).collect::<Option<Vec<_>>>()?;
             Some(format!("COALESCE({})", args.join(", ")))
         }
+        Kind::NativeCompare(op,_,a,b) =>
+            Some(format!("({} {} {})", predicate(a,term)?,op.symbol(),predicate(b,term)?)),
         Kind::Or(args) | Kind::And(args) => {
             let op = if matches!(expr.kind(), Kind::Or(_)) {
                 " OR "

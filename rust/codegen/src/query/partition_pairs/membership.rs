@@ -20,6 +20,8 @@ use executor::plan::{PrimaryKeySelection, PrimaryScan, ScanAccess, SubqueryTest}
 use scalar::PhysicalExpr;
 use std::sync::Arc;
 
+pub(in super::super) mod driver;
+
 fn filtered<T, I>(table: T, predicates: &[Arc<PhysicalExpr>]) -> Node<T, I> {
     let scan = outer_node(Inner::Table(table));
     if predicates.is_empty() {
@@ -51,6 +53,11 @@ pub(in super::super) fn build<C: PlanCatalog>(
     let Inner::Table(right) = &inner.source else {
         return Ok(None);
     };
+    if let optimizer::SubqueryTest::Quantified { left: lhs, right: rhs @ Expr::Call { .. }, operator, any:true } = test {
+        if access::key_comparison(*operator) == Some(query::Comparison::Eq) {
+            return computed::semi::build(catalog, left, slots, inner, conditions, [lhs, rhs], filters);
+        }
+    }
     let local = |p: &Predicate| product::local_filter(p) == Some(0);
     if !filters.iter().all(local) {
         return Ok(None);

@@ -20,6 +20,7 @@ use scalar::PhysicalExpr;
 use std::sync::Arc;
 
 pub(in super::super) mod chain;
+pub(super) mod semi;
 
 pub(in super::super) struct Request {
     keys: [Expr; 2],
@@ -188,26 +189,82 @@ impl Request {
         for [(left, n), (right, m)] in pairs {
             let n = Path::filtered_rows(catalog, &left, &self.filters[0], n)?;
             let m = Path::filtered_rows(catalog, &right, &self.filters[1], m)?;
-            let join = Node::Join {
-                outer: Box::new(keyed(left, x, &left_key, &filters[0])),
-                inner: Inner::Query(Box::new(PhysicalPlan {
-                    root: keyed(right, y, &right_key, &filters[1]),
-                    output: layout.clone(),
-                })),
-                method: JoinMethod::HashPairs {
-                    keys: vec![(InputSlot(x), InputSlot(y))],
-                    build_left: n < m,
-                    widths: (x + 1, y + 1),
-                },
-                condition: JoinCondition {
-                    reuse: InnerReuse::Scan,
-                    on_probes: vec![],
-                    lateral: false,
-                    parent_width: 0,
-                    predicates: vec![],
-                    output: JoinOutput::Matches,
-                    left_nulls: None,
-                },
+            // A single estimated probe can avoid hashing an entire leaf.
+            // Keep the private keys in the same positions as the hash path.
+            let probe = if n.round() == 1.
+                && m > 1.
+                && filters[1].is_empty()
+                && left_key.input_slot().is_some()
+                && catalog.join_methods().nested_loop
+                && catalog.index_scans_enabled()
+            {
+                catalog
+                    .parameter_index(&right, b)?
+                    .filter(|(_, pos)| *pos == 0)
+            } else {
+                None
+            };
+            let outer = Box::new(keyed(left, x, &left_key, &filters[0]));
+            let join = if let Some((index, _)) = probe {
+                let Some(expr) =
+                    super::super::lateral_join::remap(&right_key, &|i| Some(x + 1 + i))
+                else {
+                    return Ok(());
+                };
+                let mut items = (0..x + 1 + y)
+                    .map(|i| Item::Forward(InputSlot(i)))
+                    .collect::<Vec<_>>();
+                items.push(Item::Compute {
+                    result_type: expr.result_type().clone(),
+                    expr,
+                });
+                let lookup = Node::IndexNestedLoopJoin(executor::plan::IndexNestedLoopJoin {
+                    outer,
+                    inner: executor::plan::IndexProbe {
+                        table: right,
+                        index,
+                    },
+                    outer_slot: InputSlot(x),
+                    suffix: None,
+                    condition: JoinCondition {
+                        reuse: InnerReuse::Scan,
+                        on_probes: vec![],
+                        lateral: false,
+                        parent_width: 0,
+                        predicates: vec![],
+                        output: JoinOutput::Matches,
+                        left_nulls: None,
+                    },
+                });
+                Node::Projection {
+                    input: Box::new(lookup),
+                    expressions: Projection::Expressions {
+                        items,
+                        memo_slots: 0,
+                    },
+                }
+            } else {
+                Node::Join {
+                    outer,
+                    inner: Inner::Query(Box::new(PhysicalPlan {
+                        root: keyed(right, y, &right_key, &filters[1]),
+                        output: layout.clone(),
+                    })),
+                    method: JoinMethod::HashPairs {
+                        keys: vec![(InputSlot(x), InputSlot(y))],
+                        build_left: n < m,
+                        widths: (x + 1, y + 1),
+                    },
+                    condition: JoinCondition {
+                        reuse: InnerReuse::Scan,
+                        on_probes: vec![],
+                        lateral: false,
+                        parent_width: 0,
+                        predicates: vec![],
+                        output: JoinOutput::Matches,
+                        left_nulls: None,
+                    },
+                }
             };
             children.push(Node::Projection {
                 input: Box::new(join),
