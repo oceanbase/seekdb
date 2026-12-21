@@ -874,6 +874,9 @@ impl Writer<'_> {
             object_id: oid,
             ..
         } = object;
+        if classid == DefaultAcl::DEF.oid {
+            self.lock_acl_row(&self.read.require::<DefaultAcl>(oid)?)?;
+        }
         for dep in self.read.outgoing(object)? {
             self.remove(&dep)?;
         }

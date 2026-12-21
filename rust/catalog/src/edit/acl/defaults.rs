@@ -200,6 +200,7 @@ impl Writer<'_> {
         if old == Some(&next) {
             return Ok(());
         }
+        if let Some(row) = old { self.lock_acl_row(row)?; }
         self.change_owned(old, Some(&next))?;
         self.sync_acl_roles(old.unwrap_or(&next), &acl)?;
         if old.is_none() && namespace != Oid::INVALID {

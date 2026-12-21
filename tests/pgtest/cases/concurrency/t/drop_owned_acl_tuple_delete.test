@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE ROLE a1;
+CREATE ROLE b1;
+CREATE TABLE owned(i int);
+ALTER TABLE owned OWNER TO a1;
+ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO a1;
+--source include/ddl_sessions.inc
+BEGIN;
+ALTER DEFAULT PRIVILEGES REVOKE SELECT ON TABLES FROM a1;
+--switch waiter
+--send
+DROP OWNED BY a1;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--error XX000
+--reap
+--switch default
+CREATE TABLE probe(i int);
+SELECT relowner::regrole AS retained FROM pg_class WHERE relname='owned';
+SELECT has_table_privilege('a1','probe','SELECT'),has_table_privilege('b1','probe','SELECT');
+DROP TABLE owned,probe;
+DROP OWNED BY a1,b1;
+DROP ROLE a1,b1;

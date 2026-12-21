@@ -544,6 +544,18 @@ impl Writer<'_> {
             class.acl().is_some(), acl)
     }
 
+    // Lock the tuple selected by the catalog scan. As in CatalogTupleUpdate,
+    // a concurrent update/delete of that version is reported to the caller.
+    pub(super) fn lock_acl_row<T: Record<Key = Oid>>(self, row: &T) -> Result<(), Error> {
+        use catalog_storage::RowLockResult;
+        let key = row_store::key(i64::from(row.key()));
+        match self.tx.lock_row(T::DEF.tablet(self.read.db), &key, self.read.snapshot.version())? {
+            RowLockResult::Locked => Ok(()),
+            RowLockResult::Updated => Err(Error::TupleUpdated),
+            RowLockResult::Deleted => Err(Error::TupleDeleted),
+        }
+    }
+
     fn sync_grant_edges(
         self, db: DatabaseId, object: ObjectAddress, had_acl: bool, acl: &Acl,
     ) -> Result<(), Error> {

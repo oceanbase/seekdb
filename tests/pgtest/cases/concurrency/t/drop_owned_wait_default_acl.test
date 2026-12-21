@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE ROLE own_r;
+CREATE ROLE cfg;
+CREATE TABLE dep(i int);
+ALTER TABLE dep OWNER TO own_r;
+--source include/ddl_sessions.inc
+SET lock_timeout='3s';
+BEGIN;
+LOCK TABLE dep IN ACCESS EXCLUSIVE MODE;
+--switch waiter
+--send
+DROP OWNED BY own_r;
+--source include/wait_for_ddl_lock.inc
+ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO cfg;
+ROLLBACK;
+--switch waiter
+--reap
+--switch default
+SELECT count(*) AS remaining FROM pg_class WHERE relname='dep';
+DROP ROLE cfg,own_r;

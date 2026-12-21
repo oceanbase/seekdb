@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE ROLE grp;
+CREATE ROLE manager;
+CREATE ROLE mem;
+GRANT grp TO manager WITH ADMIN OPTION;
+--source include/ddl_sessions.inc
+BEGIN;
+REVOKE ADMIN OPTION FOR grp FROM manager;
+--switch waiter
+--send
+GRANT grp TO mem GRANTED BY manager;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SELECT grantor::regrole AS recorded FROM pg_auth_members WHERE roleid='grp'::regrole AND member='mem'::regrole;
+DROP ROLE grp,mem,manager;

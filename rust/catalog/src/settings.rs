@@ -62,16 +62,6 @@ impl DatabaseCatalog<'_> {
         self.lock_relation(tx, DbRoleSetting::DEF.oid, mode, false)
     }
 
-    // Database and default ACLs have no individual object lock. Only
-    // their writers need serialization, scoped to the relevant catalog.
-    pub fn lock_database_acls(&self, tx: &dyn catalog_storage::Edit) -> Result<()> {
-        self.lock_relation(tx, Database::DEF.oid, catalog_storage::ObjectLockMode::ShareRowExclusive, false)
-    }
-
-    pub fn lock_default_acls(&self, tx: &dyn catalog_storage::Edit) -> Result<()> {
-        self.lock_relation(tx, DefaultAcl::DEF.oid, catalog_storage::ObjectLockMode::ShareRowExclusive, false)
-    }
-
     pub fn login_defaults(&self, snapshot: &dyn catalog_storage::View, user: &str) -> Result<LoginDefaults> {
         let read = self.local(snapshot);
         let db = Oid(self.db.0);

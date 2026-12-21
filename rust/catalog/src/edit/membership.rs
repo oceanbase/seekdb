@@ -217,12 +217,14 @@ impl Writer<'_> {
     // extensions. Otherwise two grants to different targets can close a cycle
     // without either transaction seeing the other. Share conflicts with
     // ShareUpdateExclusive, but independent subtrees can still be edited.
-    fn lock_memberships(self, targets: &BTreeSet<Oid>, recipients: BTreeSet<Oid>) -> Result<(), Error> {
+    fn lock_memberships(self, targets: &BTreeSet<Oid>, recipients: BTreeSet<Oid>,
+        mut acquire: impl FnMut(Oid, catalog_storage::ObjectLockMode) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         use catalog_storage::ObjectLockMode::{Share, ShareUpdateExclusive};
         let mut frontier = recipients;
         let mut locked = BTreeSet::new();
         for &id in targets.union(&frontier) {
-            self.lock_role_object(id, if targets.contains(&id) { ShareUpdateExclusive } else { Share })?;
+            acquire(id, if targets.contains(&id) { ShareUpdateExclusive } else { Share })?;
             locked.insert(id);
         }
         while !frontier.is_empty() {
@@ -239,7 +241,7 @@ impl Writer<'_> {
                 }
             }
             for &id in &next {
-                self.lock_role_object(id, Share)?;
+                acquire(id, Share)?;
             }
             frontier = next;
         }
@@ -277,7 +279,7 @@ impl Writer<'_> {
             return self.save_grants(Grants::new(), rows);
         }
         let recipients = rows.values().map(|row| row.member).collect();
-        self.lock_memberships(&parents, recipients)?;
+        self.lock_memberships(&parents, recipients, |id, mode| self.lock_role_object(id, mode))?;
         let snapshot = self.tx.view()?;
         let read = ClusterCatalog.shared(snapshot.as_ref());
         // A new cycle must run from a parent back to an initial member.
@@ -423,9 +425,14 @@ impl Reader<'_> {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("membership changed during role lock acquisition")]
+struct RetryRoleLocks;
+
 impl ClusterEdit<'_> {
     fn lock_grant_target(
         &self,
+        storage: &impl catalog_storage::SchemaChange,
         read: Reader<'_>,
         target: Oid,
         grantor: Oid,
@@ -444,33 +451,58 @@ impl ClusterEdit<'_> {
             }
         }
         let writer = self.shared();
-        writer.lock_memberships(&BTreeSet::from([target]), guarded.clone())?;
+        // Only the first acquisition may sleep. On contention unwind this
+        // attempt, then wait for that exact OID with no new guard held.
+        let mut first = (target, catalog_storage::ObjectLockMode::ShareUpdateExclusive);
         loop {
-            let snapshot = self.tx.view()?;
-            let read = self.catalog.shared(snapshot.as_ref());
-            let old: Grants = read.children::<Membership>(Oid(2694), target)?
-                .into_iter()
-                .map(|row| ((row.member, row.grantor), row))
-                .collect();
-            // A concurrent REVOKE can turn an option change into an insert.
-            // Protect those additional paths, then refresh after any wait.
-            let mut added = BTreeSet::new();
-            if granting {
-                for &(_, member) in members {
-                    if !old.contains_key(&(member, grantor)) && guarded.insert(member) {
-                        added.insert(member);
+            // Roll back only this target's locks before retrying. Earlier
+            // targets and the OIDs selected by GrantRole stay bound.
+            let attempt = storage.with_savepoint(|| {
+                let mut blocked = None;
+                writer.lock_role_object(first.0, first.1)?;
+                let locks = writer.lock_memberships(&BTreeSet::from([target]), guarded.clone(), |id, mode| {
+                    let lock = catalog_storage::LockObject {
+                        kind: catalog_storage::ObjectLockKind::Role, id: GLOBAL.lock_key(id)?,
+                    };
+                    match storage.lock(lock, mode, true) {
+                        Err(e) if e.find::<error::transaction::Failure>() == Some(&error::transaction::Failure::Conflict) => {
+                            blocked = Some((id, mode));
+                            Err(e.into())
+                        }
+                        r => Ok(r?),
+                    }
+                });
+                if let Some(next) = blocked {
+                    first = next;
+                    return Err(RetryRoleLocks.into());
+                }
+                locks?;
+                let snapshot = self.tx.view()?;
+                let old: Grants = self.catalog.shared(snapshot.as_ref())
+                    .children::<Membership>(Oid(2694), target)?.into_iter()
+                    .map(|row| ((row.member, row.grantor), row)).collect();
+                if granting {
+                    let count = guarded.len();
+                    guarded.extend(members.iter().filter_map(|&(_, member)|
+                        (!old.contains_key(&(member, grantor))).then_some(member)));
+                    if guarded.len() != count {
+                        return Err(RetryRoleLocks.into());
                     }
                 }
+                Ok((snapshot, old))
+            });
+            match attempt {
+                Err(e) if e.is::<RetryRoleLocks>() => continue,
+                result => return result.map_err(Error::from),
             }
-            if added.is_empty() {
-                return Ok((snapshot, old));
-            }
-            writer.lock_memberships(&BTreeSet::new(), added)?;
         }
     }
+}
 
+impl ClusterCatalog {
     pub fn change_memberships(
         &self,
+        storage: &impl catalog_storage::SchemaChange,
         actor: Oid,
         roles: &[&str],
         members: &[&str],
@@ -478,7 +510,9 @@ impl ClusterEdit<'_> {
         explicit: Option<&str>,
         group: bool,
     ) -> Result<Vec<MembershipNotice>, Error> {
-        let writer = self.shared();
+        let initial = storage.view()?;
+        let edit = self.edit(storage, initial.as_ref());
+        let writer = edit.shared();
         let read = writer.read;
         let mut notices = Vec::new();
         let mut targets = BTreeSet::new();
@@ -490,16 +524,16 @@ impl ClusterEdit<'_> {
             .map(|&name| Ok((name, read.role_id(name)?)))
             .collect::<Result<Vec<_>, Error>>()?;
         for &name in roles {
-            let snapshot = self.tx.view()?;
-            let read = self.catalog.shared(snapshot.as_ref());
+            let snapshot = storage.view()?;
+            let read = self.shared(snapshot.as_ref());
             let role = read.require::<Role>(read.role_id(name)?)?;
             if !targets.insert(role.oid) {
                 continue;
             }
             let granting = matches!(change, MembershipChange::Grant(_));
             let grantor = read.grantor(actor, &role, explicit, granting, group)?;
-            let (snapshot, old) = self.lock_grant_target(read, role.oid, grantor, &members, granting)?;
-            let current = self.catalog.edit(self.tx, snapshot.as_ref());
+            let (snapshot, old) = edit.lock_grant_target(storage, read, role.oid, grantor, &members, granting)?;
+            let current = self.edit(storage, snapshot.as_ref());
             let writer = current.shared();
             let read = writer.read;
             let role = read.get::<Role>(role.oid)?.ok_or(Error::RoleNotFound)?;
@@ -507,11 +541,6 @@ impl ClusterEdit<'_> {
                 if read.get::<Role>(id)?.is_none() {
                     return Err(Error::MissingMember("role", name.into()));
                 }
-            }
-            // A concurrent REVOKE may have withdrawn the selected
-            // administrator's authority while this command waited.
-            if actor != SUPERUSER {
-                read.grantor(actor, &role, Some(grantor), granting, group)?;
             }
             let by = read.get::<Role>(grantor)?.ok_or(Error::RoleNotFound)?.rolname;
             let mut rows = old.clone();

@@ -142,8 +142,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     pub fn drop_owned(
         &self, roles: &[&str], behavior: catalog::DropBehavior, path: catalog::SearchPath<'_>,
     ) -> error::Result<Vec<String>> {
-        self.catalog.lock_database_acls(&self.storage)?;
-        self.catalog.lock_default_acls(&self.storage)?;
         self.execute(|catalog| {
             let roots = catalog.prepare_drop_owned(roles)?;
             // A CASCADE may remove a relation whose ACL was just rewritten.
@@ -190,10 +188,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self, kind: catalog::AclKind, names: &[&str], grantees: &[&str],
         modes: Option<sql_types::postgres::acl::Privileges>, change: catalog::PrivilegeChange,
     ) -> error::Result<()> {
-        if matches!(kind, catalog::AclKind::Database) {
-            self.pin_role_references(grantees.iter().copied())?;
-            self.catalog.lock_database_acls(&self.storage)?;
-        }
         self.execute(|catalog| Ok(catalog.change_scope_privileges(kind, names, grantees, modes, change)?))
     }
 
@@ -201,8 +195,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self, owners: &[&str], schemas: &[&str], kind: catalog::AclKind, grantees: &[&str],
         modes: Option<sql_types::postgres::acl::Privileges>, change: catalog::PrivilegeChange,
     ) -> error::Result<()> {
-        self.pin_role_references(owners.iter().chain(grantees).copied())?;
-        self.catalog.lock_default_acls(&self.storage)?;
         self.execute(|catalog| Ok(catalog.alter_default_privileges(owners, schemas, kind, grantees, modes, change)?))
     }
 
@@ -210,8 +202,8 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self, roles: &[&str], members: &[&str], change: catalog::MembershipChange,
         grantor: Option<&str>, group: bool,
     ) -> error::Result<Vec<catalog::MembershipNotice>> {
-        self.execute_cluster(|catalog| Ok(catalog.change_memberships(
-            self.actor, roles, members, change, grantor, group,
+        self.storage.with_savepoint(|| Ok(catalog::ClusterCatalog.change_memberships(
+            &self.storage, self.actor, roles, members, change, grantor, group,
         )?))
     }
 
@@ -235,7 +227,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub fn drop_database(&self, name: &str) -> error::Result<()> {
         self.catalog.lock_settings(&self.storage, catalog_storage::ObjectLockMode::ShareRowExclusive)?;
-        self.catalog.lock_database_acls(&self.storage)?;
         self.execute_cluster(|catalog| {
             let drop = catalog.prepare_drop_database(name)?;
             self.retire(drop.tablets())?;
