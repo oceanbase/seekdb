@@ -92,7 +92,9 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         else {
             return Ok(None);
         };
-        defer_host_group_checks(&branch, frame.deferred_child_checks);
+        if !context.catalog_types {
+            defer_host_group_checks(&branch, frame.deferred_child_checks);
+        }
         let pull_up = union
             && branch.order.is_empty()
             && branch.limit.is_none()
@@ -175,13 +177,8 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
             SetOperator::Except => "EXCEPT",
             _ => "UNION",
         };
-        // A parent cast must not change which child rows compare equal.
-        // DISTINCT has already resolved unknown output literals to text.
-        let mut projected = branches.iter().map(|branch| {
-            let child = &branch.query;
-            (child.set.is_some() || child.options.distinct)
-                .then(|| set_references(&child.projection)).transpose()
-        }).collect::<error::Result<Vec<_>>>()?;
+        let mut projected = branches.iter().map(|branch| set_references(&branch.query))
+            .collect::<error::Result<Vec<_>>>()?;
         for (index, column) in projection.iter_mut().enumerate() {
             let ty = if values {
                 crate::overload::common(
@@ -189,14 +186,12 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
                 )?
             } else {
                 let expressions = branches.iter_mut().zip(&mut projected).map(|(branch, outputs)| {
-                    match outputs {
-                        Some(outputs) => &mut outputs[index],
-                        None => &mut branch.query.projection[index].expression,
-                    }
+                    outputs.get_mut(index).and_then(Option::as_mut)
+                        .unwrap_or(&mut branch.query.projection[index].expression)
                 });
                 let ty = crate::overload::common(builtins, expressions, construct)?;
                 for (branch, outputs) in branches.iter_mut().zip(&projected) {
-                    if outputs.is_none() {
+                    if outputs.get(index).is_none_or(Option::is_none) {
                         branch.query.projection[index].sql_type = Some(ty.sql_type.clone());
                     }
                 }
@@ -206,8 +201,8 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
             column.expression = set_output(index, Some((ty.sql_type, ColumnWidth::Default)), ty.nullable);
         }
         for (branch, outputs) in branches.iter_mut().zip(projected) {
-            if let Some(outputs) = outputs.filter(|row| row.iter().any(|expr| !matches!(expr, Expr::Column(_)))) {
-                project_set_result(&mut branch.query, outputs);
+            if outputs.iter().flatten().any(|expr| !matches!(expr, Expr::Column(_))) {
+                project_set_result(&mut branch.query, outputs)?;
                 branch.pull_up = false;
             }
         }
@@ -241,24 +236,43 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     }))
 }
 
-fn set_references(columns: &[TargetEntry<'_>]) -> error::Result<Vec<Expr>> {
-    use query::{ColumnIdentity, ColumnRef, OutputOrdinal, RelationIndex, Var};
-    columns.iter().enumerate().map(|(index, column)| {
-        let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
-        Ok(Expr::Column(ColumnRef::Column(Var {
-            relation: RelationIndex(0),
-            identity: ColumnIdentity::Output(OutputOrdinal(index)),
-            column_type: sql_types::ColumnDesc::new(ty, column.expression.nullable()),
-            width: column.expression.width(),
-            generated: false,
-        })))
+// Preserve the types used by the child for grouping, ordering and duplicate
+// removal. Only unreferenced unknown literals can take the parent's type.
+fn set_references(query: &Query<'_>) -> error::Result<Vec<Option<Expr>>> {
+    let all = query.set.is_some() || query.options.distinct;
+    let groups = query.grouping.as_ref().map_or(&[][..], |group| group.keys.as_slice());
+    if !all && groups.is_empty() && query.order.is_empty() {
+        return Ok(Vec::new());
+    }
+    query.projection.iter().enumerate().map(|(slot, column)| {
+        let key = all || query.order.iter().chain(groups).any(|key| match &key.expression {
+            Expr::OutputRef { index, .. } => index.0 == slot,
+            expression => expression.is_immutable() && *expression == column.expression,
+        });
+        key.then(|| set_reference(slot, column)).transpose()
     }).collect()
 }
 
-fn project_set_result(query: &mut Query<'_>, outputs: Vec<Expr>) {
+fn set_reference(slot: usize, column: &TargetEntry<'_>) -> error::Result<Expr> {
+    use query::{ColumnIdentity, ColumnRef, OutputOrdinal, RelationIndex, Var};
+    let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
+    Ok(Expr::Column(ColumnRef::Column(Var {
+        relation: RelationIndex(0),
+        identity: ColumnIdentity::Output(OutputOrdinal(slot)),
+        column_type: sql_types::ColumnDesc::new(ty, column.expression.nullable()),
+        width: column.expression.width(),
+        generated: false,
+    })))
+}
+
+fn project_set_result(query: &mut Query<'_>, outputs: Vec<Option<Expr>>) -> error::Result<()> {
     use query::{RangeTableEntry, RelationIndex, Source, SourceId};
     let mut projection = Vec::with_capacity(outputs.len());
-    for (target, expression) in query.projection.iter().zip(outputs) {
+    for (slot, (target, output)) in query.projection.iter().zip(outputs).enumerate() {
+        let expression = match output {
+            Some(reference) => reference,
+            None => set_reference(slot, target)?,
+        };
         projection.push(TargetEntry {
             sql_type: expression.sql_type(),
             expression,
@@ -301,6 +315,7 @@ fn project_set_result(query: &mut Query<'_>, outputs: Vec<Expr>) {
         hybrid_search: false,
         lateral: false,
     });
+    Ok(())
 }
 
 pub(crate) fn finish_set<'sql, C: BindingCatalog>(
