@@ -1057,6 +1057,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
             plan_case_constants(&item.expression)?;
         }
     }
+    let reject = prune::empty_filter(&bound);
     let requires_transaction = bound.requires_transaction();
     let locks_rows = bound.locks_rows();
     let mut storage = StorageCatalog { resolver, scans, catalog: &mut catalog, tables, index_scan, joins };
@@ -1082,7 +1083,14 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     for source in unused_sources.into_iter().chain(discarded) {
         storage.take_handle(&source)?;
     }
-    let (physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
+    let (mut physical, origins) = codegen::generate(logical, &mut storage, parallel)?;
+    if reject {
+        physical.plan.root = executor::plan::PhysicalNode::Filter {
+            input:Box::new(executor::plan::PhysicalNode::OneRow),
+            predicates:vec![scalar::PhysicalExpr::constant(scalar::ScalarValue::boolean(false),
+                sql_types::Oid::BOOL.sql_type())],
+        };
+    }
     if !storage.tables.is_empty() { return Err(sql_error::unsupported()); }
     let mut plan = make_plan(physical, origins)?;
     plan.retained_ctes = init_plans;

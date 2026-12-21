@@ -25,6 +25,7 @@ mod movable;
 mod lookup_order;
 mod multiplicity;
 mod reduce;
+pub use reduce::contradiction;
 mod retained_group;
 mod set_cost;
 mod ordered_union;

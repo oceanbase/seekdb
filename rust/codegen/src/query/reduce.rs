@@ -810,46 +810,73 @@ pub(super) fn discard_empty_join<T, I>(root: &mut executor::plan::PhysicalNode<T
     }
 }
 
-/// A contradiction empties an inner join. A left join propagates that
-/// proof only from its preserved input. Keep the proof local to scans
-/// and joins, without crossing aggregates, subqueries, or row locks.
-pub(super) fn impossible_branch(node: &LogicalPlan<'_>) -> bool {
+/// Conflicting integer equalities cannot both be true for the same
+/// immutable expression, including when that expression evaluates to NULL.
+pub fn contradiction(tests: &[Predicate]) -> bool {
+    if !tests.iter().all(Predicate::is_immutable) {
+        return false;
+    }
     fn equality(p: &Predicate) -> Option<(&Expr, i64)> {
-        let Predicate::Compare { operator, left, right, .. } = p else {
+        let Predicate::Compare {
+            operator,
+            left,
+            right,
+            ..
+        } = p
+        else {
             return None;
         };
         if access::key_comparison(*operator) != Some(query::Comparison::Eq) {
             return None;
         }
         let (expr, value) = match (left, right) {
-            (e, Expr::SignedInteger { value, .. }) | (Expr::SignedInteger { value, .. }, e) => (e, *value),
+            (e, Expr::SignedInteger { value, .. }) | (Expr::SignedInteger { value, .. }, e) => {
+                (e, *value)
+            }
             _ => return None,
         };
-        expr.sql_type()?.is_signed_integer().then_some((expr, value))
+        expr.sql_type()?
+            .is_signed_integer()
+            .then_some((expr, value))
     }
 
-    fn contradiction(tests: &[Predicate]) -> bool {
-        if tests.iter().any(|p| matches!(p, Predicate::Truth(Expr::Boolean(false)))) {
+    if tests
+        .iter()
+        .any(|p| matches!(p, Predicate::Truth(Expr::Boolean(false))))
+    {
+        return true;
+    }
+    // Bound the pair comparison work for long conjunctions.
+    let mut equalities = Vec::new();
+    for (expr, value) in tests.iter().filter_map(equality).take(64) {
+        if equalities
+            .iter()
+            .any(|&(prev, n)| n != value && prev == expr)
+        {
             return true;
         }
-        // Bound the pair comparison work for long conjunctions.
-        let mut equalities = Vec::new();
-        for (expr, value) in tests.iter().filter_map(equality).take(64) {
-            if equalities.iter().any(|&(prev, n)| n != value && prev == expr) {
-                return true;
-            }
-            equalities.push((expr, value));
-        }
-        false
+        equalities.push((expr, value));
     }
+    false
+}
 
+/// A contradiction empties an inner join. A left join propagates that
+/// proof only from its preserved input. Keep the proof local to scans
+/// and joins, without crossing aggregates, subqueries, or row locks.
+pub(super) fn impossible_branch(node: &LogicalPlan<'_>) -> bool {
     fn empty(node: &LogicalPlan<'_>) -> Option<bool> {
         match node {
-            LogicalPlan::Scan {lock:None,..} => Some(false),
-            LogicalPlan::Join {left,right,kind,conditions,on_probes,lock:None}
-                if on_probes.is_empty() && conditions.iter().all(Predicate::is_immutable) => {
-                let a=empty(left)?;
-                let b=empty(right)?;
+            LogicalPlan::Scan { lock: None, .. } => Some(false),
+            LogicalPlan::Join {
+                left,
+                right,
+                kind,
+                conditions,
+                on_probes,
+                lock: None,
+            } if on_probes.is_empty() && conditions.iter().all(Predicate::is_immutable) => {
+                let a = empty(left)?;
+                let b = empty(right)?;
                 match kind {
                     JoinKind::Inner => Some(a || b || contradiction(conditions)),
                     JoinKind::Left => Some(a),
@@ -858,7 +885,7 @@ pub(super) fn impossible_branch(node: &LogicalPlan<'_>) -> bool {
                     _ => None,
                 }
             }
-            _=>None,
+            _ => None,
         }
     }
     empty(node) == Some(true)

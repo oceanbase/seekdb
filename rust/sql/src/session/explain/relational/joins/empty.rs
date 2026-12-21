@@ -93,7 +93,10 @@ impl Labels {
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
-        if q.relations.len() < 2 || !simple(q) || !q.sources.roots.iter().any(|id| rejects(q, *id))
+        let conflict = q.filter.len() >= 2 && codegen::contradiction(&q.filter);
+        if !simple(q)
+            || !conflict
+                && (q.relations.len() < 2 || !q.sources.roots.iter().any(|id| rejects(q, *id)))
         {
             return None;
         }
@@ -146,7 +149,12 @@ impl Labels {
         if let Some(output) = self.output {
             lines.push(format!("  Output: {output}"));
         }
-        lines.push(format!("  Replaces: Join on {}", self.names.join(", ")));
+        let kind = if self.names.len() == 1 {
+            "Scan"
+        } else {
+            "Join"
+        };
+        lines.push(format!("  Replaces: {kind} on {}", self.names.join(", ")));
         lines.push("  One-Time Filter: false".into());
         Some(lines)
     }

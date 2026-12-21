@@ -124,7 +124,7 @@ fn projected_key(
             covered(i).then_some(v.catalog_id()?.0)
         })
         .collect::<Vec<_>>();
-    Ok(!ids.is_empty() && resolver.grouping_key(t.id, t.only, &ids)?.is_some())
+    Ok(!ids.is_empty() && resolver.strict_join_key(t.id, t.only, &ids)?)
 }
 
 // A complete unique key must be bound by earlier relations. Additional
@@ -181,7 +181,7 @@ fn unique(
                             _ => None,
                         })
                         .collect::<Vec<_>>();
-                    Ok(!ids.is_empty() && resolver.grouping_key(t.id, t.only, &ids)?.is_some())
+                    Ok(!ids.is_empty() && resolver.strict_join_key(t.id, t.only, &ids)?)
                 }
                 RangeTableEntry::Derived { query, .. } => projected_key(resolver, query, &keys),
                 _ => Ok(false),
@@ -236,6 +236,9 @@ pub(super) fn suffix<'s>(
         || !q.relations.iter().all(plain)
     {
         return Ok(());
+    }
+    if q.relations.len() > 2 && q.relations.iter().all(plain_table) {
+        interior(resolver, q, discarded)?;
     }
     let mut needed = 0;
     for p in &q.projection {
@@ -400,6 +403,148 @@ fn forward_alias<'s>(
     }
     for (sub, expr) in q.subqueries.iter_mut().zip(probes) {
         sub.projection[0].expression = expr;
+    }
+    Ok(())
+}
+
+pub(super) fn empty_filter(q: &Query<'_>) -> bool {
+    q.filter.len() >= 2
+        && q.grouping.is_none()
+        && q.having.is_empty()
+        && !q.relations.is_empty()
+        && q.relations.iter().all(plain_table)
+        && !q.locks_rows()
+        && q.set.is_none()
+        && q.limit.is_none()
+        && q.order.is_empty()
+        && !q.options.distinct
+        && q.subqueries.is_empty()
+        && q.common_tables.is_empty()
+        && q.projection
+            .iter()
+            .all(|p| !p.expression.contains_aggregate() && !p.expression.contains_window())
+        && codegen::contradiction(&q.filter)
+}
+
+// An unused LEFT join can also occur before a later join. Unlike
+// suffix removal, deleting it closes a gap in every following range
+// number. Check all surviving expressions before changing any of them.
+fn interior<'s>(
+    resolver: catalog::Resolver<'_, '_>,
+    q: &mut Query<'s>,
+    discarded: &mut Vec<RelationRef<'s>>,
+) -> error::Result<()> {
+    fn independent(e: &Expr, index: usize) -> bool {
+        match e {
+            Expr::Column(ColumnRef::Column(v)) => v.relation.0 != index,
+            Expr::MatchAgainst { .. }
+            | Expr::ElasticMatch { .. }
+            | Expr::Column(_)
+            | Expr::OuterColumn { .. }
+            | Expr::Subquery { .. }
+            | Expr::Window(_)
+            | Expr::Aggregate(_) => false,
+            _ => !e.any_child(|child| !independent(child, index)),
+        }
+    }
+    fn shift(e: &mut Expr, index: usize) {
+        if let Expr::Column(ColumnRef::Column(v)) = e {
+            if v.relation.0 > index {
+                v.relation.0 -= 1;
+            }
+        } else {
+            e.for_each_child_mut(|child| shift(child, index));
+        }
+    }
+    if q.sources.roots.len() != 1
+        || q.sources.nodes.iter().any(|(_, node)| {
+            matches!(node,
+        Source::Join{keys,using_alias,..} if !keys.is_empty() || using_alias.is_some())
+        })
+    {
+        return Ok(());
+    }
+    for pos in (0..q.sources.nodes.len()).rev() {
+        let Some(&(
+            id,
+            Source::Join {
+                kind: JoinKind::Left,
+                left,
+                right,
+                ref conditions,
+                ..
+            },
+        )) = q.sources.nodes.get(pos)
+        else {
+            continue;
+        };
+        let Some(Source::Table(i)) = q.sources.get(right) else {
+            continue;
+        };
+        let index = i.0;
+        if index + 1 >= q.relations.len() || id == q.sources.roots[0] {
+            continue;
+        }
+        let safe = |p: &Predicate| !p.any_child(|e| !independent(e, index));
+        if !q
+            .projection
+            .iter()
+            .all(|p| independent(&p.expression, index))
+            || !q.order.iter().all(|k| independent(&k.expression, index))
+            || !q.filter.iter().all(safe)
+            || !q.sources.nodes.iter().all(|(other, node)| {
+                *other == id
+                    || match node {
+                        Source::Join { conditions, .. } => conditions.iter().all(safe),
+                        _ => true,
+                    }
+            })
+        {
+            continue;
+        }
+        let mut end = index + 1;
+        if !unique(resolver, q, right, conditions, &mut Vec::new(), &mut end)? {
+            continue;
+        }
+        let RangeTableEntry::Table(t) = q.relations.remove(index) else {
+            unreachable!()
+        };
+        discarded.push(t);
+        q.sources.nodes.retain(|(n, _)| *n != id && *n != right);
+        for (_, node) in &mut q.sources.nodes {
+            match node {
+                Source::Table(i) => {
+                    if i.0 > index {
+                        i.0 -= 1;
+                    }
+                }
+                Source::Join {
+                    left: a,
+                    right: b,
+                    conditions,
+                    ..
+                } => {
+                    if *a == id {
+                        *a = left;
+                    }
+                    if *b == id {
+                        *b = left;
+                    }
+                    for p in conditions {
+                        p.for_each_child_mut(|e| shift(e, index));
+                    }
+                }
+            }
+        }
+        for p in &mut q.projection {
+            shift(&mut p.expression, index);
+        }
+        for k in &mut q.order {
+            shift(&mut k.expression, index);
+        }
+        for p in &mut q.filter {
+            p.for_each_child_mut(|e| shift(e, index));
+        }
     }
     Ok(())
 }

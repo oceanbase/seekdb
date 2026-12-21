@@ -896,7 +896,9 @@ fn term(
             }),
         ) = (v.identity, q.relations.get(v.relation.0))
         {
-            if query.relations.len() > 1
+            if (query.relations.len() > 1 || query.relations.len()==1 && query.filter.is_empty()
+                && !query.options.distinct && query.grouping.is_none() && query.set.is_none()
+                && query.projection.iter().all(|p|matches!(p.expression,Expr::Column(_) | Expr::Boolean(_))))
                 && query.order.is_empty()
                 && query.limit.is_none()
                 && query.grouping.is_none()
