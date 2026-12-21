@@ -30,6 +30,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) mod optional;
 pub(super) mod nullable;
+mod indexed;
 pub(super) mod projected;
 pub(super) mod propagate;
 pub(super) mod preserved;
@@ -237,6 +238,22 @@ impl Path {
             };
             sources[i] = Some(plan(filtered, layouts[i].clone()));
         }
+        let lookup = if catalog.index_scans_enabled() {
+            if let Some(Inner::Table(table)) = &sources[0] {
+                indexed::lookup(
+                    catalog,
+                    table,
+                    &self.key,
+                    &self.residual,
+                    self.build,
+                    &slots,
+                )?
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let mut take = |i: usize| sources[i].take().ok_or(Unsupported);
         let b = self.build;
         let (a_id, b_id) = join_key(&self.key, b).ok_or(Unsupported)?;
@@ -247,23 +264,47 @@ impl Path {
                 .map(InputSlot)
                 .ok_or(Unsupported)
         };
-        let hash = Node::Join {
-            outer: Box::new(outer_node(take(0)?)),
-            inner: take(b)?,
-            method: JoinMethod::Hash {
-                outer: vec![slot(0, a_id)?],
-                inner: slot(b, b_id)?,
-            },
-            condition: condition(vec![lower(self.key, &[0, b])?]),
-        };
-        let (outer, inner, order) = if slots.len() == 4 {
-            let small = product(outer_node(take(2)?), take(3)?, vec![]);
-            let columns = layouts[0].iter().chain(&layouts[b]).cloned().collect();
-            (small, plan(hash, columns), vec![2, 3, 0, b])
+        let (root, order) = if let Some(path) = lookup {
+            let Inner::Table(table) = take(0)? else {
+                return Err(Unsupported.into());
+            };
+            let (driver, order) = path.apply(table, &mut take, &layouts)?;
+            let root = if slots.len() == 4 {
+                Node::Join {
+                    outer: Box::new(driver),
+                    inner: take(b)?,
+                    method: JoinMethod::Hash {
+                        outer: vec![InputSlot(
+                            slots[2].len() + slots[3].len() + slot(0, a_id)?.0,
+                        )],
+                        inner: slot(b, b_id)?,
+                    },
+                    condition: condition(vec![lower(self.key, &order)?]),
+                }
+            } else {
+                driver
+            };
+            (root, order)
         } else {
-            (hash, take(3 - b)?, vec![0, b, 3 - b])
+            let hash = Node::Join {
+                outer: Box::new(outer_node(take(0)?)),
+                inner: take(b)?,
+                method: JoinMethod::Hash {
+                    outer: vec![slot(0, a_id)?],
+                    inner: slot(b, b_id)?,
+                },
+                condition: condition(vec![lower(self.key, &[0, b])?]),
+            };
+            let (outer, inner, order) = if slots.len() == 4 {
+                let small = product(outer_node(take(2)?), take(3)?, vec![]);
+                let columns = layouts[0].iter().chain(&layouts[b]).cloned().collect();
+                (small, plan(hash, columns), vec![2, 3, 0, b])
+            } else {
+                (hash, take(3 - b)?, vec![0, b, 3 - b])
+            };
+            let root = product(outer, inner, vec![lower(self.residual, &order)?]);
+            (root, order)
         };
-        let root = product(outer, inner, vec![lower(self.residual, &order)?]);
         let mut starts = vec![0; slots.len()];
         let mut at = 0;
         for i in order {

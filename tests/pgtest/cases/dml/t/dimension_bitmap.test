@@ -1,0 +1,21 @@
+--disable_query_log
+create temp table facts(k int, sub int, id int);
+create index fact_pair on facts(k, sub);
+create temp table links(k int);
+create temp table p(x int);
+create temp table q(y int);
+create temp table tags(v bigint, t bigint);
+insert into facts values (1,11,1),(1,11,2),(2,12,3),(2,13,4),(3,13,5),(3,null,6),(null,13,7);
+insert into links values (11),(11),(12),(13);
+insert into p values (1);
+insert into q values (1);
+insert into tags values (1,1),(2,1),(11,2),(13,2),(13,2),(null,1);
+vacuum analyze p;
+vacuum analyze q;
+vacuum analyze facts;
+vacuum analyze tags;
+insert into p values (2),(null);
+insert into q values (2),(null);
+select p.x,q.y,f.id,l.k from facts f join links l on f.sub=l.k,p,q where x=f.k or y=f.k order by 1,2,3;
+select p.x,q.y,f.id,l.k from facts f join links l on f.sub=l.k,p,q where f.k=x+y order by 1,2,3;
+select f.id,a.v,b.v from facts f,tags a,tags b where f.k=a.v and f.sub=b.v and a.t=1 and b.t=2 order by 1,2,3;

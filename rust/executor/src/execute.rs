@@ -1531,6 +1531,21 @@ fn scan<R: StatementReader>(
                 let Some(value) = value else { return run(&mut |_| Ok(None)) };
                 bound = IndexSearch::Point(value);
                 &bound
+            } else if let IndexSearch::OuterBitmapKeys(slots) = key {
+                let row = outer.ok_or(Error::MissingInput)?;
+                let mut values = Vec::with_capacity(slots.len());
+                for slot in slots {
+                    let value = row.get(slot.0).ok_or(Error::MissingInput)?;
+                    if !value.is_null() && !values.contains(value) {
+                        values.push(value.clone());
+                    }
+                }
+                if values.is_empty() { return run(&mut |_| Ok(None)); }
+                bound = IndexSearch::Tuple(crate::plan::TupleSearch {
+                    heap: Some(crate::plan::HeapFetch::BitmapPoints),
+                    bound: values, comparison: scalar::Comparison::Eq, bitmap: true,
+                });
+                &bound
             } else if let IndexSearch::OuterBitmap(slot) = key {
                 let value = outer.and_then(|row| row.get(slot.0)).ok_or(Error::MissingInput)?;
                 if value.is_null() {

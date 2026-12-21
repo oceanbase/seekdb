@@ -124,6 +124,8 @@ pub enum IndexSearch {
     OuterAny(Vec<InputSlot>),
     /// Single leading equality with heap-order bitmap visits.
     OuterBitmap(InputSlot),
+    /// Union equality probes in a single heap bitmap, ignoring NULL keys.
+    OuterBitmapKeys(Vec<InputSlot>),
     /// Equalities on consecutive keys, possibly from different enclosing rows.
     OuterTuple { slots: Vec<InputSlot>, covered: bool },
     Tuple(TupleSearch),

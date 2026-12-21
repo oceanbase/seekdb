@@ -341,7 +341,7 @@ impl Path {
     }
 }
 
-fn lateral<T, I>(outer: Node<T, I>, inner: Inner<T, I>) -> Node<T, I> {
+pub(super) fn lateral<T, I>(outer: Node<T, I>, inner: Inner<T, I>) -> Node<T, I> {
     Node::Join {
         outer: Box::new(outer),
         inner,

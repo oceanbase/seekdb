@@ -22,6 +22,8 @@ pub(in crate::session::explain) struct Labels {
     filters: Vec<Option<String>>,
     keys: Vec<Option<String>>,
     residual: Option<String>,
+    probes: Vec<Option<String>>,
+    bitmap: Option<(String, String)>,
 }
 
 fn orient(p: &mut Predicate) {
@@ -80,6 +82,13 @@ impl Labels {
         let mut filters = vec![None; n];
         let mut keys = vec![None; n];
         let mut residual = None;
+        let mut probes = vec![None; n];
+        let mut bitmap = None;
+        let local = |p: &Predicate| {
+            resolver
+                .local_plan_term(q, 0, &Expr::Predicate(Box::new(p.clone())))
+                .ok()
+        };
         for mut p in tests {
             let mut refs = Vec::new();
             p.substitute_columns(&mut |v, _| {
@@ -98,9 +107,42 @@ impl Labels {
                             std::mem::swap(left, right);
                         }
                     }
+                    probes[*side] = local(&p);
                     keys.get_mut(*side)?
                 }
                 [0, 2, 3] => {
+                    let search = || {
+                        let test = local(&p)?;
+                        let index = if let Predicate::Logical {
+                            operator: query::LogicalOperator::Or,
+                            operands,
+                        } = &p
+                        {
+                            let mut column = None;
+                            let mut parameters = Vec::new();
+                            for expr in operands.iter() {
+                                let Expr::Predicate(child) = expr else {
+                                    return None;
+                                };
+                                let Predicate::Compare { left, right, .. } = &**child else {
+                                    return None;
+                                };
+                                let (key, value) = if matches!(left,Expr::Column(ColumnRef::Column(v)) if v.relation.0==0)
+                                {
+                                    (left, right)
+                                } else {
+                                    (right, left)
+                                };
+                                column = Some(resolver.local_plan_term(q, 0, key).ok()?);
+                                parameters.push(resolver.plan_term(None, q, value, true).ok()?);
+                            }
+                            format!("({} = ANY (ARRAY[{}]))", column?, parameters.join(", "))
+                        } else {
+                            test.clone()
+                        };
+                        Some((test, index))
+                    };
+                    bitmap = search();
                     orient(&mut p);
                     &mut residual
                 }
@@ -135,6 +177,8 @@ impl Labels {
             filters,
             keys,
             residual,
+            probes,
+            bitmap,
         })
     }
 
@@ -199,6 +243,9 @@ impl Labels {
         let Projection::Expressions { items, .. } = slots? else {
             return None;
         };
+        if let Some(lines) = self.indexed(access, node, items) {
+            return Some(lines);
+        }
         let Node::Join {
             outer,
             inner,
@@ -253,5 +300,141 @@ impl Labels {
             child(&mut rows, self.scan(access, 3 - build, inner)?);
         }
         Some(rows)
+    }
+}
+
+impl Labels {
+    fn indexed(
+        &self,
+        access: &Access<'_>,
+        node: &Node,
+        items: &[ProjectionItem],
+    ) -> Option<Vec<String>> {
+        use plan::{IndexSearch, ScanAccess};
+        use singleton::nested;
+        if let Node::Join {
+            outer,
+            inner,
+            method: JoinMethod::Hash { .. },
+            ..
+        } = node
+        {
+            let (driving, scan, probe) = nested(project(outer))?;
+            let Node::Scan {
+                table,
+                access:
+                    ScanAccess::Secondary {
+                        index,
+                        key: IndexSearch::OuterBitmapKeys(_) | IndexSearch::OuterBitmap(_),
+                    },
+            } = scan
+            else {
+                return None;
+            };
+            if !probe.lateral {
+                return None;
+            }
+            let Node::Join {
+                outer: left,
+                inner: right,
+                method: JoinMethod::NestedLoop { probe: None },
+                ..
+            } = project(driving)
+            else {
+                return None;
+            };
+            let mut product = vec!["Nested Loop".into()];
+            child(
+                &mut product,
+                vec![self.ranges[2].path(access, left, false)?],
+            );
+            child(&mut product, self.scan(access, 3, right)?);
+            let (recheck, test) = self.bitmap.as_ref()?;
+            let mut heap = vec![
+                format!(
+                    "Bitmap Heap Scan on {}",
+                    self.ranges[0].relation(access, table, false)?
+                ),
+                format!("  Recheck Cond: {recheck}"),
+            ];
+            child(
+                &mut heap,
+                vec![
+                    format!(
+                        "Bitmap Index Scan on {}",
+                        movable::index(access, table, *index)?.0
+                    ),
+                    format!("  Index Cond: {test}"),
+                ],
+            );
+            let mut probe = vec!["Nested Loop".into()];
+            child(&mut probe, product);
+            child(&mut probe, heap);
+            let mut hash = vec!["Hash".into()];
+            child(&mut hash, self.scan(access, 1, inner)?);
+            let mut lines = vec![
+                "Hash Join".into(),
+                format!("  Hash Cond: {}", self.keys[1].as_ref()?),
+            ];
+            child(&mut lines, probe);
+            child(&mut lines, hash);
+            return Some(lines);
+        }
+        let (driver, child_plan, first) = nested(node)?;
+        let (second, scan, probe) = nested(child_plan)?;
+        let Node::Scan {
+            access:
+                ScanAccess::Secondary {
+                    key: IndexSearch::OuterTuple { slots, .. },
+                    ..
+                },
+            ..
+        } = scan
+        else {
+            return None;
+        };
+        let [a, b] = slots.as_slice() else {
+            return None;
+        };
+        if !first.lateral || !probe.lateral || self.ranges.len() != 3 {
+            return None;
+        }
+        // The projection restores logical columns from (driver, second, fact).
+        // The first slot past the fact columns belongs to range one.
+        let ProjectionItem::Forward(start) = items.first()? else {
+            return None;
+        };
+        let ProjectionItem::Forward(one) = items.get(items.len().checked_sub(start.0)?)? else {
+            return None;
+        };
+        let i = if one.0 == 0 { 1 } else { 2 };
+        let j = 3 - i;
+        let (x, y) = if a.0 < b.0 { (i, j) } else { (j, i) };
+        let filtered = |n: usize, node: &Node| {
+            let Node::Filter { input, .. } = node else {
+                return None;
+            };
+            Some(vec![
+                self.ranges[n].path(access, input, false)?,
+                format!("  Filter: {}", self.filters[n].as_ref()?),
+            ])
+        };
+        let mut right = vec!["Nested Loop".into()];
+        child(&mut right, filtered(j, second)?);
+        child(
+            &mut right,
+            vec![
+                self.ranges[0].path(access, scan, false)?,
+                format!(
+                    "  Index Cond: ({} AND {})",
+                    self.probes[x].as_ref()?,
+                    self.probes[y].as_ref()?
+                ),
+            ],
+        );
+        let mut root = vec!["Nested Loop".into()];
+        child(&mut root, filtered(i, driver)?);
+        child(&mut root, right);
+        Some(root)
     }
 }
