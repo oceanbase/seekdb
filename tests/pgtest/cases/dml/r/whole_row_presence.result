@@ -1,0 +1,29 @@
+id	count	count
+1	2	0
+2	0	0
+id	count	count
+1	2	0
+2	0	0
+id	count
+1	4
+2	0
+id	r
+1	(,)
+1	(,)
+2	NULL
+id	r
+1	(,)
+1	(,)
+2	NULL
+id	count
+1	2
+2	0
+id	count
+1	1
+2	0
+id	count
+1	1
+2	0
+id	count
+1	2
+2	0

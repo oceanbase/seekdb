@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod associate;
+mod presence;
 mod catalog_paths;
 use catalog_types::Table;
 use executor::{ExecContext, StatementReader};
@@ -1028,6 +1029,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     let retained = optimizer::prune_scalar_outputs(&mut bound, &mut discarded);
     associate::left_inputs(&mut bound);
     observe(&bound)?;
+    presence::guard(&mut bound, &tables);
     if matches!(scans, ScanParameters::Execute(_)) {
         for item in &bound.projection {
             plan_case_constants(&item.expression)?;

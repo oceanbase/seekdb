@@ -21,7 +21,7 @@ mod exists;
 mod lateral;
 mod derived;
 mod product;
-pub use generated::{expand_virtuals, expand_write};
+pub use generated::{expand_virtuals, expand_write, nullable_inputs};
 
 /// An inline view retains its physical output width. Do not evaluate an
 /// invalidated attribute just to fill a slot the consumer never reads.

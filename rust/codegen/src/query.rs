@@ -379,8 +379,8 @@ fn input<C: PlanCatalog>(
                 origin: ColumnOrigin::default(),
             })
         }
-        LogicalPlan::Inline { input, schema, alias, name, lateral } => {
-            let child = if lateral && !previous.is_empty() {
+        LogicalPlan::Inline { input, schema, alias, name, lateral, row_presence } => {
+            let mut child = if lateral && !previous.is_empty() {
                 let mut scopes = parents.to_vec();
                 scopes.push(previous);
                 generate_block(*input, catalog, false, &scopes)?.0
@@ -390,6 +390,20 @@ fn input<C: PlanCatalog>(
                 generate_block(*input, catalog, false, parents)?.0
             };
             parameters.extend(child.parameter_types);
+            if row_presence {
+                // Mark the final tuple after set operations, grouping and
+                // projection, without changing any logical column ordinal.
+                use executor::plan::{Projection, ProjectionItem};
+                let mut columns = child.plan.output.columns().to_vec();
+                let mut items: Vec<_> = (0..columns.len())
+                    .map(|i| ProjectionItem::Forward(scalar::InputSlot(i))).collect();
+                items.push(ProjectionItem::Constant(values::ScalarValue::boolean(true)));
+                columns.push(sql_types::ColumnDesc::new(sql_types::Oid::BOOL.sql_type(), false));
+                child.plan.root = PhysicalNode::Projection {
+                    input: Box::new(child.plan.root), expressions: Projection::Expressions { items, memo_slots: 0 },
+                };
+                child.plan.output = sql_types::RowLayout::new(columns);
+            }
             Ok(Input {
                 columns: Vec::new(),
                 slots: (1..=child.plan.output.len() as u64).collect(),

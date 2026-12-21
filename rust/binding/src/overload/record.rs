@@ -106,8 +106,8 @@ pub(crate) fn whole_row(
                 return Ok(Some(Expr::Column(query::ColumnRef::Column(table.column_ref(&table.columns[0])))));
             }
             // Materialized CTEs have a scan handle but no catalog row type.
-            RangeTableEntry::Table(_) | RangeTableEntry::Derived { .. }
-            | RangeTableEntry::CommonTable { .. } if !table.null_extended => Oid::RECORD,
+            RangeTableEntry::Derived { .. } => Oid::RECORD,
+            RangeTableEntry::Table(_) | RangeTableEntry::CommonTable { .. } if !table.null_extended => Oid::RECORD,
             _ => continue,
         };
         let fields = table

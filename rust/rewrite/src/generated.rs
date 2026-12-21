@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 type Definition<'a> = (&'a VirtualColumns, Option<query::Var>);
 
-fn nullable_inputs(q: &Query<'_>) -> std::collections::BTreeSet<usize> {
+pub fn nullable_inputs(q: &Query<'_>) -> std::collections::BTreeSet<usize> {
     use query::JoinKind::{Left, Right, Full};
     // RETURNING images are null-extended by the writer, outside the join
     // tree. Non-strict virtual expressions still need a presence guard.

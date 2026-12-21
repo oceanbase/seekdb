@@ -248,6 +248,10 @@ pub struct AccessPathHint<'sql> {
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct SelectOptions {
+    /// Append a non-null marker after the derived plan has produced its
+    /// visible tuple. This is planning state, never part of a stored view.
+    #[serde(skip)]
+    pub row_presence: bool,
     #[serde(default)]
     pub values_list: bool,
     pub distinct: bool,

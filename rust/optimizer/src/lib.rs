@@ -914,6 +914,7 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>, correlation: Option<Predicate>
     let predicates = if projected { correlation.into_iter().collect() } else { std::mem::take(&mut child.filter) };
     let inner = if projected {
         LogicalPlan::Inline {
+            row_presence: false,
             lateral: false,
             input: Box::new(optimize_block(child, false)?),
             schema: Vec::new(),
@@ -1040,6 +1041,7 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
         RangeTableEntry::CommonTable { reference, name, alias } if reference.levels == 0 => {
             let child = definitions.get_mut(reference.index).and_then(Option::take).ok_or(Unsupported)?;
             return Ok(LogicalPlan::Inline {
+                row_presence: false,
                 lateral: false,
                 input: Box::new(optimize_block(child, false)?),
                 schema: Vec::new(),
@@ -1052,6 +1054,7 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
         RangeTableEntry::Table(table) => table,
         RangeTableEntry::Derived { query, snapshot: None, hybrid_search: false, lateral, alias, .. } => {
             return Ok(LogicalPlan::Inline {
+                row_presence: query.options.row_presence,
                 lateral,
                 input: Box::new(optimize_block(*query, lateral)?),
                 schema: Vec::new(),
@@ -1062,6 +1065,7 @@ fn scan<'sql>(id: RelationIndex, relation: RangeTableEntry<'sql>, definitions: &
         RangeTableEntry::View { table, query } if table.snapshot.is_none() && table.sampling.is_none()
             && table.partitions.is_none() && table.index_hints.is_none() => {
             return Ok(LogicalPlan::Inline {
+                row_presence: false,
                 lateral: false,
                 input: Box::new(optimize_block(*query, false)?),
                 alias: table.alias.map_or_else(|| table.name.clone(), |name| name.into_owned()),

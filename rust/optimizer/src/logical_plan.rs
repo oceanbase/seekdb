@@ -84,6 +84,7 @@ pub enum LogicalPlan<'sql> {
         cells: Vec<Expr>,
     },
     Inline {
+        row_presence: bool,
         lateral: bool,
         input: Box<Self>,
         schema: Vec<u8>,
