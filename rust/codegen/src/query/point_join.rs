@@ -362,9 +362,13 @@ pub(super) enum Access {
     Single(super::single_row::Request),
     Derived(super::derived_probe::Request),
     Lookup,
+    Driver(u64),
 }
 
 pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Access> {
+    if let Some(key) = driver_key(spec, node) {
+        return Some(Access::Driver(key));
+    }
     if let Some(path) = super::derived_probe::request(spec, node) {
         return Some(Access::Derived(path));
     }
@@ -586,4 +590,80 @@ pub(super) fn covered_lookup<C: PlanCatalog>(
         storage: path.storage,
         value: IndexSearch::Tuple(key),
     }))
+}
+// A left-deep chain may only need one key of its wide driving table.
+// Later unconditional joins may repeat those rows but do not need more
+// attributes from the driver.
+fn driver_key(spec: &ProjectionSpec<'_>, mut node: &LogicalPlan<'_>) -> Option<u64> {
+    if !spec.filter.is_empty()
+        || !spec.order.is_empty()
+        || !spec.group_keys.is_empty()
+        || !spec.having.is_empty()
+        || !spec.group_sets.is_empty()
+        || spec.distinct
+        || spec.lock.is_some()
+        || !spec
+            .projection
+            .iter()
+            .all(|p| matches!(&p.expression,Expr::Column(ColumnRef::Column(v)) if v.relation.0>0))
+    {
+        return None;
+    }
+    let mut trailing = false;
+    while let LogicalPlan::Join {
+        left,
+        right,
+        kind: JoinKind::Left,
+        conditions,
+        on_probes,
+        lock: None,
+    } = node
+    {
+        if !on_probes.is_empty() || !matches!(**right, LogicalPlan::Scan { lock: None, .. }) {
+            return None;
+        }
+        if let LogicalPlan::Scan {
+            table, lock: None, ..
+        } = &**left
+        {
+            if !trailing || table.sampling.is_some() || table.index_hints.is_some() {
+                return None;
+            }
+            let [eq] = conditions.as_slice() else {
+                return None;
+            };
+            let (v, _) = access::join_equality(eq, query::RelationIndex(1))?;
+            if v.relation.0 != 0 || !v.column_type.sql_type.is_signed_integer() {
+                return None;
+            }
+            return Some(v.catalog_id()?.0);
+        }
+        if !matches!(
+            conditions.as_slice(),
+            [] | [Predicate::Truth(Expr::Boolean(true))]
+        ) {
+            return None;
+        }
+        trailing = true;
+        node = left;
+    }
+    None
+}
+
+pub(super) fn cover_driver<C: PlanCatalog>(
+    catalog: &C,
+    root: &mut Node<C::Table, C::Index>,
+    key: u64,
+) -> Result<bool, C::Error> {
+    let Node::Scan { table, access } = root else {
+        return Ok(false);
+    };
+    let Some(index) = catalog
+        .covering_index(table, &[key], &[key])?
+        .filter(|p| !p.fetch_heap && p.positions == [0])
+    else {
+        return Ok(false);
+    };
+    *access = super::merge_group::scan(index);
+    Ok(true)
 }

@@ -646,6 +646,14 @@ fn join_tree<C: PlanCatalog>(
     };
     let point_access = matches!(access_path, Some(point_join::Access::Lookup))
         && catalog.index_scans_enabled() && catalog.join_methods().nested_loop;
+    let covered_driver = match access_path {
+        Some(point_join::Access::Driver(key)) if repeated && base == 0 && slots[0].len() > 16
+            && catalog.index_scans_enabled() && catalog.join_methods().hash
+            && first_rows.is_some_and(|rows| rows > 16.0) => {
+            point_join::cover_driver(catalog, &mut root, key)?
+        }
+        _ => false,
+    };
     let binary = base == 0 && inputs.len() == 1;
     for (right, kind, mut conditions, mut on_probes) in inputs.into_iter().rev() {
         let anti = kind == query::JoinKind::Anti;
@@ -866,7 +874,7 @@ fn join_tree<C: PlanCatalog>(
             let ty = &outer_keys[0].column_type.sql_type;
             // A disabled nested loop remains legal if neither of the other
             // methods can evaluate the bound equality.
-            let want_loop = unmatched_key.is_none() && !widen && (methods.nested_loop || !ty.is_signed_integer()
+            let want_loop = !covered_driver && unmatched_key.is_none() && !widen && (methods.nested_loop || !ty.is_signed_integer()
                 || !(methods.hash || (methods.merge && outer_slots.len() == 1)));
             if let (true, [slot], Some(primary)) =
                 (want_loop && !small, outer_slots.as_slice(), inner.origin.primary_key)
@@ -1083,7 +1091,7 @@ fn join_tree<C: PlanCatalog>(
             && method.is_none() && probe.is_none() && index_probe.is_none() && !empty {
             memoize::forwarded(&root, &inner.source, width, &slots[prefix - 1])
         } else { None };
-        let reusable = rescan && !lateral && left_nulls.is_none() && !anti && !first_row
+        let reusable = (rescan || covered_driver) && !lateral && left_nulls.is_none() && !anti && !first_row
             && method.is_none() && probe.is_none() && index_probe.is_none() && parents.is_empty()
             && (joined_input || repeat_append || (repeated || projected_join) && (conditions.is_empty() || matches!(conditions.as_slice(),
                 [query::Predicate::Truth(query::Expr::Boolean(true))])));

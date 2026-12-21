@@ -33,6 +33,7 @@ pub(super) mod dimensions;
 pub(super) mod constants;
 pub(super) mod single_row;
 pub(super) mod derived_probe;
+pub(super) mod projected;
 pub(in crate::session::explain) mod singleton;
 pub(super) mod grouped;
 pub(super) mod parameterized;

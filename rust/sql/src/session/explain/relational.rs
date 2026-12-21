@@ -251,6 +251,7 @@ pub(super) enum Terms {
     Exists(exists::Labels),
     Exclusion(joins::Exclusion),
     GroupedProduct(joins::grouped::Labels),
+    ProjectedHash(joins::projected::Labels),
     DerivedProbe(joins::derived_probe::Labels),
     SingleRow(joins::single_row::Labels),
     Singleton(joins::singleton::Labels),
@@ -347,6 +348,9 @@ impl Terms {
             return Some(Self::ValuesAggregate);
         }
         if verbose {
+            if let Some(labels) = joins::projected::Labels::capture(resolver, q) {
+                return Some(Self::ProjectedHash(labels));
+            }
             if let Some(labels) = joins::append::forward::Labels::capture(resolver, q) { return Some(Self::ForwardAppend(labels)); }
             if let Some(labels) = joins::append::Labels::capture(resolver, q) { return Some(Self::AppendJoin(labels)); }
             if let Some(labels) = joins::parameterized::Labels::capture(resolver, q) { return Some(Self::Parameterized(labels)); }
@@ -825,6 +829,7 @@ impl Terms {
             Self::LateralJoin(labels) => return labels.render(access, node),
             Self::WholeRow(labels) => return labels.render(access, root),
             Self::GroupedProduct(labels) => return labels.render(access, node),
+            Self::ProjectedHash(labels) => return labels.render(access, node),
             Self::DerivedProbe(labels) => return labels.render(access, node),
             Self::SingleRow(labels) => return labels.render(access, root),
             Self::Singleton(labels) => return labels.render(access, root),
