@@ -2142,14 +2142,25 @@ peg::parser! {
                 Node::new(Kind::SortList, values.into_iter().map(|value|
                     Node::new(Kind::SortKey, vec![value])).collect())
             }
-        rule group_by(level: usize) -> Node
-            = enabled(mode.postgres) kw("group") kw("by") kw("grouping") kw("sets") "(" _
-                sets:(grouping_set(level) ++ ("," _)) ")" _ {
-                Node::new(Kind::GroupBy, vec![Node::new(Kind::GroupingSets, sets)])
+        // Nested GROUPING SETS concatenate alternatives. Commas between
+        // top-level factors instead multiply them after name resolution.
+        rule grouping_alternatives(level: usize) -> Vec<Node>
+            = depth(level) kw("grouping") kw("sets") "(" _
+              parts:(grouping_alternatives(level+1) ++ ("," _)) ")" _ {
+                parts.into_iter().flatten().collect()
             }
-            / enabled(mode.postgres) kw("group") kw("by") "(" _ ")" _ {
-                let empty = Node::new(Kind::SortList, vec![]);
-                Node::new(Kind::GroupBy, vec![Node::new(Kind::GroupingSets, vec![empty])])
+            / item:grouping_set(level) { vec![item] }
+        rule grouping_factor(level: usize) -> Node
+            = kw("rollup") "(" _ items:(grouping_set(level) ++ ("," _)) ")" _ {
+                Node::new(Kind::GroupingSets, items).value(1)
+            }
+            / sets:grouping_alternatives(level) { Node::new(Kind::GroupingSets, sets) }
+        rule group_by(level: usize) -> Node
+            = enabled(mode.postgres) kw("group") kw("by")
+              modifier:(kw("distinct") { true } / kw("all") { false })?
+              &(kw("grouping") kw("sets") / kw("rollup") "(" / "(" _ ")")
+              factors:(grouping_factor(level) ++ ("," _)) {
+                Node::new(Kind::GroupBy, factors).value(modifier.unwrap_or(false).into())
             }
             / kw("group") kw("by") keys:((value:expr(level)
                 direction:(kw("asc") { Kind::Asc } / kw("desc") { Kind::Desc })? {

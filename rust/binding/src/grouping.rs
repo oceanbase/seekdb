@@ -40,7 +40,8 @@ pub(crate) struct GroupScope<'a> {
 pub(crate) struct GroupingInput<'sql> {
     keys: Vec<(ParsedSortKey<'sql>, GroupKey<'sql>)>,
     rollup: bool,
-    set_sizes: Option<Vec<usize>>,
+    set_factors: Option<Vec<(bool, Vec<usize>)>>,
+    distinct: bool,
 }
 
 enum GroupKey<'sql> {
@@ -52,12 +53,12 @@ enum GroupKey<'sql> {
 impl<'sql> GroupingInput<'sql> {
     pub(crate) fn read(grouping: ParsedGrouping<'sql>, context: BindingContext<'_>) -> Option<Self> {
         let mut keys = Vec::new();
-        let set_sizes = grouping.set_sizes();
+        let set_factors = grouping.set_factors();
         for sort in grouping.keys() {
             let mut pending = vec![(sort.expression, 0)];
             while let Some((node, depth)) = pending.pop() {
                 let key = if let Some(row) = node.row_expression() {
-                    if set_sizes.is_some() { return None; }
+                    if set_factors.is_some() { return None; }
                     if depth >= MAX_EXPRESSION_DEPTH {
                         return None;
                     }
@@ -80,7 +81,8 @@ impl<'sql> GroupingInput<'sql> {
         Some(Self {
             keys,
             rollup: grouping.rollup(),
-            set_sizes,
+            set_factors,
+            distinct: grouping.distinct(),
         })
     }
 
@@ -146,16 +148,55 @@ impl<'sql> GroupingInput<'sql> {
             });
         }
         let mut sets = Vec::new();
-        if let Some(sizes) = &self.set_sizes {
+        if let Some(factors) = &self.set_factors {
             let mut inputs = std::mem::take(&mut keys).into_iter();
-            for &size in sizes {
-                let mut members = Vec::with_capacity(size);
-                for key in inputs.by_ref().take(size) {
-                    let index = keys.iter().position(|k| k.expression == key.expression)
-                        .unwrap_or_else(|| { keys.push(key); keys.len() - 1 });
-                    if !members.contains(&index) { members.push(index); }
+            sets.push(Vec::<usize>::new());
+            for (rollup, sizes) in factors {
+                let count = sizes.len() + usize::from(*rollup);
+                if sets.len().saturating_mul(count) > 4096 {
+                    return Err(sql_error::Diagnostic::error(
+                        sql_error::SqlState::PROGRAM_LIMIT_EXCEEDED,
+                        "too many grouping sets present (maximum 4096)",
+                    ).into());
                 }
-                sets.push(members);
+                let mut alternatives = Vec::with_capacity(count);
+                let mut members = Vec::new();
+                if *rollup {
+                    alternatives.push(Vec::new());
+                }
+                for &size in sizes {
+                    if !rollup {
+                        members.clear();
+                    }
+                    for key in inputs.by_ref().take(size) {
+                        let index = keys.iter().position(|k| k.expression == key.expression)
+                            .unwrap_or_else(|| { keys.push(key); keys.len() - 1 });
+                        if !members.contains(&index) {
+                            members.push(index);
+                        }
+                    }
+                    alternatives.push(members.clone());
+                }
+                if *rollup {
+                    alternatives.reverse();
+                }
+                let mut product = Vec::with_capacity(sets.len() * count);
+                for prefix in sets {
+                    for suffix in &alternatives {
+                        let mut set = prefix.clone();
+                        set.extend(suffix.iter().filter(|i| !prefix.contains(i)).copied());
+                        product.push(set);
+                    }
+                }
+                sets = product;
+            }
+            if self.distinct {
+                let mut seen = std::collections::HashSet::new();
+                sets.retain(|set| {
+                    let mut normalized = set.clone();
+                    normalized.sort_unstable();
+                    seen.insert(normalized)
+                });
             }
         }
         Ok(Some(Grouping {

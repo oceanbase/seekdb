@@ -77,9 +77,16 @@ impl<'a> Grouping<'a> {
         grouping_keys(self.0).map(sort_key)
     }
 
-    pub fn set_sizes(&self) -> Option<Vec<usize>> {
-        child(self.0, Kind::GroupingSets).map(|sets|
-            sets.children.iter().map(|set| set.children.len()).collect())
+    /// Sizes refer to consecutive slices of keys(), before key deduplication.
+    pub fn set_factors(&self) -> Option<Vec<(bool, Vec<usize>)>> {
+        child(self.0, Kind::GroupingSets)?;
+        Some(self.0.children.iter().map(|sets| (
+            sets.value != 0, sets.children.iter().map(|set| set.children.len()).collect()
+        )).collect())
+    }
+
+    pub fn distinct(&self) -> bool {
+        self.0.value != 0
     }
 
     pub fn rollup(&self) -> bool {
@@ -1400,9 +1407,11 @@ pub(crate) fn projection_alias(projection: &Node) -> &Node {
     &projection.children[0].children[1]
 }
 pub(crate) fn grouping_keys(grouping: &Node) -> impl Iterator<Item = &Node> {
-    let lists = child(grouping, Kind::GroupingSets).unwrap_or(grouping);
-    lists.children.iter().filter(|node| node.kind == Kind::SortList)
-        .flat_map(|list| list.children.iter())
+    grouping.children.iter().flat_map(|node| match node.kind {
+        Kind::GroupingSets => node.children.as_slice(),
+        Kind::SortList => std::slice::from_ref(node),
+        _ => &[],
+    }).flat_map(|list| list.children.iter())
 }
 pub(crate) fn grouping_with_rollup(grouping: &Node) -> bool {
     child(grouping, Kind::Rollup).is_some()
