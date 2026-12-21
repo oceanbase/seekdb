@@ -813,6 +813,9 @@ fn join_tree<C: PlanCatalog>(
                 if matches!(&**input, LogicalPlan::Scan{lock:None,..})
                     && columns.iter().all(|p|p.expression.is_immutable()
                         && !p.expression.contains_set_returning_call())));
+        let driver_keys = if binary && kind == query::JoinKind::Left && lateral && parents.is_empty() {
+            lateral_join::qualify::driver_keys(&right)
+        } else { None };
         let group_fields = retained_group::direct_columns(&right);
         let rescan = estimates.extend(right_rows, &conditions);
         let small = right_rows.is_some_and(|n| n <= 16.0);
@@ -1187,6 +1190,13 @@ fn join_tree<C: PlanCatalog>(
         }
         let prefix = slots.len();
         let joined_input = subtree.is_some();
+        let mut build_columns = Vec::new();
+        if binary && !parents.is_empty() && !lateral && kind == query::JoinKind::Left
+            && matches!(method, Some(JoinMethod::Hash{..})) && conditions.len() == 2
+            && matches!(inner.source, Inner::Table(_))
+        {
+            inner.append_columns(&mut build_columns)?;
+        }
         if let Some((child_slots, child_origins)) = subtree {
             slots.extend(child_slots);
             if !anti { origins.extend(child_origins); }
@@ -1490,7 +1500,16 @@ fn join_tree<C: PlanCatalog>(
             },
         };
         if !parents.is_empty() {
+            if !build_columns.is_empty() {
+                lateral_join::qualify::build_filter(&mut root,width,build_columns);
+            }
             root = product::gate_parameter(root);
+        } else if binary && lateral && kind == query::JoinKind::Left && !first_row {
+            if let Some(keys) = driver_keys {
+                lateral_join::qualify::driver_filter(&mut root,width,&keys);
+            } else if methods.hash {
+                lateral_join::qualify::pull_key(&mut root,width);
+            }
         }
         if binary && lateral && parents.is_empty() && kind == query::JoinKind::Inner {
             lateral_join::sample(&mut root, &slots, sample_cache);

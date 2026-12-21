@@ -1,0 +1,304 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Find the lowest input that can evaluate a correlated integer equality.
+//! Keep computations that read the enclosing row inside the nullable side.
+use super::super::LogicalPlan;
+use super::*;
+
+fn left<T, I>(c: &JoinCondition<T, I>) -> bool {
+    c.lateral
+        && c.left_nulls.is_none()
+        && c.parent_width == 0
+        && c.on_probes.is_empty()
+        && matches!(c.output, JoinOutput::PreserveLeft { .. })
+        && c.reuse == InnerReuse::Scan
+}
+
+fn pair(test: &PhysicalExpr, width: usize) -> Option<Keys> {
+    let (query::Comparison::Eq, a, b) = product::operands(test)? else {
+        return None;
+    };
+    let (a, b) = (a.input_slot()?, b.input_slot()?);
+    let (outer, inner) = if a.0 < width { (a, b) } else { (b, a) };
+    (outer.0 < width && inner.0 >= width).then_some((outer, inner))
+}
+
+/// A filtered lateral scan that forwards only local columns is an
+/// ordinary equijoin when the child projects the comparison key.
+pub(in super::super) fn pull_key<T, I>(root: &mut Node<T, I>, width: usize) -> Option<()> {
+    let Node::Join {
+        inner: Inner::Query(plan),
+        method,
+        condition: c,
+        ..
+    } = root
+    else {
+        return None;
+    };
+    if !matches!(method, JoinMethod::NestedLoop { probe: None })
+        || !left(c)
+        || !c.predicates.iter().all(|p| {
+            let e = match p.kind() {
+                Kind::Truth(e) => e.as_ref(),
+                _ => p,
+            };
+            matches!(e.kind(),Kind::Constant(v) if matches!(v.truth(),Ok(values::Truth::True)))
+        })
+    {
+        return None;
+    }
+    let Node::Projection {
+        input,
+        expressions:
+            Projection::Expressions {
+                items,
+                memo_slots: 0,
+            },
+    } = &mut plan.root
+    else {
+        return None;
+    };
+    let Node::Filter {
+        input: bound,
+        predicates,
+    } = input.as_mut()
+    else {
+        return None;
+    };
+    let Node::BindOuter { input: scan } = bound.as_mut() else {
+        return None;
+    };
+    let [test] = predicates.as_slice() else {
+        return None;
+    };
+    if !matches!(**scan, Node::Scan { .. }) {
+        return None;
+    }
+    let (outer, key) = pair(test, width)?;
+    let index = items
+        .iter()
+        .position(|item| matches!(item,Item::Forward(s) if *s==key))?;
+    let local = items
+        .iter()
+        .map(|item| match item {
+            Item::Forward(s) => Some(Item::Forward(InputSlot(s.0.checked_sub(width)?))),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let check = remap(test, &|i| {
+        if i < width {
+            Some(i)
+        } else {
+            Some(width + index)
+        }
+    })?;
+    *input = std::mem::replace(scan, Box::new(Node::OneRow));
+    *items = local;
+    c.predicates = vec![check];
+    c.lateral = false;
+    *method = JoinMethod::HashPairs {
+        keys: vec![(outer, InputSlot(index))],
+        widths: (width, items.len()),
+        build_left: false,
+    };
+    Some(())
+}
+
+/// Record which output positions of a plain cross product are provided
+/// by its first scan. Physical projection ordinals include system fields.
+pub(in super::super) fn driver_keys(right: &LogicalPlan<'_>) -> Option<Vec<bool>> {
+    let LogicalPlan::Inline {
+        input,
+        lateral: true,
+        ..
+    } = right
+    else {
+        return None;
+    };
+    let LogicalPlan::Project { input, columns, .. } = input.as_ref() else {
+        return None;
+    };
+    let LogicalPlan::Join {
+        left,
+        right,
+        kind: query::JoinKind::Inner,
+        conditions,
+        ..
+    } = input.as_ref()
+    else {
+        return None;
+    };
+    let LogicalPlan::Scan {
+        relation,
+        lock: None,
+        ..
+    } = left.as_ref()
+    else {
+        return None;
+    };
+    if !conditions.is_empty() || !matches!(**right, LogicalPlan::Scan { lock: None, .. }) {
+        return None;
+    }
+    Some(columns.iter().map(|p|matches!(&p.expression,query::Expr::Column(query::ColumnRef::Column(v)) if v.relation==*relation)).collect())
+}
+
+pub(in super::super) fn driver_filter<T, I>(
+    root: &mut Node<T, I>,
+    width: usize,
+    keys: &[bool],
+) -> Option<()> {
+    let Node::Join {
+        inner: Inner::Query(plan),
+        condition: c,
+        method: JoinMethod::NestedLoop { probe: None },
+        ..
+    } = root
+    else {
+        return None;
+    };
+    if !left(c) {
+        return None;
+    }
+    let (_, key) = equality(c, width)?;
+    if !*keys.get(key.0)? {
+        return None;
+    }
+    let Node::Projection {
+        input,
+        expressions:
+            Projection::Expressions {
+                items,
+                memo_slots: 0,
+            },
+    } = &mut plan.root
+    else {
+        return None;
+    };
+    let Item::Forward(local) = items.get(key.0)? else {
+        return None;
+    };
+    if local.0<width || !items.iter().all(|item|match item{
+        Item::Constant(_)|Item::Forward(_)=>true,
+        Item::Compute{expr,..}=>matches!(expr.kind(),Kind::MinMax{inputs,..} if inputs.iter().all(|e| e.input_slot().is_some() && e.result_type().is_signed_integer())),
+    }){return None}
+    let Node::BindOuter { input: joined } = input.as_mut() else {
+        return None;
+    };
+    let Node::Join {
+        outer,
+        condition,
+        method: JoinMethod::NestedLoop { probe: None },
+        inner: Inner::Table(_),
+    } = joined.as_mut()
+    else {
+        return None;
+    };
+    if !matches!(**outer, Node::Scan { .. })
+        || condition.lateral
+        || !condition.predicates.is_empty()
+        || !condition.on_probes.is_empty()
+        || condition.output != JoinOutput::Matches
+        || condition.left_nulls.is_some()
+    {
+        return None;
+    }
+    let test = remap(&c.predicates[0], &|i| {
+        Some(if i < width { i } else { local.0 })
+    })?;
+    let scan = std::mem::replace(outer, Box::new(Node::OneRow));
+    **outer = Node::Filter {
+        input: Box::new(Node::BindOuter { input: scan }),
+        predicates: vec![test],
+    };
+    condition.parent_width = 0;
+    *input = std::mem::replace(joined, Box::new(Node::OneRow));
+    c.predicates.clear();
+    Some(())
+}
+
+/// Split parent-to-build and probe-to-build equalities. Project away the
+/// bound prefix so that the existing local hash key and row width survive.
+pub(in super::super) fn build_filter<T, I>(
+    root: &mut Node<T, I>,
+    width: usize,
+    columns: Vec<sql_types::ColumnDesc>,
+) -> Option<()> {
+    let Node::Join {
+        inner,
+        method: JoinMethod::Hash { outer, inner: key },
+        condition: c,
+        ..
+    } = root
+    else {
+        return None;
+    };
+    let parent = c.parent_width;
+    if parent == 0
+        || !c.on_probes.is_empty()
+        || c.left_nulls.is_some()
+        || c.lateral
+        || !matches!(inner, Inner::Table(_))
+        || c.predicates.len() != 2
+        || !matches!(c.output, JoinOutput::PreserveLeft { .. })
+    {
+        return None;
+    }
+    let start = parent + width;
+    let keys = c
+        .predicates
+        .iter()
+        .map(|test| pair(test, start))
+        .collect::<Option<Vec<_>>>()?;
+    let at = keys.iter().position(|(a, _)| a.0 < parent)?;
+    let (probe, build) = keys[1 - at];
+    if probe.0 < parent
+        || outer.as_slice() != [InputSlot(probe.0 - parent)]
+        || key.0 != build.0 - start
+    {
+        return None;
+    }
+    let test = remap(&c.predicates[at], &|i| {
+        Some(if i < parent { i } else { i - width })
+    })?;
+    let Inner::Table(table) = std::mem::replace(
+        inner,
+        Inner::Query(Box::new(PhysicalPlan {
+            root: Node::OneRow,
+            output: RowLayout::new(columns),
+        })),
+    ) else {
+        unreachable!()
+    };
+    let Inner::Query(plan) = inner else {
+        unreachable!()
+    };
+    let scan = super::super::outer_node(Inner::Table(table));
+    plan.root = Node::Projection {
+        input: Box::new(Node::Filter {
+            input: Box::new(Node::BindOuter {
+                input: Box::new(scan),
+            }),
+            predicates: vec![test],
+        }),
+        expressions: Projection::Expressions {
+            items: (parent..parent + plan.output.len())
+                .map(|i| Item::Forward(InputSlot(i)))
+                .collect(),
+            memo_slots: 0,
+        },
+    };
+    c.predicates.remove(at);
+    Some(())
+}
