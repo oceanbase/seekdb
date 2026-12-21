@@ -259,6 +259,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, filters: &[Predicate]) -> Option<V
 impl Step {
     pub(super) fn build<C: PlanCatalog>(
         self,
+        catalog: &C,
         mut outer: Node<C::Table, C::Index>,
         slots: &[Vec<u64>],
         inner: Input<C::Table, C::Index>,
@@ -269,6 +270,9 @@ impl Step {
         let mut columns = Vec::new();
         inner.append_columns(&mut columns)?;
         if let Some(p) = self.left {
+            if slots.len() == 1 && catalog.index_scans_enabled() {
+                super::point_join::seek(catalog, &mut outer, std::slice::from_ref(&p), false)?;
+            }
             let mut lower = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             outer = Node::Filter {
                 input: Box::new(outer),
@@ -278,8 +282,12 @@ impl Step {
         let mut layout = vec![&[][..]; slots.len()];
         layout.push(&inner.slots);
         let mut lower = Lowering::join(layout);
+        let mut scan = super::outer_node(inner.source);
+        if catalog.index_scans_enabled() {
+            super::point_join::seek(catalog, &mut scan, std::slice::from_ref(&self.right), false)?;
+        }
         let right = Node::Filter {
-            input: Box::new(super::outer_node(inner.source)),
+            input: Box::new(scan),
             predicates: vec![lower.predicate(&self.right)?],
         };
         if gate.is_some() {

@@ -15,7 +15,21 @@
 //! Explain single-value join groups. A restriction on the output of a
 //! lower outer join must stay above that join's null extension.
 use super::*;
+use executor::plan::{IndexSearch, ScanAccess};
 use query::Predicate;
+
+fn point(node: &Node) -> bool {
+    matches!(
+        node,
+        Node::Scan {
+            access: ScanAccess::Secondary {
+                key: IndexSearch::Point(_),
+                ..
+            },
+            ..
+        }
+    )
+}
 
 pub(in super::super) struct Labels {
     root: Branch,
@@ -295,7 +309,8 @@ impl Branch {
                     .iter()
                     .position(|s| s.starts_with("  ->"))
                     .unwrap_or(rows.len());
-                rows.insert(at, format!("  Filter: {label}"));
+                let name = if point(input) { "Index Cond" } else { "Filter" };
+                rows.insert(at, format!("  {name}: {label}"));
                 Some(rows)
             }
             Self::Pair {
@@ -335,7 +350,8 @@ impl Branch {
                 }
                 child(&mut lines, left.render(access, outer)?);
                 let mut rows = right.render(access, &rhs.root)?;
-                if full || matches!(condition.reuse, InnerReuse::Materialize) {
+                let indexed = matches!(&rhs.root,Node::Filter{input,..} if point(input));
+                if full && !indexed || matches!(condition.reuse, InnerReuse::Materialize) {
                     let mut replay = vec!["Materialize".to_owned()];
                     child(&mut replay, rows);
                     rows = replay;
@@ -410,5 +426,96 @@ impl Labels {
         } else {
             self.root.render(access, node)
         }
+    }
+}
+
+// A local restriction on the preserved table can fix the probe key too.
+pub(in super::super) struct Probe {
+    left: Range,
+    right: Range,
+    filter: String,
+    ordinary: Option<Box<super::Labels>>,
+}
+
+impl Probe {
+    pub(in super::super) fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let [a, b] = q.relations.as_slice() else {
+            return None;
+        };
+        let (
+            _,
+            1,
+            Predicate::Compare {
+                left: Expr::Column(_),
+                right: Expr::Column(_),
+                ..
+            },
+        ) = optional::split(q, q.sources.root_id()?, JoinKind::Left)?
+        else {
+            return None;
+        };
+        let [p @ Predicate::Compare {
+            left: Expr::Column(ColumnRef::Column(v)),
+            right: Expr::SignedInteger { .. },
+            ..
+        }] = q.filter.as_slice()
+        else {
+            return None;
+        };
+        if v.relation.0 != 0 || !q.order.is_empty() || q.grouping.is_some() {
+            return None;
+        }
+        Some(Self {
+            left: Range::new(a)?,
+            right: Range::new(b)?,
+            filter: r
+                .plan_term(None, q, &Expr::Predicate(Box::new(p.clone())), false)
+                .ok()?,
+            ordinary: super::Labels::capture(r, q).map(Box::new),
+        })
+    }
+
+    pub(in super::super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        if let Some(rows) = self.probe(access, node) {
+            return Some(rows);
+        }
+        self.ordinary?.render(access, node)
+    }
+
+    fn probe(&self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let (outer, inner, condition) = singleton::nested(node)?;
+        let Node::Filter { input, predicates } = outer else {
+            return None;
+        };
+        let Node::Scan {
+            table,
+            access:
+                ScanAccess::Secondary {
+                    index,
+                    key: IndexSearch::Point(value),
+                },
+        } = inner
+        else {
+            return None;
+        };
+        if !matches!(condition.output, JoinOutput::PreserveLeft { .. })
+            || condition.left_nulls.is_some()
+            || condition.predicates.len() != 1
+            || predicates.len() != 1
+            || condition.lateral
+            || condition.reuse != InnerReuse::Scan
+        {
+            return None;
+        }
+        let (_, col) = movable::index(access, table, *index)?;
+        let right = vec![
+            self.right.path(access, inner, false)?,
+            format!("  Index Cond: ({col} = {})", value.as_i64().ok()??),
+        ];
+        let left = vec![
+            self.left.path(access, input, false)?,
+            format!("  Filter: {}", self.filter),
+        ];
+        Some(scope::join("Nested Loop Left Join", None, left, right))
     }
 }

@@ -79,7 +79,29 @@ pub(super) fn probe<C: PlanCatalog>(
     indexed::<C>(inner, path.storage, IndexSearch::OuterCoalesce(inputs))
 }
 
-fn indexed<C: PlanCatalog>(
+// If the preserved key is fixed by a restriction on its own input, the
+// nullable side can open the same point scan independently of the caller.
+pub(super) fn constant(filters: &[Predicate], on: &[Predicate]) -> Option<IndexSearch> {
+    let [p] = on else { return None };
+    let (key, _) = access::join_equality(p, query::RelationIndex(1))?;
+    let [Predicate::Compare {
+        left: Expr::Column(ColumnRef::Column(v)),
+        right: Expr::SignedInteger { .. },
+        ..
+    }] = filters
+    else {
+        return None;
+    };
+    if key.relation != v.relation
+        || !v.column_type.sql_type.is_signed_integer()
+        || key.catalog_id()? != v.catalog_id()?
+    {
+        return None;
+    }
+    access::index_search_key(&access::search_keys(filters), v.catalog_id()?.0, false)
+}
+
+pub(super) fn indexed<C: PlanCatalog>(
     inner: &mut Input<C::Table, C::Index>,
     index: C::Index,
     key: IndexSearch,

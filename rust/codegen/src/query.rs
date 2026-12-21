@@ -827,7 +827,7 @@ fn join_tree<C: PlanCatalog>(
                 let predicate = Lowering::join(Vec::new()).with_scalar_ids(ids).predicate(test)?;
                 Some(full_constant::Gate { probes, predicate })
             } else { None };
-            let (joined, fields, origin) = step.build::<C>(root, &slots, inner, gate, std::mem::take(&mut gated_columns), prefer_merge)?;
+            let (joined, fields, origin) = step.build::<C>(catalog, root, &slots, inner, gate, std::mem::take(&mut gated_columns), prefer_merge)?;
             root = joined;
             slots.push(fields);
             origins.push(origin);
@@ -1003,6 +1003,15 @@ fn join_tree<C: PlanCatalog>(
             && coalesced::probe(catalog, &slots, &mut inner, &conditions)? {
             method = Some(JoinMethod::NestedLoop { probe: None });
             lateral = true;
+        }
+        if binary && kind == query::JoinKind::Left && parents.is_empty() && index_probe.is_some()
+            && !lateral && on_probes.is_empty() && subtree.is_none() && probe.is_none()
+        {
+            if let Some(search) = coalesced::constant(&early, &conditions) {
+                let (index, _) = index_probe.take().unwrap();
+                coalesced::indexed::<C>(&mut inner, index, search)?;
+                method = Some(JoinMethod::NestedLoop { probe: None });
+            }
         }
         if point_access && slots.len() == input_count {
             if let Some((_, slot)) = &index_probe {

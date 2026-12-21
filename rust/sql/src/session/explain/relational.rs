@@ -254,6 +254,7 @@ pub(super) enum Terms {
     ArrayJoin(joins::array::Labels),
     InheritedLookup(joins::coalesced::Labels),
     FullValues(joins::full_values::Labels),
+    FixedProbe(joins::full_constant::Probe),
     FullConstant(joins::full_constant::Labels),
     PostFilter(joins::post_filter::Labels),
     LookupOrder(joins::lookup_order::Labels),
@@ -365,6 +366,9 @@ impl Terms {
             }
             if let Some(labels) = joins::full_values::Labels::capture(resolver, q) {
                 return Some(Self::FullValues(labels));
+            }
+            if let Some(labels) = joins::full_constant::Probe::capture(resolver, q) {
+                return Some(Self::FixedProbe(labels));
             }
             if let Some(labels) = joins::full_constant::Labels::capture(resolver, q) {
                 return Some(Self::FullConstant(labels));
@@ -924,6 +928,7 @@ impl Terms {
             Self::ArrayJoin(labels) => return labels.render(node),
             Self::InheritedLookup(labels) => return labels.render(access, node),
             Self::FullValues(labels) => return labels.render(node),
+            Self::FixedProbe(labels) => return labels.render(access, node),
             Self::FullConstant(labels) => return labels.render(access, node),
             Self::PostFilter(labels) => return labels.render(access, node),
             Self::LookupOrder(labels) => return labels.render(access, node),
