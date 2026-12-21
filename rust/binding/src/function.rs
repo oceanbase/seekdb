@@ -380,6 +380,11 @@ impl<'sql> CallInput<'sql> {
                 let scalar_parent = matches!(location, ColumnScope::FieldList)
                     && scope.query.and_then(|q| q.parent).is_some_and(|p|
                         !p.lateral && matches!(p.location, ColumnScope::FieldList));
+                // Leave references to the immediate lateral parent for
+                // register() to classify once FILTER has also been bound.
+                let lateral_parent = context.catalog_types
+                    && scope.query.and_then(|q| q.parent).is_some_and(|p| p.lateral)
+                    && inputs().all(|e| !e.references_beyond(1));
                 fn unsupported_input(expr: &Expr, local: bool) -> bool {
                     match expr {
                         Expr::OuterColumn { .. } => !local,
@@ -387,7 +392,7 @@ impl<'sql> CallInput<'sql> {
                         _ => expr.any_child(|child| unsupported_input(child, local)),
                     }
                 }
-                if inputs().any(|value| matches!(value, Expr::Row(_)) || unsupported_input(scope.target(value), local || scalar_parent || parent_having)) {
+                if inputs().any(|value| matches!(value, Expr::Row(_)) || unsupported_input(scope.target(value), local || scalar_parent || parent_having || lateral_parent)) {
                     return Ok(None);
                 }
                 if self.distinct {

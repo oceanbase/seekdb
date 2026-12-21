@@ -716,7 +716,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                     }
                     if matched && context.catalog_types && !qualifiers.is_empty() {
                         return Err(namespace::LookupError::AmbiguousTable(
-                            table.relation.visible_name().to_vec()).into());
+                            table.relation.visible_name().to_vec(), qualifiers[0].span().start).into());
                     }
                     matched = true;
                     for column in table
@@ -741,7 +741,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                             if !matches_qualifiers(qualifiers, &table.relation, context) {continue;}
                             if matched {
                                 return Err(namespace::LookupError::AmbiguousTable(
-                                    table.relation.visible_name().to_vec()).into());
+                                    table.relation.visible_name().to_vec(), qualifiers[0].span().start).into());
                             }
                             frame.namespace.check_lateral(table.id.0, qualifiers[0].span().start)?;
                             matched = true;
@@ -972,34 +972,37 @@ type Scope<'sql> = [ScopedTable<'sql>];
 /// One slot per occurrence, even for a self join. A namespace may hide
 /// slots, but it must never renumber columns already bound against them.
 #[derive(Default)]
-struct RangeTable<'sql>(Vec<ScopedTable<'sql>>);
+struct RangeTable<'sql> {
+    entries: Vec<ScopedTable<'sql>>,
+    joined_input: bool,
+}
 
 impl<'sql> RangeTable<'sql> {
-    fn with_capacity(size: usize) -> Self { Self(Vec::with_capacity(size)) }
+    fn with_capacity(size: usize) -> Self { Self { entries: Vec::with_capacity(size), joined_input: false } }
 
     fn register(&mut self, relation: RangeTableEntry<'sql>, columns: Vec<Column>) -> RelationIndex {
-        let id = RelationIndex(self.0.len());
-        self.0.push(ScopedTable { id, relation, columns, qualified_only: false, joined: false, null_extended: false });
+        let id = RelationIndex(self.entries.len());
+        self.entries.push(ScopedTable { id, relation, columns, qualified_only: false, joined: false, null_extended: false });
         id
     }
 
     fn into_single(mut self) -> Option<ScopedTable<'sql>> {
-        debug_assert!(self.0.len() <= 1);
-        self.0.pop()
+        debug_assert!(self.entries.len() <= 1);
+        self.entries.pop()
     }
 
     fn into_entries(self) -> Vec<RangeTableEntry<'sql>> {
-        self.0.into_iter().map(|table| table.relation).collect()
+        self.entries.into_iter().map(|table| table.relation).collect()
     }
 }
 
 impl<'sql> std::ops::Deref for RangeTable<'sql> {
     type Target = Scope<'sql>;
-    fn deref(&self) -> &Self::Target { &self.0 }
+    fn deref(&self) -> &Self::Target { &self.entries }
 }
 
 impl std::ops::DerefMut for RangeTable<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.0 }
+    fn deref_mut(&mut self) -> &mut Self::Target { &mut self.entries }
 }
 
 struct ScopedTable<'sql> {
@@ -1146,7 +1149,7 @@ fn bind_write_from<'sql, C: BindingCatalog>(
     if let Some(target) = named.filter(|_| resolved.is_some() || frame.ctes.is_none()) {
         return Ok(bind_write_target(target, frame.original_sql, context, mode, resolved, catalog)?
             .map(|table| BoundFrom {
-                scope: RangeTable(vec![table]),
+                scope: RangeTable { entries: vec![table], joined_input: false },
                 sources: Sources { nodes: Vec::new(), roots: Vec::new() },
                 row: None,
             }));

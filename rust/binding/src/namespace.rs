@@ -40,9 +40,11 @@ pub(crate) enum LookupError {
     #[error("missing column of a resolved table")]
     MissingField(Vec<u8>, usize, Option<String>),
     #[error("ambiguous table")]
-    AmbiguousTable(Vec<u8>),
+    AmbiguousTable(Vec<u8>, usize),
     #[error("illegal lateral reference")]
     IllegalLateral(Vec<u8>, usize),
+    #[error("illegal lateral join reference")]
+    IllegalJoin(Vec<u8>, usize),
     #[error("unresolved table")]
     MissingTable(Vec<u8>, Option<usize>),
     #[error("qualified USING column")]
@@ -82,6 +84,15 @@ pub(crate) fn finish_lookup(error: error::Error) -> error::Error {
             ).into(),
             offset,
         ),
+        Ok(LookupError::IllegalJoin(name, offset)) => {
+            let name = String::from_utf8_lossy(&name);
+            let mut report = Diagnostic::error(
+                SqlState::INVALID_COLUMN_REFERENCE,
+                format!(r#"invalid reference to FROM-clause entry for table "{name}""#),
+            );
+            report.detail = Some("The combining JOIN type must be INNER or LEFT for a LATERAL reference.".into());
+            report.at_offset(offset).into()
+        }
         Ok(LookupError::IllegalLateral(name,offset)) => {
             let name=String::from_utf8_lossy(&name);
             let mut report=Diagnostic::error(SqlState::INVALID_COLUMN_REFERENCE,
@@ -89,10 +100,10 @@ pub(crate) fn finish_lookup(error: error::Error) -> error::Error {
             report.hint=Some(format!(r#"There is an entry for table "{name}", but it cannot be referenced from this part of the query."#));
             report.at_offset(offset).into()
         }
-        Ok(LookupError::AmbiguousTable(name)) => Diagnostic::error(
+        Ok(LookupError::AmbiguousTable(name, offset)) => Diagnostic::error(
             SqlState::AMBIGUOUS_ALIAS,
             format!("table reference \"{}\" is ambiguous", String::from_utf8_lossy(&name)),
-        ).into(),
+        ).at_offset(offset).into(),
         Ok(LookupError::MissingTable(name, offset)) => {
             let report = crate::diagnostic::undefined_table(&name);
             match offset {
@@ -189,6 +200,7 @@ pub(crate) struct Namespace<'scope, 'sql> {
     pub(crate) tables: &'scope Scope<'sql>,
     pub(crate) hidden_tables: Option<(usize, usize)>,
     pub(crate) write_target: bool,
+    pub(crate) lateral_limits: &'scope [crate::sources::LateralLimit],
     pub(crate) rows: Option<[&'scope [RowColumn]; 2]>,
     pub(crate) full_keys: &'scope [FullJoinKeys],
     pub(crate) output: Option<&'scope [TargetEntry<'sql>]>,
@@ -207,6 +219,7 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
             tables,
             hidden_tables: None,
             write_target: false,
+            lateral_limits: &[],
             rows: None,
             full_keys: &[],
             output: None,
@@ -221,6 +234,10 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
     }
 
     pub(crate) fn check_lateral(&self, index: usize, offset: usize) -> Result<(), LookupError> {
+        if self.lateral_limits.iter().any(|join| join.blocks(index, self.tables.len())) {
+            let name = self.tables[index].relation.visible_name();
+            return Err(LookupError::IllegalJoin(name.to_vec(), offset));
+        }
         if self.write_target && index == 0 {
             let name = self.tables[index].relation.visible_name();
             return Err(LookupError::IllegalLateral(name.to_vec(), offset));
@@ -357,7 +374,7 @@ fn qualified_table<'a, 'sql>(
         .filter(|table| matches_qualifiers(qualifier, &table.relation, context));
     let first = tables.next();
     if let Some(other) = tables.next() {
-        return Err(LookupError::AmbiguousTable(other.relation.visible_name().to_vec()));
+        return Err(LookupError::AmbiguousTable(other.relation.visible_name().to_vec(), qualifier[0].span().start));
     }
     Ok(first)
 }

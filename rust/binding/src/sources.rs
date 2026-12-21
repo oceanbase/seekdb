@@ -179,6 +179,21 @@ pub(crate) struct SourceInput<'sql> {
     nodes: Vec<(SourceId, SourceInputNode<'sql>)>,
     roots: Vec<SourceId>,
     needs_rows: bool,
+    lateral_limits: Vec<LateralLimit>,
+}
+
+// A RIGHT or FULL join exposes its left input during name resolution,
+// but a function or LATERAL subquery in its right input cannot read it.
+// An earlier comma item remains available on both sides.
+pub(crate) struct LateralLimit {
+    left: Range<usize>,
+    right: Range<usize>,
+}
+
+impl LateralLimit {
+    pub(crate) fn blocks(&self, source: usize, reader: usize) -> bool {
+        self.right.contains(&reader) && self.left.contains(&source)
+    }
 }
 
 pub(crate) struct BoundFrom<'sql> {
@@ -355,6 +370,7 @@ impl<'sql> SourceInput<'sql> {
             nodes: Vec::new(),
             roots: Vec::with_capacity(roots.len()),
             needs_rows: false,
+            lateral_limits: Vec::new(),
         };
         let mut next_id = 0;
         let mut pending = Vec::new();
@@ -417,11 +433,11 @@ impl<'sql> SourceInput<'sql> {
                             input.nodes.push((id, SourceInputNode::Derived(table, lateral)));
                         } else {
                             let join = node.as_joined_table()?;
-                            let inherits_prefix = matches!(join.kind, JoinKind::Inner | JoinKind::Left);
+                            let inherits_prefix = context.catalog_types || matches!(join.kind, JoinKind::Inner | JoinKind::Left);
                             // A LATERAL source inside a joined left subtree binds
                             // to its own siblings. Moving that subtree behind an
                             // unrelated RIGHT input invalidates its range ordinals.
-                            let right_first = join.kind == JoinKind::Right
+                            let right_first = !context.catalog_types && join.kind == JoinKind::Right
                                 && (join.right.has_lateral_source()
                                     || join.left.as_joined_table().is_none() && join.left.has_lateral_source());
                             // The output row keeps SQL column order when source binding is reversed.
@@ -468,6 +484,12 @@ impl<'sql> SourceInput<'sql> {
                         } else {
                             (first.id, second.id, first_tables, second_tables)
                         };
+                        if context.catalog_types && matches!(kind, JoinKind::Right | JoinKind::Full) {
+                            input.lateral_limits.push(LateralLimit {
+                                left: left_tables.clone(),
+                                right: right_tables.clone(),
+                            });
+                        }
                         input.nodes.push((
                             id,
                             SourceInputNode::Join(JoinInput {
@@ -526,6 +548,11 @@ impl<'sql> SourceInput<'sql> {
             next_coalesced: 0,
         });
         for (id, node) in self.nodes {
+            // Each JOIN operand contributes a namespace only once its
+            // subtree is complete. During binding, a LATERAL item may see
+            // names from both sides and report an ambiguous reference.
+            scope.joined_input = context.catalog_types
+                && self.roots.binary_search_by_key(&id.0, |root| root.0).is_err();
             let source = match node {
                 SourceInputNode::Table { image, aliases } => {
                     let (source, name, cte, snapshot, partitions, sampling) = named.next().expect("named FROM source");
@@ -643,7 +670,12 @@ impl<'sql> SourceInput<'sql> {
                         }
                         prefix
                     });
-                    let mut namespace = Namespace { query: Some(frame), write_target, ..Namespace::from_tables(previous) };
+                    let mut namespace = Namespace {
+                        query: Some(frame),
+                        write_target,
+                        lateral_limits: &self.lateral_limits,
+                        ..Namespace::from_tables(previous)
+                    };
                     if let Some(prefix) = &prefix {
                         namespace.rows = Some([&prefix.columns, &[]]);
                         namespace.full_keys = &prefix.full_keys;
@@ -736,7 +768,8 @@ impl<'sql> SourceInput<'sql> {
                         }
                     });
                     let Some(relation) = bind_derived_table(
-                        table, &mut scope, lateral_scope.as_ref(), frame, context, catalog, write_target,
+                        table, &mut scope, lateral_scope.as_ref(), frame, context, catalog,
+                        write_target, &self.lateral_limits,
                     )? else {
                         return Ok(None);
                     };
@@ -756,6 +789,12 @@ impl<'sql> SourceInput<'sql> {
                     Source::Table(relation)
                 }
                 SourceInputNode::Join(join) => {
+                    if context.catalog_types {
+                        check_join_aliases(&scope[join.left_tables.clone()], &scope[join.right_tables.clone()], context)?;
+                        if !scope.joined_input {
+                            check_join_aliases(&scope[..join.tables.start], &scope[join.tables.clone()], context)?;
+                        }
+                    }
                     let Some(source) =
                         join.bind(id, &mut scope, rows.as_mut(), frame, context, catalog)?
                     else {
@@ -800,6 +839,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     context: BindingContext<'_>,
     catalog: &C,
     write_target: bool,
+    lateral_limits: &[LateralLimit],
 ) -> error::Result<Option<RelationIndex>> {
     let alias = table.alias.map(Node::as_text);
     if alias.is_some_and(|name| !crate::supported_identifier(name)) {
@@ -808,6 +848,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     let row = lateral.and_then(|scope| scope.row.as_ref());
     let lateral_scope = Namespace {
         write_target,
+        lateral_limits,
         query: Some(frame),
         hidden_tables: lateral.and_then(|scope| scope.hidden_tables),
         rows: row.map(|row| [row.columns.as_slice(), &[]]),
@@ -955,7 +996,28 @@ fn bind_snapshot<C: CatalogSnapshot + ParameterFacts>(
     Ok(None)
 }
 
+fn check_join_aliases(left: &Scope<'_>, right: &Scope<'_>, context: BindingContext<'_>) -> error::Result<()> {
+    for table in right {
+        let relation = &table.relation;
+        let schema = if crate::is_unaliased_relation(relation) { relation.schema() } else { &[] };
+        check_alias_conflict(left, schema, relation.visible_name(), context)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn check_table_alias(
+    scope: &crate::RangeTable<'_>,
+    schema: &[u8],
+    name: &[u8],
+    context: BindingContext<'_>,
+) -> error::Result<()> {
+    if scope.joined_input {
+        return Ok(());
+    }
+    check_alias_conflict(scope, schema, name, context)
+}
+
+fn check_alias_conflict(
     scope: &Scope<'_>,
     schema: &[u8],
     name: &[u8],
@@ -1026,7 +1088,7 @@ fn generator_argument<'sql>(
 
 fn bind_json_table_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     table: JsonTable<'sql>,
-    scope: &Scope<'sql>,
+    scope: &crate::RangeTable<'sql>,
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
@@ -1310,6 +1372,7 @@ impl<'sql> JoinInput<'sql> {
                     tables: &scope[self.tables.clone()],
                     hidden_tables: None,
                     write_target: false,
+                    lateral_limits: &[],
                     rows: Some([left_row.columns.as_slice(), right_row.columns.as_slice()]),
                     full_keys,
                     output: None,

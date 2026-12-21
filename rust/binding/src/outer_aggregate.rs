@@ -287,8 +287,18 @@ pub(super) fn register(
     }
     let mut nearest = usize::MAX;
     inspect(aggregate, &mut nearest);
-    for _ in 0..nearest {
-        let Some(parent) = frame.parent.and_then(|p| p.namespace.query) else {
+    for distance in 0..nearest {
+        let Some(scope) = frame.parent else { return Ok(()) };
+        if distance + 1 == nearest && scope.location == crate::ColumnScope::From && scope.lateral {
+            return Err(crate::diagnostic::locate(
+                sql_error::Diagnostic::error(
+                    sql_error::SqlState::GROUPING_ERROR,
+                    "aggregate functions are not allowed in FROM clause of their own query level",
+                ).into(),
+                offset,
+            ));
+        }
+        let Some(parent) = scope.namespace.query else {
             return Ok(());
         };
         frame = parent;
