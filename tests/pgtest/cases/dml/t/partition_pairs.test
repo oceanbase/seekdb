@@ -27,6 +27,11 @@ select l.k,l.i,r.v,r.j from pl l left join pr r on l.k=r.v and r.j=2 order by l.
 select l.k,l.i,r.v,r.j from pl l right join pr r on l.k=r.v where r.j=8 order by l.k,r.v;
 select l.k,l.i,r.v,r.j from pl l full join pr r on l.k=r.v order by l.k,r.v,l.i,r.j;
 select l.k,r.j,r.v from pl l join pr r on l.k=r.j order by l.k,r.v;
+create index pl_lo_k on pl_lo(k);
+create index pl_hi_k on pl_hi(k);
+select l.k,l.i,r.v,r.j from pl l right join pr r on l.k=r.v where r.j=2 order by l.k,l.i,r.v;
+select l.k,l.i,r.v,r.j from pl l right join pr r on l.k=r.v where r.j=16 order by l.k,l.i,r.v;
+select l.k,l.i,r.v,r.j from pr r left join pl l on l.k=r.v where r.j=8 order by l.k,l.i,r.v;
 set enable_partitionwise_join = off;
 select l.k,l.i,r.v,r.j from pl l,pr r where l.k=r.v and l.i=0 order by l.k,r.v,r.j;
 set enable_partitionwise_join = on;

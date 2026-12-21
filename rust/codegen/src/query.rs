@@ -205,6 +205,9 @@ pub trait PlanCatalog {
     }
     fn probe_partitions(&self, _: &Self::Table, _: &Self::Table)
         -> Result<Vec<(Self::Table, Self::Table, f32)>, Self::Error> { Ok(Vec::new()) }
+    /// Non-null distinct values and a point index of one selected leaf.
+    fn leaf_key(&self, _table: &Self::Table, _column: u64)
+        -> Result<(Option<f32>, Option<Self::Index>), Self::Error> { Ok((None, None)) }
     /// Corresponding leaf scans with matching key types and bounds.
     fn aligned_partitions(&self, _tables: [&Self::Table; 2], _columns: [u64; 2],
         _keys: std::ops::RangeInclusive<i64>)

@@ -187,6 +187,49 @@ fn subtree(
     number: usize,
     join: &Node,
 ) -> Option<Vec<String>> {
+    if let Node::IndexNestedLoopJoin(j) = project(join) {
+        let [left, right] = ranges else { return None };
+        if !matches!(j.condition.output, JoinOutput::PreserveLeft { .. })
+            || !j.condition.predicates.is_empty()
+            || j.suffix.is_some()
+        {
+            return None;
+        }
+        let (driver, target) = if matches!(join, Node::Projection { .. }) {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        let (outer, value) = leaf(access, driver, number, &j.outer, j.outer_slot.0)?;
+        let target = Range {
+            schema: target.schema.clone(),
+            alias: if number == 0 {
+                target.alias.clone()
+            } else {
+                format!("{}_{number}", target.alias)
+            },
+        };
+        let binding = access.binding(&j.inner.table).ok()?;
+        let (_, scan) = binding.leaves().next()?;
+        let index = scan.indexes().iter().find(|i| i.oid == j.inner.index)?;
+        let name = quote(String::from_utf8(index.name.clone()).ok()?);
+        let table = target.relation(access, &j.inner.table, false)?;
+        let key = access
+            .resolver()
+            .ok()?
+            .index_definition(index.oid, 1, true)
+            .ok()??;
+        let mut lines = vec!["Nested Loop Left Join".into()];
+        child(&mut lines, outer);
+        child(
+            &mut lines,
+            vec![
+                format!("Index Scan using {name} on {table}"),
+                format!("  Index Cond: ({key} = {value})"),
+            ],
+        );
+        return Some(lines);
+    }
     let (last, ancestors) = ranges.split_last()?;
     let Node::Join {
         outer,

@@ -971,6 +971,25 @@ impl ReadCatalog for &Access<'_> {
         Ok(None)
     }
 
+    fn leaf_key(&self, table: &BindingId, column: u64)
+        -> error::Result<(Option<f32>, Option<Oid>)> {
+        let binding = self.binding(table)?;
+        let mut leaves = binding.leaves();
+        let Some((_, leaf)) = leaves.next() else { return Ok((None, None)) };
+        if leaves.next().is_some() || !binding.table.codec().columns().iter().any(|c| c.id == column) {
+            return Ok((None, None));
+        }
+        let id = leaf.leaf_ids(&[column])?[0];
+        let distinct = self.resolver()?.estimated_join_keys(leaf.oid(), id)?;
+        for index in leaf.indexes().iter().filter(|i| !i.partial) {
+            let target = leaf.index_target(index.oid)?;
+            if target.column == id && target.encoding == row_store::IndexEncoding::Signed {
+                return Ok((distinct, Some(index.oid)));
+            }
+        }
+        Ok((distinct, None))
+    }
+
     fn aligned_partitions(&self, tables: [&BindingId; 2], columns: [u64; 2],
         keys: std::ops::RangeInclusive<i64>)
         -> error::Result<Vec<[(BindingId, f32); 2]>> {

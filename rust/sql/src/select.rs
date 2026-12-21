@@ -175,6 +175,8 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Option<Self::Index>> { Ok(None) }
     fn probe_partitions(&self, _: &Self::Table, _: &Self::Table)
         -> error::Result<Vec<(Self::Table, Self::Table, f32)>> { Ok(Vec::new()) }
+    fn leaf_key(&self, _table: &Self::Table, _column: u64)
+        -> error::Result<(Option<f32>, Option<Self::Index>)> { Ok((None, None)) }
     fn aligned_partitions(&self, _tables: [&Self::Table; 2], _columns: [u64; 2],
         _keys: std::ops::RangeInclusive<i64>)
         -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
@@ -1342,6 +1344,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     fn probe_partitions(&self, table: &Self::Table, probe: &Self::Table)
         -> error::Result<Vec<(Self::Table, Self::Table, f32)>> {
         self.catalog.probe_partitions(table, probe)
+    }
+    fn leaf_key(&self, table: &Self::Table, column: u64)
+        -> error::Result<(Option<f32>, Option<Self::Index>)> {
+        self.catalog.leaf_key(table, column)
     }
     fn aligned_partitions(&self, tables: [&Self::Table; 2], columns: [u64; 2],
         keys: std::ops::RangeInclusive<i64>)

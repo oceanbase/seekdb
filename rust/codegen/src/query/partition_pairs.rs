@@ -207,6 +207,40 @@ impl Path {
         lo..=hi
     }
 
+    fn filtered_rows<C: PlanCatalog>(
+        &self,
+        catalog: &C,
+        table: &C::Table,
+        side: usize,
+        mut rows: f32,
+    ) -> Result<f32, C::Error> {
+        for p in &self.local[side] {
+            let divisor = match p {
+                Predicate::Compare {
+                    operator,
+                    left,
+                    right,
+                    ..
+                } if operator.operation() == Some(query::Comparison::Eq) => {
+                    let id = match (left, right) {
+                        (Expr::Column(ColumnRef::Column(v)), Expr::SignedInteger { .. })
+                        | (Expr::SignedInteger { .. }, Expr::Column(ColumnRef::Column(v))) => {
+                            v.catalog_id()
+                        }
+                        _ => None,
+                    };
+                    match id {
+                        Some(id) => catalog.leaf_key(table, id.0)?.0.unwrap_or(200.),
+                        None => 200.,
+                    }
+                }
+                _ => 3.,
+            };
+            rows = (rows / divisor.max(1.)).max(1.);
+        }
+        Ok(rows)
+    }
+
     pub(super) fn apply<C: PlanCatalog>(
         self,
         catalog: &C,
@@ -307,15 +341,45 @@ impl Path {
         };
         let mut children = Vec::new();
         for [(left, n), (right, m)] in leaves {
-            let size = |rows: f32, i: usize| {
-                self.local[i].iter().fold(rows, |n, p| {
-                    let equality = matches!(p, Predicate::Compare { operator, .. }
-                        if operator.operation() == Some(query::Comparison::Eq));
-                    let divisor = if equality { 200. } else { 3. };
-                    (n / divisor).max(1.)
-                })
-            };
-            let build_left = size(n, 0) < size(m, 1);
+            let n = self.filtered_rows(catalog, &left, 0, n)?;
+            let m = self.filtered_rows(catalog, &right, 1, m)?;
+            let build_left = n < m;
+            // A single expected preserved row can probe the other leaf
+            // without first reading and hashing it in full.
+            if self.chain.is_empty()
+                && catalog.join_methods().nested_loop
+                && catalog.index_scans_enabled()
+            {
+                let reverse = self.kind == JoinKind::Right;
+                let driver = usize::from(reverse);
+                if matches!(self.kind, JoinKind::Left | JoinKind::Right)
+                    && [n, m][driver].round() == 1.
+                    && [n, m][1 - driver] > 1.
+                    && predicates[1 - driver].is_empty()
+                {
+                    let index = if reverse {
+                        catalog.leaf_key(&left, a)?.1
+                    } else {
+                        catalog.leaf_key(&right, b)?.1
+                    };
+                    if let Some(index) = index {
+                        let (outer, table, slot, width) = if reverse {
+                            (scan(1, right), left, y, l.len())
+                        } else {
+                            (scan(0, left), right, x, r.len())
+                        };
+                        children.push(probe(
+                            outer,
+                            table,
+                            index,
+                            slot,
+                            width,
+                            reverse.then_some(r.len()),
+                        ));
+                        continue;
+                    }
+                }
+            }
             children.push(Node::Join {
                 outer: Box::new(scan(0, left)),
                 inner: Inner::Query(Box::new(PhysicalPlan {
@@ -421,5 +485,43 @@ impl Path {
             });
         }
         Ok(())
+    }
+}
+
+fn probe<T, I>(
+    outer: Node<T, I>,
+    table: T,
+    index: I,
+    key: usize,
+    width: usize,
+    reverse: Option<usize>,
+) -> Node<T, I> {
+    use executor::plan::{IndexNestedLoopJoin, IndexProbe, Projection, ProjectionItem};
+    let join = Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+        inner: IndexProbe { table, index },
+        outer: Box::new(outer),
+        outer_slot: InputSlot(key),
+        suffix: None,
+        condition: JoinCondition {
+            reuse: InnerReuse::Scan,
+            on_probes: vec![],
+            lateral: false,
+            parent_width: 0,
+            predicates: vec![],
+            output: JoinOutput::PreserveLeft { null_width: width },
+            left_nulls: None,
+        },
+    });
+    let Some(offset) = reverse else { return join };
+    let items = (offset..offset + width)
+        .chain(0..offset)
+        .map(|i| ProjectionItem::Forward(InputSlot(i)))
+        .collect();
+    Node::Projection {
+        input: Box::new(join),
+        expressions: Projection::Expressions {
+            items,
+            memo_slots: 0,
+        },
     }
 }
