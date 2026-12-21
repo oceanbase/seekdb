@@ -980,6 +980,22 @@ impl ReadCatalog for &Access<'_> {
         Ok(self.resolve(table)?.codec().columns().get(slot).map(|column| column.id))
     }
 
+    fn complete_parent(&self, leaves: &[&BindingId]) -> error::Result<Option<BindingId>> {
+        let Some(first) = leaves.first() else { return Ok(None) };
+        if leaves.iter().any(|leaf| leaf.is_virtual() || leaf.version != first.version) {
+            return Ok(None);
+        }
+        let table = self.resolve(first)?;
+        if !table.is_partitioned() || table.leaves().len() != leaves.len() { return Ok(None); }
+        for (slot, leaf) in leaves.iter().enumerate() {
+            let binding = self.binding(leaf)?;
+            if binding.table.oid() != table.oid() || binding.selected.as_deref() != Some(&[slot][..]) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(self.bind(table)))
+    }
+
     fn leaf_covering_index(&self, table: &BindingId, keys: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
         tuple::ordered_index(self, table, keys, keys, tuple::IndexUse::Leaf)

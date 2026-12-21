@@ -301,9 +301,14 @@ fn subtree(
             return membership(access, ranges, number, join);
         }
     }
-    if ranges.len()==3 && matches!(join,Node::Projection{..}) {
-        if let Some(lines)=nested::render(access,ranges,number,project(join)){
-            return Some(lines);
+    if ranges.len() == 3 {
+        let lines = match join {
+            Node::Projection { .. } => nested::render(access, ranges, number, project(join)),
+            Node::Filter { .. } => nested::associate::render(access, ranges, number, join),
+            _ => None,
+        };
+        if lines.is_some() {
+            return lines;
         }
     }
     if let Some((outer, inner, c)) = singleton::nested(join) {

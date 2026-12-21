@@ -22,6 +22,7 @@ use executor::plan::{
 use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
 use std::sync::Arc;
 type Test = Arc<PhysicalExpr>;
+mod associate;
 
 fn matches_only<T, I>(predicates: Vec<Test>, lateral: bool) -> JoinCondition<T, I> {
     JoinCondition {
@@ -205,6 +206,28 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     else {
         return Ok(());
     };
+    if let Node::Append { children } = local.as_ref() {
+        if catalog.join_methods().hash && items.len() == r.len() {
+            let path = associate::Path {
+                target,
+                key,
+                projected,
+                items,
+                widths: (x, y),
+                left: l,
+                condition,
+                check,
+                eq,
+            };
+            if let Some(result) = path.build(catalog, children)? {
+                **input = result;
+            }
+        }
+        return Ok(());
+    }
+    if catalog.join_methods().hash {
+        return Ok(());
+    }
     let Node::Filter {
         input: pair,
         predicates,

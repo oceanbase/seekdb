@@ -209,6 +209,8 @@ pub trait PlanCatalog {
     /// Resolve a physical scan slot before a lateral projection.
     fn stored_column(&self, _table: &Self::Table, _slot: usize)
         -> Result<Option<u64>, Self::Error> { Ok(None) }
+    /// Recover the parent only for a complete ordered set of leaf scans.
+    fn complete_parent(&self, _leaves: &[&Self::Table]) -> Result<Option<Self::Table>, Self::Error> { Ok(None) }
     fn leaf_covering_index(&self, _table: &Self::Table, _keys: &[u64])
         -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> { Ok(None) }
     /// Non-null distinct values and a point index of one selected leaf.
@@ -3048,10 +3050,15 @@ fn generate_input<'sql, C: PlanCatalog>(
             let local_widths = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty() {
                 lateral_join::independent::widths(catalog, &node)
             } else { None };
-            let partition_probe = if methods.partitionwise && methods.nested_loop && !methods.hash
-                && !methods.merge && target.is_none() && parents.is_empty() && catalog.index_scans_enabled()
+            let partition_probe = if methods.partitionwise && methods.nested_loop
+                && target.is_none() && parents.is_empty() && catalog.index_scans_enabled()
                 && spec.filter.iter().all(query::Predicate::is_immutable)
-            { partition_pairs::probe::candidate(&node, catalog) } else { None };
+            {
+                partition_pairs::probe::candidate(&node, catalog).filter(|input| match input {
+                    partition_pairs::probe::Input::Single => !methods.hash && !methods.merge,
+                    partition_pairs::probe::Input::Pair(..) => methods.hash || !methods.merge,
+                })
+            } else { None };
             let mut probe_columns = Vec::new();
             let partition_full = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty() {
                 partition_pairs::projected::Request::choose(&node, &spec)

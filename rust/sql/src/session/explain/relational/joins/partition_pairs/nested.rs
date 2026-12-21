@@ -16,6 +16,7 @@
 use super::*;
 use executor::plan::{IndexSearch, ScanAccess};
 use sql_types::Oid;
+pub(super) mod associate;
 
 fn join(left: Vec<String>, right: Vec<String>) -> Vec<String> {
     let mut lines = vec!["Nested Loop".into()];

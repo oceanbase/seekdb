@@ -178,6 +178,7 @@ pub(crate) trait ReadCatalog {
     fn covering_scans_enabled(&self) -> bool { false }
     fn stored_column(&self, _table: &Self::Table, _slot: usize)
         -> error::Result<Option<u64>> { Ok(None) }
+    fn complete_parent(&self, _leaves: &[&Self::Table]) -> error::Result<Option<Self::Table>> { Ok(None) }
     fn leaf_covering_index(&self, _table: &Self::Table, _keys: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> { Ok(None) }
     fn leaf_key(&self, _table: &Self::Table, _column: u64)
@@ -1354,6 +1355,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     fn covering_scans_enabled(&self) -> bool { self.catalog.covering_scans_enabled() }
     fn stored_column(&self, table: &Self::Table, slot: usize) -> error::Result<Option<u64>> {
         self.catalog.stored_column(table, slot)
+    }
+    fn complete_parent(&self, leaves: &[&Self::Table]) -> error::Result<Option<Self::Table>> {
+        self.catalog.complete_parent(leaves)
     }
     fn leaf_covering_index(&self, table: &Self::Table, keys: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
