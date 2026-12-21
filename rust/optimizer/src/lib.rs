@@ -19,6 +19,7 @@ pub use cte::prune_scalar_outputs;
 mod grouping;
 mod existence;
 pub mod fixed_exists;
+pub mod joined_exists;
 pub mod witness;
 pub mod constant_join;
 mod scalar_projection;
@@ -58,6 +59,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     query.inline_window_subqueries();
     singleton::pull_up(&mut query);
     witness::pull_up(&mut query);
+    joined_exists::pull_up(&mut query);
     constant_join::pull_up(&mut query);
     grouping::add_dependent_keys(&mut query);
     let single_group = query.options.distinct && query.set.is_none() && fixed_distinct_keys(&query);

@@ -256,12 +256,17 @@ pub(super) fn suffix<'s>(
         || q.locks_rows()
         || q.grouping.is_some()
         || !q.having.is_empty()
-        || !q.subqueries.is_empty()
         || !q.common_tables.is_empty()
         || !q.named_window_columns.is_empty()
         || q.set.is_some()
         || !q.relations.iter().all(plain)
     {
+        return Ok(());
+    }
+    if !q.subqueries.is_empty() {
+        if q.relations.len() > 2 && q.relations.iter().all(plain_table) && tracked_exists(q) {
+            interior(resolver, q, discarded)?;
+        }
         return Ok(());
     }
     orient_empty_join(q);
@@ -454,6 +459,60 @@ pub(super) fn empty_filter(q: &Query<'_>) -> bool {
         && codegen::contradiction(&q.filter)
 }
 
+// Only direct comparison operands may reference the parent here. This
+// keeps the liveness check and renumbering in interior in the same scope.
+fn tracked_exists(q: &Query<'_>) -> bool {
+    let [child] = q.subqueries.as_slice() else {
+        return false;
+    };
+    let [Predicate::Exists {
+        query: Expr::Subquery { index: 0, .. },
+        ..
+    }] = q.filter.as_slice()
+    else {
+        return false;
+    };
+    child.relations.iter().all(plain_table)
+        && child.set.is_none()
+        && !child.locks_rows()
+        && child.subqueries.is_empty()
+        && child.common_tables.is_empty()
+        && child.named_window_columns.is_empty()
+        && child.order.is_empty()
+        && child.limit.is_none()
+        && child.having.is_empty()
+        && child.grouping.is_none()
+        && child
+            .projection
+            .iter()
+            .all(|t| matches!(t.expression, Expr::SignedInteger { .. }))
+        && child.sources.nodes.iter().all(|(_, n)| match n {
+            Source::Join {
+                conditions, keys, ..
+            } => {
+                keys.is_empty()
+                    && conditions
+                        .iter()
+                        .all(|p| !p.any_child(|e| !independent(e, usize::MAX)))
+            }
+            Source::Table(_) => true,
+        })
+        && child.filter.iter().all(|p| {
+            matches!(p, Predicate::Compare { .. })
+                && !p.any_child(|e| {
+                    !matches!(
+                        e,
+                        Expr::Column(ColumnRef::Column(_))
+                            | Expr::OuterColumn {
+                                levels: 1,
+                                value: ColumnRef::Column(_)
+                            }
+                            | Expr::SignedInteger { .. }
+                    )
+                })
+        })
+}
+
 // An unused LEFT join can also occur before a later join. Unlike
 // suffix removal, deleting it closes a gap in every following range
 // number. Check all surviving expressions before changing any of them.
@@ -506,7 +565,13 @@ fn interior<'s>(
             .iter()
             .all(|p| independent(&p.expression, index))
             || !q.order.iter().all(|k| independent(&k.expression, index))
-            || !q.filter.iter().all(safe)
+            || (q.subqueries.is_empty() && !q.filter.iter().all(safe))
+            || q.subqueries.iter().any(|sub| {
+                sub.filter.iter().any(|p| {
+                    p.any_child(|e|
+                matches!(e,Expr::OuterColumn{value:ColumnRef::Column(v),..} if v.relation.0==index))
+                })
+            })
             || !q.sources.nodes.iter().all(|(other, node)| {
                 *other == id
                     || match node {
@@ -559,6 +624,21 @@ fn interior<'s>(
         }
         for p in &mut q.filter {
             p.for_each_child_mut(|e| shift(e, index));
+        }
+        for sub in &mut q.subqueries {
+            for p in &mut sub.filter {
+                p.for_each_child_mut(|e| {
+                    if let Expr::OuterColumn {
+                        value: ColumnRef::Column(v),
+                        ..
+                    } = e
+                    {
+                        if v.relation.0 > index {
+                            v.relation.0 -= 1;
+                        }
+                    }
+                });
+            }
         }
     }
     Ok(())
