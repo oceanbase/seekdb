@@ -1154,6 +1154,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 && spec.group_sets.is_empty() && !spec.group_keys.is_empty()
                 && spec.can_hash_group_inputs())
             || spec.groups_expanded_rows()
+            || (!spec.group_keys.is_empty() && spec.group_sets.is_empty() && spec.order.is_empty()
+                && spec.can_hash_group_inputs()
+                && spec.projection.iter().any(|t| t.expression.contains_set_returning_call()))
             || (matches!(node, LogicalPlan::FunctionScan { .. })
                 && !spec.group_keys.is_empty() && spec.can_hash_group_inputs()
                 && spec.order.first().is_none_or(|key| !spec.group_keys.iter().any(|group| group.expression == key.expression)))
@@ -1441,6 +1444,8 @@ fn generate_input<'sql, C: PlanCatalog>(
             let values = if !negated && predicates.is_empty() {
                 values_join::estimate(catalog, &outer, &inner, &test)?
             } else { None };
+            let hash_expansion = !negated && predicates.is_empty()
+                && joined_membership::hash_expansion(catalog, &outer, &inner)?;
             let merge = joined_membership::prefer_merge(catalog, &inner)?;
             let merge_outer = !negated && predicates.is_empty()
                 && matches!(&*test, optimizer::SubqueryTest::Quantified { any: false, .. })
@@ -1552,6 +1557,18 @@ fn generate_input<'sql, C: PlanCatalog>(
                     scalar::PhysicalExprKind::Not(comparison.clone()), sql_types::Oid::BOOL.sql_type(),
                 ).map_err(|_| Unsupported)?;
                 *any = !*any;
+            }
+            if !negated && anti.is_none() && predicates.is_empty()
+                && (hash_expansion || catalog.join_methods().nested_loop) {
+                if let Some(condition) = joined_membership::repeated_key(&mut inner.source, &mut physical, hash_expansion)? {
+                    let root = PhysicalNode::Join {
+                        outer: Box::new(outer), inner: inner.source, condition,
+                        method: executor::plan::JoinMethod::NestedLoop { probe: None },
+                    };
+                    let mut plan = lower::project_query(spec, lowering, root, limit)?;
+                    plan.parameter_types.extend(parameters);
+                    return Ok((plan, ColumnOrigins::Relations(origins)));
+                }
             }
             if let executor::plan::SubqueryTest::Quantified { pair, .. } = &mut physical {
                 if pair.is_some() {

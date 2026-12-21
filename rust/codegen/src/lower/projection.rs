@@ -48,9 +48,29 @@ pub(super) fn expand_sets<T, I>(
         lower.push(expr);
         Ok(PhysicalExpr::input(InputSlot(slot), ty))
     }
+    // The expansion level emits set calls in evaluation order followed
+    // by carried inputs. The upper scalar projection retains SQL order.
+    fn rebind(expr: Arc<PhysicalExpr>, positions: &[usize]) -> Result<Arc<PhysicalExpr>, Error> {
+        let ty = expr.result_type().clone();
+        if let Some(slot) = expr.input_slot() {
+            return Ok(PhysicalExpr::input(InputSlot(positions[slot.0]), ty));
+        }
+        let kind = expr.kind().clone().try_map_children(|child| rebind(child, positions))?;
+        PhysicalExpr::try_new(kind, ty)
+    }
     while targets.iter().any(|e| e.has_set_argument()) {
         let mut lower = Vec::new();
         targets = targets.into_iter().map(|e| extract(e, &mut lower)).collect::<Result<_, _>>()?;
+        if !lower.is_sorted_by_key(|e| !e.returns_set()) {
+            let mut positions = vec![0; lower.len()];
+            let mut items = lower.into_iter().enumerate().collect::<Vec<_>>();
+            items.sort_by_key(|(_, e)| !e.returns_set());
+            lower = items.into_iter().enumerate().map(|(new, (old, expr))| {
+                positions[old] = new;
+                expr
+            }).collect();
+            targets = targets.into_iter().map(|e| rebind(e, &positions)).collect::<Result<_, _>>()?;
+        }
         root = PhysicalNode::ProjectSet { input: Box::new(root), targets: lower };
     }
     Ok(if targets.iter().any(|e| e.returns_set()) {

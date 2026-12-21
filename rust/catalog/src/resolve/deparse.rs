@@ -1524,6 +1524,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
 
     fn infix_operand(&mut self, arg: &'a Expr, parent: &str, right: bool) -> Result<String> {
         let text = self.expr(arg)?;
+        if self.expand_outputs && arg.returns_set() {
+            return Ok(format!("({text})"));
+        }
         if !self.pretty {
             return Ok(text);
         }

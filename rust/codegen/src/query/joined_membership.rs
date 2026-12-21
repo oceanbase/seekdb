@@ -309,3 +309,137 @@ pub(super) fn restrict_preserved<C: PlanCatalog>(
     };
     Ok(*outer)
 }
+
+/// Estimate a grouped scan with ProjectSet and an equality between
+/// two projected columns. A nested loop can return its first match before
+/// consuming the inner, so prefer it when total costs agree within 1%.
+pub(super) fn hash_expansion<C: PlanCatalog>(
+    catalog: &C,
+    outer: &LogicalPlan<'_>,
+    inner: &LogicalPlan<'_>,
+) -> Result<bool, C::Error> {
+    if !catalog.join_methods().hash {
+        return Ok(false);
+    }
+    if !catalog.join_methods().nested_loop {
+        return Ok(true);
+    }
+    let LogicalPlan::Scan { table: left, .. } = outer else {
+        return Ok(false);
+    };
+    let LogicalPlan::Inline { input, .. } = inner else {
+        return Ok(false);
+    };
+    let LogicalPlan::Aggregate { input, columns, .. } = &**input else {
+        return Ok(false);
+    };
+    let LogicalPlan::Scan { table: right, .. } = &**input else {
+        return Ok(false);
+    };
+    fn expansion(e: &Expr) -> Option<u64> {
+        if e.returns_set() {
+            return product::series_size(e);
+        }
+        let Expr::Call { operands, .. } = e else {
+            return None;
+        };
+        operands.iter().filter_map(expansion).max()
+    }
+    let Some(factor) = columns
+        .iter()
+        .filter_map(|c| expansion(&c.expression))
+        .max()
+    else {
+        return Ok(false);
+    };
+    let (Some(n), Some(m)) = (
+        catalog.estimated_rows(left)?,
+        catalog.estimated_rows(right)?,
+    ) else {
+        return Ok(false);
+    };
+    let (outer, groups) = (f64::from(n).max(1.), f64::from(m).max(1.));
+    let expanded = groups * factor.max(1) as f64;
+    let inner = (expanded * 0.005).round().max(1.);
+    // Two scans, grouping, series evaluation, result projection and filter.
+    let tuple = 0.01;
+    let op = 0.0025;
+    let common =
+        2.0 + outer * tuple + groups * (2. * tuple + 3. * op) + expanded * (2. * tuple + 5. * op);
+    let materialize = inner * 2. * op + (outer - 1.) * inner * op;
+    let nested = common + materialize + outer * inner * (tuple + op);
+    let hash = common + inner * (tuple + op) + outer * op + tuple;
+    Ok(nested > hash * 1.01 && outer > 1.)
+}
+
+/// In a positive semijoin (x,x) = (a,b) can only succeed when a=b.
+/// Restrict the fully projected inner rows before materialization. In
+/// particular a set-returning expression must run before this restriction.
+pub(super) fn repeated_key<T, I>(
+    source: &mut Inner<T, I>,
+    test: &mut executor::plan::SubqueryTest,
+    hash: bool,
+) -> Result<Option<executor::plan::JoinCondition<T, I>>, Unsupported> {
+    use executor::plan::SubqueryTest;
+    use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
+    let SubqueryTest::Quantified {
+        comparison,
+        any: true,
+        pair: Some([(x, a), (y, b)]),
+        ..
+    } = test
+    else {
+        return Ok(None);
+    };
+    if x != y || a == b {
+        return Ok(None);
+    }
+    let Inner::Query(plan) = source else {
+        return Ok(None);
+    };
+    let Kind::And(terms) = comparison.kind() else {
+        return Ok(None);
+    };
+    let [join, _] = terms.as_slice() else {
+        return Ok(None);
+    };
+    let key = |slot: scalar::InputSlot| {
+        let ty = plan
+            .output
+            .column(slot.0)
+            .ok_or(Unsupported)?
+            .sql_type
+            .clone();
+        Ok::<_, Unsupported>(PhysicalExpr::input(slot, ty))
+    };
+    let equality = PhysicalExpr::try_new(
+        Kind::NativeCompare(query::Comparison::Eq, None, key(*a)?, key(*b)?),
+        sql_types::Oid::BOOL.sql_type(),
+    )
+    .map_err(|_| Unsupported)?;
+    let input = Box::new(std::mem::replace(&mut plan.root, Node::OneRow));
+    plan.root = Node::Filter {
+        input,
+        predicates: vec![equality],
+    };
+    if hash {
+        *test = SubqueryTest::Quantified {
+            comparison: join.clone(),
+            any: true,
+            text: None,
+            floating: None,
+            pair: None,
+            membership: Some((*x, *a)),
+        };
+        return Ok(None);
+    }
+    Ok(Some(executor::plan::JoinCondition {
+        reuse: InnerReuse::Materialize,
+        on_probes: Vec::new(),
+        lateral: false,
+        parent_width: 0,
+        predicates: vec![join.clone()],
+        output: JoinOutput::Semi,
+        left_nulls: None,
+    }))
+}

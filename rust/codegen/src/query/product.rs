@@ -32,6 +32,13 @@ fn cardinality(node: &LogicalPlan<'_>) -> Option<u64> {
     else {
         return None;
     };
+    if !probes.is_empty() {
+        return None;
+    }
+    series_size(argument)
+}
+
+pub(super) fn series_size(argument: &Expr) -> Option<u64> {
     let Expr::Call {
         function: Function::Procedure(p),
         operands,
@@ -40,15 +47,13 @@ fn cardinality(node: &LogicalPlan<'_>) -> Option<u64> {
     else {
         return None;
     };
-    if !probes.is_empty()
-        || !matches!(
-            p.oid,
-            GENERATE_SERIES
-                | GENERATE_SERIES_STEP
-                | GENERATE_SERIES_BIGINT
-                | GENERATE_SERIES_BIGINT_STEP
-        )
-    {
+    if !matches!(
+        p.oid,
+        GENERATE_SERIES
+            | GENERATE_SERIES_STEP
+            | GENERATE_SERIES_BIGINT
+            | GENERATE_SERIES_BIGINT_STEP
+    ) {
         return None;
     }
     let integer = |e: &Expr| match e {

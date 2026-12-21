@@ -165,6 +165,7 @@ pub(super) enum Terms {
     Window(window::Labels),
     ExistsProbe(exists_probe::Labels),
     AncestorMembership(ancestor_membership::Labels),
+    Expanded(derived::Expanded),
     RowCompare(row_compare::Labels),
     GroupedJoin(group_join::Labels),
     RecursiveJoin(recursive_join::Labels),
@@ -277,6 +278,9 @@ impl Terms {
                 || matches!(&q.relations[..], [RangeTableEntry::Derived { query, .. }] if query.options.values_list))
         {
             return Some(Self::ValuesAggregate);
+        }
+        if let Some(labels) = derived::Expanded::capture(resolver, q, verbose) {
+            return Some(Self::Expanded(labels));
         }
         if let Some(labels) = ancestor_membership::Labels::capture(resolver, q, verbose) {
             return Some(Self::AncestorMembership(labels));
@@ -728,6 +732,7 @@ impl Terms {
             Self::ValuesJoin(labels) => return labels.render(access, node),
             Self::LateralMembership(labels) => return labels.render(access, node),
             Self::ProbeFilter(labels) => return labels.render(access, node),
+            Self::Expanded(labels) => return labels.render(access, node),
             Self::AncestorMembership(labels) => return labels.render(access, node),
             Self::ExistsProbe(labels) => return labels.render(access, node),
             Self::Window(labels) => return labels.render(access, root),

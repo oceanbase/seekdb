@@ -319,3 +319,208 @@ impl Labels {
         Some(tree.lines)
     }
 }
+
+/// A repeated subject in a row IN test lets a materialized subquery
+/// compare its own output columns after expanding its set expressions.
+pub(in crate::session::explain) struct Expanded {
+    outer: Range,
+    inner: Range,
+    output: Vec<String>,
+    key: String,
+    columns: Vec<String>,
+    result: Vec<String>,
+    calls: Vec<String>,
+    alias: String,
+    verbose: bool,
+}
+
+impl Expanded {
+    pub(super) fn capture(
+        resolver: catalog::Resolver<'_, '_>,
+        q: &Query<'_>,
+        verbose: bool,
+    ) -> Option<Self> {
+        let [outer] = q.relations.as_slice() else {
+            return None;
+        };
+        let [sub] = q.subqueries.as_slice() else {
+            return None;
+        };
+        let [inner] = sub.relations.as_slice() else {
+            return None;
+        };
+        let [Predicate::Compare {
+            left: Expr::Row(subjects),
+            operator,
+            right: Expr::Quantified { any: true, .. },
+            ..
+        }] = q.filter.as_slice()
+        else {
+            return None;
+        };
+        let [first, last] = subjects.as_slice() else {
+            return None;
+        };
+        if operator.operation() != Some(query::Comparison::Eq)
+            || first != last
+            || sub.projection.len() != 2
+            || sub.grouping.as_ref()?.keys.len() != 1
+            || !sub.filter.is_empty()
+            || !sub.having.is_empty()
+            || !q.order.is_empty()
+            || !q
+                .projection
+                .iter()
+                .all(|item| matches!(&item.expression, Expr::Column(_)))
+        {
+            return None;
+        }
+        let range = Range::new(outer)?;
+        let alias = sql_types::postgres::identifier::unique(
+            "unnamed_subquery",
+            &mut [range.alias.clone()].into(),
+        );
+        let name = |e| resolver.plan_term(None, q, e, true).ok();
+        let mut calls = Vec::new();
+        let mut columns = Vec::new();
+        let mut result = Vec::new();
+        for target in &sub.projection {
+            let expr = &target.expression;
+            result.push(resolver.expanded_plan_term(sub, expr, true).ok()?);
+            let field = quote(String::from_utf8(target.display_name.to_vec()).ok()?);
+            columns.push(format!("{alias}.{field}"));
+            if let Expr::Call { operands, .. } = expr {
+                for arg in &**operands {
+                    if arg.returns_set() {
+                        calls.push(resolver.plan_term(None, sub, arg, true).ok()?);
+                    } else if arg.depends_on_row() {
+                        return None;
+                    }
+                }
+            } else if !matches!(expr, Expr::Column(_)) {
+                return None;
+            }
+        }
+        if calls.is_empty() {
+            return None;
+        }
+        Some(Self {
+            outer: range,
+            inner: Range::new(inner)?,
+            key: name(first)?,
+            columns,
+            calls,
+            alias,
+            result,
+            output: q
+                .projection
+                .iter()
+                .map(|item| name(&item.expression))
+                .collect::<Option<_>>()?,
+            verbose,
+        })
+    }
+
+    pub(super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let (outer, plan, hashed) = match node {
+            Node::Join {
+                outer,
+                inner: Inner::Query(plan),
+                condition,
+                method: plan::JoinMethod::NestedLoop { probe: None },
+            } if condition.reuse == InnerReuse::Materialize
+                && condition.output == plan::JoinOutput::Semi
+                && condition.predicates.len() == 1 =>
+            {
+                (outer, plan, false)
+            }
+            Node::SubqueryFilter {
+                outer,
+                inner: Inner::Query(plan),
+                test:
+                    plan::SubqueryTest::Quantified {
+                        membership: Some(_),
+                        any: true,
+                        ..
+                    },
+                predicates,
+            } if predicates.is_empty() => (outer, plan, true),
+            _ => return None,
+        };
+        let Node::Filter { input, predicates } = &plan.root else {
+            return None;
+        };
+        let [filter] = predicates.as_slice() else {
+            return None;
+        };
+        let scalar::PhysicalExprKind::NativeCompare(query::Comparison::Eq, _, a, b) = filter.kind()
+        else {
+            return None;
+        };
+        let first = self.columns.get(a.input_slot()?.0)?;
+        let second = self.columns.get(b.input_slot()?.0)?;
+        let Node::Projection { input, .. } = &**input else {
+            return None;
+        };
+        let Node::ProjectSet { input, targets } = &**input else {
+            return None;
+        };
+        let Node::Aggregate {
+            input,
+            keys,
+            hashed: true,
+            ..
+        } = &**input
+        else {
+            return None;
+        };
+        let [key] = keys.as_slice() else { return None };
+        let field = ordered::input_name(access, input, key.slot.0)?;
+        let group = format!("{}.{}", quote(self.inner.alias.clone()), field);
+        let mut calls = self.calls.into_iter();
+        let expanded = targets
+            .iter()
+            .map(|target| {
+                if target.returns_set() {
+                    calls.next()
+                } else {
+                    target.input_slot().map(|_| group.clone())
+                }
+            })
+            .collect::<Option<Vec<_>>>()?;
+        if calls.next().is_some() {
+            return None;
+        }
+        let mut tree = Tree {
+            lines: vec![],
+            pad: String::new(),
+            verbose: self.verbose,
+        };
+        tree.node(
+            if hashed {
+                "Hash Semi Join"
+            } else {
+                "Nested Loop Semi Join"
+            },
+            &self.output,
+        );
+        tree.attr(
+            if hashed { "Hash Cond" } else { "Join Filter" },
+            &format!("({} = {first})", self.key),
+        );
+        tree.node(&self.outer.path(access, outer, self.verbose)?, &self.output);
+        tree.pad.clear();
+        tree.node(if hashed { "Hash" } else { "Materialize" }, &self.columns);
+        tree.node(&format!("Subquery Scan on {}", self.alias), &self.columns);
+        tree.attr("Filter", &format!("({first} = {second})"));
+        tree.node("Result", &self.result);
+        tree.node("ProjectSet", &expanded);
+        tree.node("HashAggregate", std::slice::from_ref(&group));
+        tree.attr("Group Key", &group);
+        tree.node(
+            &self.inner.scan(access, base(input)?, self.verbose)?,
+            &[group],
+        );
+        Some(tree.lines)
+    }
+}
