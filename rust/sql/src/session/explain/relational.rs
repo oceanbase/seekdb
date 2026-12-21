@@ -265,6 +265,7 @@ pub(super) enum Terms {
     DerivedProbe(joins::derived_probe::Labels),
     SingleRow(joins::single_row::Labels),
     Singleton(joins::singleton::Labels),
+    SkippedInput(joins::singleton::Skipped),
     Parameterized(joins::parameterized::Labels),
     AppendJoin(joins::append::Labels),
     ForwardAppend(joins::append::forward::Labels),
@@ -337,6 +338,9 @@ impl Terms {
             }
             if let Some(labels) = joins::full_constant::Labels::capture(resolver, q) {
                 return Some(Self::FullConstant(labels));
+            }
+            if let Some(labels) = joins::singleton::Skipped::capture(q) {
+                return Some(Self::SkippedInput(labels));
             }
             if let Some(labels) = joins::coalesced::Labels::capture(resolver, q) {
                 return Some(Self::InheritedLookup(labels));
@@ -883,6 +887,7 @@ impl Terms {
             Self::DerivedProbe(labels) => return labels.render(access, node),
             Self::SingleRow(labels) => return labels.render(access, root),
             Self::Singleton(labels) => return labels.render(access, root),
+            Self::SkippedInput(labels) => return labels.render(node),
             Self::Parameterized(labels) => return labels.render(access, root),
             Self::AppendJoin(labels) => return labels.render(access, root),
             Self::ForwardAppend(labels) => return labels.render(access, root),

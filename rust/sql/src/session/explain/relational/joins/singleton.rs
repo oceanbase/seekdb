@@ -475,3 +475,87 @@ impl Labels {
         }
     }
 }
+
+/// The empty-inner executor path only takes the child's layout. Preserve
+/// the aliases of the scans it replaced, including those below a join.
+pub(in super::super) struct Skipped {
+    inputs: Vec<String>,
+}
+
+impl Skipped {
+    pub(in super::super) fn capture(q: &Query<'_>) -> Option<Self> {
+        if !q.filter.is_empty() || !q.order.is_empty() || q.grouping.is_some() {
+            return None;
+        }
+        let Source::Join {
+            kind: JoinKind::Left,
+            conditions,
+            ..
+        } = q.sources.single_root()?
+        else {
+            return None;
+        };
+        if !matches!(
+            conditions.as_slice(),
+            [query::Predicate::Truth(Expr::Boolean(false))]
+        ) {
+            return None;
+        }
+        let [RangeTableEntry::Derived { query: left, .. }, RangeTableEntry::Derived {
+            query: right,
+            lateral: false,
+            ..
+        }] = q.relations.as_slice()
+        else {
+            return None;
+        };
+        if !left.relations.is_empty()
+            || right.relations.is_empty()
+            || right.limit.is_some()
+            || right.grouping.is_some()
+            || right.set.is_some()
+        {
+            return None;
+        }
+        let inputs = right
+            .relations
+            .iter()
+            .map(|e| Some(super::super::quote(Range::new(e)?.alias)))
+            .collect::<Option<_>>()?;
+        Some(Self { inputs })
+    }
+
+    pub(in super::super) fn render(self, node: &Node) -> Option<Vec<String>> {
+        let (outer, inner, condition) = nested(node)?;
+        if !matches!(project(outer), Node::OneRow)
+            || condition.reuse != InnerReuse::Empty
+            || !matches!(condition.output, JoinOutput::PreserveLeft { .. })
+            || condition.left_nulls.is_some()
+        {
+            return None;
+        }
+        let mut n = project(inner);
+        while let Node::Filter { input, .. } = n {
+            n = project(input);
+        }
+        let op = match n {
+            Node::Scan { .. } if self.inputs.len() == 1 => "Scan",
+            Node::Join { .. } | Node::IndexNestedLoopJoin(_) if self.inputs.len() > 1 => "Join",
+            _ => return None,
+        };
+        let mut rows = vec![
+            "Nested Loop Left Join".into(),
+            "  Join Filter: false".into(),
+        ];
+        child(&mut rows, vec!["Result".into()]);
+        child(
+            &mut rows,
+            vec![
+                "Result".into(),
+                format!("  Replaces: {op} on {}", self.inputs.join(", ")),
+                "  One-Time Filter: false".into(),
+            ],
+        );
+        Some(rows)
+    }
+}

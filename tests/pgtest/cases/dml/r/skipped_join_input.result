@@ -1,0 +1,18 @@
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: false
+  ->  Result
+  ->  Result
+        Replaces: Join on p, a
+        One-Time Filter: false
+n	k	id
+5	NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: false
+  ->  Result
+  ->  Result
+        Replaces: Scan on p
+        One-Time Filter: false
+n	k
+8	NULL
