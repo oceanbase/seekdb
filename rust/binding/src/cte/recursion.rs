@@ -24,10 +24,10 @@ pub fn ordered_ctes(clause: WithClause<'_>) -> error::Result<Vec<CommonTable<'_>
     if !clause.is_recursive() || tables.len() < 2 { return Ok(tables); }
     let mut dependencies = Vec::with_capacity(tables.len());
     for table in &tables {
-        let inputs = table.query.cte_inputs();
+        let inputs = table.query.free_relations();
         dependencies.push(tables.iter().filter_map(|other| {
             let name = other.name.as_text();
-            (name != table.name.as_text() && inputs.contains(&name)).then_some(name)
+            (name != table.name.as_text() && inputs.iter().any(|n| n.as_text() == name)).then_some(name)
         }).collect::<HashSet<_>>());
     }
     for i in 0..tables.len() {
@@ -66,8 +66,7 @@ impl Reference<'_> {
     }
 
     fn nodes<'a>(&self, query: ParsedQuery<'a>) -> Vec<&'a Node> {
-        query.relations().filter(|r| r.schema.is_none() && self.matches(r.name.as_text()))
-            .map(|r| r.name).collect()
+        query.free_relations().into_iter().filter(|n| self.matches(n.as_text())).collect()
     }
 
     fn invalid(&self, location: &Node, reason: &str) -> error::Error {
@@ -152,7 +151,7 @@ pub fn recursive_terms<'sql>(
         return Ok(None);
     };
     let traversal = table.search.is_some() || table.cycle.is_some();
-    if self_references(syntax, name, context) == 0 {
+    if reference.nodes(syntax).is_empty() {
         if traversal {
             return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
                 "WITH query is not recursive").at_offset(table.name.span().start).into());
@@ -178,7 +177,7 @@ pub fn recursive_terms<'sql>(
         return Err(clause_error("LIMIT", limit.count));
     }
     if syntax.lock().is_some() { return Err(clause_error("FOR UPDATE/SHARE", None)); }
-    if syntax.with_clause().definitions().len() != 0 || !syntax.has_only_binding_clauses(false) {
+    if !syntax.has_only_binding_clauses(false) {
         return Err(sql_error::unsupported());
     }
     let seed = anchor.as_query().ok_or_else(sql_error::unsupported)?;

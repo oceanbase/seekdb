@@ -104,7 +104,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
 ) -> error::Result<Option<Vec<CommonTableExpr<'sql>>>> {
     let tables = ordered_ctes(clause)?;
     let mut definitions: Vec<CommonTableExpr<'sql>> = Vec::with_capacity(tables.len());
-    for table in tables {
+    for (index, table) in tables.into_iter().enumerate() {
         let materialized = table.materialized;
         let name = table.name.as_text();
         if !crate::supported_identifier(name) {
@@ -157,7 +157,31 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
                 QueryUse::Select,
                 None,
                 output,
-            )?
+            ).map_err(|err| {
+                if !context.catalog_types || clause.is_recursive() { return err; }
+                // The inner scope still reports a provisional lookup error.
+                // Only a missing relation can acquire a forward-reference hint.
+                let err = if matches!(err.downcast_ref(), Some(crate::namespace::LookupError::MissingTable(..))) {
+                    crate::namespace::finish_lookup(err)
+                } else { err };
+                let mut report = match err.downcast::<sql_error::LocatedDiagnostic>() {
+                    Ok(report) => report,
+                    Err(err) => return err,
+                };
+                if report.diagnostic.state == sql_error::SqlState::UNDEFINED_TABLE {
+                    let missing = table.query.free_relations().into_iter()
+                        .find(|name| name.span().start == report.offset);
+                    if let Some(name) = missing.filter(|name| clause.definitions().skip(index)
+                        .any(|cte| cte.name.as_text() == name.as_text())) {
+                        report.diagnostic.detail = Some(format!(
+                            r#"There is a WITH item named "{}", but it cannot be referenced from this part of the query."#,
+                            String::from_utf8_lossy(name.as_text())));
+                        report.diagnostic.hint = Some(
+                            "Use WITH RECURSIVE, or re-order the WITH items to remove forward references.".into());
+                    }
+                }
+                report.into()
+            })?
         };
         let Some(query) = query else {
             return Ok(None);
@@ -244,13 +268,8 @@ fn table_columns(
 }
 
 fn self_references(query: ParsedQuery<'_>, name: &[u8], context: BindingContext<'_>) -> usize {
-    query
-        .relations()
-        .filter(|relation| {
-            relation.schema.is_none()
-                && table_name_matches(relation.name.as_text(), name, context)
-        })
-        .count()
+    query.free_relations().into_iter()
+        .filter(|relation| table_name_matches(relation.as_text(), name, context)).count()
 }
 
 fn working_table_sources(

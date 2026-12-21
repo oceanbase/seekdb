@@ -446,6 +446,57 @@ impl Node {
             })
     }
 
+    /// A repeated read in a sole non-lateral derived table may need a
+    /// materialization shared by both arms of a set operation. Move only
+    /// read definitions, and never widen their scope over sibling queries.
+    pub fn lift_shared_definitions(&self) -> Option<Node> {
+        if self.with_clause().0.is_some() || self.children.iter()
+            .any(|n| n.kind != Kind::FromList && n.contains_subquery()) { return None; }
+        let [source] = query_sources(self) else { return None };
+        let table = source.as_derived_table()?;
+        let clause = table.query.with_clause();
+        if table.lateral || clause.is_recursive() || !table.query.requires_cte_materialization()
+            || clause.definitions().any(|d| d.query.as_query().is_none() || d.inline_requested)
+        { return None; }
+        let mut result = self.copy_subtree();
+        let from = result.children.iter_mut().find(|n| n.kind == Kind::FromList)?;
+        let derived = &mut from.children.first_mut()?.children;
+        *derived.first_mut()? = table.query.without_with_clause();
+        result.children.push(clause.0?.copy_subtree());
+        Some(result)
+    }
+
+    /// Unqualified table references visible outside this syntax subtree.
+    /// A nonrecursive name shadows an enclosing definition only AFTER
+    /// its own body, while a recursive list is visible as a whole.
+    pub fn free_relations(&self) -> Vec<&Node> {
+        fn visit<'a>(n: &'a Node, shadow: &mut Vec<&'a [u8]>, out: &mut Vec<&'a Node>) {
+            if n.kind == Kind::Table {
+                if let Some(r) = n.table_relation() {
+                    if r.schema.is_none() && !shadow.contains(&r.name.as_text()) {
+                        out.push(r.name);
+                    }
+                }
+            }
+            let depth = shadow.len();
+            let clause = n.with_clause();
+            if clause.is_recursive() {
+                shadow.extend(clause.definitions().map(|c| c.name.as_text()));
+            }
+            for c in clause.definitions() {
+                visit(c.query, shadow, out);
+                if !clause.is_recursive() { shadow.push(c.name.as_text()); }
+            }
+            for part in &n.children {
+                if part.kind != Kind::WithClause { visit(part, shadow, out); }
+            }
+            shadow.truncate(depth);
+        }
+        let mut result = Vec::new();
+        visit(self, &mut Vec::new(), &mut result);
+        result
+    }
+
     /// Keep the same source locations and parameter numbers when a binding
     /// decision adds a materialization fence.
     pub fn materialize_definition(&self) -> Option<Self> {
@@ -1002,6 +1053,8 @@ impl<'a> Query<'a> {
     pub fn with_clause(self) -> WithClause<'a> {
         self.0.with_clause()
     }
+
+    pub fn free_relations(self) -> Vec<&'a Node> { self.0.free_relations() }
 
     pub fn relations(self) -> impl Iterator<Item = RelationName<'a>> {
         let mut references = new_relation_references(self.0);

@@ -37,7 +37,7 @@ impl Session {
         use crate::select::{analyze_select, SelectPurpose};
         let clause = query.node.with_clause();
         let mut defs = clause.definitions();
-        let Some(def) = defs.next() else { return Ok(None) };
+        let Some(def) = defs.next() else { return Ok(query.node.lift_shared_definitions()) };
         if clause.is_recursive() || defs.next().is_some() || def.materialized
             || query.node.as_query().is_none() || def.query.as_query().is_none()
             || !def.inline_requested && query.node.requires_cte_materialization()
@@ -223,12 +223,12 @@ type Visitor<'a> = dyn FnMut(&Access<'_>, QuerySource<'_>) -> error::Result<Quer
 
 fn read_part(
     scope: &Access<'_>, part: QuerySource<'_>, types: Parameters<'_>, control: ExecContext<'_>,
-    visit: &mut Visitor<'_>,
+    visit: &mut Visitor<'_>, demand: Option<usize>,
 ) -> error::Result<QueryRows> {
     if part.node.as_query().is_none() || !part.node.requires_cte_materialization() {
         return visit(scope, part);
     }
-    let common = walk_definitions(scope, part, types, control, &part.node.required_ctes(), &mut *visit)?;
+    let common = walk_bounded(scope, part, types, control, &part.node.required_ctes(), demand, visit)?;
     let inputs = visible(scope, &common);
     let body = part.node.without_with_clause();
     visit(&scope.with_common(&inputs), QuerySource { node: &body, ..part })
@@ -236,10 +236,11 @@ fn read_part(
 
 // A LIMIT can stop recursion only for a one-to-one consumer. Sorting,
 // filtering, grouping, additional readers or ties can require later rows.
-fn recursive_demand(access: &Access<'_>, query: QuerySource<'_>, types: Parameters<'_>) -> Option<usize> {
+fn recursive_demand(access: &Access<'_>, query: QuerySource<'_>, types: Parameters<'_>,
+    inherited: Option<usize>) -> Option<usize> {
     use crate::select::{analyze_select, SelectPurpose};
     let syntax = query.node.as_query()?;
-    syntax.limit()?;
+    if inherited.is_none() { syntax.limit()?; }
     if syntax.with_clause().definitions().len() != 1 { return None; }
     let [source] = syntax.sources() else { return None };
     let table = source.table_relation()?;
@@ -255,13 +256,16 @@ fn recursive_demand(access: &Access<'_>, query: QuerySource<'_>, types: Paramete
         || plan.projection.iter().any(|t| t.expression.contains_aggregate()
             || t.expression.contains_window() || t.expression.contains_set_returning_call())
     { return None; }
-    let limit = plan.limit?;
+    let Some(limit) = plan.limit else { return inherited };
     if limit.with_ties { return None; }
     let number = |n: &query::LimitValue| {
         let n = crate::select::constant_value(&n.expression)?.as_i64().ok()??;
         usize::try_from(n).ok()
     };
-    let count = number(limit.count.as_ref()?)?;
+    let count = match limit.count.as_ref() {
+        Some(n) => { let own = number(n)?; inherited.map_or(own, |n| n.min(own)) }
+        None => inherited?,
+    };
     let offset = limit.offset.as_ref().map_or(Some(0), number)?;
     offset.checked_add(count)
 }
@@ -273,6 +277,13 @@ pub(in crate::session) fn walk_definitions(
     control: ExecContext<'_>,
     required: &[bool],
     mut visit: impl FnMut(&Access<'_>, QuerySource<'_>) -> error::Result<QueryRows>,
+) -> error::Result<Vec<CommonRows>> {
+    walk_bounded(access, query, types, control, required, None, &mut visit)
+}
+
+fn walk_bounded(
+    access: &Access<'_>, query: QuerySource<'_>, types: Parameters<'_>,
+    control: ExecContext<'_>, required: &[bool], inherited: Option<usize>, visit: &mut Visitor<'_>,
 ) -> error::Result<Vec<CommonRows>> {
     let mut retained = 0;
     let mut common: Vec<CommonRows> = Vec::new();
@@ -296,6 +307,19 @@ pub(in crate::session) fn walk_definitions(
             return Err(Diagnostic::error(SqlState::SYNTAX_ERROR, "WITH query is not recursive")
                 .at_offset(definition.name.span().start).into());
         }
+        // Definitions attached to the UNION itself are shared by its
+        // anchor and step. Initialize them once, before opening the seed.
+        let inner;
+        let scoped;
+        let access = if terms.is_some() && definition.query.with_clause().definitions().len() != 0 {
+            let prior = visible(access, &common);
+            let local = access.with_common(&prior);
+            let source = QuerySource { node: definition.query, ..query };
+            inner = walk_bounded(&local, source, types, control, &definition.query.required_ctes(), None, visit)?
+                .into_iter().chain(access.common.iter().cloned()).collect::<Vec<_>>();
+            scoped = access.with_common(&inner);
+            &scoped
+        } else { access };
         let node = terms.map_or(definition.query, |(seed, _)| seed);
         let distinct = terms.is_some() && definition.query.as_query().and_then(|q| q.set_query())
             .is_some_and(|set| set.operator == parser::SetOperator::Union);
@@ -309,7 +333,7 @@ pub(in crate::session) fn walk_definitions(
                 // evaluating volatile expressions such as set_config.
                 (compile_read(&scope, part, types)?.columns().to_vec(), Vec::new())
             } else {
-                read_part(&scope, part, types, control, &mut visit)?
+                read_part(&scope, part, types, control, visit, None)?
             }
         };
         binding::check_alias_count(&definition, columns.len())?;
@@ -354,7 +378,7 @@ pub(in crate::session) fn walk_definitions(
             let demand = {
                 let inputs = visible(access, &common);
                 let scope = access.with_common(&inputs);
-                recursive_demand(&scope, query, types)
+                recursive_demand(&scope, query, types, inherited)
             };
             common.last_mut().ok_or_else(sql_error::invalid_row)?.implicit_suffix = Some(traversal.width());
             {
@@ -373,6 +397,7 @@ pub(in crate::session) fn walk_definitions(
                     work.rows = result.into();
                     break;
                 }
+                let pending = demand.map(|n| n.saturating_sub(result.len()).saturating_sub(work.rows.len()));
                 // Keep cycle-closing rows in the output, but exclude them
                 // from the next scan of this level's working table.
                 if traversal.cycle.is_some() {
@@ -387,7 +412,9 @@ pub(in crate::session) fn walk_definitions(
                 }
                 let (columns, mut next) = {
                     let inputs = visible(access, &common);
-                    read_part(&access.with_common(&inputs), part, types, control, &mut visit)?
+                    // Only a one-to-one inner consumer may inherit the
+                    // outstanding row demand from the parent work table.
+                    read_part(&access.with_common(&inputs), part, types, control, visit, pending)?
                 };
                 let work = common.last_mut().ok_or_else(sql_error::invalid_row)?;
                 if work.columns.len() != columns.len() || work.columns.iter().zip(&columns)
@@ -453,6 +480,14 @@ fn validate_step(
     work: &CommonRows, anchor: &parser::Node,
 ) -> error::Result<()> {
     use crate::select::{SelectPurpose, analyze_select};
+    if part.node.with_clause().is_recursive() {
+        let common = walk_definitions(access, part, types, ExecContext::default(), &[], |scope, source| {
+            Ok((compile_read(scope, source, types)?.columns().to_vec(), Vec::new()))
+        })?;
+        let inputs = visible(access, &common);
+        let body = part.node.without_with_clause();
+        return validate_step(&access.with_common(&inputs), QuerySource { node: &body, ..part }, types, work, anchor);
+    }
     let term = analyze_select(access.resolver()?, b"", part, SelectPurpose::Execute(types), || Ok(access))?.query;
     if let Some(i) = term.projection.iter().position(|column| column.expression.contains_aggregate()) {
         let error = Diagnostic::error(SqlState::INVALID_RECURSION,
