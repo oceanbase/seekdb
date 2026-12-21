@@ -56,5 +56,7 @@ pub enum ParseMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ParseErrorKind {
     Syntax,
+    InvalidEncoding,
+    InvalidEscape,
     StackLimit,
 }

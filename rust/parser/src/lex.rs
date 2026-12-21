@@ -302,6 +302,255 @@ pub(crate) fn decode_string_into(text: &[u8], no_backslash_escapes: bool, result
     }
 }
 
+pub(crate) fn postgres_utf8_error_offset(bytes: &[u8]) -> Option<usize> {
+    if let Some(nul) = bytes.iter().position(|&b| b == 0) {
+        return Some(nul);
+    }
+    std::str::from_utf8(bytes).err().map(|err| err.valid_up_to())
+}
+
+pub(crate) fn validate_postgres_utf8(bytes: &[u8]) -> Result<(), crate::ParseErrorKind> {
+    if postgres_utf8_error_offset(bytes).is_some() {
+        Err(crate::ParseErrorKind::InvalidEncoding)
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn block_comment_end(sql: &[u8], start: usize, nested: bool) -> Option<usize> {
+    if sql.get(start..start + 2) != Some(b"/*") {
+        return None;
+    }
+    let mut depth = 1usize;
+    let mut pos = start + 2;
+    while pos + 1 < sql.len() {
+        match (sql[pos], sql[pos + 1]) {
+            (b'/', b'*') if nested => {
+                depth += 1;
+                pos += 2;
+            }
+            (b'*', b'/') => {
+                depth -= 1;
+                pos += 2;
+                if depth == 0 {
+                    return Some(pos);
+                }
+            }
+            _ => pos += 1,
+        }
+    }
+    None
+}
+
+pub(crate) fn dollar_quote_delimiter(sql: &[u8], start: usize) -> Option<&[u8]> {
+    if sql.get(start) != Some(&b'$') {
+        return None;
+    }
+    match sql.get(start + 1).copied()? {
+        b'$' => Some(&sql[start..start + 2]),
+        first if first.is_ascii_alphabetic() || first == b'_' || first >= 0x80 => {
+            let mut end = start + 2;
+            while let Some(&c) = sql.get(end) {
+                if c == b'$' {
+                    let delim = &sql[start..=end];
+                    return std::str::from_utf8(delim).ok().map(|_| delim);
+                }
+                if !(c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80) {
+                    return None;
+                }
+                end += 1;
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn dollar_quoted_body(
+    sql: &[u8],
+    start: usize,
+) -> Option<Result<(&[u8], usize), crate::ParseErrorKind>> {
+    let delim = dollar_quote_delimiter(sql, start)?;
+    let rest = &sql[start + delim.len()..];
+    let Some(rel) = rest.windows(delim.len()).position(|w| w == delim) else {
+        return Some(Err(crate::ParseErrorKind::Syntax));
+    };
+    let body = &rest[..rel];
+    if let Err(err) = validate_postgres_utf8(body) {
+        return Some(Err(err));
+    }
+    Some(Ok((body, start + delim.len() + rel + delim.len())))
+}
+
+/// PostgreSQL E strings can form one UTF-8 character from several byte
+/// escapes, including across newline-continued segments, while UTF-16
+/// surrogate pairs must complete within the same quote segment.
+pub(crate) fn decode_escape_strings(parts: &[&[u8]]) -> Result<Vec<u8>, crate::ParseErrorKind> {
+    use crate::ParseErrorKind::{InvalidEscape, Syntax};
+    let capacity = parts.iter().map(|p| p.len().saturating_sub(2)).sum();
+    let mut out = Vec::with_capacity(capacity);
+    for text in parts {
+        let mut bytes = text[1..text.len() - 1].iter().copied().peekable();
+        while let Some(byte) = bytes.next() {
+            if byte != b'\\' {
+                if byte == b'\'' {
+                    bytes.next();
+                }
+                out.push(byte);
+                continue;
+            }
+            let escaped = bytes.next().ok_or(InvalidEscape)?;
+            match escaped {
+                b'u' | b'U' => {
+                    let mut code = unicode_digits(&mut bytes, escaped)?;
+                    if (0xd800..=0xdbff).contains(&code) {
+                        if bytes.next() != Some(b'\\') {
+                            return Err(Syntax);
+                        }
+                        let marker = bytes.next().ok_or(Syntax)?;
+                        if !matches!(marker, b'u' | b'U') {
+                            return Err(Syntax);
+                        }
+                        let low = unicode_digits(&mut bytes, marker)?;
+                        if !(0xdc00..=0xdfff).contains(&low) {
+                            return Err(Syntax);
+                        }
+                        code = 0x10000 + ((code - 0xd800) << 10) + low - 0xdc00;
+                    }
+                    let ch = char::from_u32(code).filter(|&c| c != '\0').ok_or(Syntax)?;
+                    out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+                }
+                b'0'..=b'7' | b'x' => {
+                    let (radix, mut value) = if escaped == b'x' {
+                        if !bytes.peek().is_some_and(u8::is_ascii_hexdigit) {
+                            out.push(escaped);
+                            continue;
+                        }
+                        (16, 0)
+                    } else {
+                        (8, escaped - b'0')
+                    };
+                    for _ in 0..2 {
+                        let Some(digit) = bytes.peek().and_then(|&v| char::from(v).to_digit(radix)) else { break };
+                        bytes.next();
+                        value = value.wrapping_mul(radix as u8).wrapping_add(digit as u8);
+                    }
+                    out.push(value);
+                }
+                other => out.push(match other {
+                    b'b' => 8,
+                    b'f' => 12,
+                    b'n' => b'\n',
+                    b'r' => b'\r',
+                    b't' => b'\t',
+                    b'v' => 11,
+                    value => value,
+                }),
+            }
+        }
+    }
+    validate_postgres_utf8(&out)?;
+    Ok(out)
+}
+
+/// PostgreSQL U&'...' strings concatenate newline-continued segments before
+/// de-escaping \XXXX and \+XXXXXX sequences with the selected UESCAPE char.
+pub(crate) fn decode_unicode_escape_strings(
+    parts: &[&[u8]],
+    uescape: Option<&[u8]>,
+) -> Result<Vec<u8>, crate::ParseErrorKind> {
+    use crate::ParseErrorKind::Syntax;
+    let capacity = parts.iter().map(|p| p.len().saturating_sub(2)).sum();
+    let mut raw = Vec::with_capacity(capacity);
+    for part in parts {
+        decode_string_into(part, true, &mut raw);
+    }
+    validate_postgres_utf8(&raw)?;
+    let esc = match uescape {
+        None => b'\\',
+        Some(&[b])
+            if b.is_ascii()
+                && !b.is_ascii_hexdigit()
+                && !matches!(b, b'+' | b'\'' | b'"' | b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) =>
+        {
+            b
+        }
+        Some(_) => return Err(Syntax),
+    };
+    let mut out = Vec::with_capacity(raw.len());
+    let mut bytes = raw.into_iter();
+    let mut pending_high: Option<u32> = None;
+    while let Some(byte) = bytes.next() {
+        if byte != esc {
+            if pending_high.is_some() {
+                return Err(Syntax);
+            }
+            out.push(byte);
+            continue;
+        }
+        let next = bytes.next().ok_or(Syntax)?;
+        if next == esc {
+            if pending_high.is_some() {
+                return Err(Syntax);
+            }
+            out.push(esc);
+            continue;
+        }
+        let code = if next == b'+' {
+            let mut code = 0u32;
+            for _ in 0..6 {
+                let digit = bytes.next().and_then(|b| char::from(b).to_digit(16)).ok_or(Syntax)?;
+                code = code * 16 + digit;
+            }
+            code
+        } else {
+            let mut code = char::from(next).to_digit(16).ok_or(Syntax)?;
+            for _ in 0..3 {
+                let digit = bytes.next().and_then(|b| char::from(b).to_digit(16)).ok_or(Syntax)?;
+                code = code * 16 + digit;
+            }
+            code
+        };
+        if code == 0 || code > 0x10ffff {
+            return Err(Syntax);
+        }
+        if let Some(high) = pending_high.take() {
+            if !(0xdc00..=0xdfff).contains(&code) {
+                return Err(Syntax);
+            }
+            let full = 0x10000 + ((high - 0xd800) << 10) + (code - 0xdc00);
+            let ch = char::from_u32(full).ok_or(Syntax)?;
+            out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+        } else if (0xd800..=0xdbff).contains(&code) {
+            pending_high = Some(code);
+        } else if (0xdc00..=0xdfff).contains(&code) {
+            return Err(Syntax);
+        } else {
+            let ch = char::from_u32(code).ok_or(Syntax)?;
+            out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+    }
+    if pending_high.is_some() {
+        return Err(Syntax);
+    }
+    Ok(out)
+}
+
+fn unicode_digits(bytes: &mut impl Iterator<Item = u8>, marker: u8) -> Result<u32, crate::ParseErrorKind> {
+    use crate::ParseErrorKind::InvalidEscape;
+    let width = match marker {
+        b'u' => 4,
+        b'U' => 8,
+        _ => return Err(InvalidEscape),
+    };
+    let mut code = 0;
+    for _ in 0..width {
+        let digit = bytes.next().and_then(|b| char::from(b).to_digit(16)).ok_or(InvalidEscape)?;
+        code = code * 16 + digit;
+    }
+    Ok(code)
+}
+
 pub fn decode_binary_literal(
     text: &[u8],
     notation: crate::ast::BinaryNotation,

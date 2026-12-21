@@ -110,21 +110,18 @@ impl<'a> Tokens<'a> {
             } else if (byte == b'#' && !self.mode.postgres)
                 || (byte == b'-'
                     && self.sql.get(self.pos + 1) == Some(&b'-')
-                    && self.sql.get(self.pos + 2).is_none_or(|byte| space(*byte)))
+                    && (self.mode.postgres
+                        || self.sql.get(self.pos + 2).is_none_or(|byte| space(*byte))))
             {
-                while self.pos < self.sql.len() && self.sql[self.pos] != b'\n' {
+                while self.pos < self.sql.len() && !matches!(self.sql[self.pos], b'\n' | b'\r') {
                     self.pos += 1;
                 }
             } else if self.sql.get(self.pos..self.pos + 2) == Some(b"/*") {
                 let start = self.pos;
-                let end = self.sql[self.pos + 2..]
-                    .windows(2)
-                    .position(|text| text == b"*/")
-                    .ok_or(())?
-                    + self.pos
-                    + 4;
+                let end = crate::lex::block_comment_end(self.sql, self.pos, self.mode.postgres)
+                    .ok_or(())?;
                 self.pos = end;
-                if self.sql.get(start + 2) == Some(&b'!') {
+                if !self.mode.postgres && self.sql.get(start + 2) == Some(&b'!') {
                     return Ok(Some(Token {
                         start,
                         end,
@@ -139,8 +136,28 @@ impl<'a> Tokens<'a> {
         let Some(&byte) = self.sql.get(start) else {
             return Ok(None);
         };
-        self.pos = if matches!(byte, b'\'' | b'"' | b'`') {
-            let escaped = byte != b'`'
+        self.pos = if self.mode.postgres
+            && matches!(byte, b'e' | b'E')
+            && self.sql.get(start + 1) == Some(&b'\'')
+        {
+            quoted_end(self.sql, start + 1, true).ok_or(())?
+        } else if self.mode.postgres
+            && matches!(byte, b'u' | b'U')
+            && self.sql.get(start + 1) == Some(&b'&')
+            && matches!(self.sql.get(start + 2), Some(b'\'' | b'"'))
+        {
+            quoted_end(self.sql, start + 2, false).ok_or(())?
+        } else if self.mode.postgres
+            && byte == b'$'
+            && crate::lex::dollar_quote_delimiter(self.sql, start).is_some()
+        {
+            match crate::lex::dollar_quoted_body(self.sql, start) {
+                Some(Ok((_, end))) => end,
+                _ => return Err(()),
+            }
+        } else if matches!(byte, b'\'' | b'"') || (!self.mode.postgres && byte == b'`') {
+            let escaped = !self.mode.postgres
+                && byte != b'`'
                 && !(byte == b'"' && self.mode.ansi_quotes)
                 && !self.mode.no_backslash_escapes;
             quoted_end(self.sql, start, escaped).ok_or(())?
@@ -516,11 +533,18 @@ pub fn split_sql(input: &[u8], mode: SqlMode, first_only: bool, bounds: StackBou
         failed: false,
         error_kind: ParseErrorKind::Syntax,
     };
+    let mut end = normalized_sql_length(input);
+    if mode.postgres && crate::lex::postgres_utf8_error_offset(&input[..end]).is_some() {
+        return StatementSplits {
+            ends: vec![input.len()],
+            failed: true,
+            error_kind: ParseErrorKind::InvalidEncoding,
+        };
+    }
     if is_single_statement(input) {
         result.ends.push(input.len());
         return result;
     }
-    let mut end = normalized_sql_length(input);
     let mut last_semicolon = None;
     while end > 0 && (space(input[end - 1]) || input[end - 1] == b';') {
         end -= 1;
