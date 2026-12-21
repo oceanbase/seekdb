@@ -505,7 +505,13 @@ fn join_tree<C: PlanCatalog>(
     let ordered_extension = base == 0 && parents.is_empty() && !first_row && catalog.sort_enabled()
         && catalog.join_methods().merge && matches!(inputs.first(),
             Some((right, query::JoinKind::Left, _, _)) if sorted_inputs::forwards_join_key(right));
-    let prefer_merge = if ordered_extension && inputs.len() > 1 {
+    // A lateral append repeatedly reads both prefix rows. Cost the
+    // prefix equality using the same duplicate estimates as an ordered extension.
+    let lateral_append = base == 0 && parents.is_empty() && !first_row && catalog.sort_enabled()
+        && catalog.join_methods().merge && matches!(inputs.first(),
+            Some((LogicalPlan::Inline { lateral: true, input, .. }, query::JoinKind::Inner, _, _))
+            if reduce::is_append(input));
+    let prefer_merge = if (ordered_extension || lateral_append) && inputs.len() > 1 {
         match (&node, inputs.last()) {
             (LogicalPlan::Scan { table: a, .. }, Some((LogicalPlan::Scan { table: b, relation, .. },
                 query::JoinKind::Left | query::JoinKind::Inner, on, _))) if on.len() == 1 => {

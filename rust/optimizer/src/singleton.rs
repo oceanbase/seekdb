@@ -244,21 +244,50 @@ fn fold_membership(q: &mut Query<'_>) -> Option<()> {
     Some(())
 }
 
-// A boolean restriction on a LATERAL UNION ALL can be evaluated per
-// arm. A direct outer reference is fixed for the duration of each arm.
-// Stay above row limits and never move the restriction into a nullable
-// join input, where doing so could introduce a new null-extended row.
-fn push_union_truth(q: &mut Query<'_>) -> Option<()> {
-    let [Predicate::Truth(Expr::Column(ColumnRef::Column(v)))] = q.filter.as_slice() else {
-        return None;
+// Traverse only preserved join inputs. A base NOT NULL constraint
+// cannot prove anything about a slot introduced by null extension.
+fn preserved(q: &Query<'_>) -> Vec<bool> {
+    let mut required = vec![false; q.relations.len()];
+    let mut pending = q.sources.roots.clone();
+    while let Some(id) = pending.pop() {
+        match q.sources.get(id) {
+            Some(Source::Table(i)) if i.0 < required.len() => required[i.0] = true,
+            Some(Source::Join {
+                kind, left, right, ..
+            }) => {
+                if !matches!(kind, JoinKind::Full | JoinKind::Right) {
+                    pending.push(*left);
+                }
+                if !matches!(kind, JoinKind::Full | JoinKind::Left | JoinKind::Anti) {
+                    pending.push(*right);
+                }
+            }
+            _ => {}
+        }
+    }
+    required
+}
+
+// A direct outer reference is fixed for the duration of each UNION ALL
+// arm. Stay above row limits and never push into a nullable join input.
+fn push_union_filter(q: &mut Query<'_>) -> Option<()> {
+    let (v, nonnull) = match q.filter.as_slice() {
+        [Predicate::Truth(Expr::Column(ColumnRef::Column(v)))] => (v, false),
+        [Predicate::NullTest {
+            operand: Expr::Column(ColumnRef::Column(v)),
+            negated: true,
+        }] => (v, true),
+        _ => return None,
     };
     let ColumnIdentity::Output(field) = v.identity else {
         return None;
     };
-    let Source::Table(last) = q.sources.get(*q.sources.roots.last()?)? else {
+    let last = v.relation;
+    if last.0 == 0 || last.0 + 1 != q.relations.len() || q.lock.is_some() {
         return None;
-    };
-    if *last != v.relation || q.sources.roots.len() < 2 || q.lock.is_some() {
+    }
+    let required = preserved(q);
+    if !required[last.0] {
         return None;
     }
     let Entry::Derived {
@@ -302,7 +331,22 @@ fn push_union_truth(q: &mut Query<'_>) -> Option<()> {
     }
     for branch in branches {
         let expr = &branch.query.projection[field.0].expression;
-        if !matches!(expr, Expr::Boolean(true)) {
+        if nonnull {
+            let guaranteed = match expr {
+                Expr::OuterColumn {
+                    levels: 1,
+                    value: ColumnRef::Column(v),
+                } => !v.column_type.nullable && required.get(v.relation.0) == Some(&true),
+                Expr::Boolean(_) => true,
+                _ => false,
+            };
+            if !guaranteed {
+                branch.query.filter.push(Predicate::NullTest {
+                    operand: expr.clone(),
+                    negated: true,
+                });
+            }
+        } else if !matches!(expr, Expr::Boolean(true)) {
             branch.query.filter.push(Predicate::Truth(expr.clone()));
         }
     }
@@ -311,7 +355,7 @@ fn push_union_truth(q: &mut Query<'_>) -> Option<()> {
 }
 
 pub(super) fn pull_up(q: &mut Query<'_>) {
-    push_union_truth(q);
+    push_union_filter(q);
     fold_membership(q);
     fold_grouped_scan(q);
     prune_forwarded_tail(q);

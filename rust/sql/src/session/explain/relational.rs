@@ -253,6 +253,7 @@ pub(super) enum Terms {
     Singleton(joins::singleton::Labels),
     Parameterized(joins::parameterized::Labels),
     AppendJoin(joins::append::Labels),
+    ForwardAppend(joins::append::forward::Labels),
     ConstantKeys(joins::constants::Labels),
     Dimensions(joins::dimensions::Labels),
     LateralProduct(joins::product::Labels),
@@ -321,6 +322,7 @@ impl Terms {
             return Some(Self::ValuesAggregate);
         }
         if verbose {
+            if let Some(labels) = joins::append::forward::Labels::capture(resolver, q) { return Some(Self::ForwardAppend(labels)); }
             if let Some(labels) = joins::append::Labels::capture(resolver, q) { return Some(Self::AppendJoin(labels)); }
             if let Some(labels) = joins::parameterized::Labels::capture(resolver, q) { return Some(Self::Parameterized(labels)); }
             if let Some(labels) = joins::singleton::Labels::capture(resolver, q) { return Some(Self::Singleton(labels)); }
@@ -801,6 +803,7 @@ impl Terms {
             Self::Singleton(labels) => return labels.render(access, root),
             Self::Parameterized(labels) => return labels.render(access, root),
             Self::AppendJoin(labels) => return labels.render(access, root),
+            Self::ForwardAppend(labels) => return labels.render(access, root),
             Self::ConstantKeys(labels) => return labels.render(access, node),
             Self::Dimensions(labels) => return labels.render(access, root),
             Self::LateralProduct(labels) => return labels.render(access, node),

@@ -706,3 +706,10 @@ pub(super) fn hash_right_prefix(
         widths,
     })
 }
+
+pub(super) fn is_append(mut input: &LogicalPlan<'_>) -> bool {
+    while let LogicalPlan::Project { input: child, .. } = input {
+        input = child;
+    }
+    matches!(input, LogicalPlan::Set { operator: sql_types::query::SetOperator::UnionAll, .. })
+}

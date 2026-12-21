@@ -15,6 +15,7 @@
 //! Describe an Append projection at each null-extension boundary. The
 //! parent's expression names the first arm, while every arm retains its
 //! own target list and the nullable value remains a physical slot.
+pub(in crate::session::explain::relational) mod forward;
 mod hash;
 use super::super::base;
 use super::parameterized::{always_true, scan};
