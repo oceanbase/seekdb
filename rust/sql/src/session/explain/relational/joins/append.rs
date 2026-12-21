@@ -17,6 +17,7 @@
 //! own target list and the nullable value remains a physical slot.
 pub(in crate::session::explain::relational) mod forward;
 mod hash;
+pub(in crate::session::explain::relational) mod correlated;
 use super::super::base;
 use super::parameterized::{always_true, scan};
 use super::singleton::{items, nested};

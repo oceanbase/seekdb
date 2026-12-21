@@ -284,11 +284,13 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             predicates: query.filter,
         };
     }
-    // Counting a derived result cannot observe the order of its groups.
+    // Counting a derived result or projecting only the same outer tuple
+    // for every group cannot observe the order of distinct keys.
     if let LogicalPlan::Inline { input, .. } = &mut root {
         if let LogicalPlan::Distinct { prefix: 0, unordered_consumer, .. } = input.as_mut() {
             use sql_types::postgres::builtins::procedure;
             *unordered_consumer = !query.projection.is_empty() && query.projection.iter().all(|item|
+                matches!(&item.expression, Expr::OuterColumn { .. }) ||
                 matches!(&item.expression, Expr::Aggregate(a) if a.filter.is_none() && a.order.is_empty()
                     && a.function.is_some_and(|f| f.oid == procedure::COUNT_STAR)));
         }
