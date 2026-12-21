@@ -120,7 +120,7 @@ pub(super) fn execute<E>(
     widths: (usize, usize),
     build_left: bool,
     output: crate::plan::JoinOutput,
-    preserve_probe: bool,
+    preserve_right: bool,
     emit_build_once: bool,
     control: ExecContext<'_>,
     budget: &MemoryBudget,
@@ -132,10 +132,17 @@ where
 {
     use crate::plan::JoinOutput;
     let exclude = output == JoinOutput::Anti;
-    if exclude && (!build_left || preserve_probe || emit_build_once) {
+    if exclude && (!build_left || preserve_right || emit_build_once) {
         return Err(Error::InvalidProgram.into());
     }
-    let preserve_build = exclude || matches!(output, JoinOutput::PreserveLeft { .. });
+    // JoinOutput and left_nulls describe logical sides. The hash table
+    // can hold either side, including the preserved input of a right join.
+    let preserve_left = exclude || matches!(output, JoinOutput::PreserveLeft { .. });
+    let (preserve_build, preserve_probe) = if build_left {
+        (preserve_left, preserve_right)
+    } else {
+        (preserve_right, preserve_left)
+    };
     let mut next_left = || match left(NonZeroUsize::MIN)? {
         Some(mut rows) if rows.len() == 1 => Ok::<_, E>(rows.pop()),
         None => Ok(None),

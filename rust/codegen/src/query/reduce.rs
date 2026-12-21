@@ -630,3 +630,79 @@ pub(super) fn singleton_prefix<T, I>(
         memo_slots: 0,
     })
 }
+
+/// In (A FULL B) RIGHT C on B.k = C.k an unmatched A has no B.k,
+/// so it cannot reach the output. Restrict the proof to a strict built-in
+/// comparison between the two base relations, with no residual terms.
+pub(super) fn discard_unmatched_prefix(node: &mut LogicalPlan<'_>) {
+    let LogicalPlan::Join {
+        kind: JoinKind::Right,
+        left,
+        right,
+        conditions,
+        on_probes,
+        lock: None,
+    } = node
+    else {
+        return;
+    };
+    if !on_probes.is_empty() {
+        return;
+    }
+    let [Predicate::Compare {
+        left: a,
+        right: b,
+        operator,
+        ..
+    }] = conditions.as_slice()
+    else {
+        return;
+    };
+    if access::key_comparison(*operator) != Some(query::Comparison::Eq) {
+        return;
+    }
+    let (Expr::Column(query::ColumnRef::Column(a)), Expr::Column(query::ColumnRef::Column(b))) =
+        (a, b)
+    else {
+        return;
+    };
+    let LogicalPlan::Scan { relation: c, .. } = right.as_ref() else {
+        return;
+    };
+    let LogicalPlan::Join { right, kind, .. } = left.as_mut() else {
+        return;
+    };
+    let LogicalPlan::Scan {
+        relation: middle, ..
+    } = right.as_ref()
+    else {
+        return;
+    };
+    if *kind == JoinKind::Full
+        && ((a.relation == *middle && b.relation == *c)
+            || (b.relation == *middle && a.relation == *c))
+    {
+        *kind = JoinKind::Right;
+    }
+}
+
+/// Hash all keys when a joined prefix probes an unordered preserved
+/// scan. A residual expression requires the regular join recheck path.
+pub(super) fn hash_right_prefix(
+    predicates: &[Predicate],
+    widths: (usize, usize),
+    lower: &mut super::Lowering<'_>,
+) -> Option<executor::plan::JoinMethod> {
+    if predicates.is_empty() {
+        return None;
+    }
+    let keys = predicates
+        .iter()
+        .map(|p| subtree_key(std::slice::from_ref(p), widths.0, lower))
+        .collect::<Option<_>>()?;
+    Some(executor::plan::JoinMethod::HashPairs {
+        keys,
+        build_left: false,
+        widths,
+    })
+}

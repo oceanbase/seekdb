@@ -101,7 +101,7 @@ pub(super) fn choose<C: PlanCatalog>(
 
 /// A constant append contains a bounded set of keys that repeats for every
 /// row on its left. Only reuse a correlated scan when its entire result is
-/// one forwarded key per scanned row, with no other outer dependencies.
+/// a forwarded key, optionally falling back to a local scan column.
 pub(super) fn forwarded<T, I>(
     outer: &PhysicalNode<T, I>,
     inner: &executor::plan::Inner<T, I>,
@@ -139,8 +139,23 @@ pub(super) fn forwarded<T, I>(
     else {
         return None;
     };
-    let [ProjectionItem::Forward(slot)] = items.as_slice() else {
-        return None;
+    let slot = match items.as_slice() {
+        [ProjectionItem::Forward(slot)] => *slot,
+        [ProjectionItem::Compute { expr, .. }] => {
+            // A local fallback can vary per inner row without adding an
+            // outer dependency. Check both physical slots before caching.
+            let scalar::PhysicalExprKind::FirstNonNull { inputs, .. } = expr.kind() else {
+                return None;
+            };
+            let [key, fallback] = inputs.as_slice() else {
+                return None;
+            };
+            if fallback.input_slot()?.0 < width || !key.result_type().is_signed_integer() {
+                return None;
+            }
+            key.input_slot()?
+        }
+        _ => return None,
     };
     let Node::BindOuter { input } = input.as_ref() else {
         return None;
@@ -155,10 +170,7 @@ pub(super) fn forwarded<T, I>(
         return None;
     }
     let column = *previous.get(slot.0.checked_sub(width.checked_sub(previous.len())?)?)?;
-    Some(InnerReuse::Memoize {
-        slot: *slot,
-        column,
-    })
+    Some(InnerReuse::Memoize { slot, column })
 }
 
 pub(super) fn constant_append<T, I>(input: &executor::plan::Inner<T, I>) -> bool {

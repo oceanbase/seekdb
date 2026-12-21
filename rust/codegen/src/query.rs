@@ -488,6 +488,7 @@ fn join_tree<C: PlanCatalog>(
         filters.clear();
         return Ok((root, slots, vec![left.origin, build.origin, unused.origin]));
     }
+    reduce::discard_unmatched_prefix(&mut node);
     let prefer_merge = parents.is_empty() && (base == 0 || filters.is_empty())
         && reduce::outer(&mut node, filters, catalog, first_row)?;
     let request = if base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
@@ -984,6 +985,14 @@ fn join_tree<C: PlanCatalog>(
                 method = Some(JoinMethod::ConstantFull { matches: *matches });
             }
         }
+        if kind == query::JoinKind::Right && prefix > 1 && base == 0 && parents.is_empty()
+            && methods.hash && method.is_none() && !first_row && probes.is_empty() && !lateral
+            && !joined_input && matches!(inner.source, Inner::Table(_))
+            && matches!(root, PhysicalNode::Join { .. })
+        {
+            let widths = (slots[..prefix].iter().map(Vec::len).sum(), slots[prefix].len());
+            method = reduce::hash_right_prefix(&conditions, widths, &mut lowering);
+        }
         if let Some(width) = left_nulls.filter(|_| methods.merge && catalog.sort_enabled()
             && !first_row && parents.is_empty() && !lateral && probes.is_empty() && method.is_none())
         {
@@ -1057,7 +1066,7 @@ fn join_tree<C: PlanCatalog>(
         } else { None };
         let reusable = rescan && !lateral && left_nulls.is_none() && !anti && !first_row
             && method.is_none() && probe.is_none() && index_probe.is_none() && parents.is_empty()
-            && (joined_input || (repeated || projected_join || repeat_append) && (conditions.is_empty() || matches!(conditions.as_slice(),
+            && (joined_input || repeat_append || (repeated || projected_join) && (conditions.is_empty() || matches!(conditions.as_slice(),
                 [query::Predicate::Truth(query::Expr::Boolean(true))])));
         let local = rescan && repeated && small && method.is_none() && on_probes.is_empty() && !lateral
             && !conditions.is_empty() && matches!(inner.source, Inner::Table(_))
