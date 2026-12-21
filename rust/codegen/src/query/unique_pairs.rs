@@ -104,6 +104,13 @@ pub(super) fn candidate<C: PlanCatalog>(
         }
         _ => return Ok(false),
     };
+    if matches!(test,optimizer::SubqueryTest::Quantified{right:Expr::Row(fields),..}
+        if matches!(fields.as_slice(),[a,b] if a==b && matches!(a,Expr::Column(_))))
+    {
+        // A repeated inner key may have disjoint per-leaf statistics
+        // even when no parent row count has been collected.
+        return Ok(true);
+    }
     let (Some(a), Some(b), Some(pairs)) = (
         catalog.estimated_rows(l)?,
         catalog.estimated_rows(r)?,
@@ -116,7 +123,8 @@ pub(super) fn candidate<C: PlanCatalog>(
     Ok(a + b + pairs < a * b)
 }
 
-enum Strategy<I> {
+enum Strategy<T, I> {
+    Partitioned(Vec<super::JoinPartition<T, I>>),
     Ordered {
         pairs: I,
         left: I,
@@ -133,8 +141,8 @@ enum Strategy<I> {
     },
 }
 
-pub(super) struct Path<I> {
-    strategy: Strategy<I>,
+pub(super) struct Path<T, I> {
+    strategy: Strategy<T, I>,
     keys: [InputSlot; 4],
     memoize: bool,
     pair_columns: [ColumnDesc; 2],
@@ -148,7 +156,7 @@ pub(super) fn choose<C: PlanCatalog>(
     inner: &Input<C::Table, C::Index>,
     test: &SubqueryTest,
     spec: &ProjectionSpec<'_>,
-) -> Result<Option<Path<C::Index>>, C::Error> {
+) -> Result<Option<Path<C::Table, C::Index>>, C::Error> {
     let Node::Join {
         outer,
         inner: Inner::Table(r),
@@ -179,11 +187,29 @@ pub(super) fn choose<C: PlanCatalog>(
         || condition.lateral
         || x.0 >= ls.len()
         || y.0 < ls.len()
-        || a == b
     {
         return Ok(None);
     }
     let y = InputSlot(y.0 - ls.len());
+    if a == b {
+        let Inner::Table(source) = &inner.source else {
+            return Ok(None);
+        };
+        let leaves =
+            catalog.join_partitions([source, l, r], [inner.slots[a.0], ls[x.0], rs[y.0]])?;
+        if leaves.len() < 2 {
+            return Ok(None);
+        }
+        let mut columns = Vec::new();
+        inner.append_columns(&mut columns)?;
+        return Ok(Some(Path {
+            strategy: Strategy::Partitioned(leaves),
+            keys: [*x, y, *a, *b],
+            memoize: false,
+            pair_columns: [columns[a.0].clone(), columns[b.0].clone()],
+            cache_column: inner.slots[b.0],
+        }));
+    }
     let mut required = [vec![ls[x.0]], vec![rs[y.0]]];
     for target in &spec.projection {
         let Expr::Column(ColumnRef::Column(v)) = &target.expression else {
@@ -379,8 +405,8 @@ fn parallel<T, I>(
     }
 }
 
-impl<I> Path<I> {
-    pub(super) fn apply<T>(
+impl<T, I> Path<T, I> {
+    pub(super) fn apply(
         self,
         outer: Node<T, I>,
         inner: Inner<T, I>,
@@ -431,6 +457,15 @@ impl<I> Path<I> {
             spec.input_order.push(i);
         }
         let (pairs, left, right, bitmap) = match self.strategy {
+            Strategy::Partitioned(leaves) => {
+                return partitioned(
+                    leaves,
+                    [x, y, a],
+                    columns,
+                    right_columns,
+                    pair_columns[0].clone(),
+                )
+            }
             Strategy::Ordered { pairs, left, right } => {
                 let Inner::Table(table) = inner else {
                     return Err(Unsupported);
@@ -568,4 +603,107 @@ impl<I> Path<I> {
         };
         Ok(project(join, 2..2 + nl + nr))
     }
+}
+
+/// If both members refer to the same range key, uniqueness can be
+/// established independently in each non-overlapping leaf. Keep the
+/// lookup key before the left row until after the final merge.
+fn partitioned<T, I>(
+    leaves: Vec<super::JoinPartition<T, I>>,
+    [x, y, a]: [InputSlot; 3],
+    left: Vec<ColumnDesc>,
+    right: Vec<ColumnDesc>,
+    column: ColumnDesc,
+) -> Result<Node<T, I>, Unsupported> {
+    use executor::plan::{HeapFetch, IndexNestedLoopJoin, IndexProbe};
+    let width = left.len() + right.len();
+    let layout = Arc::new(RowLayout::new([vec![column.clone()], left].concat()));
+    let key_layout = Arc::new(RowLayout::new(vec![column]));
+    let mut joins = vec![];
+    let mut scans = vec![];
+    for leaf in leaves {
+        // Compare a cold index read with a sequential scan plus a
+        // comparison sort, using the estimated size of this leaf.
+        let rows = f64::from(leaf.rows).max(1.);
+        let pages = (rows * (24. + 4. * layout.len() as f64) / 8192.).ceil();
+        let ordered = 4. * (1. + (rows * 16. / 8192.).ceil()) + 0.015 * rows;
+        let sorted = pages + rows * (0.01 + 0.005 * rows.log2());
+        let keys = vec![key(InputSlot(0))];
+        let input = if ordered <= sorted {
+            let scan = Node::Scan {
+                table: leaf.keys,
+                access: ScanAccess::Secondary {
+                    index: leaf.key_index,
+                    key: IndexSearch::Tuple(TupleSearch {
+                        bound: vec![],
+                        heap: Some(HeapFetch::Member {
+                            position: 0,
+                            covered: true,
+                        }),
+                        bitmap: false,
+                        comparison: scalar::Comparison::Eq,
+                    }),
+                },
+            };
+            project(scan, [a.0])
+        } else {
+            sort(
+                project(super::outer_node(Inner::Table(leaf.keys)), [a.0]),
+                key_layout.columns(),
+                keys.clone(),
+            )
+        };
+        let unique = Node::Distinct {
+            input: Box::new(input),
+            keys,
+            input_layout: key_layout.clone(),
+        };
+        joins.push(Node::IndexNestedLoopJoin(IndexNestedLoopJoin {
+            outer: Box::new(unique),
+            inner: IndexProbe {
+                table: leaf.left,
+                index: leaf.left_index,
+            },
+            outer_slot: InputSlot(0),
+            suffix: None,
+            condition: condition(InnerReuse::Scan, false),
+        }));
+        scans.push(Node::Scan {
+            table: leaf.right,
+            access: ScanAccess::Secondary {
+                index: leaf.right_index,
+                key: IndexSearch::Tuple(TupleSearch {
+                    bound: vec![],
+                    heap: Some(HeapFetch::Ordered),
+                    bitmap: false,
+                    comparison: scalar::Comparison::Eq,
+                }),
+            },
+        });
+    }
+    // Balance merge streams to avoid linear nesting with many leaves.
+    let merge_key = InputSlot(1 + x.0);
+    while joins.len() > 1 {
+        let mut runs = joins.into_iter();
+        joins = vec![];
+        while let Some(first) = runs.next() {
+            joins.push(match runs.next() {
+                Some(second) => Node::MergeAppend {
+                    children: Box::new([first, second]),
+                    input_layout: layout.clone(),
+                    keys: vec![key(merge_key)],
+                },
+                None => first,
+            })
+        }
+    }
+    let root = Node::Join {
+        outer: Box::new(joins.pop().ok_or(Unsupported)?),
+        inner: query(Node::Append { children: scans }, right),
+        method: JoinMethod::Merge {
+            keys: vec![(merge_key, y)],
+        },
+        condition: condition(InnerReuse::Materialize, false),
+    };
+    Ok(project(root, 1..=width))
 }

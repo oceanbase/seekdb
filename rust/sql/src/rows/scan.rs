@@ -598,7 +598,7 @@ impl<'tx> IndexReader for Access<'tx> {
             })));
         }
         // An unchanged covering index entry can outlive several base-row versions.
-        if key.bitmap || need_xid {
+        if key.bitmap || (need_xid && !key_only) {
             let mut bitmap = row_store::LocatorBitmap::default();
             if *encoding == IndexEncoding::TextRange {
                 let [bound] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
@@ -616,10 +616,13 @@ impl<'tx> IndexReader for Access<'tx> {
                 finish(row.into_values(), writer)
             })));
         }
-        let target = table.index_target(*id)?;
+        let target = leaf.index_target(*id)?;
         if *encoding == IndexEncoding::Signed && key.bound.is_empty() {
             let codec = table.codec();
-            let slot = codec.columns().iter().position(|c| c.id == target.column)
+            let leaf_slot = leaf.codec().columns().iter().position(|c| c.id == target.column)
+                .ok_or_else(sql_error::invalid_row)?;
+            let slots = (0..codec.columns().len()).collect::<Vec<_>>();
+            let slot = leaf.leaf_slots(&slots)?.iter().position(|&s| s == leaf_slot)
                 .ok_or_else(sql_error::invalid_row)?;
             return Ok(Box::new(rows.map(move |row| {
                 let (bytes, payload) = row?;

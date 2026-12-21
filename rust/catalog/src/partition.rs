@@ -310,6 +310,15 @@ pub struct PartitionMap {
 }
 
 impl PartitionMap {
+    /// Ordered scans may concatenate children only for a plain range
+    /// column with native ordering and no catch-all partition.
+    pub(crate) fn ordered_slot(&self) -> Option<usize> {
+        match (&self.strategy, self.sources.as_slice(), self.orders.as_slice(), self.default) {
+            (Strategy::Range, [keys::Source::Slot(slot)], [KeyOrder::Native], None) => Some(*slot),
+            _ => None,
+        }
+    }
+
     pub fn key_type(&self, i: usize) -> sql_types::SqlType {
         match &self.orders[i] {
             KeyOrder::Record(record) => record.ty.clone(),

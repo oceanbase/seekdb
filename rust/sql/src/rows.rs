@@ -903,6 +903,51 @@ impl ReadCatalog for &Access<'_> {
         Ok(None)
     }
 
+    fn join_partitions(&self, tables: [&BindingId; 3], columns: [u64; 3])
+        -> error::Result<Vec<codegen::JoinPartition<BindingId, Oid>>> {
+        use variables::Key;
+        let table = tables[0];
+        if !self.settings.is_some_and(|(_, s)| s.boolean(Key::EnablePartitionwiseJoin)
+            && s.boolean(Key::EnableIndexscan) && s.boolean(Key::EnableIndexonlyscan))
+            || tables.iter().any(|t| t.is_virtual() || t.version != table.version)
+            || columns.iter().any(|&id| id != columns[0])
+        {
+            return Ok(Vec::new());
+        }
+        for t in tables {
+            if self.binding(t)?.selected.is_some() { return Ok(Vec::new()); }
+        }
+        let relation = self.resolve(table)?;
+        if !relation.is_partitioned() || relation.has_row_security() || relation.codec().has_virtual_columns() {
+            return Ok(Vec::new());
+        }
+        let Some(slot) = relation.codec().columns().iter().position(|c| c.id == columns[0])
+            else { return Ok(Vec::new()) };
+        let leaves = relation.leaves();
+        let ids = leaves.iter().map(|leaf| leaf.oid()).collect::<Vec<_>>();
+        if leaves.len() < 2 || !self.resolver()?.ordered_range_scan(relation.oid(), slot, &ids)? {
+            return Ok(Vec::new());
+        }
+        let mut indexes = Vec::new();
+        for leaf in leaves {
+            let id = leaf.leaf_ids(&columns[..1])?[0];
+            let mut selected = None;
+            for index in leaf.indexes().iter().filter(|i| !i.partial) {
+                let target = leaf.index_target(index.oid)?;
+                if target.column == id && !target.unique && target.encoding == row_store::IndexEncoding::Signed {
+                    selected = Some(index.oid);
+                    break;
+                }
+            }
+            let Some(index) = selected else { return Ok(Vec::new()) };
+            indexes.push(index);
+        }
+        Ok(self.leaf_scans(table)?.into_iter().zip(indexes).map(|((leaf, rows), index)| {
+            codegen::JoinPartition { keys: leaf, left: leaf, right: leaf,
+                key_index: index, left_index: index, right_index: index, rows }
+        }).collect())
+    }
+
     fn aggregation_partitions(&self, table: &BindingId) -> error::Result<Vec<(BindingId, f32)>> {
         if table.is_virtual() || !self.settings.is_some_and(|(_, settings)|
             settings.boolean(variables::Key::EnablePartitionwiseAggregate))

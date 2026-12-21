@@ -1,0 +1,20 @@
+--disable_query_log
+show enable_partitionwise_join;
+create table spread (j int, v int) partition by range(j);
+create table high_slice partition of spread for values from (8) to (15);
+create table low_slice partition of spread for values from (0) to (4);
+create table middle_slice partition of spread for values from (4) to (8);
+insert into spread values (1,2),(1,3),(4,1),(5,2),(5,2),(5,3),(11,7),(9,7),(8,2);
+create index on high_slice(j);
+create index on low_slice(j);
+create index on middle_slice(j);
+analyze spread;
+set enable_partitionwise_join=on;
+select * from spread x, spread y where (x.j,y.j) in (select j,j from spread z) order by x.j,y.j,x.v,y.v;
+select * from spread x, spread y where (x.v,y.v) in (select v,v from spread z) order by x.j,y.j,x.v,y.v;
+create table extra_slice partition of spread default;
+insert into spread values (null,1),(-4,2),(16,null);
+select * from spread x, spread y where (x.j,y.j) in (select j,j from spread z) order by x.j,y.j,x.v,y.v;
+reset enable_partitionwise_join;
+show enable_partitionwise_join;
+drop table spread;

@@ -97,6 +97,18 @@ impl Default for JoinMethods {
     }
 }
 
+/// Independent cursor bindings for the three sides of a self join
+/// within one range partition, in ascending partition order.
+pub struct JoinPartition<T, I> {
+    pub keys: T,
+    pub left: T,
+    pub right: T,
+    pub key_index: I,
+    pub left_index: I,
+    pub right_index: I,
+    pub rows: f32,
+}
+
 pub struct ExtremumPath<T, I> {
     pub table: T,
     pub index: I,
@@ -140,6 +152,8 @@ pub trait PlanCatalog {
     fn probe_partitions(&self, _: &Self::Table, _: &Self::Table)
         -> Result<Vec<(Self::Table, Self::Table, f32)>, Self::Error> { Ok(Vec::new()) }
     /// Selected leaf scan handles and row estimates for partitionwise aggregation.
+    fn join_partitions(&self, _tables: [&Self::Table; 3], _columns: [u64; 3])
+        -> Result<Vec<JoinPartition<Self::Table, Self::Index>>, Self::Error> { Ok(Vec::new()) }
     fn aggregation_partitions(&self, _table: &Self::Table)
         -> Result<Vec<(Self::Table, f32)>, Self::Error> { Ok(Vec::new()) }
     /// A separate scan handle for each selected leaf, paired with an

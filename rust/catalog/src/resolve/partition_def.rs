@@ -139,6 +139,15 @@ impl Resolver<'_, '_> {
             .collect()
     }
 
+    /// Check order against the actual scan rather than assuming that a
+    /// pruned or multi-level scan contains all immediate children.
+    pub fn ordered_range_scan(self, oid: Oid, slot: usize, leaves: &[Oid]) -> Result<bool> {
+        let class = self.reader.require::<Class>(oid)?;
+        let schema = self.reader.column_schema(&class)?;
+        let map = self.reader.partition_map(&class, &schema)?;
+        Ok(map.ordered_slot() == Some(slot) && map.items.iter().map(|(id, _)| id).eq(leaves))
+    }
+
     pub fn partition_key(self, oid: Oid) -> Result<Option<String>> {
         let Some(table) = self.reader.get::<Partitioned>(oid)? else {
             return Ok(None);

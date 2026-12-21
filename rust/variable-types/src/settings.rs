@@ -129,6 +129,7 @@ settings! {
     EnableMergejoin => enable_mergejoin: SessionDefault, Bool(true), "enable merge join plans";
     EnableNestloop => enable_nestloop: SessionDefault, Bool(true), "enable nested-loop join plans";
     EnablePartitionwiseAggregate => enable_partitionwise_aggregate: SessionDefault, Bool(false), "enable partitionwise aggregation and grouping";
+    EnablePartitionwiseJoin => enable_partitionwise_join: SessionDefault, Bool(false), "enable partitionwise join";
     EnablePresortedAggregate => enable_presorted_aggregate: SessionDefault, Bool(true), "enable plans providing presorted aggregate input";
     EnableSeqscan => enable_seqscan: SessionDefault, Bool(true), "enable sequential scan plans";
     EnableSort => enable_sort: SessionDefault, Bool(true), "enable explicit sort steps";

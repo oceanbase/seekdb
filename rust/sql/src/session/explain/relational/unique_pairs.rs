@@ -70,7 +70,7 @@ impl Labels {
             return None;
         }
         let outer = |e| resolver.plan_term(None, q, e, true).ok();
-        let inner = |e:&Expr| resolver.plan_term(None, sub, e, true).ok();
+        let inner = |e: &Expr| resolver.plan_term(None, sub, e, true).ok();
         let source_field = |e: &Expr| match e {
             Expr::Column(_) => inner(e),
             Expr::Call { operands, .. } => inner(
@@ -232,6 +232,11 @@ impl Labels {
                 }
                 tree.attr("Index Cond", &bound);
             }
+            JoinMethod::Merge { keys }
+                if keys.len() == 1 && matches!(**outer, Node::MergeAppend { .. }) =>
+            {
+                self.partitions(&mut tree, access, outer, &child.root, condition.reuse)?
+            }
             JoinMethod::Merge { keys } if keys.len() == 1 => {
                 self.computed(&mut tree, access, outer, &child.root)?
             }
@@ -362,6 +367,130 @@ impl Labels {
             &self.ranges[2].scan(access, base(input)?, self.verbose)?,
             &scan,
         );
+        Some(())
+    }
+}
+
+fn merge_leaves<'a>(node: &'a Node, leaves: &mut Vec<&'a Node>) -> Option<()> {
+    match node {
+        Node::MergeAppend { children, keys, .. } if keys.len() == 1 => {
+            for child in children.iter() {
+                merge_leaves(child, leaves)?
+            }
+        }
+        Node::IndexNestedLoopJoin(_) => leaves.push(node),
+        _ => return None,
+    }
+    Some(())
+}
+
+impl Labels {
+    fn partitions(
+        &self,
+        tree: &mut Tree,
+        access: &Access<'_>,
+        outer: &Node,
+        inner: &Node,
+        reuse: InnerReuse,
+    ) -> Option<()> {
+        let Node::Append { children } = inner else {
+            return None;
+        };
+        let mut leaves = Vec::new();
+        merge_leaves(outer, &mut leaves)?;
+        if leaves.len() != children.len() || self.fields[0] != self.fields[1] {
+            return None;
+        }
+        let [x, y] = &self.subjects;
+        tree.node("Merge Join", &self.targets);
+        tree.attr("Merge Cond", &format!("({x} = {y})"));
+        let root = tree.pad.len();
+        tree.node("Merge Append", &[]);
+        tree.attr("Sort Key", x);
+        let leaf_range = |side: usize, i: usize| {
+            let base = &self.ranges[side];
+            Range {
+                schema: base.schema.clone(),
+                alias: format!("{}_{}", base.alias, i + 1),
+            }
+        };
+        let label = |side: usize, range: &Range, value: &str| {
+            let prefix = format!("{}.", quote(self.ranges[side].alias.clone()));
+            Some(format!(
+                "{}.{}",
+                quote(range.alias.clone()),
+                value.strip_prefix(&prefix)?
+            ))
+        };
+        let columns = |side: usize, range: &Range| {
+            self.sides[side]
+                .iter()
+                .map(|s| label(side, range, s))
+                .collect::<Option<Vec<_>>>()
+        };
+        let sibling = tree.pad.len();
+        for (i, node) in leaves.iter().enumerate() {
+            let Node::IndexNestedLoopJoin(join) = node else {
+                return None;
+            };
+            let Node::Distinct { input, keys, .. } = &*join.outer else {
+                return None;
+            };
+            if keys.len() != 1 || join.outer_slot.0 != 0 {
+                return None;
+            }
+            let left = leaf_range(0, i);
+            let source = leaf_range(2, i);
+            let left_key = label(0, &left, x)?;
+            let key = label(2, &source, &self.fields[0])?;
+            let names = columns(0, &left)?;
+            let mut output = names.clone();
+            output.push(key.clone());
+            tree.pad.truncate(sibling);
+            tree.node("Nested Loop", &output);
+            let children = tree.pad.len();
+            let keys = std::slice::from_ref(&key);
+            tree.node("Unique", keys);
+            let scan = if let Node::Sort {
+                input, keys: order, ..
+            } = &**input
+            {
+                tree.node("Sort", keys);
+                tree.attr("Sort Key", &ordered::Labels::keys(keys, order)?);
+                unproject(input)
+            } else {
+                unproject(input)
+            };
+            tree.node(&source.path(access, scan, self.verbose)?, keys);
+            tree.pad.truncate(children);
+            let table = &join.inner.table;
+            let binding = access.binding(table).ok()?;
+            let (_, leaf) = binding.leaves().next()?;
+            let index = leaf.indexes().iter().find(|d| d.oid == join.inner.index)?;
+            let name = quote(String::from_utf8(index.name.clone()).ok()?);
+            tree.node(
+                &format!(
+                    "Index Scan using {name} on {}",
+                    left.relation(access, table, self.verbose)?
+                ),
+                &names,
+            );
+            tree.attr("Index Cond", &format!("({left_key} = {key})"));
+        }
+        tree.pad.truncate(root);
+        if reuse == InnerReuse::Materialize {
+            tree.node("Materialize", &self.sides[1]);
+        }
+        tree.node("Append", &[]);
+        let sibling = tree.pad.len();
+        for (i, scan) in children.iter().enumerate() {
+            let right = leaf_range(1, i);
+            tree.pad.truncate(sibling);
+            tree.node(
+                &right.path(access, scan, self.verbose)?,
+                &columns(1, &right)?,
+            );
+        }
         Some(())
     }
 }
