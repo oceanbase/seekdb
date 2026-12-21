@@ -41,7 +41,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
     {
         return Ok(None);
     }
-    let leaves = catalog.expression_partitions([left, right], [lhs, rhs])?;
+    let leaves = catalog.expression_partitions([left, right], &[[lhs, rhs]])?;
     if leaves.is_empty() {
         return Ok(None);
     }

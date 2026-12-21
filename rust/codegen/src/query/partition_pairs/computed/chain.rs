@@ -247,7 +247,7 @@ impl Request {
         };
         let (i, j) = (InputSlot(i), InputSlot(j));
         let [left_key, right_key] = &self.keys;
-        let extra = catalog.expression_partitions([first, third], [left_key, right_key])?;
+        let extra = catalog.expression_partitions([first, third], &[[left_key, right_key]])?;
         if extra.is_empty() {
             return Ok(());
         }

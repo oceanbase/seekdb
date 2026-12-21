@@ -20,6 +20,7 @@ use scalar::PhysicalExpr;
 use std::sync::Arc;
 
 mod chain;
+pub(in super::super) mod multi;
 
 struct Input {
     fields: Vec<Option<u64>>,

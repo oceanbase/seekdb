@@ -469,6 +469,25 @@ fn subtree(
     if condition.lateral || !condition.on_probes.is_empty() {
         return None;
     }
+    if keys.len() > 1 && ancestors.len()==1 && post.is_empty() && condition.predicates.is_empty()
+        && condition.left_nulls.is_some() && matches!(condition.output,JoinOutput::PreserveLeft{..}) {
+        let mut clauses=vec![];
+        let mut scans=None;
+        for (x,y) in keys {
+            let left=leaf(access,&ancestors[0],number,outer,x.0)?;
+            let right=leaf(access,last,number,&inner.root,y.0)?;
+            let ((probe,l),(build,r))=if *build_left{(right,left)}else{(left,right)};
+            clauses.push(format!("({l} = {r})"));
+            scans=Some((probe,build));
+        }
+        let (probe,build)=scans?;
+        let mut lines=vec!["Hash Full Join".into(),format!("  Hash Cond: {}",conjunction(&clauses))];
+        child(&mut lines,probe);
+        let mut hash=vec!["Hash".into()];
+        child(&mut hash,build);
+        child(&mut lines,hash);
+        return Some(lines)
+    }
     let [(l, r)] = keys.as_slice() else {
         return None;
     };

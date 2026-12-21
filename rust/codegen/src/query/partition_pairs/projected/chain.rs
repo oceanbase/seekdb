@@ -25,7 +25,7 @@ pub(super) struct Continuation {
     width: usize,
 }
 
-fn local(expr: &Expr, input: &Input, side: usize) -> Option<(Expr, usize)> {
+pub(super) fn local(expr: &Expr, input: &Input, side: usize) -> Option<(Expr, usize)> {
     let mut key = expr.clone();
     let mut field = None;
     let mut valid = true;
@@ -147,7 +147,7 @@ impl Continuation {
             return Ok(());
         };
         let leaves =
-            catalog.expression_partitions([left.table, right.table], self.keys.each_ref())?;
+            catalog.expression_partitions([left.table, right.table], &[self.keys.each_ref()])?;
         if leaves.is_empty() {
             return Ok(());
         }

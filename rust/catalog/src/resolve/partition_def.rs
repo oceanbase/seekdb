@@ -152,15 +152,15 @@ impl Resolver<'_, '_> {
     /// both sides. Matching leaf counts or creation order is insufficient.
     pub fn aligned_ranges(
         self,
-        sides: [(Oid, RangeKey<'_>, &[Oid]); 2],
+        sides: [(Oid, &[RangeKey<'_>], &[Oid]); 2],
         keys: std::ops::RangeInclusive<i64>,
     ) -> Result<Vec<usize>> {
         let [left, right] = sides;
-        let layout = |(oid, key, leaves): (Oid, RangeKey<'_>, &[Oid])| -> Result<_> {
+        let layout = |(oid, key, leaves): (Oid, &[RangeKey<'_>], &[Oid])| -> Result<_> {
             let class = self.reader.require::<Class>(oid)?;
             let schema = self.reader.column_schema(&class)?;
             let map = self.reader.partition_map(&class, &schema)?;
-            Ok((map.ordered_key(key)
+            Ok((map.ordered_keys(key)
                 && map.items.iter().map(|(id, _)| id).eq(leaves))
                 .then_some(map))
         };

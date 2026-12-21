@@ -1,0 +1,17 @@
+--disable_query_log
+set enable_partitionwise_join=on;
+create table pair_l(a int,b int,c int) partition by range(a,(a+b));
+create table pair_lh partition of pair_l for values from (10,10) to (30,30);
+create table pair_ll partition of pair_l for values from (0,0) to (10,10);
+create table pair_r(x int,y int,z int) partition by range((y+x),y);
+create table pair_rl partition of pair_r for values from (0,0) to (10,10);
+create table pair_rh partition of pair_r for values from (10,10) to (30,30);
+insert into pair_l values (5,1,0),(10,-1,0),(10,0,0),(10,2,0),(10,2,0),(14,2,0),(24,2,1);
+insert into pair_r values (-1,6,0),(1,9,0),(0,10,0),(-2,12,0),(-2,12,0),(2,8,0),(-2,16,1),(-2,26,0);
+analyze pair_l;
+analyze pair_r;
+select l.a,l.b,r.x,r.y from (select * from pair_l where c=0) l full join (select * from pair_r where z=0) r on l.a=r.y+r.x and r.y=l.a+l.b order by 1,2,3,4;
+select l.a,l.b,r.x,r.y from (select * from pair_l where c=0) l full join (select * from pair_r where z=0) r on l.a=r.y+r.x and r.y=l.a-l.b order by 1,2,3,4;
+reset enable_partitionwise_join;
+select l.a,l.b,r.x,r.y from (select * from pair_l where c=0) l full join (select * from pair_r where z=0) r on l.a=r.y+r.x and r.y=l.a+l.b order by 1,2,3,4;
+drop table pair_l,pair_r;

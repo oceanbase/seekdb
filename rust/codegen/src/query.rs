@@ -217,7 +217,7 @@ pub trait PlanCatalog {
     fn leaf_key(&self, _table: &Self::Table, _column: u64)
         -> Result<(Option<f32>, Option<Self::Index>), Self::Error> { Ok((None, None)) }
     /// Corresponding leaf scans with matching key types and bounds.
-    fn expression_partitions(&self, _tables: [&Self::Table; 2], _expressions: [&query::Expr; 2])
+    fn expression_partitions(&self, _tables: [&Self::Table; 2], _expressions: &[[&query::Expr; 2]])
         -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> { Ok(Vec::new()) }
     fn aligned_partitions(&self, _tables: [&Self::Table; 2], _columns: [u64; 2],
         _keys: std::ops::RangeInclusive<i64>)
@@ -3112,6 +3112,10 @@ fn generate_input<'sql, C: PlanCatalog>(
                 && (methods.hash || methods.merge && !methods.nested_loop && catalog.sort_enabled()) {
                 partition_pairs::projected::Request::choose(&node, &spec)
             } else { None };
+            let composite_full = if methods.partitionwise && methods.hash && target.is_none()
+                && parents.is_empty() && partition_full.is_none() && spec.filter.is_empty() {
+                partition_pairs::projected::multi::Request::choose(&node)
+            } else { None };
             let chain = if target.is_none() { point_join::Chain::choose(catalog,&node,&spec)? } else { None };
             let propagated = if target.is_none() && parents.is_empty() && direct.is_none()
                 && methods.hash && methods.nested_loop && catalog.index_scans_enabled() {
@@ -3360,6 +3364,8 @@ fn generate_input<'sql, C: PlanCatalog>(
                 lateral_join::independent::apply(catalog, &mut plan.plan.root, &slots, widths)?;
             }
             if let Some(request) = partition_full {
+                request.apply(catalog, &mut plan.plan.root)?;
+            } else if let Some(request) = composite_full {
                 request.apply(catalog, &mut plan.plan.root)?;
             }
             if unlocked && parents.is_empty() && methods.merge && !methods.nested_loop && !methods.hash {

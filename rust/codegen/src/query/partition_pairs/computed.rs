@@ -164,7 +164,7 @@ impl Request {
             return Ok(());
         };
         let [a, b] = &self.keys;
-        let pairs = catalog.expression_partitions([left, right], [a, b])?;
+        let pairs = catalog.expression_partitions([left, right], &[[a, b]])?;
         if pairs.is_empty() {
             return Ok(());
         }
