@@ -141,7 +141,9 @@ impl Select {
         columns: Vec<Name>,
         recursive: bool,
     ) -> Result<Node, &'static str> {
-        if recursive {
+        // The final UNION arm is a recursive term, but a VALUES list
+        // represents one row per child even inside WITH RECURSIVE.
+        if recursive && !self.values_list {
             if let Some(set) = &mut self.set {
                 if set.children.len() > 2 {
                     let right = set.children.pop().unwrap();
