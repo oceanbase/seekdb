@@ -830,6 +830,14 @@ impl Tree {
                             format!("  Join Filter: {}", conjunction(&on)),
                         ]
                     }
+                    JoinMethod::HashPairs { keys, build_left: false, .. }
+                        if keys.len() == on.len() && keys.len() > 1
+                            && matches!(condition.output, JoinOutput::PreserveLeft { .. })
+                            && condition.left_nulls.is_none() => {
+                        let terms = equality?.into_iter().map(|[a,b]| format!("({a} = {b})")).collect::<Vec<_>>();
+                        rhs = scope::wrap("Hash", rhs);
+                        vec![format!("Hash{suffix} Join"), format!("  Hash Cond: {}", conjunction(&terms))]
+                    }
                     JoinMethod::Hash { .. } | JoinMethod::HashPairs { .. } if on.len() == 1 => {
                         let mut terms = equality?.pop()?;
                         let suffix = if matches!(

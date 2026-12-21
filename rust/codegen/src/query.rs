@@ -769,6 +769,21 @@ fn join_tree<C: PlanCatalog>(
             catalog.estimated_rows(table)?,
         _ => None,
     };
+    // An unrestricted chain of left joins cannot emit fewer rows than
+    // its driver. Use that lower bound even inside a materialized branch,
+    // where earlier tables occupy empty slot lists.
+    let driver_floor = if repeated && !grouped && filters.is_empty()
+        && catalog.join_methods().hash && catalog.seqscan_enabled()
+        && inputs.iter().all(|(_, kind, _, probes)| *kind == query::JoinKind::Left && probes.is_empty())
+    {
+        match &node {
+            LogicalPlan::Scan { table, lock: None, .. } if table.sampling.is_none()
+                && table.index_hints.is_none() => {
+                if base == 0 { first_rows } else { catalog.estimated_rows(table)? }
+            }
+            _ => None,
+        }
+    } else { None };
     let mut estimates = reduce::ProbeEstimate::new(first_rows);
     if let (true, LogicalPlan::Scan { table, .. }) = (restricted_driver, &node) {
         estimates.driver_statistics(catalog, table, filters)?;
@@ -1172,6 +1187,14 @@ fn join_tree<C: PlanCatalog>(
             if keys.is_empty() || (!preserve_left && keys.len() < 2 && bounded.is_none()) { return None; }
             Some(JoinMethod::HashPairs { keys, build_left, widths: (slots[base].len(), inner.slots.len()) })
         }));
+        if method.is_none() && !lateral && left_nulls.is_none() && matches!(inner.source, Inner::Table(_))
+            && matches!(driver_floor.zip(right_rows), Some((left, right)) if right > 16.0 && left >= right)
+        {
+            let widths = (slots.iter().map(Vec::len).sum(), inner.slots.len());
+            let mut inputs: Vec<_> = slots.iter().map(Vec::as_slice).collect();
+            inputs.push(inner.slots.as_slice());
+            method = reduce::hash_right_prefix(&conditions, widths, &mut Lowering::join(inputs));
+        }
         if preserved_build || unmatched_key.is_some() && subtree.is_some() {
             let mut inputs = slots.clone();
             if let Some((child, _)) = &subtree {
