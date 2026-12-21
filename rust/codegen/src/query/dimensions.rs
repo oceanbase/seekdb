@@ -546,6 +546,22 @@ pub struct LoopQuals {
 
 impl LoopQuals {
     pub fn split(count: usize, tests: &[Predicate]) -> Option<Self> {
+        if count == 3 {
+            if let [point, edge @ Predicate::Compare {
+                left: Expr::Column(ColumnRef::Column(a)), right: Expr::Column(ColumnRef::Column(b)), operator, ..
+            }] = tests {
+                // The first scan is independent. The restricted middle
+                // scan and its unfiltered peer share one join predicate.
+                if product::local_filter(point) == Some(1)
+                    && matches!(point, Predicate::Compare{operator,..} if access::key_comparison(*operator)==Some(Comparison::Eq))
+                    && matches!((a.relation.0,b.relation.0), (1,2)|(2,1))
+                    && matches!(access::key_comparison(*operator), Some(Comparison::Ne|Comparison::Lt|Comparison::Le|Comparison::Gt|Comparison::Ge))
+                {
+                    return Some(Self { local:vec![vec![],vec![point.clone()],vec![]],
+                        joins:vec![edge.clone()], reverse:false, materialize:false });
+                }
+            }
+        }
         if !(2..=16).contains(&count) || tests.len() < count {
             return None;
         }
@@ -747,6 +763,7 @@ pub(super) fn small_loops<C: PlanCatalog>(
     {
         return Ok(None);
     }
+    let prefixed = spec.filter.len() == 2 && LoopQuals::split(3, &spec.filter).is_some();
     let mut count = 0;
     let mut identity = None;
     loop {
@@ -774,7 +791,7 @@ pub(super) fn small_loops<C: PlanCatalog>(
             || table.snapshot.is_some()
             || table.partitions.is_some()
             || table.index_hints.is_some()
-            || identity.replace(id).is_some_and(|old| old != id)
+            || identity.replace(id).is_some_and(|old| old != id) && !(prefixed && count == 2)
         {
             return Ok(None);
         }

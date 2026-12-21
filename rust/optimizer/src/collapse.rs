@@ -30,6 +30,7 @@ pub fn collapse_from(q: &mut Query<'_>, limit: usize) {
             collapse_from(query, limit);
         }
     }
+    pull_restricted_pair(q);
     pull_tail(q, limit);
     pull_guard(q, limit);
 }
@@ -272,4 +273,135 @@ fn remap(e: &mut Expr, last: usize, fields: &[query::Var]) -> Option<()> {
         Expr::Literal(_) | Expr::SignedInteger { .. } | Expr::Null | Expr::Boolean(_) => Some(()),
         _ => None,
     }
+}
+
+// Move an independent product input ahead of a derived pair and apply
+// the parent's point restriction before testing the pair's inequality.
+// Keep projection order independent of the new physical range order.
+fn pull_restricted_pair(q: &mut Query<'_>) -> Option<()> {
+    use query::{Comparison, Predicate};
+    fn pair(q: &Query<'_>) -> bool {
+        super::simple_subquery(q)
+            && q.relations.len() == 2
+            && q.sources.roots.len() == 2
+            && q.sources
+                .nodes
+                .iter()
+                .all(|(_, s)| matches!(s, Source::Table(_)))
+            && !q.options.distinct
+            && !q.options.straight_join
+            && q.named_window_columns.is_empty()
+            && q.common_tables.is_empty()
+            && q.projection
+                .iter()
+                .all(|t| matches!(t.expression, Expr::Column(ColumnRef::Column(_))))
+    }
+    let [Entry::Derived {
+        query: child,
+        lateral: false,
+        joined: false,
+        snapshot: None,
+        hybrid_search: false,
+        ..
+    }, Entry::Table(driver)] = q.relations.as_slice()
+    else {
+        return None;
+    };
+    if !pair(q)
+        || !pair(child)
+        || driver.sampling.is_some()
+        || !child
+            .relations
+            .iter()
+            .all(|e| matches!(e,Entry::Table(t) if t.sampling.is_none()))
+    {
+        return None;
+    }
+    let [edge @ Predicate::Compare {
+        left: Expr::Column(ColumnRef::Column(a)),
+        right: Expr::Column(ColumnRef::Column(b)),
+        operator,
+        ..
+    }] = child.filter.as_slice()
+    else {
+        return None;
+    };
+    if a.relation == b.relation
+        || !edge.is_immutable()
+        || !a.column_type.sql_type.is_signed_integer()
+        || a.column_type.sql_type != b.column_type.sql_type
+        || !matches!(
+            operator.operation(),
+            Some(
+                Comparison::Ne | Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge
+            )
+        )
+    {
+        return None;
+    }
+    let [point @ Predicate::Compare {
+        left: Expr::Column(ColumnRef::Column(v)),
+        right: Expr::SignedInteger { .. },
+        operator,
+        ..
+    }] = q.filter.as_slice()
+    else {
+        return None;
+    };
+    if v.relation.0 != 0 || !point.is_immutable() || operator.operation() != Some(Comparison::Eq) {
+        return None;
+    }
+    let ColumnIdentity::Output(pos) = v.identity else {
+        return None;
+    };
+    let Expr::Column(ColumnRef::Column(key)) = &child.projection.get(pos.0)?.expression else {
+        return None;
+    };
+    let at = key.relation.0;
+    let shift = |mut v: query::Var| {
+        v.relation.0 = if v.relation.0 == at { 1 } else { 2 };
+        Expr::Column(ColumnRef::Column(v))
+    };
+    let expand = |mut v: query::Var| match (v.relation.0, v.identity) {
+        (0, ColumnIdentity::Output(i)) => {
+            let Expr::Column(ColumnRef::Column(x)) = &child.projection.get(i.0)?.expression else {
+                return None;
+            };
+            Some(shift(x.clone()))
+        }
+        (1, _) => {
+            v.relation.0 = 0;
+            Some(Expr::Column(ColumnRef::Column(v)))
+        }
+        _ => None,
+    };
+    let targets = q
+        .projection
+        .iter()
+        .map(|t| match &t.expression {
+            Expr::Column(ColumnRef::Column(v)) => expand(v.clone()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut edge = edge.clone();
+    edge.substitute_columns(&mut |v, _| Some(shift(v)));
+    let mut point = point.clone();
+    point.substitute_columns(&mut |v, _| expand(v));
+    let Entry::Derived {
+        query: mut child, ..
+    } = q.relations.remove(0)
+    else {
+        unreachable!()
+    };
+    child.relations.swap(0, at);
+    q.relations.extend(child.relations);
+    q.filter = vec![point, edge];
+    for (t, e) in q.projection.iter_mut().zip(targets) {
+        t.expression = e
+    }
+    q.sources.nodes = (0..3)
+        .map(|i| (SourceId(i), Source::Table(RelationIndex(i))))
+        .collect();
+    q.sources.roots = (0..3).map(SourceId).collect();
+    Some(())
 }

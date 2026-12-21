@@ -30,8 +30,9 @@ impl Labels {
         let RangeTableEntry::Table(first) = q.relations.first()? else {
             return None;
         };
-        if !q.order.is_empty() || q.grouping.is_some() || !q.relations.iter().all(|e|matches!(e,RangeTableEntry::Table(t) if t.id==first.id)) || q.sources.nodes.iter().any(|(_,s)|matches!(s,Source::Join{kind,conditions,..} if *kind!=JoinKind::Inner || !conditions.is_empty())) {return None}
         let quals = codegen::LoopQuals::split(q.relations.len(), &q.filter)?;
+        let independent = quals.joins.len() + 1 < q.relations.len();
+        if !q.order.is_empty() || q.grouping.is_some() || !independent && !q.relations.iter().all(|e|matches!(e,RangeTableEntry::Table(t) if t.id==first.id)) || q.sources.nodes.iter().any(|(_,s)|matches!(s,Source::Join{kind,conditions,..} if *kind!=JoinKind::Inner || !conditions.is_empty())) {return None}
         let label = |p, qualify| {
             r.plan_term(None, q, &Expr::Predicate(Box::new(p)), qualify)
                 .ok()
@@ -97,7 +98,10 @@ impl Labels {
         else {
             return None;
         };
-        let n = if pos == 1 && self.scans.len() == 2 {
+        let start = self.scans.len().saturating_sub(self.tests.len());
+        let n = if pos < start {
+            0
+        } else if pos == 1 && self.scans.len() == 2 {
             self.tests.len()
         } else {
             1
@@ -123,14 +127,14 @@ impl Labels {
             InnerReuse::Scan if !self.materialize => (),
             _ => return None,
         }
-        let test = if n > 1 {
-            format!("({})", self.tests.join(" AND "))
-        } else {
-            self.tests[pos - 1].clone()
+        let test = match n {
+            0 => None,
+            1 => Some(self.tests[pos - start].clone()),
+            _ => Some(format!("({})", self.tests.join(" AND "))),
         };
         Some(scope::join(
             "Nested Loop",
-            Some(format!("  Join Filter: {test}")),
+            test.map(|test| format!("  Join Filter: {test}")),
             self.tree(access, outer, pos - 1)?,
             right,
         ))
