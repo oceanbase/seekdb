@@ -976,7 +976,11 @@ pub(super) fn project_with_probes<'sql, T, I>(
     if !aggregates.is_empty() && (aggregates.len() != target_count || !windows.is_empty()) {
         return Err(LoweringError::Unsupported);
     }
-    if (!query.having.is_empty() || !query.group_sets.is_empty()) && aggregates.is_empty() {
+    if aggregates.is_empty() && !group_keys.is_empty() && query.group_sets.is_empty() {
+        // Even when the final projection references no keys, the group
+        // boundary must emit one row per distinct tuple before projection.
+        aggregates.push(AggregateExpr::GroupKey(group_keys[0].slot));
+    } else if (!query.having.is_empty() || !query.group_sets.is_empty()) && aggregates.is_empty() {
         // A constant projection or HAVING still needs one row per group,
         // including an empty grouping set over an empty input.
         aggregates.push(AggregateExpr::CountAll);
