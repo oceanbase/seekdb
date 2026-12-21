@@ -5489,10 +5489,24 @@ peg::parser! {
             / kw("deallocate") kw("prepare")? kw("all") { Node::new(Kind::Deallocate,vec![]) }
             / enabled(mode.postgres) kw("deallocate") kw("prepare")? name:ident() { Node::new(Kind::Deallocate,vec![]).text(name.text) }
             / (kw("deallocate") / kw("drop")) kw("prepare") name:ident() { Node::new(Kind::Deallocate,vec![]).text(name.text) }
+        rule vacuum_flag() -> (bool, bool)
+            = full:(kw("full") { true } / (kw("analyze") / kw("analyse")) { false })
+              value:((kw("true") / kw("on") / kw("yes") / "1" _) { true }
+                / (kw("false") / kw("off") / kw("no") / "0" _) { false })?
+              { (full, value.unwrap_or(true)) }
         rule pg_maintenance() -> Node
             = enabled(mode.postgres) options:(
-                kw("analyze") { (false, true, false) }
-                / kw("vacuum") full:kw("full")? analyze:kw("analyze")? { (true, analyze.is_some(), full.is_some()) }
+                (kw("analyze") / kw("analyse")) { (false, true, false) }
+                / kw("vacuum") "(" _ flags:(vacuum_flag() ++ ("," _)) ")" _ {
+                    let mut options = (true, false, false);
+                    for (full, value) in flags {
+                        if full { options.2 = value; } else { options.1 = value; }
+                    }
+                    options
+                }
+                / kw("vacuum") full:kw("full")? analyze:(kw("analyze") / kw("analyse"))? {
+                    (true, analyze.is_some(), full.is_some())
+                }
             ) table:relation_name()? columns:("(" _ fields:(ident() ++ ("," _)) ")" _ { fields })? {?
                 if columns.is_some() && (!options.1 || table.is_none()) { return Err("ANALYZE table"); }
                 let mut children = vec![Node::optional(table.map(Node::relation).transpose()?)];

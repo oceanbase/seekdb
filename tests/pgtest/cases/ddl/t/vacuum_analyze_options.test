@@ -1,0 +1,16 @@
+--disable_query_log
+create temp table sample_v(k int, v int);
+insert into sample_v select i%3, i from generate_series(1,12) i;
+vacuum (analyze false) sample_v;
+select count(*) from pg_stats where tablename='sample_v';
+vacuum (analyze) sample_v(k);
+select attname,n_distinct from pg_stats where tablename='sample_v' order by attname;
+vacuum (full false, analyse on) sample_v;
+select attname,n_distinct from pg_stats where tablename='sample_v' order by attname;
+vacuum (full, analyze true) sample_v;
+select count(*),sum(v) from sample_v;
+vacuum (analyze false, analyze true) sample_v;
+begin;
+--error 25001
+vacuum (analyze) sample_v;
+rollback;
