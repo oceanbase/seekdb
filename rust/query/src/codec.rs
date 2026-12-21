@@ -120,13 +120,34 @@ pub fn decode_definition<C: Catalog>(
     decode_select(data, None, catalog)
 }
 
+/// The storing pass already collected direct dependencies. Only the Q8
+/// text is persisted. A loaded header never walks into another body.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct StoredSelect {
+    data: String,
+    #[serde(skip)]
+    references: References,
+}
+
+impl StoredSelect {
+    pub fn as_str(&self) -> &str {
+        &self.data
+    }
+
+    pub fn references(&self) -> &References {
+        &self.references
+    }
+}
+
 /// A standard SQL body uses the stored SELECT format, with typed parameters
 /// scoped to this routine. Views and other catalog expressions reject them.
 pub fn encode_routine_query<C: Catalog>(
     query: Query<'_>, args: &[SqlType], catalog: &C,
-) -> Result<String, Error<C::Error>> {
-    let (bytes, _) = encode_select(query, Some(args), catalog)?;
-    String::from_utf8(bytes).map_err(|_| Error::InvalidDefinition)
+) -> Result<StoredSelect, Error<C::Error>> {
+    let (bytes, references) = encode_select(query, Some(args), catalog)?;
+    let data = String::from_utf8(bytes).map_err(|_| Error::InvalidDefinition)?;
+    Ok(StoredSelect { data, references })
 }
 
 pub fn decode_routine_query<C: Catalog>(
@@ -461,7 +482,7 @@ fn body_references<C: Catalog>(
         FunctionBody::Expression(expr) => Context::new(catalog, direction).body(expr, args),
         FunctionBody::Query { .. } if !value.notices.is_empty() => Err(Error::InvalidDefinition),
         FunctionBody::Query { stored: Some(data), .. } if direction == Direction::Store =>
-            Ok(decode_routine_query(data, args, catalog)?.1),
+            Ok(std::mem::take(&mut data.references)),
         _ => Ok(References::default()),
     }
 }

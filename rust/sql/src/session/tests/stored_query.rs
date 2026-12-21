@@ -81,6 +81,7 @@ fn stored_select_parameters_are_scoped_to_the_routine_signature() {
     assert_eq!(
         codec::encode_routine_query(tree, &[], &resolver)
             .unwrap()
+            .as_str()
             .as_bytes(),
         bytes
     );
@@ -92,8 +93,10 @@ fn stored_select_parameters_are_scoped_to_the_routine_signature() {
         sql_type: Some(args[0].clone()),
     });
     let stored = codec::encode_routine_query(tree, &args, &resolver).unwrap();
+    assert_eq!(stored.references(), &refs);
+    let stored = stored.as_str();
     assert!(stored.starts_with("Q8\n"));
-    let (tree, dependencies) = codec::decode_routine_query(&stored, &args, &resolver).unwrap();
+    let (tree, dependencies) = codec::decode_routine_query(stored, &args, &resolver).unwrap();
     assert_eq!(dependencies, refs);
     assert!(matches!(
         codec::encode_definition(tree, &resolver),
@@ -105,10 +108,10 @@ fn stored_select_parameters_are_scoped_to_the_routine_signature() {
     ));
     for wrong in [&[][..], &[Oid::INT8.sql_type()]] {
         assert!(matches!(
-            codec::decode_routine_query(&stored, wrong, &resolver),
+            codec::decode_routine_query(stored, wrong, &resolver),
             Err(codec::Error::Unsupported)
         ));
-        let (tree, _) = codec::decode_routine_query(&stored, &args, &resolver).unwrap();
+        let (tree, _) = codec::decode_routine_query(stored, &args, &resolver).unwrap();
         assert!(matches!(
             codec::encode_routine_query(tree, wrong, &resolver),
             Err(codec::Error::Unsupported)

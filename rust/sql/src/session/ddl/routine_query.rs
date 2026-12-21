@@ -318,7 +318,7 @@ impl Session {
             stored: Some(data), ..
         } = &def.body
         {
-            let (tree, refs) = query::codec::decode_routine_query(data, &def.args, &resolver)
+            let (tree, refs) = query::codec::decode_routine_query(data.as_str(), &def.args, &resolver)
                 .map_err(|_| sql_error::invalid_row())?;
             return plan_stored_select(resolver, access, tree, refs);
         }

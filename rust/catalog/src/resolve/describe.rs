@@ -200,7 +200,7 @@ impl Resolver<'_, '_> {
                     }
                 }
                 query::FunctionBody::Query { stored: Some(data), .. } => {
-                    let (query, _) = query::codec::decode_routine_query(data, &function.args, &self)
+                    let (query, _) = query::codec::decode_routine_query(data.as_str(), &function.args, &self)
                         .map_err(|_| Error::InvalidCatalog)?;
                     format!("BEGIN ATOMIC\n {}\nEND", self.render_view(&query, false)?)
                 }

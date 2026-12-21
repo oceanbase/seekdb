@@ -151,7 +151,7 @@ impl Resolver<'_, '_> {
     pub(crate) fn function_program(self, p: &Proc) -> Result<(Arc<SqlFunction>, query::codec::References, query::codec::References)> {
         let (function, mut refs, defaults) = self.function_header(p)?;
         if let query::FunctionBody::Query { stored: Some(data), .. } = &function.body {
-            let (_, query_refs) = query::codec::decode_routine_query(data, &function.args, &self)
+            let (_, query_refs) = query::codec::decode_routine_query(data.as_str(), &function.args, &self)
                 .map_err(|_| Error::InvalidCatalog)?;
             refs.merge(query_refs);
         }
