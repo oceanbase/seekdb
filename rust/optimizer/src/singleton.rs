@@ -244,7 +244,74 @@ fn fold_membership(q: &mut Query<'_>) -> Option<()> {
     Some(())
 }
 
+// A boolean restriction on a LATERAL UNION ALL can be evaluated per
+// arm. A direct outer reference is fixed for the duration of each arm.
+// Stay above row limits and never move the restriction into a nullable
+// join input, where doing so could introduce a new null-extended row.
+fn push_union_truth(q: &mut Query<'_>) -> Option<()> {
+    let [Predicate::Truth(Expr::Column(ColumnRef::Column(v)))] = q.filter.as_slice() else {
+        return None;
+    };
+    let ColumnIdentity::Output(field) = v.identity else {
+        return None;
+    };
+    let Source::Table(last) = q.sources.get(*q.sources.roots.last()?)? else {
+        return None;
+    };
+    if *last != v.relation || q.sources.roots.len() < 2 || q.lock.is_some() {
+        return None;
+    }
+    let Entry::Derived {
+        query,
+        lateral: true,
+        snapshot: None,
+        hybrid_search: false,
+        ..
+    } = q.relations.get_mut(last.0)?
+    else {
+        return None;
+    };
+    if query.limit.is_some()
+        || !query.order.is_empty()
+        || !query.filter.is_empty()
+        || query.options.distinct
+        || query.lock.is_some()
+    {
+        return None;
+    }
+    let set = query.set.as_mut()?;
+    if set.operator != sql_types::query::SetOperator::UnionAll {
+        return None;
+    }
+    let query::SetInput::Compound(branches) = &mut set.input else {
+        return None;
+    };
+    for branch in &*branches {
+        let child = &branch.query;
+        if !plain(child)
+            || !child.relations.is_empty()
+            || !child.sources.roots.is_empty()
+            || child.projection.len() != 1
+            || !matches!(
+                child.projection.get(field.0)?.expression,
+                Expr::Boolean(_) | Expr::OuterColumn { .. }
+            )
+        {
+            return None;
+        }
+    }
+    for branch in branches {
+        let expr = &branch.query.projection[field.0].expression;
+        if !matches!(expr, Expr::Boolean(true)) {
+            branch.query.filter.push(Predicate::Truth(expr.clone()));
+        }
+    }
+    q.filter.clear();
+    Some(())
+}
+
 pub(super) fn pull_up(q: &mut Query<'_>) {
+    push_union_truth(q);
     fold_membership(q);
     fold_grouped_scan(q);
     prune_forwarded_tail(q);

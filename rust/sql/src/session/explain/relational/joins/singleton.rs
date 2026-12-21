@@ -85,6 +85,73 @@ pub(in crate::session::explain) fn comparison(node: &Node, verbose: bool) -> Opt
     Some(lines)
 }
 
+// Follow constant slots through each projection of the singleton prefix.
+// In a correlated arm the same row is the input of BindOuter.
+fn fixed_row(node: &Node) -> Option<Vec<i64>> {
+    if matches!(node, Node::OneRow) {
+        return Some(Vec::new());
+    }
+    let (input, projection) = items(node)?;
+    let base = fixed_row(input)?;
+    projection
+        .iter()
+        .map(|item| match item {
+            Item::Forward(slot) => base.get(slot.0).copied(),
+            Item::Constant(v) => v.as_i64().ok()?,
+            _ => None,
+        })
+        .collect()
+}
+
+pub(in crate::session::explain) fn lateral_append(node: &Node) -> Option<Vec<String>> {
+    let (outer, Node::Append { children }, condition) = nested(project(node))? else {
+        return None;
+    };
+    if !condition.lateral
+        || !matches!(condition.output, JoinOutput::Matches)
+        || !condition.predicates.is_empty()
+        || condition.parent_width != 0
+    {
+        return None;
+    }
+    let row = fixed_row(outer)?;
+    let mut append = vec!["Append".to_owned()];
+    for arm in children {
+        let mut lines = result(&[]);
+        let mut input = project(arm);
+        if let Node::Filter {
+            input: scan,
+            predicates,
+        } = input
+        {
+            let [predicate] = predicates.as_slice() else {
+                return None;
+            };
+            let Kind::Truth(test) = predicate.kind() else {
+                return None;
+            };
+            let value = match test.kind() {
+                Kind::Input(slot) => format!("({})", *row.get(slot.0)? != 0),
+                Kind::Constant(v) => (v.as_i64().ok()?? != 0).to_string(),
+                _ => return None,
+            };
+            lines.push(format!("  One-Time Filter: {value}"));
+            input = scan;
+        }
+        let Node::BindOuter { input } = input else {
+            return None;
+        };
+        if !matches!(**input, Node::OneRow) {
+            return None;
+        }
+        child(&mut append, lines);
+    }
+    let mut lines = vec!["Nested Loop".to_owned()];
+    child(&mut lines, result(&[]));
+    child(&mut lines, append);
+    Some(lines)
+}
+
 fn pair(node: &Node) -> Option<(Vec<String>, Vec<String>)> {
     let (input, projection) = items(node)?;
     let (Node::OneRow, base) = items(input)? else {

@@ -119,7 +119,9 @@ pub(super) fn describe(
         }
         Ok(())
     })?;
-    if let Some(lines) = relational::joins::singleton::comparison(plan.root(), verbose) {
+    if let Some(lines) = relational::joins::singleton::comparison(plan.root(), verbose)
+        .or_else(|| (!verbose).then(|| relational::joins::singleton::lateral_append(plan.root())).flatten())
+    {
         return Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()));
     }
     if let Some(lines) = pruned.and_then(|p| p.render(access, &plan, verbose)) {

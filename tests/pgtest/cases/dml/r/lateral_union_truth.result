@@ -1,0 +1,15 @@
+QUERY PLAN
+Nested Loop
+  ->  Result
+  ->  Append
+        ->  Result
+        ->  Result
+              One-Time Filter: (true)
+z	a	b
+5	t	t
+5	t	t
+z	a	b
+5	f	t
+z	a	b
+5	NULL	t
+a	b
