@@ -1477,6 +1477,33 @@ fn scan<R: StatementReader>(
                     heap: Some(crate::plan::HeapFetch::Ordered), bitmap: false,
                 });
                 &bound
+            } else if let IndexSearch::OuterAny(slots) = key {
+                let row = outer.ok_or(Error::MissingInput)?;
+                // Each non-null key contributes its whole equal range once.
+                // Equal outer values must not duplicate an inner tuple.
+                let mut keys = std::collections::BTreeSet::new();
+                for slot in slots {
+                    let value = row.get(slot.0).ok_or(Error::MissingInput)?;
+                    if let Some(value) = value.as_i64().map_err(Error::from)? {
+                        keys.insert(value);
+                    }
+                }
+                let mut checks = (0..keys.len()).map(|_| || Ok(control.check()?)).collect::<Vec<_>>();
+                let mut ranges = Vec::with_capacity(keys.len());
+                for (value, check) in keys.into_iter().zip(&mut checks) {
+                    let bounds = crate::plan::TupleSearch {
+                        heap: Some(crate::plan::HeapFetch::Member { position: 0, covered: true }),
+                        bound: vec![ScalarValue::bigint(value)],
+                        comparison: scalar::Comparison::Eq,
+                        bitmap: false,
+                    };
+                    ranges.push(reader.tuple_rows(&storage, &[(&probe, &bounds)], check)?);
+                }
+                let mut rows = ranges.into_iter().flatten();
+                return send_rows(Scan(move || {
+                    control.check()?;
+                    rows.next().transpose()
+                }), run);
             } else if let IndexSearch::OuterCoalesce(slots) = key {
                 let row = outer.ok_or(Error::MissingInput)?;
                 let mut value = None;

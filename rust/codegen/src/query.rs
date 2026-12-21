@@ -976,6 +976,12 @@ fn join_tree<C: PlanCatalog>(
             origins.push(inner.origin);
             return Ok((root, slots, origins));
         }
+        if binary && matches!(access_path, Some(point_join::Access::KeyAlternatives))
+            && !lateral && parents.is_empty() && on_probes.is_empty() && subtree.is_none()
+            && catalog.index_scans_enabled() && catalog.join_methods().nested_loop && !small
+        {
+            lateral = or_join::alternatives(catalog, &mut inner, &slots[0], kind, &mut conditions, filters)?;
+        }
         let scan_bitmap = binary && !catalog.seqscan_enabled() && parents.is_empty() && !lateral
             && subtree.is_none() && kind == query::JoinKind::Left && catalog.join_methods().nested_loop;
         let bitmap_anti = scan_bitmap && on_probes.is_empty()

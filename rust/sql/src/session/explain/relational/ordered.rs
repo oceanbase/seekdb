@@ -54,7 +54,7 @@ impl Range {
             ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => format!("Seq Scan on {relation}"),
             ScanAccess::Secondary { index, key }
                 if matches!(key, IndexSearch::Tuple(t) if t.bound.len() == usize::from(equality) && !t.bitmap)
-                    || matches!(key, IndexSearch::Outer { .. } | IndexSearch::OuterCoalesce(_) | IndexSearch::OuterTuple(_) | IndexSearch::Point(_) | IndexSearch::SignedRange { .. }) => {
+                    || matches!(key, IndexSearch::Outer { .. } | IndexSearch::OuterAny(_) | IndexSearch::OuterCoalesce(_) | IndexSearch::OuterTuple(_) | IndexSearch::Point(_) | IndexSearch::SignedRange { .. }) => {
                 let binding = access.binding(table).ok()?;
                 let (_, leaf) = binding.leaves().next()?;
                 let index = leaf.indexes().iter().find(|i| i.oid == *index)?;

@@ -114,6 +114,8 @@ pub enum IndexSearch {
     Outer { slot: InputSlot, position: usize, covered: bool },
     /// A FULL USING output probes with the first present input key.
     OuterCoalesce(Vec<InputSlot>),
+    /// Union of leading-key equalities supplied by one outer row.
+    OuterAny(Vec<InputSlot>),
     /// Single leading equality with heap-order bitmap visits.
     OuterBitmap(InputSlot),
     /// Equalities on consecutive keys, possibly from different enclosing rows.

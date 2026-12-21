@@ -298,3 +298,87 @@ fn bitmap<C: PlanCatalog>(
     }
     Ok(Some(ScanAccess::BitmapOr(paths)))
 }
+
+/// A pure row count needs no payload from a matching index tuple.
+pub(super) fn count_alternatives(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> bool {
+    let LogicalPlan::Join {
+        conditions,
+        lock: None,
+        ..
+    } = node
+    else {
+        return false;
+    };
+    matches!(
+        (conditions.as_slice(), spec.filter.as_slice()),
+        (
+            [Predicate::Logical {
+                operator: Op::Or,
+                ..
+            }],
+            []
+        ) | (
+            [],
+            [Predicate::Logical {
+                operator: Op::Or,
+                ..
+            }]
+        )
+    ) && spec.order.is_empty()
+        && spec.group_keys.is_empty()
+        && spec.group_sets.is_empty()
+        && spec.having.is_empty()
+        && spec.lock.is_none()
+        && matches!(spec.projection.as_slice(),[item] if matches!(&item.expression,Expr::Aggregate(a)
+            if a.function.as_ref().is_some_and(|p| p.oid == sql_types::postgres::builtins::procedure::COUNT_STAR)
+            && a.filter.is_none() && a.order.is_empty() && a.arguments.is_empty() && a.ordered_alias.is_none()))
+}
+
+pub(super) fn alternatives<C: PlanCatalog>(
+    catalog: &C,
+    inner: &mut super::Input<C::Table, C::Index>,
+    slots: &[u64],
+    kind: JoinKind,
+    on: &mut Vec<Predicate>,
+    filters: &mut Vec<Predicate>,
+) -> Result<bool, C::Error> {
+    let Inner::Table(table) = &inner.source else {
+        return Ok(false);
+    };
+    let predicate = match (kind, on.as_slice(), filters.as_slice()) {
+        (JoinKind::Inner, [], [p]) | (JoinKind::Inner | JoinKind::Left, [p], []) => p,
+        _ => return Ok(false),
+    };
+    let Some((vars, key)) = access::join_keys(predicate, RelationIndex(1)) else {
+        return Ok(false);
+    };
+    let Some(inputs) = vars
+        .iter()
+        .map(|v| {
+            if v.relation.0 != 0 || !v.column_type.sql_type.is_signed_integer() {
+                return None;
+            }
+            let id = v.catalog_id()?.0;
+            slots.iter().position(|&k| k == id).map(InputSlot)
+        })
+        .collect::<Option<Vec<_>>>()
+        .filter(|v| v.len() > 1)
+    else {
+        return Ok(false);
+    };
+    let Some(path) = catalog
+        .strict_point_index(table, key)?
+        .filter(|p| !p.fetch_heap && p.positions == [0])
+    else {
+        return Ok(false);
+    };
+    let search = executor::plan::IndexSearch::OuterAny(inputs);
+    if !super::coalesced::indexed::<C>(inner, path.storage, search)? {
+        return Ok(false);
+    }
+    // All disjuncts are strict equalities on the same leading key.
+    // An unmatched preserved row is emitted by the loop after the last range.
+    on.clear();
+    filters.clear();
+    Ok(true)
+}

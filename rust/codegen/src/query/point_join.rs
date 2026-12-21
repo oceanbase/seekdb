@@ -482,6 +482,7 @@ pub(super) enum Access {
     Derived(super::derived_probe::Request),
     Lookup,
     KeyProduct,
+    KeyAlternatives,
     FixedGroup,
     ProjectedKey,
     Driver(u64),
@@ -489,6 +490,9 @@ pub(super) enum Access {
 }
 
 pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Access> {
+    if super::or_join::count_alternatives(spec, node) {
+        return Some(Access::KeyAlternatives);
+    }
     if projected_key(spec,node).is_some() {
         return Some(Access::ProjectedKey);
     }
