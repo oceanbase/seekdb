@@ -1,0 +1,35 @@
+QUERY PLAN
+Nested Loop
+  Output: "*VALUES*".column1, "*VALUES*".column2, x.a, x.b, match_rows.a, match_rows.b
+  ->  Seq Scan on pg_temp.point x
+        Output: x.a, x.b
+  ->  Nested Loop
+        Output: "*VALUES*".column1, "*VALUES*".column2, match_rows.a, match_rows.b
+        ->  Values Scan on "*VALUES*"
+              Output: "*VALUES*".column1, "*VALUES*".column2
+        ->  Subquery Scan on match_rows
+              Output: match_rows.a, match_rows.b
+              Filter: (x.a = match_rows.b)
+              ->  Seq Scan on pg_temp.point y
+                    Output: y.a, y.b
+                    Filter: (ANY ((y.a = (SubPlan any_1).col1) AND ((random() > '0'::double precision) = (SubPlan any_1).col2)))
+                    SubPlan any_1
+                      ->  Result
+                            Output: z.b, (random() > '0'::double precision)
+                            One-Time Filter: (InitPlan expr_2).col1
+                            InitPlan expr_1
+                              ->  Result
+                                    Output: GREATEST(x.a, y.b)
+                            InitPlan expr_2
+                              ->  Result
+                                    Output: ("*VALUES*".column2 = 1)
+                            ->  Seq Scan on pg_temp.point z
+                                  Output: z.a, z.b
+                                  Filter: (z.b = (InitPlan expr_1).col1)
+tag	enabled	a	b	a	b
+8	1	2	1	2	2
+8	1	2	2	2	2
+8	1	3	3	3	3
+10	1	2	1	2	2
+10	1	2	2	2	2
+10	1	3	3	3	3

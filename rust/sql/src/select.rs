@@ -1258,6 +1258,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         Ok(Some((10 * ((8192 - 24) / bytes).max(1)) as f32))
     }
 
+    fn scan_width(&self, source: &RelationRef<'_>) -> Option<usize> {
+        self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)
+            .map(|table| table.slots.len())
+    }
+
     fn estimated_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
         if let Some(rows) = self.resolver.estimated_rows(source.id)? {
             return Ok(Some(rows));

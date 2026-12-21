@@ -309,6 +309,7 @@ pub(super) enum Terms {
     LateralEmpty(joins::empty::Lateral),
     Qualification(joins::qualification::Labels),
     IndexedAny(joins::indexed_any::Labels),
+    RowAny(joins::row_any::Labels),
     Parameterized(joins::parameterized::Labels),
     AppendJoin(joins::append::Labels),
     ForwardAppend(joins::append::forward::Labels),
@@ -566,6 +567,9 @@ impl Terms {
             }
             if let Some(labels) = joins::indexed_any::Labels::capture(resolver, q) {
                 return Some(Self::IndexedAny(labels));
+            }
+            if let Some(labels) = joins::row_any::Labels::capture(resolver, q) {
+                return Some(Self::RowAny(labels));
             }
             if let Some(labels) = joins::parameterized::Labels::capture(resolver, q) { return Some(Self::Parameterized(labels)); }
             if let Some(labels) = joins::singleton::Labels::capture(resolver, q) { return Some(Self::Singleton(labels)); }
@@ -1100,6 +1104,7 @@ impl Terms {
             Self::LateralEmpty(labels) => return labels.render(access, node),
             Self::Qualification(labels) => return labels.render(access, node),
             Self::IndexedAny(labels) => return labels.render(access, node),
+            Self::RowAny(labels) => return labels.render(access, node),
             Self::Parameterized(labels) => return labels.render(access, root),
             Self::AppendJoin(labels) => return labels.render(access, root),
             Self::ForwardAppend(labels) => return labels.render(access, root),

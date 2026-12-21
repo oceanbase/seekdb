@@ -581,8 +581,14 @@ impl<'s> Resolver<'s, '_> {
 
     /// Resolve ordinal columns independently for each pulled-up plan input.
     pub fn input_plan_term(self, query: &Query<'_>, inputs: &[Vec<String>], expr: &Expr) -> Result<String> {
+        self.scoped_input_term(&[query], inputs, expr)
+    }
+
+    /// The outermost query supplies the input labels. Each intervening
+    /// correlated scope contributes its own local table aliases.
+    pub fn scoped_input_term(self, scopes: &[&Query<'_>], inputs: &[Vec<String>], expr: &Expr) -> Result<String> {
         let mut sql = Definition::new(self, None);
-        sql.scopes.push(query);
+        sql.scopes.extend(scopes.iter().copied());
         sql.show_operators = true;
         sql.plan_aliases = Some(true);
         sql.input_labels = Some(inputs);

@@ -162,7 +162,7 @@ impl Labels {
     }
 }
 
-pub(in super::super) struct Lateral {
+pub(in crate::session::explain) struct Lateral {
     driver: Driver,
     output: String,
     empty: Labels,

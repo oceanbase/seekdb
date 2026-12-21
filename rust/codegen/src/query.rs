@@ -164,6 +164,8 @@ pub trait PlanCatalog {
     fn estimated_payload(&self, _: &RelationRef<'_>) -> Result<i64, Self::Error> { Ok(0) }
     fn estimated_join_keys(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn estimated_groups(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> { Ok(None) }
+    /// Input slots before projection, including hidden attributes.
+    fn scan_width(&self, _: &RelationRef<'_>) -> Option<usize> { None }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn product_rows(&self, table: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> {
         self.estimated_rows(table)
@@ -726,6 +728,15 @@ fn join_tree<C: PlanCatalog>(
     if request.is_some() || merge_order.is_some() || ordered_full || function_right || single.is_some() || startup_product.is_some() {
         outer.append_columns(&mut projected)?;
     }
+    let driver = if base == 0 && parents.is_empty() && !first_row && !grouped && filters.is_empty()
+        && catalog.join_methods().nested_loop
+    {
+        match inputs.as_slice() {
+            [(right,query::JoinKind::Inner,tests,probes)] if tests.is_empty() && probes.is_empty() =>
+                lateral_join::driver::request(catalog, &outer.source, right),
+            _ => None,
+        }
+    } else { None };
     let mut root = outer_node(outer.source);
     slots.push(outer.slots);
     let mut origins = vec![outer.origin];
@@ -1561,7 +1572,9 @@ fn join_tree<C: PlanCatalog>(
             slots.truncate(prefix);
         }
     }
-    if inject {
+    if let Some(driver) = driver {
+        driver.apply(&mut root);
+    } else if inject {
         lateral_join::inject(&mut root, &slots, middle_columns);
     } else if buffered {
         lateral_join::append::buffer(&mut root, &slots, middle_columns);
