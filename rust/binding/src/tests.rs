@@ -2480,7 +2480,7 @@ fn recursive_cte_binds_the_working_table_to_nullable_anchor_columns() {
         .unwrap();
     let sequence = &bound.common_tables[1];
     let set = sequence.query.set.as_ref().expect("recursive set");
-    let SetInput::Recursive(branches) = &set.input else { panic!("expected recursive query") };
+    let SetInput::Recursive(branches, _) = &set.input else { panic!("expected recursive query") };
     assert!(matches!(
         &branches[1].relations[..],
         [RangeTableEntry::WorkingTable { name, .. },

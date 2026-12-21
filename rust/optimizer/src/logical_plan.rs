@@ -55,6 +55,7 @@ pub struct RowProbe<'sql> {
 pub enum LogicalPlan<'sql> {
     OneRow,
     Recursive {
+        traversal: Option<(Box<query::TraversalSpec>, Vec<TargetEntry<'sql>>)>,
         anchor: Box<Self>,
         /// Optional inner-joined base relation and its original range index.
         joined: Option<(usize, RelationRef<'sql>)>,

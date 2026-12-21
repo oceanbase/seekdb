@@ -356,7 +356,7 @@ impl<'s> Resolver<'s, '_> {
         let plain = matches!(query.relations.as_slice(), [RangeTableEntry::Table(_)])
             && query.projection.iter().all(|t| matches!(t.expression, Expr::Column(_)));
         let recursive = query.common_tables.iter().any(|c| c.query.set.as_ref()
-            .is_some_and(|s| matches!(s.input, SetInput::Recursive(_))));
+            .is_some_and(|s| matches!(s.input, SetInput::Recursive(..))));
         if !pretty && (plain || recursive || query.grouping.is_some() || query.projection.iter().any(|t|
             t.expression.contains_window() || t.expression.contains_aggregate()))
         {
@@ -698,10 +698,33 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         let mut sql = String::new();
         if !q.common_tables.is_empty() {
             let recursive = |cte: &query::CommonTableExpr<'_>| cte.query.set.as_ref()
-                .is_some_and(|set| matches!(set.input, SetInput::Recursive(_)));
+                .is_some_and(|set| matches!(set.input, SetInput::Recursive(..)));
             let keyword = if q.common_tables.iter().any(recursive) { "WITH RECURSIVE" } else { "WITH" };
             let mut definitions = Vec::new();
             for cte in &q.common_tables {
+                let mut suffix = String::new();
+                if let Some(SetInput::Recursive(terms, Some(spec))) = cte.query.set.as_ref().map(|s| &s.input) {
+                    let column = |i| -> Result<String> {
+                        let col: &catalog_types::Column = cte.columns.get(i).ok_or(Error::InvalidCatalog)?;
+                        display_name(&col.name, true)
+                    };
+                    let keys = |indices: &[usize]| -> Result<String> {
+                        Ok(indices.iter().copied().map(column).collect::<Result<Vec<_>>>()?.join(", "))
+                    };
+                    let mut offset = terms[0].projection.len();
+                    if let Some((slots, breadth)) = &spec.search {
+                        let kind = if *breadth { "BREADTH" } else { "DEPTH" };
+                        suffix.push_str(&format!(" SEARCH {kind} FIRST BY {} SET {}", keys(slots)?, column(offset)?));
+                        offset += 1;
+                    }
+                    if let Some((slots, [on, off])) = &spec.cycle {
+                        suffix.push_str(&format!(" CYCLE {} SET {}", keys(slots)?, column(offset)?));
+                        if !matches!((on, off), (Expr::Boolean(true), Expr::Boolean(false))) {
+                            suffix.push_str(&format!(" TO {} DEFAULT {}", self.sql_argument(on)?, self.sql_argument(off)?));
+                        }
+                        suffix.push_str(&format!(" USING {}", column(offset + 1)?));
+                    }
+                }
                 if self.pretty && recursive(cte) {
                     let mut label = display_name(&cte.name, true)?;
                     if !cte.column_aliases.is_empty() {
@@ -709,7 +732,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         label.push_str(&format!("({})", names.join(", ")));
                     }
                     let body = self.select(&cte.query, None)?.replace('\n', "\n        ");
-                    definitions.push(format!("{label} AS (\n         {body}\n        )"));
+                    definitions.push(format!("{label} AS (\n         {body}\n        ){suffix}"));
                     continue;
                 }
                 if self.pretty && cte.materialized {
@@ -719,7 +742,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     continue;
                 }
                 definitions.push(format!(
-                    "{}{} AS ({})",
+                    "{}{} AS ({}){suffix}",
                     name(&cte.name)?,
                     names(&cte.column_aliases)?,
                     self.select(&cte.query, None)?
@@ -739,9 +762,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 _ => return Err(Error::UnsupportedView),
             };
             match &set.input {
-                SetInput::Recursive(branches) => {
+                SetInput::Recursive(branches, traversal) => {
                     let [anchor, step] = branches.as_ref();
-                    sql.push_str(&self.select(anchor, None)?);
+                    let labels = traversal.as_ref().map(|_| anchor.projection.as_slice());
+                    sql.push_str(&self.select(anchor, labels)?);
                     if self.pretty { sql.push_str(&format!("\n{}\n ", op.trim())); }
                     else { sql.push_str(op); }
                     sql.push_str(&self.select(step, None)?);
@@ -820,7 +844,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 let repeated = self.pretty && matches!(target.expression, Expr::Column(_))
                     && matches!(q.relations.as_slice(), [RangeTableEntry::CommonTable { .. }])
                     && text == alias;
-                if label.explicit_alias && !repeated || (self.pretty && matches!(target.expression, Expr::Call { function: Function::Field(_), .. }))
+                let anonymous = self.pretty && labels.is_some() && label.display_name.as_ref() == b"?column?"
+                    && matches!(target.expression, Expr::Literal(_) | Expr::Boolean(_) | Expr::Null
+                        | Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. });
+                if anonymous || label.explicit_alias && !repeated || (self.pretty && matches!(target.expression, Expr::Call { function: Function::Field(_), .. }))
                     || (text.rsplit('.').next() != Some(alias.as_str())
                     && !(self.pretty && alias == "\"?column?\"")) {
                     text.push_str(&format!(" AS {alias}"));
@@ -1249,7 +1276,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 };
                 if let Some(cte) = self.scopes.iter().rev().flat_map(|q| &q.common_tables)
                     .find(|c| &*c.name == name.as_slice() && c.query.set.as_ref()
-                        .is_some_and(|set| matches!(set.input, SetInput::Recursive(_)))) {
+                        .is_some_and(|set| matches!(set.input, SetInput::Recursive(..)))) {
                     let index = usize::try_from(id)?.checked_sub(1).ok_or(Error::InvalidCatalog)?;
                     display_name(&cte.columns.get(index).ok_or(Error::InvalidCatalog)?.name, quote_minimally)?
                 } else {

@@ -210,10 +210,23 @@ impl<C: Catalog> Context<'_, C> {
                     }
                 }
                 SetInput::Values { rows, .. } => self.expressions(rows)?,
-                SetInput::Recursive(branches) => {
+                SetInput::Recursive(branches, traversal) => {
                     let [anchor, step] = branches.as_mut();
                     let width = anchor.projection.len();
-                    if width != q.projection.len() || step.projection.len() != width {
+                    if let Some(spec) = traversal {
+                        let valid = |keys: &[usize]| !keys.is_empty() && keys.iter().all(|&i| i < width);
+                        if spec.width() == 0 || spec.search.as_ref().is_some_and(|(keys, _)| !valid(keys)) {
+                            return Err(Error::InvalidDefinition);
+                        }
+                        if let Some((keys, flags)) = &mut spec.cycle {
+                            if !valid(keys) || !flags.iter().all(|e| matches!(e, Expr::Boolean(_) | Expr::Literal(_))) {
+                                return Err(Error::InvalidDefinition);
+                            }
+                            self.expressions(flags)?;
+                        }
+                    }
+                    let extra = traversal.as_ref().map_or(0, |t| t.width());
+                    if width + extra != q.projection.len() || step.projection.len() != width {
                         return Err(Error::InvalidDefinition);
                     }
                     self.query(anchor)?;

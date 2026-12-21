@@ -191,7 +191,7 @@ pub(crate) fn bind_common_tables<'sql, C: BindingCatalog>(
 
 fn projects_into_variables(query: &Query<'_>) -> bool {
     matches!(query.output_target, Some(OutputTarget::Variables(_)))
-        && query.set.as_ref().is_none_or(|set| matches!(set.input, SetInput::Recursive(_)))
+        && query.set.as_ref().is_none_or(|set| matches!(set.input, SetInput::Recursive(..)))
 }
 
 fn table_columns(
@@ -208,7 +208,11 @@ fn table_columns(
             return Err(crate::diagnostic::duplicate_column(alias));
         }
     }
-    if !aliases.is_empty() && aliases.len() != query.projection.len() {
+    let generated = match query.set.as_ref().map(|s| &s.input) {
+        Some(SetInput::Recursive(_, Some(t))) => t.width(),
+        _ => 0,
+    };
+    if !aliases.is_empty() && aliases.len() + generated != query.projection.len() {
         return Err(crate::diagnostic::query_width());
     }
     let rollup = query
@@ -471,7 +475,50 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
     else {
         return Ok(None);
     };
-    let projection = working_columns
+    let mut generated = Vec::new();
+    let traversal = if table.search.is_some() || table.cycle.is_some() {
+        use sql_types::Oid;
+        let names = working_columns.iter().map(|c| c.name.as_slice()).collect::<Vec<_>>();
+        let (search_keys, cycle_keys) = traversal_columns(&table, &names)?;
+        let mut spec = query::TraversalSpec { search: None, cycle: None };
+        if let Some(s) = table.search {
+            let ty = if s.breadth {
+                let mut fields = vec![("*DEPTH*".into(), Oid::INT8.sql_type())];
+                for &i in &search_keys {
+                    fields.push((std::str::from_utf8(names[i])?.to_owned(), working_columns[i].column_type.sql_type.clone()));
+                }
+                sql_types::SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?
+            } else { Oid::RECORD_ARRAY.sql_type() };
+            generated.push((s.sequence.as_text(), ty));
+            spec.search = Some((search_keys, s.breadth));
+        }
+        if let Some(c) = table.cycle {
+            let mut flags = if let Some(values) = c.values {
+                let Some(bound) = bind_query_block(values, frame.original_sql, context, catalog,
+                    frame.depth + 1, frame.deferred_child_checks, frame.parent, frame.ctes, frame.view,
+                    QueryUse::Select)? else { return Ok(None) };
+                let [on, off] = bound.projection.as_slice() else { return Ok(None) };
+                if ![on, off].iter().all(|t| matches!(t.expression, Expr::Boolean(_) | Expr::Literal(_))) {
+                    return Ok(None);
+                }
+                [on.expression.clone(), off.expression.clone()]
+            } else { [Expr::Boolean(true), Expr::Boolean(false)] };
+            // As in a set operation, a pair of untyped string constants
+            // resolves to text regardless of their different literal widths.
+            if flags.iter().all(|e| matches!(e, Expr::Literal(l) if l.form == query::LiteralForm::Text)) {
+                for flag in &mut flags {
+                    if let Expr::Literal(l) = flag { l.return_type = Oid::TEXT.sql_type(); }
+                }
+            }
+            let Some(ty) = flags[0].try_return_type() else { return Ok(None) };
+            if Some(ty) != flags[1].try_return_type() { return Err(sql_error::unsupported()); }
+            generated.push((c.mark.as_text(), ty.clone()));
+            generated.push((c.path.as_text(), Oid::RECORD_ARRAY.sql_type()));
+            spec.cycle = Some((cycle_keys, flags));
+        }
+        Some(Box::new(spec))
+    } else { None };
+    let mut projection: Vec<_> = working_columns
         .into_iter()
         .zip(&anchor.projection)
         .enumerate()
@@ -491,10 +538,23 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
             parameter_template: None,
         })
         .collect();
+    for (name, ty) in generated {
+        projection.push(TargetEntry {
+            sql_type: Some(ty.clone()),
+            expression: Expr::OutputRef {
+                index: crate::OutputOrdinal(projection.len()),
+                nullable: true,
+                display_width: catalog_types::ColumnWidth::Default,
+                return_type: Some(ty),
+            },
+            source_name: name.into(), original_name: None, display_name: name.into(),
+            from_star: false, explicit_alias: false, parameter_template: None,
+        });
+    }
     finish_set(
         SetOperation {
             operator: set.operator,
-            input: SetInput::Recursive(Box::new([anchor, step])),
+            input: SetInput::Recursive(Box::new([anchor, step]), traversal),
         },
         projection,
         Vec::new(),

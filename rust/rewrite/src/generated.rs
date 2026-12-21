@@ -148,7 +148,7 @@ fn expand<'a>(
                     expand(&mut branch.query, definitions, scopes);
                 }
             }
-            SetInput::Recursive(branches) => {
+            SetInput::Recursive(branches, _) => {
                 for branch in branches.iter_mut() {
                     expand(branch, definitions, scopes);
                 }

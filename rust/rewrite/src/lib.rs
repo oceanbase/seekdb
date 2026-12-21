@@ -99,7 +99,7 @@ pub fn query(block: &mut Query<'_>) {
                 }
             }
             SetInput::Values { rows, .. } => rows.iter_mut().for_each(expression),
-            SetInput::Recursive(branches) => branches.iter_mut().for_each(query),
+            SetInput::Recursive(branches, _) => branches.iter_mut().for_each(query),
         }
     }
     for key in block
@@ -256,7 +256,7 @@ fn expand_block<E>(
                     expand_block(&mut branch.query, resolve, path)?;
                 }
             }
-            SetInput::Recursive(branches) => {
+            SetInput::Recursive(branches, _) => {
                 // The working relation has no storage of its own. Resolve
                 // and authorize the real inputs of both arms as usual.
                 for branch in branches.iter_mut() {

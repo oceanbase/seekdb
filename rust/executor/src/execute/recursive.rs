@@ -21,6 +21,8 @@ use std::sync::Arc;
 pub(super) fn iterate<R: StatementReader>(
     anchor: &mut Pull<'_, R::Error>,
     reader: &R,
+    lookup: Option<(usize, usize)>,
+    traversal: Option<&scalar::traversal::Traversal>,
     joined: Option<&(usize, R::Table)>,
     distinct: bool,
     predicates: &[Arc<PhysicalExpr>],
@@ -33,10 +35,18 @@ pub(super) fn iterate<R: StatementReader>(
 ) -> Result<(), R::Error> {
     let base = joined.map(|(_, table)| reader.prepare(table)).transpose()?;
     let mut cursor = None;
+    let mut index = std::collections::BTreeMap::<i64, Vec<Vec<ScalarValue>>>::new();
+    let mut indexed = memory.reserve();
+    let mut built = false;
+    let mut matches = None;
+    let mut next_match = 0;
+    let mut ordered_level = None;
     let mut current = Vec::new();
     // One invocation per rescan. Queue the anchor before expanding any
     // row, and put each successor behind all remaining rows of its level.
-    let mut work = VecDeque::<Vec<ScalarValue>>::new();
+    let mut work = VecDeque::<(Vec<ScalarValue>, i64)>::new();
+    let mut depth = 0i64;
+    let width = expressions.len();
     let mut seen = HashSet::new();
     let mut retained = memory.reserve();
     let mut queued = memory.reserve();
@@ -58,31 +68,65 @@ pub(super) fn iterate<R: StatementReader>(
             if let (Some((position, _)), Some(table)) = (joined, &base) {
                 // Resume the same scan across pulls. The current work
                 // row stays charged until every match has been consumed.
-                if cursor.is_none() {
-                    let Some(row) = work.pop_front() else { return Ok(None) };
+                if current.is_empty() {
+                    let Some((_, level)) = work.front() else { return Ok(None) };
+                    if let Some((key, probe)) = lookup {
+                        if !built {
+                            let mut scan = reader.scan(table, ScanBounds::Full)?;
+                            while let Some(row) = scan.advance()? {
+                                check()?;
+                                let row = row.into_row_values(R::layout(table)).map_err(Error::from)?;
+                                if let Some(k) = row.get(key).ok_or(Error::MissingInput)?.as_i64().map_err(Error::from)? {
+                                    indexed.grow(row_bytes(&row) + size_of::<i64>() + size_of::<Vec<Vec<ScalarValue>>>())?;
+                                    index.entry(k).or_default().push(row);
+                                }
+                            }
+                            built = true;
+                        }
+                        if ordered_level != Some(*level) {
+                            // At a level boundary no successors of this level
+                            // have been queued yet. Keep equal-key peers stable.
+                            ordered_level = Some(*level);
+                            work.make_contiguous().sort_by_key(|(r, _)| r[probe].as_i64().ok().flatten());
+                        }
+                        matches = work.front().ok_or(Error::MissingInput)?.0[probe].as_i64().map_err(Error::from)?;
+                        next_match = 0;
+                    } else {
+                        cursor = Some(reader.scan(table, ScanBounds::Full)?);
+                    }
+                    let (row, level) = work.pop_front().ok_or(Error::MissingInput)?;
+                    depth = level.checked_add(1).ok_or(Error::ProgramLimit)?;
                     current = row;
-                    cursor = Some(reader.scan(table, ScanBounds::Full)?);
                 }
-                let Some(row) = cursor.as_mut().ok_or(Error::MissingInput)?.advance()? else {
+                let values = if lookup.is_some() {
+                    let item = matches.and_then(|k| index.get(&k)) .and_then(|rows| rows.get(next_match));
+                    next_match += 1;
+                    item.cloned()
+                } else {
+                    cursor.as_mut().ok_or(Error::MissingInput)?.advance()?
+                        .map(|row| row.into_row_values(R::layout(table))).transpose().map_err(Error::from)?
+                };
+                let Some(values) = values else {
                     cursor = None;
                     size -= row_bytes(&current);
                     current.clear();
                     queued.resize(size)?;
                     continue;
                 };
-                let values = row.into_row_values(R::layout(table)).map_err(Error::from)?;
                 if *position == 0 {
                     inputs.extend(values);
-                    inputs.extend_from_slice(&current);
+                    inputs.extend_from_slice(&current[..width]);
                 } else {
-                    inputs.extend_from_slice(&current);
+                    inputs.extend_from_slice(&current[..width]);
                     inputs.extend(values);
                 }
             } else {
-                let Some(row) = work.pop_front() else { return Ok(None) };
+                let Some((row, level)) = work.pop_front() else { return Ok(None) };
+                depth = level.checked_add(1).ok_or(Error::ProgramLimit)?;
                 size -= row_bytes(&row);
                 queued.resize(size)?;
-                inputs.extend(row);
+                current = row;
+                inputs.extend_from_slice(&current[..width]);
             }
             let mut keep = true;
             for test in predicates {
@@ -102,7 +146,12 @@ pub(super) fn iterate<R: StatementReader>(
             vec![next]
         };
         let mut output = Vec::with_capacity(batch.len());
-        for row in batch {
+        for mut row in batch {
+            if row.len() != width { return Err(Error::InvalidRow.into()); }
+            if let Some(state) = traversal {
+                let parent = if seeding { &[][..] } else { &current[width..] };
+                state.extend(&mut row, parent, depth)?;
+            }
             if distinct {
                 key.clear();
                 for field in &row {
@@ -114,10 +163,12 @@ pub(super) fn iterate<R: StatementReader>(
                 retained.grow(key.len() + std::mem::size_of::<Vec<u8>>())?;
                 seen.insert(key.clone());
             }
-            let copy = row.clone();
-            queued.grow(row_bytes(&copy))?;
-            size += row_bytes(&copy);
-            work.push_back(copy);
+            if traversal.is_none_or(|t| t.expandable(&row)) {
+                let copy = row.clone();
+                queued.grow(row_bytes(&copy))?;
+                size += row_bytes(&copy);
+                work.push_back((copy, depth));
+            }
             output.push(row);
         }
         if !output.is_empty() {

@@ -657,6 +657,8 @@ pub enum PhysicalNode<T, I> {
     /// Empty keys concatenate streams, otherwise the worker runs are merged.
     Gather { input: Box<Self>, leader_end: Option<i64>, splits: Vec<i64>, keys: Vec<SortKey> },
     Recursive {
+        lookup: Option<(usize, usize)>,
+        traversal: Option<Box<scalar::traversal::Traversal>>,
         input: Box<Self>,
         joined: Option<(usize, T)>,
         parent_width: usize,

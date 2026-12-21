@@ -1053,7 +1053,7 @@ fn generate_input<'sql, C: PlanCatalog>(
     set_member: bool,
     first_row: bool,
 ) -> Result<GeneratedQuery<'sql, C::Table, C::Index>, C::Error> {
-    if let LogicalPlan::Recursive { anchor, joined, distinct, filter, projection } = node {
+    if let LogicalPlan::Recursive { anchor, joined, distinct, filter, projection, traversal } = node {
         let (mut seed, origins) = generate_block(*anchor, catalog, false, parents)?;
         let mut local = vec![(1..=projection.len() as u64).collect()];
         let joined = if let Some((position, relation)) = joined {
@@ -1063,12 +1063,65 @@ fn generate_input<'sql, C: PlanCatalog>(
             local.insert(position, table.slots);
             Some((position, table.handle))
         } else { None };
+        // Probe an ordered map on the fixed relation when each level
+        // supplies signed equality keys. Recheck all original predicates.
+        let lookup = joined.as_ref().and_then(|(position, _)| {
+            if !catalog.join_methods().merge { return None; }
+            filter.iter().find_map(|test| {
+                let query::Predicate::Compare { operator, left: query::Expr::Column(query::ColumnRef::Column(l)),
+                    right: query::Expr::Column(query::ColumnRef::Column(r)), .. } = test else { return None };
+                if access::key_comparison(*operator) != Some(sql_types::postgres::Comparison::Eq)
+                    || l.relation == r.relation || !l.column_type.sql_type.is_signed_integer()
+                    || !r.column_type.sql_type.is_signed_integer() { return None; }
+                let (base, work) = if l.relation.0 == *position { (l, r) } else { (r, l) };
+                let id = base.catalog_id()?.0;
+                let base_slot = local[*position].iter().position(|n| *n == id)?;
+                let work_slot = match work.identity {
+                    query::ColumnIdentity::Output(i) => i.0,
+                    query::ColumnIdentity::Catalog(i) => i.0.checked_sub(1)? as usize,
+                    _ => return None,
+                };
+                (work_slot < projection.len()).then_some((base_slot, work_slot))
+            })
+        });
         let mut lower = Lowering::correlated(parents, &local);
         let predicates = filter.iter().map(|p| lower.predicate(p)).collect::<Result<_, _>>()?;
         let expressions = projection.iter().map(|p| lower.expression(&p.expression))
             .collect::<Result<_, _>>()?;
         seed.parameter_types.extend(lower.parameter_types());
+        let traversal = if let Some((spec, targets)) = traversal {
+            use scalar::traversal::{Traversal, TraversalKey, Cycle};
+            let mut state = Traversal::default();
+            let width = projection.len();
+            let key = |slots: Vec<usize>, breadth| -> Result<_, Unsupported> {
+                let fields = slots.iter().map(|&i| {
+                    let t = targets.get(i).ok_or(Unsupported)?;
+                    Ok((String::from_utf8_lossy(&t.display_name).into_owned(), t.sql_type.clone().ok_or(Unsupported)?))
+                }).collect::<Result<Vec<_>, Unsupported>>()?;
+                TraversalKey::new(slots, fields, breadth).ok_or(Unsupported)
+            };
+            if let Some((slots, breadth)) = spec.search {
+                state.search = Some((key(slots, breadth)?, breadth));
+            }
+            if let Some((slots, [on, off])) = spec.cycle {
+                let flag = |e: &query::Expr| -> Result<_, Unsupported> {
+                    let expr = Lowering::new(&[]).expression(e).map_err(|_| Unsupported)?;
+                    scalar::with_standalone_context(|ctx| expr.evaluate_with_values(&[], &[], ctx))
+                        .map_err(|_| Unsupported)
+                };
+                state.cycle = Some(Cycle { key: key(slots, false)?, marked: flag(&on)?, unmarked: flag(&off)? });
+            }
+            let mut columns = seed.plan.output.columns().to_vec();
+            for column in targets.into_iter().skip(width) {
+                columns.push(sql_types::ColumnDesc::new(column.sql_type.clone().ok_or(Unsupported)?, true));
+                seed.output_columns.push(column);
+            }
+            seed.plan.output = sql_types::RowLayout::new(columns);
+            Some(Box::new(state))
+        } else { None };
         seed.plan.root = PhysicalNode::Recursive {
+            lookup,
+            traversal,
             joined,
             input: Box::new(seed.plan.root),
             parent_width: parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum(),

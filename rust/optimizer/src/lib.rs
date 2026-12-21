@@ -118,7 +118,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
                 operator: set.operator,
                 branches: branches.into_iter().map(|b| optimize_block(b.query, lateral).map(|p| (p, b.execution))).collect::<Result<_, _>>()?,
             },
-            SetInput::Recursive(terms) => {
+            SetInput::Recursive(terms, traversal) => {
                 let [anchor, mut step] = *terms;
                 // Keep the work-table scan lazy. If there is an additional
                 // table, scan it once for each queued row and retain the
@@ -146,6 +146,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
                     return Err(Unsupported);
                 }
                 return Ok(LogicalPlan::Recursive {
+                    traversal: traversal.map(|spec| (spec, query.projection)),
                     anchor: Box::new(optimize_block(anchor, lateral)?),
                     joined, distinct,
                     filter: step.filter,
@@ -659,7 +660,7 @@ fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
     query.set.as_ref().is_none_or(|set| match &set.input {
         SetInput::Compound(branches) => branches.iter().all(|b| independent_probe(&b.query, depth)),
         SetInput::Values { rows, .. } => !rows.iter().any(outside),
-        SetInput::Recursive(_) => false,
+        SetInput::Recursive(..) => false,
     }) && !query.projection.iter().any(|item| outside(&item.expression))
         && !query.order.iter().any(|key| outside(&key.expression))
         && query.limit.as_ref().is_none_or(|limit| {

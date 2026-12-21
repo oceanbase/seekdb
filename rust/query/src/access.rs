@@ -368,7 +368,7 @@ impl<'sql> Query<'sql> {
                 SetInput::Compound(branches) => {
                     branches.iter().any(|branch| test(&branch.query, None))
                 }
-                SetInput::Recursive(branches) => branches.iter().any(|q| test(q, None)),
+                SetInput::Recursive(branches, _) => branches.iter().any(|q| test(q, None)),
                 SetInput::Values { .. } => false,
             })
     }

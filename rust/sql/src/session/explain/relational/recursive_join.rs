@@ -60,7 +60,7 @@ impl Labels {
             return None;
         };
         let definition = child.common_tables.get(reference.index)?;
-        let query::SetInput::Recursive(terms) = &definition.query.set.as_ref()?.input else {
+        let query::SetInput::Recursive(terms, None) = &definition.query.set.as_ref()?.input else {
             return None;
         };
         let [anchor, step] = terms.as_ref();

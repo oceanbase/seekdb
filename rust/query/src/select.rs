@@ -158,8 +158,22 @@ pub struct SetOperation<'sql> {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum SetInput<'sql> {
     Compound(Vec<SetBranch<'sql>>),
-    Recursive(Box<[Query<'sql>; 2]>),
+    Recursive(Box<[Query<'sql>; 2]>, Option<Box<TraversalSpec>>),
     Values { rows: Vec<Expr>, generated: Option<(i64, Vec<u8>)> },
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct TraversalSpec {
+    /// Field indices refer to the non-recursive projection. Generated
+    /// targets are appended to the UNION, never to either user arm.
+    pub search: Option<(Vec<usize>, bool)>,
+    pub cycle: Option<(Vec<usize>, [Expr; 2])>,
+}
+
+impl TraversalSpec {
+    pub fn width(&self) -> usize {
+        usize::from(self.search.is_some()) + 2 * usize::from(self.cycle.is_some())
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]

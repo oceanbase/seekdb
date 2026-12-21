@@ -514,12 +514,12 @@ fn instantiate_node<R: StatementReader>(
     }
     match node {
         PhysicalNode::ScalarApply { .. } => unreachable!(),
-        PhysicalNode::Recursive { input, joined, distinct, predicates, expressions, parent_width } => {
+        PhysicalNode::Recursive { input, lookup, traversal, joined, distinct, predicates, expressions, parent_width } => {
             if eval.outer.unwrap_or_default().len() != *parent_width {
                 return Err(Error::MissingInput.into());
             }
             instantiate(input, Inputs::new(params), reader, control, eval, memory, &mut |child| {
-                recursive::iterate(child, reader, joined.as_ref(), *distinct, predicates, expressions, params, eval, memory, &check, run)
+                recursive::iterate(child, reader, *lookup, traversal.as_deref(), joined.as_ref(), *distinct, predicates, expressions, params, eval, memory, &check, run)
             })
         }
         PhysicalNode::Sample { input, tid, block, percent, seed } => {
