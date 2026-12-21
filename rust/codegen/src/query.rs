@@ -217,6 +217,8 @@ pub trait PlanCatalog {
     fn leaf_key(&self, _table: &Self::Table, _column: u64)
         -> Result<(Option<f32>, Option<Self::Index>), Self::Error> { Ok((None, None)) }
     /// Corresponding leaf scans with matching key types and bounds.
+    fn expression_partitions(&self, _tables: [&Self::Table; 2], _expressions: [&query::Expr; 2])
+        -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> { Ok(Vec::new()) }
     fn aligned_partitions(&self, _tables: [&Self::Table; 2], _columns: [u64; 2],
         _keys: std::ops::RangeInclusive<i64>)
         -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> { Ok(Vec::new()) }
@@ -3209,6 +3211,10 @@ fn generate_input<'sql, C: PlanCatalog>(
                     && methods.hash && window.is_none() && !ordered && !aggregate_lookup && !regroup {
                     partition_pairs::Path::request(&node, &spec)
                 } else { None };
+                let mut expression_pairs = if partitions.is_none() && methods.partitionwise && methods.hash
+                    && target.is_none() && parents.is_empty() && !startup && window.is_none() && !ordered {
+                    partition_pairs::computed::Request::choose(&node, &spec)
+                } else { None };
                 let columns = lookups.as_mut().map(|p| &mut p.columns)
                     .or_else(|| foreign.as_mut().map(|p| &mut p.columns))
                     .or_else(|| indexed.as_mut().map(|p| &mut p.columns))
@@ -3218,6 +3224,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                     .or_else(|| range.as_mut().map(|p| &mut p.columns))
                     .or_else(|| aggregate_lookup.then_some(&mut aggregate_columns))
                     .or_else(|| partitions.as_mut().map(|p| &mut p.columns))
+                    .or_else(|| expression_pairs.as_mut().map(|p| &mut p.columns))
                     .or_else(|| partition_group.then_some(&mut group_columns))
                     .or_else(|| (external.is_some() || ordered_key || matches!(partition_probe,Some(partition_pairs::probe::Input::Pair(..))))
                         .then_some(&mut probe_columns));
@@ -3246,6 +3253,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                     lateral_join::computed::apply(catalog, &mut result.0, &result.1, computed_columns, &spec)?;
                 }
                 if let Some(path) = partitions {
+                    path.apply(catalog, &mut result.0, &result.1, &mut spec)?;
+                }
+                if let Some(path) = expression_pairs {
                     path.apply(catalog, &mut result.0, &result.1, &mut spec)?;
                 }
                 if !path.is_empty() { grouping::merge_order(&mut spec, path); }

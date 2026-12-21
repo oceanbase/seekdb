@@ -293,6 +293,13 @@ fn hash_key(values: &[Datum], orders: &[KeyOrder]) -> Result<u64> {
     Ok(hash)
 }
 
+/// A bound query key in a single input relation's column namespace.
+#[derive(Clone, Copy)]
+pub enum RangeKey<'a> {
+    Slot(usize),
+    Expression(&'a query::Expr),
+}
+
 #[derive(Clone)]
 pub struct PartitionMap {
     pub(crate) strategy: Strategy,

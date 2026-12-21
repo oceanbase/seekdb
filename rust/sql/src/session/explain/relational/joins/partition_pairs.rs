@@ -77,10 +77,15 @@ fn leaf(
         }
     }
     if let Some((input, items)) = singleton::items(node) {
-        let ProjectionItem::Forward(field) = items.get(slot)? else {
-            return None;
+        return match items.get(slot)? {
+            ProjectionItem::Forward(field) => leaf(access, range, number, input, field.0),
+            ProjectionItem::Compute { expr, .. } => {
+                let lines = leaf(access, range, number, input, 0)?.0;
+                let name = ordered_key::calculation(expr, &|s| Some(leaf(access, range, number, input, s)?.1))?;
+                Some((lines, name))
+            }
+            ProjectionItem::Constant(_) => None,
         };
-        return leaf(access, range, number, input, field.0);
     }
     if let Node::Append { children } = node {
         let mut lines = vec!["Append".into()];
@@ -385,6 +390,7 @@ fn subtree(
         n => (n, &[][..]),
     };
     let (last, ancestors) = ranges.split_last()?;
+    let join = project(join);
     let Node::Join {
         outer,
         inner: Inner::Query(inner),

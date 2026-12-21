@@ -172,6 +172,34 @@ impl catalog::ILiteralOutput for Access<'_> {
 }
 
 impl Access<'_> {
+    fn aligned_scans<'a>(&self, tables: [&BindingId; 2], keys: std::ops::RangeInclusive<i64>,
+        key: impl Fn(usize, &Relation) -> Option<catalog::partition::RangeKey<'a>>)
+        -> error::Result<Vec<[(BindingId, f32); 2]>> {
+        let mut layouts = std::array::from_fn::<_,2,_>(|_| (Oid::INVALID, catalog::partition::RangeKey::Slot(0), Vec::new()));
+        for (i, table) in tables.iter().enumerate() {
+            if table.is_virtual() || self.binding(table)?.selected.is_some() {
+                return Ok(Vec::new());
+            }
+            let relation = self.resolve(table)?;
+            if !relation.is_partitioned() || relation.has_row_security()
+                || relation.codec().has_virtual_columns() || relation.leaves().len() < 2
+            {
+                return Ok(Vec::new());
+            }
+            let Some(slot) = key(i, &relation)
+                else { return Ok(Vec::new()) };
+            layouts[i] = (relation.oid(), slot, relation.leaves().iter().map(|l| l.oid()).collect());
+        }
+        let sides = layouts.each_ref().map(|(oid, slot, leaves)| (*oid, *slot, leaves.as_slice()));
+        let selected = self.resolver()?.aligned_ranges(sides, keys)?;
+        if selected.is_empty() {
+            return Ok(Vec::new());
+        }
+        let left = self.leaf_scans(tables[0])?;
+        let right = self.leaf_scans(tables[1])?;
+        Ok(selected.into_iter().map(|i| [left[i], right[i]]).collect())
+    }
+
     fn leaf_scans(&self, table: &BindingId) -> error::Result<Vec<(BindingId, f32)>> {
         let relation = self.resolve(table)?;
         if !relation.is_partitioned() || relation.has_row_security() {
@@ -1023,29 +1051,22 @@ impl ReadCatalog for &Access<'_> {
     fn aligned_partitions(&self, tables: [&BindingId; 2], columns: [u64; 2],
         keys: std::ops::RangeInclusive<i64>)
         -> error::Result<Vec<[(BindingId, f32); 2]>> {
-        let mut layouts = [(Oid::INVALID, 0, Vec::new()), (Oid::INVALID, 0, Vec::new())];
-        for (i, table) in tables.iter().enumerate() {
-            if table.is_virtual() || self.binding(table)?.selected.is_some() {
-                return Ok(Vec::new());
+        self.aligned_scans(tables, keys, |i, relation| {
+            relation.codec().columns().iter().position(|c| c.id == columns[i])
+                .map(catalog::partition::RangeKey::Slot)
+        })
+    }
+
+    fn expression_partitions(&self, tables: [&BindingId; 2], expressions: [&query::Expr; 2])
+        -> error::Result<Vec<[(BindingId, f32); 2]>> {
+        use catalog::partition::RangeKey;
+        self.aligned_scans(tables, i64::MIN..=i64::MAX, |i, relation| match expressions[i] {
+            query::Expr::Column(query::ColumnRef::Column(var)) => {
+                let id = var.catalog_id()?.0;
+                relation.codec().columns().iter().position(|c| c.id == id).map(RangeKey::Slot)
             }
-            let relation = self.resolve(table)?;
-            if !relation.is_partitioned() || relation.has_row_security()
-                || relation.codec().has_virtual_columns() || relation.leaves().len() < 2
-            {
-                return Ok(Vec::new());
-            }
-            let Some(slot) = relation.codec().columns().iter().position(|c| c.id == columns[i])
-                else { return Ok(Vec::new()) };
-            layouts[i] = (relation.oid(), slot, relation.leaves().iter().map(|l| l.oid()).collect());
-        }
-        let sides = layouts.each_ref().map(|(oid, slot, leaves)| (*oid, *slot, leaves.as_slice()));
-        let selected = self.resolver()?.aligned_ranges(sides, keys)?;
-        if selected.is_empty() {
-            return Ok(Vec::new());
-        }
-        let left = self.leaf_scans(tables[0])?;
-        let right = self.leaf_scans(tables[1])?;
-        Ok(selected.into_iter().map(|i| [left[i], right[i]]).collect())
+            expr => Some(RangeKey::Expression(expr)),
+        })
     }
 
     fn join_partitions(&self, tables: [&BindingId; 3], columns: [u64; 3])

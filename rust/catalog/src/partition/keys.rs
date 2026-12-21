@@ -156,6 +156,17 @@ impl Datum {
 }
 
 impl PartitionMap {
+    pub(crate) fn ordered_key(&self, key: super::RangeKey<'_>) -> bool {
+        match key {
+            super::RangeKey::Slot(slot) => self.ordered_slot() == Some(slot),
+            super::RangeKey::Expression(expression) => matches!(
+                (&self.strategy, self.sources.as_slice(), self.orders.as_slice(), self.default),
+                (super::Strategy::Range, [Source::Computed(program)], [super::KeyOrder::Native], None)
+                    if &program.expression == expression
+            ),
+        }
+    }
+
     pub(super) fn load(
         reader: Reader<'_>,
         class: &Class,

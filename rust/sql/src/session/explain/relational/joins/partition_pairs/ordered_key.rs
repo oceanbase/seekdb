@@ -16,7 +16,7 @@
 use super::*;
 use executor::plan::{IndexSearch, ScanAccess};
 
-fn calculation(
+pub(super) fn calculation(
     e: &scalar::PhysicalExpr,
     term: &impl Fn(usize) -> Option<String>,
 ) -> Option<String> {
