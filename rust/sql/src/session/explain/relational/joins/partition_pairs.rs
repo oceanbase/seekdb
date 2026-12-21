@@ -18,7 +18,7 @@ use super::*;
 use scalar::PhysicalExprKind as Kind;
 
 pub(in crate::session::explain) struct Labels {
-    ranges: [Range; 2],
+    ranges: Vec<Range>,
     targets: Vec<String>,
 }
 
@@ -93,10 +93,10 @@ impl Labels {
         r: catalog::Resolver<'_, '_>,
         q: &Query<'_>,
     ) -> Option<Self> {
-        let [a, b] = q.relations.as_slice() else {
+        if q.relations.len() < 2 {
             return None;
-        };
-        let ranges = [Range::new(a)?, Range::new(b)?];
+        }
+        let ranges = q.relations.iter().map(Range::new).collect::<Option<_>>()?;
         let targets = q
             .projection
             .iter()
@@ -109,6 +109,10 @@ impl Labels {
         access: &Access<'_>,
         root: &Node,
     ) -> Option<Vec<String>> {
+        let (root, aggregate) = match project(root) {
+            Node::Aggregate { input, keys, .. } if keys.is_empty() => (input.as_ref(), true),
+            _ => (root, false),
+        };
         let (node, sort) = match root {
             Node::Sort {
                 input,
@@ -128,53 +132,17 @@ impl Labels {
         };
         let mut append = vec!["Append".to_string()];
         for (i, join) in children.iter().enumerate() {
-            let Node::Join {
-                outer,
-                inner: Inner::Query(inner),
-                method:
-                    JoinMethod::HashPairs {
-                        keys, build_left, ..
-                    },
-                condition,
-            } = join
-            else {
-                return None;
-            };
-            if !condition.predicates.is_empty()
-                || condition.lateral
-                || !condition.on_probes.is_empty()
-            {
-                return None;
-            }
-            let [(l, r)] = keys.as_slice() else {
-                return None;
-            };
-            let left = leaf(access, &self.ranges[0], i + first, outer, l.0)?;
-            let right = leaf(access, &self.ranges[1], i + first, &inner.root, r.0)?;
-            let ((probe, a), (build, b)) = if *build_left {
-                (right, left)
-            } else {
-                (left, right)
-            };
-            let name = match (condition.output, condition.left_nulls, *build_left) {
-                (JoinOutput::Matches, None, _) => "Hash Join",
-                (JoinOutput::PreserveLeft { .. }, Some(_), _) => "Hash Full Join",
-                (JoinOutput::PreserveLeft { .. }, None, false)
-                | (JoinOutput::Matches, Some(_), true) => "Hash Left Join",
-                (JoinOutput::PreserveLeft { .. }, None, true)
-                | (JoinOutput::Matches, Some(_), false) => "Hash Right Join",
-                _ => return None,
-            };
-            let mut hash = vec!["Hash".into()];
-            child(&mut hash, build);
-            let mut lines = vec![name.into(), format!("  Hash Cond: ({a} = {b})")];
-            child(&mut lines, probe);
-            child(&mut lines, hash);
+            let lines = subtree(access, &self.ranges, i + first, join)?;
             if first == 0 {
                 append = lines;
             } else {
                 child(&mut append, lines);
             }
+        }
+        if aggregate {
+            let mut lines = vec!["Aggregate".into()];
+            child(&mut lines, append);
+            append = lines;
         }
         if let Some(keys) = sort {
             let mut lines = vec!["Sort".into(), format!("  Sort Key: {keys}")];
@@ -184,4 +152,87 @@ impl Labels {
             Some(append)
         }
     }
+}
+
+fn prefix_key(
+    access: &Access<'_>,
+    ranges: &[Range],
+    number: usize,
+    node: &Node,
+    slot: usize,
+) -> Option<String> {
+    let (last, ancestors) = ranges.split_last()?;
+    if ancestors.is_empty() {
+        return Some(leaf(access, last, number, node, slot)?.1);
+    }
+    let Node::Join {
+        outer,
+        inner: Inner::Query(inner),
+        method: JoinMethod::HashPairs { widths, .. },
+        ..
+    } = node
+    else {
+        return None;
+    };
+    if slot < widths.0 {
+        prefix_key(access, ancestors, number, outer, slot)
+    } else {
+        Some(leaf(access, last, number, &inner.root, slot - widths.0)?.1)
+    }
+}
+
+fn subtree(
+    access: &Access<'_>,
+    ranges: &[Range],
+    number: usize,
+    join: &Node,
+) -> Option<Vec<String>> {
+    let (last, ancestors) = ranges.split_last()?;
+    let Node::Join {
+        outer,
+        inner: Inner::Query(inner),
+        method: JoinMethod::HashPairs {
+            keys, build_left, ..
+        },
+        condition,
+    } = join
+    else {
+        return None;
+    };
+    if !condition.predicates.is_empty() || condition.lateral || !condition.on_probes.is_empty() {
+        return None;
+    }
+    let [(l, r)] = keys.as_slice() else {
+        return None;
+    };
+    let left = if ancestors.len() == 1 {
+        leaf(access, &ancestors[0], number, outer, l.0)?
+    } else {
+        let lines = subtree(access, ancestors, number, outer)?;
+        let key = prefix_key(access, ancestors, number, outer, l.0)?;
+        (lines, key)
+    };
+    let right = leaf(access, last, number, &inner.root, r.0)?;
+    let ((probe, a), (build, b)) = if *build_left {
+        (right, left)
+    } else {
+        (left, right)
+    };
+    let name =
+        match (condition.output, condition.left_nulls, *build_left) {
+            (JoinOutput::Matches, None, _) => "Hash Join",
+            (JoinOutput::PreserveLeft { .. }, Some(_), _) => "Hash Full Join",
+            (JoinOutput::PreserveLeft { .. }, None, false)
+            | (JoinOutput::Matches, Some(_), true) => "Hash Left Join",
+            (JoinOutput::PreserveLeft { .. }, None, true)
+            | (JoinOutput::Matches, Some(_), false) => "Hash Right Join",
+            _ => return None,
+        };
+    let mut hash = vec!["Hash".into()];
+    child(&mut hash, build);
+    let mut lines = vec![name.into(), format!("  Hash Cond: ({a} = {b})")];
+    child(&mut lines, probe);
+    child(&mut lines, hash);
+
+    Some(lines)
 }

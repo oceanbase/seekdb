@@ -36,6 +36,53 @@ k	v
 10	NULL
 13	NULL
 29	NULL
+QUERY PLAN
+Aggregate
+  ->  Append
+        ->  Hash Left Join
+              Hash Cond: (m_1.k = r_1.k)
+              ->  Hash Left Join
+                    Hash Cond: (l_1.k = m_1.k)
+                    ->  Seq Scan on pl_lo l_1
+                    ->  Hash
+                          ->  Seq Scan on pl_lo m_1
+              ->  Hash
+                    ->  Seq Scan on pl_lo r_1
+        ->  Hash Left Join
+              Hash Cond: (m_2.k = r_2.k)
+              ->  Hash Left Join
+                    Hash Cond: (l_2.k = m_2.k)
+                    ->  Seq Scan on pl_hi l_2
+                    ->  Hash
+                          ->  Seq Scan on pl_hi m_2
+              ->  Hash
+                    ->  Seq Scan on pl_hi r_2
+k	i	v	k	i
+2	0	2	2	0
+2	0	2	2	0
+2	0	2	2	1
+2	0	2	2	1
+2	1	2	2	0
+2	1	2	2	0
+2	1	2	2	1
+2	1	2	2	1
+8	0	8	8	0
+10	1	10	10	1
+13	0	13	13	0
+29	NULL	NULL	NULL	NULL
+k	i	v	k	i
+2	0	2	2	0
+2	0	2	2	0
+2	0	2	2	1
+2	0	2	2	1
+2	1	2	2	0
+2	1	2	2	0
+2	1	2	2	1
+2	1	2	2	1
+8	0	8	8	0
+10	1	10	10	1
+13	0	13	13	0
+29	NULL	NULL	29	NULL
 k	i	v	j
 2	0	2	2
 2	0	2	4

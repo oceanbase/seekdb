@@ -21,7 +21,29 @@ use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
 use scalar::InputSlot;
 use sql_types::{ColumnDesc, RowLayout};
 
+struct Link {
+    source: usize,
+    keys: [u64; 2],
+}
+
+fn plain_scan(scan: &LogicalPlan<'_>) -> Option<usize> {
+    let LogicalPlan::Scan {
+        table,
+        relation,
+        lock: None,
+    } = scan
+    else {
+        return None;
+    };
+    (table.index_hints.is_none()
+        && table.sampling.is_none()
+        && table.snapshot.is_none()
+        && table.partitions.is_none())
+    .then_some(relation.0)
+}
+
 pub(super) struct Path {
+    chain: Vec<Link>,
     pub(super) columns: Vec<ColumnDesc>,
     equalities: Vec<[u64; 2]>,
     local: [Vec<Predicate>; 2],
@@ -30,6 +52,48 @@ pub(super) struct Path {
 
 impl Path {
     pub(super) fn request(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> Option<Self> {
+        let mut node = node;
+        let mut chain = Vec::new();
+        while let LogicalPlan::Join {
+            left,
+            right,
+            kind: JoinKind::Left,
+            conditions,
+            on_probes,
+            lock: None,
+        } = node
+        {
+            if !matches!(left.as_ref(), LogicalPlan::Join { .. }) {
+                break;
+            }
+            if !on_probes.is_empty() || !spec.filter.is_empty() {
+                return None;
+            }
+            let [p] = conditions.as_slice() else {
+                return None;
+            };
+            let i = plain_scan(right)?;
+            let (l, r) = access::join_equality(p, RelationIndex(i))?;
+            if !l.column_type.sql_type.is_signed_integer() {
+                return None;
+            }
+            chain.push((
+                i,
+                Link {
+                    source: l.relation.0,
+                    keys: [l.catalog_id()?.0, r],
+                },
+            ));
+            node = left;
+        }
+        chain.reverse();
+        if !chain
+            .iter()
+            .enumerate()
+            .all(|(i, (side, _))| *side == i + 2)
+        {
+            return None;
+        }
         let LogicalPlan::Join {
             left,
             right,
@@ -49,23 +113,8 @@ impl Path {
         {
             return None;
         }
-        for (i, scan) in [left, right].iter().enumerate() {
-            let LogicalPlan::Scan {
-                table,
-                relation,
-                lock: None,
-            } = scan.as_ref()
-            else {
-                return None;
-            };
-            if relation.0 != i
-                || table.index_hints.is_some()
-                || table.sampling.is_some()
-                || table.snapshot.is_some()
-                || table.partitions.is_some()
-            {
-                return None;
-            }
+        if plain_scan(left)? != 0 || plain_scan(right)? != 1 {
+            return None;
         }
         let mut local = [vec![], vec![]];
         let mut equalities = Vec::new();
@@ -97,6 +146,9 @@ impl Path {
             }
         }
         let key = *equalities.first()?;
+        if !chain.is_empty() && (*kind != JoinKind::Left || !local.iter().all(Vec::is_empty)) {
+            return None;
+        }
         // Equalities sharing a left key imply a local equality on the
         // right. Only matched rows have this property for outer joins.
         if equalities.len() > 1 {
@@ -126,6 +178,7 @@ impl Path {
         }
         Some(Self {
             columns: vec![],
+            chain: chain.into_iter().map(|(_, link)| link).collect(),
             equalities,
             local,
             kind: *kind,
@@ -161,16 +214,44 @@ impl Path {
         slots: &[Vec<u64>],
         spec: &mut ProjectionSpec<'_>,
     ) -> Result<(), C::Error> {
-        let [l, r] = slots else { return Ok(()) };
-        if self.columns.len() != l.len() + r.len() {
+        let [l, r, tails @ ..] = slots else {
             return Ok(());
+        };
+        if tails.len() != self.chain.len()
+            || self.columns.len() != slots.iter().map(Vec::len).sum::<usize>()
+        {
+            return Ok(());
+        }
+        // Walk the physical spine without changing it. If even one edge
+        // cannot be paired, the original complete join remains executable.
+        let mut prefix = &*root;
+        let mut extensions = Vec::new();
+        for _ in &self.chain {
+            let Node::Join {
+                outer,
+                inner: Inner::Table(table),
+                condition,
+                ..
+            } = prefix
+            else {
+                return Ok(());
+            };
+            if !matches!(condition.output, JoinOutput::PreserveLeft { .. })
+                || condition.lateral
+                || condition.left_nulls.is_some()
+                || !condition.on_probes.is_empty()
+            {
+                return Ok(());
+            }
+            extensions.push(table);
+            prefix = outer;
         }
         let Node::Join {
             outer,
             inner: Inner::Table(right),
             condition,
             ..
-        } = &*root
+        } = prefix
         else {
             return Ok(());
         };
@@ -239,7 +320,7 @@ impl Path {
                 outer: Box::new(scan(0, left)),
                 inner: Inner::Query(Box::new(PhysicalPlan {
                     root: scan(1, right),
-                    output: RowLayout::new(self.columns[l.len()..].to_vec()),
+                    output: RowLayout::new(self.columns[l.len()..l.len() + r.len()].to_vec()),
                 })),
                 method: JoinMethod::HashPairs {
                     keys: vec![(InputSlot(x), InputSlot(y))],
@@ -256,6 +337,61 @@ impl Path {
                     left_nulls: condition.left_nulls,
                 },
             });
+        }
+        // Each added relation must partition on the strict equality
+        // with a previous input. Keep the actual source slot: replacing
+        // a nullable key by an earlier preserved key would invent matches.
+        let mut tables = vec![left, right];
+        let mut width = l.len() + r.len();
+        for ((link, table), right_slots) in self
+            .chain
+            .iter()
+            .zip(extensions.into_iter().rev())
+            .zip(tails)
+        {
+            let pairs = catalog.aligned_partitions(
+                [tables[link.source], table],
+                link.keys,
+                i64::MIN..=i64::MAX,
+            )?;
+            if pairs.len() != children.len() {
+                return Ok(());
+            }
+            let (Some(a), Some(b)) = (
+                slots[link.source].iter().position(|k| *k == link.keys[0]),
+                right_slots.iter().position(|k| *k == link.keys[1]),
+            ) else {
+                return Ok(());
+            };
+            let probe = slots[..link.source].iter().map(Vec::len).sum::<usize>() + a;
+            let n = right_slots.len();
+            children = children
+                .into_iter()
+                .zip(pairs)
+                .map(|(outer, [_, (inner, _)])| Node::Join {
+                    outer: Box::new(outer),
+                    inner: Inner::Query(Box::new(PhysicalPlan {
+                        root: outer_node(Inner::Table(inner)),
+                        output: RowLayout::new(self.columns[width..width + n].to_vec()),
+                    })),
+                    method: JoinMethod::HashPairs {
+                        keys: vec![(InputSlot(probe), InputSlot(b))],
+                        build_left: false,
+                        widths: (width, n),
+                    },
+                    condition: JoinCondition {
+                        reuse: InnerReuse::Scan,
+                        on_probes: vec![],
+                        lateral: false,
+                        parent_width: 0,
+                        predicates: vec![],
+                        output: JoinOutput::PreserveLeft { null_width: n },
+                        left_nulls: None,
+                    },
+                })
+                .collect();
+            tables.push(table);
+            width += n;
         }
         *root = if children.len() == 1 {
             children.remove(0)
