@@ -56,21 +56,20 @@ impl Reader<'_> {
 }
 
 impl DatabaseCatalog<'_> {
-    // Serialize edits and database drops before acquiring the catalog snapshot.
-    // Otherwise DROP can miss a newly inserted settings row for the old OID.
-    pub fn lock_settings(&self, tx: &dyn catalog_storage::Edit) -> Result<()> {
-        self.lock_relation(
-            tx,
-            DbRoleSetting::DEF.oid,
-            catalog_storage::ObjectLockMode::ShareRowExclusive,
-            false,
-        )
+    // Database removal must not miss settings published for the old OID.
+    // Ordinary setting writes can proceed concurrently on different keys.
+    pub fn lock_settings(&self, tx: &dyn catalog_storage::Edit, mode: catalog_storage::ObjectLockMode) -> Result<()> {
+        self.lock_relation(tx, DbRoleSetting::DEF.oid, mode, false)
     }
 
-    /// Stabilize default ACL and settings writers before DDL takes its catalog snapshot.
-    /// New role dependencies separately pin the referenced role OID.
-    pub fn pin_roles(&self, tx: &dyn catalog_storage::Edit) -> Result<()> {
-        self.lock_relation(tx, DbRoleSetting::DEF.oid, catalog_storage::ObjectLockMode::Share, false)
+    // Database and default ACLs have no individual object lock. Only
+    // their writers need serialization, scoped to the relevant catalog.
+    pub fn lock_database_acls(&self, tx: &dyn catalog_storage::Edit) -> Result<()> {
+        self.lock_relation(tx, Database::DEF.oid, catalog_storage::ObjectLockMode::ShareRowExclusive, false)
+    }
+
+    pub fn lock_default_acls(&self, tx: &dyn catalog_storage::Edit) -> Result<()> {
+        self.lock_relation(tx, DefaultAcl::DEF.oid, catalog_storage::ObjectLockMode::ShareRowExclusive, false)
     }
 
     pub fn login_defaults(&self, snapshot: &dyn catalog_storage::View, user: &str) -> Result<LoginDefaults> {

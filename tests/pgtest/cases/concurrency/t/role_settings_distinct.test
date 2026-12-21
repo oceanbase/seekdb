@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE ROLE first_cfg;
+CREATE ROLE second_cfg;
+--connect peer
+SET lock_timeout='2s';
+--switch default
+BEGIN;
+ALTER ROLE first_cfg SET statement_timeout='1s';
+--switch peer
+ALTER ROLE second_cfg SET statement_timeout='2s';
+--switch default
+ROLLBACK;
+SELECT rolname FROM pg_roles JOIN pg_db_role_setting ON oid=setrole WHERE rolname IN ('first_cfg','second_cfg');
+DROP ROLE first_cfg,second_cfg;

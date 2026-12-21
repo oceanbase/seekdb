@@ -80,7 +80,7 @@ impl Writer<'_> {
 
 impl ClusterEdit<'_> {
     /// Protect explicit dependency targets before the caller takes the
-    /// shared settings lock. Keep validation of missing names at the DDL
+    /// ACL catalog lock. Keep validation of missing names at the DDL
     /// site so object and permission errors retain their usual precedence.
     pub fn pin_role_references<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Result<(), Error> {
         let writer = self.shared();
@@ -229,12 +229,13 @@ impl ClusterEdit<'_> {
                 continue;
             }
             w.lock_role_object(role.oid, catalog_storage::ObjectLockMode::AccessExclusive)?;
-            let snapshot = self.tx.view()?;
-            let current = self.catalog.edit(self.tx, snapshot.as_ref());
-            let writer = current.shared();
-            // Remove both endpoints before checking grantor dependencies.
-            // The next view includes these deletes, even for linked targets.
+            // Each pg_auth_members index scan starts with a fresh catalog
+            // view. A wait deleting a child can outlive a concurrent revoke
+            // of this role's own membership in a different parent.
             for index in [Oid(2694), Oid(2695)] {
+                let snapshot = self.tx.view()?;
+                let current = self.catalog.edit(self.tx, snapshot.as_ref());
+                let writer = current.shared();
                 for row in writer.read.children::<Membership>(index, role.oid)? {
                     writer.remove_membership(&row)?;
                 }

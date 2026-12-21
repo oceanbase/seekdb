@@ -148,9 +148,8 @@ impl<'a, S: SchemaChange> Ddl<'a, S> {
         &self,
         stage: impl FnOnce(CatalogEdit<'_>) -> error::Result<T>,
     ) -> error::Result<T> {
-        // Even a superuser can create objects with default grants to
-        // removable roles. Pin the grant sources before taking the snapshot.
-        self.catalog.pin_roles(&self.storage)?;
+        // Dependency publication pins each referenced role OID, including
+        // grants copied from default ACLs. DDL needs no cluster-wide pin.
         let snapshot = self.storage.view()?;
         stage(self.catalog.edit(&self.storage, snapshot.as_ref()).with_search_path(self.path).as_role(self.actor)?)
     }

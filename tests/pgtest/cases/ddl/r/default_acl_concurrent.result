@@ -1,4 +1,4 @@
-granted
-t
-retained
-t
+pending	granted
+f	t
+before_abort	retained
+t	t

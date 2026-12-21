@@ -272,6 +272,10 @@ impl Writer<'_> {
         }
         let parents = parents.iter().map(|name| self.read.role_id(name))
             .collect::<Result<BTreeSet<_>, _>>()?;
+        // A newly created role with no parents cannot close a path.
+        if parents.is_empty() {
+            return self.save_grants(Grants::new(), rows);
+        }
         let recipients = rows.values().map(|row| row.member).collect();
         self.lock_memberships(&parents, recipients)?;
         let snapshot = self.tx.view()?;
@@ -357,7 +361,7 @@ impl Reader<'_> {
         self,
         actor: Oid,
         role: &Role,
-        explicit: Option<&str>,
+        explicit: Option<Oid>,
         granting: bool,
         group: bool,
     ) -> Result<Oid, Error> {
@@ -381,10 +385,10 @@ impl Reader<'_> {
                 ),
             ));
         };
-        let Some(name) = explicit else {
+        let Some(id) = explicit else {
             return Ok(best);
         };
-        let id = self.role_id(name)?;
+        let name = self.get::<Role>(id)?.ok_or(Error::RoleNotFound)?.rolname;
         let action = if granting {
             format!(r#"grant privileges as role "{name}""#)
         } else {
@@ -420,6 +424,51 @@ impl Reader<'_> {
 }
 
 impl ClusterEdit<'_> {
+    fn lock_grant_target(
+        &self,
+        read: Reader<'_>,
+        target: Oid,
+        grantor: Oid,
+        members: &[(&str, Oid)],
+        granting: bool,
+    ) -> Result<(Box<dyn View>, Grants), Error> {
+        // Keep the ordered acquisition for new edges. Updating options or
+        // repeating an existing grant does not extend the membership graph.
+        let mut guarded = BTreeSet::new();
+        if granting {
+            guarded.extend(members.iter().map(|&(_, id)| id));
+            for row in read.children::<Membership>(Oid(2694), target)? {
+                if row.grantor == grantor {
+                    guarded.remove(&row.member);
+                }
+            }
+        }
+        let writer = self.shared();
+        writer.lock_memberships(&BTreeSet::from([target]), guarded.clone())?;
+        loop {
+            let snapshot = self.tx.view()?;
+            let read = self.catalog.shared(snapshot.as_ref());
+            let old: Grants = read.children::<Membership>(Oid(2694), target)?
+                .into_iter()
+                .map(|row| ((row.member, row.grantor), row))
+                .collect();
+            // A concurrent REVOKE can turn an option change into an insert.
+            // Protect those additional paths, then refresh after any wait.
+            let mut added = BTreeSet::new();
+            if granting {
+                for &(_, member) in members {
+                    if !old.contains_key(&(member, grantor)) && guarded.insert(member) {
+                        added.insert(member);
+                    }
+                }
+            }
+            if added.is_empty() {
+                return Ok((snapshot, old));
+            }
+            writer.lock_memberships(&BTreeSet::new(), added)?;
+        }
+    }
+
     pub fn change_memberships(
         &self,
         actor: Oid,
@@ -433,21 +482,23 @@ impl ClusterEdit<'_> {
         let read = writer.read;
         let mut notices = Vec::new();
         let mut targets = BTreeSet::new();
+        // GrantRole binds the grantor and grantees once, but resolves each
+        // granted role only when it reaches that target.
+        let explicit = explicit.map(|name| read.role_id(name)).transpose()?;
         let members = members
             .iter()
             .map(|&name| Ok((name, read.role_id(name)?)))
             .collect::<Result<Vec<_>, Error>>()?;
         for &name in roles {
+            let snapshot = self.tx.view()?;
+            let read = self.catalog.shared(snapshot.as_ref());
             let role = read.require::<Role>(read.role_id(name)?)?;
             if !targets.insert(role.oid) {
                 continue;
             }
-            let recipients = match change {
-                MembershipChange::Grant(_) => members.iter().map(|&(_, id)| id).collect(),
-                MembershipChange::Revoke { .. } => BTreeSet::new(),
-            };
-            writer.lock_memberships(&BTreeSet::from([role.oid]), recipients)?;
-            let snapshot = self.tx.view()?;
+            let granting = matches!(change, MembershipChange::Grant(_));
+            let grantor = read.grantor(actor, &role, explicit, granting, group)?;
+            let (snapshot, old) = self.lock_grant_target(read, role.oid, grantor, &members, granting)?;
             let current = self.catalog.edit(self.tx, snapshot.as_ref());
             let writer = current.shared();
             let read = writer.read;
@@ -457,14 +508,12 @@ impl ClusterEdit<'_> {
                     return Err(Error::MissingMember("role", name.into()));
                 }
             }
-            let granting = matches!(change, MembershipChange::Grant(_));
-            let grantor = read.grantor(actor, &role, explicit, granting, group)?;
-            let by = read.require::<Role>(grantor)?.rolname;
-            let old: Grants = read
-                .children::<Membership>(Oid(2694), role.oid)?
-                .into_iter()
-                .map(|row| ((row.member, row.grantor), row))
-                .collect();
+            // A concurrent REVOKE may have withdrawn the selected
+            // administrator's authority while this command waited.
+            if actor != SUPERUSER {
+                read.grantor(actor, &role, Some(grantor), granting, group)?;
+            }
+            let by = read.get::<Role>(grantor)?.ok_or(Error::RoleNotFound)?.rolname;
             let mut rows = old.clone();
             if let MembershipChange::Grant(options) = change {
                 for &(member_name, member) in &members {

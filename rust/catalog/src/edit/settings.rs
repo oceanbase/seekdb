@@ -49,6 +49,17 @@ impl ClusterEdit<'_> {
             (None, None) => entries.clear(),
             (None, Some(_)) => return Err(Error::InvalidCatalog),
         }
+        // As in AlterSetting, update/delete the tuple selected by this
+        // command. For an absent tuple let the unique index arbitrate inserts.
+        if old.is_some() {
+            use catalog_storage::RowLockResult;
+            let row_key = row_store::key(id);
+            match self.tx.lock_row(DbRoleSetting::DEF.tablet(GLOBAL), &row_key, self.snapshot.version())? {
+                RowLockResult::Locked => {}
+                RowLockResult::Updated => return Err(Error::TupleUpdated),
+                RowLockResult::Deleted => return Err(Error::TupleDeleted),
+            }
+        }
         if entries.is_empty() {
             if let Some(old) = old {
                 w.remove(&old)?;

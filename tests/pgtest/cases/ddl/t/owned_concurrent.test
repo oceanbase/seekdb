@@ -1,35 +1,35 @@
 --disable_query_log
 CREATE ROLE reassigned;
 CREATE ROLE successor;
---source include/ddl_sessions.inc
+GRANT CREATE ON SCHEMA public TO reassigned;
+--connect waiter
+SET lock_timeout='2s';
+--switch default
 BEGIN;
 SET ROLE reassigned;
 CREATE TABLE fresh_table(a int);
 INSERT INTO fresh_table VALUES(7);
 RESET ROLE;
 --switch waiter
---send
 REASSIGN OWNED BY reassigned TO successor;
---source include/wait_for_ddl_lock.inc
+--switch default
 COMMIT;
 --switch waiter
---reap
+SELECT relowner::regrole AS original_owner FROM pg_class WHERE relname='fresh_table';
+REASSIGN OWNED BY reassigned TO successor;
 SELECT relowner::regrole AS owner_name FROM pg_class WHERE relname='fresh_table';
 SELECT a FROM fresh_table;
 --switch default
 BEGIN;
 REASSIGN OWNED BY successor TO reassigned;
 --switch waiter
---send
 DROP OWNED BY reassigned;
---source include/wait_for_ddl_lock.inc
+--switch default
 ROLLBACK;
 --switch waiter
---reap
 SELECT relowner::regrole AS owner_name FROM pg_class WHERE relname='fresh_table';
 SELECT a FROM fresh_table;
 --switch default
---disconnect observer
 --disconnect waiter
 DROP OWNED BY successor;
 DROP ROLE reassigned, successor;

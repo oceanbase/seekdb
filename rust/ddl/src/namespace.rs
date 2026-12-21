@@ -130,20 +130,20 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute_cluster(|catalog| Ok(catalog.drop_roles(self.actor, session, names, if_exists, self.catalog.database_oid(), path)?))
     }
 
-    pub(super) fn pin_role_references<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> error::Result<()> {
+    fn pin_role_references<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> error::Result<()> {
         self.execute_cluster(|catalog| Ok(catalog.pin_role_references(names)?))
     }
 
     pub fn reassign_owned(&self, roles: &[&str], to: &str) -> error::Result<()> {
         self.pin_role_references([to])?;
-        self.catalog.lock_settings(&self.storage)?;
         self.execute(|catalog| Ok(catalog.reassign_owned(roles, to)?))
     }
 
     pub fn drop_owned(
         &self, roles: &[&str], behavior: catalog::DropBehavior, path: catalog::SearchPath<'_>,
     ) -> error::Result<Vec<String>> {
-        self.catalog.lock_settings(&self.storage)?;
+        self.catalog.lock_database_acls(&self.storage)?;
+        self.catalog.lock_default_acls(&self.storage)?;
         self.execute(|catalog| {
             let roots = catalog.prepare_drop_owned(roles)?;
             // A CASCADE may remove a relation whose ACL was just rewritten.
@@ -154,14 +154,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    // Resolve object names after waiting for concurrent catalog writers.
+    // Function and type grants lock and revalidate their own targets.
     fn with_grant_targets<T>(
-        &self, grantees: &[&str],
+        &self,
         resolve: impl FnOnce(catalog::Resolver<'_, '_>) -> error::Result<Vec<catalog::Oid>>,
         apply: impl FnOnce(&catalog::CatalogEdit<'_>, &[catalog::Oid]) -> error::Result<T>,
     ) -> error::Result<T> {
-        self.pin_role_references(grantees.iter().copied())?;
-        self.catalog.lock_settings(&self.storage)?;
         self.execute(|catalog| {
             let ids = resolve(catalog.resolver())?;
             apply(&catalog, &ids)
@@ -173,7 +171,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         change: catalog::PrivilegeChange,
         resolve: impl FnOnce(catalog::Resolver<'_, '_>) -> error::Result<Vec<catalog::Oid>>,
     ) -> error::Result<Vec<String>> {
-        self.with_grant_targets(grantees, resolve, |catalog, ids| {
+        self.with_grant_targets(resolve, |catalog, ids| {
             Ok(catalog.change_function_privileges(ids, grantees, modes, change)?)
         })
     }
@@ -183,7 +181,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         change: catalog::PrivilegeChange,
         resolve: impl FnOnce(catalog::Resolver<'_, '_>) -> error::Result<Vec<catalog::Oid>>,
     ) -> error::Result<()> {
-        self.with_grant_targets(grantees, resolve, |catalog, ids| {
+        self.with_grant_targets(resolve, |catalog, ids| {
             Ok(catalog.change_type_privileges(ids, domain, grantees, modes, change)?)
         })
     }
@@ -192,8 +190,10 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self, kind: catalog::AclKind, names: &[&str], grantees: &[&str],
         modes: Option<sql_types::postgres::acl::Privileges>, change: catalog::PrivilegeChange,
     ) -> error::Result<()> {
-        self.pin_role_references(grantees.iter().copied())?;
-        self.catalog.lock_settings(&self.storage)?;
+        if matches!(kind, catalog::AclKind::Database) {
+            self.pin_role_references(grantees.iter().copied())?;
+            self.catalog.lock_database_acls(&self.storage)?;
+        }
         self.execute(|catalog| Ok(catalog.change_scope_privileges(kind, names, grantees, modes, change)?))
     }
 
@@ -202,7 +202,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         modes: Option<sql_types::postgres::acl::Privileges>, change: catalog::PrivilegeChange,
     ) -> error::Result<()> {
         self.pin_role_references(owners.iter().chain(grantees).copied())?;
-        self.catalog.lock_settings(&self.storage)?;
+        self.catalog.lock_default_acls(&self.storage)?;
         self.execute(|catalog| Ok(catalog.alter_default_privileges(owners, schemas, kind, grantees, modes, change)?))
     }
 
@@ -216,8 +216,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn change_owner(&self, name: catalog::TableName<'_>, expected: catalog::RelationVersion, to: &str) -> error::Result<()> {
-        self.pin_role_references([to])?;
-        self.catalog.lock_settings(&self.storage)?;
         self.execute(|catalog| Ok(catalog.change_owner(name, expected, to)?))
     }
 
@@ -231,13 +229,13 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub fn alter_defaults(&self, database: Option<&str>, role: Option<&str>,
         key: Option<&str>, value: Option<&str>) -> error::Result<()> {
-        self.pin_role_references(role)?;
-        self.catalog.lock_settings(&self.storage)?;
+        self.catalog.lock_settings(&self.storage, catalog_storage::ObjectLockMode::RowExclusive)?;
         self.execute_cluster(|catalog| Ok(catalog.alter_defaults(database, role, key, value)?))
     }
 
     pub fn drop_database(&self, name: &str) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
+        self.catalog.lock_settings(&self.storage, catalog_storage::ObjectLockMode::ShareRowExclusive)?;
+        self.catalog.lock_database_acls(&self.storage)?;
         self.execute_cluster(|catalog| {
             let drop = catalog.prepare_drop_database(name)?;
             self.retire(drop.tablets())?;

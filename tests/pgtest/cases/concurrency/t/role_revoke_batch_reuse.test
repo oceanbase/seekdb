@@ -1,0 +1,27 @@
+--disable_query_log
+CREATE ROLE first_r;
+CREATE ROLE later_r;
+CREATE ROLE mem;
+CREATE ROLE holder_r;
+CREATE TABLE audit_data(i int);
+ALTER TABLE audit_data OWNER TO later_r;
+GRANT first_r,later_r TO mem;
+--let $old = `SELECT oid FROM pg_roles WHERE rolname='later_r'`
+--source include/ddl_sessions.inc
+BEGIN;
+GRANT first_r TO holder_r;
+--switch waiter
+--send
+REVOKE first_r,later_r FROM mem;
+--source include/wait_for_ddl_lock.inc
+ALTER ROLE later_r RENAME TO retained;
+CREATE ROLE later_r;
+GRANT later_r TO mem;
+COMMIT;
+--switch waiter
+--reap
+--switch default
+--eval SELECT oid<>$old AS replacement,pg_has_role('mem','later_r','MEMBER') AS new_member FROM pg_roles WHERE rolname='later_r'
+SELECT pg_has_role('mem','first_r','MEMBER') AS first_member,pg_has_role('mem','retained','MEMBER') AS old_member,has_table_privilege('mem','audit_data','SELECT') AS can_read;
+DROP TABLE audit_data;
+DROP ROLE first_r,later_r,retained,mem,holder_r;

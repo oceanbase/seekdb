@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE ROLE cfg;
+CREATE ROLE victim;
+CREATE TABLE dep(i int);
+--connect peer
+SET lock_timeout='2s';
+--switch default
+BEGIN;
+CREATE TABLE another(i int);
+--switch peer
+ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO victim;
+--switch default
+--error 2BP01
+DROP ROLE victim;
+ROLLBACK;
+SELECT count(*) AS kept FROM pg_roles WHERE rolname='victim';
+ALTER DEFAULT PRIVILEGES REVOKE SELECT ON TABLES FROM victim;
+DROP TABLE dep;
+DROP ROLE victim,cfg;

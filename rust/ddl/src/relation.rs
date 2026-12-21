@@ -31,7 +31,6 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         rights: Option<sql_types::postgres::acl::Privileges>,
         columns: &[(&str, sql_types::postgres::acl::Privileges)], change: catalog::PrivilegeChange, explicit: bool,
     ) -> error::Result<Vec<String>> {
-        self.pin_role_references(grantees.iter().copied())?;
         names.sort_unstable_by_key(|name| (name.schema, name.table));
         names.dedup_by_key(|name| (name.schema, name.table));
         self.execute(|catalog| {

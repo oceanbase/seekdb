@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE ROLE cfg;
+CREATE ROLE victim;
+CREATE TABLE dep(i int);
+--connect peer
+SET lock_timeout='2s';
+--switch default
+BEGIN;
+ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO cfg;
+--switch peer
+GRANT SELECT ON dep TO victim;
+--switch default
+--error 2BP01
+DROP ROLE victim;
+ROLLBACK;
+SELECT has_table_privilege('victim','dep','SELECT') AS granted;
+DROP TABLE dep;
+DROP ROLE victim,cfg;

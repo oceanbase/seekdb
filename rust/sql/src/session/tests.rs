@@ -1430,3 +1430,146 @@ fn concurrent_grants_cannot_close_a_membership_cycle() {
         });
     }
 }
+
+#[test]
+fn grant_resolves_later_targets_without_inheriting_the_old_owners_rights() {
+    concurrent_role_change(
+        &["CREATE ROLE first_r", "CREATE ROLE later_r", "CREATE ROLE mem", "CREATE ROLE holder_r",
+          "CREATE TABLE audit_data(i int)", "ALTER TABLE audit_data OWNER TO later_r",
+          "BEGIN", "GRANT first_r TO holder_r"],
+        "GRANT first_r,later_r TO mem",
+        &["ALTER ROLE later_r RENAME TO retained", "CREATE ROLE later_r", "COMMIT"],
+        |session, result| {
+            result.unwrap();
+            let status = query(session, "SELECT pg_has_role('mem','later_r','MEMBER'),
+                pg_has_role('mem','retained','MEMBER'),has_table_privilege('mem','audit_data','SELECT')").unwrap();
+            assert_eq!(status, query(session, "SELECT true,false,false").unwrap());
+        },
+    );
+}
+
+#[test]
+fn revoke_missing_later_target_restores_the_first_membership() {
+    concurrent_role_change(
+        &["CREATE ROLE first_r", "CREATE ROLE later_r", "CREATE ROLE mem", "CREATE ROLE holder_r",
+          "GRANT first_r,later_r TO mem", "BEGIN", "GRANT first_r TO holder_r"],
+        "REVOKE first_r,later_r FROM mem",
+        &["ALTER ROLE later_r RENAME TO retained", "COMMIT"],
+        |session, result| {
+            let diag = crate::into_diagnostic(result.unwrap_err()).unwrap();
+            assert_eq!(diag.state, sql_error::SqlState::UNDEFINED_OBJECT);
+            let status = query(session, "SELECT pg_has_role('mem','first_r','MEMBER'),
+                pg_has_role('mem','retained','MEMBER')").unwrap();
+            assert_eq!(status, query(session, "SELECT true,true").unwrap());
+        },
+    );
+}
+
+#[test]
+fn drop_role_rescans_memberships_after_waiting_for_child_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config.clone(), || false, 2);
+    let mut peer = Session::new(instance.main.clone(), config, || false, 3);
+    for sql in ["CREATE ROLE grp", "CREATE ROLE memb", "CREATE ROLE child", "GRANT grp TO memb",
+        "GRANT memb TO child", "BEGIN", "DROP ROLE child"] {
+        query(&mut holder, sql).unwrap();
+    }
+    let job = std::thread::spawn(move || query(&mut waiter, "DROP ROLE memb"));
+    assert!(wait_for_conflict(&instance, &job));
+    query(&mut peer, "SET lock_timeout='3s'").unwrap();
+    query(&mut peer, "REVOKE grp FROM memb").unwrap();
+    query(&mut holder, "ROLLBACK").unwrap();
+    job.join().unwrap().unwrap();
+    assert!(query(&mut peer, "SELECT oid FROM pg_roles WHERE rolname='memb'").unwrap().is_empty());
+    assert_eq!(query(&mut peer, "SELECT pg_has_role('child','grp','MEMBER')").unwrap(),
+        query(&mut peer, "SELECT false").unwrap());
+}
+
+#[test]
+fn grant_options_and_initial_members_do_not_lock_descendants() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut peer = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE ROLE grp", "CREATE ROLE mem", "CREATE ROLE leaf_user", "GRANT grp TO mem",
+        "GRANT mem TO leaf_user"] {
+        query(&mut holder, sql).unwrap();
+    }
+    query(&mut peer, "SET lock_timeout='2s'").unwrap();
+    for sql in ["GRANT grp TO mem", "GRANT grp TO mem WITH ADMIN OPTION", "CREATE ROLE new_group ROLE mem"] {
+        query(&mut holder, "BEGIN").unwrap();
+        query(&mut holder, sql).unwrap();
+        query(&mut peer, "BEGIN").unwrap();
+        query(&mut peer, "DROP ROLE leaf_user").unwrap();
+        assert!(query(&mut peer, "SELECT oid FROM pg_roles WHERE rolname='leaf_user'").unwrap().is_empty());
+        query(&mut peer, "ROLLBACK").unwrap();
+        query(&mut holder, "ROLLBACK").unwrap();
+    }
+}
+
+#[test]
+fn role_settings_do_not_block_owner_transfer_or_hide_a_dependency() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut peer = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE ROLE cfg", "CREATE ROLE victim", "CREATE TABLE dep(i int)",
+        "BEGIN", "ALTER ROLE cfg SET statement_timeout='4s'"] {
+        query(&mut holder, sql).unwrap();
+    }
+    query(&mut peer, "SET lock_timeout='2s'").unwrap();
+    query(&mut peer, "ALTER TABLE dep OWNER TO victim").unwrap();
+    let err = query(&mut holder, "DROP ROLE victim").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
+    query(&mut holder, "ROLLBACK").unwrap();
+    assert_eq!(query(&mut peer, "SELECT relowner='victim'::regrole FROM pg_class WHERE relname='dep'").unwrap(),
+        query(&mut peer, "SELECT true").unwrap());
+}
+
+#[test]
+fn waiting_grant_rechecks_the_selected_administrators_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    for sql in ["CREATE ROLE grp", "CREATE ROLE manager", "CREATE ROLE mem",
+        "GRANT grp TO manager WITH ADMIN OPTION", "BEGIN", "REVOKE ADMIN OPTION FOR grp FROM manager"] {
+        query(&mut holder, sql).unwrap();
+    }
+    query(&mut waiter, "SET ROLE manager").unwrap();
+    let job = std::thread::spawn(move || query(&mut waiter, "GRANT grp TO mem"));
+    assert!(wait_for_conflict(&instance, &job));
+    query(&mut holder, "COMMIT").unwrap();
+    let diag = crate::into_diagnostic(job.join().unwrap().unwrap_err()).unwrap();
+    assert_eq!(diag.state, sql_error::SqlState::INSUFFICIENT_PRIVILEGE);
+    assert_eq!(query(&mut holder, "SELECT pg_has_role('mem','grp','MEMBER')").unwrap(),
+        query(&mut holder, "SELECT false").unwrap());
+}
+
+#[test]
+fn creating_a_table_keeps_committed_default_grants_during_revoke() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut peer = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE ROLE victim", "ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO victim",
+        "BEGIN", "ALTER DEFAULT PRIVILEGES REVOKE SELECT ON TABLES FROM victim"] {
+        query(&mut holder, sql).unwrap();
+    }
+    query(&mut peer, "SET lock_timeout='2s'").unwrap();
+    query(&mut peer, "CREATE TABLE during_revoke(i int)").unwrap();
+    query(&mut holder, "COMMIT").unwrap();
+    query(&mut peer, "CREATE TABLE after_revoke(i int)").unwrap();
+    let access = query(&mut peer, "SELECT has_table_privilege('victim','during_revoke','SELECT'),
+        has_table_privilege('victim','after_revoke','SELECT')").unwrap();
+    assert_eq!(access, query(&mut peer, "SELECT true,false").unwrap());
+    let err = query(&mut holder, "DROP ROLE victim").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
+}
