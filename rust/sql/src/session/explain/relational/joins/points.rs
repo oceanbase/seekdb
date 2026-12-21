@@ -97,7 +97,10 @@ fn chain(
     else {
         return scan(access, ranges.next()?, node);
     };
-    if !matches!(condition.output, JoinOutput::PreserveLeft { .. })
+    if !matches!(
+        condition.output,
+        JoinOutput::PreserveLeft { .. } | JoinOutput::Matches
+    ) || condition.left_nulls.is_some()
         || condition.lateral
         || !condition.on_probes.is_empty()
     {
@@ -107,7 +110,12 @@ fn chain(
         JoinMethod::NestedLoop { probe: None } if condition.predicates.len() <= 1 => {
             let left = chain(access, ranges, outer)?;
             let right = scan(access, ranges.next()?, &plan.root)?;
-            let mut lines = vec!["Nested Loop Left Join".into()];
+            let name = if condition.output == JoinOutput::Matches {
+                "Nested Loop"
+            } else {
+                "Nested Loop Left Join"
+            };
+            let mut lines = vec![name.into()];
             if !condition.predicates.is_empty() {
                 lines.push(format!("  Join Filter: ({} = {})", left.last, right.first));
             }
@@ -145,7 +153,29 @@ fn chain(
     }
 }
 
-pub(super) fn render(access: &Access<'_>, tree: &Tree, node: &Node) -> Option<Vec<String>> {
+pub(super) fn right_bound(q: &super::Query<'_>) -> bool {
+    use super::{ColumnRef, Expr, JoinKind, Source};
+    if !matches!(
+        q.sources.single_root(),
+        Some(Source::Join {
+            kind: JoinKind::Full,
+            ..
+        })
+    ) {
+        return false;
+    }
+    let [query::Predicate::Compare { left, right, .. }] = q.filter.as_slice() else {
+        return false;
+    };
+    matches!((left,right),(Expr::Column(ColumnRef::Column(v)), Expr::SignedInteger{..}) | (Expr::SignedInteger{..},Expr::Column(ColumnRef::Column(v))) if v.relation.0==1)
+}
+
+pub(super) fn render(
+    access: &Access<'_>,
+    tree: &Tree,
+    node: &Node,
+    reverse: bool,
+) -> Option<Vec<String>> {
     if !matches!(
         node,
         Node::Join {
@@ -157,6 +187,9 @@ pub(super) fn render(access: &Access<'_>, tree: &Tree, node: &Node) -> Option<Ve
     }
     let mut entries = Vec::new();
     ranges(tree, &mut entries)?;
+    if reverse && entries.len() == 2 {
+        entries.reverse();
+    }
     let mut entries = entries.iter();
     let path = chain(access, &mut entries, node)?;
     entries.next().is_none().then_some(path.lines)

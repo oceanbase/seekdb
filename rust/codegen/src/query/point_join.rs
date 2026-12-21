@@ -28,6 +28,7 @@ use sql_types::{Oid, RowLayout, SqlType};
 use std::collections::BTreeMap;
 
 pub(super) struct Chain {
+    kind: JoinKind,
     ids: Vec<u64>,
     seed: usize,
     value: i64,
@@ -187,6 +188,89 @@ fn comparison(
 }
 
 impl Chain {
+    // A strict equality above a FULL join rejects the NULL extension on
+    // its own side. Two restrictions permit an inner product only after
+    // both keys have been proven equal to the same non-null integer.
+    fn fixed_full(node: &LogicalPlan<'_>, spec: &ProjectionSpec<'_>) -> Option<Self> {
+        let LogicalPlan::Join {
+            left,
+            right,
+            kind: JoinKind::Full,
+            conditions,
+            on_probes,
+            lock: None,
+        } = node
+        else {
+            return None;
+        };
+        if !on_probes.is_empty()
+            || !spec.order.is_empty()
+            || !spec.group_keys.is_empty()
+            || !spec.group_sets.is_empty()
+            || !spec.having.is_empty()
+            || spec.distinct
+        {
+            return None;
+        }
+        let [test] = conditions.as_slice() else {
+            return None;
+        };
+        let (a, b) = access::join_equality(test, query::RelationIndex(1))?;
+        if a.relation.0 != 0 || a.column_type.sql_type.builtin() != Some(Oid::INT4) {
+            return None;
+        }
+        let ids = vec![a.catalog_id()?.0, b];
+        for (i, n) in [left, right].into_iter().enumerate() {
+            if !matches!(n.as_ref(),LogicalPlan::Scan{relation,table,lock:None} if relation.0==i && table.sampling.is_none() && table.index_hints.is_none())
+            {
+                return None;
+            }
+        }
+        let side = |e: &Expr| {
+            let (i, id) = key(e)?;
+            (*ids.get(i)? == id).then_some(i)
+        };
+        for p in &spec.projection {
+            side(&p.expression)?;
+        }
+        let mut fixed = [None, None];
+        for p in &spec.filter {
+            let Predicate::Compare {
+                operator,
+                left,
+                right,
+                ..
+            } = p
+            else {
+                return None;
+            };
+            if access::key_comparison(*operator) != Some(Comparison::Eq) {
+                return None;
+            }
+            let (col, value) = match (left, right) {
+                (col, Expr::SignedInteger { value, .. })
+                | (Expr::SignedInteger { value, .. }, col) => (col, *value),
+                _ => return None,
+            };
+            i32::try_from(value).ok()?;
+            if fixed[side(col)?].replace(value).is_some() {
+                return None;
+            }
+        }
+        let (kind, value) = match fixed {
+            [Some(x), Some(y)] if x == y => (JoinKind::Inner, x),
+            [Some(x), None] => (JoinKind::Left, x),
+            [None, Some(y)] => (JoinKind::Right, y),
+            _ => return None,
+        };
+        Some(Self {
+            ids,
+            seed: 0,
+            value,
+            kind,
+        })
+    }
+
     pub(super) fn choose<C: PlanCatalog>(
         catalog: &C,
         plan: &LogicalPlan<'_>,
@@ -194,6 +278,9 @@ impl Chain {
     ) -> Result<Option<Self>, C::Error> {
         if !catalog.index_scans_enabled() || !catalog.join_methods().nested_loop {
             return Ok(None);
+        }
+        if let Some(path) = Self::fixed_full(plan, spec) {
+            return Ok(Some(path));
         }
         let Some(proof) = proof(plan, spec) else {
             return Ok(None);
@@ -208,7 +295,12 @@ impl Chain {
                 return Ok(None);
             }
         }
-        Ok(Some(Self { ids, seed, value }))
+        Ok(Some(Self {
+            ids,
+            seed,
+            value,
+            kind: JoinKind::Left,
+        }))
     }
 
     pub(super) fn build<C: PlanCatalog>(
@@ -218,6 +310,7 @@ impl Chain {
         catalog: &mut C,
         parameters: &mut BTreeMap<usize, SqlType>,
     ) -> Result<(Node<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
+        let reverse = self.kind == JoinKind::Right;
         let mut pending = vec![plan];
         let mut slots = Vec::new();
         let mut origins = Vec::new();
@@ -228,13 +321,18 @@ impl Chain {
         let mut first = InputSlot(0);
         while let Some(node) = pending.pop() {
             if let LogicalPlan::Join { left, right, .. } = node {
-                pending.push(*right);
-                pending.push(*left);
+                if reverse {
+                    pending.push(*left);
+                    pending.push(*right);
+                } else {
+                    pending.push(*right);
+                    pending.push(*left);
+                }
                 continue;
             }
             let i = slots.len();
             let scan = input(node, &[], &slots, &[], catalog, parameters)?;
-            let id = self.ids[i];
+            let id = self.ids[if reverse { 1 - i } else { i }];
             let key = InputSlot(
                 scan.slots
                     .iter()
@@ -306,8 +404,12 @@ impl Chain {
                     method: JoinMethod::NestedLoop { probe: None },
                     condition: JoinCondition {
                         predicates,
-                        output: JoinOutput::PreserveLeft {
-                            null_width: columns.len() - width,
+                        output: if self.kind == JoinKind::Inner {
+                            JoinOutput::Matches
+                        } else {
+                            JoinOutput::PreserveLeft {
+                                null_width: columns.len() - width,
+                            }
                         },
                         reuse: InnerReuse::Scan,
                         on_probes: vec![],
@@ -349,6 +451,23 @@ impl Chain {
                     parent_width: 0,
                 },
             };
+        }
+        if reverse {
+            use executor::plan::{Projection, ProjectionItem};
+            let split = slots[0].len();
+            let items = (split..split + slots[1].len())
+                .chain(0..split)
+                .map(|i| ProjectionItem::Forward(InputSlot(i)))
+                .collect();
+            root = Node::Projection {
+                input: Box::new(root),
+                expressions: Projection::Expressions {
+                    items,
+                    memo_slots: 0,
+                },
+            };
+            slots.reverse();
+            origins.reverse();
         }
         spec.filter.clear();
         Ok((root, slots, origins))

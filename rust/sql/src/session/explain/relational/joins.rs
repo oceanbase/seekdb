@@ -20,6 +20,7 @@ use executor::plan::{JoinMethod, JoinOutput, Projection, ProjectionItem};
 use query::{ColumnIdentity, ColumnRef, JoinKind, SourceId};
 
 pub(in super::super) struct Labels {
+    reverse_points: bool,
     root: Tree,
     targets: Vec<String>,
     filters: Vec<String>,
@@ -142,6 +143,7 @@ impl Labels {
                 );
             }
             return Some(Self {
+                reverse_points: false,
                 root: Tree::Equality {
                     left: Range::new(left)?,
                     right: Range::new(right)?,
@@ -153,6 +155,7 @@ impl Labels {
             });
         }
         Some(Self {
+            reverse_points: points::right_bound(q),
             root: Tree::capture(resolver, q, q.sources.root_id()?)?,
             filters:q.filter.iter().map(|p|{
                 let field=Expr::Predicate(Box::new(p.clone()));
@@ -194,7 +197,7 @@ impl Labels {
             lines.push("Aggregate".into());
             node = project(input);
         }
-        if let Some(lines) = points::render(access, &self.root, node) {
+        if let Some(lines) = points::render(access, &self.root, node, self.reverse_points) {
             return Some(lines);
         }
         let mut filters = self.filters;
