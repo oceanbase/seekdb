@@ -906,6 +906,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     let unit = match w.frame.unit {
                         FrameUnit::Rows => "ROWS",
                         FrameUnit::Range => "RANGE",
+                        FrameUnit::Groups => "GROUPS",
                     };
                     let mut bound = |kind, slot: usize| -> Result<String> {
                         Ok(match kind {

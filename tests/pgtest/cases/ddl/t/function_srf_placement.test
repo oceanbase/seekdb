@@ -1,0 +1,54 @@
+--disable_query_log
+CREATE TABLE sales(ticket int);
+INSERT INTO sales VALUES (11),(22);
+CREATE FUNCTION sr(n int) RETURNS SETOF int LANGUAGE sql AS $$ SELECT 1 UNION ALL SELECT n $$;
+--error 0A000
+SELECT ticket FROM sales LIMIT sr(1);
+--error 0A000
+SELECT ticket FROM sales OFFSET sr(1);
+--error 0A000
+SELECT count(*) FILTER (WHERE sr(1)>0) FROM sales;
+--error 0A000
+SELECT sum(ticket) FILTER (WHERE sr(1)>0) OVER () FROM sales;
+--error 0A000
+SELECT row_number() OVER (PARTITION BY sr(2)) FROM sales;
+--error 0A000
+SELECT row_number() OVER (ORDER BY sr(2)) FROM sales;
+--error 0A000
+SELECT sum(ticket) OVER (ORDER BY ticket ROWS BETWEEN sr(1) PRECEDING AND CURRENT ROW) FROM sales;
+--error 0A000
+SELECT sum(ticket) OVER (ORDER BY ticket RANGE sr(1) PRECEDING) FROM sales;
+--error 0A000
+SELECT sum(ticket) OVER (ORDER BY ticket GROUPS sr(1) PRECEDING) FROM sales;
+--error 0A000
+SELECT row_number() OVER w FROM sales WINDOW w AS (ORDER BY sr(2));
+--error 0A000
+SELECT lead(sr(1)) OVER () FROM sales;
+--error 0A000
+SELECT sum(sr(1)) OVER () FROM sales;
+--error 0A000
+SELECT sum(sr(1)) FROM sales;
+--error 0A000
+CREATE TABLE bad_default(n int DEFAULT sr(1));
+--error 0A000
+ALTER TABLE sales ALTER ticket SET DEFAULT sr(1);
+--error 0A000
+CREATE FUNCTION bad_fn(n int DEFAULT sr(1)) RETURNS int LANGUAGE sql AS $$SELECT $1$$;
+--error 0A000
+CREATE TABLE bad_check(n int CHECK(sr(n)>0));
+--error 0A000
+ALTER TABLE sales ADD CONSTRAINT bad_ck CHECK(sr(ticket)>0);
+--error 0A000
+CREATE DOMAIN srdom AS int CHECK(sr(1)>0);
+--error 0A000
+CREATE INDEX bad_ix ON sales ((sr(ticket)));
+--error 0A000
+CREATE INDEX bad_pred ON sales(ticket) WHERE sr(ticket)>0;
+--error 0A000
+PREPARE bad_plan AS SELECT 1 LIMIT sr(1);
+SELECT count(*) FILTER (WHERE ticket=11) AS n FROM sales;
+SELECT sum(ticket) FILTER (WHERE ticket>11) AS n FROM sales;
+SELECT ticket FROM sales ORDER BY ticket LIMIT 1 OFFSET 1;
+SELECT row_number() OVER (ORDER BY ticket) AS n FROM sales;
+DROP FUNCTION sr(int);
+DROP TABLE sales;

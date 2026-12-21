@@ -657,6 +657,7 @@ pub struct FunctionSyntax<'a> {
     pub quoted: bool,
     pub arguments: &'a [Node],
     pub quantifier: AggregateQuantifier,
+    pub filter: Option<&'a Node>,
     pub window: Option<WindowSpec<'a>>,
     order: &'a [Node],
 }
@@ -683,6 +684,7 @@ impl Node {
             quoted: name.value != 0,
             arguments: call_arguments(call),
             quantifier: aggregate_quantifier(call),
+            filter: child(call, Kind::AggregateFilter).and_then(|n| n.children.first()),
             window,
             order: aggregate_order(call),
         })
@@ -1096,10 +1098,10 @@ pub(crate) fn named_window_definition(window: &Node) -> &Node {
     &window.children[1]
 }
 pub(crate) fn frame_unit(frame: &Node) -> FrameUnit {
-    if frame.children[0].value == 1 {
-        FrameUnit::Rows
-    } else {
-        FrameUnit::Range
+    match frame.children[0].value {
+        1 => FrameUnit::Rows,
+        3 => FrameUnit::Groups,
+        _ => FrameUnit::Range,
     }
 }
 pub(crate) fn frame_start(frame: &Node) -> &Node {

@@ -215,7 +215,7 @@ impl Session {
                     columns: Vec::new(),
                 };
                 defaults.push(self.bind_row_expression(
-                    name, resolver, scope, node, ddl::ExpressionUse::Assignment(ty.clone()),
+                    name, resolver, scope, node, ddl::ExpressionUse::FunctionDefault(ty.clone()),
                 )?);
             } else if !defaults.is_empty() {
                 return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,

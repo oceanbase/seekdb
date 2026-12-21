@@ -65,6 +65,9 @@ impl<'sql> FrameInput<'sql> {
                     let value = OperandInput::read_operand(node, context, depth)?;
                     return value.is_constant().then(|| Some(Box::new(value)));
                 }
+                if context.catalog_types && node.as_literal().is_none() {
+                    return Some(Some(Box::new(OperandInput::read_operand(node, context, depth)?)));
+                }
                 let value = node.as_literal()?;
                 if matches!(value.kind, LiteralKind::Integer | LiteralKind::Unsigned)
                     || (allow_placeholder && value.kind == LiteralKind::Placeholder)

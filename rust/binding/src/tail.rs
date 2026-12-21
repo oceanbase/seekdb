@@ -15,7 +15,7 @@
 use crate::namespace::LookupError;
 use parser::{
     query::{NullPlacement, Limit as ParsedLimit, SortDirection, SortKey as ParsedSortKey},
-    LiteralKind, NodeKind,
+    LiteralKind,
 };
 
 use crate::namespace::Namespace;
@@ -133,13 +133,7 @@ impl<'sql> TailInput<'sql> {
                 return None;
             }
             let operand = |node: &'sql parser::Node| {
-                matches!(
-                    node.kind(),
-                    NodeKind::Int | NodeKind::Uint | NodeKind::Parameter
-                )
-                // LIMIT/OFFSET use the host's limit expression context, which permits markers.
-                .then(|| OperandInput::read(node, BindingContext { view_definition: false, ..context }))
-                .flatten()
+                OperandInput::read(node, BindingContext { view_definition: false, ..context })
             };
             let offset = match limit.offset {
                 Some(offset) => Some(operand(offset)?),
@@ -204,7 +198,8 @@ impl<'sql> TailInput<'sql> {
             order.push(key.bound(expression));
         }
         let limit = if let Some(LimitInput { count, offset }) = &self.limit {
-            let value = |input: &OperandInput<'sql>| {
+            let value = |input: &OperandInput<'sql>, clause| {
+                let context = BindingContext { srf_restriction: Some(clause), ..context };
                 input
                     .bind(scope, context, ColumnScope::Order, parameters)
                     .map(|bound| {
@@ -221,14 +216,14 @@ impl<'sql> TailInput<'sql> {
             };
             let count = match count {
                 Some(count) => {
-                    let Some(count) = value(count)? else { return Ok(None) };
+                    let Some(count) = value(count, "LIMIT")? else { return Ok(None) };
                     Some(count)
                 }
                 None => None,
             };
             let offset = match offset {
                 Some(offset) => {
-                    let Some(offset) = value(offset)? else {
+                    let Some(offset) = value(offset, "OFFSET")? else {
                         return Ok(None);
                     };
                     Some(offset)

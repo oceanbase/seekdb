@@ -180,6 +180,7 @@ impl<'sql> WindowSpecInput<'sql> {
             ignores_frame,
         );
 
+        let context = BindingContext { srf_restriction: Some("window definitions"), ..context };
         let bind = |input: &OperandInput<'sql>| -> error::Result<Option<Expr>> {
             let expression = input
                 .bind(scope, context, location, catalog)
@@ -227,6 +228,16 @@ impl<'sql> WindowSpecInput<'sql> {
                 .get(span.start..span.end)
                 .ok_or_else(crate::diagnostic::invalid_span)?
                 .to_vec();
+        }
+        if ignores_frame && context.catalog_types {
+            // Even functions that ignore the frame must analyze its bounds.
+            if let Some(source) = &self.frame {
+                for input in source.offsets.iter().flatten() {
+                    if bind(input)?.is_none() {
+                        return Ok(None);
+                    }
+                }
+            }
         }
         let frame = frame.map_err(frame_error)?;
         let mut offsets = [None, None];

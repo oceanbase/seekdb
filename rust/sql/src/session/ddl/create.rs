@@ -284,7 +284,7 @@ impl Session {
             };
             let predicate = index.predicate.map(|node| {
                 let expression = self.bind_row_expression(
-                    name, resolver, table.metadata(), node, ddl::ExpressionUse::Index,
+                    name, resolver, table.metadata(), node, ddl::ExpressionUse::IndexPredicate,
                 )?;
                 if expression.sql_type() != Some(sql_types::postgres::Oid::BOOL.sql_type()) {
                     return Err(error::Error::from(sql_error::Diagnostic::error(

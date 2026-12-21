@@ -20,6 +20,7 @@
 pub enum FrameUnit {
     Rows,
     Range,
+    Groups,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]

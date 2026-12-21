@@ -601,8 +601,11 @@ peg::parser! {
                                 && modifier!=Some(Kind::Distinct)
                         }) value:star() { vec![value] }
                         / values:(function_argument(level+1) ++ ("," _))? { values.unwrap_or_default() }) ")" close:position!() _
+                    filter:(enabled(mode.postgres) kw("filter") "(" _ kw("where") value:expr(level+1) ")" end:position!() _ {
+                        Node::new(Kind::AggregateFilter,vec![value]).at(close,end)
+                    })?
                     window:(kw("over") value:window(level+1) { value })? followed_by_over:(&kw("over") { true } / { false })
-                    { let end=window.as_ref().map_or(close,|value| value.end); (Some((modifier, args,window,followed_by_over)), end) })? failure:position!()
+                    { let end=window.as_ref().or(filter.as_ref()).map_or(close,|value| value.end); (Some((modifier, args,filter,window,followed_by_over)), end) })? failure:position!()
                 {? let name_end=parts.last().unwrap().end; match tail {
                     None => {
                         let end=parts.last().unwrap().end;
@@ -611,11 +614,11 @@ peg::parser! {
                         else { Node::column(parts,false,start,end) }
                     },
                     Some((None, end)) => Node::column(parts, true, start, end),
-                    Some((Some((modifier, arguments, window, followed_by_over)), end)) =>
-                        (if mode.postgres && !(parts.len() == 1 && !parts[0].quoted &&
-                            matches!(parts[0].text.as_str(), "now" | "current_timestamp" | "localtimestamp")) {
+                    Some((Some((modifier, arguments, filter, window, followed_by_over)), end)) =>
+                        (if mode.postgres && (filter.is_some() || !(parts.len() == 1 && !parts[0].quoted &&
+                            matches!(parts[0].text.as_str(), "now" | "current_timestamp" | "localtimestamp"))) {
                             if window.is_none() && followed_by_over { Err("OVER clause") }
-                            else { Node::named_function(parts, modifier, arguments, window, start, end) }
+                            else { Node::named_function(parts, modifier, arguments, filter, window, start, end) }
                         } else {
                             Node::call(parts, modifier, arguments, window, followed_by_over, start, end)
                         }).map_err(|message| diagnostics.record(message,crate::Span { start,end:name_end },failure)),
@@ -789,7 +792,7 @@ peg::parser! {
                     name.push(Name { text: "pg_catalog".into(), quoted: false, start, end: start });
                 }
                 name.push(Name { text: "substring".into(), quoted: false, start, end: name_end });
-                Node::named_function(name, None, arguments, None, start, end)
+                Node::named_function(name, None, arguments, None, None, start, end)
             }
         rule substring_bounds(level: usize) -> (Node, Option<Node>)
             = kw("from") position:expr(level) length:(kw("for") value:expr(level) { value })? {
@@ -1190,7 +1193,7 @@ peg::parser! {
             / value:(start:position!() kw("unbounded") {
                     Node::new(Kind::WindowInterval,vec![Node::new(Kind::Ident,vec![]).text("unbounded".into())]).text("unbounded".into()).value(1).at(start,start+9)
                 }
-                / value:(number() / parameter()) {
+                / value:(enabled(mode.postgres) value:expr(level+1) { value } / number() / parameter()) {
                     let (start,end)=(value.start,value.end);
                     Node::new(Kind::WindowInterval,vec![value]).value(1).at(start,end)
                 }
@@ -1200,14 +1203,14 @@ peg::parser! {
                 }) direction:(kw("preceding") { 1 } / kw("following") { 2 }) {
                     Node::new(Kind::WindowBound,vec![value,Node::new(Kind::HiddenInt,vec![]).value(direction)]).value(2)
                 }
-        rule window_frame(level: usize) -> Node = kind:(kw("rows") { 1 } / kw("range") { 2 })
+        rule window_frame(level: usize) -> Node = kind:(kw("rows") { 1 } / kw("range") { 2 } / enabled(mode.postgres) kw("groups") { 3 })
             bounds:(kw("between") first:window_bound(level) kw("and") last:window_bound(level) { (1,vec![first,last]) }
                 / first:window_bound(level) { (2,vec![first]) }) {
                 let mut children=vec![Node::new(Kind::HiddenInt,vec![]).value(kind)];
                 children.extend(bounds.1);
                 Node::new(Kind::WindowFrame,children).value(bounds.0)
             }
-        rule window_name() -> Name = !(kw("rows") / kw("commit") / kw("end") / kw("except")
+        rule window_name() -> Name = !(enabled(mode.postgres) (kw("range") / kw("groups") / kw("partition") / kw("order")) / kw("rows") / kw("commit") / kw("end") / kw("except")
             / kw("intersect") / kw("lateral") / kw("minus") / kw("over") / kw("rollback") / kw("window")) name:ident() { name }
         rule window_spec(level: usize) -> Node = start:position!() "(" _ name:window_name()?
             partition:(kw("partition") kw("by") values:expr_list(level) { values })?
@@ -1228,20 +1231,20 @@ peg::parser! {
             Node::new(Kind::NamedWindow,vec![Node::name(name),window])
         }
         rule limit_value() -> Node = parameter() / type_size()
-        rule limit_expr() -> Node = limit_value() / enabled(pl) value:column() { value }
-        rule limit() -> Node = kw("limit") first:limit_expr() tail:(kw("offset") value:limit_expr() (enabled(mode.postgres) (kw("row") / kw("rows")))? { (false, value) } / "," _ value:limit_expr() { (true, value) })? {
+        rule limit_expr(level: usize) -> Node = enabled(mode.postgres) value:expr(level+1) { value } / limit_value() / enabled(pl) value:column() { value }
+        rule limit(level: usize) -> Node = kw("limit") first:limit_expr(level) tail:(kw("offset") value:limit_expr(level) (enabled(mode.postgres) (kw("row") / kw("rows")))? { (false, value) } / "," _ value:limit_expr(level) { (true, value) })? {
             match tail {
                 Some((true, count)) => Node::new(Kind::CommaLimit, vec![first, count]),
                 Some((false, offset)) => Node::new(Kind::Limit, vec![first, offset]),
                 None => Node::new(Kind::Limit, vec![first]),
             }
         }
-        rule query_limit() -> Node
-            = enabled(mode.postgres) kw("offset") offset:limit_expr() (kw("row") / kw("rows"))?
-              count:(kw("limit") value:limit_expr() { value })? {
+        rule query_limit(level: usize) -> Node
+            = enabled(mode.postgres) kw("offset") offset:limit_expr(level) (kw("row") / kw("rows"))?
+              count:(kw("limit") value:limit_expr(level) { value })? {
                 Node::new(Kind::Limit, vec![Node::optional(count), offset])
             }
-            / value:limit() { value }
+            / value:limit(level) { value }
         rule lock_wait() -> Node
             = kw("skip") kw("locked") { Node::new(Kind::SkipLocked,vec![]) }
             / start:position!() (kw("nowait") / kw("no_wait")) { Node::new(Kind::LockWait,vec![]).at(start,start) }
@@ -1523,7 +1526,7 @@ peg::parser! {
             rest:((kind:set_operator() right:query_term(level) { (kind,right) })*)
             order:(kw("order") kw("by") values:(order_item(level) ++ ("," _)) { values })?
             approximate:(start:position!() (kw("approx") / kw("approximate")) end:position!() { Node::new(Kind::Approximate,vec![]).at(start,end) })?
-            limit:query_limit()? parameters:(enabled(approximate.is_some()) value:vector_parameters() { value })? lock:lock()? into:select_into(level)? {?
+            limit:query_limit(level)? parameters:(enabled(approximate.is_some()) value:vector_parameters() { value })? lock:lock()? into:select_into(level)? {?
                 let value=rest.into_iter().try_fold(first,|left,(kind,right)| left.combine(kind,right))?;
                 let mut value=value.finish(order.unwrap_or_default(),limit,lock,into,approximate,parameters)?;
                 value.with=with.or(value.with);Ok(value)
@@ -1709,7 +1712,7 @@ peg::parser! {
             tables:(table(0) ++ ("," _)) kw("set") values:assignments()
             filter:(kw("where") value:expr(0) { value })?
             order:(kw("order") kw("by") values:(order_item(0) ++ ("," _)) { values })?
-            limit:limit()? {
+            limit:limit(0)? {
                 let mut children=vec![Node::new(Kind::FromList,tables),Node::new(Kind::AssignList,values)];
                 children.extend(with);
                 if let Some(filter)=filter { children.push(Node::new(Kind::Where,vec![filter])); }
@@ -1737,7 +1740,7 @@ peg::parser! {
         rule delete() -> Node = with:with_clause(0)? keyword("delete") hints:hint_slot() ignore:kw("ignore")? (kw("low_priority") / kw("quick"))*
             tables:delete_tables() filter:(kw("where") value:expr(0) { value })?
             order:(enabled(tables.children.len()==1) kw("order") kw("by") values:(order_item(0) ++ ("," _)) { values })?
-            limit:(enabled(tables.children.len()==1) value:limit() { value })? {
+            limit:(enabled(tables.children.len()==1) value:limit(0) { value })? {
                 let mut children=tables.into_children();
                 children.extend(with);
                 if let Some(filter)=filter { children.push(Node::new(Kind::Where,vec![filter])); }

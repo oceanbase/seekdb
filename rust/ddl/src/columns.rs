@@ -25,6 +25,8 @@ use std::collections::BTreeSet;
 pub enum ExpressionUse {
     Check,
     Index,
+    IndexPredicate,
+    FunctionDefault(sql_types::SqlType),
     Statistics,
     Assignment(sql_types::SqlType),
 }

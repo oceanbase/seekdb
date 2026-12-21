@@ -120,6 +120,7 @@ pub struct BindingContext<'a> {
     pub temporal_converter: Option<&'a dyn TemporalConverter>,
     pub(crate) native_parallel_hint: bool,
     catalog_types: bool,
+    srf_restriction: Option<&'static str>,
     defer_predicate_rewrite: bool,
     pub sql_auto_is_null: bool,
     pub view_definitions: Option<&'a ViewDefinitions>,
@@ -184,6 +185,7 @@ impl Default for BindingContext<'_> {
     fn default() -> Self {
         Self {
             native_parallel_hint: false,temporal_converter:None,
+            srf_restriction: None,
             catalog_types: false,
             defer_predicate_rewrite: false,
             sql_auto_is_null: false,
@@ -290,12 +292,6 @@ pub fn native_read_options(query: parser::query::Query<'_>) -> Option<(bool, Opt
     }
     if query.is_approximate() {
         return None;
-    }
-    if let Some(limit) = query.limit() {
-        for node in limit.count.into_iter().chain(limit.offset) {
-            node.literal()
-                .filter(|value| matches!(value.kind, parser::LiteralKind::Integer | parser::LiteralKind::Unsigned))?;
-        }
     }
     Some((parallel, timeout))
 }
@@ -472,6 +468,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     let allow_found_rows = context.allow_found_rows;
     let context = BindingContext {
         allow_found_rows: false,
+        srf_restriction: None,
         unicode_column_names: true,
         hidden_rowid_visible: context.hidden_rowid_visible || hints.enable_hidden_rowid,
         ..context

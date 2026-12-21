@@ -867,6 +867,7 @@ impl Node {
         name: Vec<Name>,
         modifier: Option<Kind>,
         arguments: Vec<Self>,
+        filter: Option<Self>,
         window: Option<Self>,
         start: usize,
         end: usize,
@@ -882,6 +883,7 @@ impl Node {
             Self::new(Kind::CallArguments, arguments),
         ]);
         call.children.extend(modifier.map(|kind| Self::new(kind, vec![])));
+        call.children.extend(filter);
         match window {
             Some(window) => Self::new(Kind::WindowFunction, vec![call, window]),
             None => call,
@@ -901,7 +903,7 @@ impl Node {
             return Err("function argument after ALL or DISTINCT");
         }
         if name.len() > 1 {
-            return Self::named_function(name, modifier, arguments, window, start, end);
+            return Self::named_function(name, modifier, arguments, None, window, start, end);
         }
         let mut name = name.pop().unwrap();
         let function = if !name.quoted {

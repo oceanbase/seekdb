@@ -44,6 +44,7 @@ pub enum NodeKind {
     CallArguments,
     AliasedArgument,
     CallArgument,
+    AggregateFilter,
     PercentileCont,
 
     Select,

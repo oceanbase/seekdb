@@ -153,6 +153,8 @@ impl Session {
             let location = match usage {
                 ddl::ExpressionUse::Check => "check constraints",
                 ddl::ExpressionUse::Index => "index expressions",
+                ddl::ExpressionUse::IndexPredicate => "index predicates",
+                ddl::ExpressionUse::FunctionDefault(_) => "DEFAULT expressions",
                 ddl::ExpressionUse::Statistics => "statistics expressions",
                 ddl::ExpressionUse::Assignment(_) => "column expressions",
             };
@@ -161,10 +163,10 @@ impl Session {
                 format!("set-returning functions are not allowed in {location}"),
             ).into());
         }
-        if let ddl::ExpressionUse::Assignment(ty) = usage {
+        if let ddl::ExpressionUse::Assignment(ty) | ddl::ExpressionUse::FunctionDefault(ty) = usage {
             return binding::assignment_expression(&lookup, value, ty);
         }
-        if matches!(usage, ddl::ExpressionUse::Index)
+        if matches!(usage, ddl::ExpressionUse::Index | ddl::ExpressionUse::IndexPredicate)
             && value.exceeds_volatility(sql_types::postgres::routines::Volatility::Immutable)
         {
             return Err(sql_error::Diagnostic::error(

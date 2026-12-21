@@ -30,6 +30,7 @@ pub(crate) struct CallInput<'sql> {
     pub(super) name: &'sql str,
     arguments: Vec<OperandInput<'sql>>,
     order: Vec<SortInput<OperandInput<'sql>>>,
+    filter: Option<OperandInput<'sql>>,
     star: bool,
     distinct: bool,
     window: Option<WindowSpecInput<'sql>>,
@@ -43,6 +44,7 @@ impl<'sql> CallInput<'sql> {
             name,
             arguments: vec![],
             order: vec![],
+            filter: None,
             star: false,
             distinct: false,
             window: None,
@@ -70,6 +72,10 @@ impl<'sql> CallInput<'sql> {
             let operand = OperandInput::read_operand(key.expression, context, depth + 1)?;
             Some(SortInput::new(operand, &key, context))
         }).collect::<Option<Vec<_>>>()?;
+        let filter = match syntax.filter {
+            Some(node) => Some(OperandInput::read_operand(node, context, depth + 1)?),
+            None => None,
+        };
         let star = matches!(syntax.arguments, [arg] if arg.kind() == NodeKind::Star);
         let arguments = if star {
             vec![]
@@ -85,6 +91,7 @@ impl<'sql> CallInput<'sql> {
             && !syntax.arguments.iter().any(|arg| arg.kind() == NodeKind::CallArgument)
             && !syntax.quoted
             && !star
+            && filter.is_none()
             && window.is_none()
             && order.is_empty()
             && syntax.quantifier == AggregateQuantifier::Default;
@@ -104,6 +111,7 @@ impl<'sql> CallInput<'sql> {
             order,
             name: syntax.name,
             arguments,
+            filter,
             star,
             distinct: syntax.quantifier == AggregateQuantifier::Distinct,
             window,
@@ -111,11 +119,11 @@ impl<'sql> CallInput<'sql> {
     }
 
     pub(super) fn scalar_arguments(&self) -> Option<&[OperandInput<'sql>]> {
-        (!self.star && !self.distinct && self.window.is_none() && self.order.is_empty()).then_some(&self.arguments)
+        (self.filter.is_none() && !self.star && !self.distinct && self.window.is_none() && self.order.is_empty()).then_some(&self.arguments)
     }
 
     pub(super) fn references_column(&self) -> bool {
-        self.arguments.iter().chain(self.order.iter().map(|key| &key.value)).any(OperandInput::references_column)
+        self.arguments.iter().chain(&self.filter).chain(self.order.iter().map(|key| &key.value)).any(OperandInput::references_column)
             || self
                 .window
                 .as_ref()
@@ -144,9 +152,33 @@ impl<'sql> CallInput<'sql> {
             };
             arguments.push(value);
         }
+        if self.window.is_some() && arguments.iter().any(Expr::contains_set_returning_call) {
+            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                "window function calls cannot contain set-returning function calls").into());
+        }
+        let filter = if let Some(filter) = &self.filter {
+            let context = BindingContext { srf_restriction: Some("FILTER"), ..context };
+            let Some(value) = filter.bind(scope, context, argument_scope, catalog)? else {
+                return Ok(None);
+            };
+            if value.has_aggregate(scope) || value.has_window(scope) {
+                return Err(crate::diagnostic::grouping());
+            }
+            if !matches!(value, Expr::Null) && value.sql_type() != Some(sql_types::Oid::BOOL.sql_type()) {
+                return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH, "argument of FILTER must be type boolean").into());
+            }
+            Some(value)
+        } else {
+            None
+        };
         let wrong_kind = |message: String| Diagnostic::error(SqlState::WRONG_OBJECT_TYPE, message);
         match overload::bind_function(builtins, self, arguments)? {
             BoundCall::Scalar(value) => {
+                if value.returns_set() {
+                    if let Some(location) = context.srf_restriction {
+                        return Err(crate::diagnostic::set_in(location));
+                    }
+                }
                 if value.returns_set() && scope.query.is_some() {
                     match location {
                         ColumnScope::Where => return Err(crate::diagnostic::set_in("WHERE")),
@@ -164,7 +196,7 @@ impl<'sql> CallInput<'sql> {
                 }
                 Ok(Some(value))
             }
-            BoundCall::Aggregate(function, arguments, result_type) => {
+            BoundCall::Aggregate(mut function, mut arguments, result_type) => {
                 if arguments.iter().any(Expr::contains_set_returning_call) {
                     return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
                         "aggregate function calls cannot contain set-returning function calls").into());
@@ -175,6 +207,30 @@ impl<'sql> CallInput<'sql> {
                         self.name
                     ))
                     .into());
+                }
+                if let Some(condition) = filter {
+                    use sql_types::postgres::{builtins::procedure, routines::routine};
+                    // Only null-discarding single-input aggregates can use a
+                    // guarded argument without changing transition semantics.
+                    if self.window.is_some() || function.oid == procedure::ARRAY_AGG {
+                        return Err(sql_error::unsupported());
+                    }
+                    if function.oid == procedure::COUNT_STAR {
+                        function = routine(procedure::COUNT_ANY).ok_or_else(sql_error::unsupported)?;
+                        arguments.push(Expr::Boolean(true));
+                    }
+                    let [argument] = arguments.as_mut_slice() else { return Err(sql_error::unsupported()) };
+                    let return_type = argument.sql_type();
+                    let value = std::mem::replace(argument, Expr::Null);
+                    *argument = Expr::Case(Box::new(query::CaseExpr {
+                        operand: None,
+                        comparisons: Vec::new(),
+                        arms: vec![[condition, value]],
+                        otherwise: Expr::Null,
+                        return_type,
+                        nullable: true,
+                        display_width: ColumnWidth::Default,
+                    }));
                 }
                 if let Some(window) = &self.window {
                     if self.distinct || !self.order.is_empty() {
@@ -224,6 +280,9 @@ impl<'sql> CallInput<'sql> {
                 }))))
             }
             BoundCall::Window(function, arguments) => {
+                if filter.is_some() {
+                    return Err(sql_error::unsupported());
+                }
                 let Some(window) = &self.window else {
                     return Err(wrong_kind(format!(
                         "window function {} requires an OVER clause",
