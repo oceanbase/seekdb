@@ -781,27 +781,42 @@ pub enum PhysicalNode<T, I> {
 }
 
 impl<T, I> PhysicalNode<T, I> {
-    /// A comparison with a literal can be tested before opening a
-    /// correlated scan if its input slot belongs to the outer row.
-    pub fn comparison_slot(&self) -> Option<InputSlot> {
+    fn scan_comparison(&self) -> Option<(&PhysicalExpr, &PhysicalExpr, usize)> {
         use scalar::PhysicalExprKind as Kind;
         use sql_types::postgres::routines::Volatility;
         let Self::Filter { input, predicates } = self else { return None };
         let Self::BindOuter { input } = input.as_ref() else { return None };
         if !matches!(input.as_ref(), Self::Scan { .. }) { return None; }
-        let [test] = predicates.as_slice() else { return None };
-        let (a,b) = match test.kind() {
+        let (a, b) = match predicates.first()?.kind() {
             Kind::Call { arguments, function, volatility: Volatility::Immutable, .. }
                 if function.row_function().is_none() && function.is_comparison() && arguments.len() == 2 =>
                 (&arguments[0], &arguments[1]),
             Kind::NativeCompare(_, _, a, b) => (a,b),
             _ => return None,
         };
+        Some((a, b, predicates.len()))
+    }
+
+    /// A comparison with a literal can be tested before opening a
+    /// correlated scan if its input slot belongs to the outer row.
+    pub fn comparison_slot(&self) -> Option<InputSlot> {
+        use scalar::PhysicalExprKind as Kind;
+        let (a, b, 1) = self.scan_comparison()? else { return None };
         match (a.kind(), b.kind()) {
             (Kind::Constant(_), _) => b.input_slot(),
             (_, Kind::Constant(_)) => a.input_slot(),
             _ => None,
         }
+    }
+
+    /// A leading immutable comparison of two parameters is fixed for
+    /// this invocation, even when a second predicate needs scan columns.
+    pub fn parameter_comparison(&self) -> Option<InputSlot> {
+        let (a, b, count) = self.scan_comparison()?;
+        if count < 2 || !a.result_type().is_signed_integer() || !b.result_type().is_signed_integer() {
+            return None;
+        }
+        Some(InputSlot(a.input_slot()?.0.max(b.input_slot()?.0)))
     }
 
     /// An outer tuple is fixed for the lifetime of the inner scan. Test

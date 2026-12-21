@@ -303,6 +303,7 @@ pub(super) enum Terms {
     SortedGroup(joins::grouped::Sorted),
     ReverseProbe(joins::derived_probe::Reverse),
     ForeignJoin(joins::foreign_join::Labels),
+    ScalarGateJoin(joins::scalar_gate::Labels),
     ScopeJoin(joins::scope::Labels),
     MergeKeyJoin(joins::merge_key::Labels),
     RestrictedJoin(joins::restricted::Labels),
@@ -498,6 +499,9 @@ impl Terms {
             }
             if let Some(labels) = joins::foreign_join::Labels::capture(resolver, q) {
                 return Some(Self::ForeignJoin(labels));
+            }
+            if let Some(labels) = joins::scalar_gate::Labels::capture(resolver, q) {
+                return Some(Self::ScalarGateJoin(labels));
             }
             if let Some(labels) = joins::scope::Labels::capture(resolver, q) {
                 return Some(Self::ScopeJoin(labels));
@@ -1172,6 +1176,7 @@ impl Terms {
             Self::SortedGroup(labels) => return labels.render(access, node),
             Self::ReverseProbe(labels) => return labels.render(access, node),
             Self::ForeignJoin(labels) => return labels.render(access, node),
+            Self::ScalarGateJoin(labels) => return labels.render(access, node),
             Self::ScopeJoin(labels) => return labels.render(access, node),
             Self::MergeKeyJoin(labels) => return labels.render(access, node),
             Self::RestrictedJoin(labels) => return labels.render(access, node),

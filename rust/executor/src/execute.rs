@@ -1188,6 +1188,17 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::MemoryLimit>>(
                     }
                 }
             }
+            let mut predicates = predicates.as_slice();
+            if let (Some(row), Some(last)) = (eval.outer, node.parameter_comparison()) {
+                if last.0 < row.len() {
+                    check()?;
+                    let value = predicates[0].evaluate_with_values(row, params, eval)?;
+                    if value.truth().map_err(scalar::Error::from)? != scalar::Truth::True {
+                        return run(&mut |_| Ok(None));
+                    }
+                    predicates = &predicates[1..];
+                }
+            }
             let predicates = scalar::bind_filter_constants(predicates, params, eval)?;
             open(&mut |child| {
                 run(&mut |max| {

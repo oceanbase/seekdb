@@ -22,6 +22,7 @@ use sql_types::postgres::routines::Volatility;
 
 mod optional;
 mod partial;
+mod scalar;
 
 fn base<'a, 's>(e: &'a RangeTableEntry<'s>) -> Option<&'a RelationRef<'s>> {
     let RangeTableEntry::Table(t) = e else {
@@ -40,6 +41,10 @@ fn simple(q: &Query<'_>) -> bool {
 }
 
 fn simple_body(q: &Query<'_>) -> bool {
+    simple_shape(q) && q.projection.iter().all(|p| output(&p.expression))
+}
+
+fn simple_shape(q: &Query<'_>) -> bool {
     // Only identical row marks can be represented by one surviving
     // scan. Keep partial lock lists and locks in nested scopes intact.
     let common_lock = q.lock.is_some()
@@ -64,7 +69,6 @@ fn simple_body(q: &Query<'_>) -> bool {
         && q.named_window_columns.is_empty()
         && q.order.is_empty()
         && !q.options.distinct
-        && q.projection.iter().all(|p| output(&p.expression))
 }
 
 fn output(e: &Expr) -> bool {
@@ -357,6 +361,7 @@ pub(super) fn merge<'s>(
         }
         return Ok(());
     }
+    scalar::reduce(r, q, discarded)?;
     optional::reduce(r, q, discarded)?;
     reduce_inner_branch(r, q, discarded)?;
     let count = q.relations.len() + q.subqueries.len();

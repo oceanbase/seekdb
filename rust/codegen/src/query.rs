@@ -2463,6 +2463,17 @@ fn generate_input<'sql, C: PlanCatalog>(
                         *strategy = executor::plan::ExistsStrategy::HashOuter;
                     }
                 }
+                // A rejected driver key must not invoke a scalar sublink.
+                if parents.is_empty() && unlocked && slots.len() == 1
+                    && matches!(root, PhysicalNode::Scan { .. })
+                    && matches!(plans.as_slice(), [p] if matches!(p.kind,executor::plan::ProbeKind::Scalar) && !p.independent)
+                    && !filters.is_empty() && filters.iter().all(|p| matches!(p,query::Predicate::NullTest {
+                        operand: query::Expr::Column(query::ColumnRef::Column(v)), negated: true
+                    } if v.relation.0 == 0))
+                {
+                    let predicates = filters.drain(..).map(|p| lower.predicate(&p)).collect::<Result<_, _>>()?;
+                    root = PhysicalNode::Filter { input: Box::new(root), predicates };
+                }
                 let apply = |input, probes| PhysicalNode::ScalarApply { outer: Box::new(input), probes };
                 let nested = if parents.is_empty() && semi == Some(0) && filters.len() == 1 && unlocked
                     && matches!(root, PhysicalNode::Scan { .. }) && catalog.join_methods().nested_loop
