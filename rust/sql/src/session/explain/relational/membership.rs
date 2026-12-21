@@ -167,6 +167,28 @@ impl Labels {
         }
         let [left, right] = &self.sides;
         match node {
+            Node::Join {
+                outer, inner: Inner::Query(plan),
+                method: JoinMethod::HashPairs { keys, build_left: false, .. }, condition,
+            } if condition.output == JoinOutput::Matches && keys.len() == 1 => {
+                let Node::Filter { input, predicates } = outer.as_ref() else { return None };
+                let Node::Aggregate { input: build, keys, hashed: true, .. } = &plan.root else { return None };
+                let [x, y] = self.keys[0].as_slice() else { return None };
+                let [a, b] = self.keys[1].as_slice() else { return None };
+                if a != b || keys.len() != 1 || predicates.len() != 1 { return None; }
+                let key = format!("{}.{a}", quote(right.alias.clone()));
+                self.filters[0].push(format!("({x} = {y})"));
+                Some(vec![
+                    "Hash Join".into(),
+                    format!("  Hash Cond: ({}.{x} = {key})", quote(left.alias.clone())),
+                    format!("  ->  {}", left.path(access, input, false)?),
+                    format!("        Filter: {}", and(&self.filters[0])),
+                    "  ->  Hash".into(),
+                    "        ->  HashAggregate".into(),
+                    format!("              Group Key: {key}"),
+                    format!("              ->  {}", right.path(access, build, false)?),
+                ])
+            }
             Node::SubqueryFilter {
                 outer, inner: Inner::Table(rhs), predicates,
                 test: SubqueryTest::Quantified { text: None, membership: None, any, .. },

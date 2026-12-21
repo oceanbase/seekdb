@@ -1740,6 +1740,15 @@ fn generate_input<'sql, C: PlanCatalog>(
                 }
             }
             if allow_semi && matches!(inner.source, Inner::Table(_)) && matches!(outer, PhysicalNode::Scan { .. }) {
+                if predicates.is_empty() && catalog.hash_aggregation_enabled() && !first_row {
+                    if let Some((keys, predicate)) = correlated_semi::Keys::repeated(&test, &slots[0]) {
+                        let filtered = PhysicalNode::Filter { input: Box::new(outer), predicates: vec![predicate] };
+                        let root = keys.join(filtered, &slots[0], inner)?;
+                        let mut plan = lower::project_query(spec, lowering, root, limit)?;
+                        plan.parameter_types.extend(parameters);
+                        return Ok((plan, ColumnOrigins::Relations(origins)));
+                    }
+                }
                 if let Some(keys) = correlated_semi::Keys::filter(&test, &predicates) {
                     let root = keys.join(outer, &slots[0], inner)?;
                     let mut plan = lower::project_query(spec, lowering, root, limit)?;

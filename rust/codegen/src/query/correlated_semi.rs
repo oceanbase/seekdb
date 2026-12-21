@@ -88,6 +88,50 @@ impl Keys {
         Some(Self(pairs))
     }
 
+    /// In a positive WHERE test, (x,y) IN (SELECT k,k ...) implies
+    /// x = y. Filter those rows first and group the build key only once.
+    pub(super) fn repeated(
+        test: &SubqueryTest,
+        slots: &[u64],
+    ) -> Option<(Self, std::sync::Arc<PhysicalExpr>)> {
+        let SubqueryTest::Quantified {
+            left: Expr::Row(lhs),
+            right: Expr::Row(rhs),
+            operator,
+            any: true,
+        } = test
+        else {
+            return None;
+        };
+        if access::key_comparison(*operator) != Some(Comparison::Eq) {
+            return None;
+        }
+        let columns = |fields: &[Expr]| {
+            let [Expr::Column(ColumnRef::Column(x)), Expr::Column(ColumnRef::Column(y))] = fields
+            else {
+                return None;
+            };
+            Some((key(x, RelationIndex(0))?, key(y, RelationIndex(0))?))
+        };
+        let (a, b) = columns(rhs)?;
+        let (x, y) = columns(lhs)?;
+        if a != b || x == y {
+            return None;
+        }
+        let input = |id| {
+            Some(PhysicalExpr::input(
+                slot(slots, id).ok()?,
+                Oid::INT4.sql_type(),
+            ))
+        };
+        let restriction = PhysicalExpr::try_new(
+            PhysicalExprKind::NativeCompare(Comparison::Eq, None, input(x)?, input(y)?),
+            Oid::BOOL.sql_type(),
+        )
+        .ok()?;
+        Some((Self(vec![(x, a)]), restriction))
+    }
+
     pub(super) fn filter(test: &SubqueryTest, filters: &[Predicate]) -> Option<Self> {
         let SubqueryTest::Quantified {
             left,

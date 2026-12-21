@@ -1,0 +1,13 @@
+--disable_query_log
+BEGIN;
+CREATE TEMP TABLE rb_probe(id int,x int,y int);
+CREATE TEMP TABLE rb_keys(id int,k int);
+INSERT INTO rb_probe VALUES (1,4,4),(2,4,4),(3,4,5),(4,5,5),(5,NULL,4),(6,NULL,NULL),(7,7,7);
+INSERT INTO rb_keys VALUES (10,4),(11,4),(12,5),(13,NULL);
+SELECT id FROM rb_probe WHERE (x,y) IN (SELECT k,k FROM rb_keys) ORDER BY id;
+SELECT id FROM rb_probe WHERE (y,x) IN (SELECT k,k FROM rb_keys) AND id>1 ORDER BY id;
+SELECT id FROM rb_probe WHERE (x,y) NOT IN (SELECT k,k FROM rb_keys) ORDER BY id;
+SELECT id, (x,y) IN (SELECT k,k FROM rb_keys) FROM rb_probe ORDER BY id;
+DELETE FROM rb_keys;
+SELECT count(*) FROM rb_probe WHERE (x,y) IN (SELECT k,k FROM rb_keys);
+ROLLBACK;
