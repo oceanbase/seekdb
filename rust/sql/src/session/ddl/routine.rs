@@ -155,14 +155,14 @@ impl Session {
                 if param.default.is_some() {
                     return Err(invalid("only input parameters can have default values").into());
                 }
-                signature_type(resolver, param.ty)?.oid()
+                signature_type(resolver, param.ty)?
             } else {
                 if variadic {
                     return Err(invalid("VARIADIC parameter must be the last input parameter").into());
                 }
-                let ty = inputs.next().ok_or_else(sql_error::invalid_row)?.oid();
+                let ty = inputs.next().ok_or_else(sql_error::invalid_row)?.clone();
                 variadic = param.mode == 'v';
-                if variadic && ty.array_element().is_none() {
+                if variadic && ty.oid().array_element().is_none() {
                     return Err(invalid("VARIADIC parameter must be an array").into());
                 }
                 ty
@@ -172,21 +172,21 @@ impl Session {
                     return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
                         format!(r#"parameter name "{arg}" used more than once"#)).into());
                 }
-                outputs.push((arg.clone(), ty.as_builtin().ok_or_else(sql_error::unsupported)?));
+                outputs.push((arg.clone(), ty.clone()));
             }
-            parameters.push((param.mode, arg, ty));
+            parameters.push((param.mode, arg, ty.oid()));
         }
         let omitted = body.result.kind() == parser::NodeKind::Missing;
         let declared = if omitted { None } else { crate::ddl::declared_type_oid(resolver, body.result)? };
         let result = if !outputs.is_empty() {
-            let inferred = if outputs.len() == 1 { outputs[0].1 } else { Oid::RECORD };
+            let inferred = if outputs.len() == 1 { outputs[0].1.oid() } else { Oid::RECORD };
             if !omitted && declared != Some(inferred)
                 && (declared.is_some() || signature_type(resolver, body.result)?.oid() != inferred) {
                 return Err(Diagnostic::error(SqlState::INVALID_FUNCTION_DEFINITION,
                     format!("function result type must be {} because of OUT parameters",
                         resolver.format_type(inferred, None)?)).into());
             }
-            inferred.sql_type()
+            if outputs.len() == 1 { outputs[0].1.clone() } else { Oid::RECORD.sql_type() }
         } else if omitted {
             return Err(invalid("function result type must be specified").into());
         } else if declared == Some(Oid::VOID) && plpgsql && !body.returns_set {
@@ -319,7 +319,10 @@ impl Session {
             let parsed = crate::session::parse(body.source, self.compile_settings())?;
             query.definition(self, &parsed, body.standard)?
         } else if block {
-            query::FunctionBody::Block { result: result.oid(), outputs }
+            query::FunctionBody::Block {
+                result: result.oid(),
+                outputs: outputs.into_iter().map(|(name, ty)| (name, ty.oid())).collect(),
+            }
         } else if plpgsql && scalar.is_none() {
             if result.builtin().is_some() { return Err(sql_error::unsupported()); }
             let program = parser::record_body(
@@ -369,7 +372,7 @@ impl Session {
                 self.compile_settings(),
             )
             .map_err(|_| sql_error::syntax())?;
-            let expression_only = plpgsql || (result.builtin().is_none() && !result.is_composite());
+            let expression_only = plpgsql;
             let rewritten;
             let expr = match parsed.sql_function_body() {
                 Some((expr, _)) if !expression_only && expr.contains_subquery() => None,

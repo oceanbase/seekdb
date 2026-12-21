@@ -69,7 +69,7 @@ pub struct SqlFunction {
     pub namespace: Oid,
     pub names: Vec<String>,
     pub variadic: Option<Oid>,
-    pub outputs: Vec<(String, Oid)>,
+    pub outputs: Vec<(String, SqlType)>,
     pub composite: Option<Vec<(String, SqlType)>>,
     pub defaults: Vec<crate::Expr>,
     pub result: sql_types::SqlType,
@@ -92,12 +92,10 @@ pub enum FunctionBody {
 }
 
 impl FunctionBody {
-    pub fn sql_type(&self) -> Option<sql_types::SqlType> {
+    pub fn result_oid(&self) -> Option<Oid> {
         match self {
-            Self::Expression(expr) => expr.try_return_type().cloned(),
-            Self::Query { result, .. } => result.as_builtin().map(Oid::sql_type)
-                .or_else(|| SqlType::composite(*result)),
-            Self::Block { result, .. } => result.as_builtin().map(Oid::sql_type),
+            Self::Expression(expr) => expr.try_return_type().map(SqlType::oid),
+            Self::Query { result, .. } | Self::Block { result, .. } => Some(*result),
         }
     }
 }
@@ -168,16 +166,16 @@ impl crate::Expr {
                 return fields.iter().map(|(name, ty)| (name.as_str(), ty.clone())).collect();
             }
         }
-        self.output_fields().into_iter().map(|(name, oid)| (name, oid.sql_type())).collect()
+        self.output_fields()
     }
 
-    pub fn output_fields(&self) -> Vec<(&str, Oid)> {
+    pub fn output_fields(&self) -> Vec<(&str, SqlType)> {
         if let Self::Call { function, sql, .. } = self {
             if let Some(Implementation::Session(f)) = function.implementation() {
-                return f.output_fields().to_vec();
+                return f.output_fields().iter().map(|(name, oid)| (*name, oid.sql_type())).collect();
             }
             if let Some(def) = sql {
-                return def.outputs.iter().map(|(name, ty)| (name.as_str(), *ty)).collect();
+                return def.outputs.iter().map(|(name, ty)| (name.as_str(), ty.clone())).collect();
             }
         }
         Vec::new()

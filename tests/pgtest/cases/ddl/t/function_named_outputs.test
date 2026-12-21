@@ -1,0 +1,48 @@
+--disable_query_log
+CREATE TYPE mood AS ENUM ('open','closed');
+CREATE TYPE ticket AS (n int, f varchar(5));
+CREATE FUNCTION eo(OUT m mood) LANGUAGE sql AS $$SELECT 'open'::mood$$;
+CREATE FUNCTION ei(INOUT x mood) LANGUAGE sql AS $$SELECT x$$;
+CREATE FUNCTION et() RETURNS TABLE (m mood) LANGUAGE sql AS $$SELECT 'closed'::mood$$;
+SELECT eo(), ei('open');
+SELECT * FROM et();
+CREATE FUNCTION co(OUT t ticket) LANGUAGE sql AS $$SELECT ROW(1,'blue')::ticket$$;
+CREATE FUNCTION ci(INOUT t ticket) LANGUAGE sql AS $$SELECT t$$;
+CREATE FUNCTION ct() RETURNS TABLE(t ticket) LANGUAGE sql AS $$SELECT ROW(1,'blue')::ticket$$;
+CREATE FUNCTION mixed() RETURNS TABLE(m mood, t ticket) LANGUAGE sql AS $$SELECT 'closed'::mood, ROW(2,'green')::ticket$$;
+SELECT co(), ci(ROW(3,'red')::ticket);
+SELECT * FROM co();
+SELECT * FROM ct();
+SELECT * FROM mixed();
+SELECT proname,proargmodes,prorettype::regtype FROM pg_proc WHERE proname IN ('eo','ei','et','co','ci','ct','mixed') ORDER BY 1;
+--error 42809
+CREATE OR REPLACE FUNCTION pg_catalog.sum(int) RETURNS bigint LANGUAGE sql AS $$SELECT 1::bigint$$;
+SELECT sum(i) AS unchanged FROM generate_series(1,3) t(i);
+--error 42P13
+CREATE OR REPLACE FUNCTION mixed() RETURNS TABLE(m mood, t int) LANGUAGE sql AS $$SELECT 'open'::mood,1$$;
+SELECT * FROM mixed();
+DROP FUNCTION eo();
+DROP FUNCTION ei(mood);
+DROP FUNCTION et();
+DROP FUNCTION co();
+DROP FUNCTION ci(ticket);
+DROP FUNCTION ct();
+--error 2BP01
+DROP TYPE mood;
+--error 2BP01
+DROP TYPE ticket;
+DROP FUNCTION mixed();
+DROP TYPE mood;
+DROP TYPE ticket;
+CREATE TYPE cup AS (discard int, code varchar(5) COLLATE "C", v int);
+ALTER TYPE cup DROP ATTRIBUTE discard;
+--delimiter //
+CREATE FUNCTION cups() RETURNS TABLE(c cup) LANGUAGE sql BEGIN ATOMIC SELECT ROW('green',3)::cup; END//
+--delimiter ;
+SELECT * FROM cups();
+CREATE VIEW size_info AS SELECT code,v FROM cups();
+SELECT attname, atttypmod, attcollation FROM pg_attribute WHERE attrelid='size_info'::regclass AND attnum>0 ORDER BY attnum;
+SELECT * FROM size_info;
+DROP VIEW size_info;
+DROP FUNCTION cups();
+DROP TYPE cup;

@@ -251,7 +251,7 @@ impl<'a> Lowering<'a> {
                 // Only the set arguments of this call determine its level.
                 let siblings = std::mem::take(&mut sets.height);
                 let function = self.function_scan(expression)?;
-                let fields = expression.output_fields().iter().map(|(_, ty)| ty.sql_type()).collect();
+                let fields = expression.output_fields().into_iter().map(|(_, ty)| ty).collect();
                 let sets = self.projected_sets.as_mut().ok_or(LoweringError::Unsupported)?;
                 let offset = self.inputs.iter().map(|ids| ids.len()).sum::<usize>() + self.scalar_count;
                 let slot = scalar::InputSlot(offset + sets.slots);

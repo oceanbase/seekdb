@@ -142,6 +142,7 @@ impl Resolver<'_, '_> {
         let (function, mut refs, defaults) = self.function_program(&p)?;
         refs.merge(defaults);
         refs.row_types.extend(function.args.iter().chain([&function.result])
+            .chain(function.outputs.iter().map(|(_, ty)| ty))
             .filter(|ty| ty.oid() >= Oid(crate::FIRST)).map(|ty| ty.oid()));
         Ok((function, refs))
     }
@@ -173,14 +174,24 @@ impl Resolver<'_, '_> {
             }
         }
         let variadic = (p.provariadic != Oid::INVALID).then_some(p.provariadic);
-        let args = types.into_iter()
-            .map(|oid| {
-                if let Some(ty) = Oid::as_builtin(oid) { return Ok(ty.sql_type()); }
-                let ty = self.reader.require::<TypeDefinition>(oid)?;
-                if ty.typtype != "c" { return Err(Error::InvalidCatalog); }
-                Ok(SqlType::composite(oid).ok_or(Error::InvalidCatalog)?)
-            })
+        let signature_type = |oid: Oid| {
+            if oid.is_builtin() {
+                return Ok(oid.sql_type());
+            }
+            let ty = self.resolve_type(oid, -1, Oid::INVALID)?;
+            if !ty.is_composite() && !ty.is_named_enum() {
+                return Err(Error::InvalidCatalog);
+            }
+            Ok(ty)
+        };
+        let args = types.into_iter().map(signature_type).collect::<Result<Vec<_>>>()?;
+        let outputs = outputs.into_iter().map(|(name, oid)| Ok((name, signature_type(oid)?)))
             .collect::<Result<Vec<_>>>()?;
+        if (outputs.len() == 1 && outputs[0].1.oid() != p.prorettype)
+            || (outputs.len() > 1 && p.prorettype != Oid::RECORD)
+        {
+            return Err(Error::InvalidCatalog);
+        }
         let (defaults, default_refs) = self.parameter_defaults(p)?;
         if !SqlFunction::valid_defaults(&args, &defaults) {
             return Err(Error::InvalidCatalog);
@@ -196,11 +207,11 @@ impl Resolver<'_, '_> {
             || matches!(&body, query::FunctionBody::Query { stored, .. }
                 if p.prolang != Proc::SQL || stored.is_some() != p.prosqlbody.is_some())
             || args.len() as i64 != p.pronargs
-            || body.sql_type().is_none_or(|ty| ty.oid() != p.prorettype)
+            || body.result_oid() != Some(p.prorettype)
         {
             return Err(Error::InvalidCatalog);
         }
-        let result = body.sql_type().ok_or(Error::InvalidCatalog)?;
+        let result = signature_type(p.prorettype)?;
         let composite = result.is_composite().then(|| self.composite_fields(result.oid())).transpose()?;
         Ok((Arc::new(SqlFunction {
             composite, notices, defaults, atomic, names, outputs, variadic, name: p.proname.clone(), namespace: p.pronamespace,

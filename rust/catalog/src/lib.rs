@@ -107,6 +107,8 @@ pub enum Error {
     InvalidCast(&'static str),
     #[error("cannot change {0} of existing function")]
     InvalidFunctionReplacement(&'static str),
+    #[error("cannot change routine kind")]
+    RoutineKindChange,
     #[error("cannot remove parameter defaults from existing function")]
     RemoveFunctionDefaults,
     #[error(r#"trigger "{0}" for relation "{1}" already exists"#)]

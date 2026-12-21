@@ -891,7 +891,9 @@ pub(crate) fn signature_type(resolver: catalog::Resolver<'_, '_>, node: &parser:
         if t.pseudo() || t != ty.oid() { return Err(sql_error::unsupported()); }
         return Ok(t.sql_type());
     }
-    resolver.composite_fields(ty.oid())?;
+    if !ty.is_named_enum() {
+        resolver.composite_fields(ty.oid())?;
+    }
     Ok(ty)
 }
 

@@ -1,0 +1,31 @@
+eo	ei
+open	open
+m
+closed
+co	ci
+(1,blue)	(3,red)
+n	f
+1	blue
+n	f
+1	blue
+m	t
+closed	(2,green)
+proname	proargmodes	prorettype
+ci	{b}	ticket
+co	{o}	ticket
+ct	{t}	ticket
+ei	{b}	mood
+eo	{o}	mood
+et	{t}	mood
+mixed	{t,t}	record
+unchanged
+6
+m	t
+closed	(2,green)
+code	v
+green	3
+attname	atttypmod	attcollation
+code	9	950
+v	-1	0
+code	v
+green	3

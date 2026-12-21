@@ -23,7 +23,7 @@ use crate::{
     session::{parse, Access, ReadPlan},
     TableReference,
 };
-use catalog::{Oid, Resolver};
+use catalog::Resolver;
 use sql_error::{Diagnostic, SqlState};
 use sql_types::SqlType;
 
@@ -32,7 +32,7 @@ pub(super) struct RoutineQuery<'a> {
     pub names: &'a [String],
     pub types: &'a [SqlType],
     pub result: &'a SqlType,
-    pub outputs: &'a [(String, Oid)],
+    pub outputs: &'a [(String, SqlType)],
 }
 
 impl RoutineQuery<'_> {
@@ -162,7 +162,7 @@ impl RoutineQuery<'_> {
         }
         let expected = |i: usize| match &fields {
             Some(fields) => fields[i].1.clone(),
-            None => self.outputs.get(i).map_or_else(|| self.result.without_typmod(), |(_, ty)| ty.sql_type()),
+            None => self.outputs.get(i).map_or_else(|| self.result.without_typmod(), |(_, ty)| ty.clone()),
         };
         let mut columns = Vec::with_capacity(width);
         let mut changed = false;

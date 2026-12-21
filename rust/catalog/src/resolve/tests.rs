@@ -44,7 +44,7 @@ fn loading_sql_functions_cross_checks_parameter_arrays() -> error::Result<()> {
     let function = resolver.load_function(valid.clone())?;
     assert_eq!(function.args, args);
     assert_eq!(function.names, ["a", "b"]);
-    assert_eq!(function.outputs, [("x".into(), Oid::INT4), ("b".into(), Oid::INT4)]);
+    assert_eq!(function.outputs, [("x".into(), Oid::INT4.sql_type()), ("b".into(), Oid::INT4.sql_type())]);
     for damaged in [
         Proc { pronargs: 3, ..valid.clone() },
         Proc { proargtypes: "23 20".into(), ..valid.clone() },

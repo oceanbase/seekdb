@@ -261,7 +261,7 @@ impl Session {
             let mut rows = self.execute_routine_query(access, control, plan, args, false)?;
             let Some(mut row) = rows.next() else { return Ok(ScalarValue::NULL) };
             if row.len() == 1 { return Ok(row.remove(0)); }
-            let types = def.outputs.iter().map(|(_, ty)| ty.sql_type()).collect::<Vec<_>>();
+            let types = def.outputs.iter().map(|(_, ty)| ty.clone()).collect::<Vec<_>>();
             return Ok(scalar::record::construct(row, &types)?);
         }
         let owner = access.owner.ok_or_else(sql_error::unsupported)?;

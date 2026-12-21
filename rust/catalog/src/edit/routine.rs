@@ -15,7 +15,7 @@
 use super::*;
 use crate::DependencyEdge;
 use catalog_storage::ObjectLockMode;
-use sql_types::{postgres::routines::Volatility, SqlType};
+use sql_types::{postgres::routines::{ProcedureKind, Volatility}, SqlType};
 
 pub struct FunctionDefinition {
     pub replace: bool,
@@ -38,10 +38,21 @@ impl CatalogEdit<'_> {
     pub fn stage_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<RecordIndexes, Error> {
         check_name(name.table)?;
         let w = self.writer();
-        let ns = self.creation_namespace(w.read, name.schema)?;
         let signature = signature_vector(&def.args);
-        let key = procedure_key(name.table, &signature, ns.oid);
-        let previous = w.read.lookup::<Proc>(Oid(2691), &key)?;
+        let namespace = w.read.namespace(name.schema)?.ok_or(Error::SchemaNotFound)?;
+        let key = procedure_key(name.table, &signature, namespace);
+        let previous = w.read.lookup::<Proc>(Proc::SIGNATURE_INDEX, &key)?;
+        // Seeded aggregates and window functions live in a protected schema.
+        // Diagnose a kind conflict for the owner before rejecting any edit.
+        if let Some(old) = &previous {
+            if def.replace && old.prokind != ProcedureKind::Function {
+                if !w.read.role_privilege(self.actor, old.proowner, "USAGE")? {
+                    return Err(Error::NotOwner("function", old.proname.clone()));
+                }
+                return Err(Error::RoutineKindChange);
+            }
+        }
+        let ns = self.creation_namespace(w.read, name.schema)?;
         if let Some(old) = &previous {
             if !def.replace {
                 return Err(Error::FunctionExists(name.table.into()));
@@ -65,10 +76,7 @@ impl CatalogEdit<'_> {
             || matches!(&def.body, query::FunctionBody::Query { stored, .. }
                 if def.plpgsql || stored.is_some() != def.standard)
             || (def.standard && def.plpgsql) || (def.atomic && !def.standard)
-            || def
-                .body
-                .sql_type()
-                .is_none_or(|ty| ty.oid() != def.result.oid())
+            || def.body.result_oid() != Some(def.result.oid())
         {
             return Err(Error::UnsupportedConstraint);
         }
@@ -95,8 +103,8 @@ impl CatalogEdit<'_> {
         } else {
             (def.source, None, body)
         };
-        refs.row_types.extend(def.args.iter().chain([&def.result])
-            .filter(|ty| ty.oid() >= Oid(FIRST)).map(|ty| ty.oid()));
+        refs.row_types.extend(def.parameters.iter().map(|(_, _, oid)| *oid)
+            .chain([def.result.oid()]).filter(|oid| *oid >= Oid(FIRST)));
         self.lock_references(&refs)?;
         let oid = match &previous {
             Some(old) => old.oid,
@@ -125,7 +133,7 @@ impl CatalogEdit<'_> {
             proisstrict: def.strict.into(),
             proretset: def.returns_set.into(),
             provolatile: def.volatility,
-            prokind: sql_types::postgres::routines::ProcedureKind::Function,
+            prokind: ProcedureKind::Function,
             prosrc, prosqlbody, pronargdefaults, proargdefaults,
             _body: body,
         };
