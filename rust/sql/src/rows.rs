@@ -28,7 +28,7 @@ mod scan;
 pub(crate) mod commands;
 pub(crate) use scan::{append_system_columns, command_word, heap_tid};
 mod tuple;
-pub(crate) use tuple::{signed_bound, text_equality, regex_probe, bitmap_probe, jsonb_probe, trigram_probe};
+pub(crate) use tuple::{array_range, signed_bound, text_equality, regex_probe, bitmap_probe, jsonb_probe, trigram_probe};
 pub(crate) mod write;
 mod views;
 pub(crate) use views::{bind_view_action, JoinedView, UpdateAction};
@@ -909,6 +909,11 @@ impl ReadCatalog for &Access<'_> {
             }
         }
         Ok(None)
+    }
+
+    fn partial_join_index(&self, table: &BindingId, key: u64, filters: &[query::Predicate])
+        -> error::Result<Option<(Oid, executor::plan::IndexSearch)>> {
+        tuple::partial_join(self, table, key, filters)
     }
 
     fn positive_key_index(&self, table: &BindingId, slot: usize) -> error::Result<Option<Oid>> {

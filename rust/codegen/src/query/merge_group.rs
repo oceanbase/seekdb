@@ -246,3 +246,87 @@ pub(super) fn ordered_sets<T, I>(
     spec.input_order.push(0);
     Some(())
 }
+
+/// A partial index can supply a merge key only when its own input
+/// restrictions imply the predicate. Keep all ON clauses for recheck.
+pub(super) fn partial<C: PlanCatalog>(
+    catalog: &C,
+    root: &mut Node<C::Table, C::Index>,
+    slots: &[u64],
+    inner: &mut Input<C::Table, C::Index>,
+    conditions: &[Predicate],
+    filters: &mut Vec<Predicate>,
+) -> Result<Option<JoinMethod>, C::Error> {
+    let (
+        Node::Scan {
+            table: left,
+            access: lhs,
+        },
+        Inner::Table(right),
+    ) = (&mut *root, &inner.source)
+    else {
+        return Ok(None);
+    };
+    let mut local = [Vec::new(), Vec::new()];
+    for mut p in filters.iter().cloned() {
+        let mut side = None;
+        let mut valid = p.is_immutable();
+        p.substitute_columns(&mut |mut v, level| {
+            valid &= level == 0 && v.relation.0 < 2 && side.is_none_or(|s| s == v.relation.0);
+            side = Some(v.relation.0);
+            v.relation = RelationIndex(0);
+            Some(Expr::Column(ColumnRef::Column(v)))
+        });
+        let Some(i) = side.filter(|_| valid) else {
+            return Ok(None);
+        };
+        local[i].push(p);
+    }
+    if local.iter().any(Vec::is_empty) {
+        return Ok(None);
+    }
+    for p in conditions {
+        let Some((var, b)) = access::join_equality(p, RelationIndex(1)) else {
+            continue;
+        };
+        let Some(a) = var.catalog_id() else { continue };
+        if var.relation.0 != 0 || var.column_type.sql_type.builtin() != Some(Oid::INT4) {
+            continue;
+        }
+        let (Some(l), Some(r)) = (
+            slots.iter().position(|id| *id == a.0),
+            inner.slots.iter().position(|id| *id == b),
+        ) else {
+            continue;
+        };
+        let Some((i, key)) = catalog.partial_join_index(left, a.0, &local[0])? else {
+            continue;
+        };
+        let Some((j, other)) = catalog.partial_join_index(right, b, &local[1])? else {
+            continue;
+        };
+        let mut fields = Vec::new();
+        inner.append_columns(&mut fields)?;
+        let plan = PhysicalPlan {
+            root: Node::OneRow,
+            output: RowLayout::new(fields),
+        };
+        let source = std::mem::replace(&mut inner.source, Inner::Query(Box::new(plan)));
+        let (Inner::Table(table), Inner::Query(plan)) = (source, &mut inner.source) else {
+            unreachable!()
+        };
+        plan.root = Node::Scan {
+            table,
+            access: ScanAccess::Secondary {
+                index: j,
+                key: other,
+            },
+        };
+        *lhs = ScanAccess::Secondary { index: i, key };
+        filters.clear();
+        return Ok(Some(JoinMethod::Merge {
+            keys: vec![(InputSlot(l), InputSlot(r))],
+        }));
+    }
+    Ok(None)
+}

@@ -906,3 +906,138 @@ pub(crate) fn jsonb_probe<'a>(
     }
     Ok(None)
 }
+
+/// Match a single int4 key against a constant ANY array. For a monotone
+/// comparison its extreme non-null element defines the exact WHERE range.
+pub(crate) fn array_range(test: &Predicate) -> Option<(u64, Comparison, Vec<i64>)> {
+    let Predicate::Truth(Expr::Call {
+        function, operands, ..
+    }) = test
+    else {
+        return None;
+    };
+    let [a, b] = operands.as_ref() else {
+        return None;
+    };
+    let (field, array, op) = match function {
+        Function::ArrayMember => (b, a, Comparison::Eq),
+        Function::ArrayComparison {
+            procedure,
+            all: false,
+        } => (
+            a,
+            b,
+            codegen::key_comparison(query::ComparisonOperator::Catalog(*procedure))?,
+        ),
+        _ => return None,
+    };
+    let Expr::Column(ColumnRef::Column(v)) = field else {
+        return None;
+    };
+    if v.column_type.sql_type.builtin() != Some(Oid::INT4) {
+        return None;
+    }
+    let Expr::Call {
+        function: Function::ArrayConstructor,
+        operands: values,
+        ..
+    } = array
+    else {
+        return None;
+    };
+    let values = values
+        .iter()
+        .map(|value| match value {
+            Expr::SignedInteger { value, .. } => i32::try_from(*value).ok().map(i64::from),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((v.catalog_id()?.0, op, values))
+}
+
+/// Both the partial predicate and any ordered bound are enforced by the
+/// scan. Decline the path if even one local condition would be lost.
+pub(super) fn partial_join(
+    access: &Access<'_>,
+    table: &BindingId,
+    key: u64,
+    filters: &[Predicate],
+) -> error::Result<Option<(Oid, executor::plan::IndexSearch)>> {
+    use executor::plan::{HeapFetch, IndexSearch};
+    use row_store::{IndexEncoding, KeyPart};
+    if table.is_virtual() || filters.is_empty() || filters.len() > 2 {
+        return Ok(None);
+    }
+    let relation = access.resolve(table)?;
+    if relation.has_descendants()
+        || relation.has_row_security()
+        || relation.is_partitioned()
+        || relation.codec().has_virtual_columns()
+    {
+        return Ok(None);
+    }
+    let resolver = access.resolver()?;
+    for index in relation.indexes().iter().filter(|i| i.partial) {
+        let target = relation.index_target(index.oid)?;
+        let signed = match (target.encoding, target.parts.as_slice()) {
+            (IndexEncoding::Signed, []) if target.column == key && !target.unique => true,
+            (IndexEncoding::Tuple, [KeyPart::Column(slot, order)])
+                if *order == Default::default()
+                    && relation
+                        .codec()
+                        .columns()
+                        .get(*slot)
+                        .is_some_and(|c| c.id == key) =>
+            {
+                false
+            }
+            _ => continue,
+        };
+        let Some(Expr::Predicate(required)) = resolver.index_predicate(index.oid)? else {
+            continue;
+        };
+        let Some(pos) = filters.iter().position(|p| p == &*required) else {
+            continue;
+        };
+        let mut search = TupleSearch {
+            bound: Vec::new(),
+            heap: Some(HeapFetch::Ordered),
+            comparison: Comparison::Eq,
+            bitmap: false,
+        };
+        if filters.len() == 2 {
+            let Some((column, op, values)) = array_range(&filters[1 - pos]) else {
+                continue;
+            };
+            if column != key || values.is_empty() {
+                continue;
+            }
+            let extreme = match op {
+                Comparison::Eq if values.len() == 1 => values[0],
+                Comparison::Ge => *values.iter().min().unwrap(),
+                Comparison::Le => *values.iter().max().unwrap(),
+                _ => continue,
+            };
+            let value = ScalarValue::bigint(extreme);
+            if signed {
+                let key = match op {
+                    Comparison::Eq => IndexSearch::Point(value),
+                    Comparison::Ge => IndexSearch::SignedRange {
+                        lower: extreme,
+                        upper: i64::MAX,
+                    },
+                    Comparison::Le => IndexSearch::SignedRange {
+                        lower: i64::MIN,
+                        upper: extreme,
+                    },
+                    _ => unreachable!(),
+                };
+                return Ok(Some((index.oid, key)));
+            }
+            search.bound.push(value);
+            search.comparison = op;
+        }
+        return Ok(Some((index.oid, IndexSearch::Tuple(search))));
+    }
+    Ok(None)
+}

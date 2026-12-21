@@ -178,6 +178,8 @@ pub trait PlanCatalog {
         -> Result<Option<(Self::Index, Vec<sql_types::SqlType>)>, Self::Error> { Ok(None) }
     /// Integer key scan for a positive test where an absent key and
     /// UNKNOWN have identical effects. NULL entries need not be present.
+    fn partial_join_index(&self, _table: &Self::Table, _key: u64, _filters: &[query::Predicate])
+        -> Result<Option<(Self::Index, executor::plan::IndexSearch)>, Self::Error> { Ok(None) }
     fn positive_key_index(&self, _table: &Self::Table, _slot: usize)
         -> Result<Option<Self::Index>, Self::Error> { Ok(None) }
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
@@ -1020,6 +1022,13 @@ fn join_tree<C: PlanCatalog>(
         if let Some(path) = &inherited {
             lateral |= path.apply(catalog, &slots, &mut inner)?;
         }
+        let methods = catalog.join_methods();
+        let ordered = if binary && !first_row && kind == query::JoinKind::Inner
+            && !lateral && parents.is_empty() && on_probes.is_empty() && early.is_empty()
+            && methods.merge && !methods.hash && !methods.nested_loop && catalog.index_scans_enabled()
+            && !filters.is_empty() {
+            merge_group::partial(catalog, &mut root, &slots[0], &mut inner, &conditions, filters)?
+        } else { None };
         let mut probe = None;
         let mut index_probe = None;
         // A WHERE equality can constrain the inner side of an inner join.
@@ -1028,7 +1037,6 @@ fn join_tree<C: PlanCatalog>(
         let candidates = conditions.iter().chain(filters.iter().filter(|_| !anti && !preserve_left && !nullable_prefix))
             .filter(|_| left_nulls.is_none());
         use executor::plan::JoinMethod;
-        let methods = catalog.join_methods();
         let unmatched_key = if binary && kind == query::JoinKind::Left
             && !lateral && on_probes.is_empty() && parents.is_empty() && !first_row
             && methods.hash && (subtree.is_some() || matches!(inner.source, Inner::Table(_))) {
@@ -1042,7 +1050,7 @@ fn join_tree<C: PlanCatalog>(
             candidates.into_iter().find_map(|p| access::hash_equality(p, relation))
                 .map(|(outer, inner)| (vec![outer], inner))
         });
-        let mut method = hash_build.and_then(|build_left| {
+        let mut method = ordered.or_else(|| hash_build.and_then(|build_left| {
             let keys = conditions.iter().filter_map(|p| {
                 let (var, id) = access::join_equality(p, relation)?;
                 if var.column_type.sql_type.builtin() != Some(sql_types::Oid::INT4) { return None; }
@@ -1054,7 +1062,7 @@ fn join_tree<C: PlanCatalog>(
             }).collect::<Vec<_>>();
             if keys.is_empty() || (!preserve_left && keys.len() < 2 && bounded.is_none()) { return None; }
             Some(JoinMethod::HashPairs { keys, build_left, widths: (slots[base].len(), inner.slots.len()) })
-        });
+        }));
         if preserved_build || unmatched_key.is_some() && subtree.is_some() {
             let mut inputs = slots.clone();
             if let Some((child, _)) = &subtree {

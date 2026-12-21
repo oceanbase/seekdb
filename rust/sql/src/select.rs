@@ -167,6 +167,8 @@ pub(crate) trait ReadCatalog {
     }
     fn record_equality_index(&self, _table: &Self::Table, _slot: usize)
         -> error::Result<Option<(Self::Index, Vec<sql_types::SqlType>)>> { Ok(None) }
+    fn partial_join_index(&self, _table: &Self::Table, _key: u64, _filters: &[query::Predicate])
+        -> error::Result<Option<(Self::Index, executor::plan::IndexSearch)>> { Ok(None) }
     fn positive_key_index(&self, _table: &Self::Table, _slot: usize)
         -> error::Result<Option<Self::Index>> { Ok(None) }
     fn probe_partitions(&self, _: &Self::Table, _: &Self::Table)
@@ -1297,6 +1299,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         -> error::Result<Option<(Self::Index, Vec<sql_types::SqlType>)>> {
         self.catalog.record_equality_index(table, slot)
     }
+    fn partial_join_index(&self, table: &Self::Table, key: u64, filters: &[query::Predicate])
+        -> error::Result<Option<(Self::Index, executor::plan::IndexSearch)>> {
+        self.catalog.partial_join_index(table, key, filters)
+    }
+
     fn positive_key_index(&self, table: &Self::Table, slot: usize)
         -> error::Result<Option<Self::Index>> {
         self.catalog.positive_key_index(table, slot)
