@@ -73,6 +73,9 @@ fn needs_history(view: &TabletView) -> bool {
 }
 
 struct State {
+    // Derived from the transaction topology, never from a failed KV lookup.
+    // Survives cache eviction until first physical publication or retirement.
+    unmaterialized: std::collections::BTreeSet<TabletId>,
     views: cache::Cache,
     dependencies: dependencies::Dependencies,
     // Keep both generations alive when the result of a metadata commit is unknown.
@@ -133,6 +136,7 @@ impl Store {
             data,
             publication: space,
             state: RwLock::new(State {
+                unmaterialized: Default::default(),
                 views: cache::Cache::new(16 << 20),
                 dependencies: Default::default(),
                 uncertain: None,
@@ -198,12 +202,59 @@ impl Store {
         self.materialize(tablet, |k| snapshot.get(&k.for_tablet(tablet)))
     }
 
+    pub(super) fn logical_only(&self, id: TabletId) -> Result<bool> {
+        Ok(self.read_state()?.unmaterialized.contains(&id))
+    }
+
+    // Select topology and the KV generation under the same lock as a first
+    // flush, so the caller cannot miss both the virtual and physical root.
+    pub(super) fn registered_snapshot(&self, id: TabletId)
+        -> std::result::Result<crate::kv::Snapshot, super::Error> {
+        let _publish = self.publication()?;
+        let snapshot = self.metadata.snapshot()?;
+        if !self.logical_only(id)? && snapshot.get(&Key::Root.for_tablet(id))?.is_none() {
+            return Err(super::Error::UnregisteredTablet(id));
+        }
+        Ok(snapshot)
+    }
+
+    pub(super) fn register_logical(&self, ids: &[TabletId], recovery: Option<&transaction::Recovery>)
+        -> std::result::Result<(), super::Error> {
+        let _publish = self.publication()?;
+        let snapshot = self.metadata.snapshot()?;
+        let mut missing = Vec::new();
+        for &id in ids {
+            if let Some(bytes) = snapshot.get(&Key::Root.for_tablet(id))? {
+                super::TabletRoot::decode(id, &bytes)?;
+                continue;
+            }
+            if snapshot.get(&Key::Retired.for_tablet(id))?.is_some() {
+                if recovery.is_some() { continue; }
+                return Err(super::Error::StaleRoot);
+            }
+            if let Some(recovery) = recovery {
+                if recovery.requires_physical_root(id).map_err(super::Error::transaction)? {
+                    return Err(super::Error::UnregisteredTablet(id));
+                }
+            }
+            if snapshot.get(&Key::Manifest.for_tablet(id))?.is_some() {
+                return Err(super::Error::Corrupt);
+            }
+            missing.push(id);
+        }
+        self.write_state()?.unmaterialized.extend(missing);
+        Ok(())
+    }
+
     fn materialize(&self, tablet: TabletId, mut get: impl FnMut(Key) -> crate::kv::Result<Option<Vec<u8>>>) -> Result<Option<Arc<TabletView>>> {
         let manifest = get(Key::Manifest)?;
         let tables = self.open_tables(tablet, &decode(manifest.as_deref())?)?;
-        let view = load_view(tablet, tables, get)?;
+        let mut view = load_view(tablet, tables, get)?;
         let mut old = Vec::new();
         let mut state = self.write_state()?;
+        if view.is_none() && state.unmaterialized.contains(&tablet) {
+            view = Some(Arc::new(TabletView::initial(tablet, None)));
+        }
         state.views.replace(tablet, view.clone(), &mut old);
         state.views.trim(&mut old);
         Ok(view)
@@ -258,7 +309,7 @@ impl Store {
         -> std::result::Result<(), super::Error> {
         let snapshot = self.metadata.snapshot()?;
         for id in recovery.live_tablets() {
-            if snapshot.get(&Key::Root.for_tablet(id))?.is_none() {
+            if snapshot.get(&Key::Root.for_tablet(id))?.is_none() && !self.logical_only(id)? {
                 return Err(super::Error::UnregisteredTablet(id));
             }
         }
@@ -269,7 +320,9 @@ impl Store {
     pub(crate) fn pin_all(&self) -> std::result::Result<Vec<PhysicalTablet>, super::Error> {
         let _publish = self.publication()?;
         let snapshot = Arc::new(self.metadata.snapshot()?);
-        let ids = scan_ids(&snapshot, Key::Root, None, None, usize::MAX)?;
+        let mut ids = scan_ids(&snapshot, Key::Root, None, None, usize::MAX)?;
+        ids.extend(self.read_state()?.unmaterialized.iter().copied());
+        ids.sort_unstable();
         let mut result = Vec::with_capacity(ids.len());
         for group in ids.chunks(256) {
             for view in self.batch(&snapshot,group)? {
@@ -453,6 +506,7 @@ impl Store {
         let mut state = self.write_state()?;
         state.dependencies.apply(deps);
         for (tablet, view) in changes {
+            state.unmaterialized.remove(&tablet);
             state.views.replace(tablet, view, &mut old);
             state.views.trim(&mut old);
         }

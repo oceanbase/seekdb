@@ -187,7 +187,7 @@ pub(crate) fn install_effects<T: AsRef<[u8]>>(
                 if ids.iter().any(|id| id.0 <= METADATA_TABLET.0) {
                     return Err(Error::InvalidTabletEffect);
                 }
-                tablets.register_batch(&ids).map_err(Error::Tablet)?;
+                tablets.register_logical(&ids).map_err(Error::Tablet)?;
             }
             // The transaction engine publishes retirement at the commit version.
             EffectKind::DropTablets => {

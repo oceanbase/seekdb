@@ -84,10 +84,7 @@ fn decode_sequence(bytes: &[u8]) -> Result<u64, Error> {
 
 impl TabletStore {
     pub(crate) fn sequence_position(&self, tablet: TabletId) -> Result<Option<SequencePosition>, Error> {
-        let snapshot = self.store.snapshot()?;
-        if snapshot.get(&Key::Root.for_tablet(tablet))?.is_none() {
-            return Err(Error::UnregisteredTablet(tablet));
-        }
+        let snapshot = self.tables.registered_snapshot(tablet)?;
         snapshot.get(&Key::Sequence.for_tablet(tablet))?.map(|bytes| decode_position(&bytes)).transpose()
     }
 
@@ -169,7 +166,7 @@ impl TabletStore {
 
     fn install_position(&self, tablet: TabletId, next: SequencePosition) -> Result<(), Error> {
         self.tables.update_metadata(|write| {
-            if write.get(&Key::Root.for_tablet(tablet))?.is_some() {
+            if self.tables.logical_only(tablet)? || write.get(&Key::Root.for_tablet(tablet))?.is_some() {
                 let key = Key::Sequence.for_tablet(tablet);
                 let current = write.get(&key)?.map(|bytes| decode_position(&bytes)).transpose()?;
                 if current.is_none_or(|p| next.revision > p.revision) {
@@ -181,10 +178,7 @@ impl TabletStore {
     }
 
     pub fn sequence_upper_bound(&self, tablet: TabletId) -> Result<u64, Error> {
-        let snapshot = self.store.snapshot()?;
-        if snapshot.get(&Key::Root.for_tablet(tablet))?.is_none() {
-            return Err(Error::UnregisteredTablet(tablet));
-        }
+        let snapshot = self.tables.registered_snapshot(tablet)?;
         next_sequence(&snapshot, tablet)
     }
 
@@ -291,7 +285,7 @@ impl TabletStore {
         }
 
         self.tables.update_metadata(|write| {
-            if write.get(&Key::Root.for_tablet(tablet))?.is_some() {
+            if self.tables.logical_only(tablet)? || write.get(&Key::Root.for_tablet(tablet))?.is_some() {
                 let key = Key::Sequence.for_tablet(tablet);
                 let current = write.get(&key)?.map_or(Ok(1), |bytes| decode_sequence(&bytes))?;
                 if reserved > current {

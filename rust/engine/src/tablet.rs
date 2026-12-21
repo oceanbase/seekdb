@@ -893,12 +893,17 @@ impl TabletStore {
     /// Select this store as the physical owner before admitting operations.
     /// Replaying the same creation preserves any published coverage.
     pub(crate) fn register(&self, tablet: TabletId) -> Result<(), Error> {
-        self.register_batch(&[tablet])
+        self.register_roots(&[tablet], None)
     }
 
-    /// Publish a group of empty tablet roots together and preserve roots already installed.
-    pub(crate) fn register_batch(&self, tablets: &[TabletId]) -> Result<(), Error> {
-        self.register_roots(tablets, None)
+    pub(crate) fn register_logical(&self, tablets: &[TabletId]) -> Result<(), Error> {
+        let _guards = self.lock_publishers(tablets.iter().copied())?;
+        self.tables.register_logical(tablets, None)
+    }
+
+    pub(crate) fn restore_topology(&self, recovery: &transaction::Recovery) -> Result<(), Error> {
+        let ids = recovery.checkpoint_tablets().map_err(Error::transaction)?;
+        self.tables.register_logical(&ids, Some(recovery))
     }
 
     fn register_roots(
@@ -1152,6 +1157,11 @@ impl TabletStore {
 }
 
 impl TabletView {
+    fn initial(tablet: TabletId, backfill: Option<Backfill>) -> Self {
+        Self { tablet, tables: Vec::new(), coverage: None, history_floor: 0,
+               backfill, attempt: None, major_baseline: None }
+    }
+
     fn load(
         tablet: TabletId,
         tables: Vec<PinnedTable>,

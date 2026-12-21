@@ -215,6 +215,22 @@ impl Recovery {
         self.reader.state.read().unwrap().live_tablets.iter().copied().collect()
     }
 
+    /// Rebuild the store's unmaterialized registrations from the selected
+    /// topology. Paged checkpoints need not have faulted live pages in yet.
+    pub fn checkpoint_tablets(&self) -> Result<Vec<TabletId>> {
+        let state = self.reader.state.read().unwrap();
+        let mut ids = state.live_tablets.clone();
+        state.pages.collect_live(&mut ids)?;
+        // An old snapshot can still read a retired tablet until collection.
+        ids.extend(state.retired_tablets.keys().copied());
+        Ok(ids.into_iter().collect())
+    }
+
+    pub fn requires_physical_root(&self, tablet: TabletId) -> Result<bool> {
+        let state = self.reader.state.read().unwrap();
+        Ok(state.required_root(tablet)?.is_some())
+    }
+
     /// Verify coverage against the destination's durably installed tablet roots.
     /// Restore may retry with a fresh view after more physical data arrives.
     pub fn validate_physical_coverage(&mut self, installed: &[crate::TabletPublication]) -> Result<()> {

@@ -1331,6 +1331,7 @@ fn idle_retirement_batches_share_a_completion_checkpoint() {
 }
 
 struct CountingMetadata {
+    begins: Arc<AtomicUsize>,
     store: kv_api::Store,
     snapshots: Arc<AtomicUsize>,
 }
@@ -1346,6 +1347,7 @@ impl kv_api::Backend for CountingMetadata {
     }
 
     fn begin(&self) -> kv_api::Result<kv_api::Transaction<'_>> {
+        self.begins.fetch_add(1, Ordering::Relaxed);
         self.store.begin()
     }
 }
@@ -1354,7 +1356,9 @@ impl kv_api::Backend for CountingMetadata {
 fn private_tablet_reads_and_inserts_do_not_reopen_metadata() {
     let dir = tempdir().unwrap();
     let snapshots = Arc::new(AtomicUsize::new(0));
+    let begins = Arc::new(AtomicUsize::new(0));
     let metadata = CountingMetadata {
+        begins: begins.clone(),
         store: kv_api::Store::new(KVStore::open(dir.path().join("kv")).unwrap()),
         snapshots: snapshots.clone(),
     };
@@ -1381,7 +1385,9 @@ fn private_tablet_reads_and_inserts_do_not_reopen_metadata() {
         db.read(id, &db.snapshot(None).unwrap(), None),
         Err(engine::TabletError::UnregisteredTablet(_))
     ));
+    let kv_before = begins.load(Ordering::Relaxed);
     db.commit(&tx).unwrap();
+    assert_eq!(begins.load(Ordering::Relaxed), kv_before);
     assert_eq!(latest(&db, id).unwrap(), b"private");
 
     // A warmed, published tablet also reuses its view across ordinary inserts.
@@ -1553,4 +1559,25 @@ fn publication_behind_a_visible_commit_preserves_the_row_across_recovery() {
             test_support::scrub(&db);
         }
     }
+}
+
+#[test]
+fn virtual_base_survives_a_row_free_checkpoint_and_materializes_on_flush() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id), None);
+    put(&db, id, b"durable");
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id).unwrap(), b"durable");
+    flush(&db, id);
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(latest(&db, id).unwrap(), b"durable");
+    assert!(test_support::flush_coverage(&db, id).is_some());
 }

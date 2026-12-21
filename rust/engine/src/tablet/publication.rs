@@ -484,7 +484,7 @@ impl TabletStore {
         let _guard = self.lock_publisher(tablet)?;
         // Avoid materializing a restore over an existing or retired tablet.
         let snapshot = self.store.snapshot()?;
-        if snapshot.get(&Key::Root.for_tablet(tablet))?.is_some() || snapshot.get(&Key::Retired.for_tablet(tablet))?.is_some() {
+        if self.tables.logical_only(tablet)? || snapshot.get(&Key::Root.for_tablet(tablet))?.is_some() || snapshot.get(&Key::Retired.for_tablet(tablet))?.is_some() {
             return Err(Error::StaleRoot);
         }
         drop(snapshot);
