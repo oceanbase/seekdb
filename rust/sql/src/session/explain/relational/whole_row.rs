@@ -15,6 +15,7 @@
 //! Track the record produced by a zero-column plan. Its presence marker
 //! is an implementation detail, not a user column in the verbose output.
 use super::*;
+pub(super) mod lateral;
 use executor::plan::{JoinMethod, JoinOutput, ProbeKind};
 use query::{ColumnRef, JoinKind};
 use sql_types::postgres::identifier::unique;
@@ -64,7 +65,9 @@ impl Scan {
         } else {
             return None;
         };
-        let id = base(node)?;
+        self.table(access, tree, base(node)?)
+    }
+    fn table(&self, access: &Access<'_>, tree: &mut Tree, id: &BindingId) -> Option<()> {
         let binding = access.binding(id).ok()?;
         let alias = quote(self.range.alias.clone());
         let columns = binding
