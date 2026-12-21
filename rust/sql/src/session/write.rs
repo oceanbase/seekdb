@@ -33,7 +33,7 @@ pub(super) use view::ViewRows;
 mod conflict;
 pub(super) mod exists;
 pub(super) mod cte;
-mod commands;
+pub(super) mod commands;
 mod merge;
 pub(super) use merge::{PairJoin, SourceInput};
 use merge::{ActionRows, MergeRows};

@@ -27,11 +27,13 @@ use executor::plan::{write::WriteOperation, PhysicalNode};
 use executor::WriteBatch;
 use std::mem;
 
+pub(in crate::session) mod membership;
+
 pub(super) fn has_commands(query: QuerySource<'_>) -> bool {
     let clause = query.node.materialized_with_clause();
     // RECURSIVE permits forward references even without a working table.
     // Only actual recursive reads need the recursive evaluation path.
-    clause.definitions().any(|d| d.query.as_query().is_none())
+    membership::candidate(query) || clause.definitions().any(|d| d.query.as_query().is_none())
         && !(clause.is_recursive() && clause.definitions().any(|d| {
             d.query.as_query().is_some()
                 && d.query.free_relations().iter().any(|n| n.as_text() == d.name.as_text())
@@ -108,7 +110,7 @@ impl Output {
 impl Command {
     fn bind(
         scope: &Access<'_>,
-        writer: &Writer<'_>,
+        writer: Option<&Writer<'_>>,
         part: QuerySource<'_>,
         types: Parameters<'_>,
         rule_scope: super::RuleScope,
@@ -133,9 +135,11 @@ impl Command {
                 source: part.source,
                 settings: part.settings,
             };
-            let plan = writer
-                .session
-                .bind_mutation(scope, writer, write, types, rule_scope)?;
+            let plan = if let Some(writer) = writer {
+                writer.session.bind_mutation(scope, writer, write, types, rule_scope)?
+            } else {
+                WritePlan::compile(scope, write, types)?
+            };
             Operation::Write {
                 plan: Box::new(plan),
                 merge: part.node.merge_actions().is_some(),
@@ -511,28 +515,11 @@ impl Session {
         let mut group = writer.nested();
         group.with_start = Some(writer.snapshot.current_write_position()?);
         let writer = &group;
-        let mut commands = Vec::new();
-        let common =
-            super::cte::walk_definitions(access, query, params.0, control, &[], |scope, part| {
-                let command =
-                    Command::bind(scope, writer, part, params.0, super::RuleScope::Definition)?;
-                let columns = command.columns().to_vec();
-                commands.push(command);
-                Ok((columns, Vec::new()))
-            })?;
-        let root = commands.len();
-        let body = query.node.without_with_clause();
-        commands.push(Command::bind(
-            &access.with_common(&common),
-            writer,
-            QuerySource {
-                node: &body,
-                ..query
-            },
-            params.0,
-            super::RuleScope::ModifyingWith,
-        )?);
-
+        let (common, mut commands, body) = bind_group(access, Some(writer), control, query, params.0)?;
+        if membership::candidate(query) {
+            membership::optimize(access, query, &common, &mut commands);
+        }
+        let root = commands.len() - 1;
         let mut results = Results {
             common,
             retained: 0,
@@ -586,4 +573,32 @@ impl Session {
         }
         results.main.ok_or_else(sql_error::invalid_row)
     }
+}
+
+fn bind_group(
+    access: &Access<'_>, writer: Option<&Writer<'_>>, control: ExecContext<'_>,
+    query: QuerySource<'_>, types: Parameters<'_>,
+) -> error::Result<(Vec<CommonRows>, Vec<Command>, parser::Node)> {
+    let mut commands = Vec::new();
+    let common =
+        super::cte::walk_definitions(access, query, types, control, &[], |scope, part| {
+            let command =
+                Command::bind(scope, writer, part, types, super::RuleScope::Definition)?;
+            let columns = command.columns().to_vec();
+            commands.push(command);
+            Ok((columns, Vec::new()))
+        })?;
+    let body = query.node.without_with_clause();
+    commands.push(Command::bind(
+        &access.with_common(&common),
+        writer,
+        QuerySource {
+            node: &body,
+            ..query
+        },
+        types,
+        super::RuleScope::ModifyingWith,
+    )?);
+
+    Ok((common, commands, body))
 }

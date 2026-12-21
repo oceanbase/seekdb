@@ -51,6 +51,11 @@ pub(super) fn describe(
     verbose: bool,
 ) -> error::Result<QueryRows> {
     if query.node.as_query().is_none() { return mutation::describe(access, query, types, verbose); }
+    if !verbose {
+        if let Some(lines) = super::write::commands::membership::explain(access, query, types)? {
+            return Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()));
+        }
+    }
     if query.node.with_clause().is_recursive() {
         if let Some(rows) = recursive::describe(access, query, types, verbose)? {
             return Ok(rows);
