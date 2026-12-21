@@ -25,7 +25,7 @@ use query::{
 pub(super) fn left_inputs(q: &mut Query<'_>) {
     if !(3..=64).contains(&q.relations.len())
         || q.sources.roots.len() != 1
-        || q.relations
+        || !local_lateral(q) && q.relations
             .iter()
             .any(|r| !matches!(r, RangeTableEntry::Table(_)))
         || !q.subqueries.is_empty()
@@ -388,4 +388,71 @@ pub(super) fn has_outer_gate(q: &Query<'_>) -> bool {
         matches!(s,Source::Join{
         kind:JoinKind::Inner,conditions,..} if outer_gate(conditions))
     })
+}
+
+/// The lateral scan can move into the nullable branch only if it sees
+/// that branch alone. The usual strict ON test still has to reject a
+/// null-extended row from it. A volatile target stays inside that branch and is
+/// evaluated per driver match. Memoization separately requires purity.
+fn local_lateral(q: &Query<'_>) -> bool {
+    let [RangeTableEntry::Table(_), RangeTableEntry::Table(_), RangeTableEntry::Derived {
+        query: sub,
+        lateral: true,
+        snapshot: None,
+        ..
+    }] = q.relations.as_slice()
+    else {
+        return false;
+    };
+    if !q.filter.is_empty()
+        || sub.locks_rows()
+        || !sub.subqueries.is_empty()
+        || !sub.common_tables.is_empty()
+        || sub.set.is_some()
+        || sub.grouping.is_some()
+        || !sub.having.is_empty()
+        || !sub.order.is_empty()
+        || sub.options.distinct
+        || sub.limit.as_ref().is_some_and(|l| {
+            l.count.is_some()
+                || l.offset
+                    .as_ref()
+                    .is_some_and(|v| !matches!(v.expression, Expr::SignedInteger { value: 0, .. }))
+        })
+    {
+        return false;
+    }
+    fn local(e: &Expr) -> bool {
+        match e {
+            Expr::OuterColumn {
+                levels: 1,
+                value: ColumnRef::Column(v),
+            } => v.relation.0 == 1,
+            Expr::OuterColumn { .. }
+            | Expr::OuterOutput { .. }
+            | Expr::Subquery { .. }
+            | Expr::Call {
+                function: query::Function::WholeRow(..),
+                ..
+            } => false,
+            _ => !e.any_child(|child| !local(child)),
+        }
+    }
+    let safe = |e: &Expr| e.is_immutable() && local(e);
+    if !sub.projection.iter().all(|t| {
+        local(&t.expression)
+            && !t.expression.contains_aggregate()
+            && !t.expression.contains_window()
+    }) || !sub
+        .filter
+        .iter()
+        .all(|p| p.is_immutable() && !p.any_child(|e| !local(e)))
+    {
+        return false;
+    }
+    match sub.relations.as_slice() {
+        [RangeTableEntry::Table(t)] => t.sampling.is_none() && t.snapshot.is_none(),
+        [RangeTableEntry::Generator { argument, .. }] => safe(argument),
+        _ => false,
+    }
 }

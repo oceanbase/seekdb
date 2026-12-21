@@ -612,8 +612,8 @@ fn join_tree<C: PlanCatalog>(
     };
     let cache_key = match (&node, inputs.as_slice()) {
         (LogicalPlan::Scan { table, .. }, [(LogicalPlan::Inline { lateral: true, input, .. }, _, _, _)])
-            if base == 0 && parents.is_empty() && catalog.memoize_enabled() =>
-                memoize::choose(input, table, catalog)?,
+            if parents.is_empty() && catalog.memoize_enabled() =>
+                memoize::choose(input, table, base, catalog)?,
         _ => None,
     };
     // Two readers of the same unindexed spool have equal cardinality and
@@ -1620,9 +1620,13 @@ fn join_tree<C: PlanCatalog>(
             let slot = InputSlot(slots[0].iter().position(|&id| id == column).ok_or(Unsupported)?);
             lateral = true;
             executor::plan::InnerReuse::MemoizeBinary { first: slot, second: None }
-        } else if let Some(column) = cache_key.filter(|_| lateral) {
-            let slot = InputSlot(slots[0].iter().position(|&id| id == column).ok_or(Unsupported)?);
-            executor::plan::InnerReuse::Memoize { slot, column }
+        } else if let Some(column) = cache_key.filter(|_| lateral && !external) {
+            let slot = InputSlot(slots[base].iter().position(|&id| id == column).ok_or(Unsupported)?);
+            if base > 0 {
+                executor::plan::InnerReuse::MemoizeBinary { first: slot, second: None }
+            } else {
+                executor::plan::InnerReuse::Memoize { slot, column }
+            }
         } else if let Some(strategy) = forwarded {
             strategy
         } else if empty {

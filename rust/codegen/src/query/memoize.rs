@@ -17,7 +17,7 @@ use super::*;
 use query::{ColumnRef, Expr};
 
 #[derive(Default)]
-struct Parameter(Option<u64>);
+struct Parameter { column: Option<u64>, relation: usize }
 
 impl Parameter {
     fn accepts(&mut self, expr: &Expr) -> bool {
@@ -25,11 +25,11 @@ impl Parameter {
             Expr::OuterColumn {
                 levels: 1,
                 value: ColumnRef::Column(var),
-            } if var.relation.0 == 0 && var.column_type.sql_type.is_signed_integer() => {
+            } if var.relation.0 == self.relation && var.column_type.sql_type.is_signed_integer() => {
                 let Some(id) = var.catalog_id() else {
                     return false;
                 };
-                *self.0.get_or_insert(id.0) == id.0
+                *self.column.get_or_insert(id.0) == id.0
             }
             Expr::OuterColumn { .. } | Expr::OuterOutput { .. } | Expr::Subquery { .. } => false,
             _ => !expr.any_child(|child| !self.accepts(child)),
@@ -71,6 +71,9 @@ impl Parameter {
                         .all(|p| !p.any_child(|expr| !self.accepts(expr)))
                     && self.visit(anchor, true)
             }
+            LogicalPlan::Scan { table, lock: None, .. } if self.relation > 0 && !in_cte =>
+                table.sampling.is_none() && table.snapshot.is_none(),
+            LogicalPlan::Limit { input, .. } if self.relation > 0 && !in_cte => self.visit(input,false),
             LogicalPlan::OneRow => in_cte,
             _ => false,
         }
@@ -80,13 +83,14 @@ impl Parameter {
 pub(super) fn choose<C: PlanCatalog>(
     plan: &LogicalPlan<'_>,
     table: &RelationRef<'_>,
+    relation: usize,
     catalog: &C,
 ) -> Result<Option<u64>, C::Error> {
-    let mut key = Parameter::default();
+    let mut key = Parameter { relation, ..Default::default() };
     if !key.visit(plan, false) {
         return Ok(None);
     }
-    let Some(column) = key.0 else { return Ok(None) };
+    let Some(column) = key.column else { return Ok(None) };
     Ok(
         match (
             catalog.estimated_rows(table)?,

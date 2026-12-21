@@ -309,6 +309,7 @@ pub(super) enum Terms {
     SemiFilterJoin(joins::semi_filter::Labels),
     ProbeHashJoin(joins::probe_hash::Labels),
     AggregateLookupJoin(joins::aggregate_lookup::Labels),
+    LocalLateralJoin(joins::local_lateral::Labels),
     ScopeJoin(joins::scope::Labels),
     MergeKeyJoin(joins::merge_key::Labels),
     RestrictedJoin(joins::restricted::Labels),
@@ -528,6 +529,9 @@ impl Terms {
             }
             if let Some(labels) = joins::aggregate_lookup::Labels::capture(resolver, q) {
                 return Some(Self::AggregateLookupJoin(labels));
+            }
+            if let Some(labels) = joins::local_lateral::Labels::capture(resolver, q) {
+                return Some(Self::LocalLateralJoin(labels));
             }
             if let Some(labels) = joins::scope::Labels::capture(resolver, q) {
                 return Some(Self::ScopeJoin(labels));
@@ -1226,6 +1230,7 @@ impl Terms {
             Self::SemiFilterJoin(labels) => return labels.render(access, node),
             Self::ProbeHashJoin(labels) => return labels.render(access, node),
             Self::AggregateLookupJoin(labels) => return labels.render(access, node),
+            Self::LocalLateralJoin(labels) => return labels.render(access, node),
             Self::ScopeJoin(labels) => return labels.render(access, node),
             Self::MergeKeyJoin(labels) => return labels.render(access, node),
             Self::RestrictedJoin(labels) => return labels.render(access, node),
