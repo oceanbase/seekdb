@@ -143,7 +143,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
     /// Resolve at execution time so stored views follow ALTER DOMAIN.
     pub fn domain_input_checks(self, oid: Oid) -> Result<Vec<crate::Check>> {
         let mut checks = Vec::new();
-        self.reader.append_domain_checks(oid, 0, &mut checks)?;
+        self.reader.append_domain_checks(self, oid, 0, &mut checks)?;
         Ok(checks)
     }
 

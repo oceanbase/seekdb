@@ -448,7 +448,9 @@ impl Reader<'_> {
                     }
                     ensure(attr.attnotnull == 0 && attr.atthasdef == 0)?;
                     self.require::<TypeDefinition>(attr.atttypid)?;
-                    if attr.atttypid >= first {
+                    // Attribute writes record every non-builtin type, including
+                    // predefined domains with OIDs below the user allocator.
+                    if !attr.atttypid.is_builtin() {
                         ensure(edges.remove(&edge(
                             Address::column(c.oid, attr.attnum)?,
                             Address::row_type(attr.atttypid),
@@ -562,7 +564,7 @@ impl Reader<'_> {
                     ensure(classes.get(&identity.sequence).is_some_and(|s| s.relkind == "S")
                         && (c.relispartition != 0 || edges.remove(&edge(Address::relation(identity.sequence), owner, Internal))))?;
                 }
-                if a.atttypid >= first {
+                if !a.atttypid.is_builtin() {
                     ensure(edges.remove(&edge(
                         Address::column(c.oid, a.attnum)?,
                         Address::row_type(a.atttypid),

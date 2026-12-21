@@ -177,8 +177,16 @@ impl Writer<'_> {
         referenced: ObjectAddress,
         kind: DependencyKind,
     ) -> Result<()> {
-        self.insert(&Dependency {
-            _key: i64::from(self.oid()?),
+        let edge = DependencyEdge { dependent, referenced, kind };
+        self.insert(&edge.record(i64::from(self.oid()?)))
+    }
+}
+
+impl DependencyEdge {
+    pub(crate) fn record(self, key: i64) -> Dependency {
+        let Self { dependent, referenced, kind } = self;
+        Dependency {
+            _key: key,
             classid: dependent.class_id,
             objid: dependent.object_id,
             objsubid: dependent.sub_id.into(),
@@ -186,11 +194,9 @@ impl Writer<'_> {
             refobjid: referenced.object_id,
             refobjsubid: referenced.sub_id.into(),
             deptype: kind.code().into(),
-        })
+        }
     }
-}
 
-impl DependencyEdge {
     pub(crate) fn references(
         dependent: ObjectAddress,
         references: &query::codec::References,

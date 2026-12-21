@@ -315,7 +315,7 @@ impl crate::storage::Reader<'_> {
             if !affected(column.id) { continue; }
             let ty = &column.column_type.sql_type;
             if ty.is_domain() {
-                self.append_domain_checks(ty.oid(), slot, &mut checks)?;
+                self.append_domain_checks(self.resolver(), ty.oid(), slot, &mut checks)?;
             } else {
                 let (domain, source) = if let Some(domain) = ty.range_subtype().filter(|oid| *oid >= Oid(FIRST)) {
                     (domain, DomainSource::RangeBounds)
@@ -330,7 +330,7 @@ impl crate::storage::Reader<'_> {
                     continue;
                 };
                 let start = checks.len();
-                self.append_domain_checks(domain, slot, &mut checks)?;
+                self.append_domain_checks(self.resolver(), domain, slot, &mut checks)?;
                 for check in &mut checks[start..] {
                     if let CheckTarget::Domain { source: target, .. } = &mut check.target {
                         *target = source;
@@ -354,7 +354,7 @@ impl crate::storage::Reader<'_> {
         })
     }
 
-    pub(crate) fn append_domain_checks(self, oid: Oid, slot: usize, checks: &mut Vec<Check>) -> Result<()> {
+    pub(crate) fn append_domain_checks(self, resolver: Resolver<'_, '_>, oid: Oid, slot: usize, checks: &mut Vec<Check>) -> Result<()> {
         let domain = self.require::<crate::records::TypeDefinition>(oid)?;
         let name = domain.typname.clone();
         let ns = domain.typnamespace;
@@ -372,7 +372,9 @@ impl crate::storage::Reader<'_> {
             let mut constraints = self.children::<crate::records::Constraint>(Oid(2666), parent.oid)?;
             constraints.sort_by(|a, b| a.conname.cmp(&b.conname));
             for c in constraints.into_iter().filter(|c| c.contype == "c") {
-                checks.push(self.compile_domain_check(&c, slot, &name)?);
+                // Predefined domains can live outside the visible schemas.
+                let label = if oid < Oid(FIRST) { resolver.format_type(oid, None)? } else { name.clone() };
+                checks.push(self.compile_domain_check(&c, slot, &label)?);
             }
         }
         Ok(())

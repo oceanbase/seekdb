@@ -419,9 +419,38 @@ pub fn encode_domain_check<C: Catalog>(
     catalog: &C,
 ) -> Result<(Vec<u8>, References), Error<C::Error>> {
     let refs = Context::new(catalog, Direction::Store).domain_predicate(&mut value, base)?;
+    Ok((domain_bytes(&value).map_err(Error::InvalidEncoding)?, refs))
+}
+
+fn domain_bytes(value: &Expr) -> serde_json::Result<Vec<u8>> {
     let mut bytes = DOMAIN_CHECK.to_vec();
-    format::write(&mut bytes, &value).map_err(Error::InvalidEncoding)?;
-    Ok((bytes, refs))
+    format::write(&mut bytes, value)?;
+    Ok(bytes)
+}
+
+/// During bootstrap the catalog snapshot predates pg_operator. Resolve the
+/// integer comparison from the same built-in signatures used to seed it.
+/// The only input is the domain VALUE slot. Startup decodes and validates
+/// the stored expression against the installed catalog like any other CHECK.
+pub fn builtin_int4_check(comparison: Comparison, bound: i32) -> Option<Vec<u8>> {
+    let op = ::sql_types::postgres::builtins::OPERATORS.iter().find(|op| {
+        op.procedure.comparison == Some(comparison) && op.procedure.args == [Oid::INT4, Oid::INT4]
+    })?;
+    let function = ProcedureRef::try_from((op.procedure.oid, Some(op.oid), false, false)).ok()?;
+    let value = Var {
+        relation: RelationIndex(0),
+        identity: ColumnIdentity::Output(OutputOrdinal(0)),
+        column_type: ::sql_types::ColumnDesc::new(Oid::INT4.sql_type(), true),
+        width: catalog_types::ColumnWidth::Default,
+        generated: false,
+    };
+    let length = bound.to_string().len() as i16;
+    domain_bytes(&Expr::Predicate(Box::new(Predicate::Compare {
+        operator: ComparisonOperator::Catalog(function),
+        comparison_type: ComparisonType::Value,
+        left: Expr::Column(ColumnRef::Column(value)),
+        right: Expr::SignedInteger { value: bound.into(), length, precision: length - i16::from(bound < 0) },
+    }))).ok()
 }
 
 pub fn decode_domain_check<C: Catalog>(
