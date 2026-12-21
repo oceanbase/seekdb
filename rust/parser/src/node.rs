@@ -673,7 +673,13 @@ impl Node {
         if let Some(condition) = condition {
             write.push(Self::new(Kind::Where, vec![condition]));
         }
-        Some((Self::select(read).ok()?, Self::new(self.kind, write)))
+        let mut select = Self::select(read).ok()?;
+        if sources.is_some() && !self.children.iter().any(|n| n.kind == Kind::JoinOn) {
+            // The target is visible to SET and WHERE, but cannot supply
+            // lateral parameters while binding FROM or USING.
+            select.children.iter_mut().find(|n| n.kind == Kind::FromList)?.value = 1;
+        }
+        Some((select, Self::new(self.kind, write)))
     }
 
     /// Read the submitted NEW image from the original view and FROM

@@ -596,7 +596,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     if !common_tables.is_empty() {
         query_scope.ctes = Some(&local_ctes);
     }
-    let Some(from) = sources.bind(query_scope, context, catalog)? else {
+    let Some(from) = sources.bind(query_scope, context, catalog, query.has_write_target())? else {
         return Ok(None);
     };
     let Some(namespace) = from.select_namespace(query_scope) else { return Ok(None) };
@@ -743,6 +743,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                                 return Err(namespace::LookupError::AmbiguousTable(
                                     table.relation.visible_name().to_vec()).into());
                             }
+                            frame.namespace.check_lateral(table.id.0, qualifiers[0].span().start)?;
                             matched = true;
                             for column in table.columns.iter().filter(|c| c.visibility == ColumnVisibility::Visible) {
                                 frame.namespace.check_qualifier(table, &column.name)?;
@@ -1155,7 +1156,7 @@ fn bind_write_from<'sql, C: BindingCatalog>(
     };
     // Apply the INTO restriction while binding write sources.
     let context = BindingContext { into_restriction: IntoRestriction::Derived, ..context };
-    let result = input.bind(frame, context, catalog);
+    let result = input.bind(frame, context, catalog, context.catalog_types);
     if frame.deferred_child_checks.get() || (frame.deferred_fulltext_checks.get() && result.is_err()) {
         return Ok(None);
     }

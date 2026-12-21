@@ -497,6 +497,7 @@ impl<'sql> SourceInput<'sql> {
         frame: QueryScope<'_, 'sql>,
         context: BindingContext<'_>,
         catalog: &C,
+        write_target: bool,
     ) -> error::Result<Option<BoundFrom<'sql>>> {
         let count = self.leaves;
         let Some(named): Option<Vec<_>> = self.names.into_iter().map(|table| {
@@ -642,7 +643,7 @@ impl<'sql> SourceInput<'sql> {
                         }
                         prefix
                     });
-                    let mut namespace = Namespace { query: Some(frame), ..Namespace::from_tables(previous) };
+                    let mut namespace = Namespace { query: Some(frame), write_target, ..Namespace::from_tables(previous) };
                     if let Some(prefix) = &prefix {
                         namespace.rows = Some([&prefix.columns, &[]]);
                         namespace.full_keys = &prefix.full_keys;
@@ -735,7 +736,7 @@ impl<'sql> SourceInput<'sql> {
                         }
                     });
                     let Some(relation) = bind_derived_table(
-                        table, &mut scope, lateral_scope.as_ref(), frame, context, catalog,
+                        table, &mut scope, lateral_scope.as_ref(), frame, context, catalog, write_target,
                     )? else {
                         return Ok(None);
                     };
@@ -798,6 +799,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     frame: QueryScope<'_, 'sql>,
     context: BindingContext<'_>,
     catalog: &C,
+    write_target: bool,
 ) -> error::Result<Option<RelationIndex>> {
     let alias = table.alias.map(Node::as_text);
     if alias.is_some_and(|name| !crate::supported_identifier(name)) {
@@ -805,6 +807,7 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     }
     let row = lateral.and_then(|scope| scope.row.as_ref());
     let lateral_scope = Namespace {
+        write_target,
         query: Some(frame),
         hidden_tables: lateral.and_then(|scope| scope.hidden_tables),
         rows: row.map(|row| [row.columns.as_slice(), &[]]),
@@ -819,7 +822,10 @@ fn bind_derived_table<'sql, C: CatalogSnapshot + ParameterFacts>(
     let Some(query) = bind_query_block(
         table.query, frame.original_sql, context, catalog, frame.depth + 1,
         frame.deferred_child_checks, parent, frame.ctes, frame.view, QueryUse::Derived,
-    )? else {
+    ).map_err(|error| {
+        if table.lateral || !context.catalog_types { return error; }
+        crate::namespace::hidden_source(error, table.query, &lateral_scope, context, catalog)
+    })? else {
         return Ok(None);
     };
     defer_host_group_checks(&query, frame.deferred_child_checks);
@@ -1303,6 +1309,7 @@ impl<'sql> JoinInput<'sql> {
                 let namespace = Namespace {
                     tables: &scope[self.tables.clone()],
                     hidden_tables: None,
+                    write_target: false,
                     rows: Some([left_row.columns.as_slice(), right_row.columns.as_slice()]),
                     full_keys,
                     output: None,

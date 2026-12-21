@@ -1076,6 +1076,11 @@ impl<'a> Query<'a> {
         query_sources(self.0)
     }
 
+    /// True for the read side of UPDATE FROM and DELETE USING.
+    pub fn has_write_target(self) -> bool {
+        child(self.0, Kind::FromList).is_some_and(|list| list.value != 0)
+    }
+
     pub fn filter(self) -> Option<AstExpr<'a>> {
         query_has_filter(self.0).then(|| AstExpr(query_filter(self.0)))
     }
