@@ -24,6 +24,8 @@ use scalar::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
 use sql_types::{postgres::routines::Volatility, RowLayout};
 use std::sync::Arc;
 
+mod product;
+
 type Keys = (InputSlot, InputSlot);
 
 fn equality<T, I>(condition: &JoinCondition<T, I>, width: usize) -> Option<Keys> {
@@ -228,7 +230,7 @@ fn hash<T, I>(node: &mut Node<T, I>, (outer, inner): Keys) {
 
 pub(super) fn reduce<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Result<(), Unsupported> {
     let Some(s) = Shape::inspect(root, slots) else {
-        return Ok(());
+        return product::reduce(root, slots);
     };
     let Node::Join {
         inner: Inner::Query(branch),

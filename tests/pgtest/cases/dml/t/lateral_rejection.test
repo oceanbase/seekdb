@@ -1,0 +1,18 @@
+--disable_query_log
+begin;
+create temp table parent (k int);
+create temp table multiplier (n bigint, v bigint);
+create temp table child (ref int);
+create temp table choice (v int);
+insert into parent values (0),(1),(2),(null);
+insert into multiplier values (99,3),(99,4),(98,5),(97,6);
+insert into child values (1),(1),(0),(null);
+insert into choice values (7),(9),(null),(2);
+analyze multiplier;
+analyze child;
+explain (costs off) select * from parent p, lateral (select 42 as mark from (select p.k as fk,c.ref as local_key from multiplier m, child c) s right join choice d on d.v > 5 where s.local_key = s.fk) t where p.k > 0;
+select * from parent p, lateral (select 42 as mark from (select p.k as fk,c.ref as local_key from multiplier m, child c) s right join choice d on d.v > 5 where s.local_key = s.fk) t where p.k > 0;
+delete from child;
+select * from parent p, lateral (select 42 as mark from (select p.k as fk,c.ref as local_key from multiplier m, child c) s right join choice d on d.v > 5 where s.local_key = s.fk) t where p.k > 0;
+select * from parent p, lateral (select 42 as mark from (select p.k as fk,c.ref as local_key from multiplier m, child c) s right join choice d on d.v > 5 where s.local_key is null) t where p.k > 0 order by 1;
+rollback;

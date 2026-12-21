@@ -1,0 +1,40 @@
+QUERY PLAN
+Nested Loop
+  ->  Nested Loop
+        ->  Seq Scan on parent p
+              Filter: (k > 0)
+        ->  Nested Loop
+              Join Filter: (c.ref = p.k)
+              ->  Seq Scan on multiplier m
+              ->  Materialize
+                    ->  Seq Scan on child c
+  ->  Materialize
+        ->  Seq Scan on choice d
+              Filter: (v > 5)
+k	mark
+1	42
+1	42
+1	42
+1	42
+1	42
+1	42
+1	42
+1	42
+1	42
+1	42
+1	42
+1	42
+1	42
+1	42
+1	42
+1	42
+k	mark
+k	mark
+1	42
+1	42
+1	42
+1	42
+2	42
+2	42
+2	42
+2	42
