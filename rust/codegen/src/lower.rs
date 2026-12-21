@@ -115,10 +115,25 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
     let filter: Vec<_> = query.filter.iter()
         .map(|p| lowering.predicate(p))
         .collect::<Result<_, _>>()?;
-    if query.projection.iter().any(|item| item.expression.contains_set_returning_call()) {
-        if !query.group_keys.is_empty() || query.projection.iter().any(|item| {
-            item.expression.contains_aggregate() || item.expression.contains_window()
-        }) {
+    // A sort-only target is projected before sorting, just like a visible
+    // target. Grouped plans can expand group keys before aggregation.
+    let has_aggregate = query.projection.iter().any(|t| t.expression.contains_aggregate());
+    let targets = query.projection.iter().map(|t| &t.expression)
+        .chain(query.order.iter().map(|key| &key.expression));
+    let group_sets = query.group_keys.iter().filter_map(|key| match &key.expression {
+        Expr::OutputRef { index, .. } => query.projection.get(index.0).map(|t| &t.expression),
+        expression => Some(expression),
+    })
+        .filter(|key| key.contains_set_returning_call()).collect::<Vec<_>>();
+    let mut expand = !group_sets.is_empty();
+    for target in targets.filter(|t| t.contains_set_returning_call()) {
+        if (has_aggregate || !query.group_keys.is_empty()) && !group_sets.contains(&target) {
+            return Err(LoweringError::Unsupported.into());
+        }
+        expand = true;
+    }
+    if expand {
+        if query.projection.iter().any(|item| item.expression.contains_window()) {
             return Err(LoweringError::Unsupported.into());
         }
         lowering.projected_sets = Some(Default::default());
@@ -150,7 +165,6 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
         slot_expressions.push(expression);
         columns.push(column);
     }
-    let has_aggregate = query.projection.iter().any(|t| t.expression.contains_aggregate());
     let visible_width = query.projection.len();
     for item in &query.projection {
         output.push(target_column(item)?);
@@ -299,7 +313,11 @@ pub(super) fn project_query<'sql, T, I, E: From<LoweringError>>(
                     expression => result_exprs.iter().position(|item| *item == expression),
                 }
             } else {
-                optimizer::key_output(&query.projection, &order.expression)
+                optimizer::key_output(&query.projection, &order.expression).or_else(|| {
+                    order.expression.contains_set_returning_call()
+                        .then(|| slot_expressions.iter().position(|expr| **expr == order.expression))
+                        .flatten()
+                })
             };
             let slot = if let Some(slot) = projected {
                 slot

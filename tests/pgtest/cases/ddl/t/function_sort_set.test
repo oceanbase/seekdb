@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE TABLE sales(ticket int);
+INSERT INTO sales VALUES (11),(22);
+CREATE FUNCTION sr(n int) RETURNS SETOF int LANGUAGE sql AS $$SELECT 1 UNION ALL SELECT n$$;
+SELECT ticket FROM sales ORDER BY sr(2),ticket;
+SELECT ticket FROM sales ORDER BY sr(2)+10 DESC,ticket;
+SELECT ticket FROM sales ORDER BY sr(2),ticket LIMIT 2 OFFSET 1;
+SELECT ticket,sr(2) AS n FROM sales ORDER BY n,ticket;
+SELECT sr(2),count(*) FROM sales GROUP BY sr(2) ORDER BY 1;
+CREATE SEQUENCE seq;
+CREATE FUNCTION stepper() RETURNS SETOF bigint LANGUAGE sql AS $$SELECT nextval('seq') UNION ALL SELECT nextval('seq')$$;
+SELECT ticket FROM sales ORDER BY stepper(),stepper(),ticket;
+SELECT nextval('seq');
+SELECT ticket,stepper() FROM sales ORDER BY stepper(),ticket;
+SELECT nextval('seq');
+DROP FUNCTION stepper();
+DROP SEQUENCE seq;
+DROP FUNCTION sr(int);
+DROP TABLE sales;

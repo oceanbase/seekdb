@@ -126,11 +126,12 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
 }
 
 /// An alias or ordinal names a specific output, even for a volatile call.
-/// Independently written expressions must not share session reads or writes.
+/// Matching SRFs must refer to the same ProjectSet output for ORDER BY.
+/// Independent volatile scalar expressions do not share session effects.
 pub fn key_output(columns: &[query::TargetEntry<'_>], expression: &Expr) -> Option<usize> {
     match expression {
         Expr::OutputRef { index, .. } => (index.0 < columns.len()).then_some(index.0),
-        _ if expression.is_immutable() => columns.iter().position(|column| column.expression == *expression),
+        _ if expression.is_immutable() || expression.contains_set_returning_call() => columns.iter().position(|column| column.expression == *expression),
         _ => None,
     }
 }

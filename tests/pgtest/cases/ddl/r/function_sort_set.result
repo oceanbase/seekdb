@@ -1,0 +1,35 @@
+ticket
+11
+22
+11
+22
+ticket
+11
+22
+11
+22
+ticket
+22
+11
+ticket	n
+11	1
+22	1
+11	2
+22	2
+sr	count
+1	2
+2	2
+ticket
+11
+11
+22
+22
+nextval
+5
+ticket	stepper
+11	6
+11	7
+22	8
+22	9
+nextval
+10
