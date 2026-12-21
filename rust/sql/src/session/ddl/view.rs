@@ -128,6 +128,14 @@ impl Session {
         })?;
         let owner = resolver.relation(view)?.ok_or(catalog::Error::TableNotFound)?;
         let action = rule.action;
+        for image in ["old", "new"] {
+            let references = |node: &parser::Node| node.with_clause().definitions()
+                .any(|cte| cte.query.references_rule_image(image.as_bytes()));
+            if references(action) || action.insert_select().is_some_and(references) {
+                return Err(sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                    format!("cannot refer to {} within WITH query", image.to_ascii_uppercase())).into());
+            }
+        }
         if !action.write_sources().is_empty() { return self.create_join_rule(ddl, rule, view); }
         let target = binding::write_target(action).ok_or_else(sql_error::unsupported)?;
         let dest = self.lookup_name(tx, (&target.source).into())?;

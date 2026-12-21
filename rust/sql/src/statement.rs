@@ -278,6 +278,10 @@ impl ParsedStatement<'_> {
         let command = explained.map_or(node, |(inner, _)| inner);
         if command.kind() == NodeKind::Merge {
             use sql_error::{Diagnostic, SqlState};
+            if command.with_clause().is_recursive() {
+                return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                    "WITH RECURSIVE is not supported for MERGE statement").into());
+            }
             if command.unreachable_merge_action() {
                 return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
                     "unreachable WHEN clause specified after unconditional WHEN clause").into());
