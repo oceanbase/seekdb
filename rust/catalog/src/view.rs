@@ -55,6 +55,20 @@ macro_rules! system_views {
     }
 }
 
+impl SystemView {
+    pub(crate) const SQL_IDENTIFIER: Oid = Oid(13476);
+
+    /// Catalog attributes and virtual row layouts must retain the same
+    /// domain identity, even when their physical representation is NAME.
+    pub fn field_type(ty: Oid) -> SqlType {
+        if ty == Self::SQL_IDENTIFIER {
+            SqlType::domain(ty, Oid::NAME.sql_type()).expect("registered identifier domain")
+        } else {
+            ty.sql_type()
+        }
+    }
+}
+
 // View OID, name, row type OID, namespace OID and column definitions.
 system_views! {
     AvailableExtensions 12086 "pg_available_extensions" 12088 11 [
@@ -180,6 +194,15 @@ system_views! {
         ("table_schema", Oid::NAME, false),
         ("table_name", Oid::NAME, false),
         ("column_name", Oid::NAME, false),
+    ];
+    InfoColumnUdtUsage 13540 "column_udt_usage" 13542 13207 [
+        ("udt_catalog", SystemView::SQL_IDENTIFIER, false),
+        ("udt_schema", SystemView::SQL_IDENTIFIER, false),
+        ("udt_name", SystemView::SQL_IDENTIFIER, false),
+        ("table_catalog", SystemView::SQL_IDENTIFIER, false),
+        ("table_schema", SystemView::SQL_IDENTIFIER, false),
+        ("table_name", SystemView::SQL_IDENTIFIER, false),
+        ("column_name", SystemView::SQL_IDENTIFIER, false),
     ];
     InfoDomainConstraints 13560 "domain_constraints" 13562 13207 [
         ("constraint_catalog", Oid::NAME, false),

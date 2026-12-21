@@ -520,7 +520,7 @@ trait Seed: Copy {
             self.accept(&class)?;
             self.accept(&class.row_type())?;
             for (slot, &(name, ty, _)) in view.fields().iter().enumerate() {
-                self.accept(&Attribute::view_column(class.oid, slot, name, ty.sql_type())?)?;
+                self.accept(&Attribute::view_column(class.oid, slot, name, SystemView::field_type(ty))?)?;
             }
         }
         for d in TABLES {
@@ -634,7 +634,7 @@ pub(crate) fn information_types() -> impl Iterator<Item = TypeDefinition> {
     [
         (Oid::INT4, cardinal::DOMAIN, Oid(13470), "cardinal_number"),
         (Oid::VARCHAR, Oid(13474), Oid(13473), "character_data"),
-        (Oid::NAME, Oid(13476), Oid(13475), "sql_identifier"),
+        (Oid::NAME, SystemView::SQL_IDENTIFIER, Oid(13475), "sql_identifier"),
     ].into_iter().flat_map(|(ty, oid, array, name)| {
         let mut domain = builtin_type(ty).domain(oid, name, Oid(13207), -1);
         if ty != Oid::INT4 { domain.typcollation = Oid::C_COLLATION; }

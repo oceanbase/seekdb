@@ -884,7 +884,9 @@ pub fn contradiction(tests: &[Predicate]) -> bool {
 
     if tests
         .iter()
-        .any(|p| matches!(p, Predicate::Truth(Expr::Boolean(false))))
+        .any(|p| matches!(p, Predicate::Truth(e) if e.is_null_literal() || matches!(e, Expr::Boolean(false))
+            || matches!(e, Expr::Call { function: query::Function::Cast, operands, .. }
+                if matches!(operands.as_ref(), [Expr::Null]))))
     {
         return true;
     }

@@ -456,9 +456,25 @@ pub(super) fn empty_filter(q: &Query<'_>) -> bool {
     let bounded = matches!(q.relations.as_slice(),[RangeTableEntry::Derived {
         query:child, lateral:false, snapshot:None, hybrid_search:false, ..
     }] if child.limit.is_some() && child.common_tables.is_empty());
-    let false_join = q.relations.len() >= 2 && q.filter.iter()
-        .any(|p| matches!(p, Predicate::Truth(Expr::Boolean(false))));
-    (bounded || false_join || q.filter.len() >= 2 && !q.relations.is_empty() && q.relations.iter().all(plain_table))
+    // A restriction on the preserved input can empty the join. A
+    // contradiction on the nullable side only produces null extensions.
+    fn rejects(q: &Query<'_>, id: SourceId) -> bool {
+        let Some(Source::Join { kind, left, right, conditions, .. }) = q.sources.get(id) else {
+            return false;
+        };
+        match kind {
+            JoinKind::Inner => codegen::contradiction(conditions) || rejects(q, *left) || rejects(q, *right),
+            JoinKind::Left => rejects(q, *left),
+            JoinKind::Right => rejects(q, *right),
+            JoinKind::Full => rejects(q, *left) && rejects(q, *right),
+            _ => false,
+        }
+    }
+    let join = q.relations.len() >= 2;
+    let filter = bounded || join && q.filter.iter().any(|p| matches!(p, Predicate::Truth(_)))
+        || q.filter.len() >= 2 && !q.relations.is_empty() && q.relations.iter().all(plain_table);
+    (filter && codegen::contradiction(&q.filter)
+        || join && q.sources.roots.iter().any(|id| rejects(q, *id)))
         && q.grouping.is_none()
         && q.having.is_empty()
         && !q.locks_rows()
@@ -471,7 +487,6 @@ pub(super) fn empty_filter(q: &Query<'_>) -> bool {
         && q.projection
             .iter()
             .all(|p| !p.expression.contains_aggregate() && !p.expression.contains_window())
-        && codegen::contradiction(&q.filter)
 }
 
 // Only direct comparison operands may reference the parent here. This

@@ -47,9 +47,7 @@ fn rejects(q: &Query<'_>, id: SourceId) -> bool {
             conditions,
             ..
         }) => {
-            conditions
-                .iter()
-                .any(|test| matches!(test, Predicate::Truth(Expr::Boolean(false))))
+            codegen::contradiction(conditions)
                 || rejects(q, *left)
                 || rejects(q, *right)
         }
@@ -65,6 +63,7 @@ fn rejects(q: &Query<'_>, id: SourceId) -> bool {
 // entries. A bounded subquery retains its own name at the join boundary.
 pub(super) fn relations(q: &Query<'_>, names: &mut Vec<String>) -> Option<()> {
     let mut pulled = vec![];
+    let mut catalog_inputs = vec![];
     for e in &q.relations {
         match e {
             RangeTableEntry::Derived {
@@ -73,6 +72,13 @@ pub(super) fn relations(q: &Query<'_>, names: &mut Vec<String>) -> Option<()> {
                 ..
             } if simple(sub) => pulled.push(sub),
             RangeTableEntry::Table(_) | RangeTableEntry::Derived { .. } => {
+                if let RangeTableEntry::Table(t) = e {
+                    if let Some(inputs) = catalog::SystemView::from_oid(t.id)
+                        .and_then(|view| view.source_aliases()) {
+                        catalog_inputs.extend(inputs.into_iter().map(str::to_owned));
+                        continue;
+                    }
+                }
                 names.push(quote(std::str::from_utf8(e.visible_name()).ok()?.into()))
             }
             _ => return None,
@@ -84,6 +90,7 @@ pub(super) fn relations(q: &Query<'_>, names: &mut Vec<String>) -> Option<()> {
     for sub in pulled {
         relations(sub, names)?;
     }
+    names.extend(catalog_inputs);
     Some(())
 }
 
@@ -106,7 +113,17 @@ impl Labels {
             let labels = q
                 .projection
                 .iter()
-                .map(|t| r.plan_term(None, q, &t.expression, true).ok())
+                .map(|t| {
+                    if let Expr::Column(ColumnRef::Column(v)) = &t.expression {
+                        if let RangeTableEntry::Table(source) = q.relations.get(v.relation.0)? {
+                            if let Some(term) = catalog::SystemView::from_oid(source.id)
+                                .and_then(|view| view.source_expression(v.catalog_id()?.0)) {
+                                return Some(term);
+                            }
+                        }
+                    }
+                    r.plan_term(None, q, &t.expression, true).ok()
+                })
                 .collect::<Option<Vec<_>>>()?;
             Some(labels.join(", "))
         } else {

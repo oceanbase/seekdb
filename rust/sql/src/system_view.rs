@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use crate::SelectColumn;
-#[cfg(test)]
 use catalog::SystemView;
 use catalog_types::{Column, ColumnVisibility};
 use sql_types::{ColumnDesc, Oid, RowLayout};
@@ -200,7 +199,7 @@ pub(crate) fn columns(fields: &[(&str, Oid, bool)]) -> Vec<Column> {
             not_null_for_read: !nullable,
             auto_increment: false,
             generated: false,
-            column_type: ColumnDesc::new(builtin.sql_type(), nullable),
+            column_type: ColumnDesc::new(SystemView::field_type(builtin), nullable),
             width: catalog_types::ColumnWidth::Default,
         })
         .collect()
@@ -208,7 +207,7 @@ pub(crate) fn columns(fields: &[(&str, Oid, bool)]) -> Vec<Column> {
 
 pub(crate) fn layout(fields: &[(&str, Oid, bool)]) -> RowLayout {
     RowLayout::new(
-        fields.iter().map(|&(_, oid, nullable)| ColumnDesc::new(oid.sql_type(), nullable)).collect(),
+        fields.iter().map(|&(_, oid, nullable)| ColumnDesc::new(SystemView::field_type(oid), nullable)).collect(),
     )
 }
 
