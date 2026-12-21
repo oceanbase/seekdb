@@ -186,3 +186,150 @@ pub(super) fn constrain_equal_keys<T, I>(filters: &mut [Predicate], probes: &[Sc
     }
     filters[0] = std::mem::replace(&mut filters[1], implied);
 }
+
+/// The projected membership key may read ancestors of the candidate,
+/// but must not depend on the candidate itself. Removing that scope
+/// reduces every reference to an ancestor by exactly one level.
+pub(super) fn right_keys<C: super::PlanCatalog>(
+    plan: &super::LogicalPlan<'_>,
+    spec: &super::ProjectionSpec<'_>,
+    catalog: &C,
+) -> Option<(u64, Expr)> {
+    use super::LogicalPlan;
+    use query::ColumnRef;
+    let LogicalPlan::SubqueryFilter {
+        outer,
+        inner,
+        predicates,
+        test,
+        negated: false,
+    } = plan
+    else {
+        return None;
+    };
+    if !catalog.join_methods().hash
+        || !predicates.is_empty()
+        || ![outer, inner]
+            .iter()
+            .all(|p| matches!(p.as_ref(), LogicalPlan::Scan { lock: None, .. }))
+        || spec.filter.is_empty()
+        || spec
+            .filter
+            .iter()
+            .any(|p| !p.is_immutable() || p.any_child(Expr::references_outer))
+    {
+        return None;
+    }
+    let optimizer::SubqueryTest::Quantified {
+        left: Expr::Column(ColumnRef::Column(subject)),
+        operator,
+        right,
+        any: true,
+    } = test.as_ref()
+    else {
+        return None;
+    };
+    if super::access::key_comparison(*operator) != Some(query::Comparison::Eq)
+        || !subject.column_type.sql_type.is_signed_integer()
+        || !right.sql_type()?.is_signed_integer()
+        || !right.is_immutable()
+    {
+        return None;
+    }
+    let mut independent = true;
+    let mut key = right.clone();
+    key.substitute_columns(&mut |v, levels| match levels {
+        0 => None,
+        1 => {
+            independent = false;
+            None
+        }
+        _ => Some(Expr::OuterColumn {
+            levels: levels - 1,
+            value: ColumnRef::Column(v),
+        }),
+    });
+    independent.then_some((subject.catalog_id()?.0, key))
+}
+
+pub(super) fn build_right<C: super::PlanCatalog>(
+    node: super::LogicalPlan<'_>,
+    (subject, key): (u64, Expr),
+    parents: &[&[Vec<u64>]],
+    filters: &mut Vec<Predicate>,
+    catalog: &mut C,
+    parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
+) -> Result<
+    (
+        Node<C::Table, C::Index>,
+        Vec<Vec<u64>>,
+        Vec<super::ColumnOrigin>,
+    ),
+    C::Error,
+> {
+    use super::{input, outer_node, Lowering, Unsupported};
+    use executor::plan::{InnerReuse, JoinCondition, JoinMethod, JoinOutput};
+    let super::LogicalPlan::SubqueryFilter { outer, inner, .. } = node else {
+        return Err(Unsupported.into());
+    };
+    let candidates = input(*outer, &[], &[], &[], catalog, parameters)?;
+    let probe = input(*inner, &[], &[], &[], catalog, parameters)?;
+    let slot = candidates
+        .slots
+        .iter()
+        .position(|id| *id == subject)
+        .ok_or(Unsupported)?;
+    let width = candidates.slots.len();
+    let mut columns = Vec::new();
+    candidates.append_columns(&mut columns)?;
+    let slots = vec![candidates.slots];
+    let mut lower = Lowering::join(vec![&slots[0]]);
+    let predicates = filters
+        .drain(..)
+        .map(|p| lower.predicate(&p))
+        .collect::<Result<_, _>>()?;
+    parameters.extend(lower.parameter_types());
+    let root = Node::Filter {
+        input: Box::new(outer_node(candidates.source)),
+        predicates,
+    };
+    let probe_slots = [probe.slots];
+    let mut lower = Lowering::correlated(parents, &probe_slots);
+    let computed = lower.expression(&key)?;
+    parameters.extend(lower.parameter_types());
+    let expressions = Projection::Expressions {
+        items: vec![ProjectionItem::Compute {
+            result_type: computed.result_type().clone(),
+            expr: computed,
+        }],
+        memo_slots: 0,
+    };
+    let bound = Node::BindOuter {
+        input: Box::new(outer_node(probe.source)),
+    };
+    let projected = Node::Projection {
+        input: Box::new(bound),
+        expressions,
+    };
+    let result = Node::Join {
+        outer: Box::new(projected),
+        inner: Inner::Query(Box::new(PhysicalPlan {
+            root,
+            output: RowLayout::new(columns),
+        })),
+        method: JoinMethod::HashRightSemi {
+            keys: vec![(InputSlot(0), InputSlot(slot))],
+            widths: (1, width),
+        },
+        condition: JoinCondition {
+            reuse: InnerReuse::Scan,
+            on_probes: Vec::new(),
+            lateral: false,
+            parent_width: 0,
+            predicates: Vec::new(),
+            output: JoinOutput::Semi,
+            left_nulls: None,
+        },
+    };
+    Ok((result, slots, vec![candidates.origin]))
+}

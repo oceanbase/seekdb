@@ -121,6 +121,7 @@ pub(super) fn execute<E>(
     build_left: bool,
     preserve_build: bool,
     preserve_probe: bool,
+    emit_build_once: bool,
     control: ExecContext<'_>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
@@ -200,7 +201,7 @@ where
             if let Some(i) = link {
                 link = chains.next(i);
                 let (candidate, build, seen) = &mut rows[i];
-                if candidate != k {
+                if candidate != k || (emit_build_once && *seen) {
                     continue;
                 }
                 // Derived equality paths need not retain a redundant ON
@@ -211,7 +212,7 @@ where
                 if accept(&row)? {
                     *seen = true;
                     matched = true;
-                    batch.push(row);
+                    batch.push(if emit_build_once { build.clone() } else { row });
                 }
             } else {
                 if preserve_probe && !matched {

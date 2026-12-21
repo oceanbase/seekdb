@@ -460,6 +460,7 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
                     children.push(json!({"Node Type": "Hash", "Plans": [build]}));
                     "Hash Join"
                 }
+                Join { method: JoinMethod::HashRightSemi { .. }, .. } => "Hash Join",
                 Join { method: JoinMethod::MergeRightAnti { .. }, .. } => "Merge Join",
                 Join { method: JoinMethod::Merge { .. } | JoinMethod::MergeUsing { .. } | JoinMethod::OrderedFull { .. }, .. } => "Merge Join",
                 _ => "Nested Loop",

@@ -21,6 +21,7 @@ pub(super) struct Labels {
     left: Range,
     right: Range,
     subject: String,
+    computed: Option<(Range, String, String)>,
 }
 
 impl Labels {
@@ -40,7 +41,65 @@ impl Labels {
             return None;
         };
         if !values.options.values_list {
-            return None;
+            let [probe] = values.relations.as_slice() else {
+                return None;
+            };
+            let [projected] = values.projection.as_slice() else {
+                return None;
+            };
+            let [p, other] = query.filter.as_slice() else {
+                return None;
+            };
+            let membership = |p: &Predicate| {
+                matches!(
+                    p,
+                    Predicate::Compare {
+                        right: Expr::Quantified { any: true, .. },
+                        ..
+                    }
+                )
+            };
+            let (test, restriction) = if membership(p) {
+                (p, other)
+            } else if membership(other) {
+                (other, p)
+            } else {
+                return None;
+            };
+            let Predicate::Compare { left: subject, .. } = test else {
+                return None;
+            };
+            let filter = resolver
+                .plan_term(
+                    Some(q),
+                    query,
+                    &Expr::Predicate(Box::new(restriction.clone())),
+                    false,
+                )
+                .ok()?;
+            let mut key = projected.expression.clone();
+            key.substitute_columns(&mut |v, levels| {
+                if levels > 1 {
+                    Some(Expr::OuterColumn {
+                        levels: levels - 1,
+                        value: query::ColumnRef::Column(v),
+                    })
+                } else {
+                    None
+                }
+            });
+            let term = resolver.plan_term(Some(q), values, &key, true).ok()?;
+            if !matches!(q.sources.single_root()?,query::Source::Join{conditions,..}
+                if conditions.is_empty() || matches!(conditions.as_slice(),[Predicate::Truth(Expr::Boolean(true))]))
+            {
+                return None;
+            }
+            return Some(Self {
+                left: Range::new(left)?,
+                right: Range::new(right)?,
+                subject: resolver.plan_term(Some(q), query, subject, true).ok()?,
+                computed: Some((Range::new(probe)?, term, filter)),
+            });
         }
         let [Predicate::Compare {
             left: subject,
@@ -54,6 +113,7 @@ impl Labels {
             left: Range::new(left)?,
             right: Range::new(right)?,
             subject: resolver.plan_term(Some(q), query, subject, true).ok()?,
+            computed: None,
         })
     }
 
@@ -69,7 +129,7 @@ impl Labels {
         };
         if !condition.lateral
             || condition.output != plan::JoinOutput::Matches
-            || !condition.predicates.is_empty()
+            || self.computed.is_none() && !condition.predicates.is_empty()
             || !matches!(condition.reuse, plan::InnerReuse::Scan)
         {
             return None;
@@ -78,6 +138,42 @@ impl Labels {
         let mut inner = &rhs.root;
         while let Node::Projection { input, .. } = inner {
             inner = input
+        }
+        if let Some((probe, expr, filter)) = self.computed {
+            let Node::BindOuter { input } = inner else {
+                return None;
+            };
+            let Node::Join {
+                outer,
+                inner: Inner::Query(build),
+                method: plan::JoinMethod::HashRightSemi { .. },
+                ..
+            } = input.as_ref()
+            else {
+                return None;
+            };
+            let Node::Projection { input, .. } = outer.as_ref() else {
+                return None;
+            };
+            let Node::BindOuter { input } = input.as_ref() else {
+                return None;
+            };
+            let Node::Filter { input: scan, .. } = &build.root else {
+                return None;
+            };
+            return Some(vec![
+                "Nested Loop".into(),
+                format!("  ->  {}", self.left.scan(access, left, false)?),
+                "  ->  Hash Right Semi Join".into(),
+                format!("        Hash Cond: ({expr} = {})", self.subject),
+                format!("        ->  {}", probe.path(access, input, false)?),
+                "        ->  Hash".into(),
+                format!(
+                    "              ->  {}",
+                    self.right.path(access, scan, false)?
+                ),
+                format!("                    Filter: {filter}"),
+            ]);
         }
         let Node::SubqueryFilter {
             outer,

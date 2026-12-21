@@ -1407,7 +1407,11 @@ fn generate_input<'sql, C: PlanCatalog>(
             && spec.group_keys.is_empty() && spec.group_sets.is_empty() && spec.having.is_empty()
             && spec.projection.iter().all(|t| matches!(t.expression, query::Expr::OuterColumn { .. }));
         let key = parameterized::lateral_key(catalog, &node, &spec.filter)?;
-        let (mut source, slots, origins) = join_inputs(node, parents, &mut Vec::new(), catalog, &mut parameters)?;
+        let (mut source, slots, origins) = if let Some(keys) = lateral_membership::right_keys(&node, &spec, catalog) {
+            lateral_membership::build_right(node,keys,parents,&mut spec.filter,catalog,&mut parameters)?
+        } else {
+            join_inputs(node, parents, &mut Vec::new(), catalog, &mut parameters)?
+        };
         if let Some(id) = key {
             parameterized::bind_lateral(catalog, id, &mut source, parents, &slots, &spec.filter)?;
         }
