@@ -305,6 +305,19 @@ fn instantiate_node<R: StatementReader>(
             probes.iter().map(|_| std::cell::OnceCell::new()).collect();
         let constants: Vec<std::cell::OnceCell<(ScalarValue, _)>> =
             probes.iter().map(|_| std::cell::OnceCell::new()).collect();
+        // This test reads only ancestor slots. Run it before opening the
+        // local scan, with a new value for each enclosing invocation.
+        for (probe, cell) in probes.iter().zip(&constants) {
+            if !matches!(probe.kind, crate::plan::ProbeKind::StartupFilter) { continue; }
+            control.check()?;
+            let value = evaluate_probe(probe, params, reader, control, eval, memory)?;
+            if value.truth().map_err(scalar::Error::from)? != scalar::Truth::True {
+                return run(&mut |_| Ok(None));
+            }
+            let mut held = memory.reserve();
+            held.grow(size_of::<ScalarValue>() + value.retained_payload_bytes())?;
+            cell.get_or_init(|| (value, held));
+        }
         return instantiate(outer, inputs, reader, control, eval, memory, &mut |child| {
             let mut buffered = std::collections::VecDeque::new();
             let mut joined = None;

@@ -208,3 +208,59 @@ pub(in super::super) fn flatten<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>])
     };
     Some(())
 }
+
+/// A scalar comparison of bound integers can gate the scan if it is a
+/// mandatory conjunct. Leave short-circuit expressions and references
+/// to any local slot in the ordinary lazy probe path.
+pub(in super::super) fn startup<T, I>(
+    node: &mut Node<T, I>,
+    prefix: usize,
+    slots: &[Vec<u64>],
+    tests: &mut Vec<Arc<PhysicalExpr>>,
+) -> Option<()> {
+    use executor::plan::ProbeKind;
+    let [local] = slots else { return None };
+    let Node::ScalarApply { outer, probes } = node else {
+        return None;
+    };
+    if !matches!(outer.as_ref(),Node::BindOuter{input} if matches!(**input,Node::Scan{..})) {
+        return None;
+    }
+    let end = prefix + local.len();
+    let (at, index) = tests.iter().enumerate().find_map(|(at, p)| {
+        let Kind::Truth(e) = p.kind() else {
+            return None;
+        };
+        Some((at, e.input_slot()?.0.checked_sub(end)?))
+    })?;
+    let probe = probes.get_mut(index)?;
+    if !probe.independent || !matches!(probe.kind, ProbeKind::Scalar) {
+        return None;
+    }
+    let Node::Projection {
+        input,
+        expressions:
+            Projection::Expressions {
+                items,
+                memo_slots: 0,
+            },
+    } = &probe.input
+    else {
+        return None;
+    };
+    if !matches!(input.as_ref(),Node::BindOuter{input} if matches!(**input,Node::OneRow)) {
+        return None;
+    }
+    let [Item::Compute { expr, .. }] = items.as_slice() else {
+        return None;
+    };
+    let (_, a, b) = product::operands(expr)?;
+    if ![a, b].iter().all(|e| {
+        matches!(e.kind(), Kind::Constant(_)) || e.input_slot().is_some_and(|s| s.0 < prefix)
+    }) {
+        return None;
+    }
+    probe.kind = ProbeKind::StartupFilter;
+    tests.remove(at);
+    Some(())
+}

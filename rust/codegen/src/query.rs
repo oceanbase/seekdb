@@ -2329,8 +2329,14 @@ fn generate_input<'sql, C: PlanCatalog>(
                 };
             }
             if !filters.is_empty() {
-                let predicates = filters.iter().map(|p| lower.predicate(p)).collect::<Result<_, _>>()?;
-                root = PhysicalNode::Filter { input: Box::new(root), predicates };
+                let mut predicates = filters.iter().map(|p| lower.predicate(p)).collect::<Result<Vec<_>, _>>()?;
+                if !parents.is_empty() && unlocked {
+                    let prefix = parents.iter().flat_map(|p|p.iter()).map(Vec::len).sum();
+                    lateral_join::gates::startup(&mut root, prefix, &slots, &mut predicates);
+                }
+                if !predicates.is_empty() {
+                    root = PhysicalNode::Filter { input: Box::new(root), predicates };
+                }
             }
             if existence.is_some() {
                 exists::partition(catalog, &mut root)?;

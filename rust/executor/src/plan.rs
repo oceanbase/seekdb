@@ -561,6 +561,8 @@ pub enum ExistsStrategy {
 
 pub enum ProbeKind {
     Scalar,
+    /// An obligatory boolean condition over parameters of this invocation.
+    StartupFilter,
     Row(Vec<SqlType>),
     RowTest { comparison: Arc<PhysicalExpr>, any: bool, materialize: bool },
     Array(sql_types::Oid),
