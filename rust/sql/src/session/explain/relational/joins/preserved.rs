@@ -38,7 +38,7 @@ fn constant(e: &RangeTableEntry<'_>) -> Option<String> {
     query.relations.is_empty().then(|| value.to_string())
 }
 
-fn replay(lines: Vec<String>, reuse: InnerReuse) -> Option<Vec<String>> {
+pub(super) fn replay(lines: Vec<String>, reuse: InnerReuse) -> Option<Vec<String>> {
     match reuse {
         InnerReuse::Scan => Some(lines),
         InnerReuse::Materialize => {

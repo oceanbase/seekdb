@@ -23,7 +23,16 @@ use query::{
 fn require(e: &Expr, needed: &mut usize) {
     match e {
         Expr::Column(ColumnRef::Column(v)) => *needed = (*needed).max(v.relation.0 + 1),
-        Expr::Column(_)
+        // Outer variables do not make any local suffix live.
+        Expr::OuterColumn {
+            levels: 1..,
+            value: ColumnRef::Column(_),
+        } => (),
+        Expr::Call {
+            function: query::Function::WholeRow(..),
+            ..
+        }
+        | Expr::Column(_)
         | Expr::OuterColumn { .. }
         | Expr::Subquery { .. }
         | Expr::MatchAgainst { .. }
@@ -226,18 +235,16 @@ pub(super) fn suffix<'s>(
         suffix(resolver, sub, discarded)?;
     }
     for entry in &mut q.relations {
-        if let RangeTableEntry::Derived {
-            query,
-            lateral: false,
-            ..
-        } = entry
-        {
-            suffix(resolver, query, discarded)?;
+        if let RangeTableEntry::Derived { query, lateral, .. } = entry {
+            if !*lateral || query.relations.iter().all(plain_table) {
+                suffix(resolver, query, discarded)?;
+            }
         }
     }
     forward_alias(resolver, q, discarded)?;
     fold_constant_range(q);
-    drive_filtered_join(resolver,q)?;
+    drive_filtered_join(resolver, q)?;
+    restrict_extension(q);
     let plain = |e: &RangeTableEntry<'_>| {
         plain_table(e)
             || matches!(e,
@@ -762,6 +769,27 @@ fn exchange_ranges(q: &mut Query<'_>, i: usize, join: usize, new_kind: JoinKind)
     }
 }
 
+// Return the local expression only if the entire predicate is supplied
+// by the projected input. Refuse mixed scopes.
+fn expand_filter(p: &Predicate, sub: &Query<'_>, range: usize) -> Option<Predicate> {
+    let mut filter = p.clone();
+    let mut local = true;
+    filter.substitute_columns(&mut |v, level| {
+        if let (0, ColumnIdentity::Output(i)) = (level, v.identity) {
+            if v.relation.0 != range {
+                local = false;
+                return None;
+            }
+            if let Some(item) = sub.projection.get(i.0) {
+                return Some(item.expression.clone());
+            }
+        }
+        local = false;
+        None
+    });
+    local.then_some(filter)
+}
+
 // A strict filter on a projected join discards its synthetic null row.
 // Drive the join from the smaller base scan and evaluate the restriction
 // once per matching tuple, before pairing it with the outer table.
@@ -841,20 +869,9 @@ fn drive_filtered_join(r: catalog::Resolver<'_, '_>, q: &mut Query<'_>) -> error
     if large <= 16.0 || large <= small * 4.0 {
         return Ok(());
     }
-    let mut filter = p.clone();
-    let mut local = true;
-    filter.substitute_columns(&mut |v, level| {
-        if let (0, 1, ColumnIdentity::Output(i)) = (level, v.relation.0, v.identity) {
-            if let Some(item) = sub.projection.get(i.0) {
-                return Some(item.expression.clone());
-            }
-        }
-        local = false;
-        None
-    });
-    if !local {
+    let Some(filter) = expand_filter(p, sub, 1) else {
         return Ok(());
-    }
+    };
     let RangeTableEntry::Derived { query: sub, .. } = &mut q.relations[1] else {
         unreachable!()
     };
@@ -868,4 +885,100 @@ fn drive_filtered_join(r: catalog::Resolver<'_, '_>, q: &mut Query<'_>) -> error
     q.filter.clear();
     exchange_ranges(q, 0, top, JoinKind::Inner);
     Ok(())
+}
+
+// A later LEFT join preserves the entire prefix. A strict restriction on
+// an unconditional earlier extension can therefore be applied inside that
+// extension, including when a projected value depends on the driver.
+fn restrict_extension(q: &mut Query<'_>) {
+    let [first, RangeTableEntry::Derived {
+        query: sub,
+        snapshot: None,
+        joined: false,
+        hybrid_search: false,
+        ..
+    }, last] = q.relations.as_slice()
+    else {
+        return;
+    };
+    let [p] = q.filter.as_slice() else {
+        return;
+    };
+    if !plain_table(first)
+        || !plain_table(last)
+        || !simple(sub)
+        || sub.relations.len() != 1
+        || sub.set.is_some()
+        || sub.grouping.is_some()
+        || sub.options.distinct
+        || !sub.filter.is_empty()
+        || !sub.order.is_empty()
+        || q.locks_rows()
+        || !q.subqueries.is_empty()
+        || !p.is_immutable()
+        || !independent(&Expr::Predicate(Box::new(p.clone())), usize::MAX)
+        || sub
+            .projection
+            .iter()
+            .any(|t| t.expression.contains_aggregate())
+    {
+        return;
+    }
+    let Some(Source::Join {
+        kind: JoinKind::Left,
+        left: prefix,
+        right: tail,
+        conditions,
+        ..
+    }) = q.sources.single_root()
+    else {
+        return;
+    };
+    if !matches!(q.sources.get(*tail),Some(Source::Table(i)) if i.0==2)
+        || !conditions.iter().all(Predicate::is_immutable)
+    {
+        return;
+    }
+    let Some(Source::Join {
+        kind: JoinKind::Left,
+        left,
+        right,
+        conditions,
+        keys,
+        ..
+    }) = q.sources.get(*prefix)
+    else {
+        return;
+    };
+    if !keys.is_empty()
+        || !matches!(q.sources.get(*left),Some(Source::Table(i)) if i.0==0)
+        || !matches!(q.sources.get(*right),Some(Source::Table(i)) if i.0==1)
+        || !matches!(
+            conditions.as_slice(),
+            [] | [Predicate::Truth(Expr::Boolean(true))]
+        )
+        || !super::full::rejects_nulls(q, *right, p)
+    {
+        return;
+    }
+    let Some(filter) = expand_filter(p, sub, 1) else {
+        return;
+    };
+    let prefix = *prefix;
+    let RangeTableEntry::Derived { query: sub, .. } = &mut q.relations[1] else {
+        unreachable!()
+    };
+    sub.filter.push(filter);
+    q.filter.clear();
+    for (id, n) in &mut q.sources.nodes {
+        if *id == prefix {
+            if let Source::Join {
+                kind, conditions, ..
+            } = n
+            {
+                *kind = JoinKind::Inner;
+                conditions.clear();
+            }
+        }
+    }
 }

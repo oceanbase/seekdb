@@ -1,0 +1,17 @@
+--disable_query_log
+create temp table measures(n int unique);
+insert into measures values (1),(2),(4);
+explain (costs off)
+select 1 from measures a
+ left join (select b.n, 3 as upto from measures b left join measures c on c.n=b.n) s on true
+ left join measures d on true where s.n < s.upto;
+explain (costs off)
+select a.n, s.* from measures a
+ left join lateral (select b.n,coalesce(a.n,0) as upto from measures b left join measures c on c.n=b.n) s on true
+ left join measures d on true where s.n < s.upto;
+select a.n, s.n, s.upto,count(*) from measures a
+ left join lateral (select b.n,coalesce(a.n,0) as upto from measures b left join measures c on c.n=b.n) s on true
+ left join measures d on true where s.n < s.upto group by a.n,s.n,s.upto order by a.n,s.n;
+select a.n, s.n, s.upto from measures a
+ left join lateral (select b.n,coalesce(a.n,0) as upto from measures b left join measures c on c.n=b.n) s on true
+ left join measures d on true where s.n < s.upto order by a.n,s.n;

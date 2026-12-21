@@ -1,0 +1,31 @@
+QUERY PLAN
+Nested Loop Left Join
+  ->  Nested Loop
+        ->  Seq Scan on measures a
+        ->  Materialize
+              ->  Seq Scan on measures b
+                    Filter: (n < 3)
+  ->  Materialize
+        ->  Seq Scan on measures d
+QUERY PLAN
+Nested Loop Left Join
+  ->  Nested Loop
+        ->  Seq Scan on measures a
+        ->  Seq Scan on measures b
+              Filter: (n < COALESCE(a.n, 0))
+  ->  Materialize
+        ->  Seq Scan on measures d
+n	n	upto	count
+2	1	2	3
+4	1	4	3
+4	2	4	3
+n	n	upto
+2	1	2
+2	1	2
+2	1	2
+4	1	4
+4	1	4
+4	1	4
+4	2	4
+4	2	4
+4	2	4
