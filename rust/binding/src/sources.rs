@@ -418,7 +418,12 @@ impl<'sql> SourceInput<'sql> {
                         } else {
                             let join = node.as_joined_table()?;
                             let product = join.kind == JoinKind::Inner && matches!(&join.constraint, JoinConstraint::None);
-                            let right_first = join.kind == JoinKind::Right && node.has_lateral_source();
+                            // A LATERAL source inside a joined left subtree binds
+                            // to its own siblings. Moving that subtree behind an
+                            // unrelated RIGHT input invalidates its range ordinals.
+                            let right_first = join.kind == JoinKind::Right
+                                && (join.right.has_lateral_source()
+                                    || join.left.as_joined_table().is_none() && join.left.has_lateral_source());
                             // The output row keeps SQL column order when source binding is reversed.
                             input.needs_rows |= right_first;
                             let constraint = match join.constraint {

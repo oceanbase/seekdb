@@ -1,0 +1,7 @@
+--disable_query_log
+CREATE TEMP TABLE j(k int);
+INSERT INTO j VALUES (0),(1),(3),(NULL);
+ANALYZE j;
+SELECT a.k, d.x, y, c.k, p.k FROM ((j a LEFT JOIN (SELECT 1 AS x UNION ALL SELECT 2) d ON a.k < d.x) INNER JOIN LATERAL (SELECT coalesce(d.x,b.k) AS y FROM j b) s ON true) FULL JOIN j c ON c.k=a.k AND s.y=c.k RIGHT JOIN j p ON c.k=p.k ORDER BY 1,2,3,4,5;
+SELECT a.k, d.x, y, c.k, p.k FROM ((j a LEFT JOIN (SELECT 1 AS x UNION ALL SELECT 2) d ON a.k < d.x) INNER JOIN LATERAL (SELECT coalesce(d.x,b.k) AS y FROM j b) s ON true) FULL JOIN j c ON c.k=a.k AND s.y=c.k RIGHT JOIN j p ON c.k IS NULL ORDER BY 1,2,3,4,5 LIMIT 6;
+SELECT a.k, s.y, p.k FROM (j a CROSS JOIN LATERAL (SELECT a.k AS y OFFSET 0) s) RIGHT JOIN j p ON s.y=p.k ORDER BY 1,2,3;
