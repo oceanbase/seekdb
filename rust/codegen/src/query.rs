@@ -1228,6 +1228,11 @@ fn join_tree<C: PlanCatalog>(
             && conditions.iter().all(query::Predicate::is_immutable)
         {
             full_keys::hash(&mut root, width, slots[prefix].len());
+        } else if binary && kind == query::JoinKind::Left && methods.merge && !methods.hash
+            && !methods.nested_loop && parents.is_empty() && !first_row && !joined_input
+            && conditions.iter().all(query::Predicate::is_immutable)
+        {
+            full_keys::merge_right(&mut root, width, &slots[prefix], &inner.columns);
         }
         if let Some(request) = derived.filter(|_| binary) {
             request.apply(catalog, &mut root, &slots[0])?;

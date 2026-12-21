@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Evaluate an immutable expression key once per FULL JOIN input row.
+//! Evaluate an immutable expression key once per outer join input row.
 //! Keep the WHERE filter above null extension, even when it repeats a key.
 use executor::plan::{
     Inner, JoinMethod, JoinOutput, PhysicalNode as Node, Projection, ProjectionItem as Item,
@@ -125,4 +125,92 @@ pub(super) fn hash<T, I>(root: &mut Node<T, I>, left: usize, right: usize) {
         .map(|i| Item::Forward(InputSlot(i)))
         .collect();
     projection(root, restore);
+}
+
+// A merge key belongs to the input. A WHERE expression referring to the
+// same columns belongs above null extension and must be evaluated again.
+pub(super) fn merge_right<T, I>(
+    root: &mut Node<T, I>,
+    left: usize,
+    ids: &[u64],
+    columns: &[catalog_types::Column],
+) {
+    let Node::Join {
+        inner: Inner::Table(_),
+        condition,
+        method: JoinMethod::NestedLoop { probe: None },
+        ..
+    } = root
+    else {
+        return;
+    };
+    let right = ids.len();
+    if condition.lateral
+        || !condition.on_probes.is_empty()
+        || condition.left_nulls.is_some()
+        || !matches!(condition.output,JoinOutput::PreserveLeft{null_width} if null_width==right)
+        || !matches!(
+            condition.reuse,
+            executor::plan::InnerReuse::Scan | executor::plan::InnerReuse::Materialize
+        )
+    {
+        return;
+    }
+    let [test] = condition.predicates.as_slice() else {
+        return;
+    };
+    let Some([x, y]) = keys(test, left, right) else {
+        return;
+    };
+    let Some(probe) = x.input_slot() else { return };
+    if y.input_slot().is_some() {
+        return;
+    }
+    let Some(mut layout) = ids
+        .iter()
+        .map(|id| {
+            columns
+                .iter()
+                .find(|c| c.id == *id)
+                .map(|c| c.column_type.clone())
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+    layout.push(ColumnDesc::new(y.result_type().clone(), true));
+    let Node::Join {
+        outer,
+        inner,
+        mut condition,
+        ..
+    } = std::mem::replace(root, Node::OneRow)
+    else {
+        unreachable!()
+    };
+    let mut input = super::outer_node(inner);
+    let key = append(&mut input, right, y);
+    // The merge executor checks exact signed equality and excludes NULL keys.
+    condition.reuse = executor::plan::InnerReuse::Scan;
+    condition.predicates.clear();
+    condition.output = JoinOutput::PreserveLeft {
+        null_width: right + 1,
+    };
+    *root = Node::Join {
+        outer,
+        inner: Inner::Query(Box::new(executor::plan::PhysicalPlan {
+            root: input,
+            output: RowLayout::new(layout),
+        })),
+        condition,
+        method: JoinMethod::Merge {
+            keys: vec![(probe, key)],
+        },
+    };
+    projection(
+        root,
+        (0..left + right)
+            .map(|i| Item::Forward(InputSlot(i)))
+            .collect(),
+    );
 }
