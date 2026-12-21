@@ -494,3 +494,173 @@ impl Labels {
         Some(())
     }
 }
+
+/// Two outer attributes can be connected by a unique witness or by
+/// eliminating duplicate pairs before merging the first attribute.
+pub(in crate::session::explain) struct Witness {
+    ranges: [Range; 3],
+    targets: Vec<String>,
+    terms: [(String, String); 2],
+    restriction: String,
+    verbose: bool,
+}
+
+impl Witness {
+    pub(super) fn capture(
+        r: catalog::Resolver<'_, '_>,
+        q: &Query<'_>,
+        verbose: bool,
+    ) -> Option<Self> {
+        use query::ColumnRef;
+        let [l, h] = q.relations.as_slice() else {
+            return None;
+        };
+        let [sub] = q.subqueries.as_slice() else {
+            return None;
+        };
+        let [source] = sub.relations.as_slice() else {
+            return None;
+        };
+        let filter = match q.filter.as_slice() {
+            [Predicate::Exists { negated: false, .. }, p @ Predicate::Compare { .. }]
+            | [p @ Predicate::Compare { .. }, Predicate::Exists { negated: false, .. }] => p,
+            _ => return None,
+        };
+        let [p1, p2] = sub.filter.as_slice() else {
+            return None;
+        };
+        let term = |p: &Predicate| {
+            let Predicate::Compare { left, right, .. } = p else {
+                return None;
+            };
+            let (
+                Expr::OuterColumn {
+                    levels: 1,
+                    value: ColumnRef::Column(v),
+                },
+                inner,
+            ) = (match left {
+                Expr::OuterColumn { .. } => (left, right),
+                _ => (right, left),
+            })
+            else {
+                return None;
+            };
+            let subject = r
+                .plan_term(None, q, &Expr::Column(ColumnRef::Column(v.clone())), true)
+                .ok()?;
+            let field = r.plan_term(Some(q), sub, inner, true).ok()?;
+            Some((v.relation.0, (subject, field)))
+        };
+        let mut pair = [term(p1)?, term(p2)?];
+        pair.sort_by_key(|(i, _)| *i);
+        let [(0, a), (1, b)] = pair else { return None };
+        let restriction = r
+            .plan_term(None, q, &Expr::Predicate(Box::new(filter.clone())), true)
+            .ok()?;
+        let targets = q
+            .projection
+            .iter()
+            .map(|p| r.plan_term(None, q, &p.expression, true).ok())
+            .collect::<Option<_>>()?;
+        Some(Self {
+            ranges: [Range::new(l)?, Range::new(h)?, Range::new(source)?],
+            targets,
+            terms: [a, b],
+            restriction,
+            verbose,
+        })
+    }
+
+    pub(super) fn render(&self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let mut tree = Tree {
+            lines: vec![],
+            pad: String::new(),
+            verbose: self.verbose,
+        };
+        let [(x, a), (y, b)] = &self.terms;
+        let [l, r, w] = &self.ranges;
+        let output = [x.clone(), b.clone()];
+        let keys = [a.clone(), b.clone()];
+        let probe = |n: &Node, expected| matches!(unproject(n),Node::Scan{access:ScanAccess::Secondary{key:IndexSearch::Outer{slot,position:0,covered:true},..},..} if slot.0==expected);
+        let first_scan = |t: &mut Tree, n: &Node| {
+            let scan = unproject(n);
+            if !matches!(scan,Node::Scan{access:ScanAccess::Secondary{key:IndexSearch::Tuple(q),..},..} if q.comparison==scalar::Comparison::Lt && q.bound.len()==1)
+            {
+                return None;
+            }
+            t.node(
+                &l.scan_path(access, scan, self.verbose, true)?,
+                std::slice::from_ref(x),
+            );
+            t.attr("Index Cond", &self.restriction);
+            Some(())
+        };
+        let Node::Join {
+            outer,
+            inner: Inner::Query(last),
+            condition,
+            method: JoinMethod::NestedLoop { probe: None },
+        } = node
+        else {
+            return None;
+        };
+        if !condition.lateral || !probe(&last.root, 1) {
+            return None;
+        }
+        tree.node("Nested Loop", &self.targets);
+        let root = tree.pad.len();
+        let Node::Join {
+            outer,
+            inner: Inner::Query(child),
+            method,
+            condition,
+        } = unproject(outer)
+        else {
+            return None;
+        };
+        match method {
+            JoinMethod::Merge { keys: merge } if merge.len() == 1 && !condition.lateral => {
+                let Node::Distinct {
+                    input,
+                    keys: distinct,
+                    ..
+                } = &**outer
+                else {
+                    return None;
+                };
+                if distinct.len() != 2 {
+                    return None;
+                }
+                tree.node("Merge Join", &output);
+                tree.attr("Merge Cond", &format!("({a} = {x})"));
+                let sibling = tree.pad.len();
+                tree.node("Unique", &keys);
+                tree.node(&w.path(access, unproject(input), self.verbose)?, &keys);
+                tree.pad.truncate(sibling);
+                first_scan(&mut tree, &child.root)?;
+            }
+            JoinMethod::NestedLoop { probe: None }
+                if condition.lateral && probe(&child.root, 0) =>
+            {
+                tree.node("Nested Loop", &output);
+                let sibling = tree.pad.len();
+                first_scan(&mut tree, outer)?;
+                tree.pad.truncate(sibling);
+                tree.node(
+                    &w.path(access, unproject(&child.root), self.verbose)?,
+                    &keys,
+                );
+                tree.attr("Index Cond", &format!("({a} = {x})"));
+            }
+            _ => return None,
+        }
+        tree.pad.truncate(root);
+        tree.node(
+            &r.path(access, unproject(&last.root), self.verbose)?,
+            std::slice::from_ref(y),
+        );
+        tree.attr("Index Cond", &format!("({y} = {b})"));
+        Some(tree.lines)
+    }
+}

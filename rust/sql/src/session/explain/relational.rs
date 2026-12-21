@@ -181,6 +181,7 @@ pub(super) enum Terms {
     RecordRollup(joins::rollup::Labels),
     LateralRecord(whole_row::lateral::Lateral),
     FunctionRecord(whole_row::functions::Joined),
+    PairWitness(unique_pairs::Witness),
     UniquePairs(unique_pairs::Labels),
     Branches(lateral_result::Branches),
     RowCompare(row_compare::Labels),
@@ -605,6 +606,9 @@ impl Terms {
         }
         if let Some(labels) = lateral_join::Labels::capture(resolver, q, verbose) {
             return Some(Self::LateralJoin(labels));
+        }
+        if let Some(labels) = unique_pairs::Witness::capture(resolver, q, verbose) {
+            return Some(Self::PairWitness(labels));
         }
         if let Some(labels) = unique_pairs::Labels::capture(resolver, q, verbose) {
             return Some(Self::UniquePairs(labels));
@@ -1076,6 +1080,7 @@ impl Terms {
             Self::LateralMembership(labels) => return labels.render(access, node),
             Self::ProbeFilter(labels) => return labels.render(access, node),
             Self::Branches(labels) => return labels.render(access, node),
+            Self::PairWitness(labels) => return labels.render(access, node),
             Self::UniquePairs(labels) => return labels.render(access, node),
             Self::LateralJoin(labels) => return labels.render(access, node),
             Self::WholeRow(labels) => return labels.render(access, root),

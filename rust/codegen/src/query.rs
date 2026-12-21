@@ -157,6 +157,10 @@ pub trait PlanCatalog {
     fn is_working_table(&self, _: &Self::Table) -> bool { false }
     fn join_methods(&self) -> JoinMethods { JoinMethods::default() }
     fn hashable_record(&self, _: sql_types::Oid) -> Result<bool, Self::Error> { Ok(false) }
+    fn strict_join_columns(&self, _: &RelationRef<'_>, _: &[u64]) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
+    fn scan_slot(&self, _: &RelationRef<'_>, _: u64) -> Option<usize> { None }
     fn strict_join_key(&self, _: &RelationRef<'_>, _: u64) -> Result<bool, Self::Error> {
         Ok(false)
     }
@@ -2307,6 +2311,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 node => (node, Vec::new()),
             };
             let mut parameters = Default::default();
+            let pair_probe = if parents.is_empty() {
+                unique_pairs::existence::choose(catalog, &outer, &filters, &probes, &spec)?
+            } else { None };
             let estimate = if parents.is_empty() && probes.len() > 1
                 && matches!(filters.as_slice(), [query::Predicate::Truth(query::Expr::Call {
                     function: query::Function::ArrayMember, ..
@@ -2365,6 +2372,14 @@ fn generate_input<'sql, C: PlanCatalog>(
             scopes.push(&slots);
             if !probes.is_empty() {
                 let mut plans = lower_probes(probes, &scopes, true, catalog, &mut parameters)?;
+                if let Some(path) = pair_probe {
+                    if let Some(keys) = path.apply(catalog, &mut root, &slots, &mut plans)? {
+                        let lower = Lowering::join(keys.iter().map(std::slice::from_ref).collect());
+                        let mut plan = lower::project_query(spec, lower, root, limit)?;
+                        plan.parameter_types.extend(parameters);
+                        return Ok((plan, ColumnOrigins::Relations(origins)));
+                    }
+                }
                 if !parents.is_empty() {
                     lateral_membership::constrain_equal_keys(&mut filters, &plans);
                 }

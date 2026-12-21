@@ -25,6 +25,8 @@ use scalar::InputSlot;
 use sql_types::{ColumnDesc, RowLayout};
 use std::sync::Arc;
 
+pub(super) mod existence;
+
 pub(super) fn candidate<C: PlanCatalog>(
     catalog: &C,
     outer: &LogicalPlan<'_>,

@@ -524,7 +524,10 @@ impl<'tx> IndexReader for Access<'tx> {
                 finish(row.into_values(), writer)
             })));
         }
-        if *encoding == IndexEncoding::Signed && !key.bound.is_empty() {
+        // A strict upper bound on a covering leading key can stop before
+        // the first equal entry, including all duplicate row locators below it.
+        let before = key_only && key.comparison == Comparison::Lt && !key.bitmap;
+        if *encoding == IndexEncoding::Signed && !key.bound.is_empty() && !before {
             let [value] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
             let codec = table.codec();
             let target = table.index_target(*id)?;
@@ -555,7 +558,7 @@ impl<'tx> IndexReader for Access<'tx> {
             })));
         }
         if let Some(executor::plan::HeapFetch::Member { position, covered }) =
-            key.heap.filter(|_| !key.bound.is_empty())
+            key.heap.filter(|_| !key.bound.is_empty() && !before)
         {
             let [bound] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
             let value = bound.clone();
@@ -588,6 +591,12 @@ impl<'tx> IndexReader for Access<'tx> {
         let rows = match encoding {
             IndexEncoding::NamePrefix if matches!(key.heap, Some(executor::plan::HeapFetch::NamePrefix(_))) =>
                 row_store::name_range(index, &key.bound)?,
+            IndexEncoding::Signed if before => {
+                let [value] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
+                let upper = value.as_i64().map_err(|_| sql_error::invalid_row())?.ok_or_else(sql_error::invalid_row)?;
+                let Some(last) = upper.checked_sub(1) else { return Ok(Box::new(std::iter::empty())) };
+                row_store::signed_partition(index, i64::MIN, last)?
+            }
             IndexEncoding::Signed if key.bound.is_empty() =>
                 row_store::tuple_range(index, None, None)?,
             IndexEncoding::TextRange => row_store::tuple_range(index, None, None)?,
@@ -628,7 +637,7 @@ impl<'tx> IndexReader for Access<'tx> {
             })));
         }
         let target = leaf.index_target(*id)?;
-        if *encoding == IndexEncoding::Signed && key.bound.is_empty() {
+        if *encoding == IndexEncoding::Signed && (key.bound.is_empty() || before) {
             let codec = table.codec();
             let leaf_slot = leaf.codec().columns().iter().position(|c| c.id == target.column)
                 .ok_or_else(sql_error::invalid_row)?;

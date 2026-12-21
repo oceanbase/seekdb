@@ -1225,8 +1225,17 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
             executor::plan::hashable_group_column(ty) && ty.oid().array_element().is_none()))
     }
 
+    fn strict_join_columns(&self, source: &RelationRef<'_>, columns: &[u64]) -> error::Result<bool> {
+        Ok(self.resolver.strict_join_key(source.id, source.only, columns)?)
+    }
+
+    fn scan_slot(&self, source: &RelationRef<'_>, column: u64) -> Option<usize> {
+        self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)?
+            .slots.iter().position(|&id| id == column)
+    }
+
     fn strict_join_key(&self, source: &RelationRef<'_>, column: u64) -> error::Result<bool> {
-        Ok(self.resolver.strict_join_key(source.id, source.only, &[column])?)
+        self.strict_join_columns(source, &[column])
     }
 
     fn grouping_key(&self, source: &RelationRef<'_>, columns: &[u64]) -> error::Result<Option<Vec<u64>>> {
