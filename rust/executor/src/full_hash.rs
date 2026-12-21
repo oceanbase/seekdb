@@ -119,7 +119,7 @@ pub(super) fn execute<E>(
     slots: &[(InputSlot, InputSlot)],
     widths: (usize, usize),
     build_left: bool,
-    preserve_build: bool,
+    output: crate::plan::JoinOutput,
     preserve_probe: bool,
     emit_build_once: bool,
     control: ExecContext<'_>,
@@ -130,6 +130,12 @@ pub(super) fn execute<E>(
 where
     E: From<Error> + From<MemoryLimit> + From<ReadInterruption>,
 {
+    use crate::plan::JoinOutput;
+    let exclude = output == JoinOutput::Anti;
+    if exclude && (!build_left || preserve_probe || emit_build_once) {
+        return Err(Error::InvalidProgram.into());
+    }
+    let preserve_build = exclude || matches!(output, JoinOutput::PreserveLeft { .. });
     let mut next_left = || match left(NonZeroUsize::MIN)? {
         Some(mut rows) if rows.len() == 1 => Ok::<_, E>(rows.pop()),
         None => Ok(None),
@@ -179,7 +185,7 @@ where
             if draining {
                 let Some(i) = drain.next() else { break };
                 if !rows[i].2 {
-                    batch.push(combine(Some(&rows[i].1), None));
+                    batch.push(if exclude { rows[i].1.clone() } else { combine(Some(&rows[i].1), None) });
                 }
                 continue;
             }
@@ -201,7 +207,7 @@ where
             if let Some(i) = link {
                 link = chains.next(i);
                 let (candidate, build, seen) = &mut rows[i];
-                if candidate != k || (emit_build_once && *seen) {
+                if candidate != k || ((emit_build_once || exclude) && *seen) {
                     continue;
                 }
                 // Derived equality paths need not retain a redundant ON
@@ -212,7 +218,9 @@ where
                 if accept(&row)? {
                     *seen = true;
                     matched = true;
-                    batch.push(if emit_build_once { build.clone() } else { row });
+                    if !exclude {
+                        batch.push(if emit_build_once { build.clone() } else { row });
+                    }
                 }
             } else {
                 if preserve_probe && !matched {

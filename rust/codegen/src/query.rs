@@ -430,7 +430,7 @@ fn join_tree<C: PlanCatalog>(
     if matches!(node, LogicalPlan::OneRow) {
         return Ok((PhysicalNode::OneRow, Vec::new(), Vec::new()));
     }
-    let prefer_merge = base == 0 && parents.is_empty()
+    let prefer_merge = parents.is_empty() && (base == 0 || filters.is_empty())
         && reduce::outer(&mut node, filters, catalog, first_row)?;
     let request = if base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
         && catalog.index_scans_enabled() {
@@ -478,6 +478,13 @@ fn join_tree<C: PlanCatalog>(
             && catalog.join_methods().hash && !conditions.is_empty() && probes.is_empty() =>
             reduce::prefer_left_build(catalog,&node,right,*kind,filters)?,
         _=>false,
+    };
+    let preserved_build = match inputs.as_slice() {
+        [(right, query::JoinKind::Left, conditions, probes)] if base == 0 && !first_row
+            && parents.is_empty() && probes.is_empty() && catalog.join_methods().hash
+            && matches!(filters.as_slice(), [query::Predicate::NullTest { negated: false, .. }]) =>
+            reduce::build_preserved(catalog, &node, right, conditions)?,
+        _ => false,
     };
     let hash_build = match (&node, inputs.as_slice()) {
         (LogicalPlan::Scan { table: left, .. },
@@ -679,10 +686,11 @@ fn join_tree<C: PlanCatalog>(
             .filter(|_| left_nulls.is_none());
         use executor::plan::JoinMethod;
         let methods = catalog.join_methods();
-        let unmatched_key = if binary && kind == query::JoinKind::Left && subtree.is_none()
+        let unmatched_key = if binary && kind == query::JoinKind::Left
             && !lateral && on_probes.is_empty() && parents.is_empty() && !first_row
-            && methods.hash && matches!(inner.source, Inner::Table(_)) {
-            reduce::unmatched_key(filters, &conditions, relation)
+            && methods.hash && (subtree.is_some() || matches!(inner.source, Inner::Table(_))) {
+            let ids = subtree.as_ref().map_or(&inner.slots, |(s, _)| &s[0]);
+            reduce::unmatched_key(catalog, filters, &conditions, relation, &inner.source, ids)?
         } else { None };
         let keys = candidates.clone().find_map(|p| access::join_keys(p, relation));
         let widen = keys.is_none() && methods.hash;
@@ -704,6 +712,26 @@ fn join_tree<C: PlanCatalog>(
             if keys.is_empty() || (!preserve_left && keys.len() < 2) { return None; }
             Some(JoinMethod::HashPairs { keys, build_left, widths: (slots[base].len(), inner.slots.len()) })
         });
+        if preserved_build || unmatched_key.is_some() && subtree.is_some() {
+            let mut inputs = slots.clone();
+            if let Some((child, _)) = &subtree {
+                inputs.extend_from_slice(child);
+            } else {
+                inputs.push(inner.slots.clone());
+            }
+            let mut lower = Lowering::correlated(parents, &inputs);
+            let width = slots[0].len();
+            if let Some((probe, key)) = reduce::subtree_key(&conditions, width, &mut lower) {
+                method = Some(if preserved_build {
+                    JoinMethod::HashPairs {
+                        keys: vec![(probe, key)], build_left: true,
+                        widths: (width, inputs[1..].iter().map(Vec::len).sum()),
+                    }
+                } else {
+                    JoinMethod::Hash { outer: vec![probe], inner: key }
+                });
+            }
+        }
         if filtered_build && method.is_none() {
             // Bind both base and projected keys in the final slot layout.
             let mut inputs = slots.clone();
@@ -768,11 +796,13 @@ fn join_tree<C: PlanCatalog>(
             }
         }
         let mut unmatched = None;
-        if matches!(method, Some(JoinMethod::Hash { .. })) {
+        if matches!(method, Some(JoinMethod::Hash { .. } | JoinMethod::HashPairs { build_left: true, .. })) {
             if let Some(key) = unmatched_key {
-                let slot = inner.slots.iter().position(|id| *id == key).ok_or(Unsupported)?;
-                reduce::cover_key(catalog, &mut inner.source, &inner.slots, &inner.columns, InputSlot(slot))?;
-                unmatched = Some(inner.slots.len());
+                if subtree.is_none() {
+                    let slot = inner.slots.iter().position(|id| *id == key).ok_or(Unsupported)?;
+                    reduce::cover_key(catalog, &mut inner.source, &inner.slots, &inner.columns, InputSlot(slot))?;
+                }
+                unmatched = Some(subtree.as_ref().map_or(inner.slots.len(), |(s,_)| s.iter().map(Vec::len).sum()));
                 filters.clear();
             }
         }

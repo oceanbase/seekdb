@@ -46,14 +46,68 @@ pub(super) fn cover_key<C: PlanCatalog>(
     Ok(true)
 }
 
-/// A strict equality can never match a null right key. Testing that same
-/// key for NULL after a left join therefore selects exactly unmatched rows.
-pub(super) fn unmatched_key(filters: &[Predicate], on: &[Predicate], right: RelationIndex) -> Option<u64> {
+/// A strict ON equality rejects NULL in its right key. A different
+/// column is a witness only when its base constraint is valid for reads
+/// and no intervening join can have null-extended its row.
+pub(super) fn unmatched_key<C: PlanCatalog>(
+    catalog: &C,
+    filters: &[Predicate],
+    on: &[Predicate],
+    right: RelationIndex,
+    source: &executor::plan::Inner<C::Table,C::Index>,
+    slots: &[u64],
+) -> Result<Option<u64>, C::Error> {
+    use executor::plan::{Inner, PhysicalNode as Node};
     let [Predicate::NullTest { operand: Expr::Column(query::ColumnRef::Column(v)), negated: false }] = filters
-        else { return None };
-    let [equality] = on else { return None };
-    let (_, key) = access::hash_equality(equality, right)?;
-    (v.relation == right && v.catalog_id()?.0 == key && v.column_type.sql_type.is_signed_integer()).then_some(key)
+        else { return Ok(None) };
+    let [equality] = on else { return Ok(None) };
+    let Some((outer, key)) = access::hash_equality(equality, right) else { return Ok(None) };
+    let Some(id) = v.catalog_id() else { return Ok(None) };
+    if v.relation != right || !outer.column_type.sql_type.is_signed_integer() {
+        return Ok(None);
+    }
+    if id.0 == key { return Ok(Some(key)); }
+    let Some(slot) = slots.iter().position(|n| *n == id.0) else { return Ok(None) };
+    let table = match source {
+        Inner::Table(table) => table,
+        Inner::Query(plan) => {
+            let mut node = &plan.root;
+            while let Node::Join { outer, condition, .. } = node {
+                if condition.left_nulls.is_some() { return Ok(None); }
+                node = outer;
+            }
+            let Node::Scan {table,..} = node else { return Ok(None) };
+            table
+        }
+    };
+    Ok(catalog.required_input(table,slot)?.then_some(key))
+}
+
+/// When an exclusion input contains long runs of the same key, probing
+/// a unique build needs only one match bit per preserved row. Estimate a
+/// nested left join's fanout before comparing the two hash inputs.
+pub(super) fn build_preserved<C: PlanCatalog>(
+    catalog: &C, left: &LogicalPlan<'_>, right: &LogicalPlan<'_>, on: &[Predicate],
+) -> Result<bool,C::Error> {
+    let LogicalPlan::Scan { table: l, .. } = left else { return Ok(false) };
+    let [equality] = on else { return Ok(false) };
+    let Some((outer, key)) = access::hash_equality(equality,RelationIndex(1)) else { return Ok(false) };
+    let Some(id) = outer.catalog_id() else { return Ok(false) };
+    let Some(n) = catalog.estimated_rows(l)? else { return Ok(false) };
+    let (r,fanout) = match right {
+        LogicalPlan::Scan { table, .. } => (table,1.),
+        LogicalPlan::Join {left, right, kind: JoinKind::Left, conditions, ..} => {
+            let (LogicalPlan::Scan {table:l,..}, LogicalPlan::Scan {table:r,relation,..}, [p]) =
+                (&**left,&**right,conditions.as_slice()) else { return Ok(false) };
+            let Some((_,k)) = access::hash_equality(p,*relation) else { return Ok(false) };
+            let groups = catalog.estimated_groups(r,k)?.unwrap_or(200.).max(1.);
+            (l,(catalog.estimated_rows(r)?.unwrap_or(1000.)/groups).max(1.))
+        }
+        _=>return Ok(false),
+    };
+    let Some(rows) = catalog.estimated_rows(r)? else { return Ok(false) };
+    let duplicates = rows / catalog.estimated_groups(r,key)?.unwrap_or(200.).max(1.);
+    Ok(rows*fanout > n || (duplicates > 4. && catalog.estimated_groups(l,id.0)?.is_some_and(|d| d>=n)))
 }
 
 pub(super) fn null_extend(left: usize, right: usize) -> executor::plan::Projection {
@@ -83,14 +137,14 @@ pub(super) fn outer<C: PlanCatalog>(
     };
     if !first_row && catalog.join_methods().merge && catalog.sort_enabled()
         && on_probes.is_empty() && matches!(kind, JoinKind::Inner | JoinKind::Left) {
-        if let (LogicalPlan::Scan { table:l, relation:RelationIndex(0), .. },
-                LogicalPlan::Scan { table:r, relation:RelationIndex(1), .. }) = (&**left, &**right) {
+        if let (LogicalPlan::Scan { table:l, relation:li, .. },
+                LogicalPlan::Scan { table:r, relation:ri, .. }) = (&**left, &**right) {
             let predicate = match (conditions.as_slice(), filters.as_slice()) {
                 ([on], []) => Some(on),
                 ([], [filter]) if *kind == JoinKind::Inner => Some(filter),
                 _ => None,
             };
-            if let Some((outer, inner)) = predicate.and_then(|p|access::join_equality(p,RelationIndex(1))) {
+            if let Some((outer, inner)) = predicate.and_then(|p|access::join_equality(p,*ri)).filter(|(v,_)| v.relation == *li) {
                 if let Some(key) = outer.catalog_id().filter(|_| outer.column_type.sql_type.is_signed_integer()) {
                     return prefer_merge(catalog,l,key.0,r,inner);
                 }

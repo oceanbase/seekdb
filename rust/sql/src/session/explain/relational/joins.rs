@@ -481,6 +481,7 @@ impl Tree {
                             std::mem::swap(&mut lhs, &mut rhs);
                             match suffix {
                                 " Left" => " Right",
+                                " Anti" => " Right Anti",
                                 " Right" => " Left",
                                 other => other,
                             }
@@ -530,6 +531,18 @@ impl Tree {
                             }
                         }
                         lines
+                    }
+                    JoinMethod::Merge { keys } if keys.len() == 1 && on.len() == 1
+                        && matches!(outer.as_ref(), Node::Scan { .. }) && matches!(inner, Inner::Table(_)) => {
+                        let [a,b] = equality?.pop()?;
+                        let sorted = |rows, key| {
+                            let mut lines = vec!["Sort".into(), format!("  Sort Key: {key}")];
+                            child(&mut lines,rows);
+                            lines
+                        };
+                        lhs = sorted(lhs, &a);
+                        rhs = sorted(rhs, &b);
+                        vec![format!("Merge{suffix} Join"),format!("  Merge Cond: ({a} = {b})")]
                     }
                     JoinMethod::NestedLoop { probe: None } => {
                         let mut lines = vec![if suffix.is_empty() {

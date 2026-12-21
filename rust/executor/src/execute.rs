@@ -731,12 +731,11 @@ fn instantiate_node<R: StatementReader>(
                     JoinMethod::HashPairs { keys, widths, .. } | JoinMethod::HashRightSemi { keys, widths } => {
                         let build_left = matches!(method,JoinMethod::HashPairs{build_left:true,..});
                         let semi = matches!(method,JoinMethod::HashRightSemi{..});
-                        let preserve_build = matches!(condition.output, crate::plan::JoinOutput::PreserveLeft { .. });
                         let layout = storage.layout::<R>();
                         let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;
                         return crate::full_hash::execute(child, || cursor.advance()?.map(|row| {
                             row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
-                        }).transpose(), keys, *widths, build_left, preserve_build, condition.left_nulls.is_some(), semi, control, memory, run,
+                        }).transpose(), keys, *widths, build_left, condition.output, condition.left_nulls.is_some(), semi, control, memory, run,
                             |row| qualify(row, condition, params, eval, reader, control, memory, &constants));
                     }
                     JoinMethod::RecordHash { outer, inner } =>
