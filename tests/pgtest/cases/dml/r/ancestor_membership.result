@@ -1,0 +1,90 @@
+QUERY PLAN
+Sort
+  Sort Key: o.n
+  ->  Seq Scan on thresholds o
+        SubPlan expr_1
+          ->  Aggregate
+                ->  Seq Scan on pairs
+                      Filter: ((a = ((ANY (1 = (hashed SubPlan any_1).col1)))::integer) AND (b = ((ANY (1 = (hashed SubPlan any_1).col1)))::integer))
+                      SubPlan any_1
+                        ->  Result
+n	count
+0	1
+1	2
+3	1
+NULL	0
+n	a	member
+0	0	t
+0	0	NULL
+0	1	f
+0	1	f
+0	1	t
+0	NULL	f
+0	NULL	NULL
+1	0	t
+1	0	NULL
+1	1	t
+1	1	t
+1	1	t
+1	NULL	t
+1	NULL	NULL
+3	0	t
+3	0	NULL
+3	1	t
+3	1	t
+3	1	t
+3	NULL	t
+3	NULL	NULL
+NULL	0	f
+NULL	0	f
+NULL	1	f
+NULL	1	f
+NULL	1	f
+NULL	NULL	f
+NULL	NULL	f
+n	a	member
+0	0	t
+0	0	NULL
+0	1	f
+0	1	f
+0	1	f
+0	NULL	f
+0	NULL	f
+1	0	t
+1	0	NULL
+1	1	f
+1	1	t
+1	1	t
+1	NULL	f
+1	NULL	f
+3	0	t
+3	0	NULL
+3	1	f
+3	1	t
+3	1	t
+3	NULL	f
+3	NULL	f
+NULL	0	f
+NULL	0	f
+NULL	1	f
+NULL	1	f
+NULL	1	f
+NULL	NULL	f
+NULL	NULL	f
+QUERY PLAN
+Aggregate
+  Output: sum((((ANY (i.v = (hashed SubPlan any_1).col1))))::integer)
+  ->  Nested Loop
+        Output: ((ANY (i.v = (hashed SubPlan any_1).col1)))
+        ->  Seq Scan on pg_temp.thresholds o
+              Output: o.n
+              Filter: (o.n >= 0)
+        ->  Index Scan using numbered_k on pg_temp.numbered i
+              Output: (ANY (i.v = (hashed SubPlan any_1).col1)), random()
+              Index Cond: (i.k = o.n)
+              SubPlan any_1
+                ->  Seq Scan on pg_temp.thresholds t
+                      Output: t.n
+                      Filter: (t.n <= o.n)
+sum
+3

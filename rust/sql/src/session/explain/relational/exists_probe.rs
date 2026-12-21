@@ -14,9 +14,7 @@
 
 //! Correlated EXISTS inside a disjunction. Preserve the logical column
 //! labels, then determine subplan strategy and access from each physical scan.
-use super::{
-    plan, quote, Access, Expr, Node, Predicate, Query, Range, RangeTableEntry, ScanAccess,
-};
+use super::{plan, quote, Access, Expr, Node, Predicate, Query, Range, ScanAccess};
 use plan::{ExistsStrategy, IndexSearch, ProbeKind};
 use sql_types::postgres::identifier::unique;
 use std::collections::BTreeSet;

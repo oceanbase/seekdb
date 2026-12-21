@@ -773,9 +773,18 @@ fn fixed_for_scan(probe: &optimizer::RowProbe<'_>) -> bool {
             | query::Expr::OuterOutput { .. } | query::Expr::Subquery { .. })
             || expr.any_child(current_row)
     }
-    probe.kind == query::SubqueryKind::Scalar
-        && matches!(probe.input, LogicalPlan::OneRow)
-        && probe.children.is_empty() && probe.order.is_empty()
+    let eligible = match probe.kind {
+        query::SubqueryKind::Scalar => matches!(probe.input, LogicalPlan::OneRow),
+        query::SubqueryKind::Array => {
+            (matches!(probe.input, LogicalPlan::OneRow)
+                || matches!(&probe.input, LogicalPlan::Scan { table, lock: None, .. }
+                    if table.sampling.is_none()))
+                && probe.target.expression.is_immutable()
+                && probe.predicates.iter().all(query::Predicate::is_immutable)
+        }
+        _ => false,
+    };
+    eligible && probe.children.is_empty() && probe.order.is_empty()
         && !current_row(&probe.target.expression)
         && !probe.predicates.iter().any(|p| p.any_child(current_row))
 }
@@ -873,6 +882,7 @@ fn lower_probes<C: PlanCatalog>(
             let mut scopes = parents.to_vec();
             scopes.push(&slots);
             let nested = lower_probes(children, &scopes, true, catalog, parameters)?;
+            lateral_membership::constrain_equal_keys(&mut probe.predicates, &nested);
             root = PhysicalNode::ScalarApply { outer: Box::new(root), probes: nested };
         }
         let mut projection = ProjectionSpec {
@@ -1358,6 +1368,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             scopes.push(&slots);
             if !probes.is_empty() {
                 let mut plans = lower_probes(probes, &scopes, true, catalog, &mut parameters)?;
+                if !parents.is_empty() {
+                    lateral_membership::constrain_equal_keys(&mut filters, &plans);
+                }
                 if let Some(choice) = existence {
                     choice.apply(catalog, &mut root, &mut plans, &spec, &filters, &slots)?;
                 }

@@ -100,3 +100,89 @@ pub(super) fn take<T, I>(
     let root = probes.pop()?.input;
     Some((Inner::Query(Box::new(PhysicalPlan { root, output })), test))
 }
+
+/// A hash membership test with a constant subject and an invocation-local
+/// array is constant across the scan. Both equal integer keys can use it
+/// directly, without building a second copy of the subplan.
+pub(super) fn constrain_equal_keys<T, I>(filters: &mut [Predicate], probes: &[ScalarProbe<T, I>]) {
+    let [ScalarProbe {
+        kind: ProbeKind::Array(_),
+        independent: true,
+        ..
+    }] = probes
+    else {
+        return;
+    };
+    fn fixed(expr: &Expr) -> bool {
+        match expr {
+            Expr::Call {
+                function: query::Function::ArrayMember,
+                operands,
+                ..
+            } => matches!(
+                operands.as_ref(),
+                [Expr::Subquery { .. }, Expr::SignedInteger { .. }]
+            ),
+            Expr::Call {
+                function: query::Function::Procedure(p),
+                operands,
+                ..
+            } if p.oid == procedure::INT4_FROM_BOOL && operands.len() == 1 => fixed(&operands[0]),
+            Expr::Call {
+                function: query::Function::Cast | query::Function::CatalogCast { .. },
+                return_type,
+                operands,
+                ..
+            } if operands.len() == 1
+                && return_type.oid() == sql_types::Oid::INT4
+                && operands[0]
+                    .sql_type()
+                    .is_some_and(|ty| ty.oid() == sql_types::Oid::BOOL) =>
+            {
+                fixed(&operands[0])
+            }
+            Expr::Predicate(p) => matches!(&**p,Predicate::Truth(e) if fixed(e)),
+            _ => false,
+        }
+    }
+    let [Predicate::Compare {
+        left: a,
+        right: b,
+        operator,
+        ..
+    }, restriction @ Predicate::Compare { .. }] = filters
+    else {
+        return;
+    };
+    if crate::access::key_comparison(*operator) != Some(query::Comparison::Eq)
+        || !matches!((&*a, &*b), (Expr::Column(_), Expr::Column(_)))
+        || !a.sql_type().is_some_and(|ty| ty.is_signed_integer())
+        || a.sql_type() != b.sql_type()
+    {
+        return;
+    }
+    let Predicate::Compare {
+        left,
+        right,
+        operator,
+        ..
+    } = &*restriction
+    else {
+        return;
+    };
+    if crate::access::key_comparison(*operator) != Some(query::Comparison::Eq) || !fixed(right) {
+        return;
+    }
+    let peer = if left == a {
+        b.clone()
+    } else if left == b {
+        a.clone()
+    } else {
+        return;
+    };
+    let mut implied = restriction.clone();
+    if let Predicate::Compare { left, .. } = &mut implied {
+        *left = peer;
+    }
+    filters[0] = std::mem::replace(&mut filters[1], implied);
+}
