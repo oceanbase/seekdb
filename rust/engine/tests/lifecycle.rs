@@ -1658,3 +1658,25 @@ fn reservation_is_independent_of_the_allocating_snapshot_and_survives_recycling(
     assert_eq!(db.reserve_row_ids(&tx, id, count, None).unwrap(), 11..16);
     db.abort(&tx).unwrap();
 }
+
+#[test]
+fn losing_a_published_root_must_not_turn_a_tablet_into_an_empty_one() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    put(&db, id, b"must not disappear");
+    db.checkpoint().unwrap();
+    assert!(test_support::flush_coverage(&db, id).is_some());
+    drop(db);
+
+    // Fault injection in a private image. Preserve its SSTables and checkpoint
+    // but remove the published coverage record (Root = 0, big-endian ID).
+    let kv = kv_api::Store::new(KVStore::open_existing(dir.path().join("kv")).unwrap());
+    let mut key = [0; 9];
+    key[1..].copy_from_slice(&id.0.to_be_bytes());
+    let mut damage = kv.begin().unwrap();
+    assert!(damage.delete(&key).unwrap());
+    damage.commit().unwrap();
+    drop(kv);
+    assert!(try_open(dir.path(), false).is_err());
+}
