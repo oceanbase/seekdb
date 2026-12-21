@@ -195,6 +195,12 @@ pub(super) fn correlated<'sql, C: PlanCatalog>(
     let [predicate @ Predicate::Compare { operator, left, right, .. }] = spec.filter.as_slice() else {
         return Ok(None);
     };
+    // A commuted equality has the same non-null extremum, with the
+    // parameter on the left and the local indexed attribute on the right.
+    let (left, right) = if matches!(left, Expr::OuterColumn { .. })
+        && access::key_comparison(*operator) == Some(Comparison::Eq) {
+        (right, left)
+    } else { (left, right) };
     let Expr::Column(ColumnRef::Column(field)) = left else { return Ok(None) };
     if field.catalog_id().map(|v| v.0) != Some(id) || !matches!(right, Expr::OuterColumn { .. })
         || !right.sql_type().is_some_and(|ty| ty.is_signed_integer()) {

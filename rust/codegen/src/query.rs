@@ -1668,6 +1668,10 @@ fn join_tree<C: PlanCatalog>(
                 method: method.unwrap_or(JoinMethod::NestedLoop { probe }),
             },
         };
+        if binary && parents.is_empty() && kind == query::JoinKind::Inner && methods.hash
+            && !first_row && !lateral && !grouped && catalog.index_scans_enabled() {
+            lateral_join::probe_hash::apply(catalog, &mut root, &slots, &inner.columns, filters)?;
+        }
         if let Some(right) = group_scan.filter(|_| unconditional_left) {
             grouping::lift_optional(&mut root, width, right);
         }

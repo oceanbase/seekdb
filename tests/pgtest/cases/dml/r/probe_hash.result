@@ -1,0 +1,33 @@
+id	b
+1	1
+1	3
+2	4
+id	b
+1	1
+1	3
+2	4
+id	b
+1	1
+1	3
+2	4
+QUERY PLAN
+Sort
+  Sort Key: a.id
+  ->  Hash Join
+        Hash Cond: ((a.grp = b.grp) AND (a.id = (SubPlan expr_1)))
+        ->  Bitmap Heap Scan on endpoint_data a
+              Recheck Cond: (id < 10)
+              ->  Bitmap Index Scan on endpoint_id
+                    Index Cond: (id < 10)
+        ->  Hash
+              ->  Bitmap Heap Scan on endpoint_data b
+                    Recheck Cond: (id < 10)
+                    ->  Bitmap Index Scan on endpoint_id
+                          Index Cond: (id < 10)
+              SubPlan expr_1
+                ->  Result
+                      Replaces: MinMaxAggregate
+                      InitPlan minmax_1
+                        ->  Limit
+                              ->  Index Only Scan using endpoint_id on endpoint_data
+                                    Index Cond: ((id IS NOT NULL) AND (id = b.id))

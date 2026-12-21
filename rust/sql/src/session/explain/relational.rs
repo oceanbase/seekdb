@@ -307,6 +307,7 @@ pub(super) enum Terms {
     IndexedBranchJoin(joins::indexed_branch::Labels),
     PairedJoin(joins::paired::Labels),
     SemiFilterJoin(joins::semi_filter::Labels),
+    ProbeHashJoin(joins::probe_hash::Labels),
     ScopeJoin(joins::scope::Labels),
     MergeKeyJoin(joins::merge_key::Labels),
     RestrictedJoin(joins::restricted::Labels),
@@ -520,6 +521,9 @@ impl Terms {
             }
             if let Some(labels) = joins::semi_filter::Labels::capture(resolver, q) {
                 return Some(Self::SemiFilterJoin(labels));
+            }
+            if let Some(labels) = joins::probe_hash::Labels::capture(resolver, q) {
+                return Some(Self::ProbeHashJoin(labels));
             }
             if let Some(labels) = joins::scope::Labels::capture(resolver, q) {
                 return Some(Self::ScopeJoin(labels));
@@ -1216,6 +1220,7 @@ impl Terms {
             Self::IndexedBranchJoin(labels) => return labels.render(access, node),
             Self::PairedJoin(labels) => return labels.render(access, node),
             Self::SemiFilterJoin(labels) => return labels.render(access, node),
+            Self::ProbeHashJoin(labels) => return labels.render(access, node),
             Self::ScopeJoin(labels) => return labels.render(access, node),
             Self::MergeKeyJoin(labels) => return labels.render(access, node),
             Self::RestrictedJoin(labels) => return labels.render(access, node),
