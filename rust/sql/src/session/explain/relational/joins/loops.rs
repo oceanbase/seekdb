@@ -19,7 +19,7 @@ use super::*;
 pub(in crate::session::explain) struct Labels {
     scans: Vec<(Range, Vec<String>)>,
     tests: Vec<String>,
-    reverse: bool,
+    materialize: bool,
 }
 
 impl Labels {
@@ -56,7 +56,7 @@ impl Labels {
                 .into_iter()
                 .map(|p| label(p, true))
                 .collect::<Option<_>>()?,
-            reverse: quals.reverse,
+            materialize: quals.materialize,
         })
     }
     fn scan(&self, access: &Access<'_>, node: &Node, pos: usize) -> Option<Vec<String>> {
@@ -88,23 +88,49 @@ impl Labels {
         if pos == 0 {
             return self.scan(access, node, 0);
         }
-        let (outer, inner, c) = singleton::nested(node)?;
+        let Node::Join {
+            outer,
+            inner,
+            condition: c,
+            method: JoinMethod::NestedLoop { probe: None },
+        } = node
+        else {
+            return None;
+        };
+        let n = if pos == 1 && self.scans.len() == 2 {
+            self.tests.len()
+        } else {
+            1
+        };
         if !matches!(c.output, JoinOutput::Matches)
-            || c.predicates.len() != 1
+            || c.predicates.len() != n
             || c.lateral
             || !c.on_probes.is_empty()
         {
             return None;
         }
-        let mut right = self.scan(access, inner, pos)?;
+        let mut right = match inner {
+            Inner::Query(q) => self.scan(access, &q.root, pos)?,
+            Inner::Table(t) if self.scans[pos].1.is_empty() => {
+                vec![self.scans[pos].0.scan(access, t, false)?]
+            }
+            _ => return None,
+        };
         match c.reuse {
-            InnerReuse::Materialize if self.reverse => right = scope::wrap("Materialize", right),
-            InnerReuse::Scan if !self.reverse => (),
+            InnerReuse::Materialize if self.materialize => {
+                right = scope::wrap("Materialize", right)
+            }
+            InnerReuse::Scan if !self.materialize => (),
             _ => return None,
         }
+        let test = if n > 1 {
+            format!("({})", self.tests.join(" AND "))
+        } else {
+            self.tests[pos - 1].clone()
+        };
         Some(scope::join(
             "Nested Loop",
-            Some(format!("  Join Filter: {}", self.tests[pos - 1])),
+            Some(format!("  Join Filter: {test}")),
             self.tree(access, outer, pos - 1)?,
             right,
         ))
@@ -114,6 +140,6 @@ impl Labels {
         access: &Access<'_>,
         node: &Node,
     ) -> Option<Vec<String>> {
-        self.tree(access, project(node), self.tests.len())
+        self.tree(access, project(node), self.scans.len() - 1)
     }
 }

@@ -385,7 +385,7 @@ pub(super) fn build_fixed<C: PlanCatalog>(
     spec: &mut ProjectionSpec<'_>,
     catalog: &mut C,
     parameters: &mut BTreeMap<usize, SqlType>,
-    mut restrictions: Option<Vec<Vec<Predicate>>>,
+    mut restrictions: Option<LoopQuals>,
 ) -> Result<(Node<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
     let mut leaves = Vec::new();
     while let LogicalPlan::Join { left, right, .. } = node {
@@ -399,7 +399,7 @@ pub(super) fn build_fixed<C: PlanCatalog>(
     let mut drivers = Vec::new();
     for (i, leaf) in leaves.into_iter().rev().enumerate() {
         let local = match &mut restrictions {
-            Some(by_scan) => std::mem::take(&mut by_scan[i]),
+            Some(by_scan) => std::mem::take(&mut by_scan.local[i]),
             None => spec.filter.extract_if(.., |p| product::local_filter(p) == Some(i)).collect(),
         };
         let scan = input(leaf, &[], &[], &[], catalog, parameters)?;
@@ -468,11 +468,18 @@ pub(super) fn build_fixed<C: PlanCatalog>(
                 let mut lower = Lowering::join(slots.iter().map(Vec::as_slice).collect());
                 let predicates = spec
                     .filter
-                    .extract_if(.., |p| access::prefix_filter(p, i + 1))
+                    .extract_if(.., |p| restrictions.as_ref().is_some_and(|q| q.local.len() == i + 1)
+                        || access::prefix_filter(p, i + 1))
                     .map(|p| lower.predicate(&p))
                     .collect::<Result<_, _>>()?;
                 parameters.extend(lower.parameter_types());
-                product(outer, source, predicates)
+                let mut joined = product(outer, source, predicates);
+                if restrictions.as_ref().is_some_and(|q| q.materialize) {
+                    if let Node::Join { condition, .. } = &mut joined {
+                        condition.reuse = InnerReuse::Materialize;
+                    }
+                }
+                joined
             }
         });
     }
@@ -518,6 +525,7 @@ pub struct LoopQuals {
     pub local: Vec<Vec<Predicate>>,
     pub joins: Vec<Predicate>,
     pub reverse: bool,
+    pub materialize: bool,
 }
 
 impl LoopQuals {
@@ -527,9 +535,20 @@ impl LoopQuals {
         }
         let mut local = vec![Vec::new(); count];
         let mut edges = vec![None; count - 1];
+        let mut residuals = Vec::new();
         for test in tests {
-            if !test.is_immutable() {
-                return None;
+            if count == 2
+                && matches!(
+                    test,
+                    Predicate::Logical {
+                        operator: query::LogicalOperator::Or,
+                        ..
+                    }
+                )
+                && test.is_immutable()
+            {
+                residuals.push(test.clone());
+                continue;
             }
             if let Predicate::Compare {
                 left: Expr::Column(ColumnRef::Column(a)),
@@ -566,9 +585,59 @@ impl LoopQuals {
             }
             local.get_mut(side?)?.push(test.clone());
         }
-        let reverse = count == 2 && local[1].is_empty();
-        if local[0].is_empty() || (!reverse && local.iter().any(Vec::is_empty)) {
-            return None;
+        // A point restriction is the best driver. If neither input has a
+        // point, keep the smaller restricted scan in the reusable buffer.
+        let mut reverse = false;
+        let mut materialize = false;
+        if local.iter().any(Vec::is_empty) {
+            if count != 2 || local.iter().flatten().any(|p| !p.is_immutable()) {
+                return None;
+            }
+            let point = |p: &Predicate| {
+                product::local_filter(p).is_some()
+                    && matches!(p,Predicate::Compare{operator,..} if access::key_comparison(*operator)==Some(Comparison::Eq))
+            };
+            let left = local[0].iter().any(point);
+            let right = local[1].iter().any(point);
+            materialize = !left && !right;
+            reverse = right || (materialize && !local[0].is_empty());
+        }
+        // Use the same comparison direction for equal constant keys on
+        // repeated scans. Keep volatile qualifications in their own order.
+        if local.iter().flatten().all(Predicate::is_immutable) {
+            for i in 1..count {
+                let (earlier, rest) = local.split_at_mut(i);
+                let current = &mut rest[0];
+                let mut common = 0;
+                for j in 0..current.len() {
+                    let Predicate::Compare {
+                        left,
+                        right,
+                        operator,
+                        ..
+                    } = &mut current[j]
+                    else {
+                        continue;
+                    };
+                    let (Expr::SignedInteger { .. }, Expr::Column(ColumnRef::Column(v))) =
+                        (&*left, &*right)
+                    else {
+                        continue;
+                    };
+                    if access::key_comparison(*operator) != Some(Comparison::Eq)
+                        || left.sql_type() != right.sql_type()
+                    {
+                        continue;
+                    }
+                    if earlier.iter().flatten().any(|test|matches!(test,
+                        Predicate::Compare{left:Expr::Column(ColumnRef::Column(other)),right:value,operator:op,..}
+                        if other.identity==v.identity && *op==*operator && value==left)) {
+                        std::mem::swap(left,right);
+                        current[common..=j].rotate_right(1);
+                        common+=1;
+                    }
+                }
+            }
         }
         let mut joins = edges.into_iter().collect::<Option<Vec<_>>>()?;
         // For a strict integer equality a=b at a scan, use the first
@@ -610,10 +679,12 @@ impl LoopQuals {
                 }
             }
         }
+        joins.extend(residuals);
         Some(Self {
             local,
             joins,
             reverse,
+            materialize,
         })
     }
 }

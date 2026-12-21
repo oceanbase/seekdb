@@ -368,7 +368,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
     spec: &mut ProjectionSpec<'_>,
     catalog: &mut C,
     parameters: &mut BTreeMap<usize, SqlType>,
-    buffered: &[Predicate],
+    quals: Option<&super::LoopQuals>,
 ) -> Result<
     (
         PhysicalNode<C::Table, C::Index>,
@@ -384,9 +384,13 @@ pub(super) fn build_reversed<C: PlanCatalog>(
         if table.id == catalog_types::Oid::INVALID && !spec.filter.is_empty());
     let left = input(*left, &[], &[], &[], catalog, parameters)?;
     let right = input(*right, &[], &[], &[], catalog, parameters)?;
-    let left = if buffered.is_empty() { left } else {
-        filtered_scan::<C>(left, 0, buffered, parameters)?
-    };
+    let (left, right) = if let Some(loops) = quals {
+        let mut restrict = |scan, i: usize| {
+            let tests = &loops.local[i];
+            if tests.is_empty() { Ok(scan) } else { filtered_scan::<C>(scan, i, tests, parameters) }
+        };
+        (restrict(left, 0)?, restrict(right, 1)?)
+    } else { (left, right) };
     let mut outer = super::outer_node(right.source);
     if filter_outer {
         let mut lower = Lowering::join(vec![&[], &right.slots]);
@@ -399,7 +403,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
     // Compile the left predicates at their physical offset after the right columns.
     let prefix = [right.slots];
     let local = [left.slots];
-    let mut lower = if buffered.is_empty() {
+    let mut lower = if quals.is_none() {
         Lowering::correlated(&[&prefix], &local)
     } else {
         Lowering::join(vec![&local[0], &prefix[0]])
@@ -407,7 +411,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
     let mut predicates = Vec::new();
     for p in spec.filter.drain(..) {
         let expr = lower.predicate(&p)?;
-        predicates.push(if buffered.is_empty() {
+        predicates.push(if quals.is_none() {
             expr
         } else {
             super::lateral_join::remap(&expr, &|s| Some((s + outer_width) % width))
@@ -420,7 +424,9 @@ pub(super) fn build_reversed<C: PlanCatalog>(
         inner: left.source,
         method: JoinMethod::NestedLoop { probe: None },
         condition: JoinCondition {
-            reuse: if predicates.is_empty() || !buffered.is_empty() {
+            reuse: if quals.is_some_and(|q| !q.materialize) {
+                InnerReuse::Scan
+            } else if predicates.is_empty() || quals.is_some() {
                 InnerReuse::Materialize
             } else {
                 InnerReuse::Filtered { outer_width }

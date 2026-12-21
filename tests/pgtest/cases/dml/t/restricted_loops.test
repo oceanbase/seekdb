@@ -17,5 +17,15 @@ insert into pairs values (3,2,3);
 explain (costs off)
 select * from pairs p,pairs q where p.grp=q.grp and p.id=2 and q.id=3;
 select * from pairs p,pairs q where p.grp=q.grp and p.id=2 and q.id=3;
+explain (costs off)
+select * from pairs p,pairs q where p.grp=q.grp and 2=q.id;
+select * from pairs p,pairs q where p.grp=q.grp and 2=q.id;
+explain (costs off)
+select * from pairs p,pairs q where p.grp=q.grp and p.id=3;
+select * from pairs p,pairs q where p.grp=q.grp and p.id=3;
+explain (costs off)
+select * from pairs p,pairs q where p.grp=q.grp and (p.id=3 or q.id=3);
+select * from pairs p,pairs q where p.grp=q.grp and (p.id=3 or q.id=3);
+select * from pairs p,pairs q where p.grp=q.grp and p.id=(random()*0+2)::int and q.id=(random()*0+3)::int;
 reset enable_hashjoin;
 reset enable_mergejoin;

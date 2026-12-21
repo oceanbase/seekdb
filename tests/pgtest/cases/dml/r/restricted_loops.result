@@ -38,3 +38,33 @@ Nested Loop
         Filter: (id = 3)
 id	grp	alt	id	grp	alt
 2	2	1	3	2	3
+QUERY PLAN
+Nested Loop
+  Join Filter: (p.grp = q.grp)
+  ->  Seq Scan on pairs q
+        Filter: (2 = id)
+  ->  Seq Scan on pairs p
+id	grp	alt	id	grp	alt
+2	2	1	2	2	1
+3	2	3	2	2	1
+QUERY PLAN
+Nested Loop
+  Join Filter: (p.grp = q.grp)
+  ->  Seq Scan on pairs p
+        Filter: (id = 3)
+  ->  Seq Scan on pairs q
+id	grp	alt	id	grp	alt
+3	2	3	2	2	1
+3	2	3	3	2	3
+QUERY PLAN
+Nested Loop
+  Join Filter: ((p.grp = q.grp) AND ((p.id = 3) OR (q.id = 3)))
+  ->  Seq Scan on pairs p
+  ->  Materialize
+        ->  Seq Scan on pairs q
+id	grp	alt	id	grp	alt
+2	2	1	3	2	3
+3	2	3	2	2	1
+3	2	3	3	2	3
+id	grp	alt	id	grp	alt
+2	2	1	3	2	3
