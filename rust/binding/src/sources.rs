@@ -1023,6 +1023,11 @@ fn check_alias_conflict(
     name: &[u8],
     context: BindingContext<'_>,
 ) -> error::Result<()> {
+    // An unaliased PostgreSQL subquery contributes columns but no
+    // relation name, including across the two sides of a JOIN.
+    if context.catalog_types && name.is_empty() {
+        return Ok(());
+    }
     if scope.iter().any(|other| {
         table_name_matches(name, other.relation.visible_name(), context)
             && (table_name_matches(schema, other.relation.schema(), context)
