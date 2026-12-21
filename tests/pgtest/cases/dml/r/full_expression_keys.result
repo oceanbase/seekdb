@@ -1,0 +1,54 @@
+QUERY PLAN
+Sort
+  Sort Key: "*VALUES*".column2, "*VALUES*_1".column2
+  ->  Hash Full Join
+        Hash Cond: ("*VALUES*".column1 = COALESCE("*VALUES*_1".column1, 0))
+        ->  Values Scan on "*VALUES*"
+        ->  Hash
+              ->  Values Scan on "*VALUES*_1"
+tag	id	id	tag
+7	0	0	10
+7	NULL	0	20
+7	NULL	0	21
+8	0	0	10
+8	NULL	0	20
+8	NULL	0	21
+9	NULL	2	NULL
+10	NULL	NULL	NULL
+NULL	1	NULL	30
+i	j	i	j
+0	1	NULL	1
+0	1	NULL	3
+NULL	2	NULL	1
+NULL	2	NULL	3
+NULL	3	NULL	1
+NULL	3	NULL	3
+4	4	NULL	NULL
+NULL	NULL	1	2
+k	k
+0	NULL
+NULL	NULL
+QUERY PLAN
+Sort
+  Sort Key: "*VALUES*".column1, "*VALUES*_1".column1
+  ->  Hash Full Join
+        Hash Cond: ("*VALUES*".column1 = COALESCE("*VALUES*_1".column1, 0))
+        Filter: (COALESCE("*VALUES*".column1, COALESCE("*VALUES*_1".column1, 0)) = 0)
+        ->  Values Scan on "*VALUES*"
+        ->  Hash
+              ->  Values Scan on "*VALUES*_1"
+x	x
+NULL	0
+NULL	NULL
+QUERY PLAN
+Sort
+  Sort Key: "*VALUES*".column1, "*VALUES*_1".column1
+  ->  Hash Full Join
+        Hash Cond: (CASE WHEN ("*VALUES*".column1 IS NULL) THEN 0 ELSE "*VALUES*".column1 END = "*VALUES*_1".column1)
+        Filter: (COALESCE(CASE WHEN ("*VALUES*".column1 IS NULL) THEN 0 ELSE "*VALUES*".column1 END, "*VALUES*_1".column1) = 0)
+        ->  Values Scan on "*VALUES*"
+        ->  Hash
+              ->  Values Scan on "*VALUES*_1"
+x	x
+0	NULL
+NULL	NULL

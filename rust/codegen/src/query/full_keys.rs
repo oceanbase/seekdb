@@ -1,0 +1,128 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Evaluate an immutable expression key once per FULL JOIN input row.
+//! Keep the WHERE filter above null extension, even when it repeats a key.
+use executor::plan::{
+    Inner, JoinMethod, JoinOutput, PhysicalNode as Node, Projection, ProjectionItem as Item,
+};
+use scalar::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
+use sql_types::{ColumnDesc, RowLayout};
+use std::sync::Arc;
+
+fn local(e: &Arc<PhysicalExpr>, offset: usize, width: usize) -> Option<Arc<PhysicalExpr>> {
+    let mut found = false;
+    let key = super::lateral_join::remap(e, &|i| i.checked_sub(offset).filter(|i| *i < width))?;
+    key.visit_inputs(&mut |_| found = true);
+    found.then_some(key)
+}
+
+fn keys(test: &PhysicalExpr, left: usize, right: usize) -> Option<[Arc<PhysicalExpr>; 2]> {
+    let (a, b) = match test.kind() {
+        Kind::Call {
+            function,
+            arguments,
+            ..
+        } if function.comparison() == Some(query::Comparison::Eq) => {
+            let [a, b] = arguments.as_ref() else {
+                return None;
+            };
+            (a, b)
+        }
+        Kind::NativeCompare(query::Comparison::Eq, _, a, b) => (a, b),
+        _ => return None,
+    };
+    if !a.result_type().is_signed_integer() || !b.result_type().is_signed_integer() {
+        return None;
+    }
+    [(a, b), (b, a)]
+        .into_iter()
+        .find_map(|(l, r)| Some([local(l, 0, left)?, local(r, left, right)?]))
+}
+
+fn projection<T, I>(node: &mut Node<T, I>, items: Vec<Item>) {
+    *node = Node::Projection {
+        input: Box::new(std::mem::replace(node, Node::OneRow)),
+        expressions: Projection::Expressions {
+            items,
+            memo_slots: 0,
+        },
+    };
+}
+
+fn append<T, I>(node: &mut Node<T, I>, width: usize, expr: Arc<PhysicalExpr>) -> InputSlot {
+    if let Some(slot) = expr.input_slot() {
+        return slot;
+    }
+    let mut items: Vec<_> = (0..width).map(|i| Item::Forward(InputSlot(i))).collect();
+    items.push(Item::Compute {
+        result_type: expr.result_type().clone(),
+        expr,
+    });
+    projection(node, items);
+    InputSlot(width)
+}
+
+pub(super) fn hash<T, I>(root: &mut Node<T, I>, left: usize, right: usize) {
+    let Node::Join {
+        outer,
+        inner: Inner::Query(inner),
+        condition,
+        method,
+    } = root
+    else {
+        return;
+    };
+    if !matches!(method, JoinMethod::NestedLoop { probe: None })
+        || condition.lateral
+        || !condition.on_probes.is_empty()
+        || condition.left_nulls != Some(left)
+        || !matches!(condition.output,JoinOutput::PreserveLeft{null_width} if null_width==right)
+        || inner.output.columns().len() != right
+    {
+        return;
+    }
+    let [test] = condition.predicates.as_slice() else {
+        return;
+    };
+    let Some([x, y]) = keys(test, left, right) else {
+        return;
+    };
+    if x.input_slot().is_some() && y.input_slot().is_some() {
+        return;
+    }
+    let lw = left + usize::from(x.input_slot().is_none());
+    let rw = right + usize::from(y.input_slot().is_none());
+    if rw > right {
+        let mut columns = inner.output.columns().to_vec();
+        columns.push(ColumnDesc::new(y.result_type().clone(), true));
+        inner.output = RowLayout::new(columns);
+    }
+    let pair = (append(outer, left, x), append(&mut inner.root, right, y));
+    // HashPairs rechecks the exact signed integer equality on every hit.
+    // No other ON clause can see the temporary columns.
+    condition.predicates.clear();
+    condition.left_nulls = Some(lw);
+    condition.output = JoinOutput::PreserveLeft { null_width: rw };
+    *method = JoinMethod::HashPairs {
+        keys: vec![pair],
+        build_left: false,
+        widths: (lw, rw),
+    };
+    let restore = (0..left)
+        .chain(lw..lw + right)
+        .map(|i| Item::Forward(InputSlot(i)))
+        .collect();
+    projection(root, restore);
+}

@@ -568,6 +568,16 @@ impl<'s> Resolver<'s, '_> {
         sql.expr(expr)
     }
 
+    /// Resolve ordinal columns independently for each pulled-up plan input.
+    pub fn input_plan_term(self, query: &Query<'_>, inputs: &[Vec<String>], expr: &Expr) -> Result<String> {
+        let mut sql = Definition::new(self, None);
+        sql.scopes.push(query);
+        sql.show_operators = true;
+        sql.plan_aliases = Some(true);
+        sql.input_labels = Some(inputs);
+        sql.expr(expr)
+    }
+
     /// A pulled-up input has no catalog row of its own. Substitute the
     /// already resolved child outputs for this projection's ordinal Vars.
     pub fn projected_terms(self, query: &Query<'_>, outputs: &[String])
@@ -737,6 +747,7 @@ struct Definition<'a, 's, 'p> {
     show_operators: bool,
     plan_aliases: Option<bool>,
     expand_outputs: bool,
+    input_labels: Option<&'a [Vec<String>]>,
     omit_target: bool,
     target_member: Option<&'a str>,
     trigger_type: Option<Oid>,
@@ -767,7 +778,7 @@ fn names<T: AsRef<[u8]>>(items: &[T]) -> Result<String> {
 
 impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn new(resolver: Resolver<'s, 'p>, fields: Option<&'a BTreeMap<u64, String>>) -> Self {
-        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), windows: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, write_params: None, write_range: None, trigger_type: None, plan_aliases: None, expand_outputs: false, omit_target: false, target_member: None }
+        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), windows: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, write_params: None, write_range: None, trigger_type: None, plan_aliases: None, expand_outputs: false, input_labels: None, omit_target: false, target_member: None }
     }
 
     fn select(&mut self, q: &'a Query<'a>, labels: Option<&[query::TargetEntry<'_>]>) -> Result<String> {
@@ -1259,6 +1270,14 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     }
 
     fn column(&mut self, c: &ColumnRef, levels: usize) -> Result<String> {
+        if let (Some(inputs), ColumnRef::Column(var)) = (self.input_labels, c) {
+            if let ColumnIdentity::Output(slot) = var.identity {
+                if self.scopes.len() == levels + 1 {
+                    return inputs.get(var.relation.0).and_then(|row| row.get(slot.0))
+                        .cloned().ok_or(Error::InvalidCatalog);
+                }
+            }
+        }
         // Projected names describe the outer row only. Nested SELECTs
         // resolve local columns in their own range tables.
         if let Some(fields) = self.fields.filter(|_| self.scopes.len() <= levels + 1) {

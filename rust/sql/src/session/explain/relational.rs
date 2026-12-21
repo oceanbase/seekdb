@@ -252,6 +252,7 @@ pub(super) enum Terms {
     Exclusion(joins::Exclusion),
     GroupedProduct(joins::grouped::Labels),
     ArrayJoin(joins::array::Labels),
+    FullValues(joins::full_values::Labels),
     PostFilter(joins::post_filter::Labels),
     LookupOrder(joins::lookup_order::Labels),
     Movable(joins::movable::Labels),
@@ -327,6 +328,9 @@ impl Terms {
             return Some(Self::SingleRow(labels));
         }
         if !verbose {
+            if let Some(labels) = joins::full_values::Labels::capture(resolver, q) {
+                return Some(Self::FullValues(labels));
+            }
             if let Some(labels) = joins::array::Labels::capture(resolver, q) {
                 return Some(Self::ArrayJoin(labels));
             }
@@ -850,6 +854,7 @@ impl Terms {
             Self::WholeRow(labels) => return labels.render(access, root),
             Self::GroupedProduct(labels) => return labels.render(access, node),
             Self::ArrayJoin(labels) => return labels.render(node),
+            Self::FullValues(labels) => return labels.render(node),
             Self::PostFilter(labels) => return labels.render(access, node),
             Self::LookupOrder(labels) => return labels.render(access, node),
             Self::Movable(labels) => return labels.render(access, node),

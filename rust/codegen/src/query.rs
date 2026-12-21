@@ -29,6 +29,7 @@ mod ordered_union;
 mod window;
 mod record_join;
 mod coalesced;
+mod full_keys;
 mod window_join;
 mod extrema;
 mod exists;
@@ -1155,6 +1156,11 @@ fn join_tree<C: PlanCatalog>(
                 method: method.unwrap_or(JoinMethod::NestedLoop { probe }),
             },
         };
+        if binary && kind == query::JoinKind::Full && methods.hash && parents.is_empty() && !first_row
+            && conditions.iter().all(query::Predicate::is_immutable)
+        {
+            full_keys::hash(&mut root, width, slots[prefix].len());
+        }
         if let Some(request) = derived.filter(|_| binary) {
             request.apply(catalog, &mut root, &slots[0])?;
         }

@@ -64,7 +64,7 @@ fn equality<T, I>(condition: &JoinCondition<T, I>, width: usize) -> Option<Keys>
     (l.0 < width).then_some((l, InputSlot(r.0.checked_sub(width)?)))
 }
 
-fn remap(
+pub(super) fn remap(
     e: &Arc<PhysicalExpr>,
     map: &impl Fn(usize) -> Option<usize>,
 ) -> Option<Arc<PhysicalExpr>> {
