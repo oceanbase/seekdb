@@ -114,20 +114,47 @@ impl Resolver<'_, '_> {
     pub fn session_function(self, oid: Oid) -> Result<(String, Arc<SqlFunction>)> {
         self.require_execute(oid)?;
         let proc = self.reader.require::<Proc>(oid)?;
-        let function = self.load_function(proc.clone())?;
+        let function = self.function_header(&proc)?.0;
         if matches!(function.body, query::FunctionBody::Expression(_)) { return Err(Error::InvalidCatalog); }
         Ok((proc.prosrc, function))
     }
 
-    pub(crate) fn load_function(self, p: Proc) -> Result<Arc<SqlFunction>> {
-        Ok(self.function_header(&p)?.0)
+    pub(crate) fn load_function(mut self, p: Proc) -> Result<Arc<SqlFunction>> {
+        let mut function = self.function_header(&p)?.0;
+        if matches!(function.body, query::FunctionBody::Query { scalar: true, .. }) {
+            // Suppress nested expansion while resolving a quoted name. A
+            // newly visible SQL callee may itself refer to this function.
+            if let Some(bind) = self.reader.routine_binder.take() {
+                let public = [String::from("public")];
+                let resolver = if self.path.is_internal() {
+                    self.with_search_path(SearchPath::new(&public, ""))
+                } else {
+                    self
+                };
+                if let Some(mut expr) = bind(resolver, &p.prosrc, &function) {
+                    if self.projected.is_some() {
+                        let current = Self { projected: None, ..self };
+                        query::codec::project_routine_expression(&mut expr, &function.args, &current, &self)
+                            .map_err(|_| Error::InvalidCatalog)?;
+                    }
+                    Arc::make_mut(&mut function).body = query::FunctionBody::Expression(Box::new(expr));
+                }
+            }
+        }
+        Ok(function)
     }
 
     pub(super) fn parameter_defaults(self, p: &Proc) -> Result<(Vec<query::Expr>, query::codec::References)> {
         match &p.proargdefaults {
             None if p.pronargdefaults == 0 => Ok(Default::default()),
             Some(data) if p.pronargdefaults > 0 && p.pronargdefaults <= p.pronargs => {
-                let (values, refs) = query::codec::decode_argument_defaults(data.as_bytes(), &self)
+                // A corrupt or circular default must never recurse through
+                // function headers without a bound.
+                if self.default_depth >= crate::MAX_DEFAULT_DEPTH {
+                    return Err(Error::InvalidCatalog);
+                }
+                let nested = Self { default_depth: self.default_depth + 1, ..self };
+                let (values, refs) = query::codec::decode_argument_defaults(data.as_bytes(), &nested)
                     .map_err(|_| Error::InvalidCatalog)?;
                 if values.len() as i64 != p.pronargdefaults {
                     return Err(Error::InvalidCatalog);
@@ -204,8 +231,10 @@ impl Resolver<'_, '_> {
             })?;
         if (matches!(&body, query::FunctionBody::Block { outputs, .. } if
                 p.prolang != Proc::PLPGSQL || (p.proretset != 0) == outputs.is_empty() || p.provolatile != Volatility::Volatile || !notices.is_empty()))
-            || matches!(&body, query::FunctionBody::Query { stored, .. }
-                if p.prolang != Proc::SQL || stored.is_some() != p.prosqlbody.is_some())
+            || matches!(&body, query::FunctionBody::Query { stored, scalar, .. }
+                if p.prolang != Proc::SQL || stored.is_some() != p.prosqlbody.is_some()
+                    || (*scalar && (stored.is_some() || p.proretset != 0)))
+            || (p.prolang == Proc::SQL && p.prosqlbody.is_none() && matches!(body, query::FunctionBody::Expression(_)))
             || args.len() as i64 != p.pronargs
             || body.result_oid() != Some(p.prorettype)
         {

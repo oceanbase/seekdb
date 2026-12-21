@@ -97,6 +97,7 @@ impl Definition {
 #[derive(Clone, Copy)]
 pub(crate) struct Reader<'a> {
     pub compiler: Option<crate::RowExpressionCompiler>,
+    pub routine_binder: Option<crate::RoutineBinder>,
     pub snapshot: &'a dyn View,
     pub db: DatabaseId,
     pub cache: Option<&'a crate::Cache>,

@@ -54,7 +54,7 @@ pub trait Catalog {
     /// Return the validated signature on the same snapshot as the stored definition.
     fn resolve_procedure(&self, procedure: ProcedureRef) -> Result<Routine, Self::Error>;
     fn user_procedure(&self, oid: Oid) -> Result<bool, Self::Error>;
-    fn sql_function(&self, oid: Oid) -> Result<std::sync::Arc<SqlFunction>, Self::Error>;
+    fn sql_function(&self, oid: Oid, explicit: Option<usize>) -> Result<std::sync::Arc<SqlFunction>, Self::Error>;
     fn check_collation(&self, source: &SqlType, target: &SqlType) -> Result<(), Self::Error>;
 }
 
@@ -439,13 +439,17 @@ const ARGUMENT_DEFAULTS: &[u8] = b"A1\n";
 fn argument_defaults<C: Catalog>(
     values: &mut [Expr], catalog: &C, direction: Direction,
 ) -> Result<References, Error<C::Error>> {
-    let mut refs = References::default();
+    // A default has no row or argument scope. Unlike an inline body, it
+    // can invoke other functions and stores their OIDs as dependencies.
+    let mut context = Context::new(catalog, direction);
+    context.row_expression = true;
     for value in values {
-        // Defaults have neither a row nor a parameter namespace. Reuse the
-        // closed expression graph enforced for user routine bodies.
-        refs.merge(Context::new(catalog, direction).body(value, &[])?);
+        context.expr(value)?;
+        if value.contains_set_returning_call() {
+            return Err(Error::Unsupported);
+        }
     }
-    Ok(refs)
+    Ok(context.references)
 }
 
 pub fn encode_argument_defaults<C: Catalog>(
@@ -485,6 +489,16 @@ fn body_references<C: Catalog>(
             Ok(std::mem::take(&mut data.references)),
         _ => Ok(References::default()),
     }
+}
+
+/// Validate a transient scalar program against an ALTER's proposed tuple
+/// layout using the same dropped-slot mapping as stored expressions.
+pub fn project_routine_expression<C: Catalog>(
+    value: &mut Expr, args: &[SqlType], current: &C, projected: &C,
+) -> Result<(), Error<C::Error>> {
+    Context::new(current, Direction::Store).body(value, args)?;
+    Context::new(projected, Direction::Load).body(value, args)?;
+    Ok(())
 }
 
 pub fn encode_body<C: Catalog>(

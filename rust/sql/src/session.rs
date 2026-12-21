@@ -34,6 +34,7 @@ use engine::{Isolation, Transaction};
 use crate::system_view;
 
 mod ddl;
+pub(crate) use ddl::bind_quoted_expression;
 mod point_reads;
 mod prepared;
 pub use prepared::PreparedStatement;

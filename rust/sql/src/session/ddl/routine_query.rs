@@ -89,7 +89,7 @@ impl RoutineQuery<'_> {
 
     pub(super) fn try_expression(
         &self,
-        session: &Session,
+        settings: crate::CompileSettings,
         resolver: Resolver<'_, '_>,
         table: catalog_types::Table,
         expr: &parser::Node,
@@ -105,7 +105,7 @@ impl RoutineQuery<'_> {
             resolver,
         );
         let schema = table.schema.clone();
-        let context = session.compile_settings().binding(&schema, false);
+        let context = settings.binding(&schema, false);
         let value = match binding::bind_row_expression(expr, table, self.name.as_bytes(), context, &snapshot)
         {
             Ok(value) => value,
@@ -243,7 +243,44 @@ impl RoutineQuery<'_> {
         Ok(query::FunctionBody::Query {
             result: self.result.oid(),
             stored,
+            scalar: false,
         })
+    }
+}
+
+/// Rebuild the scalar fast path from prosrc. If a name no longer resolves
+/// or now requires a query, let the execution binder issue its diagnostic.
+pub(crate) fn bind_quoted_expression(
+    resolver: Resolver<'_, '_>, source: &str, def: &query::SqlFunction,
+) -> Option<query::Expr> {
+    let mut settings = crate::CompileSettings::default();
+    settings.sql_mode = settings.sql_mode.with_pipes_as_concat().with_standard_strings();
+    let parsed = parse(source.as_bytes(), settings).ok()?;
+    let (expr, count) = parsed.sql_function_body()?;
+    let schema = resolver.current_schema().ok()?.unwrap_or("pg_catalog");
+    let (scope, aliases) = super::routine::argument_scope(&def.names, &def.args, schema.as_bytes()).ok()?;
+    let rewritten;
+    let expr = if count == 0 {
+        expr
+    } else {
+        rewritten = expr.with_sql_function_parameters(&aliases)?;
+        &rewritten
+    };
+    let signature = RoutineQuery {
+        name: &def.name, names: &def.names, types: &def.args, result: &def.result, outputs: &def.outputs,
+    };
+    // Stored views and indexes can load a function without the caller's
+    // path. Leave names outside the signature to the execution binder.
+    fn needs_caller(expr: &query::Expr, def: &query::SqlFunction) -> bool {
+        matches!(expr, query::Expr::Call {
+            function: query::Function::RegclassLiteral | query::Function::RegprocLiteral, ..
+        }) || expr.try_return_type().is_some_and(|ty| !ty.oid().is_builtin()
+            && ty.oid() != def.result.oid() && !def.args.iter().any(|a| a.oid() == ty.oid()))
+            || expr.any_child(|e| needs_caller(e, def))
+    }
+    match signature.try_expression(settings, resolver, scope, expr).ok()?? {
+        query::FunctionBody::Expression(value) if !needs_caller(&value, def) => Some(*value),
+        _ => None,
     }
 }
 

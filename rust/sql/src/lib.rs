@@ -66,12 +66,14 @@ impl RowStore {
             return Ok(connection
                 .catalog()
                 .with_cache(&self.cache)
+                .with_routine_binder(session::bind_quoted_expression)
                 .with_expression_compiler(compile_row_expression));
         }
         #[cfg(test)]
         return Ok(::catalog::ClusterCatalog
             .database(&self.engine().snapshot(None)?, ::catalog::DEFAULT_DATABASE)?
             .with_cache(&self.cache)
+            .with_routine_binder(session::bind_quoted_expression)
             .with_expression_compiler(compile_row_expression));
         #[cfg(not(test))]
         Err(::catalog::Error::DatabaseNotFound.into())

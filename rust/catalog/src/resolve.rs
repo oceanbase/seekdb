@@ -29,6 +29,7 @@ pub struct Resolver<'s, 'p> {
     reader: Reader<'s>,
     path: SearchPath<'p>,
     date_style: DateStyle,
+    default_depth: u8,
     // Used only while checking stored programs against a proposed ALTER.
     projected: Option<(Oid, &'s query::codec::RecordFields)>,
 }
@@ -77,6 +78,7 @@ impl<'s> Reader<'s> {
             reader: self,
             path: SearchPath::empty(),
             date_style: DateStyle::Iso,
+            default_depth: 0,
             projected: None,
         }
     }

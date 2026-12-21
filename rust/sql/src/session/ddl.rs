@@ -129,6 +129,7 @@ mod checks;
 mod foreign_key;
 mod routine;
 mod routine_query;
+pub(crate) use routine_query::bind_quoted_expression;
 mod support;
 mod trigger;
 mod block;

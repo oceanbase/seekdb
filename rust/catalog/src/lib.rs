@@ -509,10 +509,17 @@ pub struct ClusterCatalog;
 
 #[derive(Clone, Copy)]
 pub struct DatabaseCatalog<'a> {
+    routine_binder: Option<RoutineBinder>,
     compiler: Option<RowExpressionCompiler>,
     cache: Option<&'a Cache>,
     db: DatabaseId,
 }
+
+/// SQL can build a transient scalar program using the current catalog
+/// snapshot. Catalog-only callers keep the quoted query representation.
+pub type RoutineBinder = fn(Resolver<'_, '_>, &str, &query::SqlFunction) -> Option<query::Expr>;
+
+const MAX_DEFAULT_DEPTH: u8 = 16;
 
 pub const DEFAULT_DATABASE: &str = "test";
 const PG_CATALOG: Oid = Oid(11);
@@ -569,6 +576,7 @@ impl ClusterCatalog {
     pub fn database(&self, snapshot: &dyn View, name: &str) -> Result<DatabaseCatalog<'static>> {
         Ok(DatabaseCatalog {
             compiler: None,
+            routine_binder: None,
             cache: None,
             db: self.shared(snapshot).database(name)?.db,
         })
@@ -578,6 +586,7 @@ impl ClusterCatalog {
             snapshot,
             db: GLOBAL,
             compiler: None,
+            routine_binder: None,
             cache: None,
         }
     }
@@ -609,6 +618,7 @@ impl Connection {
     pub fn catalog(&self) -> DatabaseCatalog<'_> {
         DatabaseCatalog {
             compiler: None,
+            routine_binder: None,
             cache: None,
             db: self.db,
         }
@@ -616,6 +626,11 @@ impl Connection {
 }
 
 impl<'a> DatabaseCatalog<'a> {
+    pub fn with_routine_binder(mut self, binder: RoutineBinder) -> Self {
+        self.routine_binder = Some(binder);
+        self
+    }
+
     pub fn with_expression_compiler(mut self, compiler: RowExpressionCompiler) -> Self {
         self.compiler = Some(compiler);
         self
@@ -626,7 +641,7 @@ impl<'a> DatabaseCatalog<'a> {
 
     /// Resolve DDL against the selected database, without the session read cache.
     pub fn for_ddl(database: Oid) -> Self {
-        Self { db: DatabaseId(database.0), cache: None, compiler: None }
+        Self { db: DatabaseId(database.0), cache: None, compiler: None, routine_binder: None }
     }
 
     fn local<'s>(&self, snapshot: &'s dyn View) -> Reader<'s>
@@ -637,6 +652,7 @@ impl<'a> DatabaseCatalog<'a> {
             db: self.db,
             snapshot,
             compiler: self.compiler,
+            routine_binder: self.routine_binder,
             cache: None,
         }
     }

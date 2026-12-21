@@ -1,0 +1,48 @@
+--disable_query_log
+CREATE TYPE coffee AS ENUM ('light');
+CREATE FUNCTION label() RETURNS text LANGUAGE sql AS $$SELECT 'light'::coffee::text$$;
+CREATE FUNCTION otherlabel() RETURNS text LANGUAGE sql AS $$SELECT 'light'::coffee::text WHERE true$$;
+CREATE VIEW getlabel AS SELECT label() AS label;
+CREATE VIEW getother AS SELECT otherlabel() AS other;
+SELECT label(),otherlabel();
+SELECT * FROM getlabel;
+SELECT * FROM getother;
+CREATE SCHEMA alt;
+CREATE TYPE alt.coffee AS ENUM ('dark');
+SET search_path=alt,public;
+--error 22P02
+SELECT label();
+--error 22P02
+SELECT otherlabel();
+--error 22P02
+SELECT * FROM getlabel;
+--error 22P02
+SELECT * FROM getother;
+RESET search_path;
+--connect (changes)
+DROP TYPE coffee;
+--switch default
+--error 42704
+SELECT label();
+--error 42704
+SELECT otherlabel();
+--error 42704
+SELECT * FROM getlabel;
+--error 42704
+SELECT * FROM getother;
+--switch changes
+CREATE TYPE coffee AS ENUM ('light','dark');
+--switch default
+SELECT label();
+SELECT otherlabel();
+SELECT * FROM getlabel;
+SELECT * FROM getother;
+--kill
+--start
+SELECT label(),otherlabel();
+SELECT * FROM getlabel;
+SELECT * FROM getother;
+CREATE FUNCTION fn(x int DEFAULT 1) RETURNS int LANGUAGE sql AS $$SELECT x$$;
+CREATE OR REPLACE FUNCTION fn(x int DEFAULT fn(10)) RETURNS int LANGUAGE sql AS $$SELECT x$$;
+SELECT fn();
+SELECT 1;

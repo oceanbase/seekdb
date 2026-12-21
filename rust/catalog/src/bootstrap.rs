@@ -163,13 +163,17 @@ impl ClusterCatalog {
     }
 
     pub fn validate_storage_references(&self, engine: &impl Bootstrap) -> Result<()> {
-        self.validate_storage(engine, None)
+        self.validate_storage(engine, None, None)
     }
 
-    pub fn validate_storage(&self, engine: &impl Bootstrap, compiler: Option<crate::RowExpressionCompiler>) -> Result<()> {
+    pub fn validate_storage(
+        &self, engine: &impl Bootstrap, compiler: Option<crate::RowExpressionCompiler>,
+        routine_binder: Option<crate::RoutineBinder>,
+    ) -> Result<()> {
         let snapshot = engine.current_view()?;
         let mut shared = self.shared(&snapshot);
         shared.compiler = compiler;
+        shared.routine_binder = routine_binder;
         shared.verify_ownership()?;
         let mut owners = std::collections::BTreeSet::new();
         let mut layouts = std::collections::BTreeSet::new();

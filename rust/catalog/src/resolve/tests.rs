@@ -28,7 +28,7 @@ fn loading_sql_functions_cross_checks_parameter_arrays() -> error::Result<()> {
     let args = [Oid::INT4.sql_type(), Oid::INT4.sql_type()];
     let body = query::codec::RoutineBody {
         atomic: false,
-        result: query::FunctionBody::Query { result: Oid::RECORD, stored: None },
+        result: query::FunctionBody::Query { result: Oid::RECORD, stored: None, scalar: false },
         notices: Vec::new(),
     };
     let valid = Proc {

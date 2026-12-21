@@ -86,6 +86,8 @@ pub enum FunctionBody {
         result: Oid,
         /// BEGIN ATOMIC retains catalog identities, quoted SQL uses prosrc.
         stored: Option<crate::codec::StoredSelect>,
+        /// A simple quoted SELECT may be rebound as a scalar program.
+        scalar: bool,
     },
     /// The PL/pgSQL program in prosrc is parsed and bound at execution.
     Block { result: Oid, outputs: Vec<(String, Oid)> },

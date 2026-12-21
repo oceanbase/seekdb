@@ -1,0 +1,59 @@
+--disable_query_log
+CREATE TYPE coffee_size AS ENUM ('large');
+CREATE FUNCTION label_a() RETURNS text LANGUAGE sql AS $$ SELECT 'large'::coffee_size::text $$;
+CREATE FUNCTION label_b() RETURNS text LANGUAGE sql AS $$ SELECT 'large'::coffee_size::text WHERE true $$;
+SELECT label_a(),label_b();
+CREATE VIEW size_labels AS SELECT label_a() AS a,label_b() AS b;
+SELECT * FROM size_labels;
+DROP TYPE coffee_size;
+--error 42704
+SELECT label_a();
+--error 42704
+SELECT label_b();
+--error 42704
+SELECT * FROM size_labels;
+--error 42704
+CREATE FUNCTION invalid_body() RETURNS text LANGUAGE sql AS $$ SELECT 'large'::coffee_size::text $$;
+CREATE TYPE coffee_size AS ENUM ('large','small');
+--delimiter //
+CREATE FUNCTION fixed_label() RETURNS text LANGUAGE sql BEGIN ATOMIC SELECT 'large'::coffee_size::text; END//
+--delimiter ;
+--error 2BP01
+DROP TYPE coffee_size;
+DROP FUNCTION fixed_label();
+CREATE FUNCTION default_label(v text DEFAULT 'large'::coffee_size::text) RETURNS text LANGUAGE sql AS $$ SELECT v $$;
+SELECT default_label();
+--error 2BP01
+DROP TYPE coffee_size;
+DROP FUNCTION default_label(text);
+DROP TYPE coffee_size;
+CREATE FUNCTION inc(n int) RETURNS int LANGUAGE sql AS $$ SELECT n+1 $$;
+CREATE FUNCTION caller(n int) RETURNS int LANGUAGE sql AS $$ SELECT inc(n) $$;
+CREATE FUNCTION call_default(n int DEFAULT inc(1)) RETURNS int LANGUAGE sql AS $$ SELECT n $$;
+CREATE VIEW labels AS SELECT caller(20) AS v,call_default() AS d;
+SELECT * FROM labels;
+--error 2BP01
+DROP FUNCTION inc(int);
+CREATE OR REPLACE FUNCTION inc(n int) RETURNS int LANGUAGE sql AS $$ SELECT n+2 $$;
+SELECT * FROM labels;
+CREATE SCHEMA alternate;
+CREATE FUNCTION alternate.inc(n int) RETURNS int LANGUAGE sql AS $$ SELECT n+5 $$;
+SET search_path=alternate, public;
+SELECT * FROM labels;
+RESET search_path;
+CREATE ROLE limited_user;
+REVOKE EXECUTE ON FUNCTION inc(int) FROM PUBLIC;
+SET ROLE limited_user;
+--error 42501
+SELECT caller(1);
+--error 42501
+SELECT call_default();
+SELECT call_default(8);
+RESET ROLE;
+DROP VIEW labels;
+DROP FUNCTION call_default(int);
+DROP FUNCTION inc(int);
+--error 42883
+SELECT caller(2);
+CREATE FUNCTION inc(n int) RETURNS int LANGUAGE sql AS $$ SELECT n+4 $$;
+SELECT caller(2);

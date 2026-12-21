@@ -48,6 +48,10 @@ impl<'a> SearchPath<'a> {
         }
     }
 
+    pub(super) fn is_internal(self) -> bool {
+        self.user.is_empty() && self.configured.is_empty()
+    }
+
     pub(crate) fn empty() -> Self {
         Self::new(&[], "")
     }
@@ -88,6 +92,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
         Resolver {
             reader: self.reader,
             date_style: self.date_style,
+            default_depth: self.default_depth,
             projected: self.projected,
             path,
         }

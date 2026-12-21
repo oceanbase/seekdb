@@ -222,44 +222,18 @@ impl Session {
                     "input parameters after one with a default value must also have defaults").into());
             }
         }
-        let mut columns = Vec::new();
         let mut names = Vec::new();
-        let mut aliases = Vec::new();
-        for (i, ((arg, _), ty)) in syntax.args.iter().zip(&args).enumerate() {
-            let arg =
-                std::str::from_utf8(arg.unwrap_or_default()).map_err(|_| sql_error::syntax())?;
+        for (arg, _) in &syntax.args {
+            let arg = std::str::from_utf8(arg.unwrap_or_default()).map_err(|_| sql_error::syntax())?;
             if !arg.is_empty() && names.iter().any(|n| n == arg) {
                 return Err(Diagnostic::error(
                     SqlState::INVALID_FUNCTION_DEFINITION,
-                    format!("parameter name \"{arg}\" used more than once"),
-                )
-                .into());
+                    format!(r#"parameter name "{arg}" used more than once"#),
+                ).into());
             }
             names.push(arg.to_string());
-            let alias = if arg.is_empty() {
-                format!("${}", i + 1)
-            } else {
-                arg.to_string()
-            };
-            columns.push(catalog_types::Column {
-                id: i as u64 + 1,
-                name: alias.as_bytes().to_vec(),
-                width:catalog_types::ColumnWidth::Default,
-                visibility: catalog_types::ColumnVisibility::Visible,
-                not_null_for_read: false,
-                generated: false,
-                auto_increment: false,
-                column_type:binding::column_type(ty.clone(), true)?,
-            });
-            aliases.push(alias);
         }
-        let scope = catalog_types::Table {
-            id: catalog::Oid::INVALID,
-            schema: name.schema.as_bytes().to_vec(),
-            version: std::num::NonZeroU64::MIN,
-            has_triggers: false,
-            columns,
-        };
+        let (scope, aliases) = argument_scope(&names, &args, name.schema.as_bytes())?;
         let mut notices = Vec::new();
         let stack = || parser::StackBounds {
             low: 0,
@@ -391,7 +365,7 @@ impl Session {
                 query::FunctionBody::Expression(Box::new(value))
             } else {
                 let expression = match expr {
-                    Some(expr) => query.try_expression(self, resolver, scope, expr)?,
+                    Some(expr) => query.try_expression(self.compile_settings(), resolver, scope, expr)?,
                     None => None,
                 };
                 match expression {
@@ -428,6 +402,39 @@ impl Session {
         )?;
         Ok("CREATE FUNCTION")
     }
+}
+
+pub(super) fn argument_scope(
+    names: &[String], args: &[SqlType], schema: &[u8],
+) -> error::Result<(catalog_types::Table, Vec<String>)> {
+    let mut columns = Vec::new();
+    let mut aliases = Vec::new();
+    for (i, (arg, ty)) in names.iter().zip(args).enumerate() {
+        let alias = if arg.is_empty() {
+            format!("${}", i + 1)
+        } else {
+            arg.clone()
+        };
+        columns.push(catalog_types::Column {
+            id: i as u64 + 1,
+            name: alias.as_bytes().to_vec(),
+            width: catalog_types::ColumnWidth::Default,
+            visibility: catalog_types::ColumnVisibility::Visible,
+            not_null_for_read: false,
+            generated: false,
+            auto_increment: false,
+            column_type: binding::column_type(ty.clone(), true)?,
+        });
+        aliases.push(alias);
+    }
+    let scope = catalog_types::Table {
+        id: catalog::Oid::INVALID,
+        schema: schema.to_vec(),
+        version: std::num::NonZeroU64::MIN,
+        has_triggers: false,
+        columns,
+    };
+    Ok((scope, aliases))
 }
 
 pub(super) fn notice_parts(format: &[u8], arguments: usize) -> error::Result<Vec<String>> {

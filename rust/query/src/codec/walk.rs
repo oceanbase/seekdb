@@ -335,7 +335,11 @@ impl<C: Catalog> Context<'_, C> {
                 if matches!(self.levels.first().and_then(|s| s.slots.first()), Some(Slot::Arguments(_))) {
                     return Err(Error::Unsupported);
                 }
-                let def = self.catalog.sql_function(oid).map_err(Error::Catalog)?;
+                // An explicit call in a default can name the same function.
+                // Loading its defaults again would recurse through pg_proc.
+                let explicit = (self.direction == Direction::Load && self.levels.is_empty() && skipped == 0)
+                    .then_some(supplied);
+                let def = self.catalog.sql_function(oid, explicit).map_err(Error::Catalog)?;
                 // Binding may precede the catalog edit snapshot. Do not
                 // serialize a different program from the one used to build
                 // a physical key, even when both calls have the same OID.

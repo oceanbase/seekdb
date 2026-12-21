@@ -54,7 +54,8 @@ impl RowStore {
     pub fn initialize(&self) -> error::Result<()> {
         let catalog = ClusterCatalog;
         catalog.initialize(self.engine().as_ref())?;
-        catalog.validate_storage(self.engine().as_ref(), Some(super::compile_row_expression))?;
+        catalog.validate_storage(self.engine().as_ref(), Some(super::compile_row_expression),
+            Some(crate::session::bind_quoted_expression))?;
         Ok(())
     }
 
@@ -109,6 +110,7 @@ impl RowStore {
         let snapshot = self.engine().snapshot(None)?;
         for (name, namespace) in ClusterCatalog.temporary_namespaces(&snapshot)? {
             let db = ClusterCatalog.database(&snapshot, &name)?
+                .with_routine_binder(crate::session::bind_quoted_expression)
                 .with_expression_compiler(super::compile_row_expression);
             self.discard_temporary(db, &namespace)?;
         }
@@ -127,6 +129,7 @@ impl RowStore {
             for (database, schema, relation) in relations {
                 let snapshot = engine.catalog_snapshot(tx)?;
                 let db = ClusterCatalog.database(&snapshot, &database)?
+                    .with_routine_binder(crate::session::bind_quoted_expression)
                     .with_expression_compiler(super::compile_row_expression);
                 let ddl = ddl::Ddl::in_transaction(db, engine.catalog_transaction(tx));
                 match relation {

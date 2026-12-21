@@ -34,6 +34,20 @@ pub struct FunctionDefinition {
     pub body: query::FunctionBody,
 }
 
+fn recursive_default(expr: &query::Expr, replacing: Option<Oid>, depth: u8) -> bool {
+    if let query::Expr::Call {
+        function: query::Function::Sql { supplied, skipped, .. }, sql: Some(callee), ..
+    } = expr {
+        if (*skipped != 0 || *supplied != callee.args.len()) &&
+            (Some(callee.oid) == replacing || depth >= crate::MAX_DEFAULT_DEPTH
+                || callee.defaults.iter().any(|d| recursive_default(d, replacing, depth + 1)))
+        {
+            return true;
+        }
+    }
+    expr.any_child(|e| recursive_default(e, replacing, depth))
+}
+
 impl CatalogEdit<'_> {
     pub fn stage_function(&self, name: TableName<'_>, def: FunctionDefinition) -> Result<RecordIndexes, Error> {
         check_name(name.table)?;
@@ -73,6 +87,7 @@ impl CatalogEdit<'_> {
             || def.parameters.iter().filter(|(mode, ..)| !matches!(mode, 'o' | 't'))
                 .map(|(_, _, ty)| *ty).ne(def.args.iter().map(SqlType::oid))
             || !query::SqlFunction::valid_defaults(&def.args, &def.defaults)
+            || def.defaults.iter().any(|value| recursive_default(value, previous.as_ref().map(|p| p.oid), 1))
             || matches!(&def.body, query::FunctionBody::Query { stored, .. }
                 if def.plpgsql || stored.is_some() != def.standard)
             || (def.standard && def.plpgsql) || (def.atomic && !def.standard)
@@ -80,8 +95,15 @@ impl CatalogEdit<'_> {
         {
             return Err(Error::UnsupportedConstraint);
         }
+        // The validator may produce a scalar expression, but only standard
+        // SQL bodies and PL programs retain analyzed trees.
+        let result = match def.body {
+            query::FunctionBody::Expression(_) if !def.plpgsql && !def.standard =>
+                query::FunctionBody::Query { result: def.result.oid(), stored: None, scalar: true },
+            body => body,
+        };
         let (body, mut refs) = query::codec::encode_body(
-            query::codec::RoutineBody { result: def.body, notices: def.notices, atomic: def.atomic },
+            query::codec::RoutineBody { result, notices: def.notices, atomic: def.atomic },
             &def.args, &w.read.resolver(),
         ).map_err(|_| Error::UnsupportedConstraint)?;
         let immutable_defaults = def.defaults.iter()
@@ -97,7 +119,7 @@ impl CatalogEdit<'_> {
             Some(String::from_utf8(encoded).map_err(|_| Error::InvalidCatalog)?)
         };
         // SQL-standard bodies are stored once as analyzed trees. Quoted
-        // functions retain prosrc and the engine's compiled representation.
+        // functions retain prosrc and an execution-mode header.
         let (prosrc, prosqlbody, body) = if def.standard {
             (String::new(), Some(String::from_utf8(body).map_err(|_| Error::InvalidCatalog)?), Vec::new())
         } else {

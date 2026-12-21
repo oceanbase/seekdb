@@ -107,8 +107,13 @@ impl codec::Catalog for Resolver<'_, '_> {
         Ok(self.reader.require::<Proc>(oid)?.user_defined())
     }
 
-    fn sql_function(&self, oid: Oid) -> Result<std::sync::Arc<query::SqlFunction>> {
-        self.load_function(self.reader.require::<Proc>(oid)?)
+    fn sql_function(&self, oid: Oid, explicit: Option<usize>) -> Result<std::sync::Arc<query::SqlFunction>> {
+        let mut proc = self.reader.require::<Proc>(oid)?;
+        if explicit.is_some_and(|n| n as i64 == proc.pronargs) {
+            proc.pronargdefaults = 0;
+            proc.proargdefaults = None;
+        }
+        self.load_function(proc)
     }
 
     fn check_collation(&self, source: &SqlType, target: &SqlType) -> Result<()> {
