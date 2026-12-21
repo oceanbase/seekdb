@@ -36,31 +36,22 @@ pub(super) fn describe(
         select::SelectPurpose::Execute(types),
         || Ok(access),
     )?;
-    let filters = analyzed.query.filter.clone();
-    let alias = match analyzed.query.relations.as_slice() {
-        [query::RangeTableEntry::Table(r)] => r
-            .alias
-            .as_ref()
-            .map(|s| String::from_utf8_lossy(s).into_owned()),
-        _ => None,
-    };
-    let mut output = None;
+    let mut description = None;
     let plan = select::plan_observing_rewrite(resolver, analyzed, |expanded| {
-        if verbose {
-            output = describe_output(resolver, expanded)?;
-        }
+        description = describe_scan(expanded, verbose);
         Ok(())
     })?;
-    let alias = output.as_ref().and_then(|o| o.alias.clone()).or(alias);
     let mut lines = Vec::new();
-    if let Some((scan, index, key, limit)) = plan.tuple_scan() {
+    if let (Some((scan, index, key, limit)), Some(desc)) = (plan.tuple_scan(), &description) {
         let root = access.resolve(scan)?;
         let relation = sql_types::postgres::identifier::quote(root.name.clone());
         let index = root.indexes().iter().find(|i| i.oid == *index).ok_or_else(sql_error::invalid_row)?;
         let name = sql_types::postgres::identifier::quote(String::from_utf8(index.name.clone())?);
-        let range = alias.as_deref().unwrap_or(&root.name);
-        let terms = filters.iter().map(|p| filter(resolver, root.oid(), range, p)).collect::<error::Result<Vec<_>>>()?;
-        let (condition, residual) = match filters.as_slice() {
+        let range = desc.alias.as_deref().unwrap_or(&root.name);
+        // Only the innermost block can supply index bounds. Outer filters
+        // apply to the projected rows even when the scan uses an index.
+        let (filters, outer) = desc.filters.split_at(desc.base_filters);
+        let (condition, residual) = match filters {
             [Predicate::Compare {
                 left: Expr::Call { function: Function::Record, operands: fields, .. },
                 right: Expr::Call { function: Function::Record, operands: values, .. }, ..
@@ -70,10 +61,15 @@ pub(super) fn describe(
                     let items = items.get(..width).ok_or_else(sql_error::invalid_row)?;
                     Ok(format!("ROW({})", resolver.render_expressions(root.oid(), items)?.join(", ")))
                 };
-                (format!("({} {} {})", row(fields)?, key.comparison.symbol(), row(values)?), terms.first())
+                (format!("({} {} {})", row(fields)?, key.comparison.symbol(), row(values)?), desc.filters.as_slice())
             }
-            _ => (format!("({})", terms.join(" AND ")), None),
+            _ => {
+                let terms = filters.iter().map(|p| filter(resolver, root.oid(), range, p))
+                    .collect::<error::Result<Vec<_>>>()?;
+                (format!("({})", terms.join(" AND ")), outer)
+            }
         };
+        let residual = render_filters(resolver, root.oid(), range, residual)?;
         let (prefix, indent) = if limit {
             lines.push("Limit".to_owned());
             ("  ->  ", "        ")
@@ -88,15 +84,23 @@ pub(super) fn describe(
             lines.push(format!("{indent}Index Cond: {condition}"));
             if let Some(term) = residual { lines.push(format!("{indent}Filter: {term}")); }
         }
-    } else if let Some(scan) = plan.sequential_scan().filter(|s| access.binding(s).is_ok()) {
+    } else if let (Some(scan), Some(desc)) =
+        (plan.sequential_scan().filter(|s| access.binding(s).is_ok()), &description)
+    {
         let root = access.resolve(scan)?;
-        let range = alias.as_deref().unwrap_or(&root.name);
+        let range = desc.alias.as_deref().unwrap_or(&root.name);
         let binding = access.binding(scan)?;
         let leaves: Vec<_> = binding.leaves().map(|(_, leaf)| leaf).collect();
         if leaves.is_empty() {
             lines.push("Result".to_owned());
             lines.push("  One-Time Filter: false".to_owned());
         }
+        let output = if verbose {
+            Some(desc.output(resolver, root.oid(), range)?)
+        } else {
+            None
+        };
+        let condition = render_filters(resolver, root.oid(), range, &desc.filters)?;
         let append = leaves.len() > 1;
         if append {
             lines.push("Append".to_owned());
@@ -104,7 +108,7 @@ pub(super) fn describe(
         for (n, leaf) in leaves.into_iter().enumerate() {
             let name = sql_types::postgres::identifier::quote(leaf.name.clone());
             let name = match &output {
-                Some(o) => format!("{}.{name}", o.schema),
+                Some(_) => format!("{}.{name}", desc.schema),
                 None => name,
             };
             let label = if append {
@@ -121,18 +125,9 @@ pub(super) fn describe(
             lines.push(format!("{prefix}Seq Scan on {name}{suffix}"));
             if let Some(output) = &output {
                 let indent = if append { "        " } else { "  " };
-                lines.push(format!("{indent}Output: {}", output.columns.join(", ")));
+                lines.push(format!("{indent}Output: {}", output.join(", ")));
             }
-            if !filters.is_empty() {
-                let terms = filters
-                    .iter()
-                    .map(|p| filter(resolver, root.oid(), range, p))
-                    .collect::<error::Result<Vec<_>>>()?;
-                let condition = if terms.len() == 1 {
-                    terms.join("")
-                } else {
-                    format!("({})", terms.join(" AND "))
-                };
+            if let Some(condition) = &condition {
                 let indent = if append { "        " } else { "  " };
                 lines.push(format!("{indent}Filter: {condition}"));
             }
@@ -165,46 +160,103 @@ pub(super) fn describe(
     ))
 }
 
-struct ScanOutput {
+struct ScanDescription {
     schema: String,
     alias: Option<String>,
-    columns: Vec<String>,
+    projections: Vec<Vec<Expr>>,
+    filters: Vec<Predicate>,
+    base_filters: usize,
 }
 
-fn describe_output(
-    resolver: catalog::Resolver<'_, '_>,
-    query: &query::Query<'_>,
-) -> error::Result<Option<ScanOutput>> {
-    use query::RangeTableEntry;
-    use sql_types::postgres::identifier::quote;
+// The scan format folds consecutive projections and filters into one node.
+// Translate outer references through each projection before adding that
+// block's own predicates, which already refer to its input.
+fn describe_scan(mut query: &query::Query<'_>, verbose: bool) -> Option<ScanDescription> {
+    use query::{ColumnIdentity, RangeTableEntry};
 
-    let [source] = query.relations.as_slice() else { return Ok(None) };
-    let Some(table) = source.named_table() else { return Ok(None) };
-    let string = |s: &[u8]| String::from_utf8_lossy(s).into_owned();
-    let (mut scan, view) = match source {
-        RangeTableEntry::View { query: child, .. } => {
-            let Some(mut scan) = describe_output(resolver, child)? else { return Ok(None) };
-            let columns = std::mem::take(&mut scan.columns);
-            (scan, Some(columns))
+    let mut projections = Vec::new();
+    let mut filters = Vec::new();
+    loop {
+        let [source] = query.relations.as_slice() else { return None };
+        if verbose {
+            projections.push(query.projection.iter().map(|t| t.expression.clone()).collect());
         }
-        _ => (ScanOutput {
-            schema: quote(string(&table.schema)),
-            alias: table.alias.as_deref().map(string),
-            columns: Vec::new(),
-        }, None),
-    };
-    let mut render = resolver.plan_renderer(table.id, &quote(string(source.visible_name())), view)?;
-    for target in &query.projection {
-        let expr = &target.expression;
-        let column = match select::constant_value(expr).and_then(|v|v.as_i64().ok().flatten()) {
-            Some(n) if expr.sql_type().and_then(|t| t.builtin()) == Some(Oid::BOOL) =>
-                (n != 0).to_string(),
-            Some(n) => n.to_string(),
-            _ => render(expr)?,
+        filters.extend(query.filter.iter().rev().cloned());
+        let child = match source {
+            RangeTableEntry::Table(table) => {
+                filters.reverse();
+                let string = |s: &[u8]| String::from_utf8_lossy(s).into_owned();
+                return Some(ScanDescription {
+                    schema: sql_types::postgres::identifier::quote(string(&table.schema)),
+                    alias: table.alias.as_deref().map(string),
+                    projections,
+                    filters,
+                    base_filters: query.filter.len(),
+                });
+            }
+            RangeTableEntry::View { query, .. } | RangeTableEntry::Derived { query, .. } => query.as_ref(),
+            RangeTableEntry::CommonTable { reference, .. } if reference.levels == 0 =>
+                &query.common_tables.get(reference.index)?.query,
+            _ => return None,
         };
-        scan.columns.push(column);
+        let mut valid = true;
+        let mut replace = |var: query::Var, levels: usize| {
+            // View attribute numbers start at one. Derived tables and CTEs
+            // use zero-based output ordinals.
+            let slot = match var.identity {
+                ColumnIdentity::Catalog(id) => id.0.checked_sub(1).map(|i| i as usize),
+                ColumnIdentity::Output(index) => Some(index.0),
+                ColumnIdentity::Attribute(_) => None,
+            };
+            let target = slot.and_then(|i| child.projection.get(i))
+                .filter(|_| levels == 0 && var.relation.0 == 0);
+            valid &= target.is_some();
+            target.map(|t| t.expression.clone())
+        };
+        for predicate in &mut filters {
+            predicate.substitute_columns(&mut replace);
+        }
+        if !valid { return None; }
+        query = child;
     }
-    Ok(Some(scan))
+}
+
+impl ScanDescription {
+    fn output(&self, resolver: catalog::Resolver<'_, '_>, oid: catalog::Oid, range: &str)
+        -> error::Result<Vec<String>>
+    {
+        let range = sql_types::postgres::identifier::quote(range.to_owned());
+        let mut output = None;
+        for projection in self.projections.iter().rev() {
+            let mut render = resolver.plan_renderer(oid, &range, output)?;
+            let mut columns = Vec::with_capacity(projection.len());
+            for expr in projection {
+                columns.push(match select::constant_value(expr).and_then(|v| v.as_i64().ok().flatten()) {
+                    Some(n) if expr.sql_type().and_then(|t| t.builtin()) == Some(Oid::BOOL) =>
+                        (n != 0).to_string(),
+                    Some(n) => n.to_string(),
+                    _ => render(expr)?,
+                });
+            }
+            output = Some(columns);
+        }
+        output.ok_or_else(sql_error::invalid_row)
+    }
+}
+
+fn render_filters(
+    resolver: catalog::Resolver<'_, '_>,
+    oid: catalog::Oid,
+    range: &str,
+    filters: &[Predicate],
+) -> error::Result<Option<String>> {
+    let terms = filters.iter().map(|p| filter(resolver, oid, range, p))
+        .collect::<error::Result<Vec<_>>>()?;
+    Ok(match terms.len() {
+        0 => None,
+        1 => terms.into_iter().next(),
+        _ => Some(format!("({})", terms.join(" AND "))),
+    })
 }
 
 fn filter(
