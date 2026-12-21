@@ -638,6 +638,14 @@ impl Tree {
                         rhs = sorted(rhs, &b);
                         vec![format!("Merge{suffix} Join"),format!("  Merge Cond: ({a} = {b})")]
                     }
+                    JoinMethod::ConstantFull { matches } if suffix == " Full" => {
+                        let mut lines = vec!["Merge Full Join".into()];
+                        if !matches { lines.push("  Join Filter: false".into()); }
+                        let mut materialized = vec!["Materialize".into()];
+                        child(&mut materialized, rhs);
+                        rhs = materialized;
+                        lines
+                    }
                     JoinMethod::NestedLoop { probe: None } => {
                         let mut lines = vec![if suffix.is_empty() {
                             "Nested Loop".into()

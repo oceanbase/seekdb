@@ -111,6 +111,78 @@ fn push<E: From<Error> + From<MemoryLimit>>(
     Ok(())
 }
 
+/// With no merge clauses all right tuples belong to a single replayable
+/// group. A false qualification drains that group before the unmatched
+/// left tuples, avoiding a quadratic search and per-tuple match flags.
+fn constant_full<E>(
+    outer: &mut Pull<'_, E>,
+    mut next_inner: impl FnMut() -> Result<Option<Row>, E>,
+    matches: bool,
+    (left_width, right_width): (usize, usize),
+    control: ExecContext<'_>,
+    budget: &MemoryBudget,
+    run: &mut Run<'_, E>,
+) -> Result<(), E>
+where E: From<Error> + From<MemoryLimit> + From<ReadInterruption> {
+    let mut saved = budget.reserve();
+    let mut group = Vec::new();
+    while let Some(row) = next_inner()? {
+        control.check()?;
+        saved.grow(row_bytes(&row).saturating_add(size_of::<Row>()))?;
+        group.push(row);
+    }
+    let mut current = budget.reserve();
+    let mut left = None;
+    let mut seen_left = false;
+    let mut drain = !matches;
+    let mut done = false;
+    let mut cursor = 0;
+    run(&mut |limit| {
+        let mut batch = Vec::new();
+        while batch.len() < limit.get() {
+            control.check()?;
+            if drain {
+                if let Some(row) = group.get(cursor) {
+                    let mut output = vec![ScalarValue::NULL; left_width];
+                    output.extend_from_slice(row);
+                    batch.push(output);
+                    cursor += 1;
+                    continue;
+                }
+                drain = false;
+            }
+            if done { break; }
+            if left.is_none() {
+                let Some(mut rows) = outer(NonZeroUsize::MIN)? else {
+                    done = true;
+                    drain = matches && !seen_left;
+                    continue;
+                };
+                if rows.len() != 1 || rows[0].len() != left_width {
+                    return Err(Error::InvalidRow.into());
+                }
+                seen_left = true;
+                current.resize(row_bytes(&rows[0]))?;
+                left = rows.pop();
+                cursor = 0;
+            }
+            let mut output = left.as_ref().ok_or(Error::InvalidRow)?.clone();
+            if matches && !group.is_empty() {
+                output.extend_from_slice(&group[cursor]);
+                cursor += 1;
+            } else {
+                output.resize(left_width + right_width, ScalarValue::NULL);
+            }
+            if !matches || cursor == group.len() {
+                left = None;
+                current.resize(0)?;
+            }
+            batch.push(output);
+        }
+        Ok((!batch.is_empty()).then_some(batch))
+    })
+}
+
 /// Sort both inputs by integer or binary text key, preserving the input order of ties.
 /// A repeated left key replays its matching right group. The shared
 /// join loop applies residual predicates and null-extends unmatched rows.
@@ -128,6 +200,12 @@ pub(super) fn execute<E>(
 where
     E: From<Error> + From<MemoryLimit> + From<ReadInterruption>,
 {
+    if let JoinMethod::ConstantFull { matches } = keys {
+        let (Some(left), JoinOutput::PreserveLeft { null_width: right }) = (left_nulls, output) else {
+            return Err(Error::InvalidProgram.into());
+        };
+        return constant_full(outer, next_inner, *matches, (left, right), control, budget, run);
+    }
     let mut reserved = budget.reserve();
     let mut lhs = Vec::new();
     while let Some(rows) = outer(NonZeroUsize::new(64).unwrap())? {

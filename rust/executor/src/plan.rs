@@ -326,6 +326,8 @@ pub enum JoinMethod {
     RecordHash { outer: RecordKey, inner: RecordKey },
     HashPairs { keys: Vec<(InputSlot, InputSlot)>, build_left: bool, widths: (usize, usize) },
     Merge { keys: Vec<(InputSlot, InputSlot)> },
+    /// Keyless full merge. The inputs form one group, or two disjoint groups.
+    ConstantFull { matches: bool },
     /// Integer fields sort independently, with member nulls ordered last.
     RecordMerge { left: InputSlot, right: InputSlot, fields: Vec<sql_types::SqlType> },
     /// A nested FULL USING key takes the first non-NULL input on each side.

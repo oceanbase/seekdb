@@ -551,6 +551,7 @@ fn describe_node<'a, T, I>(
                 JoinMethod::CountedHash { .. } => ("Hash Join",false),
                 JoinMethod::HashRightSemi { .. } => ("Hash Right Semi Join",false),
                 JoinMethod::MergeRightAnti { .. } => ("Merge Right Anti Join", false),
+                JoinMethod::ConstantFull { .. } => ("Merge Full Join", false),
                 JoinMethod::Merge { .. } | JoinMethod::RecordMerge { .. } | JoinMethod::MergeUsing { .. } | JoinMethod::MergeFromRight { .. } | JoinMethod::OrderedFull { .. } => ("Merge Join", false),
             };
             writeln!(description, "{label}")?;

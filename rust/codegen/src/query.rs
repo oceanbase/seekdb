@@ -934,6 +934,11 @@ fn join_tree<C: PlanCatalog>(
         let (ids, probes): (Vec<_>, Vec<_>) = on_probes.into_iter().unzip();
         let mut lowering = Lowering::correlated(parents, &slots).with_scalar_ids(ids);
         let predicates = conditions.iter().map(|p| lowering.predicate(p)).collect::<Result<Vec<_>, _>>()?;
+        if kind == query::JoinKind::Full && !lateral && probes.is_empty() && method.is_none() {
+            if let [query::Predicate::Truth(query::Expr::Boolean(matches))] = conditions.as_slice() {
+                method = Some(JoinMethod::ConstantFull { matches: *matches });
+            }
+        }
         if let Some(width) = left_nulls.filter(|_| methods.merge && catalog.sort_enabled()
             && !first_row && parents.is_empty() && !lateral && probes.is_empty() && method.is_none())
         {
