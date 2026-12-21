@@ -54,10 +54,73 @@ pub(super) fn key(
     }
 }
 
+pub(super) struct Driver<'a> {
+    pub range: &'a Range,
+    pub node: &'a Node,
+    pub number: usize,
+    pub width: usize,
+}
+
+impl Driver<'_> {
+    pub(super) fn restrictions(
+        &self,
+        access: &Access<'_>,
+        scan: &Node,
+        tests: &[std::sync::Arc<scalar::PhysicalExpr>],
+    ) -> Option<String> {
+        let mut parts = vec![];
+        for p in tests {
+            let text = predicate(p, &|i| {
+                if i < self.width {
+                    let label = leaf(access, self.range, self.number, self.node, i)?.1;
+                    key(access, self.node, i, label)
+                } else {
+                    let i = i - self.width;
+                    key(access, scan, i, ordered::input_name(access, scan, i)?)
+                }
+            })?;
+            parts.push(text);
+        }
+        Some(conjunction(&parts))
+    }
+}
+
+fn scan(
+    access: &Access<'_>,
+    range: &Range,
+    number: usize,
+    n: &Node,
+    slot: usize,
+    driver: Option<&Driver<'_>>,
+) -> Option<(Vec<String>, String)> {
+    let Some(driver) = driver else {
+        let (lines, label) = leaf(access, range, number, n, slot)?;
+        return Some((lines, key(access, n, slot, label)?));
+    };
+    let (input, items) = singleton::items(n)?;
+    let ProjectionItem::Forward(i) = items.get(slot)? else {
+        return None;
+    };
+    let slot = i.0.checked_sub(driver.width)?;
+    let Node::Filter { input, predicates } = input else {
+        return None;
+    };
+    let Node::BindOuter { input } = input.as_ref() else {
+        return None;
+    };
+    let (mut lines, label) = leaf(access, range, number, input, slot)?;
+    lines.push(format!(
+        "  Filter: {}",
+        driver.restrictions(access, input, predicates)?
+    ));
+    Some((lines, key(access, input, slot, label)?))
+}
+
 fn input(
     access: &Access<'_>,
     range: &Range,
     node: &Node,
+    driver: Option<&Driver<'_>>,
     start: usize,
     slot: usize,
 ) -> Option<(Vec<String>, String, usize)> {
@@ -65,18 +128,14 @@ fn input(
         let mut lines = vec!["Append".into()];
         let mut label = None;
         for (i, n) in children.iter().enumerate() {
-            let (branch, term) = leaf(access, range, start + 1 + i, n, slot)?;
+            let (branch, term) = scan(access, range, start + 1 + i, n, slot, driver)?;
             label.get_or_insert(term);
             child(&mut lines, branch);
         }
-        Some((
-            lines,
-            key(access, node, slot, label?)?,
-            start + 1 + children.len(),
-        ))
+        Some((lines, label?, start + 1 + children.len()))
     } else {
-        let (lines, label) = leaf(access, range, start, node, slot)?;
-        Some((lines, key(access, node, slot, label)?, start + 1))
+        let (lines, label) = scan(access, range, start, node, slot, driver)?;
+        Some((lines, label, start + 1))
     }
 }
 
@@ -84,7 +143,49 @@ pub(super) fn render(
     access: &Access<'_>,
     ranges: &[Range],
     node: &Node,
+    number: usize,
     next: &mut [usize; 2],
+) -> Option<Vec<String>> {
+    if let [a, rest @ ..] = ranges {
+        if let Some((outer, inner, c)) = singleton::nested(node) {
+            if !matches!(c.output, JoinOutput::PreserveLeft { .. })
+                || !c.lateral
+                || !c.predicates.is_empty()
+                || !c.on_probes.is_empty()
+                || c.left_nulls.is_some()
+            {
+                return None;
+            }
+            let Node::BindOuter { input } = project(inner) else {
+                return None;
+            };
+            let base = match outer {
+                Node::Filter { input, .. } => input.as_ref(),
+                n => n,
+            };
+            let Node::Scan { table, .. } = base else {
+                return None;
+            };
+            let driver = Driver {
+                range: a,
+                number,
+                node: outer,
+                width: scan_width(&access.resolve(table).ok()?),
+            };
+            let scan = leaf(access, a, number, outer, 0)?.0;
+            let join = hash(access, rest, input, next, Some(&driver))?;
+            return Some(scope::join("Nested Loop Left Join", None, scan, join));
+        }
+    }
+    hash(access, ranges, node, next, None)
+}
+
+fn hash(
+    access: &Access<'_>,
+    ranges: &[Range],
+    node: &Node,
+    next: &mut [usize; 2],
+    driver: Option<&Driver<'_>>,
 ) -> Option<Vec<String>> {
     let [left, right] = ranges else { return None };
     let Node::Join {
@@ -114,8 +215,8 @@ pub(super) fn render(
     let mut clauses = vec![];
     let mut scans = None;
     for (l, r) in keys {
-        let (a, x, i) = input(access, left, outer, next[0], l.0)?;
-        let (b, y, j) = input(access, right, &plan.root, next[1], r.0)?;
+        let (a, x, i) = input(access, left, outer, driver, next[0], l.0)?;
+        let (b, y, j) = input(access, right, &plan.root, None, next[1], r.0)?;
         let (probe, x, build, y) = if *build_left {
             (b, y, a, x)
         } else {

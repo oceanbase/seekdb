@@ -178,6 +178,7 @@ pub trait PlanCatalog {
     fn nonnull_fraction(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn estimated_groups(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> { Ok(None) }
     /// Input slots before projection, including hidden attributes.
+    fn scan_layout(&self, _: &RelationRef<'_>) -> Option<Vec<sql_types::ColumnDesc>> { None }
     fn scan_width(&self, _: &RelationRef<'_>) -> Option<usize> { None }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn product_rows(&self, table: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> {
@@ -974,6 +975,11 @@ fn join_tree<C: PlanCatalog>(
                         && !p.expression.contains_set_returning_call())));
         let group_scan = if single_group_driver && projected_scan {
             grouping::scan_width(&right, catalog)
+        } else { None };
+        let lateral_groups = if binary && kind == query::JoinKind::Left && lateral
+            && parents.is_empty() && catalog.join_methods().hash && catalog.join_methods().partitionwise
+            && catalog.join_methods().nested_loop && !first_row {
+            lateral_join::partitions::Groups::choose(&right, catalog)
         } else { None };
         let partition_widths = if binary && kind == query::JoinKind::Left && lateral
             && parents.is_empty() && catalog.join_methods().hash {
@@ -1774,6 +1780,9 @@ fn join_tree<C: PlanCatalog>(
             }
             root = product::gate_parameter(root);
         } else if binary && lateral && kind == query::JoinKind::Left && !first_row {
+            if let Some(groups) = lateral_groups {
+                groups.apply(catalog, &mut root, &slots[0], &early)?;
+            }
             if let Some(widths) = partition_widths {
                 if methods.partitionwise && methods.nested_loop && catalog.index_scans_enabled() {
                     lateral_join::partitions::chain(catalog, &mut root, &slots[0], widths)?;

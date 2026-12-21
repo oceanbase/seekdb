@@ -38,7 +38,7 @@ pub(in super::super) fn widths<C: PlanCatalog>(
     qualify::partition_widths(right, catalog)
 }
 
-fn text_slot(e: &PhysicalExpr) -> Option<InputSlot> {
+pub(super) fn text_slot(e: &PhysicalExpr) -> Option<InputSlot> {
     let ty = e.result_type();
     if !matches!(
         ty.builtin(),

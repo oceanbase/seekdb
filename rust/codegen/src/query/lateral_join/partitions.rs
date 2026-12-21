@@ -18,6 +18,9 @@ use super::super::{outer_node, PlanCatalog};
 use super::*;
 use executor::plan::{PrimaryKeySelection, PrimaryScan, ScanAccess};
 
+mod levels;
+pub(in super::super) use levels::Groups;
+
 fn table<T, I>(node: &Node<T, I>) -> Option<&T> {
     let Node::Scan {
         table,
@@ -35,6 +38,7 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     slots: &[Vec<u64>],
 ) -> Result<(), C::Error> {
     let [driver, _] = slots else { return Ok(()) };
+    if levels::probes(catalog,root,driver)? { return Ok(()) }
     let Node::Join {
         outer,
         inner: Inner::Query(q),
@@ -183,6 +187,7 @@ pub(in super::super) fn count<C: PlanCatalog>(
     else {
         return Ok(());
     };
+    if levels::probes(catalog,rows,driver)? { return Ok(()) }
     let Node::Filter { input, predicates } = rows.as_ref() else {
         return Ok(());
     };

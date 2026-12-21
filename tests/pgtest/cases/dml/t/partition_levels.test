@@ -26,5 +26,15 @@ SELECT x.a,x.c,y.e,y.f FROM lv_x x LEFT JOIN lv_y y ON x.a=y.e AND x.c=y.f WHERE
 SELECT x.a,x.c,y.e,y.f FROM lv_x x RIGHT JOIN lv_y y ON x.a=y.e AND x.c=y.f WHERE y.d=0 ORDER BY x.a,x.c,y.e,y.f;
 SELECT x.a,x.c,y.e,y.f FROM (SELECT * FROM lv_x WHERE b=0) x FULL JOIN (SELECT * FROM lv_y WHERE d=0) y ON x.a=y.e AND x.c=y.f ORDER BY x.a,x.c,y.e,y.f;
 SELECT x.a,x.c,y.e,y.f FROM (SELECT * FROM lv_x WHERE a=1 AND a=2) x RIGHT JOIN lv_y y ON x.a=y.e AND x.b=y.d AND x.c=y.f ORDER BY y.e,y.f;
+SELECT x.a,x.c,s.ym,s.zt,s.lowest FROM lv_x x LEFT JOIN LATERAL
+  (SELECT y.a AS ya, y.c AS yc, y.b AS ym, z.d AS zt, least(x.a,y.a,z.e) AS lowest
+     FROM lv_x y JOIN lv_y z ON y.a=z.e AND y.c=z.f) s
+  ON x.a=s.ya AND x.c=s.yc WHERE x.b=0 ORDER BY x.a,x.c,s.ym,s.zt;
+SELECT count(*) FROM lv_x x LEFT JOIN LATERAL
+  (SELECT x.b AS bx,y.* FROM lv_y y) s
+  ON x.a=s.e AND x.b=s.d AND x.c=s.f WHERE s.bx=s.d;
+SELECT x.a,x.b,x.c,s.a,s.b,s.c FROM lv_x x JOIN LATERAL
+  (SELECT * FROM lv_x y TABLESAMPLE SYSTEM (100+0*x.a) REPEATABLE(x.b)) s
+  ON x.a=s.a AND x.b=s.b AND x.c=s.c ORDER BY x.a,x.b,x.c;
 DROP TABLE lv_x,lv_y;
 RESET enable_partitionwise_join;

@@ -341,7 +341,7 @@ impl Labels {
                 .as_ref()
                 .and_then(|terms| terms.render(access, &self.ranges, join))
                 .or_else(|| self.empty_build(access, join))
-                .or_else(|| (first == 1).then(|| levels::render(access,&self.ranges,join,&mut numbers)).flatten())
+                .or_else(|| (first == 1).then(|| levels::render(access,&self.ranges,join,i+first,&mut numbers)).flatten())
                 .or_else(|| full_chain::render(access, &self.ranges, &self.using, i + first, join))
                 .or_else(|| subtree(access, &self.ranges, i + first, join))?;
             if first == 0 {
@@ -626,6 +626,8 @@ fn predicate(
         return term(slot.0);
     }
     match expr.kind() {
+        Kind::BinaryCast { input } if expr.result_type().oid()==sql_types::Oid::TEXT =>
+            predicate(input,term),
         Kind::FirstNonNull { inputs, .. } => {
             let args = inputs.iter().map(|arg| predicate(arg, term)).collect::<Option<Vec<_>>>()?;
             Some(format!("COALESCE({})", args.join(", ")))
@@ -757,9 +759,7 @@ fn lateral_scan(
     let Node::Filter { input, predicates } = project(inner) else {
         return None;
     };
-    let [test] = predicates.as_slice() else {
-        return None;
-    };
+    let test = predicates.first()?;
     let Node::BindOuter { input } = input.as_ref() else {
         return None;
     };
@@ -779,6 +779,8 @@ fn lateral_scan(
         schema: b.schema.clone(),
         alias: format!("{}_{number}", b.alias),
     };
+    let driver=levels::Driver{range:a,node:outer,number,width};
+    let restrictions=|scan:&Node|driver.restrictions(access,scan,predicates);
     let scan = if let Node::Scan {
         table,
         access:
@@ -793,6 +795,7 @@ fn lateral_scan(
             },
     } = input.as_ref()
     {
+        if predicates.len()!=1 {return None}
         let binding = access.binding(table).ok()?;
         let (_, child) = binding.leaves().next()?;
         let idx = child.indexes().iter().find(|i| i.oid == *index)?;
@@ -843,6 +846,8 @@ fn lateral_scan(
         };
         lines.push(format!("  Filter: {filter}"));
         lines
+    } else if let Node::Scan { .. } = input.as_ref() {
+        vec![range.path(access,input,false)?,format!("  Filter: {}",restrictions(input)?)]
     } else {
         let Node::Sample {
             percent,
@@ -858,13 +863,7 @@ fn lateral_scan(
             return None;
         };
         let method = if *block { "system" } else { "bernoulli" };
-        let text = predicate(test, &|i| {
-            if i < width {
-                field(i)
-            } else {
-                ordered::input_name(access, input, i - width)
-            }
-        })?;
+        let text = restrictions(input)?;
         vec![
             format!("Sample Scan on {}", range.relation(access, table, false)?),
             format!(

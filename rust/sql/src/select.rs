@@ -1304,6 +1304,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         Ok(Some((10 * ((8192 - 24) / bytes).max(1)) as f32))
     }
 
+    fn scan_layout(&self, source: &RelationRef<'_>) -> Option<Vec<sql_types::ColumnDesc>> {
+        let t = self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)?;
+        t.slots.iter().map(|id| Some(t.columns.columns.iter().find(|c| c.id == *id)?.column_type.clone())).collect()
+    }
+
     fn scan_width(&self, source: &RelationRef<'_>) -> Option<usize> {
         self.tables.iter().find(|t| t.columns.id == source.id && t.columns.version == source.version)
             .map(|table| table.slots.len())

@@ -41,7 +41,7 @@ fn field(expr: &Expr) -> Option<&Var> {
     Some(v)
 }
 
-pub(super) fn equality(p: &Predicate) -> Option<[&Var; 2]> {
+pub(in super::super::super) fn equality(p: &Predicate) -> Option<[&Var; 2]> {
     let Predicate::Compare {
         left,
         right,
