@@ -23,7 +23,15 @@ use executor::plan::{
 };
 use scalar::PhysicalExprKind as Kind;
 
-pub(in super::super) fn candidate(node: &LogicalPlan<'_>) -> bool {
+pub(in super::super) enum Input {
+    Single,
+    Pair(usize, usize),
+}
+
+pub(in super::super) fn candidate<C: PlanCatalog>(
+    node: &LogicalPlan<'_>,
+    catalog: &C,
+) -> Option<Input> {
     let LogicalPlan::Join {
         left,
         right,
@@ -33,7 +41,7 @@ pub(in super::super) fn candidate(node: &LogicalPlan<'_>) -> bool {
         lock: None,
     } = node
     else {
-        return false;
+        return None;
     };
     let [Predicate::Compare {
         left: a,
@@ -42,7 +50,7 @@ pub(in super::super) fn candidate(node: &LogicalPlan<'_>) -> bool {
         ..
     }] = conditions.as_slice()
     else {
-        return false;
+        return None;
     };
     if access::key_comparison(*operator) != Some(query::Comparison::Eq)
         || a.sql_type() != b.sql_type()
@@ -50,7 +58,7 @@ pub(in super::super) fn candidate(node: &LogicalPlan<'_>) -> bool {
         || !on_probes.is_empty()
         || !conditions.iter().all(Predicate::is_immutable)
     {
-        return false;
+        return None;
     }
     let LogicalPlan::Inline {
         input,
@@ -59,7 +67,7 @@ pub(in super::super) fn candidate(node: &LogicalPlan<'_>) -> bool {
         ..
     } = right.as_ref()
     else {
-        return false;
+        return None;
     };
     let LogicalPlan::Project {
         input,
@@ -67,10 +75,10 @@ pub(in super::super) fn candidate(node: &LogicalPlan<'_>) -> bool {
         final_outputs,
     } = input.as_ref()
     else {
-        return false;
+        return None;
     };
     if !final_outputs.is_empty() || !columns.iter().all(|c| c.expression.is_immutable()) {
-        return false;
+        return None;
     }
     let scan = match input.as_ref() {
         LogicalPlan::Filter { input, predicates }
@@ -80,10 +88,48 @@ pub(in super::super) fn candidate(node: &LogicalPlan<'_>) -> bool {
         }
         n => n,
     };
-    plain_scan(scan) == Some(0)
+    if plain_scan(scan) == Some(0) {
+        return Some(Input::Single);
+    }
+    let LogicalPlan::Join {
+        left,
+        right,
+        kind: JoinKind::Inner,
+        conditions,
+        on_probes,
+        lock: None,
+    } = scan
+    else {
+        return None;
+    };
+    let [Predicate::Compare {
+        left: a,
+        right: b,
+        operator,
+        ..
+    }] = conditions.as_slice()
+    else {
+        return None;
+    };
+    if plain_scan(left) != Some(0)
+        || plain_scan(right) != Some(1)
+        || !on_probes.is_empty()
+        || access::key_comparison(*operator) != Some(query::Comparison::Eq)
+        || a.sql_type() != b.sql_type()
+        || !catalog.covering_scans_enabled()
+    {
+        return None;
+    }
+    let width = |n: &LogicalPlan<'_>| {
+        let LogicalPlan::Scan { table, .. } = n else {
+            return None;
+        };
+        catalog.scan_width(table)
+    };
+    Some(Input::Pair(width(left)?, width(right)?))
 }
 
-fn scan<T, I>(n: &Node<T, I>) -> Option<&T> {
+pub(super) fn scan<T, I>(n: &Node<T, I>) -> Option<&T> {
     match n {
         Node::Scan {
             table,

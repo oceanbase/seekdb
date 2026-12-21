@@ -47,6 +47,7 @@ fn fixed_char_bound(column: &Expr, value: &Expr) -> Option<(u64, ScalarValue)> {
 pub(super) enum IndexUse {
     Tuple,
     Ordered,
+    Leaf,
     StrictPoint,
 }
 
@@ -59,7 +60,18 @@ pub(super) fn ordered_index(
     if table.is_virtual() { return Ok(None); }
     let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
     let prefer_index = !enabled(variables::Key::EnableSeqscan);
-    let relation = access.resolve(table)?;
+    let mut relation = access.resolve(table)?;
+    if matches!(usage, IndexUse::Leaf) {
+        let binding = access.binding(table)?;
+        if binding.selected.is_none() || !relation.is_partitioned() || relation.has_row_security() {
+            return Ok(None);
+        }
+        let mut leaves = binding.leaves();
+        let Some((_, leaf)) = leaves.next() else { return Ok(None) };
+        // Covering keys decode directly into the parent's physical layout.
+        if leaves.next().is_some() || leaf.converts_partition_row() { return Ok(None); }
+        relation = leaf.clone();
+    }
     if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned() {
         return Ok(None);
     }

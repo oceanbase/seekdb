@@ -209,6 +209,8 @@ pub trait PlanCatalog {
     /// Resolve a physical scan slot before a lateral projection.
     fn stored_column(&self, _table: &Self::Table, _slot: usize)
         -> Result<Option<u64>, Self::Error> { Ok(None) }
+    fn leaf_covering_index(&self, _table: &Self::Table, _keys: &[u64])
+        -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> { Ok(None) }
     /// Non-null distinct values and a point index of one selected leaf.
     fn leaf_key(&self, _table: &Self::Table, _column: u64)
         -> Result<(Option<f32>, Option<Self::Index>), Self::Error> { Ok((None, None)) }
@@ -3046,10 +3048,11 @@ fn generate_input<'sql, C: PlanCatalog>(
             let local_widths = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty() {
                 lateral_join::independent::widths(catalog, &node)
             } else { None };
-            let partition_probe = methods.partitionwise && methods.nested_loop && !methods.hash
+            let partition_probe = if methods.partitionwise && methods.nested_loop && !methods.hash
                 && !methods.merge && target.is_none() && parents.is_empty() && catalog.index_scans_enabled()
                 && spec.filter.iter().all(query::Predicate::is_immutable)
-                && partition_pairs::probe::candidate(&node);
+            { partition_pairs::probe::candidate(&node, catalog) } else { None };
+            let mut probe_columns = Vec::new();
             let partition_full = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty() {
                 partition_pairs::projected::Request::choose(&node, &spec)
             } else { None };
@@ -3180,7 +3183,8 @@ fn generate_input<'sql, C: PlanCatalog>(
                     .or_else(|| range.as_mut().map(|p| &mut p.columns))
                     .or_else(|| aggregate_lookup.then_some(&mut aggregate_columns))
                     .or_else(|| partitions.as_mut().map(|p| &mut p.columns))
-                    .or_else(|| partition_group.then_some(&mut group_columns));
+                    .or_else(|| partition_group.then_some(&mut group_columns))
+                    .or_else(|| matches!(partition_probe,Some(partition_pairs::probe::Input::Pair(..))).then_some(&mut probe_columns));
                 let mut result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, &[],
                     columns, startup,
                     !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path), access_path)?;
@@ -3253,8 +3257,12 @@ fn generate_input<'sql, C: PlanCatalog>(
                 && catalog.index_scans_enabled() {
                 lateral_join::partitions::count(catalog, &mut plan.plan.root, &slots)?;
             }
-            if partition_probe {
-                partition_pairs::probe::apply(catalog, &mut plan.plan.root, &slots)?;
+            match partition_probe {
+                Some(partition_pairs::probe::Input::Single) =>
+                    partition_pairs::probe::apply(catalog, &mut plan.plan.root, &slots)?,
+                Some(partition_pairs::probe::Input::Pair(x,y)) =>
+                    partition_pairs::nested::apply(catalog, &mut plan.plan.root, &slots, &probe_columns, (x,y))?,
+                None => {}
             }
             if !group_columns.is_empty() {
                 partition_pairs::grouped::apply(catalog, &mut plan.plan.root, &slots, &group_columns)?;

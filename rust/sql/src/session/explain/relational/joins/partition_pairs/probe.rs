@@ -18,7 +18,10 @@ use crate::rows::BindingId;
 use executor::plan::IndexNestedLoopJoin;
 use sql_types::Oid;
 
-fn term(e: &scalar::PhysicalExpr, field: &impl Fn(usize) -> Option<String>) -> Option<String> {
+pub(super) fn term(
+    e: &scalar::PhysicalExpr,
+    field: &impl Fn(usize) -> Option<String>,
+) -> Option<String> {
     if let Some(slot) = e.input_slot() {
         return field(slot.0);
     }

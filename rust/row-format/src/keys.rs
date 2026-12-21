@@ -630,7 +630,7 @@ impl IndexTarget {
                     let ty = &codec.layout().column(*slot)?.sql_type;
                     if ty.builtin() == Some(sql_types::Oid::INTERVAL) {
                         included.push(u32::try_from(codec.columns()[*slot].id).ok()?);
-                    } else if !ty.is_signed_integer() && !matches!(ty.builtin(), Some(sql_types::Oid::NAME | sql_types::Oid::TEXT)) {
+                    } else if !ty.is_signed_integer() && !matches!(ty.builtin(), Some(sql_types::Oid::NAME | sql_types::Oid::TEXT | sql_types::Oid::VARCHAR)) {
                         return None;
                     }
                     keys.push(*slot);
@@ -678,7 +678,7 @@ impl CoveringKey {
                     let encoded = u64::from_be_bytes(bytes.try_into().map_err(|_| Error::InvalidRow)?);
                     ScalarValue::bigint((encoded ^ (1 << 63)) as i64)
                 }
-                0 if ty.is_composite() || matches!(ty.builtin(), Some(sql_types::Oid::NAME | sql_types::Oid::TEXT)) => {
+                0 if ty.is_composite() || matches!(ty.builtin(), Some(sql_types::Oid::NAME | sql_types::Oid::TEXT | sql_types::Oid::VARCHAR)) => {
                     let mut bytes = Vec::new();
                     loop {
                         let byte = *key.split_off_first().ok_or(Error::InvalidRow)?;

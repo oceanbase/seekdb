@@ -980,6 +980,11 @@ impl ReadCatalog for &Access<'_> {
         Ok(self.resolve(table)?.codec().columns().get(slot).map(|column| column.id))
     }
 
+    fn leaf_covering_index(&self, table: &BindingId, keys: &[u64])
+        -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
+        tuple::ordered_index(self, table, keys, keys, tuple::IndexUse::Leaf)
+    }
+
     fn leaf_key(&self, table: &BindingId, column: u64)
         -> error::Result<(Option<f32>, Option<Oid>)> {
         let binding = self.binding(table)?;

@@ -25,6 +25,7 @@ pub(super) mod projected;
 pub(super) mod membership;
 pub(super) mod grouped;
 pub(super) mod probe;
+pub(super) mod nested;
 
 fn whole_row(e: &Expr) -> bool {
     matches!(

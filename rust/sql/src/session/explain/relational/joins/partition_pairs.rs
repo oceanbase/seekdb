@@ -19,6 +19,7 @@ use scalar::PhysicalExprKind as Kind;
 mod grouped;
 mod independent;
 mod probe;
+mod nested;
 
 pub(in crate::session::explain) struct Labels {
     ranges: Vec<Range>,
@@ -298,6 +299,11 @@ fn subtree(
     if let Node::Join { condition, .. } = join {
         if matches!(condition.output, JoinOutput::Semi | JoinOutput::Anti) {
             return membership(access, ranges, number, join);
+        }
+    }
+    if ranges.len()==3 && matches!(join,Node::Projection{..}) {
+        if let Some(lines)=nested::render(access,ranges,number,project(join)){
+            return Some(lines);
         }
     }
     if let Some((outer, inner, c)) = singleton::nested(join) {
