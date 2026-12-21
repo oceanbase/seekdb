@@ -105,11 +105,7 @@ fn filters(
 ) -> Option<Vec<String>> {
     q.filter
         .iter()
-        .map(|p| {
-            resolver
-                .plan_term(None, q, &Expr::Predicate(Box::new(p.clone())), qualified)
-                .ok()
-        })
+        .map(|p| super::predicate_label(resolver, q, p, qualified))
         .collect()
 }
 

@@ -144,10 +144,13 @@ impl Labels {
             }
             if prefix
                 && query.projection.len() == child.projection.len()
-                && matches!(
+                && (matches!(
                     child.set.as_deref().map(|s| &s.input),
                     Some(query::SetInput::Compound(_))
-                )
+                ) || (child.options.distinct && !verbose && !query.options.distinct
+                    && query.order.is_empty() && query.grouping.is_none()
+                    && (!query.filter.is_empty() || !child.filter.is_empty())
+                    && matches!(child.relations.as_slice(), [RangeTableEntry::Table(_)])))
             {
                 let inner = Self::branch(resolver, child, &mut BTreeSet::new(), verbose)?;
                 if query.filter.is_empty() {
@@ -162,16 +165,7 @@ impl Labels {
                 let filters = query
                     .filter
                     .iter()
-                    .map(|p| {
-                        resolver
-                            .plan_term(
-                                None,
-                                query,
-                                &query::Expr::Predicate(Box::new(p.clone())),
-                                true,
-                            )
-                            .ok()
-                    })
+                    .map(|p| super::predicate_label(resolver, query, p, true))
                     .collect::<Option<_>>()?;
                 return Some(Self {
                     verbose,
@@ -329,14 +323,7 @@ impl Labels {
                         if verbose {
                             term(&query::Expr::Predicate(Box::new(p.clone()))).ok()
                         } else {
-                            resolver
-                                .plan_term(
-                                    None,
-                                    q,
-                                    &query::Expr::Predicate(Box::new(p.clone())),
-                                    false,
-                                )
-                                .ok()
+                            super::predicate_label(resolver, q, p, false)
                         }
                     })
                     .collect::<Option<_>>()?;

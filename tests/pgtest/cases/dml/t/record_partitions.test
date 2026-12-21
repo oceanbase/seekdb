@@ -12,4 +12,9 @@ select * from (select distinct on (k) id,k from items order by k,id) t where k =
 select * from (select distinct on (k) id,k from items order by k,id) t where id = 2;
 select * from (select distinct id from items) t where (case id when 4 then 10 else 0 end) = 10;
 select id,rank() over(order by k) as r,count(*) over(order by k) as n from items order by id;
+explain (costs off) select * from (select distinct on (k) id,k from items order by k,id) t where k *= row(1.0)::partition_key;
+explain (costs off) select * from (select id,k,count(*) over(partition by k) as n from items) t where k *= row(1.0)::partition_key;
+explain (costs off) select * from (select distinct on (k) id,k from items order by k,id) t where k = row(1.0)::partition_key;
+explain (costs off) select * from (select distinct id from items) t where (case id::oid when 4 then 10 else 0 end) = 10;
+explain (costs off) select * from (select distinct id from items) t where (case id when 4 then 10 else 0 end) = 10;
 rollback;

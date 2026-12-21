@@ -12,4 +12,7 @@ select k from (select k from a intersect all select k from b) s order by k;
 select k from (select k from a except select k from b) s order by k;
 select k from (select k from a except all select k from b) s order by k;
 select * from (select k from a union all select k from b) s where k *= row(1.0,'x')::score;
+explain (costs off) select * from (select k from a union select k from b) s where k *= row(1.0,'x')::score;
+explain (costs off) select * from (select k from a intersect all select k from b) s where k *= row(1.0,'x')::score;
+explain (costs off) select * from (select k from a union all select k from b) s where k *= row(1.0,'x')::score;
 rollback;

@@ -77,6 +77,23 @@ fn base(mut node: &Node) -> Option<&BindingId> {
     }
 }
 
+// Relation names are needed above a subquery boundary. Preserve the
+// typed, folded record constant on either side of that boundary.
+fn predicate_label(
+    resolver: catalog::Resolver<'_, '_>,
+    q: &Query<'_>,
+    predicate: &Predicate,
+    qualified: bool,
+) -> Option<String> {
+    if predicate.any_child(|expr| expr.sql_type().is_some_and(|ty| ty.is_composite())
+        || matches!(expr, Expr::Call { operands, .. }
+            if operands.iter().any(|e| e.sql_type().is_some_and(|ty| ty.is_composite()))))
+    {
+        return super::render_filter(resolver, q, None, predicate, qualified).ok();
+    }
+    resolver.plan_term(None, q, &Expr::Predicate(Box::new(predicate.clone())), qualified).ok()
+}
+
 fn integer(expr: &Expr) -> Option<String> {
     matches!(
         expr.sql_type()?.builtin()?,

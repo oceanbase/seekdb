@@ -23,3 +23,23 @@ k
 NULL
 k
 (1.0,x)
+QUERY PLAN
+Subquery Scan on s
+  Filter: (s.k *= '(1.0,x)'::score)
+  ->  HashAggregate
+        Group Key: a.k
+        ->  Append
+              ->  Seq Scan on a
+              ->  Seq Scan on b
+QUERY PLAN
+Subquery Scan on s
+  Filter: (s.k *= '(1.0,x)'::score)
+  ->  HashSetOp Intersect All
+        ->  Seq Scan on a
+        ->  Seq Scan on b
+QUERY PLAN
+Append
+  ->  Seq Scan on a
+        Filter: (k *= '(1.0,x)'::score)
+  ->  Seq Scan on b
+        Filter: (k *= '(1.0,x)'::score)

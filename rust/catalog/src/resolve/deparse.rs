@@ -1691,8 +1691,18 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 if let Some(arg) = &c.operand {
                     sql.push_str(&format!(" {}", self.expr(arg)?));
                 }
-                for [test, value] in &c.arms {
-                    sql.push_str(&format!(" WHEN {} THEN {}", self.expr(test)?, self.expr(value)?));
+                for (index, [test, value]) in c.arms.iter().enumerate() {
+                    // A binary-compatible int4 argument may retain its input
+                    // representation even though the equality takes an OID.
+                    let oid_argument = self.plan_aliases.is_some()
+                        && c.comparisons.get(index).is_some_and(|cmp| matches!(cmp.operator,
+                            query::ComparisonOperator::Catalog(p) if procedure::signature(p.oid)
+                                .is_some_and(|s| s.args.get(1) == Some(&Oid::OID))));
+                    let label = match test {
+                        Expr::SignedInteger { value, .. } if oid_argument => format!("'{}'::oid", *value as u32),
+                        _ => self.expr(test)?,
+                    };
+                    sql.push_str(&format!(" WHEN {label} THEN {}", self.expr(value)?));
                 }
                 format!("{sql} ELSE {} END", self.expr(&c.otherwise)?)
             }
@@ -1870,7 +1880,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                     let text = self.expr(input)?;
                     if self.plan_aliases.is_some()
-                        && matches!(result.oid(), Oid::INT2 | Oid::INT8 | Oid::NUMERIC)
+                        && matches!(result.oid(), Oid::INT2 | Oid::INT8 | Oid::NUMERIC | Oid::OID)
                         && matches!(input, Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. })
                     {
                         return Ok(format!("'{text}'::{ty}"));

@@ -462,12 +462,22 @@ pub(super) fn filter(
     range: &str,
     predicate: &Predicate,
 ) -> error::Result<String> {
+    render_filter(resolver, query, Some(range), predicate, false)
+}
+
+fn render_filter(
+    resolver: catalog::Resolver<'_, '_>,
+    query: &query::Query<'_>,
+    range: Option<&str>,
+    predicate: &Predicate,
+    qualified: bool,
+) -> error::Result<String> {
     let expression = |value: &Expr| -> error::Result<String> {
         if let Expr::Call {
             function, return_type:result, ..
         } = value
         {
-            if matches!(function, Function::WholeRow(..)) {
+            if let Some(range) = range.filter(|_| matches!(function, Function::WholeRow(..))) {
                 let ty = resolver.format_type(result.oid(), None)?;
                 let range = sql_types::postgres::identifier::quote(range.to_owned());
                 return Ok(format!("({range}.*)::{ty}"));
@@ -482,7 +492,11 @@ pub(super) fn filter(
                 }
             }
         }
-        Ok(resolver.plan_filter(query, value)?)
+        if range.is_some() {
+            Ok(resolver.plan_filter(query, value)?)
+        } else {
+            Ok(resolver.plan_term(None, query, value, qualified)?)
+        }
     };
     if let Some((field, pattern)) = crate::rows::regex_probe(predicate) {
         return Ok(format!("({} ~ '{}'::text)", expression(field)?, pattern.replace('\'', "''")));
