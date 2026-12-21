@@ -1,0 +1,48 @@
+QUERY PLAN
+Nested Loop
+  Output: 6, (42), ((42))
+  ->  Result
+        Output: 42
+  ->  Limit
+        Output: ((42))
+        ->  Result
+              Output: (42)
+a	b	c
+6	42	42
+a	b	c
+6	NULL	NULL
+a	b	c
+QUERY PLAN
+Nested Loop Left Join
+  Output: "*VALUES*".column1, (13)
+  Join Filter: false
+  ->  Values Scan on "*VALUES*"
+        Output: "*VALUES*".column1
+  ->  Result
+        Output: 13
+        One-Time Filter: false
+x	q
+3	NULL
+4	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Output: (COALESCE((5), 9))
+  ->  Result
+  ->  Nested Loop
+        Output: (COALESCE((5), 9))
+        ->  Nested Loop
+              Output: measures.k, (COALESCE((5), 9))
+              ->  Result
+                    Output: 5
+              ->  Seq Scan on pg_temp.measures
+                    Output: measures.k, COALESCE((5), 9)
+        ->  Result
+              Output: NULL::integer
+z
+5
+5
+z
+NULL
+z	k
+5	3
+5	7

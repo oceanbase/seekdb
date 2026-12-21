@@ -249,6 +249,7 @@ pub(super) enum Terms {
     RowFilter(quantified::RowFilter),
     Exists(exists::Labels),
     Exclusion(joins::Exclusion),
+    Singleton(joins::singleton::Labels),
     ConstantKeys(joins::constants::Labels),
     Dimensions(joins::dimensions::Labels),
     LateralProduct(joins::product::Labels),
@@ -316,6 +317,7 @@ impl Terms {
             return Some(Self::ValuesAggregate);
         }
         if verbose {
+            if let Some(labels) = joins::singleton::Labels::capture(resolver, q) { return Some(Self::Singleton(labels)); }
             if let Some(labels) = whole_row::functions::Joined::capture(resolver, q) { return Some(Self::FunctionRecord(labels)); }
             if let Some(labels) = whole_row::lateral::Lateral::capture(resolver, q) { return Some(Self::LateralRecord(labels)); }
             if let Some(labels) = whole_row::Labels::capture(resolver, q) { return Some(Self::WholeRow(labels)); }
@@ -789,6 +791,7 @@ impl Terms {
             Self::UniquePairs(labels) => return labels.render(access, node),
             Self::LateralJoin(labels) => return labels.render(access, node),
             Self::WholeRow(labels) => return labels.render(access, root),
+            Self::Singleton(labels) => return labels.render(access, root),
             Self::ConstantKeys(labels) => return labels.render(access, node),
             Self::Dimensions(labels) => return labels.render(access, root),
             Self::LateralProduct(labels) => return labels.render(access, node),

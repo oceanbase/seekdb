@@ -159,6 +159,7 @@ fn local(p: &Predicate, index: RelationIndex, q: &Query<'_>) -> Option<Predicate
 }
 
 pub(super) fn pull_up(q: &mut Query<'_>) {
+    prune_forwarded_tail(q);
     let mut reduced = Vec::new();
     for (i, relation) in q.relations.iter_mut().enumerate() {
         let Entry::Derived {
@@ -210,6 +211,67 @@ pub(super) fn pull_up(q: &mut Query<'_>) {
         {
             query.filter.extend(filters);
             conditions.clear();
+        }
+    }
+}
+
+/// A final LATERAL result can supply a row without supplying any values.
+/// Keep its OFFSET/LIMIT and projection shape. Only replace direct outer
+/// references, which have no evaluation effects, when no consumer remains.
+fn prune_forwarded_tail(q: &mut Query<'_>) {
+    let Some(last) = q.relations.len().checked_sub(1) else {
+        return;
+    };
+    if !plain(q)
+        || !q.projection.iter().all(
+            |p| matches!(&p.expression,Expr::Column(ColumnRef::Column(v)) if v.relation.0<last),
+        )
+        || q.sources.nodes.iter().any(|(_, node)| {
+            matches!(node,
+            Source::Join{conditions,keys,..} if !keys.is_empty() ||
+            conditions.iter().any(|p|!matches!(p,Predicate::Truth(Expr::Boolean(true)))))
+        })
+    {
+        return;
+    }
+    let Some(Entry::Derived {
+        query: child,
+        lateral: true,
+        snapshot: None,
+        hybrid_search: false,
+        ..
+    }) = q.relations.last_mut()
+    else {
+        return;
+    };
+    if !child.relations.is_empty()
+        || child.options.distinct
+        || child.set.is_some()
+        || !child.order.is_empty()
+        || child.grouping.is_some()
+        || !child.subqueries.is_empty()
+        || !child.filter.is_empty()
+        || !child.having.is_empty()
+        || !child.common_tables.is_empty()
+    {
+        return;
+    }
+    for item in &mut child.projection {
+        let Expr::OuterColumn {
+            levels: 1,
+            value: ColumnRef::Column(v),
+        } = &item.expression
+        else {
+            continue;
+        };
+        if v.column_type.sql_type.is_signed_integer() && !v.column_type.sql_type.is_domain() {
+            item.expression = Expr::Call {
+                function: query::Function::Cast,
+                sql: None,
+                operands: Box::new([Expr::Null]),
+                return_type: v.column_type.sql_type.clone(),
+                nullable: true,
+            };
         }
     }
 }

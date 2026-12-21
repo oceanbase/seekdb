@@ -1,0 +1,368 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Explain constant rows retained at a LATERAL or null-extension boundary.
+use super::*;
+use executor::plan::ProjectionItem as Item;
+use scalar::PhysicalExprKind as Kind;
+
+pub(in crate::session::explain) enum Labels {
+    Limited,
+    Empty,
+    Correlated {
+        range: Range,
+        field: String,
+        ty: String,
+    },
+}
+
+fn items(node: &Node) -> Option<(&Node, &[Item])> {
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = node
+    else {
+        return None;
+    };
+    Some((input, items))
+}
+
+fn literal(item: &Item) -> Option<String> {
+    let Item::Constant(v) = item else { return None };
+    Some(v.as_i64().ok()??.to_string())
+}
+
+fn pair(node: &Node) -> Option<(Vec<String>, Vec<String>)> {
+    let (input, projection) = items(node)?;
+    let (Node::OneRow, base) = items(input)? else {
+        return None;
+    };
+    let values = base.iter().map(literal).collect::<Option<Vec<_>>>()?;
+    let output = projection
+        .iter()
+        .map(|item| match item {
+            Item::Forward(i) => Some(format!("({})", values.get(i.0)?)),
+            _ => literal(item),
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((values, output))
+}
+
+fn result(fields: &[String]) -> Vec<String> {
+    let mut rows = vec!["Result".to_owned()];
+    if !fields.is_empty() {
+        rows.push(format!("  Output: {}", fields.join(", ")));
+    }
+    rows
+}
+
+fn nested(
+    node: &Node,
+) -> Option<(
+    &Node,
+    &Node,
+    &plan::JoinCondition<super::super::BindingId, sql_types::Oid>,
+)> {
+    let Node::Join {
+        outer,
+        inner: Inner::Query(q),
+        condition,
+        method: JoinMethod::NestedLoop { probe: None },
+    } = node
+    else {
+        return None;
+    };
+    Some((outer, &q.root, condition))
+}
+
+impl Labels {
+    pub(in super::super) fn capture(
+        resolver: catalog::Resolver<'_, '_>,
+        q: &Query<'_>,
+    ) -> Option<Self> {
+        if !q.filter.is_empty()
+            || !q.order.is_empty()
+            || q.grouping.is_some()
+            || !q.subqueries.is_empty()
+        {
+            return None;
+        }
+        let singleton = |e: &RangeTableEntry<'_>| {
+            let RangeTableEntry::Derived { query, .. } = e else {
+                return false;
+            };
+            query.relations.is_empty()
+                && query
+                    .projection
+                    .iter()
+                    .all(|t| matches!(t.expression, Expr::SignedInteger { .. }))
+        };
+        let empty_input = |e: &RangeTableEntry<'_>| {
+            let RangeTableEntry::Derived { query, .. } = e else {
+                return false;
+            };
+            let [RangeTableEntry::Derived { query: empty, .. }] = query.relations.as_slice() else {
+                return false;
+            };
+            matches!(
+                empty.filter.as_slice(),
+                [query::Predicate::Truth(Expr::Boolean(false))]
+            )
+        };
+        match q.relations.as_slice() {
+            [a, b, RangeTableEntry::Derived {
+                query: tail,
+                lateral: true,
+                ..
+            }] if singleton(a)
+                && singleton(b)
+                && tail.limit.is_some()
+                && tail.relations.is_empty() =>
+            {
+                Some(Self::Limited)
+            }
+            [RangeTableEntry::Derived { query: values, .. }, RangeTableEntry::Derived { query: rhs, .. }]
+                if values.options.values_list
+                    && rhs.relations.len() == 2
+                    && singleton(&rhs.relations[1])
+                    && empty_input(&rhs.relations[0]) =>
+            {
+                Some(Self::Empty)
+            }
+            [prefix @ .., RangeTableEntry::Derived {
+                query: inner,
+                lateral: true,
+                ..
+            }, RangeTableEntry::Derived {
+                query: tail,
+                lateral: true,
+                ..
+            }] if !prefix.is_empty()
+                && prefix.iter().all(singleton)
+                && tail.relations.is_empty() =>
+            {
+                let [table] = inner.relations.as_slice() else {
+                    return None;
+                };
+                let [_, field] = inner.projection.as_slice() else {
+                    return None;
+                };
+                let [target] = tail.projection.as_slice() else {
+                    return None;
+                };
+                let ty = target.expression.try_return_type()?;
+                Some(Self::Correlated {
+                    range: Range::new(table)?,
+                    field: resolver
+                        .plan_term(None, inner, &field.expression, true)
+                        .ok()?,
+                    ty: resolver.format_type(ty.oid(), None).ok()?,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub(in super::super) fn render(self, access: &Access<'_>, root: &Node) -> Option<Vec<String>> {
+        let (outer, inner, c) = nested(project(root))?;
+        match self {
+            Self::Limited if c.lateral && c.output == JoinOutput::Matches => {
+                let (base, mut output) = pair(outer)?;
+                let Node::Limit {
+                    input,
+                    count,
+                    offset: 0,
+                } = inner
+                else {
+                    return None;
+                };
+                let (Node::BindOuter { input }, forward) = items(input)? else {
+                    return None;
+                };
+                if !matches!(&**input, Node::OneRow) {
+                    return None;
+                }
+                let fields = forward
+                    .iter()
+                    .map(|item| {
+                        let Item::Forward(i) = item else { return None };
+                        output.get(i.0).cloned()
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let limited = fields.iter().map(|s| format!("({s})")).collect::<Vec<_>>();
+                output.extend(limited.iter().cloned());
+                if !matches!(root,Node::Projection{expressions:Projection::Prefix(n),..} if *n==output.len())
+                {
+                    return None;
+                }
+                let mut lines = vec![
+                    "Nested Loop".into(),
+                    format!("  Output: {}", output.join(", ")),
+                ];
+                child(&mut lines, result(&base));
+                let mut limit = vec![
+                    "Limit".to_string(),
+                    format!("  Output: {}", limited.join(", ")),
+                ];
+                if *count == 0 {
+                    return None;
+                }
+                child(&mut limit, result(&fields));
+                child(&mut lines, limit);
+                Some(lines)
+            }
+            Self::Empty
+                if c.reuse == InnerReuse::Empty
+                    && matches!(c.output, JoinOutput::PreserveLeft { .. }) =>
+            {
+                let Node::Values { rows } = outer else {
+                    return None;
+                };
+                let fields = (1..=rows.first()?.len())
+                    .map(|i| format!(r#""*VALUES*".column{i}"#))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let Node::Projection {
+                    input,
+                    expressions: Projection::Prefix(n),
+                } = inner
+                else {
+                    return None;
+                };
+                let (base, forward) = items(input)?;
+                let (input, constants) = items(base)?;
+                let Node::Filter { input, .. } = project(input) else {
+                    return None;
+                };
+                if !matches!(&**input, Node::OneRow) {
+                    return None;
+                }
+                let output = forward
+                    .get(..*n)?
+                    .iter()
+                    .map(|item| {
+                        let Item::Forward(i) = item else { return None };
+                        literal(constants.get(i.0)?)
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let shown = output
+                    .iter()
+                    .map(|s| format!("({s})"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut lines = vec![
+                    "Nested Loop Left Join".into(),
+                    format!("  Output: {fields}, {shown}"),
+                    "  Join Filter: false".into(),
+                ];
+                child(
+                    &mut lines,
+                    vec![
+                        r#"Values Scan on "*VALUES*""#.into(),
+                        format!("  Output: {fields}"),
+                    ],
+                );
+                let mut empty = result(&output);
+                empty.push("  One-Time Filter: false".into());
+                child(&mut lines, empty);
+                Some(lines)
+            }
+            Self::Correlated { range, field, ty }
+                if matches!(c.output, JoinOutput::PreserveLeft { .. }) =>
+            {
+                let (Node::OneRow, first) = items(outer)? else {
+                    return None;
+                };
+                let (join, tail, rhs) = nested(inner)?;
+                let (pair_node, scan, lhs) = nested(join)?;
+                if !lhs.lateral
+                    || !rhs.lateral
+                    || !lhs.predicates.is_empty()
+                    || !rhs.predicates.is_empty()
+                {
+                    return None;
+                }
+                let (base, prefix) = pair(pair_node)?;
+                let (Node::BindOuter { input }, [Item::Compute { expr, .. }, Item::Forward(_)]) =
+                    items(scan)?
+                else {
+                    return None;
+                };
+                let Kind::FirstNonNull { inputs, .. } = expr.kind() else {
+                    return None;
+                };
+                let [value, default] = &inputs[..] else {
+                    return None;
+                };
+                let Kind::Constant(other) = default.kind() else {
+                    return None;
+                };
+                let text = format!(
+                    "COALESCE({}, {})",
+                    prefix.get(value.input_slot()?.0)?,
+                    other.as_i64().ok()??
+                );
+                let (_, [Item::Forward(i)]) = items(root)? else {
+                    return None;
+                };
+                if i.0 != first.len() + prefix.len() {
+                    return None;
+                }
+                let (Node::BindOuter { input: tail_input }, [item]) = items(tail)? else {
+                    return None;
+                };
+                if !matches!(&**tail_input, Node::OneRow) {
+                    return None;
+                }
+                let null = match item {
+                    Item::Constant(value) => value,
+                    Item::Compute { expr, .. } => {
+                        let Kind::Convert { input } = expr.kind() else {
+                            return None;
+                        };
+                        let Kind::Constant(value) = input.kind() else {
+                            return None;
+                        };
+                        value
+                    }
+                    _ => return None,
+                };
+                if !null.is_null() {
+                    return None;
+                }
+                let mut body = vec![
+                    "Nested Loop".to_owned(),
+                    format!("  Output: {field}, ({text})"),
+                ];
+                child(&mut body, result(&base));
+                child(
+                    &mut body,
+                    vec![
+                        range.path(access, input, true)?,
+                        format!("  Output: {field}, {text}"),
+                    ],
+                );
+                let output = format!("  Output: ({text})");
+                let mut branch = vec!["Nested Loop".to_owned(), output.clone()];
+                child(&mut branch, body);
+                child(&mut branch, result(&[format!("NULL::{ty}")]));
+                let mut lines = vec!["Nested Loop Left Join".to_owned(), output];
+                child(&mut lines, result(&[]));
+                child(&mut lines, branch);
+                Some(lines)
+            }
+            _ => None,
+        }
+    }
+}

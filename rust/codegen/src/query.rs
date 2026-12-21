@@ -1014,6 +1014,21 @@ fn join_tree<C: PlanCatalog>(
                 .map(|(outer, inner)| JoinMethod::Hash { outer: vec![outer], inner });
         }
         parameters.extend(lowering.parameter_types());
+        let unconditional_left = kind == query::JoinKind::Left && !lateral && probes.is_empty()
+            && matches!(conditions.as_slice(), [query::Predicate::Truth(query::Expr::Boolean(true))]);
+        let empty = empty || (unconditional_left && matches!(&inner.source, Inner::Query(plan) if reduce::empty_result(&plan.root)));
+        if unconditional_left {
+            if let Some(expressions) = reduce::singleton_prefix(&root, &inner.source) {
+                root = PhysicalNode::Projection { input: Box::new(outer_node(inner.source)), expressions };
+                continue;
+            }
+            if reduce::empty_result(&root) {
+                if let Some(expressions) = reduce::append_constants(&inner.source, width) {
+                    root = PhysicalNode::Projection { input: Box::new(root), expressions };
+                    continue;
+                }
+            }
+        }
         if kind == query::JoinKind::Inner && !lateral && probes.is_empty() {
             if let Some(expressions) = reduce::append_constants(&inner.source, width) {
                 root = PhysicalNode::Projection { input: Box::new(root), expressions };

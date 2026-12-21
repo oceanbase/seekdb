@@ -564,3 +564,69 @@ pub(super) fn literal_projection<T, I>(node: &executor::plan::PhysicalNode<T, I>
         && items.iter().all(|item| matches!(item, ProjectionItem::Constant(_) | ProjectionItem::Forward(_)))
         && items.iter().any(|item| matches!(item, ProjectionItem::Constant(_)))
 }
+
+/// Projection preserves zero rows, even across a second SELECT with a
+/// different target list. Stop at every operator that can add rows.
+pub(super) fn empty_result<T, I>(mut node: &executor::plan::PhysicalNode<T, I>) -> bool {
+    use executor::plan::PhysicalNode as Node;
+    use scalar::PhysicalExprKind as Kind;
+    while let Node::Projection { input, .. } = node {
+        node = input;
+    }
+    let Node::Filter { input, predicates } = node else {
+        return false;
+    };
+    let [test] = predicates.as_slice() else {
+        return false;
+    };
+    if !matches!(&**input, Node::OneRow) {
+        return false;
+    }
+    let test = match test.kind() {
+        Kind::Truth(e) => e,
+        _ => test,
+    };
+    matches!(test.kind(), Kind::Constant(v) if matches!(v.truth(), Ok(values::Truth::False | values::Truth::Unknown)))
+}
+
+/// If both sides are constant singleton rows, leave the nullable input
+/// as a real row source for subsequent LATERAL references. Output the
+/// left constants and forward the right columns in their original slots.
+pub(super) fn singleton_prefix<T, I>(
+    outer: &executor::plan::PhysicalNode<T, I>,
+    inner: &executor::plan::Inner<T, I>,
+) -> Option<executor::plan::Projection> {
+    use executor::plan::{Inner, PhysicalNode as Node, Projection, ProjectionItem as Item};
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = outer
+    else {
+        return None;
+    };
+    if !matches!(&**input, Node::OneRow) || !items.iter().all(|i| matches!(i, Item::Constant(_))) {
+        return None;
+    }
+    let Inner::Query(plan) = inner else {
+        return None;
+    };
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items: right, .. },
+    } = &plan.root
+    else {
+        return None;
+    };
+    if !matches!(&**input, Node::OneRow) || !right.iter().all(|i| matches!(i, Item::Constant(_))) {
+        return None;
+    }
+    let items = items
+        .iter()
+        .cloned()
+        .chain((0..right.len()).map(|i| Item::Forward(scalar::InputSlot(i))))
+        .collect();
+    Some(Projection::Expressions {
+        items,
+        memo_slots: 0,
+    })
+}
