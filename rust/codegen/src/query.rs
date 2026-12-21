@@ -47,6 +47,7 @@ mod unique_pairs;
 mod values_join;
 mod lateral_membership;
 mod computed_semi;
+mod fixed_exists;
 mod correlated_semi;
 mod parameterized;
 mod memoize;
@@ -2147,6 +2148,13 @@ fn generate_input<'sql, C: PlanCatalog>(
             if !negated && !first_row && parents.is_empty() && catalog.join_methods().hash {
                 if let Some(required)=nullable_any::request(&outer,&inner,&predicates,&test,&spec) {
                     return required.build(*outer,*inner,&predicates,&test,spec,limit,catalog);
+                }
+            }
+            if !negated && parents.is_empty() && spec.filter.is_empty()
+                && matches!(&*test, optimizer::SubqueryTest::Exists { negated: false })
+            {
+                if let Some(keys) = fixed_exists::choose(&outer, &inner, &predicates) {
+                    return fixed_exists::build(*outer, *inner, keys, spec, limit, catalog);
                 }
             }
             let semi_rows=match outer.as_ref() {

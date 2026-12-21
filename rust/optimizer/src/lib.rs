@@ -18,6 +18,7 @@ mod cte;
 pub use cte::prune_scalar_outputs;
 mod grouping;
 mod existence;
+pub mod fixed_exists;
 pub mod witness;
 pub mod constant_join;
 mod scalar_projection;
@@ -205,7 +206,8 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             && !matches!(&query.subqueries[0].relations[0], RangeTableEntry::Table(t) if t.sampling.is_some())
             && query.filter.iter().any(|p| matches!(p, Predicate::Exists { .. }));
         let correlation = if lateral { None } else { existence::pull_up(&mut query) };
-        if targets.iter().all(Option::is_some) && !simple_exists && correlation.is_none() {
+        let fixed = !lateral && fixed_exists::prove(&query).is_some();
+        if targets.iter().all(Option::is_some) && !simple_exists && !fixed && correlation.is_none() {
             let mut outer = source(&mut query)?;
             let probes = plan_probes(&mut query, targets, row_tests)?;
             let probes = attach_source_probes(&mut outer, probes)?;
