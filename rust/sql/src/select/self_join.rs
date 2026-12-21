@@ -301,6 +301,7 @@ fn residuals(required: &[u64], tests: Vec<Predicate>) -> Vec<Predicate> {
             keep.push(p);
         }
     }
+    codegen::order_scan_filters(&mut keep);
     keep
 }
 

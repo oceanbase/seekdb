@@ -346,6 +346,13 @@ impl Tree {
                         return None;
                     }
                     if !query.filter.is_empty() {
+                        if let [base @ RangeTableEntry::Table(_)] = query.relations.as_slice() {
+                            let filters = query.filter.iter().map(|p|resolver.plan_term(None,query,
+                                &Expr::Predicate(Box::new(p.clone())),false).ok()).collect::<Option<_>>()?;
+                            return Some(Self::Derived(Box::new(Labels{
+                                reverse_points:false, root:Self::Scan(Range::new(base)?),targets:Vec::new(),filters,
+                            })));
+                        }
                         return Some(Self::Derived(Box::new(Labels::capture(resolver, query)?)));
                     }
                     if !query.order.is_empty() {
@@ -451,9 +458,14 @@ impl Tree {
             .iter()
             .filter(|_| !unconditional)
             .map(|p| {
-                resolver
-                    .plan_term(parent, q, &Expr::Predicate(Box::new(p.clone())), true)
-                    .ok()
+                let test = Expr::Predicate(Box::new(p.clone()));
+                if parent.is_none() && q.relations.iter().any(|e| matches!(e,
+                    RangeTableEntry::Derived{query,lateral:false,..} if query.relations.len()==1
+                    && !query.filter.is_empty() && query.grouping.is_none() && query.limit.is_none()
+                    && query.projection.iter().all(|t|matches!(t.expression,Expr::Column(_))))) {
+                    return resolver.expanded_plan_term(q,&test,true).ok()
+                }
+                resolver.plan_term(parent, q, &test, true).ok()
             })
             .collect::<Option<_>>()?;
         let computed_full = kind == JoinKind::Full && [left, right].iter().all(|id|

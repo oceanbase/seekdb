@@ -350,6 +350,7 @@ pub(super) fn describe(
         for (n, leaf) in leaves.into_iter().enumerate() {
             let name = sql_types::postgres::identifier::quote(leaf.name.clone());
             let name = match &output {
+                Some(_) if leaf.is_temporary() => format!("pg_temp.{name}"),
                 Some(o) => format!("{}.{name}", o.schema),
                 None => name,
             };

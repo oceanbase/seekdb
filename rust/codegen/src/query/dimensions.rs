@@ -519,7 +519,23 @@ fn consistent(local: &[Predicate], key: u64) -> bool {
     low == high
 }
 
-/// Local restrictions and one strict equality per loop. Share the
+/// Simple column null checks have no operator evaluation cost. Test
+/// them first, preserving source order among equal-cost restrictions.
+pub fn order_scan_filters(filters: &mut [Predicate]) {
+    if filters.iter().all(Predicate::is_immutable) {
+        filters.sort_by_key(|p| {
+            !matches!(
+                p,
+                Predicate::NullTest {
+                    operand: Expr::Column(ColumnRef::Column(_)),
+                    ..
+                }
+            )
+        });
+    }
+}
+
+/// Local restrictions and one strict comparison per loop. Share the
 /// partition with EXPLAIN so a pushed-down test keeps its scan's scope.
 pub struct LoopQuals {
     pub local: Vec<Vec<Predicate>>,
@@ -553,12 +569,28 @@ impl LoopQuals {
             if let Predicate::Compare {
                 left: Expr::Column(ColumnRef::Column(a)),
                 right: Expr::Column(ColumnRef::Column(b)),
+                operator,
                 ..
             } = test
             {
                 if a.relation != b.relation {
                     let pos = a.relation.0.max(b.relation.0);
-                    access::join_equality(test, RelationIndex(pos))?;
+                    if !(count == 2
+                        && a.column_type.sql_type == b.column_type.sql_type
+                        && a.column_type.sql_type.is_signed_integer()
+                        && matches!(
+                            access::key_comparison(*operator),
+                            Some(
+                                Comparison::Ne
+                                    | Comparison::Gt
+                                    | Comparison::Lt
+                                    | Comparison::Le
+                                    | Comparison::Ge
+                            )
+                        ))
+                    {
+                        access::join_equality(test, RelationIndex(pos))?;
+                    }
                     if edges.get_mut(pos - 1)?.replace(test.clone()).is_some() {
                         return None;
                     }
@@ -678,6 +710,9 @@ impl LoopQuals {
                     }
                 }
             }
+        }
+        for tests in &mut local {
+            order_scan_filters(tests);
         }
         joins.extend(residuals);
         Some(Self {

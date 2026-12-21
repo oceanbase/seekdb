@@ -16,7 +16,7 @@
 
 mod product;
 mod dimensions;
-pub use dimensions::LoopQuals;
+pub use dimensions::{order_scan_filters, LoopQuals};
 mod point_join;
 mod probe_chain;
 mod single_row;
