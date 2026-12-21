@@ -1,0 +1,6 @@
+rolname	rolcanlogin
+lifecycle_keep	t
+lifecycle_restore	f
+rolname	rolcanlogin	rolinherit
+lifecycle_committed	t	t
+lifecycle_keep	f	f
