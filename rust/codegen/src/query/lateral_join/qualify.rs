@@ -302,3 +302,70 @@ pub(in super::super) fn build_filter<T, I>(
     c.predicates.remove(at);
     Some(())
 }
+
+/// Replace a rejected lateral input with a zero-row result before the
+/// nested loop starts. Its declared output still determines null padding.
+pub(in super::super) fn empty<T, I>(root: &mut Node<T, I>) -> Option<()> {
+    let Node::Join {
+        inner: Inner::Query(plan),
+        method: JoinMethod::NestedLoop { probe: None },
+        condition: c,
+        ..
+    } = root
+    else {
+        return None;
+    };
+    if !left(c)
+        || !c.predicates.iter().all(|p| {
+            let e = match p.kind() {
+                Kind::Truth(e) => e.as_ref(),
+                _ => p,
+            };
+            matches!(e.kind(),Kind::Constant(v) if matches!(v.truth(),Ok(values::Truth::True)))
+        })
+    {
+        return None;
+    }
+    let Node::Projection { input, .. } = &plan.root else {
+        return None;
+    };
+    let Node::Filter { input, predicates } = input.as_ref() else {
+        return None;
+    };
+    let Node::BindOuter { input } = input.as_ref() else {
+        return None;
+    };
+    let [test] = predicates.as_slice() else {
+        return None;
+    };
+    let value = match test.kind() {
+        Kind::Truth(v) => v.as_ref(),
+        _ => test,
+    };
+    if !matches!(value.kind(),Kind::Constant(v) if matches!(v.truth(),Ok(values::Truth::False))) {
+        return None;
+    }
+    // A base restriction also proves the ON condition unsatisfiable.
+    // A join input retains its own independent gate.
+    c.predicates = match input.as_ref() {
+        Node::Scan { .. } | Node::OneRow => vec![test.clone()],
+        Node::Join {
+            outer,
+            inner: Inner::Table(_),
+            condition,
+            ..
+        } if matches!(**outer, Node::Scan { .. })
+            && condition.predicates.is_empty()
+            && condition.on_probes.is_empty() =>
+        {
+            vec![]
+        }
+        _ => return None,
+    };
+    c.lateral = false;
+    plan.root = Node::Filter {
+        input: Box::new(Node::OneRow),
+        predicates: vec![test.clone()],
+    };
+    Some(())
+}

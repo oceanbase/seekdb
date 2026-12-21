@@ -305,6 +305,7 @@ pub(super) enum Terms {
     Factored(joins::factored::Labels),
     SkippedInput(joins::singleton::Skipped),
     PreservedInput(joins::preserved::Labels),
+    LateralEmpty(joins::empty::Lateral),
     Qualification(joins::qualification::Labels),
     Parameterized(joins::parameterized::Labels),
     AppendJoin(joins::append::Labels),
@@ -552,6 +553,9 @@ impl Terms {
             }
             if let Some(labels) = joins::append::forward::Labels::capture(resolver, q) { return Some(Self::ForwardAppend(labels)); }
             if let Some(labels) = joins::append::Labels::capture(resolver, q) { return Some(Self::AppendJoin(labels)); }
+            if let Some(labels) = joins::empty::Lateral::capture(resolver, q) {
+                return Some(Self::LateralEmpty(labels));
+            }
             if let Some(labels) = joins::qualification::Labels::capture(resolver, q) {
                 return Some(Self::Qualification(labels));
             }
@@ -1084,6 +1088,7 @@ impl Terms {
             Self::Factored(labels) => return labels.render(access,node),
             Self::SkippedInput(labels) => return labels.render(access,node),
             Self::PreservedInput(labels) => return labels.render(access, node),
+            Self::LateralEmpty(labels) => return labels.render(access, node),
             Self::Qualification(labels) => return labels.render(access, node),
             Self::Parameterized(labels) => return labels.render(access, root),
             Self::AppendJoin(labels) => return labels.render(access, root),

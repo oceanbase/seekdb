@@ -2751,6 +2751,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                 lateral_join::function_filter(&mut root, &slots, &mut spec.filter);
                 values_join::filter_probe(&mut root, &slots, &mut spec.filter)?;
                 multiplicity::compact(catalog,&mut root,&slots,&mut spec)?;
+                lateral_join::qualify::empty(&mut root);
                 reduce::discard_empty_join(&mut root);
             }
             if target.is_none() && catalog.join_methods().merge && catalog.sort_enabled() {

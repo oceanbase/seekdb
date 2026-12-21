@@ -1,0 +1,43 @@
+QUERY PLAN
+Nested Loop Left Join
+  Output: r.k, l.a, l.b, (r.k)
+  Join Filter: false
+  ->  Seq Scan on pg_temp.roots r
+        Output: r.k
+  ->  Result
+        Output: l.a, l.b, r.k
+        Replaces: Scan on l
+        One-Time Filter: false
+k	a	b	k
+1	NULL	NULL	NULL
+2	NULL	NULL	NULL
+NULL	NULL	NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Output: r.k, l.a, l.b, u.k, (r.k)
+  ->  Seq Scan on pg_temp.roots r
+        Output: r.k
+  ->  Result
+        Output: l.a, l.b, u.k, r.k
+        Replaces: Join on l, u
+        One-Time Filter: false
+k	a	b	k	k
+1	NULL	NULL	NULL	NULL
+2	NULL	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Output: 8, (9), ((9))
+  Join Filter: false
+  ->  Result
+        Output: 9
+  ->  Result
+        Output: (9)
+        One-Time Filter: false
+a	b	b
+8	9	NULL
+k	a	b	k
+1	1	9	1
+1	2	8	1
+2	NULL	NULL	NULL
+NULL	NULL	NULL	NULL

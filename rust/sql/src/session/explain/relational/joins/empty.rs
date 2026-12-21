@@ -154,8 +154,139 @@ impl Labels {
         } else {
             "Join"
         };
-        lines.push(format!("  Replaces: {kind} on {}", self.names.join(", ")));
+        if !self.names.is_empty() {
+            lines.push(format!("  Replaces: {kind} on {}", self.names.join(", ")));
+        }
         lines.push("  One-Time Filter: false".into());
+        Some(lines)
+    }
+}
+
+pub(in super::super) struct Lateral {
+    driver: Driver,
+    output: String,
+    empty: Labels,
+}
+
+enum Driver {
+    Scan(Range),
+    Constant(String),
+}
+
+impl Lateral {
+    pub(in super::super) fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let (tail, prior) = q.relations.split_last()?;
+        let RangeTableEntry::Derived {
+            query: rhs,
+            lateral: true,
+            ..
+        } = tail
+        else {
+            return None;
+        };
+        if !simple(q)
+            || !simple(rhs)
+            || !q.filter.is_empty()
+            || !matches!(
+                rhs.filter.as_slice(),
+                [Predicate::Truth(Expr::Boolean(false))]
+            )
+        {
+            return None;
+        }
+        let mut inputs = vec![vec![]; prior.len()];
+        let driver = match prior {
+            [table] => Driver::Scan(Range::new(table)?),
+            [_, _] if rhs.relations.is_empty() => {
+                for (i, item) in prior.iter().enumerate() {
+                    let RangeTableEntry::Derived { query: row, .. } = item else {
+                        return None;
+                    };
+                    let [target] = row.projection.as_slice() else {
+                        return None;
+                    };
+                    if !row.relations.is_empty()
+                        || !matches!(target.expression, Expr::SignedInteger { .. })
+                    {
+                        return None;
+                    }
+                    let field = r.plan_term(None, row, &target.expression, true).ok()?;
+                    inputs[i].push(if i == 0 { field } else { format!("({field})") });
+                }
+                Driver::Constant(inputs[1][0].trim_matches(&['(', ')'][..]).to_owned())
+            }
+            _ => return None,
+        };
+        let mut names = Vec::new();
+        if !rhs.relations.is_empty() {
+            relations(rhs, &mut names)?;
+        }
+        let mut fields = Vec::new();
+        let mut labels = Vec::new();
+        for target in &rhs.projection {
+            let e = &target.expression;
+            let field = match e {
+                Expr::OuterColumn { levels: 1, value } => r
+                    .input_plan_term(q, &inputs, &Expr::Column(value.clone()))
+                    .ok()?,
+                _ => r.plan_term(Some(q), rhs, e, true).ok()?,
+            };
+            labels.push(if matches!(e, Expr::Column(_)) {
+                field.clone()
+            } else {
+                format!("({field})")
+            });
+            fields.push(field);
+        }
+        inputs.push(labels);
+        let output = q
+            .projection
+            .iter()
+            .map(|t| r.input_plan_term(q, &inputs, &t.expression).ok())
+            .collect::<Option<Vec<_>>>()?
+            .join(", ");
+        Some(Self {
+            driver,
+            output,
+            empty: Labels {
+                names,
+                output: Some(fields.join(", ")),
+            },
+        })
+    }
+
+    pub(in super::super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let (outer, inner, c) = singleton::nested(node)?;
+        if c.lateral || !matches!(c.output, JoinOutput::PreserveLeft { .. }) {
+            return None;
+        }
+        let mut lines = vec![
+            "Nested Loop Left Join".into(),
+            format!("  Output: {}", self.output),
+        ];
+        match c.predicates.as_slice() {
+            [test] if matches!(test.kind(),Kind::Truth(e) if matches!(e.kind(),Kind::Constant(v) if v.as_i64().ok()==Some(Some(0)))) => {
+                lines.push("  Join Filter: false".into())
+            }
+            [] => {}
+            _ => return None,
+        }
+        let driver = match self.driver {
+            Driver::Scan(range) => parameterized::scan(&range, access, outer)?,
+            Driver::Constant(value) => {
+                let (source, _) = singleton::items(outer)?;
+                let (Node::OneRow, [ProjectionItem::Constant(actual)]) = singleton::items(source)?
+                else {
+                    return None;
+                };
+                if actual.as_i64().ok()??.to_string() != value {
+                    return None;
+                }
+                vec!["Result".into(), format!("  Output: {value}")]
+            }
+        };
+        child(&mut lines, driver);
+        child(&mut lines, self.empty.render(inner)?);
         Some(lines)
     }
 }
