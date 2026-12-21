@@ -430,6 +430,41 @@ fn join_tree<C: PlanCatalog>(
     if matches!(node, LogicalPlan::OneRow) {
         return Ok((PhysicalNode::OneRow, Vec::new(), Vec::new()));
     }
+    if parents.is_empty() && catalog.join_methods().hash && reduce::unused_extension(&node, filters) {
+        let LogicalPlan::Join { left, right, conditions, .. } = node else { unreachable!() };
+        let LogicalPlan::Join { left: build, right: unused, .. } = *right else { unreachable!() };
+        let left = input(*left, &[], &[], parents, catalog, parameters)?;
+        let build = input(*build, &[], &[], parents, catalog, parameters)?;
+        // Bind the omitted input for permissions, metadata and all original
+        // range slots. Only the two inputs of the anti join are executed.
+        let unused = input(*unused, &[], &[], parents, catalog, parameters)?;
+        if let Some(columns) = output_columns {
+            left.append_columns(columns)?;
+            let start = columns.len();
+            build.append_columns(columns)?;
+            unused.append_columns(columns)?;
+            for c in &mut columns[start..] { c.nullable = true; }
+        }
+        let width = left.slots.len();
+        let nulls = build.slots.len() + unused.slots.len();
+        let mut slots = vec![Vec::new(); base];
+        slots.extend([left.slots, build.slots, unused.slots]);
+        let mut lower = Lowering::correlated(parents, &slots);
+        let (probe, key) = reduce::subtree_key(&conditions, width, &mut lower).ok_or(Unsupported)?;
+        let join = PhysicalNode::Join {
+            outer: Box::new(outer_node(left.source)), inner: build.source,
+            method: executor::plan::JoinMethod::Hash { outer: vec![probe], inner: key },
+            condition: executor::plan::JoinCondition {
+                predicates: vec![lower.predicate(&conditions[0])?], output: executor::plan::JoinOutput::Anti,
+                on_probes: Vec::new(), lateral: false, left_nulls: None, parent_width: 0,
+                reuse: executor::plan::InnerReuse::Scan,
+            },
+        };
+        let root = PhysicalNode::Projection { input: Box::new(join), expressions: reduce::null_extend(width, nulls) };
+        slots.drain(..base);
+        filters.clear();
+        return Ok((root, slots, vec![left.origin, build.origin, unused.origin]));
+    }
     let prefer_merge = parents.is_empty() && (base == 0 || filters.is_empty())
         && reduce::outer(&mut node, filters, catalog, first_row)?;
     let request = if base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
@@ -581,9 +616,14 @@ fn join_tree<C: PlanCatalog>(
         let mut subtree = None;
         let mut inner = if matches!(right, LogicalPlan::Join { .. }) {
             let mut columns = Vec::new();
+            let mut right_filters = if kind == query::JoinKind::Left && parents.is_empty()
+                && on_probes.is_empty() && catalog.join_methods().hash && reduce::unused_extension(&right, &conditions) {
+                std::mem::take(&mut conditions)
+            } else { Vec::new() };
             let (root, child_slots, child_origins) = join_tree(
-                right, parents, &mut Vec::new(), catalog, parameters, slots.len(), Some(&mut columns), false, false, None, None,
+                right, parents, &mut right_filters, catalog, parameters, slots.len(), Some(&mut columns), false, false, None, None,
             )?;
+            if !right_filters.is_empty() { return Err(Unsupported.into()); }
             subtree = Some((child_slots, child_origins));
             Input {
                 columns: Vec::new(),

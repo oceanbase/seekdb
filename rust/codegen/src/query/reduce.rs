@@ -46,6 +46,36 @@ pub(super) fn cover_key<C: PlanCatalog>(
     Ok(true)
 }
 
+/// In A LEFT JOIN (B LEFT JOIN C), a strict A=B match cannot
+/// survive a post-join test for B.key IS NULL. C can neither suppress
+/// B nor change whether it matches A. Its multiplicity is immaterial,
+/// and all additional null tests on B or C hold on unmatched rows.
+pub(super) fn unused_extension(node: &LogicalPlan<'_>, filters: &[Predicate]) -> bool {
+    use LogicalPlan::{Join, Scan};
+    let Join { left, right, kind: JoinKind::Left, conditions, on_probes, lock: None } = node
+        else { return false };
+    let Join { left:b, right:c, kind:JoinKind::Left, conditions:extra, on_probes:more, lock:None } = &**right
+        else { return false };
+    let (Scan { relation: a, lock: None, .. }, Scan { relation: b, lock: None, .. },
+         Scan { relation: c, lock: None, .. }, [on], [extension]) =
+        (&**left, &**b, &**c, conditions.as_slice(), extra.as_slice()) else { return false };
+    if !on_probes.is_empty() || !more.is_empty() || b.0 != a.0+1 || c.0 != b.0+1
+        || !extension.is_immutable() || !access::join_equality(extension,*c)
+            .is_some_and(|(v,_)| v.relation == *b && v.column_type.sql_type.is_signed_integer()) {
+        return false;
+    }
+    let Some((probe, key)) = access::hash_equality(on, *b) else { return false };
+    if probe.relation != *a || !probe.column_type.sql_type.is_signed_integer() { return false; }
+    let mut rejects_match = false;
+    for p in filters {
+        let Predicate::NullTest { operand: Expr::Column(query::ColumnRef::Column(v)), negated:false } = p
+            else { return false };
+        if v.relation != *b && v.relation != *c { return false; }
+        rejects_match |= v.relation == *b && v.catalog_id().is_some_and(|id| id.0 == key);
+    }
+    rejects_match
+}
+
 /// A strict ON equality rejects NULL in its right key. A different
 /// column is a witness only when its base constraint is valid for reads
 /// and no intervening join can have null-extended its row.

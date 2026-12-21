@@ -432,7 +432,7 @@ impl Tree {
                 Self::Join {
                     left,
                     right,
-                    on,
+                    mut on,
                     equality,
                     unqualified,
                 },
@@ -443,10 +443,18 @@ impl Tree {
                     condition,
                 },
             ) if !condition.lateral
-                && condition.on_probes.is_empty()
-                && on.len() == condition.predicates.len() =>
+                && condition.on_probes.is_empty() =>
             {
-                if condition.output == JoinOutput::Anti && filters.len() == 1 {
+                let mut right_filters = Vec::new();
+                if on.len() != condition.predicates.len() {
+                    let Inner::Query(plan) = inner else { return None };
+                    if !condition.predicates.is_empty()
+                        || !matches!(project(&plan.root), Node::Join { condition, .. } if condition.output == JoinOutput::Anti) {
+                        return None;
+                    }
+                    right_filters = std::mem::take(&mut on);
+                }
+                if condition.output == JoinOutput::Anti {
                     filters.clear();
                 }
                 let mut lhs = left.render(access, outer, filters)?;
@@ -454,8 +462,12 @@ impl Tree {
                     (Self::Scan(range), Inner::Table(table)) => {
                         vec![range.scan(access, table, false)?]
                     }
+                    (Self::Join { left, .. }, Inner::Table(table)) if condition.output == JoinOutput::Anti => {
+                        let Self::Scan(range) = *left else { return None };
+                        vec![range.scan(access, table, false)?]
+                    }
                     (tree, Inner::Query(plan)) => {
-                        tree.render(access, project(&plan.root), &mut Vec::new())?
+                        tree.render(access, project(&plan.root), &mut right_filters)?
                     }
                     _ => return None,
                 };
