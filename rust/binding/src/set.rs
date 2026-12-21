@@ -51,7 +51,7 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         && set.operands.iter().all(|operand| {
             operand
                 .as_query()
-                .is_some_and(ParsedQuery::is_literal_query)
+                .is_some_and(|q| q.is_literal_query() && (!context.catalog_types || q.options().is_empty()))
         });
     let Some(tail) = TailInput::read(query.order(), query.limit(), context, TailScope::Select)
     else {
@@ -175,22 +175,41 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
             SetOperator::Except => "EXCEPT",
             _ => "UNION",
         };
+        // A parent cast must not change which child rows compare equal.
+        // DISTINCT has already resolved unknown output literals to text.
+        let mut projected = branches.iter().map(|branch| {
+            let child = &branch.query;
+            (child.set.is_some() || child.options.distinct)
+                .then(|| set_references(&child.projection)).transpose()
+        }).collect::<error::Result<Vec<_>>>()?;
         for (index, column) in projection.iter_mut().enumerate() {
             let ty = if values {
                 crate::overload::common(
                     builtins, value_rows.iter_mut().skip(index).step_by(width), construct,
                 )?
             } else {
-                let expressions = branches.iter_mut()
-                    .map(|branch| &mut branch.query.projection[index].expression);
+                let expressions = branches.iter_mut().zip(&mut projected).map(|(branch, outputs)| {
+                    match outputs {
+                        Some(outputs) => &mut outputs[index],
+                        None => &mut branch.query.projection[index].expression,
+                    }
+                });
                 let ty = crate::overload::common(builtins, expressions, construct)?;
-                for branch in &mut branches {
-                    branch.query.projection[index].sql_type = Some(ty.sql_type.clone());
+                for (branch, outputs) in branches.iter_mut().zip(&projected) {
+                    if outputs.is_none() {
+                        branch.query.projection[index].sql_type = Some(ty.sql_type.clone());
+                    }
                 }
                 ty
             };
             column.sql_type = Some(ty.sql_type.clone());
             column.expression = set_output(index, Some((ty.sql_type, ColumnWidth::Default)), ty.nullable);
+        }
+        for (branch, outputs) in branches.iter_mut().zip(projected) {
+            if let Some(outputs) = outputs.filter(|row| row.iter().any(|expr| !matches!(expr, Expr::Column(_)))) {
+                project_set_result(&mut branch.query, outputs);
+                branch.pull_up = false;
+            }
         }
     }
     let input = if values {
@@ -203,41 +222,6 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         }
         SetInput::Values { rows: value_rows, generated }
     } else {
-        if let Some(builtins) = catalog.builtins().filter(|_| union) {
-            // The output type must describe actual branch values. Coerce
-            // mixed PostgreSQL inputs before passing rows to Append.
-            for (index, column) in projection.iter_mut().enumerate() {
-                if branches.iter().all(|b| b.query.projection[index].sql_type == column.sql_type) {
-                    continue;
-                }
-                let ty = crate::overload::common(builtins,
-                    branches.iter_mut().map(|b| &mut b.query.projection[index].expression), "UNION")?;
-                for branch in &mut branches {
-                    let width = branch.query.projection.len();
-                    let input = &mut branch.query.projection[index];
-                    let target = input.expression.sql_type();
-                    if input.sql_type != target {
-                        if let (Some(set), Some(target)) = (&mut branch.query.set, target.clone()) {
-                            // Values emits its cells directly. A cast on the output
-                            // reference alone cannot change the values seen by Append.
-                            if let SetInput::Values { rows, .. } = &mut set.input {
-                                for cell in rows.iter_mut().skip(index).step_by(width) {
-                                    let source = std::mem::replace(cell, Expr::Null);
-                                    *cell = crate::overload::coerce(builtins, source, target.clone(),
-                                        sql_types::postgres::routines::Coercion::Implicit)?;
-                                }
-                                input.expression = Expr::OutputRef {
-                                    index: crate::OutputOrdinal(index), return_type:Some(ty.sql_type.clone()),nullable:ty.nullable,display_width:catalog_types::ColumnWidth::Default,
-                                };
-                            }
-                        }
-                    }
-                    input.sql_type = target;
-                }
-                column.sql_type = branches[0].query.projection[index].sql_type.clone();
-                column.expression = Expr::OutputRef { index: crate::OutputOrdinal(index), return_type:Some(ty.sql_type.clone()),nullable:ty.nullable,display_width:catalog_types::ColumnWidth::Default };
-            }
-        }
         SetInput::Compound(branches)
     };
     finish_set(
@@ -255,6 +239,68 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
         query.options = value_options;
         query
     }))
+}
+
+fn set_references(columns: &[TargetEntry<'_>]) -> error::Result<Vec<Expr>> {
+    use query::{ColumnIdentity, ColumnRef, OutputOrdinal, RelationIndex, Var};
+    columns.iter().enumerate().map(|(index, column)| {
+        let ty = column.sql_type.clone().ok_or_else(sql_error::unsupported)?;
+        Ok(Expr::Column(ColumnRef::Column(Var {
+            relation: RelationIndex(0),
+            identity: ColumnIdentity::Output(OutputOrdinal(index)),
+            column_type: sql_types::ColumnDesc::new(ty, column.expression.nullable()),
+            width: column.expression.width(),
+            generated: false,
+        })))
+    }).collect()
+}
+
+fn project_set_result(query: &mut Query<'_>, outputs: Vec<Expr>) {
+    use query::{RangeTableEntry, RelationIndex, Source, SourceId};
+    let mut projection = Vec::with_capacity(outputs.len());
+    for (target, expression) in query.projection.iter().zip(outputs) {
+        projection.push(TargetEntry {
+            sql_type: expression.sql_type(),
+            expression,
+            source_name: target.source_name.clone(),
+            original_name: target.original_name.clone(),
+            display_name: target.display_name.clone(),
+            from_star: false,
+            explicit_alias: target.explicit_alias,
+            parameter_template: None,
+        });
+    }
+    let child = std::mem::replace(query, Query {
+        projection,
+        relations: Vec::new(),
+        sources: Sources {
+            nodes: vec![(SourceId(0), Source::Table(RelationIndex(0)))],
+            roots: vec![SourceId(0)],
+        },
+        options: Default::default(),
+        hints: Default::default(),
+        lock: None,
+        output_target: None,
+        filter: Vec::new(),
+        named_window_columns: Vec::new(),
+        grouping: None,
+        having: Vec::new(),
+        warnings: Vec::new(),
+        order: Vec::new(),
+        limit: None,
+        subqueries: Vec::new(),
+        common_tables: Vec::new(),
+        set: None,
+    });
+    query.relations.push(RangeTableEntry::Derived {
+        query: Box::new(child),
+        alias: std::borrow::Cow::Borrowed(b""),
+        anonymous_id: None,
+        column_aliases: Vec::new(),
+        snapshot: None,
+        hybrid_search: false,
+        lateral: false,
+    });
 }
 
 pub(crate) fn finish_set<'sql, C: BindingCatalog>(
