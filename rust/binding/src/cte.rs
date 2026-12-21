@@ -61,6 +61,16 @@ impl<'scope, 'sql> CteScope<'scope, 'sql> {
 }
 
 impl CteScope<'_, '_> {
+    pub(crate) fn definition_depth(&self) -> usize {
+        let mut depth = 0;
+        let mut scope = Some(self);
+        while let Some(current) = scope {
+            depth += usize::from(matches!(current.entries, CteEntries::Definitions(_)));
+            scope = current.parent;
+        }
+        depth
+    }
+
     pub(crate) fn find(
         &self,
         name: &[u8],

@@ -191,6 +191,65 @@ pub(super) fn unresolved(block: &Query<'_>) -> bool {
         || block.subqueries.iter().any(unresolved)
 }
 
+/// A scalar argument's own Vars do not establish the aggregate's level.
+/// WITH references are counted separately: their binder indexes advance
+/// only when a SELECT introduces another nonempty WITH list.
+#[derive(Default)]
+struct ArgumentScope {
+    level: Option<usize>,
+    cte: Option<(usize, String)>,
+}
+
+impl ArgumentScope {
+    fn inspect(&mut self, e: &Expr, children: &[Query<'_>], depth: usize, scopes: usize) {
+        let level = match e {
+            Expr::Column(_) if depth == 0 => Some(0),
+            Expr::OuterColumn { levels, .. } | Expr::OuterOutput { levels, .. } =>
+                levels.checked_sub(depth),
+            Expr::Subquery { index, .. } => {
+                let Some(child) = children.get(*index) else { return };
+                let scopes = scopes + usize::from(!child.common_tables.is_empty());
+                for entry in &child.relations {
+                    if let RangeTableEntry::CommonTable { reference, .. } = entry {
+                        if let Some(distance) = reference.levels.checked_sub(scopes) {
+                            if self.cte.as_ref().is_none_or(|(prior, _)| *prior > distance) {
+                                self.cte = Some((distance, String::from_utf8_lossy(entry.visible_name()).into_owned()));
+                            }
+                        }
+                    }
+                }
+                let mut visit = |expr: &Expr| self.inspect(expr, &child.subqueries, depth + 1, scopes);
+                for item in &child.projection { visit(&item.expression); }
+                for predicate in child.filter.iter().chain(&child.having) { predicate.for_each_child(&mut visit); }
+                for key in &child.order { visit(&key.expression); }
+                None
+            }
+            _ => {
+                e.for_each_child(|child| self.inspect(child, children, depth, scopes));
+                None
+            }
+        };
+        if let Some(level) = level { self.level = Some(level.min(self.level.unwrap_or(level))); }
+    }
+
+    fn check(self, mut frame: crate::namespace::QueryScope<'_, '_>, offset: Option<usize>) -> error::Result<()> {
+        let (Some(level), Some((distance, name))) = (self.level, self.cte) else { return Ok(()) };
+        let initial = frame.ctes.map_or(0, |c| c.definition_depth());
+        for _ in 0..level {
+            let Some(parent) = frame.parent.and_then(|p| p.namespace.query) else { return Ok(()) };
+            frame = parent;
+        }
+        let owner = frame.ctes.map_or(0, |c| c.definition_depth());
+        if distance < initial.saturating_sub(owner) {
+            let mut report = sql_error::Diagnostic::error(sql_error::SqlState::FEATURE_NOT_SUPPORTED,
+                "outer-level aggregate cannot use a nested CTE");
+            report.detail = Some(format!(r#"CTE "{name}" is below the aggregate's semantic level."#));
+            return Err(crate::diagnostic::locate(report.into(), offset));
+        }
+        Ok(())
+    }
+}
+
 /// A nested SELECT does not necessarily introduce a new aggregate level.
 /// Record calls at the closest scope supplying their arguments, ORDER BY
 /// or FILTER. Only calls bound inside this argument list can be nested.
@@ -209,6 +268,11 @@ pub(super) fn register(
             .into(),
             inner,
         ));
+    }
+    if frame.ctes.is_some() && !frame.state.subqueries.borrow().is_empty() {
+        let mut arguments = ArgumentScope::default();
+        arguments.inspect(aggregate, &frame.state.subqueries.borrow(), 0, 0);
+        arguments.check(frame, offset)?;
     }
     if !aggregate.references_outer() || aggregate.references_local_input() {
         return Ok(());

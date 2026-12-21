@@ -20,7 +20,7 @@ pub(super) fn localize<'sql>(
     block: &mut Query<'sql>,
 ) -> Result<Vec<RelationRef<'sql>>, Unsupported> {
     let mut unused = Vec::new();
-    localize_ctes(block, &mut Vec::new(), &mut unused)?;
+    localize_ctes(block, &mut Vec::new(), 0, &mut unused)?;
     Ok(unused)
 }
 
@@ -29,7 +29,8 @@ pub(super) fn localize<'sql>(
 /// binder counts nonempty WITH scopes, not SELECT nesting levels.
 fn localize_ctes<'sql>(
     block: &mut Query<'sql>,
-    scopes: &mut Vec<Vec<Option<CommonTableExpr<'sql>>>>,
+    scopes: &mut Vec<(usize, Vec<Option<CommonTableExpr<'sql>>>)>,
+    depth: usize,
     unused: &mut Vec<RelationRef<'sql>>,
 ) -> Result<(), Unsupported> {
     super::grouping::prune_source(block, unused);
@@ -38,45 +39,43 @@ fn localize_ctes<'sql>(
     for (index, mut definition) in definitions.into_iter().enumerate() {
         // A nonrecursive definition only sees its earlier siblings. The
         // first one sees exactly the parent scope, including shadowed names.
-        localize_ctes(&mut definition.query, scopes, unused)?;
+        localize_ctes(&mut definition.query, scopes, depth, unused)?;
         if index == 0 {
-            scopes.push(Vec::with_capacity(count));
+            scopes.push((depth, Vec::with_capacity(count)));
         }
-        scopes.last_mut().unwrap().push(Some(definition));
+        scopes.last_mut().unwrap().1.push(Some(definition));
     }
     for relation in &mut block.relations {
         match relation {
             RangeTableEntry::CommonTable { reference, .. } => {
                 // Never duplicate a definition: repeated evaluation can
                 // change the result of a volatile query.
-                let table = scopes
-                    .iter_mut()
-                    .rev()
-                    .nth(reference.levels)
-                    .and_then(|scope| scope.get_mut(reference.index))
-                    .and_then(Option::take)
-                    .ok_or(Unsupported)?;
+                let (origin, entries) = scopes.iter_mut().rev().nth(reference.levels).ok_or(Unsupported)?;
+                let mut table = entries.get_mut(reference.index).and_then(Option::take).ok_or(Unsupported)?;
+                if depth > *origin {
+                    rebase(&mut table.query, 0, depth - *origin);
+                }
                 reference.levels = 0;
                 reference.index = block.common_tables.len();
                 block.common_tables.push(table);
             }
-            RangeTableEntry::Derived { query, .. } => localize_ctes(query, scopes, unused)?,
-            RangeTableEntry::View { query, .. } => localize_ctes(query, &mut Vec::new(), unused)?,
+            RangeTableEntry::Derived { query, lateral, .. } => localize_ctes(query, scopes, depth + usize::from(*lateral), unused)?,
+            RangeTableEntry::View { query, .. } => localize_ctes(query, &mut Vec::new(), 0, unused)?,
             _ => {}
         }
     }
     for child in &mut block.subqueries {
-        localize_ctes(child, scopes, unused)?;
+        localize_ctes(child, scopes, depth + 1, unused)?;
     }
     if let Some(set) = &mut block.set {
         if let SetInput::Compound(branches) = &mut set.input {
             for branch in branches {
-                localize_ctes(&mut branch.query, scopes, unused)?;
+                localize_ctes(&mut branch.query, scopes, depth, unused)?;
             }
         }
     }
     if count != 0 {
-        for table in scopes.pop().unwrap().into_iter().flatten() {
+        for table in scopes.pop().unwrap().1.into_iter().flatten() {
             collect_unused(table.query, unused);
         }
     }
@@ -175,4 +174,65 @@ pub fn prune_scalar_outputs<'sql>(
     }
     for sub in std::mem::take(&mut query.subqueries) { collect_unused(sub, unused); }
     Some(keep.into_iter().collect())
+}
+
+/// CTE definitions inherit the defining SELECT's parents. Moving a
+/// definition into a nested reader inserts additional parameter frames.
+/// References bound wholly inside the definition retain their depth.
+fn rebase(q: &mut Query<'_>, local: usize, added: usize) {
+    use query::{Expr, Source};
+    fn lift(expr: &mut Expr, local: usize, added: usize) {
+        match expr {
+            Expr::OuterColumn { levels, .. } | Expr::OuterOutput { levels, .. } => {
+                if *levels > local { *levels += added; }
+            }
+            _ => expr.for_each_child_mut(|e| lift(e, local, added)),
+        }
+    }
+    let adjust = |expr: &mut Expr| lift(expr, local, added);
+    for entry in &mut q.projection { adjust(&mut entry.expression); }
+    for pred in q.filter.iter_mut().chain(&mut q.having) { pred.for_each_child_mut(adjust); }
+    for (_, source) in &mut q.sources.nodes {
+        if let Source::Join { conditions, .. } = source {
+            for pred in conditions { pred.for_each_child_mut(adjust); }
+        }
+    }
+    for key in q.order.iter_mut().chain(q.grouping.iter_mut().flat_map(|g| &mut g.keys)) {
+        adjust(&mut key.expression);
+    }
+    if let Some(limit) = &mut q.limit {
+        for bound in limit.count.iter_mut().chain(&mut limit.offset) { adjust(&mut bound.expression); }
+    }
+    for entry in &mut q.relations {
+        match entry {
+            RangeTableEntry::Table(table) => {
+                if let Some(snapshot) = &mut table.snapshot { adjust(snapshot); }
+                if let Some(query::SampleClause::Table { percent, seed, .. }) = &mut table.sampling {
+                    adjust(percent);
+                    if let Some(seed) = seed { adjust(seed); }
+                }
+            }
+            RangeTableEntry::Derived { query, lateral, snapshot, .. } => {
+                if let Some(snapshot) = snapshot { adjust(snapshot); }
+                rebase(query, local + usize::from(*lateral), added);
+            }
+            RangeTableEntry::Values { cells, .. } => cells.iter_mut().for_each(adjust),
+            RangeTableEntry::Generator { argument, .. } => adjust(argument),
+            RangeTableEntry::JsonTable(table) => adjust(&mut table.document),
+            _ => {}
+        }
+    }
+    for sub in &mut q.subqueries { rebase(sub, local + 1, added); }
+    for def in &mut q.common_tables { rebase(&mut def.query, local, added); }
+    if let Some(set) = &mut q.set {
+        match &mut set.input {
+            SetInput::Compound(branches) => {
+                for branch in branches { rebase(&mut branch.query, local, added); }
+            }
+            SetInput::Recursive(branches, _) => {
+                for branch in branches.iter_mut() { rebase(branch, local, added); }
+            }
+            SetInput::Values { rows, .. } => rows.iter_mut().for_each(adjust),
+        }
+    }
 }
