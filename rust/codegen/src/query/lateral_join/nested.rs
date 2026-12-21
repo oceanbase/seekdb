@@ -134,3 +134,214 @@ pub(super) fn reduce<T, I>(root: &mut Node<T, I>) -> Option<()> {
     top.reuse = InnerReuse::Materialize;
     Some(())
 }
+
+/// A lateral expression can depend on the *result* of an optional
+/// projection. Hash the two equijoins without pulling either expression
+/// through the join that can null it. Build on the scan opposite a
+/// product so that the expanded rows need not be indexed.
+pub(super) fn parameters<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Option<()> {
+    let [driver, base, optional, dependent, _] = slots else {
+        return None;
+    };
+    let Node::Join {
+        outer,
+        inner: Inner::Query(tail),
+        condition: last,
+        method: JoinMethod::NestedLoop { probe: None },
+    } = root
+    else {
+        return None;
+    };
+    if !last.lateral
+        || last.output != JoinOutput::Matches
+        || !last.on_probes.is_empty()
+        || last.parent_width != 0
+        || last.left_nulls.is_some()
+        || !qualify::unconditional(last)
+    {
+        return None;
+    }
+    let Node::Join {
+        outer: scan,
+        inner: Inner::Query(side),
+        condition: top,
+        method: upper,
+    } = outer.as_mut()
+    else {
+        return None;
+    };
+    if !left(top)
+        || !matches!(**scan, Node::Scan { .. })
+        || !matches!(
+            upper,
+            JoinMethod::Hash { .. } | JoinMethod::NestedLoop { probe: None }
+        )
+    {
+        return None;
+    }
+    let first = driver.len();
+    let a = base.len();
+    let b = optional.len();
+    let d = dependent.len();
+    if side.output.len() != a + b + d {
+        return None;
+    }
+    let key = equality(top, first)?;
+    let index = key.1 .0.checked_sub(a + b)?;
+    let Node::Join {
+        outer: pair,
+        inner: Inner::Query(projection),
+        condition: cross,
+        method: JoinMethod::NestedLoop { probe: None },
+    } = &mut side.root
+    else {
+        return None;
+    };
+    if !cross.lateral
+        || cross.output != JoinOutput::Matches
+        || !cross.on_probes.is_empty()
+        || !qualify::unconditional(cross)
+    {
+        return None;
+    }
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = &projection.root
+    else {
+        return None;
+    };
+    if !matches!(input.as_ref(),Node::BindOuter{input} if matches!(**input,Node::Scan{..}))
+        || !matches!(items.get(index),Some(Item::Forward(i)) if i.0>=a+b)
+    {
+        return None;
+    }
+    let Node::Join {
+        outer: base,
+        inner: Inner::Query(derived),
+        condition: lower,
+        method: bottom,
+    } = pair.as_mut()
+    else {
+        return None;
+    };
+    if !left(lower)
+        || !matches!(**base, Node::Scan { .. })
+        || !matches!(bottom, JoinMethod::NestedLoop { probe: None })
+    {
+        return None;
+    }
+    let local = equality(lower, a)?;
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = &mut derived.root
+    else {
+        return None;
+    };
+    if !matches!(items.get(local.1 .0), Some(Item::Forward(_))) {
+        return None;
+    }
+    let product = match input.as_mut() {
+        Node::Scan { .. } => false,
+        Node::Filter { input, predicates } => {
+            let Node::Join {
+                condition: c,
+                method: JoinMethod::NestedLoop { probe: None },
+                inner: Inner::Table(_),
+                ..
+            } = input.as_mut()
+            else {
+                return None;
+            };
+            if c.lateral
+                || !c.predicates.is_empty()
+                || !c.on_probes.is_empty()
+                || c.output != JoinOutput::Matches
+                || c.parent_width != 0
+                || c.left_nulls.is_some()
+                || !predicates.iter().all(|p| {
+                    product::operands(p).is_some_and(|(_, x, y)| {
+                        x.input_slot().is_some() && y.input_slot().is_some()
+                    })
+                })
+            {
+                return None;
+            }
+            c.predicates = std::mem::take(predicates);
+            c.reuse = InnerReuse::Materialize;
+            true
+        }
+        _ => return None,
+    };
+    if product {
+        let Node::Filter { input: join, .. } = input.as_mut() else {
+            unreachable!()
+        };
+        **input = std::mem::replace(join.as_mut(), Node::OneRow);
+    }
+    hash(bottom, lower, local, (a, b), product);
+    hash(upper, top, key, (first, a + b + d), true);
+    // The final scan is independent if only a simple comparison reads
+    // the preceding inputs and its local operand is in the projection.
+    lift_scan(&mut tail.root, last, first + a + b + d);
+    Some(())
+}
+
+fn lift_scan<T, I>(
+    root: &mut Node<T, I>,
+    last: &mut JoinCondition<T, I>,
+    width: usize,
+) -> Option<()> {
+    let Node::Projection {
+        input,
+        expressions:
+            Projection::Expressions {
+                items,
+                memo_slots: 0,
+            },
+    } = root
+    else {
+        return None;
+    };
+    let Node::Filter {
+        input: bound,
+        predicates,
+    } = input.as_mut()
+    else {
+        return None;
+    };
+    let Node::BindOuter { input: scan } = bound.as_mut() else {
+        return None;
+    };
+    if !matches!(**scan, Node::Scan { .. }) {
+        return None;
+    }
+    let local = items
+        .iter()
+        .map(|item| match item {
+            Item::Forward(i) => Some(InputSlot(i.0.checked_sub(width)?)),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let [test] = predicates.as_slice() else {
+        return None;
+    };
+    let (_, x, y) = product::operands(test)?;
+    if (x.input_slot()?.0 < width) == (y.input_slot()?.0 < width) {
+        return None;
+    }
+    let test = remap(test, &|slot| {
+        if slot < width {
+            Some(slot)
+        } else {
+            Some(width + local.iter().position(|s| s.0 == slot - width)?)
+        }
+    })?;
+    *items = local.into_iter().map(Item::Forward).collect();
+    **input = std::mem::replace(scan.as_mut(), Node::OneRow);
+    last.predicates = vec![test];
+    last.lateral = false;
+    last.reuse = InnerReuse::Materialize;
+    Some(())
+}

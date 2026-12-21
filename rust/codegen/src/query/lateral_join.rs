@@ -243,6 +243,7 @@ fn hash<T, I>(node: &mut Node<T, I>, (outer, inner): Keys) {
 
 pub(super) fn reduce<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>], repeated:bool) -> Result<(), Unsupported> {
     if dependent::regroup(root, slots, repeated).is_some() {return Ok(());}
+    if nested::parameters(root,slots).is_some() { return Ok(()); }
     if nested::reduce(root).is_some() { return Ok(()); }
     if array::reduce(root, slots)? { return Ok(()); }
     let Some(s) = Shape::inspect(root, slots) else {

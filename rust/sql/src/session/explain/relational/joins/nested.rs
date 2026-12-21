@@ -408,3 +408,251 @@ impl Labels {
         )
     }
 }
+
+/// Retain the names on both sides of each null-extension boundary.
+pub(in crate::session::explain) struct Parameters {
+    ranges: [Range; 4],
+    product: Option<(Range, String)>,
+    tail: Option<(Range, String)>,
+    keys: [[String; 2]; 2],
+    inputs: [Rows; 5],
+    forwarded: Rows,
+    raw: [Rows; 3],
+    output: Rows,
+}
+
+impl Parameters {
+    pub(in super::super) fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let [first, base, RangeTableEntry::Derived { query: b, .. }, RangeTableEntry::Derived {
+            query: d,
+            lateral: true,
+            ..
+        }, RangeTableEntry::Derived {
+            query: last,
+            lateral: true,
+            ..
+        }] = q.relations.as_slice()
+        else {
+            return None;
+        };
+        if !q.filter.is_empty() || q.grouping.is_some() || !q.order.is_empty() || q.options.distinct
+        {
+            return None;
+        }
+        let [other] = d.relations.as_slice() else {
+            return None;
+        };
+        let (source, extra) = b.relations.split_first()?;
+        let mut inputs: [Rows; 5] = Default::default();
+        let mut raw: [Rows; 3] = Default::default();
+        for (index, sub) in [b, d, last].into_iter().enumerate() {
+            for p in &sub.projection {
+                let name = r
+                    .scoped_input_term(&[q, sub], &inputs, &p.expression)
+                    .ok()?;
+                let label = if matches!(p.expression, Expr::Column(_)) {
+                    name.clone()
+                } else {
+                    format!("({name})")
+                };
+                raw[index].push(name);
+                inputs[index + 2].push(label);
+            }
+        }
+        let filtered = |entry: &RangeTableEntry<'_>, sub: &Query<'_>| {
+            let [test] = sub.filter.as_slice() else {
+                return None;
+            };
+            let name = r
+                .scoped_input_term(&[q, sub], &inputs, &Expr::Predicate(Box::new(test.clone())))
+                .ok()?;
+            Some((Range::new(entry)?, name))
+        };
+        let product = match extra {
+            [] if b.filter.is_empty() => None,
+            [e] => Some(filtered(e, b)?),
+            _ => return None,
+        };
+        let tail = match last.relations.as_slice() {
+            [] if last.filter.is_empty() => None,
+            [e] => Some(filtered(e, last)?),
+            _ => return None,
+        };
+        let key = |a: usize, b: usize| {
+            let (_, _, left, right) = q.sources.nodes.iter().find_map(|(id, _)| {
+                equality(q, *id).filter(|(_, _, x, y)| x.relation.0 == a && y.relation.0 == b)
+            })?;
+            let name = r
+                .plan_term(
+                    None,
+                    q,
+                    &Expr::Column(ColumnRef::Column(left.clone())),
+                    true,
+                )
+                .ok()?;
+            Some([name, inputs[b].get(ordinal(right)?)?.clone()])
+        };
+        let keys = [key(0, 3)?, key(1, 2)?];
+        // Columns consumed while computing the lateral projection need
+        // not appear above it unless an enclosing expression uses them.
+        let mut live = vec![false; inputs[2].len()];
+        let mut read = |v: Var, levels: usize| {
+            if v.relation.0 == 2 && levels == 1 {
+                if let Some(slot) = ordinal(&v).and_then(|i| live.get_mut(i)) {
+                    *slot = true
+                }
+            }
+            None
+        };
+        for p in &last.projection {
+            p.expression.clone().substitute_columns(&mut read);
+        }
+        for p in &last.filter {
+            p.clone().substitute_columns(&mut read);
+        }
+        let mut output = vec![];
+        for t in &q.projection {
+            let Expr::Column(ColumnRef::Column(v)) = &t.expression else {
+                return None;
+            };
+            let name = r.input_plan_term(q, &inputs, &t.expression).ok()?;
+            if v.relation.0 < 2 {
+                inputs[v.relation.0].push(name.clone())
+            } else if v.relation.0 == 2 {
+                *live.get_mut(ordinal(v)?)? = true;
+            }
+            output.push(name);
+        }
+        Some(Self {
+            ranges: [
+                Range::new(first)?,
+                Range::new(base)?,
+                Range::new(source)?,
+                Range::new(other)?,
+            ],
+            product,
+            tail,
+            keys,
+            forwarded: inputs[2]
+                .iter()
+                .zip(live)
+                .filter(|(_, used)| *used)
+                .map(|(field, _)| field.clone())
+                .collect(),
+            inputs,
+            raw,
+            output,
+        })
+    }
+
+    fn before_projection(&self, access: &Access<'_>, node: &Node) -> Option<Rows> {
+        let source = &self.ranges[2];
+        let result = &self.raw[0];
+        let n = project(node);
+        let Some((other, filter)) = &self.product else {
+            return Some(scan(source.path(access, n, true)?, result));
+        };
+        let Node::Join {
+            outer,
+            inner: Inner::Table(table),
+            method: JoinMethod::NestedLoop { probe: None },
+            condition,
+        } = n
+        else {
+            return None;
+        };
+        if condition.reuse != InnerReuse::Materialize || condition.predicates.len() != 1 {
+            return None;
+        }
+        let mut lines = scan("Nested Loop".into(), result);
+        lines.push(format!("  Join Filter: {filter}"));
+        child(&mut lines, parameterized::scan(source, access, outer)?);
+        let fields = [parameterized::scan_fields(other, access, table)?];
+        let right = scan(other.scan(access, table, true)?, &fields);
+        child(&mut lines, buffer("Materialize", right, &fields));
+        Some(lines)
+    }
+
+    pub(in super::super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Rows> {
+        let (prefix, tail, c) = singleton::nested(node)?;
+        if c.output != JoinOutput::Matches {
+            return None;
+        }
+        let Node::Join {
+            outer: first,
+            inner: Inner::Query(side),
+            method: upper,
+            condition: top,
+        } = prefix
+        else {
+            return None;
+        };
+        let (pair, expr, params) = singleton::nested(&side.root)?;
+        if !params.lateral || params.output != JoinOutput::Matches {
+            return None;
+        }
+        let Node::Join {
+            outer: base,
+            inner: Inner::Query(b),
+            method: bottom,
+            condition: lower,
+        } = pair
+        else {
+            return None;
+        };
+        let [driver, a, _, d] = &self.ranges;
+        let [x, y, z, w, _] = &self.inputs;
+        let pair_output = [y.as_slice(), z].concat();
+        let pair = hash(
+            bottom,
+            lower,
+            scan(a.path(access, base, true)?, y),
+            self.before_projection(access, &b.root)?,
+            self.keys[1].clone(),
+            [y, z],
+            &pair_output,
+        )?;
+        let branch_output = [y.as_slice(), &self.forwarded, w].concat();
+        let mut branch = scan("Nested Loop".into(), &branch_output);
+        child(&mut branch, pair);
+        let Node::BindOuter { input } = project(expr) else {
+            return None;
+        };
+        child(
+            &mut branch,
+            scan(d.path(access, input, true)?, &self.raw[1]),
+        );
+        let prefix_output = [x.as_slice(), &branch_output].concat();
+        let main = hash(
+            upper,
+            top,
+            scan(driver.path(access, first, true)?, x),
+            branch,
+            self.keys[0].clone(),
+            [x, &branch_output],
+            &prefix_output,
+        )?;
+        let mut lines = scan("Nested Loop".into(), &self.output);
+        let last = if let Some((entry, filter)) = &self.tail {
+            if c.lateral || c.reuse != InnerReuse::Materialize || c.predicates.len() != 1 {
+                return None;
+            }
+            lines.push(format!("  Join Filter: {filter}"));
+            buffer(
+                "Materialize",
+                scan(entry.path(access, project(tail), true)?, &self.raw[2]),
+                &self.raw[2],
+            )
+        } else {
+            if !c.lateral
+                || !matches!(project(tail),Node::BindOuter{input} if matches!(**input,Node::OneRow))
+            {
+                return None;
+            }
+            scan("Result".into(), &self.raw[2])
+        };
+        child(&mut lines, main);
+        child(&mut lines, last);
+        Some(lines)
+    }
+}

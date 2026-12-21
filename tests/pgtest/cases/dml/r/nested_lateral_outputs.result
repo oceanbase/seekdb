@@ -1,0 +1,231 @@
+QUERY PLAN
+Nested Loop
+  Output: c.p, c.v, a.p, a.v, b.p, (COALESCE(b.v, '8'::bigint)), d.p, (COALESCE((COALESCE(b.v, '8'::bigint)), d.v)), ((COALESCE((COALESCE(b.v, '8'::bigint)), d.v)))
+  ->  Hash Right Join
+        Output: c.p, c.v, a.p, a.v, b.p, (COALESCE(b.v, '8'::bigint)), d.p, (COALESCE((COALESCE(b.v, '8'::bigint)), d.v))
+        Hash Cond: (d.p = c.v)
+        ->  Nested Loop
+              Output: a.p, a.v, b.p, (COALESCE(b.v, '8'::bigint)), d.p, (COALESCE((COALESCE(b.v, '8'::bigint)), d.v))
+              ->  Hash Left Join
+                    Output: a.p, a.v, b.p, (COALESCE(b.v, '8'::bigint))
+                    Hash Cond: (a.v = b.p)
+                    ->  Seq Scan on pg_temp.pairs a
+                          Output: a.p, a.v
+                    ->  Hash
+                          Output: b.p, (COALESCE(b.v, '8'::bigint))
+                          ->  Seq Scan on pg_temp.pairs b
+                                Output: b.p, COALESCE(b.v, '8'::bigint)
+              ->  Seq Scan on pg_temp.pairs d
+                    Output: d.p, COALESCE((COALESCE(b.v, '8'::bigint)), d.v)
+        ->  Hash
+              Output: c.p, c.v
+              ->  Seq Scan on pg_temp.pairs c
+                    Output: c.p, c.v
+  ->  Result
+        Output: (COALESCE((COALESCE(b.v, '8'::bigint)), d.v))
+p	v	p	v	p	x	p	y	y
+2	1	1	1	1	8	1	8	8
+1	1	1	1	1	8	1	8	8
+4	2	1	1	1	8	2	8	8
+2	1	1	1	1	8	1	8	8
+1	1	1	1	1	8	1	8	8
+2	1	1	1	1	1	1	1	1
+1	1	1	1	1	1	1	1	1
+4	2	1	1	1	1	2	1	1
+2	1	1	1	1	1	1	1	1
+1	1	1	1	1	1	1	1	1
+2	1	2	1	1	8	1	8	8
+1	1	2	1	1	8	1	8	8
+4	2	2	1	1	8	2	8	8
+2	1	2	1	1	8	1	8	8
+1	1	2	1	1	8	1	8	8
+2	1	2	1	1	1	1	1	1
+1	1	2	1	1	1	1	1	1
+4	2	2	1	1	1	2	1	1
+2	1	2	1	1	1	1	1	1
+1	1	2	1	1	1	1	1	1
+2	1	1	NULL	NULL	NULL	1	1	1
+1	1	1	NULL	NULL	NULL	1	1	1
+4	2	1	NULL	NULL	NULL	2	1	1
+2	1	1	NULL	NULL	NULL	1	NULL	NULL
+1	1	1	NULL	NULL	NULL	1	NULL	NULL
+2	1	4	2	2	1	1	1	1
+1	1	4	2	2	1	1	1	1
+4	2	4	2	2	1	2	1	1
+2	1	4	2	2	1	1	1	1
+1	1	4	2	2	1	1	1	1
+2	1	3	7	NULL	NULL	1	1	1
+1	1	3	7	NULL	NULL	1	1	1
+4	2	3	7	NULL	NULL	2	1	1
+2	1	3	7	NULL	NULL	1	NULL	NULL
+1	1	3	7	NULL	NULL	1	NULL	NULL
+3	7	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+1	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+QUERY PLAN
+Nested Loop
+  Output: c.p, c.v, a.p, a.v, b.p, d.p, i.c
+  Join Filter: ((COALESCE((COALESCE(b.v, (b2.c)::bigint)), d.v)) > i.c)
+  ->  Hash Right Join
+        Output: c.p, c.v, a.p, a.v, b.p, d.p, (COALESCE((COALESCE(b.v, (b2.c)::bigint)), d.v))
+        Hash Cond: (d.p = c.v)
+        ->  Nested Loop
+              Output: a.p, a.v, b.p, d.p, (COALESCE((COALESCE(b.v, (b2.c)::bigint)), d.v))
+              ->  Hash Right Join
+                    Output: a.p, a.v, b.p, (COALESCE(b.v, (b2.c)::bigint))
+                    Hash Cond: (b.p = a.v)
+                    ->  Nested Loop
+                          Output: b.p, COALESCE(b.v, (b2.c)::bigint)
+                          Join Filter: (b.p < b2.c)
+                          ->  Seq Scan on pg_temp.pairs b
+                                Output: b.p, b.v
+                          ->  Materialize
+                                Output: b2.c
+                                ->  Seq Scan on pg_temp.bounds b2
+                                      Output: b2.c
+                    ->  Hash
+                          Output: a.p, a.v
+                          ->  Seq Scan on pg_temp.pairs a
+                                Output: a.p, a.v
+              ->  Seq Scan on pg_temp.pairs d
+                    Output: d.p, COALESCE((COALESCE(b.v, (b2.c)::bigint)), d.v)
+        ->  Hash
+              Output: c.p, c.v
+              ->  Seq Scan on pg_temp.pairs c
+                    Output: c.p, c.v
+  ->  Materialize
+        Output: i.c
+        ->  Seq Scan on pg_temp.bounds i
+              Output: i.c
+p	v	p	v	p	p	c
+2	1	2	1	1	1	-1
+2	1	2	1	1	1	0
+1	1	2	1	1	1	-1
+1	1	2	1	1	1	0
+4	2	2	1	1	2	-1
+4	2	2	1	1	2	0
+2	1	2	1	1	1	-1
+2	1	2	1	1	1	0
+1	1	2	1	1	1	-1
+1	1	2	1	1	1	0
+2	1	1	1	1	1	-1
+2	1	1	1	1	1	0
+1	1	1	1	1	1	-1
+1	1	1	1	1	1	0
+4	2	1	1	1	2	-1
+4	2	1	1	1	2	0
+2	1	1	1	1	1	-1
+2	1	1	1	1	1	0
+1	1	1	1	1	1	-1
+1	1	1	1	1	1	0
+2	1	2	1	1	1	-1
+2	1	2	1	1	1	0
+1	1	2	1	1	1	-1
+1	1	2	1	1	1	0
+4	2	2	1	1	2	-1
+4	2	2	1	1	2	0
+2	1	2	1	1	1	-1
+2	1	2	1	1	1	0
+1	1	2	1	1	1	-1
+1	1	2	1	1	1	0
+2	1	1	1	1	1	-1
+2	1	1	1	1	1	0
+1	1	1	1	1	1	-1
+1	1	1	1	1	1	0
+4	2	1	1	1	2	-1
+4	2	1	1	1	2	0
+2	1	1	1	1	1	-1
+2	1	1	1	1	1	0
+1	1	1	1	1	1	-1
+1	1	1	1	1	1	0
+2	1	4	2	2	1	-1
+2	1	4	2	2	1	0
+1	1	4	2	2	1	-1
+1	1	4	2	2	1	0
+4	2	4	2	2	2	-1
+4	2	4	2	2	2	0
+2	1	4	2	2	1	-1
+2	1	4	2	2	1	0
+1	1	4	2	2	1	-1
+1	1	4	2	2	1	0
+2	1	2	1	1	1	-1
+2	1	2	1	1	1	0
+2	1	2	1	1	1	1
+1	1	2	1	1	1	-1
+1	1	2	1	1	1	0
+1	1	2	1	1	1	1
+4	2	2	1	1	2	-1
+4	2	2	1	1	2	0
+4	2	2	1	1	2	1
+2	1	2	1	1	1	-1
+2	1	2	1	1	1	0
+2	1	2	1	1	1	1
+1	1	2	1	1	1	-1
+1	1	2	1	1	1	0
+1	1	2	1	1	1	1
+2	1	1	1	1	1	-1
+2	1	1	1	1	1	0
+2	1	1	1	1	1	1
+1	1	1	1	1	1	-1
+1	1	1	1	1	1	0
+1	1	1	1	1	1	1
+4	2	1	1	1	2	-1
+4	2	1	1	1	2	0
+4	2	1	1	1	2	1
+2	1	1	1	1	1	-1
+2	1	1	1	1	1	0
+2	1	1	1	1	1	1
+1	1	1	1	1	1	-1
+1	1	1	1	1	1	0
+1	1	1	1	1	1	1
+2	1	2	1	1	1	-1
+2	1	2	1	1	1	0
+2	1	2	1	1	1	1
+2	1	2	1	1	1	2
+1	1	2	1	1	1	-1
+1	1	2	1	1	1	0
+1	1	2	1	1	1	1
+1	1	2	1	1	1	2
+4	2	2	1	1	2	-1
+4	2	2	1	1	2	0
+4	2	2	1	1	2	1
+4	2	2	1	1	2	2
+2	1	2	1	1	1	-1
+2	1	2	1	1	1	0
+2	1	2	1	1	1	1
+2	1	2	1	1	1	2
+1	1	2	1	1	1	-1
+1	1	2	1	1	1	0
+1	1	2	1	1	1	1
+1	1	2	1	1	1	2
+2	1	1	1	1	1	-1
+2	1	1	1	1	1	0
+2	1	1	1	1	1	1
+2	1	1	1	1	1	2
+1	1	1	1	1	1	-1
+1	1	1	1	1	1	0
+1	1	1	1	1	1	1
+1	1	1	1	1	1	2
+4	2	1	1	1	2	-1
+4	2	1	1	1	2	0
+4	2	1	1	1	2	1
+4	2	1	1	1	2	2
+2	1	1	1	1	1	-1
+2	1	1	1	1	1	0
+2	1	1	1	1	1	1
+2	1	1	1	1	1	2
+1	1	1	1	1	1	-1
+1	1	1	1	1	1	0
+1	1	1	1	1	1	1
+1	1	1	1	1	1	2
+2	1	3	7	NULL	1	-1
+2	1	3	7	NULL	1	0
+1	1	3	7	NULL	1	-1
+1	1	3	7	NULL	1	0
+4	2	3	7	NULL	2	-1
+4	2	3	7	NULL	2	0
+2	1	1	NULL	NULL	1	-1
+2	1	1	NULL	NULL	1	0
+1	1	1	NULL	NULL	1	-1
+1	1	1	NULL	NULL	1	0
+4	2	1	NULL	NULL	2	-1
+4	2	1	NULL	NULL	2	0

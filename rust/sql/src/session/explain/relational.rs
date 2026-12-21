@@ -271,6 +271,7 @@ pub(super) enum Terms {
     SharedAppend(joins::append::shared::Labels),
     DriverScan(joins::injected::Labels),
     JoinAliases(joins::aliases::Labels),
+    NestedParameters(joins::nested::Parameters),
     NestedOuter(joins::nested::Labels),
     OuterValues(joins::singleton::OuterValues),
     ConstantGroup,
@@ -578,6 +579,9 @@ impl Terms {
             }
             if let Some(labels) = joins::optional::Labels::capture(resolver, q) {
                 return Some(Self::OptionalProduct(labels));
+            }
+            if let Some(labels) = joins::nested::Parameters::capture(resolver, q) {
+                return Some(Self::NestedParameters(labels));
             }
             if let Some(labels) = joins::nested::Labels::capture(resolver, q) {
                 return Some(Self::NestedOuter(labels));
@@ -1120,6 +1124,7 @@ impl Terms {
             Self::SharedAppend(labels) => return labels.render(access, root),
             Self::DriverScan(labels) => return labels.render(access, node),
             Self::JoinAliases(labels) => return labels.render(access, root),
+            Self::NestedParameters(labels) => return labels.render(access, node),
             Self::NestedOuter(labels) => return labels.render(access, node),
             Self::EmptyJoin(labels) => return labels.render(node),
             Self::MarkerJoin(labels) => return labels.render(access, node),
