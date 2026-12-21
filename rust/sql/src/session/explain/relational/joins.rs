@@ -33,6 +33,7 @@ pub(super) mod dimensions;
 pub(super) mod constants;
 pub(in crate::session::explain) mod singleton;
 pub(super) mod grouped;
+pub(super) mod parameterized;
 
 enum Tree {
     Scan(Range),

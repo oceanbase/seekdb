@@ -21,7 +21,7 @@ use query::{
     RelationIndex, Source, SourceId,
 };
 
-fn plain(q: &Query<'_>) -> bool {
+pub(super) fn plain(q: &Query<'_>) -> bool {
     simple_subquery(q)
         && q.filter.is_empty()
         && q.common_tables.is_empty()
@@ -373,7 +373,7 @@ pub(super) fn pull_up(q: &mut Query<'_>) {
 /// A final LATERAL result can supply a row without supplying any values.
 /// Keep its OFFSET/LIMIT and projection shape. Only replace direct outer
 /// references, which have no evaluation effects, when no consumer remains.
-fn prune_forwarded_tail(q: &mut Query<'_>) {
+pub(super) fn prune_forwarded_tail(q: &mut Query<'_>) {
     let Some(last) = q.relations.len().checked_sub(1) else {
         return;
     };
@@ -413,8 +413,8 @@ fn prune_forwarded_tail(q: &mut Query<'_>) {
     }
     for item in &mut child.projection {
         let Expr::OuterColumn {
-            levels: 1,
             value: ColumnRef::Column(v),
+            ..
         } = &item.expression
         else {
             continue;

@@ -251,6 +251,7 @@ pub(super) enum Terms {
     Exclusion(joins::Exclusion),
     GroupedProduct(joins::grouped::Labels),
     Singleton(joins::singleton::Labels),
+    Parameterized(joins::parameterized::Labels),
     ConstantKeys(joins::constants::Labels),
     Dimensions(joins::dimensions::Labels),
     LateralProduct(joins::product::Labels),
@@ -319,6 +320,7 @@ impl Terms {
             return Some(Self::ValuesAggregate);
         }
         if verbose {
+            if let Some(labels) = joins::parameterized::Labels::capture(resolver, q) { return Some(Self::Parameterized(labels)); }
             if let Some(labels) = joins::singleton::Labels::capture(resolver, q) { return Some(Self::Singleton(labels)); }
             if let Some(labels) = whole_row::functions::Joined::capture(resolver, q) { return Some(Self::FunctionRecord(labels)); }
             if let Some(labels) = whole_row::lateral::Lateral::capture(resolver, q) { return Some(Self::LateralRecord(labels)); }
@@ -795,6 +797,7 @@ impl Terms {
             Self::WholeRow(labels) => return labels.render(access, root),
             Self::GroupedProduct(labels) => return labels.render(access, node),
             Self::Singleton(labels) => return labels.render(access, root),
+            Self::Parameterized(labels) => return labels.render(access, root),
             Self::ConstantKeys(labels) => return labels.render(access, node),
             Self::Dimensions(labels) => return labels.render(access, root),
             Self::LateralProduct(labels) => return labels.render(access, node),

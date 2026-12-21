@@ -134,12 +134,14 @@ settings! {
     EnableSeqscan => enable_seqscan: SessionDefault, Bool(true), "enable sequential scan plans";
     EnableSort => enable_sort: SessionDefault, Bool(true), "enable explicit sort steps";
     ExtraFloatDigits => extra_float_digits: SessionDefault, Signed(1), "adjust the number of digits displayed for floating-point values";
+    FromCollapseLimit => from_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, bytes: false }, "Sets the FROM-list size beyond which subqueries are not collapsed.";
     IntegerDatetimes => integer_datetimes: ReadOnly, Bool(true), "integer date and time storage", report = true;
     IntervalStyle => intervalstyle: SessionDefault, Text(Cow::Borrowed("postgres")), "interval display format", report = true;
     Ipv6 => ipv6: Restart, Bool(false), "listen on IPv6 only";
     IsSuperuser => is_superuser: ReadOnly, Bool(true), "session superuser status", report = true;
     Jit => jit: SessionDefault, Bool(false), "allow JIT compilation when a provider is available";
     JitAboveCost => jit_above_cost: SessionDefault, Text(Cow::Borrowed("100000")), "minimum plan cost for JIT compilation";
+    JoinCollapseLimit => join_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, bytes: false }, "Sets the FROM-list size beyond which JOIN constructs are not flattened.";
     LcNumeric => lc_numeric: SessionDefault, Text(Cow::Borrowed("C")), "locale for numeric formatting";
     LockTimeout => lock_timeout: SessionDefault, Integer(0) { min: 0, max: i32::MAX as u64, bytes: false }, "maximum time for an individual lock wait", unit = "ms";
     MaintenanceIntervalMs => maintenance_interval_ms: Dynamic, Integer(10_000) { min: 1, max: 86_400_000, bytes: false }, "storage maintenance interval in milliseconds";

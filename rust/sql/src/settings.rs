@@ -118,6 +118,16 @@ impl SqlMode {
 /// The parser consumes lexical modes. The binder applies the parse snapshot
 /// to literal types and coercions, including in statements kept for EXECUTE.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct CollapseLimits {
+    pub from: usize,
+    pub join: usize,
+}
+
+impl Default for CollapseLimits {
+    fn default() -> Self { Self { from: 8, join: 8 } }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CompileSettings {
     pub explain_write: bool,
     pub index_scan: bool,
@@ -125,6 +135,7 @@ pub(crate) struct CompileSettings {
     pub bitmap_scan: bool,
     pub sequential_scan: bool,
     pub joins: codegen::JoinMethods,
+    pub collapse: CollapseLimits,
     pub parallel_scan: bool,
     pub sql_mode: SqlMode,
     pub connection_collation: TextCollation,
@@ -141,6 +152,7 @@ impl Default for CompileSettings {
             bitmap_scan: true,
             sequential_scan: true,
             joins: codegen::JoinMethods::default(),
+            collapse: CollapseLimits::default(),
             parallel_scan: true,
             sql_mode: SqlMode::default(),
             connection_collation: TextCollation::DEFAULT,
@@ -155,7 +167,7 @@ impl CompileSettings {
         self.index_scan == previous.index_scan && self.index_only_scan == previous.index_only_scan
             && self.bitmap_scan == previous.bitmap_scan && self.sequential_scan == previous.sequential_scan
             && self.parallel_scan == previous.parallel_scan
-            && self.joins == previous.joins
+            && self.joins == previous.joins && self.collapse == previous.collapse
             && self.has_zone_history == previous.has_zone_history
             && self.date_order == previous.date_order && self.connection_collation == previous.connection_collation
             && self.sql_mode.parser_mode() == previous.sql_mode.parser_mode()

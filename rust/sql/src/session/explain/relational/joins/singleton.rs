@@ -27,7 +27,7 @@ pub(in crate::session::explain) enum Labels {
     },
 }
 
-fn items(node: &Node) -> Option<(&Node, &[Item])> {
+pub(super) fn items(node: &Node) -> Option<(&Node, &[Item])> {
     let Node::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
@@ -176,7 +176,7 @@ fn result(fields: &[String]) -> Vec<String> {
     rows
 }
 
-fn nested(
+pub(super) fn nested(
     node: &Node,
 ) -> Option<(
     &Node,

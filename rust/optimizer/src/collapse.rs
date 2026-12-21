@@ -1,0 +1,179 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Pull a forwarding FROM subquery into its parent product without
+//! changing the evaluation boundary of a dependent OFFSET or LIMIT.
+use super::singleton::{plain, prune_forwarded_tail};
+use query::{
+    ColumnIdentity, ColumnRef, Expr, Query, RangeTableEntry as Entry, RelationIndex, Source,
+    SourceId,
+};
+
+pub fn collapse_from(q: &mut Query<'_>, limit: usize) {
+    if limit < 3 {
+        return;
+    }
+    for entry in &mut q.relations {
+        if let Entry::Derived { query, .. } = entry {
+            collapse_from(query, limit);
+        }
+    }
+    pull_tail(q, limit);
+}
+
+// Keep leaf order. With the derived input last, only references to its
+// projected fields change, and no sibling can depend on its output slots.
+fn product(q: &Query<'_>) -> bool {
+    plain(q)
+        && q.relations.len() == q.sources.roots.len()
+        && q.sources
+            .roots
+            .iter()
+            .enumerate()
+            .all(|(i, id)| matches!(q.sources.get(*id), Some(Source::Table(r)) if r.0 == i))
+}
+
+fn pull_tail(q: &mut Query<'_>, limit: usize) -> Option<()> {
+    let n = q.relations.len();
+    if n < 2
+        || n >= limit
+        || !product(q)
+        || !q.relations[..n - 1]
+            .iter()
+            .all(|r| matches!(r, Entry::Table(_)))
+    {
+        return None;
+    }
+    let Entry::Derived {
+        query,
+        snapshot: None,
+        hybrid_search: false,
+        lateral: true,
+        ..
+    } = q.relations.last_mut()?
+    else {
+        return None;
+    };
+    if !product(query)
+        || query.relations.len() != 2
+        || !matches!(query.relations[0], Entry::Table(ref t) if t.sampling.is_none())
+    {
+        return None;
+    }
+    // The inner lateral projection may reference either query level.
+    // Only remove the intervening scope after all such references are dead.
+    prune_forwarded_tail(query);
+    let Entry::Derived {
+        query: tail,
+        snapshot: None,
+        hybrid_search: false,
+        lateral: true,
+        ..
+    } = &query.relations[1]
+    else {
+        return None;
+    };
+    if !tail.relations.is_empty()
+        || !tail.filter.is_empty()
+        || !tail.having.is_empty()
+        || tail.set.is_some()
+        || !tail.common_tables.is_empty()
+        || !tail.subqueries.is_empty()
+        || tail.grouping.is_some()
+        || !tail.order.is_empty()
+        || tail.lock.is_some()
+        || tail
+            .limit
+            .iter()
+            .flat_map(|l| l.count.iter().chain(&l.offset))
+            .any(|v| !matches!(v.expression, Expr::SignedInteger { .. } | Expr::Literal(_)))
+        || !tail.projection.iter().all(|p| {
+            matches!(&p.expression, Expr::Call {
+            function: query::Function::Cast, operands, ..
+        } if matches!(operands.as_ref(), [Expr::Null]))
+        })
+    {
+        return None;
+    }
+    let fields = query
+        .projection
+        .iter()
+        .map(|p| {
+            let Expr::Column(ColumnRef::Column(v)) = &p.expression else {
+                return None;
+            };
+            if v.relation.0 != 0 {
+                return None;
+            }
+            let mut v = v.clone();
+            v.relation = RelationIndex(n - 1);
+            Some(v)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let targets = q
+        .projection
+        .iter()
+        .map(|p| {
+            let mut e = p.expression.clone();
+            remap(&mut e, n - 1, &fields)?;
+            Some(e)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let id = SourceId(
+        q.sources
+            .nodes
+            .iter()
+            .map(|(id, _)| id.0)
+            .max()?
+            .checked_add(1)?,
+    );
+    let entries = std::mem::take(&mut query.relations);
+    q.relations.pop();
+    q.relations.extend(entries);
+    q.sources.nodes.push((id, Source::Table(RelationIndex(n))));
+    q.sources.roots.push(id);
+    for (p, e) in q.projection.iter_mut().zip(targets) {
+        p.expression = e;
+    }
+    Some(())
+}
+
+fn remap(e: &mut Expr, last: usize, fields: &[query::Var]) -> Option<()> {
+    match e {
+        Expr::Column(ColumnRef::Column(v)) => {
+            if v.relation.0 == last {
+                let ColumnIdentity::Output(i) = v.identity else {
+                    return None;
+                };
+                *v = fields.get(i.0)?.clone();
+            }
+            Some(())
+        }
+        Expr::Call {
+            function: query::Function::Procedure(_) | query::Function::Cast,
+            ..
+        }
+        | Expr::Coalesce { .. } => {
+            let mut valid = Some(());
+            e.for_each_child_mut(|child| {
+                if valid.is_some() {
+                    valid = remap(child, last, fields);
+                }
+            });
+            valid
+        }
+        Expr::Literal(_) | Expr::SignedInteger { .. } | Expr::Null | Expr::Boolean(_) => Some(()),
+        _ => None,
+    }
+}

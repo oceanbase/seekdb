@@ -1045,9 +1045,14 @@ fn join_tree<C: PlanCatalog>(
             scopes.push(&slots);
             lower_probes(probes, &scopes, false, catalog, parameters)?
         };
+        // A non-correlated derived join can require a complete product
+        // for every outer row. Reuse its result across unconditional probes.
+        let projected_join = preserve_left && matches!(&inner.source, Inner::Query(plan)
+            if matches!(&plan.root, PhysicalNode::Projection { input, .. }
+                if matches!(input.as_ref(), PhysicalNode::Join { .. })));
         let reusable = rescan && !lateral && left_nulls.is_none() && !anti && !first_row
             && method.is_none() && probe.is_none() && index_probe.is_none() && parents.is_empty()
-            && (joined_input || repeated && (conditions.is_empty() || matches!(conditions.as_slice(),
+            && (joined_input || (repeated || projected_join) && (conditions.is_empty() || matches!(conditions.as_slice(),
                 [query::Predicate::Truth(query::Expr::Boolean(true))])));
         let local = rescan && repeated && small && method.is_none() && on_probes.is_empty() && !lateral
             && !conditions.is_empty() && matches!(inner.source, Inner::Table(_))

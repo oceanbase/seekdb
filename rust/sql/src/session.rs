@@ -492,6 +492,12 @@ impl Session {
         settings.index_only_scan = self.settings.boolean(Key::EnableIndexonlyscan);
         settings.bitmap_scan = self.settings.boolean(Key::EnableBitmapscan);
         settings.sequential_scan = self.settings.boolean(Key::EnableSeqscan);
+        let limit = |key| {
+            let Some(Setting::Integer(n)) = self.settings.get(key) else { unreachable!() };
+            *n as usize
+        };
+        settings.collapse.from = limit(Key::FromCollapseLimit);
+        settings.collapse.join = limit(Key::JoinCollapseLimit);
         settings.joins = codegen::JoinMethods {
             nested_loop: self.settings.boolean(Key::EnableNestloop),
             hash: self.settings.boolean(Key::EnableHashjoin),

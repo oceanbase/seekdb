@@ -21,6 +21,8 @@ mod existence;
 pub mod witness;
 pub mod constant_join;
 mod scalar_projection;
+mod collapse;
+pub use collapse::collapse_from;
 mod singleton;
 pub use singleton::grouped_scan;
 mod logical_plan;

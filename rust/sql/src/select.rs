@@ -594,6 +594,7 @@ pub(crate) struct AnalyzedSelect<'sql, C: ReadCatalog> {
     parallel: bool,
     index_scan: bool,
     joins: codegen::JoinMethods,
+    collapse: crate::settings::CollapseLimits,
     timeout_hint_us: Option<u64>,
 }
 
@@ -741,6 +742,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
         parallel: parallel && settings.parallel_scan,
         index_scan: settings.index_scan,
         joins: settings.joins,
+        collapse: settings.collapse,
         timeout_hint_us,
     })
 }
@@ -787,7 +789,7 @@ fn plan_definition<C: ReadCatalog>(
     }
     AnalyzedSelect {
         query, catalog, write_input: None, stored_access: Some(access), views: Default::default(), tables: Vec::new(),
-        parallel: false, index_scan: true, joins: codegen::JoinMethods::default(), timeout_hint_us: None,
+        parallel: false, index_scan: true, joins: codegen::JoinMethods::default(), collapse: Default::default(), timeout_hint_us: None,
     }.plan(resolver)
 }
 
@@ -967,6 +969,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
         parallel,
         index_scan,
         joins,
+        collapse,
         timeout_hint_us,
     } = analyzed;
     let stored_owner = match stored_access { Some(StoredAccess::Owner(oid)) => Some(oid), _ => None };
@@ -1030,7 +1033,10 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     set_inputs::plan(resolver, &mut bound)?;
     let mut discarded = Vec::new();
     let retained = optimizer::prune_scalar_outputs(&mut bound, &mut discarded);
-    associate::left_inputs(&mut bound);
+    optimizer::collapse_from(&mut bound, collapse.from);
+    if bound.relations.len() <= collapse.join {
+        associate::left_inputs(&mut bound);
+    }
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
     if matches!(scans, ScanParameters::Execute(_)) {
