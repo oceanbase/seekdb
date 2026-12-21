@@ -20,6 +20,8 @@ use query::{
     Source, SourceId,
 };
 
+mod forward;
+
 fn require(e: &Expr, needed: &mut usize) {
     match e {
         Expr::Column(ColumnRef::Column(v)) => *needed = (*needed).max(v.relation.0 + 1),
@@ -245,6 +247,8 @@ pub(super) fn suffix<'s>(
     // The write target supplies the locator of the tuple to modify;
     // a source row with the same key cannot replace it.
     if !has_write_target { super::self_join::merge(resolver, q, discarded)?; }
+    forward::fold(q);
+    forward::orient(q);
     forward_alias(resolver, q, discarded)?;
     fold_constant_range(q);
     drive_filtered_join(resolver, q)?;
@@ -268,7 +272,8 @@ pub(super) fn suffix<'s>(
     {
         return Ok(());
     }
-    if !q.subqueries.is_empty() {
+    let scalar = forward::scalar(q);
+    if !q.subqueries.is_empty() && scalar.is_none() {
         if q.relations.len() > 2 && q.relations.iter().all(plain_table) && tracked_exists(q) {
             interior(resolver, q, discarded)?;
         }
@@ -278,9 +283,11 @@ pub(super) fn suffix<'s>(
     if q.relations.len() > 2 && q.relations.iter().all(plain_table) {
         interior(resolver, q, discarded)?;
     }
-    let mut needed = 0;
-    for p in &q.projection {
-        require(&p.expression, &mut needed);
+    let mut needed = scalar.unwrap_or(0);
+    if scalar.is_none() {
+        for p in &q.projection {
+            require(&p.expression, &mut needed);
+        }
     }
     for key in &q.order {
         require(&key.expression, &mut needed);

@@ -488,3 +488,148 @@ pub(super) fn series_key<C: PlanCatalog>(
         .then_some(id),
     )
 }
+
+/// Recognize a scalar SELECT of a single outer field, without a FROM
+/// clause or a predicate. Nothing else may be evaluated by the probe.
+pub(super) fn scalar_field<T, I>(node: &PhysicalNode<T, I>) -> Option<InputSlot> {
+    use executor::plan::{PhysicalNode as Node, ProbeKind, Projection, ProjectionItem as Item};
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = node
+    else {
+        return None;
+    };
+    if !matches!(items.as_slice(), [Item::Forward(_)]) {
+        return None;
+    }
+    let Node::ScalarApply { outer, probes } = &**input else {
+        return None;
+    };
+    if !super::retained_group::full_scan(outer)
+        && !matches!(&**outer,Node::BindOuter{input} if matches!(**input,Node::OneRow))
+    {
+        return None;
+    }
+    let [probe] = probes.as_slice() else {
+        return None;
+    };
+    // fixed_for_scan marks a grandparent parameter independent only
+    // for this invocation of the enclosing LATERAL input.
+    if (probe.independent && !matches!(**outer, Node::BindOuter { .. }))
+        || !matches!(probe.kind, ProbeKind::Scalar)
+    {
+        return None;
+    }
+    let Node::Projection { input, expressions } = &probe.input else {
+        return None;
+    };
+    if !matches!(&**input,Node::BindOuter{input} if matches!(**input,Node::OneRow)) {
+        return None;
+    }
+    match expressions {
+        Projection::Prefix(1) => Some(InputSlot(0)),
+        Projection::Expressions { items, .. } => match items.as_slice() {
+            [Item::Forward(slot)] => Some(*slot),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A nullable projection is evaluated before entering the lateral
+/// input. Cache by its value (including the null-extended case), only
+/// when every branch forwards exactly that parameter over plain scans.
+pub(super) fn forwarded_group<T, I>(
+    root: &mut PhysicalNode<T, I>,
+    slots: &[Vec<u64>],
+) -> Option<()> {
+    use executor::plan::{
+        Inner, InnerReuse, JoinMethod, JoinOutput, PhysicalNode as Node, Projection,
+        ProjectionItem as Item,
+    };
+    let [driver, projected, lateral] = slots else {
+        return None;
+    };
+    if projected.len() != 1 || lateral.len() != 1 {
+        return None;
+    }
+    let Node::Join {
+        outer,
+        inner: Inner::Query(plan),
+        condition,
+        method: JoinMethod::NestedLoop { probe: None },
+    } = root
+    else {
+        return None;
+    };
+    let Node::Join {
+        condition: first, ..
+    } = &**outer
+    else {
+        return None;
+    };
+    if !matches!(first.output, JoinOutput::PreserveLeft { null_width: 1 })
+        || first.left_nulls.is_some()
+        || first.lateral
+        || !condition.lateral
+        || condition.reuse != InnerReuse::Scan
+        || !condition.on_probes.is_empty()
+        || !matches!(plan.output.columns(),[col] if col.sql_type.is_signed_integer())
+    {
+        return None;
+    }
+    let key = InputSlot(driver.len());
+    let accepts = |n: &Node<T, I>| {
+        if let Some(slot) = scalar_field(n) {
+            return slot == key
+                && matches!(n,Node::Projection{
+                input,expressions:Projection::Expressions{items,..}
+            } if matches!(items.as_slice(),[Item::Forward(out)] if out.0==key.0+1)
+                && matches!(&**input, Node::ScalarApply{outer,..} if matches!(**outer,Node::BindOuter{..})));
+        }
+        let Node::Projection {
+            input,
+            expressions: Projection::Expressions { items, .. },
+        } = n
+        else {
+            return false;
+        };
+        if !matches!(items.as_slice(),[Item::Forward(slot)] if *slot==key) {
+            return false;
+        }
+        let Node::BindOuter { input } = &**input else {
+            return false;
+        };
+        if super::retained_group::full_scan(input) {
+            return true;
+        }
+        matches!(&**input,Node::Join{outer,inner:Inner::Table(_),condition:c,method:JoinMethod::NestedLoop{probe:None}}
+        if super::retained_group::full_scan(outer) && !c.lateral && c.on_probes.is_empty()
+        && c.output == JoinOutput::Matches && c.left_nulls.is_none()
+        && c.predicates.iter().all(|p| {
+            use scalar::PhysicalExprKind as Kind;
+            let inner = match p.kind() { Kind::Truth(inner) => inner, _ => p };
+            matches!(inner.kind(), Kind::Constant(v) if v.as_i64().ok() == Some(Some(1)))
+        }))
+    };
+    let safe = match &plan.root {
+        Node::Append { children } => !children.is_empty() && children.iter().all(accepts),
+        n => accepts(n),
+    };
+    if safe {
+        if let Node::Projection { input, .. } = &mut plan.root {
+            if let Node::BindOuter { input } = &mut **input {
+                if let Node::Join { condition, .. } = &mut **input {
+                    condition.predicates.clear();
+                    condition.reuse = InnerReuse::Materialize;
+                }
+            }
+        }
+        condition.reuse = InnerReuse::MemoizeBinary {
+            first: key,
+            second: None,
+        };
+    }
+    Some(())
+}

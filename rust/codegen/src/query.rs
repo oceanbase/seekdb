@@ -1423,7 +1423,7 @@ fn join_tree<C: PlanCatalog>(
             // the right keys instead of sorting both complete subqueries.
             if methods.hash && !first_row && parents.is_empty() && slots.len() == 2
                 && match &inner.source {
-                    Inner::Table(_) => coalesced::computed(&root),
+                    Inner::Table(_) => coalesced::computed(&root) || memoize::scalar_field(&root).is_some(),
                     Inner::Query(q) => coalesced::computed(&root) && coalesced::computed(&q.root)
                         || full_keys::singleton(&root) && full_keys::singleton(&q.root),
                 }
@@ -1539,6 +1539,8 @@ fn join_tree<C: PlanCatalog>(
         }
         // A non-correlated derived join can require a complete product
         // for every outer row. Reuse its result across unconditional probes.
+        let projected_scalar = unconditional_left && matches!(&inner.source, Inner::Query(plan)
+            if memoize::scalar_field(&plan.root).is_some());
         let projected_join = preserve_left && matches!(&inner.source, Inner::Query(plan)
             if matches!(&plan.root, PhysicalNode::Projection { input, .. }
                 if matches!(input.as_ref(), PhysicalNode::Join { .. })));
@@ -1608,7 +1610,7 @@ fn join_tree<C: PlanCatalog>(
             executor::plan::InnerReuse::Filtered { outer_width: width }
         } else if filtered_scan || single_driver && prefix == 1 {
             executor::plan::InnerReuse::Scan
-        } else if bitmap_anti || reusable || method.is_none() && (pushed || (!on_probes.is_empty() && !lateral && left_nulls.is_none()
+        } else if projected_scalar && rescan || bitmap_anti || reusable || method.is_none() && (pushed || (!on_probes.is_empty() && !lateral && left_nulls.is_none()
             && probe.is_none() && index_probe.is_none()) || (small && rescan) || (grouped && !lateral && !anti && !nullable_prefix
             && matches!(inner.source, Inner::Table(_)) && probe.is_none() && index_probe.is_none()
             && (conditions.is_empty() || matches!(conditions.as_slice(),
@@ -3035,6 +3037,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 }
                 if catalog.join_methods().nested_loop && spec.filter.is_empty() && !first_row && limit.count.is_none() {
                     lateral_join::gates::flatten(&mut root,&slots);
+                }
+                if catalog.memoize_enabled() && parents.is_empty() {
+                    memoize::forwarded_group(&mut root, &slots);
                 }
                 lateral_join::scan_equality(&mut root,&slots);
                 lateral_join::function_filter(&mut root, &slots, &mut spec.filter);
