@@ -511,6 +511,11 @@ fn join_tree<C: PlanCatalog>(
     // A repeated probe into a small relation becomes costly when it
     // sits below a further join. Build a reusable input for these paths.
     let repeated = !first_row && parents.is_empty() && (base > 0 || inputs.len() > 1);
+    let first_rows = match &node {
+        LogicalPlan::Scan { table, .. } if repeated && base == 0 => catalog.estimated_rows(table)?,
+        _ => None,
+    };
+    let mut estimates = reduce::ProbeEstimate::new(first_rows);
     let mut slots = vec![Vec::new(); base];
     let outer = input(node, &[], &slots, parents, catalog, parameters)?;
     if let Some(columns) = output_columns.as_deref_mut() { outer.append_columns(columns)?; }
@@ -530,6 +535,7 @@ fn join_tree<C: PlanCatalog>(
         // next probe. Never move WHERE into the nullable side's ON clause.
         let early: Vec<_> = filters.extract_if(.., |p| !anti && !nullable_prefix && access::prefix_filter(p, slots.len())).collect();
         if !early.is_empty() {
+            estimates.filter(&early);
             let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let predicates = early.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
             parameters.extend(lowering.parameter_types());
@@ -543,9 +549,12 @@ fn join_tree<C: PlanCatalog>(
         }
         // On a small analyzed inner table the startup cost of repeated
         // probes dominates. Reuse its rows or hash them for a filtered join.
-        let small = if let LogicalPlan::Scan { table, .. } = &right {
-            preserve_left && left_nulls.is_none() && catalog.estimated_rows(table)?.is_some_and(|n| n <= 16.0)
-        } else { false };
+        let right_rows = match &right {
+            LogicalPlan::Scan { table, .. } if preserve_left && left_nulls.is_none() => catalog.estimated_rows(table)?,
+            _ => None,
+        };
+        let rescan = estimates.extend(right_rows, &conditions);
+        let small = right_rows.is_some_and(|n| n <= 16.0);
         let empty = preserve_left && left_nulls.is_none() && !lateral
             && matches!(conditions.as_slice(), [query::Predicate::Truth(query::Expr::Boolean(false))]);
         let mut subtree = None;
@@ -796,17 +805,22 @@ fn join_tree<C: PlanCatalog>(
             scopes.push(&slots);
             lower_probes(probes, &scopes, false, catalog, parameters)?
         };
-        let reusable = !lateral && left_nulls.is_none() && !anti && !first_row
+        let reusable = rescan && !lateral && left_nulls.is_none() && !anti && !first_row
             && method.is_none() && probe.is_none() && index_probe.is_none() && parents.is_empty()
             && (joined_input || repeated && (conditions.is_empty() || matches!(conditions.as_slice(),
                 [query::Predicate::Truth(query::Expr::Boolean(true))])));
+        let local = rescan && repeated && small && method.is_none() && on_probes.is_empty() && !lateral
+            && !conditions.is_empty() && matches!(inner.source, Inner::Table(_))
+            && conditions.iter().all(|p| product::local_filter(p) == Some(relation.0));
         let reuse = if let Some(column) = cache_key.filter(|_| lateral) {
             let slot = InputSlot(slots[0].iter().position(|&id| id == column).ok_or(Unsupported)?);
             executor::plan::InnerReuse::Memoize { slot, column }
         } else if empty {
             executor::plan::InnerReuse::Empty
+        } else if local {
+            executor::plan::InnerReuse::Filtered { outer_width: width }
         } else if reusable || method.is_none() && (pushed || (!on_probes.is_empty() && !lateral && left_nulls.is_none()
-            && probe.is_none() && index_probe.is_none()) || small || (grouped && !lateral && !anti && !nullable_prefix
+            && probe.is_none() && index_probe.is_none()) || (small && rescan) || (grouped && !lateral && !anti && !nullable_prefix
             && matches!(inner.source, Inner::Table(_)) && probe.is_none() && index_probe.is_none()
             && (conditions.is_empty() || matches!(conditions.as_slice(),
                 [query::Predicate::Truth(query::Expr::Boolean(true))])))) {

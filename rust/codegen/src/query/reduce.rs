@@ -248,3 +248,80 @@ pub(super) fn subtree_hash(
         })
     })
 }
+
+/// Estimate repeat scans for small left-join inputs. A single expected
+/// probe costs less than buffering the inner scan. Keep unknown cardinality
+/// distinct from a singleton; it can still justify materialization.
+pub(super) struct ProbeEstimate {
+    rows: Option<f32>,
+    distinct: Vec<Option<f32>>,
+}
+
+impl ProbeEstimate {
+    pub(super) fn new(rows: Option<f32>) -> Self {
+        Self {
+            rows,
+            distinct: vec![rows],
+        }
+    }
+
+    fn selectivity(&self, p: &Predicate) -> Option<f32> {
+        use query::Comparison;
+        let Predicate::Compare {
+            left,
+            operator,
+            right,
+            ..
+        } = p
+        else {
+            return matches!(p, Predicate::Truth(Expr::Boolean(true))).then_some(1.);
+        };
+        let distinct = |e: &Expr| match e {
+            Expr::Column(query::ColumnRef::Column(v)) => self
+                .distinct
+                .get(v.relation.0)
+                .copied()
+                .flatten()
+                .map(|n| n.clamp(1., 200.)),
+            _ => None,
+        };
+        let op = access::key_comparison(*operator)?;
+        match op {
+            Comparison::Lt | Comparison::Le | Comparison::Gt | Comparison::Ge => Some(1. / 3.),
+            Comparison::Eq | Comparison::Ne => {
+                let n = distinct(left)
+                    .into_iter()
+                    .chain(distinct(right))
+                    .reduce(f32::max)?;
+                Some(if op == Comparison::Eq {
+                    1. / n
+                } else {
+                    1. - 1. / n
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn filter(&mut self, filters: &[Predicate]) {
+        let Some(rows) = self.rows else { return };
+        if filters.is_empty() {
+            return;
+        }
+        self.rows = filters
+            .iter()
+            .try_fold(rows, |n, p| Some(n * self.selectivity(p)?))
+            .filter(|n| n.is_finite())
+            .map(|n| n.round_ties_even().max(1.));
+    }
+
+    pub(super) fn extend(&mut self, inner: Option<f32>, conditions: &[Predicate]) -> bool {
+        let repeats = self.rows.is_none_or(|n| n > 1.);
+        self.distinct.push(inner);
+        let outer = self.rows;
+        self.rows = outer.zip(inner).map(|(a, b)| a * b);
+        self.filter(conditions);
+        self.rows = self.rows.zip(outer).map(|(n, a)| n.max(a));
+        repeats
+    }
+}

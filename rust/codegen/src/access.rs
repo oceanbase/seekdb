@@ -238,8 +238,8 @@ pub(super) fn prefix_filter(predicate: &Predicate, width: usize) -> bool {
         match expr {
             Expr::Column(ColumnRef::Column(var)) => var.relation.0 < width,
             Expr::Literal(_) | Expr::SignedInteger { .. } | Expr::Parameter(_) => true,
-            Expr::Call { function: query::Function::Cast | query::Function::AssignmentCast, operands, .. } =>
-                operands.iter().all(|v| available(v, width)),
+            Expr::Call { function: query::Function::Cast | query::Function::AssignmentCast, operands, .. }
+            | Expr::Coalesce { operands, .. } => operands.iter().all(|v| available(v, width)),
             _ => false,
         }
     }

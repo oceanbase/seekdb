@@ -77,7 +77,7 @@ pub(super) fn series_size(argument: &Expr) -> Option<u64> {
     u64::try_from(size).ok()
 }
 
-fn local_filter(p: &Predicate) -> Option<usize> {
+pub(super) fn local_filter(p: &Predicate) -> Option<usize> {
     let Predicate::Compare { left, right, .. } = p else {
         return None;
     };

@@ -22,6 +22,7 @@ use query::{ColumnIdentity, ColumnRef, JoinKind, SourceId};
 pub(in super::super) struct Labels {
     root: Tree,
     targets: Vec<String>,
+    filters: Vec<String>,
 }
 
 enum Tree {
@@ -34,6 +35,7 @@ enum Tree {
         left: Box<Tree>,
         right: Box<Tree>,
         on: Vec<String>,
+        unqualified: Option<Vec<String>>,
         equality: Option<[String; 2]>,
     },
 }
@@ -44,7 +46,6 @@ impl Labels {
         q: &Query<'_>,
     ) -> Option<Self> {
         if !(2..=128).contains(&q.relations.len())
-            || !q.filter.is_empty()
             || q.grouping.is_some()
             || !q.subqueries.is_empty()
         {
@@ -60,6 +61,15 @@ impl Labels {
         };
         Some(Self {
             root: Tree::capture(resolver, q, q.sources.root_id()?)?,
+            filters: q
+                .filter
+                .iter()
+                .map(|p| {
+                    resolver
+                        .plan_term(None, q, &Expr::Predicate(Box::new(p.clone())), true)
+                        .ok()
+                })
+                .collect::<Option<_>>()?,
             targets,
         })
     }
@@ -81,7 +91,11 @@ impl Labels {
             ));
             node = project(input);
         }
-        let rows = self.root.render(access, node)?;
+        let mut filters = self.filters;
+        let rows = self.root.render(access, node, &mut filters)?;
+        if !filters.is_empty() {
+            return None;
+        }
         if lines.is_empty() {
             return Some(rows);
         }
@@ -194,6 +208,14 @@ impl Tree {
             _ => None,
         };
         Some(Self::Join {
+            unqualified: conditions
+                .iter()
+                .map(|p| {
+                    resolver
+                        .plan_term(None, q, &Expr::Predicate(Box::new(p.clone())), false)
+                        .ok()
+                })
+                .collect(),
             equality,
             left: input,
             right: Box::new(Self::capture(resolver, q, right)?),
@@ -201,7 +223,27 @@ impl Tree {
         })
     }
 
-    fn render(self, access: &Access<'_>, n: &Node) -> Option<Vec<String>> {
+    fn render(
+        self,
+        access: &Access<'_>,
+        n: &Node,
+        filters: &mut Vec<String>,
+    ) -> Option<Vec<String>> {
+        if let Node::Filter { input, predicates } = n {
+            if !matches!(self, Self::Append { .. }) {
+                if filters.is_empty() || filters.len() != predicates.len() {
+                    return None;
+                }
+                let text = conjunction(&std::mem::take(filters));
+                let mut rows = self.render(access, input, filters)?;
+                let i = rows
+                    .iter()
+                    .position(|s| s.starts_with("  ->"))
+                    .unwrap_or(rows.len());
+                rows.insert(i, format!("  Filter: {text}"));
+                return Some(rows);
+            }
+        }
         match (self, n) {
             (
                 Self::Scan(range),
@@ -233,7 +275,7 @@ impl Tree {
                 {
                     return None;
                 }
-                let mut lines = input.render(access, base)?;
+                let mut lines = input.render(access, base, &mut Vec::new())?;
                 lines.insert(1, format!("  Filter: {}", conjunction(&filters)));
                 Some(lines)
             }
@@ -243,6 +285,7 @@ impl Tree {
                     right,
                     on,
                     equality,
+                    unqualified,
                 },
                 Node::Join {
                     outer,
@@ -254,12 +297,14 @@ impl Tree {
                 && condition.on_probes.is_empty()
                 && on.len() == condition.predicates.len() =>
             {
-                let mut lhs = left.render(access, outer)?;
+                let mut lhs = left.render(access, outer, filters)?;
                 let mut rhs = match (*right, inner) {
                     (Self::Scan(range), Inner::Table(table)) => {
                         vec![range.scan(access, table, false)?]
                     }
-                    (tree, Inner::Query(plan)) => tree.render(access, project(&plan.root))?,
+                    (tree, Inner::Query(plan)) => {
+                        tree.render(access, project(&plan.root), &mut Vec::new())?
+                    }
                     _ => return None,
                 };
                 let suffix = match (condition.output, condition.left_nulls.is_some()) {
@@ -303,11 +348,13 @@ impl Tree {
                         } else {
                             format!("Nested Loop{suffix} Join")
                         }];
-                        if !on.is_empty() && on != ["true"] {
+                        if matches!(condition.reuse, InnerReuse::Filtered { .. }) {
+                            rhs.push(format!("  Filter: {}", conjunction(&unqualified?)));
+                        } else if !on.is_empty() && on != ["true"] {
                             lines.push(format!("  Join Filter: {}", conjunction(&on)));
                         }
                         match condition.reuse {
-                            InnerReuse::Materialize => {
+                            InnerReuse::Materialize | InnerReuse::Filtered { .. } => {
                                 let mut mat = vec!["Materialize".into()];
                                 child(&mut mat, rhs);
                                 rhs = mat;

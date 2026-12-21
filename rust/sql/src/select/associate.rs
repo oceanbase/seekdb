@@ -34,7 +34,13 @@ pub(super) fn left_inputs(q: &mut Query<'_>) {
         return;
     }
     for upper in 0..q.sources.nodes.len() {
-        let Some(lower) = candidate(&q.sources, upper) else {
+        let inverse = !q.filter.is_empty();
+        let lower = if inverse {
+            expose_filter(&q.sources, upper)
+        } else {
+            candidate(&q.sources, upper)
+        };
+        let Some(lower) = lower else {
             continue;
         };
         let (prior, tail) = q.sources.nodes.split_at_mut(upper);
@@ -62,11 +68,19 @@ pub(super) fn left_inputs(q: &mut Query<'_>) {
         else {
             continue;
         };
-        let first = *a;
-        *a = *b;
-        *b = *c;
-        *ab = first;
-        *c = *id;
+        if inverse {
+            let last = *b;
+            *b = *a;
+            *a = *ab;
+            *ab = *id;
+            *c = last;
+        } else {
+            let first = *a;
+            *a = *b;
+            *b = *c;
+            *ab = first;
+            *c = *id;
+        }
         std::mem::swap(p, r);
     }
 }
@@ -154,4 +168,59 @@ fn contains(tree: &Sources<Predicate>, id: SourceId, relation: RelationIndex) ->
         }
         None => false,
     }
+}
+
+// Expose a restriction on B below A LEFT (B LEFT C), so a WHERE
+// comparison on A and B can run before extending the result with C.
+fn expose_filter(tree: &Sources<Predicate>, upper: usize) -> Option<usize> {
+    let Source::Join {
+        kind: JoinKind::Left,
+        right,
+        conditions,
+        keys,
+        ..
+    } = &tree.nodes[upper].1
+    else {
+        return None;
+    };
+    if !keys.is_empty() {
+        return None;
+    }
+    let i = tree.nodes[..upper].iter().position(|(id, _)| id == right)?;
+    let Source::Join {
+        kind: JoinKind::Left,
+        left,
+        conditions: child,
+        keys,
+        ..
+    } = &tree.nodes[i].1
+    else {
+        return None;
+    };
+    if !keys.is_empty() {
+        return None;
+    }
+    let Source::Table(b) = tree.get(*left)? else {
+        return None;
+    };
+    for tests in [conditions, child] {
+        let [p @ Predicate::Compare {
+            operator,
+            left: Expr::Column(ColumnRef::Column(v)),
+            right,
+            ..
+        }] = tests.as_slice()
+        else {
+            return None;
+        };
+        if v.relation != *b
+            || !p.is_immutable()
+            || right.depends_on_row()
+            || right.references_outer()
+            || codegen::key_comparison(*operator)? == Comparison::NullSafeEq
+        {
+            return None;
+        }
+    }
+    Some(i)
 }
