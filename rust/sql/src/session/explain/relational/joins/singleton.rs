@@ -647,3 +647,81 @@ impl Skipped {
         Some(rows)
     }
 }
+
+pub(in crate::session::explain) struct OuterValues {
+    range: Range,
+    output: Vec<String>,
+    values: Vec<String>,
+}
+
+impl OuterValues {
+    pub(in super::super) fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let [entry] = q.relations.as_slice() else {
+            return None;
+        };
+        if q.subqueries.is_empty()
+            || !q.filter.is_empty()
+            || !q.order.is_empty()
+            || q.grouping.is_some()
+        {
+            return None;
+        }
+        let mut values = Vec::new();
+        let mut output = Vec::new();
+        for target in &q.projection {
+            match &target.expression {
+                e @ Expr::Column(_) => output.push(r.plan_term(None, q, e, true).ok()?),
+                Expr::Subquery {
+                    index,
+                    kind: query::SubqueryKind::Scalar,
+                    ..
+                } => {
+                    let sub = q.subqueries.get(*index)?;
+                    let [item] = sub.projection.as_slice() else {
+                        return None;
+                    };
+                    if !sub.relations.is_empty()
+                        || !matches!(item.expression, Expr::OuterColumn { levels: 1, .. })
+                    {
+                        return None;
+                    }
+                    values.push(r.plan_term(Some(q), sub, &item.expression, true).ok()?);
+                    output.push(format!("(SubPlan expr_{})", values.len()));
+                }
+                _ => return None,
+            }
+        }
+        Some(Self {
+            range: Range::new(entry)?,
+            output,
+            values,
+        })
+    }
+    pub(in super::super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let Node::ScalarApply { outer, probes } = node else {
+            return None;
+        };
+        if probes.len() != self.values.len() {
+            return None;
+        }
+        let mut lines = vec![
+            self.range.path(access, outer, true)?,
+            format!("  Output: {}", self.output.join(", ")),
+        ];
+        for (i, (value, probe)) in self.values.into_iter().zip(probes).enumerate() {
+            let (Node::BindOuter { input }, [Item::Forward(_)]) = items(&probe.input)? else {
+                return None;
+            };
+            if !matches!(**input, Node::OneRow)
+                || probe.independent
+                || !matches!(probe.kind, plan::ProbeKind::Scalar)
+            {
+                return None;
+            }
+            lines.push(format!("  SubPlan expr_{}", i + 1));
+            lines.push("    ->  Result".into());
+            lines.push(format!("          Output: {value}"));
+        }
+        Some(lines)
+    }
+}

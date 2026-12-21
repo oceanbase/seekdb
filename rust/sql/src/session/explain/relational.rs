@@ -266,6 +266,7 @@ pub(super) enum Terms {
     ProjectedHash(joins::projected::Labels),
     JoinAliases(joins::aliases::Labels),
     NestedOuter(joins::nested::Labels),
+    OuterValues(joins::singleton::OuterValues),
     ConstantGroup,
     EmptyJoin(joins::empty::Labels),
     MarkerJoin(joins::scope::Marker),
@@ -351,6 +352,11 @@ impl Terms {
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
+        if verbose {
+            if let Some(labels)=joins::singleton::OuterValues::capture(resolver,q) {
+                return Some(Self::OuterValues(labels));
+            }
+        }
         if !verbose && q.grouping.as_ref().is_some_and(|g|
             g.keys.is_empty() && matches!(g.sets.as_slice(), [set] if set.is_empty()))
             && q.having.is_empty() && q.projection.iter().all(|p| !p.expression.contains_aggregate()) {
@@ -955,6 +961,7 @@ impl Terms {
             node = input
         }
         match self {
+            Self::OuterValues(labels) => return labels.render(access, node),
             Self::ConstantGroup => return matches!(node, Node::OneRow)
                 .then(|| vec!["Result".into(), "  Replaces: Aggregate".into()]),
             Self::ValuesJoin(labels) => return labels.render(access, node),

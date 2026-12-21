@@ -217,6 +217,7 @@ pub(super) fn suffix<'s>(
             suffix(resolver, query, discarded)?;
         }
     }
+    forward_alias(resolver, q, discarded)?;
     let plain = |e: &RangeTableEntry<'_>| {
         plain_table(e)
             || matches!(e,
@@ -271,6 +272,134 @@ pub(super) fn suffix<'s>(
                 _ => unreachable!(),
             }
         }
+    }
+    Ok(())
+}
+
+// A parenthesized join alias projects all its attributes, even when
+// only preserved columns are used. Resolve output positions through
+// that projection, including a scalar SELECT of an outer attribute.
+fn forward_alias<'s>(
+    resolver: catalog::Resolver<'_, '_>,
+    q: &mut Query<'s>,
+    discarded: &mut Vec<RelationRef<'s>>,
+) -> error::Result<()> {
+    let [RangeTableEntry::Derived {
+        query,
+        joined: true,
+        lateral: false,
+        snapshot: None,
+        ..
+    }] = q.relations.as_slice()
+    else {
+        return Ok(());
+    };
+    fn transparent(q: &Query<'_>) -> bool {
+        q.set.is_none()
+            && q.grouping.is_none()
+            && !q.locks_rows()
+            && !q.options.distinct
+            && q.order.is_empty()
+            && q.filter.is_empty()
+            && q.having.is_empty()
+            && q.limit.is_none()
+            && q.common_tables.is_empty()
+            && q.named_window_columns.is_empty()
+    }
+    if !transparent(q)
+        || !transparent(query)
+        || !query.subqueries.is_empty()
+        || query.relations.len() != 2
+        || !query.relations.iter().all(plain_table)
+        || !matches!(q.sources.single_root(), Some(Source::Table(_)))
+    {
+        return Ok(());
+    }
+    let Some(Source::Join {
+        kind: JoinKind::Left,
+        left,
+        right,
+        conditions,
+        ..
+    }) = query.sources.single_root()
+    else {
+        return Ok(());
+    };
+    if !matches!(query.sources.get(*left),Some(Source::Table(i)) if i.0==0) {
+        return Ok(());
+    }
+    let forward = |v: &ColumnRef| -> Option<ColumnRef> {
+        let ColumnRef::Column(var) = v else {
+            return None;
+        };
+        let ColumnIdentity::Output(i) = var.identity else {
+            return None;
+        };
+        let Expr::Column(c @ ColumnRef::Column(base)) = &query.projection.get(i.0)?.expression
+        else {
+            return None;
+        };
+        (base.relation.0 == 0
+            && var.relation.0 == 0
+            && base.column_type.sql_type == var.column_type.sql_type)
+            .then(|| c.clone())
+    };
+    let mut targets = Vec::new();
+    for p in &q.projection {
+        match &p.expression {
+            Expr::Column(v) => {
+                let Some(c) = forward(v) else { return Ok(()) };
+                targets.push(Expr::Column(c));
+            }
+            e @ Expr::Subquery {
+                kind: query::SubqueryKind::Scalar,
+                ..
+            } => targets.push(e.clone()),
+            _ => return Ok(()),
+        }
+    }
+    let mut probes = Vec::new();
+    for sub in &q.subqueries {
+        if !transparent(sub)
+            || !sub.subqueries.is_empty()
+            || !sub.relations.is_empty()
+            || sub.projection.len() != 1
+        {
+            return Ok(());
+        }
+        let Expr::OuterColumn { levels: 1, value } = &sub.projection[0].expression else {
+            return Ok(());
+        };
+        let Some(value) = forward(value) else {
+            return Ok(());
+        };
+        probes.push(Expr::OuterColumn { levels: 1, value });
+    }
+    let mut end = query.relations.len();
+    if !unique(
+        resolver,
+        query,
+        *right,
+        conditions,
+        &mut Vec::new(),
+        &mut end,
+    )? || end != 1
+    {
+        return Ok(());
+    }
+    let RangeTableEntry::Derived { mut query, .. } = q.relations.remove(0) else {
+        unreachable!()
+    };
+    let Some(RangeTableEntry::Table(table)) = query.relations.pop() else {
+        unreachable!()
+    };
+    discarded.push(table);
+    q.relations = query.relations;
+    for (target, expr) in q.projection.iter_mut().zip(targets) {
+        target.expression = expr;
+    }
+    for (sub, expr) in q.subqueries.iter_mut().zip(probes) {
+        sub.projection[0].expression = expr;
     }
     Ok(())
 }
