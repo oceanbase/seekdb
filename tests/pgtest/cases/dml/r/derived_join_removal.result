@@ -1,0 +1,35 @@
+QUERY PLAN
+Seq Scan on dl
+QUERY PLAN
+Seq Scan on dl
+QUERY PLAN
+Seq Scan on dl
+QUERY PLAN
+Seq Scan on dl
+x	y
+1	1
+1	1
+1	1
+2	1
+NULL	2
+x	y
+1	1
+1	1
+2	1
+2	1
+NULL	2
+x	y
+1	1
+1	1
+2	1
+2	1
+NULL	2
+x	y
+1	1
+1	1
+2	1
+NULL	2
+x	j
+1	1
+2	1
+NULL	NULL

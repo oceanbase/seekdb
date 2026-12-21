@@ -16,7 +16,8 @@
 //! Work from the root down so the removed ON clause no longer makes a
 //! column of its predecessor live. Only remove suffixes of the range table.
 use query::{
-    ColumnRef, Expr, JoinKind, Predicate, Query, RangeTableEntry, RelationRef, Source, SourceId,
+    ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, Query, RangeTableEntry, RelationRef,
+    Source, SourceId,
 };
 
 fn require(e: &Expr, needed: &mut usize) {
@@ -25,6 +26,105 @@ fn require(e: &Expr, needed: &mut usize) {
         Expr::Column(_) | Expr::OuterColumn { .. } | Expr::Subquery { .. } => *needed = usize::MAX,
         _ => e.for_each_child(|c| require(c, needed)),
     }
+}
+
+fn plain_table(e: &RangeTableEntry<'_>) -> bool {
+    matches!(e, RangeTableEntry::Table(t) if t.sampling.is_none() && t.index_hints.is_none())
+}
+
+// No correlated readers or hidden producers may disappear along with
+// the right side. Keep this in sync with the handles drained by discard.
+fn simple(q: &Query<'_>) -> bool {
+    if q.locks_rows()
+        || !q.subqueries.is_empty()
+        || !q.common_tables.is_empty()
+        || !q.named_window_columns.is_empty()
+        || !q.having.is_empty()
+        || q.limit.is_some()
+        || !q.order.iter().all(|k| k.expression.is_immutable())
+        || !q.filter.iter().all(Predicate::is_immutable)
+        || !q.projection.iter().all(|p| {
+            p.expression.is_immutable()
+                && !p.expression.contains_set_returning_call()
+                && !p.expression.contains_window()
+        })
+        || q.grouping
+            .as_ref()
+            .is_some_and(|g| g.keys.iter().any(|k| !k.expression.is_immutable()))
+    {
+        return false;
+    }
+    match q.set.as_deref() {
+        None => q.relations.len() <= 1 && q.relations.iter().all(plain_table),
+        Some(set) => {
+            q.relations.is_empty()
+                && matches!(&set.input,
+            query::SetInput::Compound(inputs) if inputs.iter().all(|i| simple(&i.query)))
+        }
+    }
+}
+
+fn discard<'s>(q: Query<'s>, discarded: &mut Vec<RelationRef<'s>>) {
+    for entry in q.relations {
+        let RangeTableEntry::Table(t) = entry else {
+            unreachable!()
+        };
+        discarded.push(t);
+    }
+    if let Some(set) = q.set {
+        let query::SetInput::Compound(inputs) = set.input else {
+            unreachable!()
+        };
+        for child in inputs {
+            discard(child.query, discarded);
+        }
+    }
+}
+
+fn projected_key(
+    resolver: catalog::Resolver<'_, '_>,
+    q: &Query<'_>,
+    keys: &[ColumnIdentity],
+) -> error::Result<bool> {
+    let covered = |i| keys.contains(&ColumnIdentity::Output(query::OutputOrdinal(i)));
+    let complete = || (0..q.projection.len()).all(covered);
+    if let Some(set) = &q.set {
+        return Ok(set.operator == sql_types::query::SetOperator::Union && complete());
+    }
+    if q.options.distinct {
+        return Ok(q.options.distinct_on == 0 && complete());
+    }
+    if let Some(g) = &q.grouping {
+        // An empty grouping set contributes one row even without input.
+        // Multiple occurrences can therefore generate duplicate matches.
+        if !g.sets.is_empty() {
+            return Ok(matches!(g.sets.as_slice(), [only] if only.is_empty()));
+        }
+        return Ok(!g.rollup
+            && g.keys.iter().all(|key| match &key.expression {
+                Expr::OutputRef { index, .. } => covered(index.0),
+                e => q
+                    .projection
+                    .iter()
+                    .enumerate()
+                    .any(|(i, p)| covered(i) && &p.expression == e),
+            }));
+    }
+    let [RangeTableEntry::Table(t)] = q.relations.as_slice() else {
+        return Ok(q.relations.is_empty());
+    };
+    let ids = q
+        .projection
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let Expr::Column(ColumnRef::Column(v)) = &p.expression else {
+                return None;
+            };
+            covered(i).then_some(v.catalog_id()?.0)
+        })
+        .collect::<Vec<_>>();
+    Ok(!ids.is_empty() && resolver.grouping_key(t.id, t.only, &ids)?.is_some())
 }
 
 // A complete unique key must be bound by earlier relations. Additional
@@ -43,9 +143,6 @@ fn unique(
     removed.push(id);
     match q.sources.get(id) {
         Some(Source::Table(i)) if i.0 + 1 == *end => {
-            let RangeTableEntry::Table(t) = &q.relations[i.0] else {
-                return Ok(false);
-            };
             let keys = on
                 .iter()
                 .filter_map(|p| {
@@ -60,7 +157,7 @@ fn unique(
                     };
                     if codegen::key_comparison(*operator) != Some(query::Comparison::Eq)
                         || !a.column_type.sql_type.is_signed_integer()
-                        || a.column_type.sql_type != b.column_type.sql_type
+                        || !b.column_type.sql_type.is_signed_integer()
                     {
                         return None;
                     }
@@ -68,11 +165,27 @@ fn unique(
                     if v.relation != *i || other.relation.0 >= i.0 {
                         return None;
                     }
-                    Some(v.catalog_id()?.0)
+                    Some(v.identity)
                 })
                 .collect::<Vec<_>>();
             *end = i.0;
-            Ok(!keys.is_empty() && resolver.grouping_key(t.id, t.only, &keys)?.is_some())
+            if keys.is_empty() {
+                return Ok(false);
+            }
+            match &q.relations[i.0] {
+                RangeTableEntry::Table(t) => {
+                    let ids = keys
+                        .iter()
+                        .filter_map(|k| match k {
+                            ColumnIdentity::Catalog(id) => Some(id.0),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    Ok(!ids.is_empty() && resolver.grouping_key(t.id, t.only, &ids)?.is_some())
+                }
+                RangeTableEntry::Derived { query, .. } => projected_key(resolver, query, &keys),
+                _ => Ok(false),
+            }
         }
         Some(Source::Join {
             left,
@@ -104,7 +217,12 @@ pub(super) fn suffix<'s>(
             suffix(resolver, query, discarded)?;
         }
     }
-    let plain = |e: &RangeTableEntry<'_>| matches!(e,RangeTableEntry::Table(t) if t.sampling.is_none() && t.index_hints.is_none());
+    let plain = |e: &RangeTableEntry<'_>| {
+        plain_table(e)
+            || matches!(e,
+        RangeTableEntry::Derived {query, lateral:false, snapshot:None, joined:false, hybrid_search:false,..}
+            if simple(query))
+    };
     if !(2..=128).contains(&q.relations.len())
         || q.sources.roots.len() != 1
         || q.locks_rows()
@@ -144,10 +262,11 @@ pub(super) fn suffix<'s>(
         q.sources.roots[0] = *left;
         q.sources.nodes.retain(|(id, _)| !removed.contains(id));
         for entry in q.relations.drain(end..) {
-            let RangeTableEntry::Table(table) = entry else {
-                unreachable!()
-            };
-            discarded.push(table);
+            match entry {
+                RangeTableEntry::Table(t) => discarded.push(t),
+                RangeTableEntry::Derived { query, .. } => discard(*query, discarded),
+                _ => unreachable!(),
+            }
         }
     }
     Ok(())
