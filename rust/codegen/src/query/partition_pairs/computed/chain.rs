@@ -36,7 +36,7 @@ fn table<T, I>(mut node: &Node<T, I>) -> Option<&T> {
     probe::scan(node)
 }
 
-fn split<T, I>(mut node: &Node<T, I>) -> Option<(&Node<T, I>, &T)> {
+pub(in super::super) fn split<T, I>(mut node: &Node<T, I>) -> Option<(&Node<T, I>, &T)> {
     while let Node::Filter { input, .. } = node {
         node = input
     }
@@ -55,7 +55,7 @@ fn split<T, I>(mut node: &Node<T, I>) -> Option<(&Node<T, I>, &T)> {
     Some((outer, t))
 }
 
-fn filtered<T, I>(table: T, tests: &[Arc<PhysicalExpr>]) -> Node<T, I> {
+pub(in super::super) fn filtered<T, I>(table: T, tests: &[Arc<PhysicalExpr>]) -> Node<T, I> {
     let n = outer_node(Inner::Table(table));
     if tests.is_empty() {
         n
@@ -79,7 +79,7 @@ fn condition<T, I>(output: JoinOutput, left_nulls: Option<usize>) -> JoinConditi
     }
 }
 
-fn hash<T, I>(
+pub(in super::super) fn hash<T, I>(
     left: Node<T, I>,
     right: Node<T, I>,
     columns: Vec<ColumnDesc>,

@@ -1,0 +1,20 @@
+QUERY PLAN
+Result
+  Replaces: Join on y, empty_src
+  One-Time Filter: false
+a	c
+n	c
+0	NULL
+b	c	d	b
+NULL	0	1	2
+NULL	0	1	7
+NULL	0	14	6
+b	a	d	c
+NULL	NULL	1	0
+NULL	NULL	14	0
+NULL	NULL	15	0
+b	a	d	c
+2	1	1	0
+7	1	1	0
+NULL	NULL	14	0
+NULL	NULL	15	0

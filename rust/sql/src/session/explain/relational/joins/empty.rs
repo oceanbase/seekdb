@@ -38,27 +38,6 @@ fn simple(q: &Query<'_>) -> bool {
             .all(|p| !matches!(p.expression, Expr::Aggregate(_)))
 }
 
-fn rejects(q: &Query<'_>, id: SourceId) -> bool {
-    match q.sources.get(id) {
-        Some(Source::Join {
-            kind: JoinKind::Inner,
-            left,
-            right,
-            conditions,
-            ..
-        }) => {
-            codegen::contradiction(conditions)
-                || rejects(q, *left)
-                || rejects(q, *right)
-        }
-        Some(Source::Table(i)) => {
-            matches!(q.relations.get(i.0),Some(RangeTableEntry::Derived{query:sub,lateral:false,..})
-            if simple(sub) && sub.sources.roots.iter().any(|id| rejects(sub,*id)))
-        }
-        _ => false,
-    }
-}
-
 // A pulled-up query contributes range table entries after the parent's
 // entries. A bounded subquery retains its own name at the join boundary.
 pub(super) fn relations(q: &Query<'_>, names: &mut Vec<String>) -> Option<()> {
@@ -100,10 +79,8 @@ impl Labels {
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
-        let conflict = codegen::contradiction(&q.filter);
         if !simple(q)
-            || !conflict
-                && (q.relations.len() < 2 || !q.sources.roots.iter().any(|id| rejects(q, *id)))
+            || !codegen::contradiction(&q.filter) && !crate::select::empty_filter(q)
         {
             return None;
         }
@@ -130,6 +107,10 @@ impl Labels {
             None
         };
         Some(Self { names, output })
+    }
+
+    pub(super) fn scan(alias: &str, node: &Node) -> Option<Vec<String>> {
+        Self { names: vec![quote(alias.to_owned())], output: None }.render(node)
     }
 
     pub(super) fn branch(tree: &Tree, node: &Node) -> Option<Vec<String>> {

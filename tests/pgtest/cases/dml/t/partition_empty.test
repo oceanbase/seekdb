@@ -1,0 +1,20 @@
+--disable_query_log
+SET enable_partitionwise_join = on;
+CREATE TABLE empty_src (a int, b int) PARTITION BY RANGE(a);
+CREATE TABLE empty_src_lo PARTITION OF empty_src FOR VALUES FROM (0) TO (10);
+CREATE TABLE empty_src_hi PARTITION OF empty_src FOR VALUES FROM (10) TO (20);
+CREATE TABLE empty_keep (c int, d int) PARTITION BY RANGE(d);
+CREATE TABLE empty_keep_lo PARTITION OF empty_keep FOR VALUES FROM (0) TO (10);
+CREATE TABLE empty_keep_hi PARTITION OF empty_keep FOR VALUES FROM (10) TO (20);
+INSERT INTO empty_src VALUES (1,2),(1,7),(3,4),(14,6);
+INSERT INTO empty_keep VALUES (0,1),(1,2),(1,4),(0,14),(0,15);
+ANALYZE empty_src;
+ANALYZE empty_keep;
+EXPLAIN (COSTS OFF) SELECT x.a, y.c FROM (SELECT * FROM empty_src WHERE a=2 AND a=1) x LEFT JOIN empty_keep y ON x.a=y.d;
+SELECT x.a, y.c FROM (SELECT * FROM empty_src WHERE a=2 AND a=1) x LEFT JOIN empty_keep y ON x.a=y.d;
+SELECT x.n, y.c FROM (SELECT count(*) AS n FROM empty_src WHERE a=2 AND a=1) x LEFT JOIN empty_keep y ON x.n=y.d;
+SELECT x.b, y.c, y.d, z.b FROM (SELECT b,a FROM empty_src WHERE a=1 AND a=3) x RIGHT JOIN empty_keep y ON y.d=x.a, empty_src z WHERE z.a=y.d ORDER BY y.d,z.b;
+SELECT x.b,x.a,y.d,y.c FROM (SELECT b,a FROM empty_src WHERE a=1 AND a=3) x FULL JOIN empty_keep y ON y.d=x.a WHERE y.c=0 ORDER BY y.d;
+SELECT x.b,x.a,y.d,y.c FROM (SELECT b,a FROM empty_src WHERE a=1 AND a=1) x FULL JOIN empty_keep y ON y.d=x.a WHERE y.c=0 ORDER BY y.d,x.b;
+DROP TABLE empty_src,empty_keep;
+RESET enable_partitionwise_join;

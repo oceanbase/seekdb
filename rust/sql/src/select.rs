@@ -15,6 +15,7 @@
 mod associate;
 mod geqo;
 mod prune;
+pub(crate) use prune::empty_filter;
 mod self_join;
 mod full;
 mod scalar_source;

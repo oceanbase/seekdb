@@ -3239,6 +3239,10 @@ fn generate_input<'sql, C: PlanCatalog>(
                 let computed = target.is_none() && parents.is_empty() && !startup && window.is_none()
                     && !ordered && !methods.hash && methods.merge && catalog.sort_enabled()
                     && lateral_join::computed::eligible(&spec);
+                let mut empty_side = if methods.partitionwise && methods.hash && target.is_none()
+                    && parents.is_empty() && !startup && window.is_none() && !ordered {
+                    partition_pairs::projected::empty::Request::choose(&node, &spec)
+                } else { None };
                 let mut partitions = if methods.partitionwise && target.is_none() && parents.is_empty() && !startup
                     && methods.hash && window.is_none() && !ordered && !aggregate_lookup && !regroup {
                     partition_pairs::Path::request(&node, &spec)
@@ -3260,6 +3264,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                     .or_else(|| computed.then_some(&mut computed_columns))
                     .or_else(|| range.as_mut().map(|p| &mut p.columns))
                     .or_else(|| aggregate_lookup.then_some(&mut aggregate_columns))
+                    .or_else(|| empty_side.as_mut().map(|p| &mut p.columns))
                     .or_else(|| partitions.as_mut().map(|p| &mut p.columns))
                     .or_else(|| expression_pairs.as_mut().map(|p| &mut p.columns))
                     .or_else(|| expression_chain.as_mut().map(|p| &mut p.columns))
@@ -3291,6 +3296,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 }
                 if !computed_columns.is_empty() && spec.filter.is_empty() {
                     lateral_join::computed::apply(catalog, &mut result.0, &result.1, computed_columns, &spec)?;
+                }
+                if let Some(path) = empty_side {
+                    path.apply(catalog, &mut result.0, &result.1, &mut spec)?;
                 }
                 if let Some(path) = partitions {
                     path.apply(catalog, &mut result.0, &result.1, &mut spec)?;

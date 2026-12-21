@@ -33,6 +33,7 @@ pub(in crate::session::explain) struct Labels {
     using: Vec<String>,
     targets: Vec<String>,
     independent: Option<independent::Terms>,
+    empty_fields: Vec<String>,
 }
 
 fn restriction(access: &Access<'_>, scan: &Node, expr: &scalar::PhysicalExpr) -> Option<String> {
@@ -147,7 +148,7 @@ impl Labels {
         q: &Query<'_>,
     ) -> Option<Self> {
         if let Some(ranges)=driver::ranges(q) {
-            return Some(Self{ ranges, using:vec![],targets:vec![],independent:None });
+            return Some(Self{ ranges, using:vec![],targets:vec![],independent:None,empty_fields:vec![] });
         }
         let child = if q.relations.len() == 1 || q.relations.len() == 2 && q.subqueries.len() == 1 {
             let [query] = q.subqueries.as_slice() else {
@@ -186,6 +187,12 @@ impl Labels {
             // Aggregate sort keys come from the input projection, even
             // when an aggregate target cannot be formatted as a scalar.
             .collect::<Option<_>>().unwrap_or_default();
+        let empty_fields = match q.relations.first()? {
+            RangeTableEntry::Derived { query, .. } if crate::select::empty_filter(query) =>
+                query.projection.iter().map(|p| r.plan_term(None, query, &p.expression, true).ok())
+                    .collect::<Option<_>>().unwrap_or_default(),
+            _ => vec![],
+        };
         let independent = independent::Terms::capture(r, q);
         let using = match q.sources.single_root() {
             Some(query::Source::Join { kind: JoinKind::Full, keys, .. })
@@ -204,8 +211,44 @@ impl Labels {
             ranges,
             targets,
             independent,
+            empty_fields,
         })
     }
+    fn empty_build(&self, access: &Access<'_>, join: &Node) -> Option<Vec<String>> {
+        let Node::Join {
+            outer, inner: Inner::Query(plan),
+            method: JoinMethod::HashPairs { keys, build_left: false, .. }, condition: c
+        } = join else { return None };
+        if self.empty_fields.is_empty() || c.lateral || !c.predicates.is_empty()
+            || !c.on_probes.is_empty() || c.left_nulls.is_some()
+            || !matches!(c.output, JoinOutput::PreserveLeft { .. }) {
+            return None;
+        }
+        let [(l, r)] = keys.as_slice() else { return None };
+        let (empty, rest) = self.ranges.split_first()?;
+        let build = empty::Labels::scan(&empty.alias, &plan.root)?;
+        let b = self.empty_fields.get(r.0)?;
+        let Node::Append { children } = outer.as_ref() else { return None };
+        let (probe, a) = match rest {
+            [range] => leaf(access, range, 0, outer, l.0)?,
+            [right, tail] => {
+                let sources = [tail, right].map(|t| Range { schema: t.schema.clone(), alias: t.alias.clone() });
+                let mut lines = vec!["Append".into()];
+                for (i, branch) in children.iter().enumerate() {
+                    child(&mut lines, subtree(access, &sources, i + 1, branch)?);
+                }
+                (lines, prefix_key(access, &sources, 0, children.first()?, l.0)?)
+            }
+            _ => return None,
+        };
+        let mut lines = vec!["Hash Left Join".into(), format!("  Hash Cond: ({a} = {b})")];
+        child(&mut lines, probe);
+        let mut hash = vec!["Hash".into()];
+        child(&mut hash, build);
+        child(&mut lines, hash);
+        Some(lines)
+    }
+
     pub(in crate::session::explain) fn render(
         self,
         access: &Access<'_>,
@@ -283,6 +326,7 @@ impl Labels {
                 .independent
                 .as_ref()
                 .and_then(|terms| terms.render(access, &self.ranges, join))
+                .or_else(|| self.empty_build(access, join))
                 .or_else(|| full_chain::render(access, &self.ranges, &self.using, i + first, join))
                 .or_else(|| subtree(access, &self.ranges, i + first, join))?;
             if first == 0 {

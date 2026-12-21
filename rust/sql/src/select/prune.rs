@@ -452,13 +452,18 @@ fn forward_alias<'s>(
     Ok(())
 }
 
-pub(super) fn empty_filter(q: &Query<'_>) -> bool {
+pub(crate) fn empty_filter(q: &Query<'_>) -> bool {
     let bounded = matches!(q.relations.as_slice(),[RangeTableEntry::Derived {
         query:child, lateral:false, snapshot:None, hybrid_search:false, ..
     }] if child.limit.is_some() && child.common_tables.is_empty());
     // A restriction on the preserved input can empty the join. A
     // contradiction on the nullable side only produces null extensions.
     fn rejects(q: &Query<'_>, id: SourceId) -> bool {
+        if let Some(Source::Table(i)) = q.sources.get(id) {
+            return matches!(q.relations.get(i.0), Some(RangeTableEntry::Derived {
+                query: child, lateral: false, snapshot: None, hybrid_search: false, ..
+            }) if child.relations.iter().all(plain_table) && empty_filter(child));
+        }
         let Some(Source::Join { kind, left, right, conditions, .. }) = q.sources.get(id) else {
             return false;
         };
