@@ -155,16 +155,6 @@ pub enum Candidate {
     Sql(std::sync::Arc<SqlFunction>),
 }
 
-impl Candidate {
-    /// Builtin categories are used for scoring after exact composite OID matching.
-    pub fn category_type(&self, i: usize) -> Oid {
-        match self {
-            Self::Builtin(p) => p.argument_type(i),
-            Self::Sql(p) => p.args[i].builtin().unwrap_or(Oid::RECORD),
-        }
-    }
-}
-
 impl From<Routine> for Function {
     fn from(routine: Routine) -> Self {
         Self::Procedure(routine.into())

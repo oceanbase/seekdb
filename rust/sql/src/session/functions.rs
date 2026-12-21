@@ -163,10 +163,17 @@ impl<'a> Calls<'a> {
         if depth >= MAX_DEPTH {
             return Err(Diagnostic::error(SqlState::STATEMENT_TOO_COMPLEX, "stack depth limit exceeded").into());
         }
+        struct Frame<'a>(&'a std::cell::Cell<usize>);
+
+        impl Drop for Frame<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() - 1);
+            }
+        }
+
         self.session.block_depth.set(depth + 1);
-        let result = stacker::maybe_grow(RESERVE, STACK_SIZE, run);
-        self.session.block_depth.set(depth);
-        result
+        let _frame = Frame(&self.session.block_depth);
+        stacker::maybe_grow(RESERVE, STACK_SIZE, run)
     }
 
     pub(super) fn new(session: &'a Session, access: &'a Access<'a>) -> Self {
