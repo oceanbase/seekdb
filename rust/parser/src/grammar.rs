@@ -2141,6 +2141,10 @@ peg::parser! {
                 sets:(grouping_set(level) ++ ("," _)) ")" _ {
                 Node::new(Kind::GroupBy, vec![Node::new(Kind::GroupingSets, sets)])
             }
+            / enabled(mode.postgres) kw("group") kw("by") "(" _ ")" _ {
+                let empty = Node::new(Kind::SortList, vec![]);
+                Node::new(Kind::GroupBy, vec![Node::new(Kind::GroupingSets, vec![empty])])
+            }
             / kw("group") kw("by") keys:((value:expr(level)
                 direction:(kw("asc") { Kind::Asc } / kw("desc") { Kind::Desc })? {
                     let mut children=vec![value];children.extend(direction.map(|kind| Node::new(kind,vec![])));

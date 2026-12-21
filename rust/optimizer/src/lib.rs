@@ -168,6 +168,15 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         if let ([Predicate::Exists { .. }], [child]) =
             (query.filter.as_slice(), query.subqueries.as_mut_slice())
         {
+            // An ordinary nonempty GROUP BY produces at least one group
+            // exactly when its input is nonempty. Empty grouping sets,
+            // HAVING and row offsets can change that answer.
+            if child.having.is_empty() && child.limit.is_none() && simple_exists_projection(child)
+                && child.grouping.as_ref().is_some_and(|g| !g.rollup && g.sets.is_empty()
+                    && !g.keys.is_empty() && g.keys.iter().all(|k| matches!(k.expression, Expr::Column(_))))
+            {
+                child.grouping = None;
+            }
             // EXISTS stops at its first match. A positive literal or
             // LIMIT NULL cannot change that match. Leave OFFSET, dynamic
             // bounds and LIMIT 0 to the original execution path.
