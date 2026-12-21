@@ -1,0 +1,38 @@
+QUERY PLAN
+Nested Loop
+  ->  Hash Left Join
+        Hash Cond: (x.n = y.k)
+        ->  Seq Scan on coords x
+        ->  Hash
+              ->  Seq Scan on coords y
+  ->  Append
+        ->  Result
+              One-Time Filter: (x.n = x.k)
+        ->  Result
+              One-Time Filter: (x.n = (x.k + y.n))
+QUERY PLAN
+Nested Loop Left Join
+  ->  Seq Scan on coords x
+  ->  Materialize
+        ->  Nested Loop Left Join
+              Join Filter: (y.k = 1)
+              ->  Seq Scan on coords y
+              ->  Nested Loop
+                    ->  Seq Scan on coords z
+                    ->  Append
+                          ->  Result
+                                One-Time Filter: (z.n = z.k)
+                          ->  Result
+                                One-Time Filter: (z.n = (y.k + z.k))
+QUERY PLAN
+Nested Loop
+  Join Filter: (x.k = (coords.n + x.k))
+  ->  Seq Scan on coords x
+  ->  Nested Loop
+        ->  Seq Scan on coords y
+        ->  Materialize
+              ->  Append
+                    ->  Seq Scan on coords
+                          Filter: (k < x.k)
+                    ->  Seq Scan on coords coords_1
+                          Filter: (k < x.k)

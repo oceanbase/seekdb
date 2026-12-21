@@ -1,0 +1,18 @@
+--disable_query_log
+create temp table coords(k bigint, n bigint);
+insert into coords values (1,1),(1,2),(null,null);
+vacuum coords;
+explain (costs off)
+select * from coords x left join coords y on x.n=y.k,
+ lateral (select x.k as a union all select x.k+y.n) s
+ where x.n=s.a;
+explain (costs off)
+select * from coords x left join coords y on true left join
+ (coords z join lateral(select z.k as a union all select y.k+z.k) s on z.n=s.a)
+ on y.k=1;
+set join_collapse_limit=1;
+explain (costs off)
+select * from coords x join (coords y cross join lateral
+ (select n as a from coords where k<x.k union all select n from coords where k<x.k) s)
+ on x.k=s.a+x.k;
+reset join_collapse_limit;
