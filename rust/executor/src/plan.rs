@@ -312,6 +312,8 @@ pub enum InnerReuse {
     /// A filtered scalar result depends on both the comparison value
     /// and the parameter of the underlying scan.
     MemoizePair { slots: [InputSlot; 2] },
+    /// Complete outer dependencies of a projected lateral scan.
+    MemoizeBinary { first: InputSlot, second: Option<InputSlot> },
     Materialize,
     /// Every join predicate references only the inner table. Prefilter
     /// the buffer and retain the predicates for an unbuffered fallback.

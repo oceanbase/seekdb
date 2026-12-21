@@ -1154,6 +1154,7 @@ fn join_tree<C: PlanCatalog>(
         let forwarded = if lateral && parents.is_empty() && prefix >= 2 && catalog.memoize_enabled()
             && method.is_none() && probe.is_none() && index_probe.is_none() && !empty {
             memoize::forwarded(&root, &inner.source, width, &slots[prefix - 1])
+                .or_else(|| if rescan { memoize::limited(&inner.source, width) } else { None })
         } else { None };
         let reusable = (rescan || covered_driver) && !lateral && left_nulls.is_none() && !anti && !first_row
             && method.is_none() && probe.is_none() && index_probe.is_none() && parents.is_empty()

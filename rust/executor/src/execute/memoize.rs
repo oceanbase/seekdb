@@ -20,9 +20,37 @@ use std::{collections::HashMap, rc::Rc};
 
 type Batch<'m> = (Vec<Vec<ScalarValue>>, Reservation<'m>);
 
+#[derive(PartialEq, Eq, Hash)]
+enum Key {
+    Null,
+    Integer(i64),
+    // Retain the stored representation too. Replaying a projected value
+    // must preserve its physical size and compression metadata.
+    Text(std::sync::Arc<[u8]>, Option<usize>, bool),
+}
+
+impl Key {
+    fn read(value: &ScalarValue) -> Result<Self, Error> {
+        if value.is_null() {
+            Ok(Self::Null)
+        } else if let Ok(Some(n)) = value.as_i64() {
+            Ok(Self::Integer(n))
+        } else {
+            Ok(Self::Text(value.clone().into_bytes()?, value.stored_size(), value.is_pglz()))
+        }
+    }
+
+    fn payload(&self) -> usize {
+        match self {
+            Self::Text(bytes, ..) => bytes.len() + 2 * std::mem::size_of::<usize>(),
+            _ => 0,
+        }
+    }
+}
+
 pub(super) struct Cache<'m> {
     strategy: InnerReuse,
-    entries: HashMap<[Option<i64>; 2], Rc<Batch<'m>>>,
+    entries: HashMap<[Key; 2], Rc<Batch<'m>>>,
     remaining: usize,
 }
 
@@ -42,10 +70,12 @@ impl<'m> Cache<'m> {
         outer: &[ScalarValue],
         run: impl FnOnce() -> Result<Batch<'m>, E>,
     ) -> Result<Rows<'m>, E> {
-        let read = |slot: scalar::InputSlot| outer.get(slot.0).ok_or(Error::MissingInput)?
-            .as_i64().map_err(Error::from);
+        let read = |slot: scalar::InputSlot| Key::read(outer.get(slot.0).ok_or(Error::MissingInput)?);
         let key = match self.strategy {
-            InnerReuse::Memoize { slot, .. } => [read(slot)?, None],
+            InnerReuse::Memoize { slot, .. } => [read(slot)?, Key::Null],
+            InnerReuse::MemoizeBinary { first, second } => [
+                read(first)?, second.map(read).transpose()?.unwrap_or(Key::Null)
+            ],
             InnerReuse::MemoizePair { slots: [a, b] } => [read(a)?, read(b)?],
             _ => return run().map(Rows::consume),
         };
@@ -56,6 +86,7 @@ impl<'m> Cache<'m> {
         // A large result or a full cache can always fall back to a scan.
         let overhead = std::mem::size_of::<Batch>()
             + std::mem::size_of_val(&key)
+            + key[0].payload() + key[1].payload()
             + 3 * std::mem::size_of::<usize>();
         let bytes = values
             .iter()

@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Cost a parameterized CTE scan only when its complete dependency set
-//! consists of one signed integer from the immediately preceding table.
+//! Prove complete parameter sets before reusing lateral scan results.
 use super::*;
 use query::{ColumnRef, Expr};
 
@@ -190,4 +189,54 @@ pub(super) fn constant_append<T, I>(input: &executor::plan::Inner<T, I>) -> bool
             _ => false,
         })
     })
+}
+
+/// A bounded projection over a plain scan can depend on its caller only
+/// through the forwarded outer slots. Exclude computed expressions and
+/// restricted scans, which could have other parameters or side effects.
+pub(super) fn limited<T, I>(
+    inner: &executor::plan::Inner<T, I>,
+    width: usize,
+) -> Option<executor::plan::InnerReuse> {
+    use executor::plan::{
+        Inner, InnerReuse, PhysicalNode as Node, PrimaryKeySelection, PrimaryScan, Projection,
+        ProjectionItem, ScanAccess,
+    };
+    let Inner::Query(plan) = inner else {
+        return None;
+    };
+    let Node::Limit { input, count: 1, .. } = &plan.root else {
+        return None;
+    };
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = input.as_ref() else {
+        return None;
+    };
+    let Node::BindOuter { input } = input.as_ref() else {
+        return None;
+    };
+    if !matches!(
+        &**input,
+        Node::Scan {
+            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+            ..
+        }
+    ) || items.len() != plan.output.columns().len() {
+        return None;
+    }
+    let mut keys = [None; 2];
+    for (item, column) in items.iter().zip(plan.output.columns()) {
+        let ProjectionItem::Forward(slot) = item else { return None };
+        if slot.0 >= width || keys.contains(&Some(*slot)) {
+            continue;
+        }
+        let ty = &column.sql_type;
+        if !ty.is_signed_integer() && ty.builtin() != Some(sql_types::Oid::TEXT) {
+            return None;
+        }
+        *keys.iter_mut().find(|key| key.is_none())? = Some(*slot);
+    }
+    Some(InnerReuse::MemoizeBinary { first: keys[0]?, second: keys[1] })
 }
