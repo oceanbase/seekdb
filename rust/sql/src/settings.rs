@@ -121,10 +121,11 @@ impl SqlMode {
 pub(crate) struct CollapseLimits {
     pub from: usize,
     pub join: usize,
+    pub geqo_threshold: Option<usize>,
 }
 
 impl Default for CollapseLimits {
-    fn default() -> Self { Self { from: 8, join: 8 } }
+    fn default() -> Self { Self { from: 8, join: 8, geqo_threshold: Some(12) } }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

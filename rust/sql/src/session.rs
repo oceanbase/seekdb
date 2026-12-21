@@ -498,6 +498,7 @@ impl Session {
         };
         settings.collapse.from = limit(Key::FromCollapseLimit);
         settings.collapse.join = limit(Key::JoinCollapseLimit);
+        settings.collapse.geqo_threshold = self.settings.boolean(Key::Geqo).then(|| limit(Key::GeqoThreshold));
         settings.joins = codegen::JoinMethods {
             nested_loop: self.settings.boolean(Key::EnableNestloop),
             hash: self.settings.boolean(Key::EnableHashjoin),

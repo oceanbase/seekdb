@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod associate;
+mod geqo;
 mod prune;
 mod self_join;
 mod full;
@@ -1070,6 +1071,12 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
         }
     }
     associate::post_filter(&mut bound);
+    if let Some(threshold) = collapse.geqo_threshold.filter(|_| !has_write_target) {
+        geqo::reorder(resolver, &mut bound, threshold, collapse.join)?;
+        for child in &mut bound.subqueries {
+            geqo::reorder(resolver, child, threshold, collapse.join)?;
+        }
+    }
     full::validate(&bound)?;
     observe(&bound)?;
     presence::guard(&mut bound, &tables);

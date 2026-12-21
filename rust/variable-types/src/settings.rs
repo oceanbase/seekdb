@@ -135,6 +135,8 @@ settings! {
     EnableSort => enable_sort: SessionDefault, Bool(true), "enable explicit sort steps";
     ExtraFloatDigits => extra_float_digits: SessionDefault, Signed(1), "adjust the number of digits displayed for floating-point values";
     FromCollapseLimit => from_collapse_limit: SessionDefault, Integer(8) { min: 1, max: i32::MAX as u64, bytes: false }, "Sets the FROM-list size beyond which subqueries are not collapsed.";
+    Geqo => geqo: SessionDefault, Bool(true), "Enables genetic query optimization.";
+    GeqoThreshold => geqo_threshold: SessionDefault, Integer(12) { min: 2, max: i32::MAX as u64, bytes: false }, "Sets the threshold of FROM items beyond which GEQO is used.";
     IntegerDatetimes => integer_datetimes: ReadOnly, Bool(true), "integer date and time storage", report = true;
     IntervalStyle => intervalstyle: SessionDefault, Text(Cow::Borrowed("postgres")), "interval display format", report = true;
     Ipv6 => ipv6: Restart, Bool(false), "listen on IPv6 only";
