@@ -276,6 +276,7 @@ pub(super) enum Terms {
     ProbeChainJoin(joins::probe_chain::Labels),
     NullableAnyJoin(joins::nullable_any::Labels),
     DerivedSetJoin(joins::derived_set::Labels),
+    LateralFunction(joins::series_filter::Lateral),
     SeriesFilterJoin(joins::series_filter::Labels),
     FilteredProbeJoin(joins::filtered_probe::Labels),
     FixedExistsJoin(joins::fixed_exists::Labels),
@@ -359,6 +360,9 @@ impl Terms {
         verbose: bool,
     ) -> Option<Self> {
         if verbose {
+            if let Some(labels) = joins::series_filter::Lateral::capture(resolver, q) {
+                return Some(Self::LateralFunction(labels));
+            }
             if let Some(labels)=joins::factored::Labels::capture(resolver,q) {
                 return Some(Self::Factored(labels));
             }
@@ -1018,6 +1022,7 @@ impl Terms {
             Self::ProbeChainJoin(labels) => return labels.render(access, node),
             Self::NullableAnyJoin(labels) => return labels.render(access, node),
             Self::DerivedSetJoin(labels) => return labels.render(access, node),
+            Self::LateralFunction(labels) => return labels.render(access, node),
             Self::SeriesFilterJoin(labels) => return labels.render(access, node),
             Self::FilteredProbeJoin(labels) => return labels.render(access, node),
             Self::FixedExistsJoin(labels) => return labels.render(access, node),

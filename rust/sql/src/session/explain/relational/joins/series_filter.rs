@@ -103,3 +103,151 @@ impl Labels {
         ))
     }
 }
+
+/// A parameterized set-returning function evaluated for each row
+/// of a projected base scan. Resolve argument slots through that projection.
+pub(in crate::session::explain) struct Lateral {
+    relation: Range,
+    projection: Vec<String>,
+    filters: Vec<String>,
+    output: Vec<String>,
+    function: String,
+    field: String,
+    call: String,
+}
+
+impl Lateral {
+    pub(in super::super) fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let [RangeTableEntry::Derived { query: child, .. }, RangeTableEntry::Generator {
+            argument:
+                call @ Expr::Call {
+                    function: Function::Procedure(proc),
+                    ..
+                },
+            alias,
+            columns,
+            ordinality: false,
+            ..
+        }] = q.relations.as_slice()
+        else {
+            return None;
+        };
+        let [base] = child.relations.as_slice() else {
+            return None;
+        };
+        let [field] = columns.as_slice() else {
+            return None;
+        };
+        if !q.filter.is_empty()
+            || q.grouping.is_some()
+            || !q.order.is_empty()
+            || q.options.distinct
+            || child.grouping.is_some()
+            || child.options.distinct
+            || child.limit.is_some()
+            || !child.order.is_empty()
+            || !child
+                .projection
+                .iter()
+                .all(|t| matches!(t.expression, Expr::Column(ColumnRef::Column(_))))
+        {
+            return None;
+        }
+        let projection = child
+            .projection
+            .iter()
+            .map(|t| r.plan_term(None, child, &t.expression, true).ok())
+            .collect::<Option<Vec<_>>>()?;
+        let filters = child
+            .filter
+            .iter()
+            .map(|p| {
+                r.plan_term(None, child, &Expr::Predicate(Box::new(p.clone())), true)
+                    .ok()
+            })
+            .collect::<Option<_>>()?;
+        let alias = quote(String::from_utf8(alias.to_vec()).ok()?);
+        let field = format!(
+            "{}.{}",
+            alias,
+            quote(String::from_utf8(field.clone()).ok()?)
+        );
+        let labels = [projection, vec![field.clone()]];
+        let output = q
+            .projection
+            .iter()
+            .map(|t| r.input_plan_term(q, &labels, &t.expression).ok())
+            .collect::<Option<_>>()?;
+        let call = r.input_plan_term(q, &labels, call).ok()?;
+        let function = r.qualified_function_label(proc.oid).ok()?;
+        let function = if alias == r.function_label(proc.oid).ok()? {
+            function
+        } else {
+            format!("{function} {alias}")
+        };
+        let [projection, _] = labels;
+        Some(Self {
+            relation: Range::new(base)?,
+            projection,
+            filters,
+            output,
+            function,
+            field,
+            call,
+        })
+    }
+
+    pub(in super::super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let (outer, inner, c) = singleton::nested(project(node))?;
+        let Node::FunctionScan {
+            function,
+            input: None,
+            ordinality: false,
+            ..
+        } = project(inner)
+        else {
+            return None;
+        };
+        // Direct generator arguments read previous scan slots without
+        // needing a correlated subquery frame.
+        let mut reads_outer = false;
+        function.visit_inputs(&mut |_| reads_outer = true);
+        if !reads_outer
+            || !matches!(c.output, JoinOutput::Matches)
+            || !matches!(c.reuse, InnerReuse::Scan)
+            || !c.predicates.is_empty()
+            || !c.on_probes.is_empty()
+        {
+            return None;
+        }
+        let mut scan = project(outer);
+        if !self.filters.is_empty() {
+            let Node::Filter { input, predicates } = scan else {
+                return None;
+            };
+            if predicates.len() != self.filters.len() {
+                return None;
+            }
+            scan = input;
+        }
+        let mut left = vec![
+            self.relation.path(access, scan, true)?,
+            format!("  Output: {}", self.projection.join(", ")),
+        ];
+        if let [filter] = self.filters.as_slice() {
+            left.push(format!("  Filter: {filter}"))
+        } else if !self.filters.is_empty() {
+            left.push(format!("  Filter: ({})", self.filters.join(" AND ")))
+        }
+        Some(scope::join(
+            "Nested Loop",
+            Some(format!("  Output: {}", self.output.join(", "))),
+            left,
+            vec![
+                format!("Function Scan on {}", self.function),
+                format!("  Output: {}", self.field),
+                format!("  Function Call: {}", self.call),
+            ],
+        ))
+    }
+}
