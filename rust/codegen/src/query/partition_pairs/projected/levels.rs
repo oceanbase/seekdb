@@ -1,0 +1,300 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Descend through partition levels only as far as the equality keys
+//! permit. Each input of a local hash join can itself be an append.
+use super::*;
+use query::{ColumnIdentity, Var};
+use sql_types::Oid;
+
+fn field(expr: &Expr) -> Option<&Var> {
+    let e = match expr {
+        Expr::Call {
+            function: query::Function::Cast,
+            operands,
+            ..
+        } if expr.sql_type()?.oid() == Oid::TEXT => {
+            let [arg] = operands.as_ref() else {
+                return None;
+            };
+            if !matches!(arg.sql_type()?.oid(), Oid::VARCHAR | Oid::TEXT) {
+                return None;
+            }
+            arg
+        }
+        _ => expr,
+    };
+    let Expr::Column(ColumnRef::Column(v)) = e else {
+        return None;
+    };
+    Some(v)
+}
+
+pub(super) fn equality(p: &Predicate) -> Option<[&Var; 2]> {
+    let Predicate::Compare {
+        left,
+        right,
+        operator,
+        ..
+    } = p
+    else {
+        return None;
+    };
+    if access::key_comparison(*operator) != Some(query::Comparison::Eq) {
+        return None;
+    }
+    let (a, b) = (left.sql_type()?, right.sql_type()?);
+    if !(a.is_signed_integer() && a == b)
+        && ![a, b].iter().all(|t| {
+            matches!(t.oid(), Oid::VARCHAR | Oid::TEXT)
+                && t.text_collation() == Some(charset::TextCollation::C)
+        })
+    {
+        return None;
+    }
+    let (a, b) = (field(left)?, field(right)?);
+    match (a.relation.0, b.relation.0) {
+        (0, 1) => Some([a, b]),
+        (1, 0) => Some([b, a]),
+        _ => None,
+    }
+}
+
+pub(in super::super::super) struct Request {
+    projected: Option<[Input; 2]>,
+    routes: Vec<[u64; 2]>,
+    keys: Vec<[u64; 2]>,
+    local: [Vec<Predicate>; 2],
+    kind: JoinKind,
+    pub(in super::super::super) columns: Vec<ColumnDesc>,
+}
+
+impl Request {
+    pub(in super::super::super) fn choose(
+        node: &LogicalPlan<'_>,
+        spec: &ProjectionSpec<'_>,
+    ) -> Option<Self> {
+        let LogicalPlan::Join {
+            left,
+            right,
+            kind,
+            conditions,
+            on_probes,
+            lock: None,
+        } = node
+        else {
+            return None;
+        };
+        if !on_probes.is_empty()
+            || !matches!(
+                kind,
+                JoinKind::Inner | JoinKind::Left | JoinKind::Right | JoinKind::Full
+            )
+            || spec.projection.iter().any(|t| whole_row(&t.expression))
+        {
+            return None;
+        }
+        let projected = if plain_scan(left) == Some(0) && plain_scan(right) == Some(1) {
+            None
+        } else if *kind == JoinKind::Full && spec.filter.is_empty() {
+            Some([columns(left)?, columns(right)?])
+        } else {
+            return None;
+        };
+        let mut local = [vec![], vec![]];
+        let mut routes = vec![];
+        let mut keys = vec![];
+        let mut seen = Vec::<(u64, Var)>::new();
+        for (above, tests) in [(false, conditions), (true, &spec.filter)] {
+            for p in tests {
+                if let Some(side) = product::local_filter(p) {
+                    if *kind != JoinKind::Inner
+                        && !matches!(
+                            (kind, side, above),
+                            (JoinKind::Left, 0, true)
+                                | (JoinKind::Right, 1, true)
+                                | (JoinKind::Left, 1, false)
+                                | (JoinKind::Right, 0, false)
+                        )
+                    {
+                        return None;
+                    }
+                    local.get_mut(side)?.push(p.clone());
+                    continue;
+                }
+                if above && *kind != JoinKind::Inner {
+                    return None;
+                }
+                let [l, r] = equality(p)?;
+                let id = |i: usize, v: &Var| match (&projected, v.identity) {
+                    (None, ColumnIdentity::Catalog(c)) => Some(c.0),
+                    (Some(inputs), ColumnIdentity::Output(s)) => {
+                        inputs[i].fields.get(s.0).copied().flatten()
+                    }
+                    _ => None,
+                };
+                let pair = [id(0, l)?, id(1, r)?];
+                routes.push(pair);
+                if *kind == JoinKind::Inner && l.column_type.sql_type.is_signed_integer() {
+                    if let Some((_, prior)) = seen.iter().find(|(k, _)| *k == pair[0]) {
+                        let mut restriction = p.clone();
+                        restriction.substitute_columns(&mut |v, _| {
+                            (v.relation.0 == 0)
+                                .then(|| Expr::Column(ColumnRef::Column(prior.clone())))
+                        });
+                        local[1].push(restriction);
+                        continue;
+                    }
+                    seen.push((pair[0], r.clone()));
+                }
+                keys.push(pair);
+            }
+        }
+        keys.first()?;
+        Some(Self {
+            projected,
+            routes,
+            keys,
+            local,
+            kind: *kind,
+            columns: vec![],
+        })
+    }
+
+    pub(in super::super::super) fn apply<C: PlanCatalog>(
+        self,
+        catalog: &C,
+        root: &mut Node<C::Table, C::Index>,
+        slots: &[Vec<u64>],
+        layout: &[ColumnDesc],
+        spec: &mut ProjectionSpec<'_>,
+    ) -> Result<bool, C::Error> {
+        let [l, r] = slots else { return Ok(false) };
+        let (x, y) = (l.len(), r.len());
+        let field = |i: usize, id: u64| match &self.projected {
+            Some(inputs) => inputs[i].fields.iter().position(|f| *f == Some(id)),
+            None => slots[i].iter().position(|v| *v == id),
+        };
+        let Some(keys) = self
+            .keys
+            .iter()
+            .map(|[a, b]| Some((InputSlot(field(0, *a)?), InputSlot(field(1, *b)?))))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(false);
+        };
+        let mut scans = None;
+        let mut filters = [vec![], vec![]];
+        let (tables, tests, columns) = if let Some(inputs) = &self.projected {
+            let Node::Join {
+                outer,
+                inner: Inner::Query(inner),
+                condition,
+                ..
+            } = root
+            else {
+                return Ok(false);
+            };
+            if condition.lateral
+                || !condition.on_probes.is_empty()
+                || x != inputs[0].layout.len()
+                || y != inputs[1].layout.len()
+            {
+                return Ok(false);
+            }
+            let (Some(a), Some(b)) = (
+                Scan::read(outer, keys[0].0 .0),
+                Scan::read(&inner.root, keys[0].1 .0),
+            ) else {
+                return Ok(false);
+            };
+            let tables = [a.table, b.table];
+            scans = Some([a, b]);
+            (
+                tables,
+                inputs.each_ref().map(|t| t.filters.as_slice()),
+                inputs[1].layout.clone(),
+            )
+        } else {
+            let Some((mut outer, right)) = computed::chain::split(root) else {
+                return Ok(false);
+            };
+            while let Node::Filter { input, .. } = outer {
+                outer = input;
+            }
+            let Some(left) = probe::scan(outer) else {
+                return Ok(false);
+            };
+            if layout.len() != x + y {
+                return Ok(false);
+            }
+            for i in 0..2 {
+                let mut spaces = vec![&[][..]; 2];
+                spaces[i] = slots[i].as_slice();
+                let mut lower = Lowering::join(spaces);
+                for test in &self.local[i] {
+                    filters[i].push(lower.predicate(test)?);
+                }
+            }
+            (
+                [left, right],
+                self.local.each_ref().map(Vec::as_slice),
+                layout[x..].to_vec(),
+            )
+        };
+        let groups = catalog.join_subtrees(tables, &self.routes, tests)?;
+        if groups.is_empty() {
+            return Ok(false);
+        }
+        let branch = |side: usize, leaves: Vec<(C::Table, f32)>| -> Result<_, C::Error> {
+            let mut count = 0.;
+            let mut children = vec![];
+            for (table, n) in leaves {
+                count += Path::filtered_rows(catalog, &table, tests[side], n)?;
+                children.push(match &scans {
+                    Some(inputs) => inputs[side].branch(table),
+                    None => computed::chain::filtered(table, &filters[side]),
+                });
+            }
+            let node = if children.len() == 1 {
+                children.pop().unwrap()
+            } else {
+                Node::Append { children }
+            };
+            Ok((node, count))
+        };
+        let mut children = Vec::new();
+        for [a, b] in groups {
+            let (outer, n) = branch(0, a)?;
+            let (inner, m) = branch(1, b)?;
+            children.push(computed::chain::keyed_hash(
+                outer,
+                inner,
+                columns.clone(),
+                x,
+                keys.clone(),
+                n < m,
+                self.kind,
+            ));
+        }
+        *root = Node::Append { children };
+        spec.filter.clear();
+        if self.kind == JoinKind::Inner {
+            for pair in self.routes {
+                dedup_keys(spec, &[pair]);
+            }
+        }
+        Ok(true)
+    }
+}

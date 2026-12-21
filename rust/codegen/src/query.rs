@@ -219,6 +219,8 @@ pub trait PlanCatalog {
     /// Corresponding leaf scans with matching key types and bounds.
     fn expression_partitions(&self, _tables: [&Self::Table; 2], _expressions: &[[&query::Expr; 2]])
         -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> { Ok(Vec::new()) }
+    fn join_subtrees(&self, _tables: [&Self::Table; 2], _keys: &[[u64; 2]],
+        _filters: [&[query::Predicate]; 2]) -> Result<Vec<[Vec<(Self::Table, f32)>; 2]>, Self::Error> { Ok(Vec::new()) }
     fn aligned_partitions(&self, _tables: [&Self::Table; 2], _columns: [u64; 2],
         _keys: std::ops::RangeInclusive<i64>)
         -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> { Ok(Vec::new()) }
@@ -3247,6 +3249,11 @@ fn generate_input<'sql, C: PlanCatalog>(
                     && methods.hash && window.is_none() && !ordered && !aggregate_lookup && !regroup {
                     partition_pairs::Path::request(&node, &spec)
                 } else { None };
+                let mut levels = if methods.partitionwise && target.is_none() && parents.is_empty()
+                    && !startup && methods.hash && window.is_none() && !ordered && !aggregate_lookup
+                    && !regroup && empty_side.is_none() {
+                    partition_pairs::projected::levels::Request::choose(&node, &spec)
+                } else { None };
                 let mut expression_pairs = if partitions.is_none() && methods.partitionwise && methods.hash
                     && target.is_none() && parents.is_empty() && !startup && window.is_none() && !ordered {
                     partition_pairs::computed::Request::choose(&node, &spec)
@@ -3266,6 +3273,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                     .or_else(|| aggregate_lookup.then_some(&mut aggregate_columns))
                     .or_else(|| empty_side.as_mut().map(|p| &mut p.columns))
                     .or_else(|| partitions.as_mut().map(|p| &mut p.columns))
+                    .or_else(|| levels.as_mut().map(|p| &mut p.columns))
                     .or_else(|| expression_pairs.as_mut().map(|p| &mut p.columns))
                     .or_else(|| expression_chain.as_mut().map(|p| &mut p.columns))
                     .or_else(|| group_join.as_mut().map(|p| &mut p.columns))
@@ -3299,6 +3307,13 @@ fn generate_input<'sql, C: PlanCatalog>(
                 }
                 if let Some(path) = empty_side {
                     path.apply(catalog, &mut result.0, &result.1, &mut spec)?;
+                }
+                if let Some(mut path) = levels {
+                    let columns = std::mem::take(&mut path.columns);
+                    let layout = partitions.as_ref().map(|p| &p.columns).unwrap_or(&columns);
+                    if path.apply(catalog, &mut result.0, &result.1, layout, &mut spec)? {
+                        partitions = None;
+                    }
                 }
                 if let Some(path) = partitions {
                     path.apply(catalog, &mut result.0, &result.1, &mut spec)?;

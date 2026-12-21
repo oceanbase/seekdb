@@ -88,8 +88,20 @@ pub(in super::super) fn hash<T, I>(
     build_left: bool,
     kind: JoinKind,
 ) -> Node<T, I> {
+    keyed_hash(left,right,columns,width,vec![keys],build_left,kind)
+}
+
+pub(in super::super) fn keyed_hash<T, I>(
+    left: Node<T, I>,
+    right: Node<T, I>,
+    columns: Vec<ColumnDesc>,
+    width: usize,
+    keys: Vec<(InputSlot, InputSlot)>,
+    build_left: bool,
+    kind: JoinKind,
+) -> Node<T, I> {
     let n = columns.len();
-    let output = if kind == JoinKind::Left {
+    let output = if matches!(kind, JoinKind::Left | JoinKind::Full) {
         JoinOutput::PreserveLeft { null_width: n }
     } else {
         JoinOutput::Matches
@@ -100,9 +112,9 @@ pub(in super::super) fn hash<T, I>(
             root: right,
             output: RowLayout::new(columns),
         })),
-        condition: condition(output, (kind == JoinKind::Right).then_some(width)),
+        condition: condition(output, matches!(kind, JoinKind::Right | JoinKind::Full).then_some(width)),
         method: JoinMethod::HashPairs {
-            keys: vec![keys],
+            keys,
             widths: (width, n),
             build_left,
         },

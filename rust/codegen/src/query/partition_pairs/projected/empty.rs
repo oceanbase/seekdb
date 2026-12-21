@@ -20,8 +20,7 @@ use computed::chain::{filtered, hash, split};
 
 pub(in super::super::super) struct Request {
     empty: Input,
-    field: InputSlot,
-    key: u64,
+    keys: Vec<(InputSlot, u64)>,
     tail: Option<u64>,
     filters: Vec<Predicate>,
     pub(in super::super::super) columns: Vec<ColumnDesc>,
@@ -59,20 +58,22 @@ impl Request {
         if !on_probes.is_empty() || plain_scan(right) != Some(1) {
             return None;
         }
-        let [test] = conditions.as_slice() else {
-            return None;
-        };
-        let (a, key) = access::join_equality(test, RelationIndex(1))?;
-        let query::ColumnIdentity::Output(field) = a.identity else {
-            return None;
-        };
         let empty = columns(left)?;
-        if !a.column_type.sql_type.is_signed_integer()
-            || !super::super::super::contradiction(&empty.filters)
-        {
+        if !super::super::super::contradiction(&empty.filters) {
             return None;
         }
-        empty.fields.get(field.0).copied().flatten()?;
+        let keys = conditions
+            .iter()
+            .map(|p| {
+                let [a, b] = levels::equality(p)?;
+                let query::ColumnIdentity::Output(field) = a.identity else {
+                    return None;
+                };
+                empty.fields.get(field.0).copied().flatten()?;
+                Some((InputSlot(field.0), b.catalog_id()?.0))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let key = keys.first()?.1;
         let (tail, filters) = if tail {
             let [link] = spec.filter.as_slice() else {
                 return None;
@@ -94,8 +95,7 @@ impl Request {
         };
         Some(Self {
             empty,
-            field: InputSlot(field.0),
-            key,
+            keys,
             tail,
             filters,
             columns: vec![],
@@ -118,7 +118,12 @@ impl Request {
         {
             return Ok(());
         }
-        let Some(k) = b.iter().position(|v| *v == self.key) else {
+        let Some(keys) = self
+            .keys
+            .iter()
+            .map(|(a, key)| Some((*a, b.iter().position(|v| v == key)?)))
+            .collect::<Option<Vec<_>>>()
+        else {
             return Ok(());
         };
         let (pair, third) = match (self.tail, tail) {
@@ -137,12 +142,12 @@ impl Request {
         let Some((outer, table)) = split(pair) else {
             return Ok(());
         };
-        let Some(scan) = Scan::read(outer, self.field.0) else {
+        let Some(scan) = Scan::read(outer, keys[0].0 .0) else {
             return Ok(());
         };
         let span = i64::MIN..=i64::MAX;
         let (children, z) = if let Some((third, key, z, j)) = third {
-            let pairs = catalog.aligned_partitions([third, table], [key, self.key], span)?;
+            let pairs = catalog.aligned_partitions([third, table], [key, self.keys[0].1], span)?;
             let children = pairs
                 .into_iter()
                 .map(|[(l, n), (r, m)]| {
@@ -151,7 +156,7 @@ impl Request {
                         outer_node(Inner::Table(r)),
                         self.columns[x..x + y].to_vec(),
                         z,
-                        (InputSlot(j), InputSlot(k)),
+                        (InputSlot(j), InputSlot(keys[0].1)),
                         n < m,
                         JoinKind::Inner,
                     )
@@ -184,12 +189,14 @@ impl Request {
                 sql_types::Oid::BOOL.sql_type(),
             )],
         };
-        let joined = hash(
+        let joined = computed::chain::keyed_hash(
             Node::Append { children },
             empty,
             self.empty.layout,
             z + y,
-            (InputSlot(z + k), self.field),
+            keys.into_iter()
+                .map(|(a, k)| (InputSlot(z + k), a))
+                .collect(),
             false,
             JoinKind::Left,
         );

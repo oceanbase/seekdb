@@ -20,6 +20,7 @@ use scalar::PhysicalExpr;
 use std::sync::Arc;
 
 mod chain;
+pub(in super::super) mod levels;
 pub(in super::super) mod empty;
 pub(in super::super) mod multi;
 

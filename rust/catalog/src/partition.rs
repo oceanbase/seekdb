@@ -18,6 +18,7 @@ use super::*;
 mod attributes;
 mod conflict;
 mod tree;
+mod join;
 pub(crate) use tree::Dispatch;
 mod keys;
 mod record;

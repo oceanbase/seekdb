@@ -30,7 +30,7 @@ enum Target {
 
 impl PartitionMap {
     // An incomplete proof must keep every child, including DEFAULT.
-    fn scan_range(&self, codec: &row_store::RowCodec, equal: &[(&query::Expr, Datum)])
+    pub(super) fn scan_range(&self, codec: &row_store::RowCodec, equal: &[(&query::Expr, Datum)])
         -> Result<std::ops::Range<usize>>
     {
         let mut key = Vec::new();

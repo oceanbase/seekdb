@@ -193,6 +193,11 @@ impl Resolver<'_, '_> {
         Ok(selected)
     }
 
+    pub fn join_subtrees(self, tables: [&Relation; 2], keys: &[[usize; 2]],
+        filters: [&[(&query::Expr, Datum)]; 2]) -> Result<Vec<[Vec<usize>; 2]>> {
+        self.reader.join_subtrees(tables, keys, filters)
+    }
+
     pub fn partition_key(self, oid: Oid) -> Result<Option<String>> {
         let Some(table) = self.reader.get::<Partitioned>(oid)? else {
             return Ok(None);

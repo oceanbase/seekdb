@@ -18,6 +18,7 @@ use super::*;
 use scalar::PhysicalExprKind as Kind;
 mod chain;
 mod full_chain;
+mod levels;
 mod external;
 mod driver;
 mod merge;
@@ -224,10 +225,10 @@ impl Labels {
             || !matches!(c.output, JoinOutput::PreserveLeft { .. }) {
             return None;
         }
-        let [(l, r)] = keys.as_slice() else { return None };
+        let (l, _) = keys.first()?;
         let (empty, rest) = self.ranges.split_first()?;
         let build = empty::Labels::scan(&empty.alias, &plan.root)?;
-        let b = self.empty_fields.get(r.0)?;
+
         let Node::Append { children } = outer.as_ref() else { return None };
         let (probe, a) = match rest {
             [range] => leaf(access, range, 0, outer, l.0)?,
@@ -241,7 +242,19 @@ impl Labels {
             }
             _ => return None,
         };
-        let mut lines = vec!["Hash Left Join".into(), format!("  Hash Cond: ({a} = {b})")];
+        let mut tests = vec![];
+        for (l,r) in keys {
+            let x = if let [range] = rest {
+                let label = leaf(access, range, 0, outer, l.0)?.1;
+                levels::key(access, outer, l.0, label)?
+            } else if keys.len()==1 { a.clone() } else { return None };
+            let label = self.empty_fields.get(r.0)?;
+            let y = if plan.output.columns().get(r.0)?.sql_type.oid()==sql_types::Oid::VARCHAR {
+                format!("({label})::text")
+            } else { label.clone() };
+            tests.push(format!("({x} = {y})"));
+        }
+        let mut lines = vec!["Hash Left Join".into(), format!("  Hash Cond: {}",conjunction(&tests))];
         child(&mut lines, probe);
         let mut hash = vec!["Hash".into()];
         child(&mut hash, build);
@@ -321,12 +334,14 @@ impl Labels {
             _ => return None,
         };
         let mut append = vec!["Append".to_string()];
+        let mut numbers = [1,1];
         for (i, join) in children.iter().enumerate() {
             let lines = self
                 .independent
                 .as_ref()
                 .and_then(|terms| terms.render(access, &self.ranges, join))
                 .or_else(|| self.empty_build(access, join))
+                .or_else(|| (first == 1).then(|| levels::render(access,&self.ranges,join,&mut numbers)).flatten())
                 .or_else(|| full_chain::render(access, &self.ranges, &self.using, i + first, join))
                 .or_else(|| subtree(access, &self.ranges, i + first, join))?;
             if first == 0 {

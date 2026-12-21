@@ -186,6 +186,8 @@ pub(crate) trait ReadCatalog {
         -> error::Result<(Option<f32>, Option<Self::Index>)> { Ok((None, None)) }
     fn expression_partitions(&self, _tables: [&Self::Table; 2], _expressions: &[[&query::Expr; 2]])
         -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
+    fn join_subtrees(&self, _tables: [&Self::Table; 2], _keys: &[[u64; 2]],
+        _filters: [&[query::Predicate]; 2]) -> error::Result<Vec<[Vec<(Self::Table, f32)>; 2]>> { Ok(Vec::new()) }
     fn aligned_partitions(&self, _tables: [&Self::Table; 2], _columns: [u64; 2],
         _keys: std::ops::RangeInclusive<i64>)
         -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
@@ -1373,6 +1375,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     fn expression_partitions(&self, tables: [&Self::Table; 2], expressions: &[[&query::Expr; 2]])
         -> error::Result<Vec<[(Self::Table, f32); 2]>> {
         self.catalog.expression_partitions(tables, expressions)
+    }
+    fn join_subtrees(&self, tables: [&Self::Table; 2], keys: &[[u64; 2]],
+        filters: [&[query::Predicate]; 2]) -> error::Result<Vec<[Vec<(Self::Table, f32)>; 2]>> {
+        self.catalog.join_subtrees(tables, keys, filters)
     }
     fn aligned_partitions(&self, tables: [&Self::Table; 2], columns: [u64; 2],
         keys: std::ops::RangeInclusive<i64>)

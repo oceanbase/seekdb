@@ -1048,6 +1048,30 @@ impl ReadCatalog for &Access<'_> {
         Ok((distinct, None))
     }
 
+    fn join_subtrees(&self, tables: [&BindingId; 2], keys: &[[u64; 2]],
+        filters: [&[query::Predicate]; 2]) -> error::Result<Vec<[Vec<(BindingId, f32)>; 2]>> {
+        for t in tables {
+            if t.is_virtual() || self.binding(t)?.selected.is_some() {
+                return Ok(vec![]);
+            }
+        }
+        let inputs = [self.resolve(tables[0])?, self.resolve(tables[1])?];
+        if inputs.iter().any(|t| !t.is_partitioned() || t.has_row_security()
+            || t.codec().has_virtual_columns() || t.leaves().len() < 2) {
+            return Ok(vec![]);
+        }
+        let slot = |side: usize, id| inputs[side].codec().columns().iter().position(|c| c.id == id);
+        let Some(keys) = keys.iter().map(|[a,b]| Some([slot(0,*a)?,slot(1,*b)?]))
+            .collect::<Option<Vec<_>>>() else { return Ok(vec![]) };
+        let terms = filters.map(|tests| partition_equalities(tests, &[]));
+        let groups = self.resolver()?.join_subtrees(inputs.each_ref(), &keys,
+            terms.each_ref().map(Vec::as_slice))?;
+        if groups.is_empty() { return Ok(vec![]) }
+        let scans = [self.leaf_scans(tables[0])?,self.leaf_scans(tables[1])?];
+        Ok(groups.into_iter().map(|pair| std::array::from_fn(|i|
+            pair[i].iter().map(|&j| scans[i][j]).collect())).collect())
+    }
+
     fn aligned_partitions(&self, tables: [&BindingId; 2], columns: [u64; 2],
         keys: std::ops::RangeInclusive<i64>)
         -> error::Result<Vec<[(BindingId, f32); 2]>> {
