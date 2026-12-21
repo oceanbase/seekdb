@@ -1297,6 +1297,10 @@ peg::parser! {
                 Tail::Normalized(negated.is_some(),form,end)
             }
             / enabled(mode.postgres) kw("overlaps") right:predicate(level) { Tail::Overlaps(right) }
+            / enabled(mode.postgres) start:position!() negated:(keyword("notnull") {true} / keyword("isnull") {false})
+                end:position!() _ {?
+                    Ok(Tail::Is(negated, Node::new(Kind::Null, vec![]).expression(start, end)?))
+                }
             / kw("is") negated:kw("not")? test:null_literal() { Tail::Is(negated.is_some(), test) }
         rule predicate_tail(level: usize) -> Tail
             = enabled(mode.postgres) pos:position!() negated:kw("not")?
@@ -4708,7 +4712,8 @@ peg::parser! {
                 Ok(Node::new(Kind::AlterTable, vec![Node::relation(name)?, Node::list(Kind::AlterTableActions, actions),
                     Node::optional(present), Node::list(Kind::Hints, vec![])]))
             }
-            / keyword("alter") hints:hint_slot() kw("table") present:if_exists()? only:(enabled(mode.postgres) kw("only"))? name:relation_name() actions:(first:(alter_partition() / alter_action())? rest:("," _ value:alter_action() { value })* {
+            / keyword("alter") hints:hint_slot() kw("table") present:if_exists()? only:(enabled(mode.postgres) kw("only"))? name:relation_name()
+              (enabled(mode.postgres && only.is_none()) "*" _)? actions:(first:(alter_partition() / alter_action())? rest:("," _ value:alter_action() { value })* {
                 let mut actions=vec![];actions.extend(first);actions.extend(rest);actions
             }) enabled(!mode.postgres || !actions.is_empty()) {?
                 Ok(Node::new(Kind::AlterTable,vec![Node::relation(name)?,Node::list(Kind::AlterTableActions,actions.into_iter().filter(|value| value.kind!=Kind::Missing).collect()),Node::optional(present),Node::list(Kind::Hints,hints.unwrap_or_default())]).value(only.is_some().into()))
