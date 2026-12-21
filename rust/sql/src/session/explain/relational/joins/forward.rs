@@ -22,6 +22,7 @@ struct Value {
     scan: Range,
     expression: String,
     subplan: Option<String>,
+    nested: Option<Box<Value>>,
 }
 enum Branch {
     Scan(Range),
@@ -56,10 +57,32 @@ fn bound(n: &Node) -> Option<&Node> {
 }
 impl Value {
     fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
-        let [base] = q.relations.as_slice() else {
+        let [target] = q.projection.as_slice() else {
             return None;
         };
-        let [target] = q.projection.as_slice() else {
+        if let [base, RangeTableEntry::Derived {
+            query: child,
+            lateral: false,
+            ..
+        }] = q.relations.as_slice()
+        {
+            if !matches!(target.expression, Expr::Coalesce { .. })
+                || !matches!(q.sources.single_root()?,
+                Source::Join{kind:JoinKind::Left,conditions,..} if matches!(conditions.as_slice(),[Predicate::Truth(Expr::Boolean(true))]))
+            {
+                return None;
+            }
+            let inner = Self::capture(r, child)?;
+            let names = [vec![], vec![format!("({})", inner.expression)]];
+            let expression = r.input_plan_term(q, &names, &target.expression).ok()?;
+            return Some(Self {
+                scan: Range::new(base)?,
+                expression,
+                subplan: None,
+                nested: Some(Box::new(inner)),
+            });
+        }
+        let [base] = q.relations.as_slice() else {
             return None;
         };
         let scan = Range::new(base)?;
@@ -73,6 +96,7 @@ impl Value {
                 scan,
                 expression: format!("NULL::{}", r.format_type(return_type.oid(), None).ok()?),
                 subplan: None,
+                nested: None,
             }),
             Expr::Subquery {
                 index,
@@ -93,6 +117,7 @@ impl Value {
                     scan,
                     expression: "(SubPlan expr_1)".into(),
                     subplan: Some(text),
+                    nested: None,
                 })
             }
             _ => None,
@@ -112,8 +137,20 @@ impl Value {
             }
             base = outer;
         }
-        let path = self.scan.path(access, base, true)?;
-        let mut scan = if reuse == InnerReuse::Empty {
+        let mut scan = if let Some(value) = &self.nested {
+            let (outer, inner, c) = singleton::nested(base)?;
+            if !matches!(c.output, JoinOutput::PreserveLeft { .. })
+                || c.left_nulls.is_some()
+                || !c.predicates.iter().all(|p| parameterized::always_true(p))
+            {
+                return None;
+            }
+            let mut lines = output("Nested Loop Left Join", &self.expression);
+            child(&mut lines, parameterized::scan(&self.scan, access, outer)?);
+            child(&mut lines, value.render(access, inner, c.reuse)?);
+            lines
+        } else if reuse == InnerReuse::Empty {
+            self.scan.path(access, base, true)?;
             let mut lines = output("Result", &self.expression);
             lines.push(format!(
                 "  Replaces: Scan on {}",
@@ -122,7 +159,7 @@ impl Value {
             lines.push("  One-Time Filter: false".into());
             lines
         } else {
-            output(&path, &self.expression)
+            output(&self.scan.path(access, base, true)?, &self.expression)
         };
         if let Some(expr) = &self.subplan {
             subplan(&mut scan, 1, output("Result", expr))
@@ -366,6 +403,154 @@ impl Labels {
                 );
                 Some(lines)
             }
+        }
+    }
+}
+
+/// A FULL USING alias projects a merged key above the hash join. Its
+/// consumers see the coalesce, while the join still compares raw keys.
+pub(in crate::session::explain) struct Using {
+    left: Value,
+    right: Range,
+    field: String,
+    reader: Range,
+    lateral: bool,
+}
+
+impl Using {
+    pub(in super::super) fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let [RangeTableEntry::Derived {
+            query: joined,
+            joined: true,
+            ..
+        }, tail @ ..] = q.relations.as_slice()
+        else {
+            return None;
+        };
+        let Source::Join {
+            kind: JoinKind::Full,
+            keys,
+            conditions,
+            ..
+        } = joined.sources.single_root()?
+        else {
+            return None;
+        };
+        let [key] = keys.as_slice() else { return None };
+        if conditions.len() != 1 || joined.projection.len() != 1 || q.projection.len() != 1 {
+            return None;
+        }
+        let [RangeTableEntry::Derived { query: left, .. }, right] = joined.relations.as_slice()
+        else {
+            return None;
+        };
+        let left = Value::capture(r, left)?;
+        let right = Range::new(right)?;
+        let field = format!(
+            "{}.{}",
+            quote(right.alias.clone()),
+            quote(String::from_utf8(key.name.clone()).ok()?)
+        );
+        let (sub, lateral) = match (tail, q.subqueries.as_slice()) {
+            (
+                [RangeTableEntry::Derived {
+                    query,
+                    lateral: true,
+                    ..
+                }],
+                [],
+            ) => (query.as_ref(), true),
+            ([], [probe]) => (probe, false),
+            _ => return None,
+        };
+        if !matches!(sub.projection.as_slice(),[p] if matches!(&p.expression,Expr::OuterColumn{levels:1,value:ColumnRef::Column(v)} if v.relation.0==0))
+        {
+            return None;
+        }
+        let [reader] = sub.relations.as_slice() else {
+            return None;
+        };
+        Some(Self {
+            left,
+            right,
+            field,
+            reader: Range::new(reader)?,
+            lateral,
+        })
+    }
+
+    pub(in super::super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let (input, sub) = if self.lateral {
+            let (outer, inner, c) = singleton::nested(node)?;
+            if !c.lateral || c.reuse != InnerReuse::Scan || !c.predicates.is_empty() {
+                return None;
+            }
+            (outer, inner)
+        } else {
+            let Node::ScalarApply { outer, probes } = node else {
+                return None;
+            };
+            let [probe] = probes.as_slice() else {
+                return None;
+            };
+            (outer.as_ref(), &probe.input)
+        };
+        let (join, items) = singleton::items(input)?;
+        if !matches!(items,[ProjectionItem::Compute{expr,..}] if matches!(expr.kind(),scalar::PhysicalExprKind::FirstNonNull{inputs,..} if inputs.len()==2))
+        {
+            return None;
+        }
+        let Node::Join {
+            outer,
+            inner: Inner::Table(table),
+            method:
+                JoinMethod::HashPairs {
+                    keys,
+                    build_left,
+                    ..
+                },
+            condition,
+        } = join
+        else {
+            return None;
+        };
+        if keys.len() != 1
+            || condition.left_nulls.is_none()
+            || !matches!(condition.output, JoinOutput::PreserveLeft { .. })
+        {
+            return None;
+        }
+        let x = format!("({})", self.left.expression);
+        let y = &self.field;
+        let id = 1 + usize::from(self.left.subplan.is_some());
+        let key = format!("COALESCE({x}, {y})");
+        let fields = if self.lateral {
+            format!("{x}, {y}")
+        } else {
+            format!("(SubPlan expr_{id})")
+        };
+        let mut hash = output("Hash Full Join", &fields);
+        let lhs = self.left.render(access, outer, InnerReuse::Scan)?;
+        let rhs = output(&self.right.scan(access, table, true)?, y);
+        let (probe, build_input, a, b) = if *build_left {
+            (rhs, lhs, y, &x)
+        } else {
+            (lhs, rhs, &x, y)
+        };
+        hash.push(format!("  Hash Cond: ({a} = {b})"));
+        child(&mut hash, probe);
+        let mut build = output("Hash", b);
+        child(&mut build, build_input);
+        child(&mut hash, build);
+        let scan = output(&self.reader.path(access, bound(sub)?, true)?, &key);
+        if self.lateral {
+            let mut lines = output("Nested Loop", &format!("({key})"));
+            child(&mut lines, hash);
+            child(&mut lines, scan);
+            Some(lines)
+        } else {
+            subplan(&mut hash, id, scan);
+            Some(hash)
         }
     }
 }

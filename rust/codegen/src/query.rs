@@ -677,6 +677,24 @@ fn join_tree<C: PlanCatalog>(
                 _ => None,
             }
         }
+        (LogicalPlan::Inline { input, lateral: false, .. },
+         [(LogicalPlan::Scan { table: right, .. }, query::JoinKind::Full, _, probes)])
+            if base == 0 && parents.is_empty() && probes.is_empty() && !first_row && catalog.join_methods().hash => {
+            // Scalar probes add columns, not rows. An unfiltered projected
+            // scan retains its base estimate even when the key is computed.
+            if let LogicalPlan::Project { input, columns, .. } = &**input {
+                match &**input {
+                    LogicalPlan::ScalarApply { outer, .. } if columns.iter().all(|t|
+                        !t.expression.contains_set_returning_call()) => match &**outer {
+                        LogicalPlan::Scan { table: left, .. } =>
+                            catalog.estimated_rows(left)?.zip(catalog.estimated_rows(right)?)
+                                .map(|(a,b)| a < b),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            } else { None }
+        }
         (LogicalPlan::Scan { table: left, .. },
          [(LogicalPlan::Scan { table: right, .. }, query::JoinKind::Full, _, _)])
             if base == 0 && catalog.join_methods().hash => {
@@ -1142,9 +1160,12 @@ fn join_tree<C: PlanCatalog>(
             let keys = conditions.iter().filter_map(|p| {
                 let (var, id) = access::join_equality(p, relation)?;
                 if var.column_type.sql_type.builtin() != Some(sql_types::Oid::INT4) { return None; }
-                let key = var.catalog_id()?.0;
                 if var.relation.0 != base { return None; }
-                let left = InputSlot(slots[base].iter().position(|n| *n == key)?);
+                let left = InputSlot(match var.identity {
+                    query::ColumnIdentity::Catalog(id) => slots[base].iter().position(|n| *n == id.0)?,
+                    query::ColumnIdentity::Output(i) if i.0 < slots[base].len() => i.0,
+                    _ => return None,
+                });
                 let right = InputSlot(inner.slots.iter().position(|n| *n == id)?);
                 Some((left, right))
             }).collect::<Vec<_>>();

@@ -1,0 +1,84 @@
+QUERY PLAN
+Nested Loop
+  Output: (COALESCE(((SubPlan expr_1)), b.v))
+  ->  Hash Full Join
+        Output: ((SubPlan expr_1)), b.v
+        Hash Cond: (b.v = ((SubPlan expr_1)))
+        ->  Seq Scan on pg_temp.other b
+              Output: b.v
+        ->  Hash
+              Output: ((SubPlan expr_1))
+              ->  Seq Scan on pg_temp.original a
+                    Output: (SubPlan expr_1)
+                    SubPlan expr_1
+                      ->  Result
+                            Output: a.k
+  ->  Seq Scan on pg_temp.gate
+        Output: COALESCE(((SubPlan expr_1)), b.v)
+v
+11
+22
+33
+33
+NULL
+NULL
+QUERY PLAN
+Hash Full Join
+  Output: (SubPlan expr_2)
+  Hash Cond: (b.v = ((SubPlan expr_1)))
+  ->  Seq Scan on pg_temp.other b
+        Output: b.v
+  ->  Hash
+        Output: ((SubPlan expr_1))
+        ->  Seq Scan on pg_temp.original a
+              Output: (SubPlan expr_1)
+              SubPlan expr_1
+                ->  Result
+                      Output: a.k
+  SubPlan expr_2
+    ->  Seq Scan on pg_temp.gate
+          Output: COALESCE(((SubPlan expr_1)), b.v)
+v
+11
+22
+33
+33
+NULL
+NULL
+QUERY PLAN
+Nested Loop
+  Output: ((COALESCE(((SubPlan expr_1)), 9)))
+  ->  Nested Loop Left Join
+        Output: (COALESCE(((SubPlan expr_1)), 9))
+        ->  Seq Scan on pg_temp.gate d
+              Output: d.slot
+        ->  Nested Loop Left Join
+              Output: COALESCE(((SubPlan expr_1)), 9)
+              ->  Seq Scan on pg_temp.other b
+                    Output: b.k
+              ->  Materialize
+                    Output: ((SubPlan expr_1))
+                    ->  Seq Scan on pg_temp.original a
+                          Output: (SubPlan expr_1)
+                          SubPlan expr_1
+                            ->  Result
+                                  Output: a.k
+  ->  Memoize
+        Output: ((COALESCE(((SubPlan expr_1)), 9)))
+        Cache Key: (COALESCE(((SubPlan expr_1)), 9))
+        Cache Mode: binary
+        ->  Seq Scan on pg_temp.gate
+              Output: (COALESCE(((SubPlan expr_1)), 9))
+copy
+9
+9
+9
+9
+11
+11
+11
+11
+22
+22
+22
+22
