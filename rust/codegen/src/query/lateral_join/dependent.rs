@@ -338,3 +338,110 @@ pub(super) fn regroup<T, I>(
     };
     Some(())
 }
+
+/// A lateral scan that projects only the driver key is independent of
+/// the middle relation. Build it once per driver and preserve unmatched
+/// rows of the middle input inside that same parameter scope.
+pub(in super::super) fn inject<T, I>(
+    root: &mut Node<T, I>,
+    slots: &[Vec<u64>],
+    mut columns: Vec<sql_types::ColumnDesc>,
+) -> Option<()> {
+    let [a, b, c] = slots else { return None };
+    if b.len() != columns.len() || c.len() != 1 {
+        return None;
+    }
+    let Node::Join {
+        outer,
+        inner: Inner::Query(probe),
+        condition,
+        method: JoinMethod::NestedLoop { probe: None },
+    } = &*root
+    else {
+        return None;
+    };
+    let Node::Join {
+        outer: driver,
+        inner: Inner::Table(_),
+        condition: cross,
+        method: JoinMethod::NestedLoop { probe: None },
+    } = outer.as_ref()
+    else {
+        return None;
+    };
+    if !matches!(**driver, Node::Scan { .. })
+        || cross.lateral
+        || !cross.predicates.is_empty()
+        || cross.left_nulls.is_some()
+        || cross.parent_width != 0
+        || !cross.on_probes.is_empty()
+        || !matches!(cross.output, JoinOutput::Matches)
+        || !matches!(cross.reuse, InnerReuse::Scan | InnerReuse::Materialize)
+        || !condition.lateral
+        || condition.reuse != InnerReuse::Scan
+        || !matches!(condition.output, JoinOutput::PreserveLeft { null_width: 1 })
+    {
+        return None;
+    }
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = &probe.root
+    else {
+        return None;
+    };
+    if !matches!(items.as_slice(),[Item::Forward(f)] if f.0<a.len())
+        || !matches!(&**input,Node::BindOuter{input} if matches!(**input,Node::Scan{..}))
+    {
+        return None;
+    }
+    let (key, inner) = equality(condition, a.len() + b.len())?;
+    if key.0 < a.len() || key.0 >= a.len() + b.len() || inner.0 != 0 {
+        return None;
+    }
+    let check = remap(&condition.predicates[0], &|i| i.checked_sub(a.len()))?;
+    let mut col = probe.output.columns().first()?.clone();
+    col.nullable = true;
+    columns.push(col);
+    let Node::Join {
+        outer,
+        inner: probe,
+        mut condition,
+        method,
+    } = std::mem::replace(root, Node::OneRow)
+    else {
+        unreachable!()
+    };
+    let Node::Join {
+        outer: driver,
+        inner: side,
+        condition: mut cross,
+        ..
+    } = *outer
+    else {
+        unreachable!()
+    };
+    condition.lateral = false;
+    condition.predicates = vec![check];
+    let branch = Node::Join {
+        outer: Box::new(super::super::outer_node(side)),
+        inner: probe,
+        method: JoinMethod::Hash {
+            outer: vec![InputSlot(key.0 - a.len())],
+            inner,
+        },
+        condition,
+    };
+    cross.lateral = true;
+    cross.reuse = InnerReuse::Scan;
+    *root = Node::Join {
+        outer: driver,
+        inner: Inner::Query(Box::new(PhysicalPlan {
+            root: branch,
+            output: RowLayout::new(columns),
+        })),
+        method,
+        condition: cross,
+    };
+    Some(())
+}

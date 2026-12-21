@@ -267,6 +267,7 @@ pub(super) enum Terms {
     Disjunction(joins::disjunction::Labels),
     ProjectedHash(joins::projected::Labels),
     SharedAppend(joins::append::shared::Labels),
+    DriverScan(joins::injected::Labels),
     JoinAliases(joins::aliases::Labels),
     NestedOuter(joins::nested::Labels),
     OuterValues(joins::singleton::OuterValues),
@@ -387,6 +388,9 @@ impl Terms {
         }
         if let Some(labels) = joins::extension::Labels::capture(resolver, q, verbose) {
             return Some(Self::Extension(labels));
+        }
+        if let Some(labels)=joins::injected::Labels::capture(resolver,q,verbose) {
+            return Some(Self::DriverScan(labels));
         }
         if let Some(labels) = joins::empty::Labels::capture(resolver, q, verbose) {
             return Some(Self::EmptyJoin(labels));
@@ -1036,6 +1040,7 @@ impl Terms {
             Self::Disjunction(labels) => return labels.render(access, root),
             Self::ProjectedHash(labels) => return labels.render(access, node),
             Self::SharedAppend(labels) => return labels.render(access, root),
+            Self::DriverScan(labels) => return labels.render(access, node),
             Self::JoinAliases(labels) => return labels.render(access, root),
             Self::NestedOuter(labels) => return labels.render(access, node),
             Self::EmptyJoin(labels) => return labels.render(node),

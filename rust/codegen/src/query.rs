@@ -749,6 +749,10 @@ fn join_tree<C: PlanCatalog>(
         }
         _ => false,
     };
+    let inject = base==0 && parents.is_empty() && filters.is_empty() && !first_row && catalog.join_methods().hash
+        && matches!(inputs.as_slice(),[(LogicalPlan::Inline{lateral:true,..},query::JoinKind::Left,..),
+            (LogicalPlan::Scan{lock:None,..},query::JoinKind::Inner,..)]);
+    let mut middle_columns=Vec::new();
     let binary = base == 0 && inputs.len() == 1;
     for (right, kind, mut conditions, mut on_probes) in inputs.into_iter().rev() {
         let anti = kind == query::JoinKind::Anti;
@@ -865,6 +869,9 @@ fn join_tree<C: PlanCatalog>(
             }
             input(right, &restrictions, &slots, parents, catalog, parameters)?
         };
+        if inject && slots.len()==1 {
+            inner.append_columns(&mut middle_columns)?;
+        }
         // Test right-only restrictions after the lateral projection (and
         // its LIMIT/OFFSET), before copying results into the join buffer.
         // A nullable right side must still be tested after null extension.
@@ -1195,6 +1202,23 @@ fn join_tree<C: PlanCatalog>(
                 method = retained_group::choose(catalog, &mut inner.source, group_fields.as_deref(), pair)?;
             }
         }
+        // A projected scan reused below a lateral consumer has no
+        // useful ordering. Build the independent right relation once.
+        if repeated && prefix==1 && base==0 && kind==query::JoinKind::Left && methods.hash
+            && !lateral && method.is_none() && probes.is_empty() && parents.is_empty()
+            && conditions.len()==1 && matches!(&inner.source,Inner::Query(p)
+                if matches!(&p.root,PhysicalNode::Projection{input,..}
+                    if matches!(**input, PhysicalNode::Scan{..}|PhysicalNode::ScalarApply{..}))) {
+            if let Some((probe,key))=reduce::subtree_key(&conditions,slots[0].len(),&mut lowering){
+                // Keep the scalar-subquery projection on the probe side.
+                // Its per-row subplans have a higher startup cost.
+                let build_left=matches!(&inner.source,Inner::Query(p)
+                    if matches!(&p.root,PhysicalNode::Projection{input,..}
+                        if matches!(**input, PhysicalNode::ScalarApply{..})));
+                method=Some(JoinMethod::HashPairs{keys:vec![(probe,key)],build_left,
+                    widths:(slots[0].len(),slots[1].len())});
+            }
+        }
         // A projected outer parameter over OneRow has exactly one
         // tuple per call. Build on that side of a parameterized hash
         // join, including when unmatched rows from both sides survive.
@@ -1495,6 +1519,9 @@ fn join_tree<C: PlanCatalog>(
         if anti {
             slots.truncate(prefix);
         }
+    }
+    if inject {
+        lateral_join::inject(&mut root, &slots, middle_columns);
     }
     if let Some(request) = movable {
         request.apply(catalog, &mut root, &slots)?;
@@ -2675,6 +2702,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                         lateral_join::projected::reduce(catalog, &mut root, &slots)?;
                     }
                 }
+                lateral_join::scan_equality(&mut root,&slots);
                 lateral_join::function_filter(&mut root, &slots, &mut spec.filter);
                 values_join::filter_probe(&mut root, &slots, &mut spec.filter)?;
                 multiplicity::compact(catalog,&mut root,&slots,&mut spec)?;

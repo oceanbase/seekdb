@@ -29,7 +29,7 @@ pub(super) mod value_probe;
 pub(super) mod seek;
 mod nested;
 mod dependent;
-pub(super) use dependent::repeated;
+pub(super) use dependent::{inject,repeated};
 pub(super) mod projected;
 mod array;
 
@@ -709,5 +709,81 @@ pub(super) fn group_forward<T, I>(
         }
     }
     **input = std::mem::replace(outer.as_mut(), Node::OneRow);
+    Some(())
+}
+
+/// Move a strict join test below a lateral projection of direct columns.
+/// Retain the left join so an empty or nonmatching scan nulls every output,
+/// including expressions that only use fields of the preserved input.
+pub(super) fn scan_equality<T, I>(node: &mut Node<T, I>, slots: &[Vec<u64>]) -> Option<()> {
+    let [first, second] = slots else { return None };
+    let width = first.len();
+    let Node::Join {
+        outer,
+        inner: Inner::Query(plan),
+        condition,
+        method: JoinMethod::NestedLoop { probe: None },
+    } = node
+    else {
+        return None;
+    };
+    if !condition.lateral
+        || condition.reuse != InnerReuse::Scan
+        || !matches!(**outer, Node::Scan { .. })
+        || !matches!(condition.output,JoinOutput::PreserveLeft{null_width} if null_width==second.len())
+    {
+        return None;
+    }
+    let (_, key) = equality(condition, width)?;
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = &mut plan.root
+    else {
+        return None;
+    };
+    let Node::BindOuter { input: scan } = &**input else {
+        return None;
+    };
+    fn safe_value(expr: &PhysicalExpr) -> bool {
+        use sql_types::postgres::builtins::procedure::{
+            INT4_FROM_INT2, INT8_FROM_INT2, INT8_FROM_INT4,
+        };
+        match expr.kind() {
+            Kind::Input(_) | Kind::Constant(_) => true,
+            Kind::Call {
+                function,
+                arguments,
+                volatility: Volatility::Immutable,
+                ..
+            } if matches!(
+                function.oid(),
+                INT8_FROM_INT2 | INT8_FROM_INT4 | INT4_FROM_INT2
+            ) =>
+            {
+                matches!(arguments.as_ref(),[n] if matches!(n.kind(),Kind::Constant(_)))
+            }
+            _ => false,
+        }
+    }
+    if !matches!(**scan,Node::Scan{..}) || !matches!(items.get(key.0),Some(Item::Forward(s)) if s.0>=width) ||
+        !items.iter().all(|field|match field{
+            Item::Forward(_)|Item::Constant(_)=>true,
+            Item::Compute{expr,..}=>matches!(expr.kind(),Kind::FirstNonNull{inputs,..} if inputs.iter().all(|e|safe_value(e))),
+        }) {return None}
+    let check = remap(&condition.predicates[0], &|i| {
+        if i < width {
+            return Some(i);
+        }
+        let Item::Forward(slot) = items.get(i - width)? else {
+            return None;
+        };
+        Some(slot.0)
+    })?;
+    **input = Node::Filter {
+        input: Box::new(std::mem::replace(input.as_mut(), Node::OneRow)),
+        predicates: vec![check],
+    };
+    condition.predicates.clear();
     Some(())
 }

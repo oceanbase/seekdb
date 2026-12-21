@@ -1,0 +1,43 @@
+QUERY PLAN
+Sort
+  Sort Key: a.i, a.j, x.i, x.j, (a.i)
+  ->  Nested Loop
+        ->  Seq Scan on ab a
+        ->  Hash Left Join
+              Hash Cond: (x.j = (a.i))
+              ->  Seq Scan on ab x
+              ->  Hash
+                    ->  Seq Scan on copies c
+count	count
+45	25
+QUERY PLAN
+Nested Loop Left Join
+  Output: a.i, a.j, b.i, b.j, (COALESCE(a.j, '17'::bigint))
+  ->  Seq Scan on pg_temp.ab a
+        Output: a.i, a.j
+  ->  Seq Scan on pg_temp.ab b
+        Output: b.i, b.j, COALESCE(a.j, '17'::bigint)
+        Filter: (a.j = b.i)
+i	j	i	j	k
+1	2	2	1	2
+1	2	2	4	2
+2	1	1	2	1
+2	1	1	NULL	1
+2	4	4	5	4
+4	5	NULL	NULL	NULL
+1	NULL	NULL	NULL	NULL
+i	i
+1	2
+2	4
+1	2
+2	1
+2	1
+1	0
+2	1
+1	2
+2	4
+4	5
+4	NULL
+5	NULL
+1	NULL
+NULL	NULL

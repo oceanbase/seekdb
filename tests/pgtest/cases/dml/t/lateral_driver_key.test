@@ -1,0 +1,12 @@
+--disable_query_log
+create temp table ab(i bigint,j bigint);
+create temp table copies(n int);
+insert into ab values (1,2),(2,1),(2,4),(4,5),(1,null);
+insert into copies values (1),(2),(3),(4),(5);
+vacuum ab;
+vacuum copies;
+explain(costs off) select * from ab a, ab x left join lateral(select a.i from copies c) s(k) on x.j=s.k order by a.i,a.j,x.i,x.j,s.k;
+select count(*),count(s.k) from ab a, ab x left join lateral(select a.i from copies c) s(k) on x.j=s.k;
+explain(verbose,costs off) select * from ab a left join lateral(select *,coalesce(a.j,17) as k from ab b) s on a.j=s.i;
+select * from ab a left join lateral(select *,coalesce(a.j,17) as k from ab b) s on a.j=s.i;
+select v.* from ab a left join (select i,coalesce(j,0) as j from ab) b on a.j=b.i, lateral (select a.i,b.i union all select a.j,b.j) v;
