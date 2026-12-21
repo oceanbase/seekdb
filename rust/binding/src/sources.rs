@@ -214,7 +214,7 @@ enum ConstraintInput<'sql> {
 }
 
 enum Visit<'sql> {
-    Enter(&'sql Node, Option<JoinPrefix>),
+    Enter(&'sql Node, usize),
     FinishJoin(SourceId, JoinKind, ConstraintInput<'sql>, bool),
 }
 
@@ -223,16 +223,11 @@ struct Subtree {
     first_table: usize,
 }
 
-#[derive(Clone, Copy)]
-struct JoinPrefix {
-    source: SourceId,
-    first_table: usize,
-}
-
 struct LateralPrefix {
     roots: usize,
     tables_before_root: usize,
-    sibling: Option<JoinPrefix>,
+    first_visible: usize,
+    siblings: Vec<SourceId>,
 }
 
 struct LateralScope {
@@ -297,9 +292,9 @@ struct JoinRows {
 }
 
 impl JoinRows {
-    fn visible_prefix(&self, roots: &[SourceId], sibling: Option<SourceId>) -> JoinRow {
+    fn visible_prefix(&self, roots: &[SourceId], siblings: &[SourceId]) -> JoinRow {
         let mut prefix = JoinRow::default();
-        for source in roots.iter().copied().chain(sibling) {
+        for source in roots.iter().chain(siblings) {
             let row = self.rows[source.0].as_ref().expect("visible join row");
             prefix.columns.extend_from_slice(&row.columns);
             prefix.full_keys.extend_from_slice(&row.full_keys);
@@ -366,10 +361,10 @@ impl<'sql> SourceInput<'sql> {
         let mut completed = Vec::new();
         for root in roots {
             let tables_before_root = input.leaves;
-            pending.push(Visit::Enter(root, None));
+            pending.push(Visit::Enter(root, 0));
             while let Some(visit) = pending.pop() {
                 match visit {
-                    Visit::Enter(node, sibling) => {
+                    Visit::Enter(node, visible) => {
                         let id = SourceId(next_id);
                         next_id += 1;
                         if let Some(table) = node.as_named_query_table()
@@ -408,19 +403,21 @@ impl<'sql> SourceInput<'sql> {
                         } else if let Some(table) = node.as_derived_table()
                             .filter(|table| allow_table_options || table.snapshot.is_none())
                         {
-                            completed.push(Subtree {
-                                id,
-                                first_table: input.leaves,
-                            });
-                            input.leaves += 1;
-                            let lateral = table.lateral.then_some(LateralPrefix {
+                            // Completed operands on the active join spine
+                            // include every preceding CROSS JOIN sibling,
+                            // each with its own merged USING row.
+                            let lateral = table.lateral.then(|| LateralPrefix {
                                 roots: input.roots.len(),
                                 tables_before_root,
-                                sibling,
+                                first_visible: completed.get(visible).map_or(input.leaves, |s| s.first_table),
+                                siblings: completed[visible..].iter().map(|s| s.id).collect(),
                             });
+                            completed.push(Subtree { id, first_table: input.leaves });
+                            input.leaves += 1;
                             input.nodes.push((id, SourceInputNode::Derived(table, lateral)));
                         } else {
                             let join = node.as_joined_table()?;
+                            let product = join.kind == JoinKind::Inner && matches!(&join.constraint, JoinConstraint::None);
                             let right_first = join.kind == JoinKind::Right && node.has_lateral_source();
                             // The output row keeps SQL column order when source binding is reversed.
                             input.needs_rows |= right_first;
@@ -444,11 +441,12 @@ impl<'sql> SourceInput<'sql> {
                                 }
                             };
                             let (first, second) = if right_first { (join.right, join.left) } else { (join.left, join.right) };
-                            // A child of this join sees the completed FROM roots and the first operand of this join.
-                            let first_prefix = JoinPrefix { source: SourceId(next_id), first_table: input.leaves };
+                            // Unaliased products preserve the surrounding
+                            // prefix. Keep other join boundaries intact.
+                            let start = if product { visible } else { completed.len() };
                             pending.push(Visit::FinishJoin(id, join.kind, constraint, right_first));
-                            pending.push(Visit::Enter(second, Some(first_prefix)));
-                            pending.push(Visit::Enter(first, None));
+                            pending.push(Visit::Enter(second, start));
+                            pending.push(Visit::Enter(first, start));
                         }
                     }
                     Visit::FinishJoin(id, kind, constraint, right_first) => {
@@ -719,10 +717,10 @@ impl<'sql> SourceInput<'sql> {
                 SourceInputNode::Derived(table, prefix) => {
                     let lateral_scope = prefix.map(|prefix| {
                         let start = prefix.tables_before_root;
-                        let end = prefix.sibling.map_or(scope.len(), |sibling| sibling.first_table);
+                        let end = prefix.first_visible;
                         LateralScope {
                             row: rows.as_ref().map(|rows| rows.visible_prefix(
-                                &self.roots[..prefix.roots], prefix.sibling.map(|sibling| sibling.source),
+                                &self.roots[..prefix.roots], &prefix.siblings,
                             )),
                             hidden_tables: (start < end).then_some((start, end)),
                         }

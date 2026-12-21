@@ -939,6 +939,36 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>, correlation: Option<Predicate>
     })
 }
 
+// LATERAL in a parenthesized product can reference any preceding
+// sibling. Keep the whole product on one join spine, in SQL leaf order,
+// without crossing an outer join or moving a qualification.
+fn join_operands<'sql>(
+    mut left: LogicalPlan<'sql>, right: LogicalPlan<'sql>,
+    kind: query::JoinKind, conditions: Vec<Predicate>, lateral: bool,
+) -> LogicalPlan<'sql> {
+    let join = |left, right, conditions| LogicalPlan::Join {
+        lock: None, on_probes: Vec::new(), left: Box::new(left), right: Box::new(right), kind, conditions,
+    };
+    if !lateral || kind != query::JoinKind::Inner || !conditions.is_empty()
+        || !matches!(right, LogicalPlan::Join { .. })
+    {
+        return join(left, right, conditions);
+    }
+    let mut pending = vec![right];
+    while let Some(next) = pending.pop() {
+        match next {
+            LogicalPlan::Join {
+                kind: query::JoinKind::Inner, conditions, on_probes, lock: None, left, right,
+            } if conditions.is_empty() && on_probes.is_empty() => {
+                pending.push(*right);
+                pending.push(*left);
+            }
+            operand => left = join(left, operand, Vec::new()),
+        }
+    }
+    left
+}
+
 fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupported> {
     if query.sources.roots.is_empty() && query.relations.is_empty() {
         return Ok(LogicalPlan::OneRow);
@@ -953,6 +983,7 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
         // null extension applies to the whole nullable subtree. Visit leaves
         // in range-table order without recursing down long left-deep chains.
         let count = query.relations.len();
+        let lateral = query.relations.iter().any(|e| matches!(e, RangeTableEntry::Derived { lateral: true, .. }));
         let mut relations = std::mem::take(&mut query.relations).into_iter();
         let mut plan = None;
         for root in std::mem::take(&mut query.sources.roots) {
@@ -972,10 +1003,7 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
                     Err((kind, conditions)) => {
                         let right = ready.pop().ok_or(Unsupported)?;
                         let left = ready.pop().ok_or(Unsupported)?;
-                        ready.push(LogicalPlan::Join {
-                            lock: None, on_probes: Vec::new(),
-                            left: Box::new(left), right: Box::new(right), kind, conditions,
-                        });
+                        ready.push(join_operands(left, right, kind, conditions, lateral));
                         continue;
                     }
                 };
