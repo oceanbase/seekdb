@@ -1,0 +1,28 @@
+QUERY PLAN
+Nested Loop Left Join
+  Output: p.id, p.tag, ((c.code + 1)), t.k
+  ->  Nested Loop Left Join
+        Output: p.id, p.tag, (c.code + 1)
+        ->  Seq Scan on pg_temp.parents p
+              Output: p.id, p.tag
+              Filter: (p.tag = 22)
+        ->  Seq Scan on pg_temp.codes c
+              Output: c.code
+              Filter: (c.code = 1)
+  ->  Index Only Scan using target_lookup on pg_temp.targets t
+        Output: t.k
+        Index Cond: (t.k = ((c.code + 1)))
+id	tag	key	k
+10	22	NULL	NULL
+id	tag	key	k
+10	22	2	2
+QUERY PLAN
+Nested Loop
+  ->  Seq Scan on low_bin bins
+        Filter: (id = 2)
+  ->  Seq Scan on codes
+        Filter: (code = 0)
+id	marker	code
+2	2	0
+id	marker	code
+NULL	NULL	0

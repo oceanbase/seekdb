@@ -709,6 +709,7 @@ fn join_tree<C: PlanCatalog>(
             && catalog.index_scans_enabled() && catalog.join_methods().nested_loop => Some(req),
         _ => None,
     };
+    let projected_key = matches!(access_path, Some(point_join::Access::ProjectedKey));
     let fixed_group = matches!(access_path, Some(point_join::Access::FixedGroup));
     let key_product = matches!(access_path, Some(point_join::Access::KeyProduct));
     let point_access = matches!(access_path, Some(point_join::Access::Lookup | point_join::Access::KeyProduct))
@@ -856,6 +857,27 @@ fn join_tree<C: PlanCatalog>(
                     plan.root = PhysicalNode::Filter { input: Box::new(child), predicates };
                 }
             }
+        }
+        // Local predicates on an optional table must be tested before
+        // null extension. For independent products they can likewise
+        // run at the scan, without materializing a joined tuple.
+        let scan_tests = if !lateral && parents.is_empty() && on_probes.is_empty()
+            && matches!(inner.source, Inner::Table(_)) && left_nulls.is_none()
+        {
+            if projected_key && slots.len()==1 && kind==query::JoinKind::Left {
+                Some(&mut conditions)
+            } else if binary && kind==query::JoinKind::Inner && conditions.is_empty()
+                && matches!(&root,PhysicalNode::Projection {input,..}
+                    if matches!(input.as_ref(),PhysicalNode::Filter{..})) {
+                Some(&mut *filters)
+            } else { None }
+        } else { None };
+        let mut filtered_scan = false;
+        if let Some(tests) = scan_tests.filter(|tests| !tests.is_empty()
+            && tests.iter().all(|p|product::local_filter(p)==Some(relation.0))) {
+            inner = product::filtered_scan::<C>(inner, relation.0, tests, parameters)?;
+            tests.clear();
+            filtered_scan = true;
         }
         if let Some(split) = &split {
             let Some((_, optimizer::ScalarProbe::Rows(probe))) = on_probes.pop() else { return Err(Unsupported.into()) };
@@ -1079,7 +1101,7 @@ fn join_tree<C: PlanCatalog>(
                 method = Some(JoinMethod::NestedLoop { probe: None });
             }
         }
-        if point_access && slots.len() == input_count {
+        if (point_access || projected_key && catalog.index_scans_enabled()) && slots.len() == input_count {
             if let Some((_, slot)) = &index_probe {
                 if point_join::probe(catalog, &mut inner, *slot, &conditions, relation)? {
                     index_probe = None;
@@ -1248,6 +1270,15 @@ fn join_tree<C: PlanCatalog>(
         let unconditional_left = kind == query::JoinKind::Left && !lateral && probes.is_empty()
             && matches!(conditions.as_slice(), [query::Predicate::Truth(query::Expr::Boolean(true))]);
         let empty = empty || (unconditional_left && matches!(&inner.source, Inner::Query(plan) if reduce::empty_result(&plan.root)));
+        if projected_key && lateral && parents.is_empty() && probes.is_empty()
+            && kind == query::JoinKind::Left && !joined_input
+            && matches!(conditions.as_slice(), [query::Predicate::Truth(query::Expr::Boolean(true))])
+        {
+            if let Some(expressions) = product::lateral_row(&inner.source,width) {
+                root=PhysicalNode::Projection {input:Box::new(root),expressions};
+                continue;
+            }
+        }
         if unconditional_left {
             if let Some(expressions) = reduce::singleton_prefix(&root, &inner.source) {
                 root = PhysicalNode::Projection { input: Box::new(outer_node(inner.source)), expressions };
@@ -1327,7 +1358,7 @@ fn join_tree<C: PlanCatalog>(
             executor::plan::InnerReuse::Empty
         } else if local {
             executor::plan::InnerReuse::Filtered { outer_width: width }
-        } else if single_driver && prefix == 1 {
+        } else if filtered_scan || single_driver && prefix == 1 {
             executor::plan::InnerReuse::Scan
         } else if reusable || method.is_none() && (pushed || (!on_probes.is_empty() && !lateral && left_nulls.is_none()
             && probe.is_none() && index_probe.is_none()) || (small && rescan) || (grouped && !lateral && !anti && !nullable_prefix

@@ -483,11 +483,15 @@ pub(super) enum Access {
     Lookup,
     KeyProduct,
     FixedGroup,
+    ProjectedKey,
     Driver(u64),
     NestedKey { column: u64, value: i64 },
 }
 
 pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Access> {
+    if projected_key(spec,node).is_some() {
+        return Some(Access::ProjectedKey);
+    }
     if spec.fixed_distinct.is_some() {
         return Some(Access::FixedGroup);
     }
@@ -1118,4 +1122,80 @@ pub(super) fn seek_covered<C: PlanCatalog>(
         };
     }
     Ok(())
+}
+
+// Only a projected lookup key is needed from the trailing scan. The
+// preceding lateral SELECT supplies one immutable row for every prefix.
+fn projected_key(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<()> {
+    let LogicalPlan::Join {
+        left,
+        right,
+        conditions,
+        kind: JoinKind::Left,
+        lock: None,
+        on_probes,
+    } = node
+    else {
+        return None;
+    };
+    let LogicalPlan::Scan {
+        relation,
+        lock: None,
+        ..
+    } = &**right
+    else {
+        return None;
+    };
+    let [condition] = conditions.as_slice() else {
+        return None;
+    };
+    let (v, key) = access::join_equality(condition, *relation)?;
+    let LogicalPlan::Join {
+        right: computed,
+        kind: JoinKind::Left,
+        conditions: join,
+        lock: None,
+        on_probes: extra,
+        ..
+    } = &**left
+    else {
+        return None;
+    };
+    let LogicalPlan::Inline {
+        input,
+        lateral: true,
+        ..
+    } = &**computed
+    else {
+        return None;
+    };
+    let LogicalPlan::Project { input, columns, .. } = &**input else {
+        return None;
+    };
+    if !matches!(**input, LogicalPlan::OneRow)
+        || !columns
+            .iter()
+            .all(|t| t.expression.is_immutable() && !t.expression.contains_set_returning_call())
+        || !matches!(join.as_slice(), [Predicate::Truth(Expr::Boolean(true))])
+        || !matches!(v.identity, query::ColumnIdentity::Output(_))
+        || v.relation.0 + 1 != relation.0
+        || !v.column_type.sql_type.is_signed_integer()
+        || !on_probes.is_empty()
+        || !extra.is_empty()
+        || !spec.group_keys.is_empty()
+        || !spec.having.is_empty()
+        || !spec.order.is_empty()
+        || spec.distinct
+        || !spec
+            .filter
+            .iter()
+            .all(|p| access::prefix_filter(p, relation.0))
+        || !spec.projection.iter().all(|t| {
+            matches!(&t.expression,Expr::Column(ColumnRef::Column(c))
+            if c.relation!=*relation || c.catalog_id().is_some_and(|id|id.0==key))
+        })
+    {
+        return None;
+    }
+    Some(())
 }

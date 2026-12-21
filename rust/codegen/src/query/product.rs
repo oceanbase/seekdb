@@ -637,3 +637,57 @@ pub(super) fn filter_buffer<T, I>(
     };
     vec![]
 }
+
+pub(super) fn filtered_scan<C: PlanCatalog>(
+    input: super::Input<C::Table, C::Index>,
+    pos: usize,
+    tests: &[Predicate],
+    params: &mut std::collections::BTreeMap<usize, SqlType>,
+) -> Result<super::Input<C::Table, C::Index>, C::Error> {
+    let mut columns = vec![];
+    input.append_columns(&mut columns)?;
+    let mut layout = vec![&[][..]; pos];
+    layout.push(&input.slots);
+    let mut lower = Lowering::join(layout);
+    let predicates = tests
+        .iter()
+        .map(|p| lower.predicate(p))
+        .collect::<Result<_, _>>()?;
+    params.extend(lower.parameter_types());
+    let root = PhysicalNode::Filter {
+        input: Box::new(super::outer_node(input.source)),
+        predicates,
+    };
+    let source = Inner::Query(Box::new(PhysicalPlan {
+        root,
+        output: RowLayout::new(columns),
+    }));
+    Ok(super::Input { source, ..input })
+}
+
+// The bound parent tuple has the same slot layout as the prefix.
+// A one-row projection needs neither a loop nor a null-extension buffer.
+pub(super) fn lateral_row<T, I>(inner: &Inner<T, I>, width: usize) -> Option<Projection> {
+    let Inner::Query(plan) = inner else {
+        return None;
+    };
+    let PhysicalNode::Projection {
+        input,
+        expressions: Projection::Expressions { items, memo_slots },
+    } = &plan.root
+    else {
+        return None;
+    };
+    if !matches!(input.as_ref(),PhysicalNode::BindOuter{input} if matches!(input.as_ref(),PhysicalNode::OneRow))
+    {
+        return None;
+    }
+    let fields = (0..width)
+        .map(|i| ProjectionItem::Forward(scalar::InputSlot(i)))
+        .chain(items.iter().cloned())
+        .collect();
+    Some(Projection::Expressions {
+        items: fields,
+        memo_slots: *memo_slots,
+    })
+}

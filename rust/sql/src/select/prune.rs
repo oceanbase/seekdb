@@ -245,6 +245,7 @@ pub(super) fn suffix<'s>(
     fold_constant_range(q);
     drive_filtered_join(resolver, q)?;
     restrict_extension(q);
+    restrict_projected_product(q);
     let plain = |e: &RangeTableEntry<'_>| {
         plain_table(e)
             || matches!(e,
@@ -1055,6 +1056,87 @@ fn restrict_extension(q: &mut Query<'_>) {
             if let Source::Join {
                 kind, conditions, ..
             } = n
+            {
+                *kind = JoinKind::Inner;
+                conditions.clear();
+            }
+        }
+    }
+}
+
+// A restriction on the nullable projection removes all unmatched rows
+// of a RIGHT product. Evaluate it below the projection so the physical
+// scan can prune partitions on its original key.
+fn restrict_projected_product(q: &mut Query<'_>) {
+    let [RangeTableEntry::Derived {
+        query: sub,
+        lateral: false,
+        joined: false,
+        snapshot: None,
+        hybrid_search: false,
+        ..
+    }, table] = q.relations.as_slice()
+    else {
+        return;
+    };
+    let Some(Source::Join {
+        kind: JoinKind::Right,
+        left,
+        right,
+        conditions,
+        keys,
+        ..
+    }) = q.sources.single_root()
+    else {
+        return;
+    };
+    if !simple(sub)
+        || sub.relations.len() != 1
+        || sub.options.distinct
+        || sub.set.is_some()
+        || sub.grouping.is_some()
+        || !sub.filter.is_empty()
+        || !sub.order.is_empty()
+        || !plain_table(table)
+        || sub
+            .projection
+            .iter()
+            .any(|t| t.expression.contains_aggregate())
+        || !keys.is_empty()
+        || !matches!(
+            conditions.as_slice(),
+            [Predicate::Truth(Expr::Boolean(true))]
+        )
+        || !matches!(q.sources.get(*left),Some(Source::Table(i)) if i.0==0)
+        || !matches!(q.sources.get(*right),Some(Source::Table(i)) if i.0==1)
+        || q.locks_rows()
+        || !q.subqueries.is_empty()
+        || !q.filter.iter().all(Predicate::is_immutable)
+    {
+        return;
+    }
+    let Some((pos, filter)) = q.filter.iter().enumerate().find_map(|(pos, p)| {
+        if !super::full::rejects_nulls(q, *left, p) || p.any_child(|e| !independent(e, usize::MAX))
+        {
+            return None;
+        }
+        Some((pos, expand_filter(p, sub, 0)?))
+    }) else {
+        return;
+    };
+    let Some(root) = q.sources.root_id() else {
+        return;
+    };
+    let RangeTableEntry::Derived { query: sub, .. } = &mut q.relations[0] else {
+        unreachable!()
+    };
+    sub.filter.push(filter);
+    q.filter.remove(pos);
+    for (id, node) in &mut q.sources.nodes {
+        if *id == root {
+            if let Source::Join {
+                kind, conditions, ..
+            } = node
             {
                 *kind = JoinKind::Inner;
                 conditions.clear();

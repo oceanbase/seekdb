@@ -45,6 +45,7 @@ pub(super) mod restricted;
 pub(super) mod merge_key;
 pub(super) mod scope;
 pub(super) mod filtered_extension;
+pub(super) mod projected_key;
 pub(super) mod fixed_exists;
 pub(super) mod filtered_probe;
 pub(super) mod extension;

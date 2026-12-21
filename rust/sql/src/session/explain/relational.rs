@@ -279,6 +279,7 @@ pub(super) enum Terms {
     SeriesFilterJoin(joins::series_filter::Labels),
     FilteredProbeJoin(joins::filtered_probe::Labels),
     FixedExistsJoin(joins::fixed_exists::Labels),
+    ProjectedKey(joins::projected_key::Labels),
     FilteredExtensionJoin(joins::filtered_extension::Labels),
     ScopeJoin(joins::scope::Labels),
     MergeKeyJoin(joins::merge_key::Labels),
@@ -369,6 +370,9 @@ impl Terms {
             g.keys.is_empty() && matches!(g.sets.as_slice(), [set] if set.is_empty()))
             && q.having.is_empty() && q.projection.iter().all(|p| !p.expression.contains_aggregate()) {
             return Some(Self::ConstantGroup);
+        }
+        if let Some(labels) = joins::projected_key::Labels::capture(resolver,q,verbose) {
+            return Some(Self::ProjectedKey(labels));
         }
         if let Some(labels) = joins::extension::Labels::capture(resolver, q, verbose) {
             return Some(Self::Extension(labels));
@@ -1017,6 +1021,7 @@ impl Terms {
             Self::SeriesFilterJoin(labels) => return labels.render(access, node),
             Self::FilteredProbeJoin(labels) => return labels.render(access, node),
             Self::FixedExistsJoin(labels) => return labels.render(access, node),
+            Self::ProjectedKey(labels) => return labels.render(access,node),
             Self::FilteredExtensionJoin(labels) => return labels.render(access, node),
             Self::ScopeJoin(labels) => return labels.render(access, node),
             Self::MergeKeyJoin(labels) => return labels.render(access, node),
