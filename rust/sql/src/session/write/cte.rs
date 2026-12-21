@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod traversal;
+
 use super::{Access, AfterQueue, ExecContext, ScalarValue, Session, Writer};
 use binding::state::Parameters;
 use crate::rows::{CommonRows, DeferredChecks};
@@ -289,6 +291,10 @@ pub(in crate::session) fn walk_definitions(
         let terms = if query.node.materialized_with_clause().is_recursive() {
             binding::recursive_terms(&definition, query.settings.binding(b"", false))?
         } else { None };
+        if terms.is_none() && (definition.search.is_some() || definition.cycle.is_some()) {
+            return Err(Diagnostic::error(SqlState::SYNTAX_ERROR, "WITH query is not recursive")
+                .at_offset(definition.name.span().start).into());
+        }
         let node = terms.map_or(definition.query, |(seed, _)| seed);
         let distinct = terms.is_some() && definition.query.as_query().and_then(|q| q.set_query())
             .is_some_and(|set| set.operator == parser::SetOperator::Union);
@@ -315,8 +321,20 @@ pub(in crate::session) fn walk_definitions(
         for (column, alias) in columns.iter_mut().zip(definition.columns) {
             column.name = alias.as_text().to_vec();
         }
+        let traversal = traversal::prepare(&definition, &mut columns, |values| {
+            let part = QuerySource { node: values, ..query };
+            if required.get(common.len()) == Some(&false) {
+                Ok((compile_read(access, part, types)?.columns().to_vec(), Vec::new()))
+            } else {
+                visit(access, part)
+            }
+        })?;
+        if traversal.width() > 0 {
+            for row in &mut rows { traversal.extend(row, &[], 0)?; }
+        }
         retain_iteration(control, &mut retained, &mut seen, &mut rows)?;
         common.push(CommonRows {
+            implicit_suffix: None,
             name: name.to_vec(),
             columns,
             rows: rows.into(),
@@ -325,14 +343,25 @@ pub(in crate::session) fn walk_definitions(
             // The recursive term reads only the previous iteration. Keep
             // the complete result separate until the working table is empty.
             // Describe and empty seeds still bind the recursive term once.
+            let expanded;
+            let step = if traversal.width() > 0 {
+                expanded = definition.traversal_step(step).ok_or_else(sql_error::unsupported)?;
+                &expanded
+            } else { step };
             let part = QuerySource { node: step, ..query };
             let demand = {
                 let inputs = visible(access, &common);
                 let scope = access.with_common(&inputs);
-                let work = common.last().ok_or_else(sql_error::invalid_row)?;
-                validate_step(&scope, part, types, work, node)?;
                 recursive_demand(&scope, query, types)
             };
+            common.last_mut().ok_or_else(sql_error::invalid_row)?.implicit_suffix = Some(traversal.width());
+            {
+                let inputs = visible(access, &common);
+                let scope = access.with_common(&inputs);
+                let work = common.last().ok_or_else(sql_error::invalid_row)?;
+                validate_step(&scope, part, types, work, node)?;
+            }
+            let mut depth = 0i64;
             let mut result = Vec::new();
             loop {
                 control.check()?;
@@ -341,6 +370,18 @@ pub(in crate::session) fn walk_definitions(
                     result.append(std::sync::Arc::make_mut(&mut work.rows));
                     work.rows = result.into();
                     break;
+                }
+                // Keep cycle-closing rows in the output, but exclude them
+                // from the next scan of this level's working table.
+                if traversal.cycle.is_some() {
+                    let current = std::mem::take(&mut work.rows);
+                    work.rows = current.iter().filter(|row| traversal.expandable(row))
+                        .cloned().collect::<Vec<_>>().into();
+                    result.append(&mut std::sync::Arc::unwrap_or_clone(current));
+                    if work.rows.is_empty() {
+                        work.rows = result.into();
+                        break;
+                    }
                 }
                 let (columns, mut next) = {
                     let inputs = visible(access, &common);
@@ -352,14 +393,26 @@ pub(in crate::session) fn walk_definitions(
                     return Err(Diagnostic::error(SqlState::DATATYPE_MISMATCH,
                         "recursive query column types do not match the non-recursive term").into());
                 }
+                if traversal.width() > 0 {
+                    depth = depth.checked_add(1).ok_or_else(sql_error::unsupported)?;
+                    for row in &mut next {
+                        control.check()?;
+                        let width = row.len().checked_sub(traversal.width()).ok_or_else(sql_error::invalid_row)?;
+                        let parent = row.split_off(width);
+                        traversal.extend(row, &parent, depth)?;
+                    }
+                }
                 retain_iteration(control, &mut retained, &mut seen, &mut next)?;
-                result.append(std::sync::Arc::make_mut(&mut work.rows));
+                if traversal.cycle.is_none() {
+                    result.append(std::sync::Arc::make_mut(&mut work.rows));
+                }
                 if next.is_empty() {
                     work.rows = result.into();
                     break;
                 }
                 work.rows = next.into();
             }
+            common.last_mut().ok_or_else(sql_error::invalid_row)?.implicit_suffix = None;
         }
     }
     Ok(common)
@@ -403,7 +456,7 @@ fn validate_step(
         return Err(Diagnostic::error(SqlState::INVALID_RECURSION,
             "aggregate functions are not allowed in a recursive query's recursive term").into());
     }
-    if term.grouping.is_some() || !term.having.is_empty() || !term.order.is_empty() || term.limit.is_some() {
+    if (term.grouping.is_some() && work.implicit_suffix == Some(0)) || !term.having.is_empty() || !term.order.is_empty() || term.limit.is_some() {
         return Err(sql_error::unsupported());
     }
     if term.projection.len() != work.columns.len() {

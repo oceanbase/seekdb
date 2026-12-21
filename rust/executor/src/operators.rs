@@ -101,6 +101,13 @@ pub(super) fn compare(left: &SortRow, right: &SortRow, keys: &[BoundSortKey<'_>]
             }
             continue;
         }
+        if declaration.oid() == sql_types::Oid::RECORD_ARRAY {
+            if let (Some(a), Some(b)) = (left.record_array_key(slot), right.record_array_key(slot)) {
+                let order = scalar::record::array_order(a, b)?;
+                if order.is_eq() { continue; }
+                return Ok(if key.descending { order.reverse() } else { order });
+            }
+        }
         let left = left.get(slot, declaration)?;
         let right = right.get(slot, declaration)?;
         let nulls = if key.nulls_first {

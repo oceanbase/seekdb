@@ -285,7 +285,14 @@ pub fn recursive_terms<'sql>(
 ) -> error::Result<Option<(&'sql Node, &'sql Node)>> {
     let Some(syntax) = table.query.as_query() else { return Ok(None) };
     let name = table.name.as_text();
-    if self_references(syntax, name, context) == 0 { return Ok(None); }
+    let traversal = table.search.is_some() || table.cycle.is_some();
+    if self_references(syntax, name, context) == 0 {
+        if traversal {
+            return Err(sql_error::Diagnostic::error(sql_error::SqlState::SYNTAX_ERROR,
+                "WITH query is not recursive").at_offset(table.name.span().start).into());
+        }
+        return Ok(None);
+    }
     let Some(set) = syntax.set_query() else {
         return Err(crate::diagnostic::invalid_recursion("recursive query requires UNION"));
     };
@@ -299,6 +306,24 @@ pub fn recursive_terms<'sql>(
         return Err(crate::diagnostic::invalid_recursion("recursive reference in the non-recursive term"));
     }
     let term = step.as_query().ok_or_else(sql_error::unsupported)?;
+    if traversal {
+        use sql_error::{Diagnostic, SqlState};
+        if seed.set_query().is_some() {
+            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                "with a SEARCH or CYCLE clause, the left side of the UNION must be a SELECT").into());
+        }
+        if term.set_query().is_some() {
+            return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                "with a SEARCH or CYCLE clause, the right side of the UNION must be a SELECT").into());
+        }
+        if working_table_sources(term, name, context).0 == 0
+            || term.with_clause().definitions().any(|c| table_name_matches(c.name.as_text(), name, context))
+        {
+            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, format!(
+                r#"with a SEARCH or CYCLE clause, the recursive reference to WITH query "{}" must be at the top level of its right-hand SELECT"#,
+                String::from_utf8_lossy(name))).into());
+        }
+    }
     // A nested WITH can read the current working table. Repeated
     // references to its output still use that single recursive scan.
     let mut direct = 0;
@@ -481,4 +506,60 @@ fn bind_recursive_table<'sql, C: BindingCatalog>(
         bound.output_target = output;
         bound
     }))
+}
+
+/// Resolve traversal keys against the user columns only, before appending
+/// the sequence, mark or path to the visible CTE schema.
+pub fn traversal_columns(
+    table: &CommonTable<'_>, names: &[&[u8]],
+) -> error::Result<(Vec<usize>, Vec<usize>)> {
+    use sql_error::{Diagnostic, SqlState};
+    let check_name = |node: &Node, label: &str, offset| -> error::Result<()> {
+        if names.contains(&node.as_text()) {
+            return Err(Diagnostic::error(SqlState::SYNTAX_ERROR, format!(
+                r#"{label} column name "{}" already used in WITH query column list"#,
+                String::from_utf8_lossy(node.as_text()))).at_offset(offset).into());
+        }
+        Ok(())
+    };
+    let keys = |nodes: &[Node], label: &str, offset| -> error::Result<Vec<usize>> {
+        let mut result = Vec::new();
+        for node in nodes {
+            let key = String::from_utf8_lossy(node.as_text());
+            let Some(slot) = names.iter().position(|&n| n == node.as_text()) else {
+                return Err(Diagnostic::error(SqlState::SYNTAX_ERROR, format!(
+                    r#"{label} column "{key}" not in WITH query column list"#)).at_offset(offset).into());
+            };
+            if result.contains(&slot) {
+                return Err(Diagnostic::error(SqlState::DUPLICATE_COLUMN, format!(
+                    r#"{label} column "{key}" specified more than once"#)).at_offset(offset).into());
+            }
+            result.push(slot);
+        }
+        Ok(result)
+    };
+    let mut search = Vec::new();
+    let mut cycle = Vec::new();
+    if let Some(s) = table.search {
+        search = keys(s.keys, "search", s.offset)?;
+        check_name(s.sequence, "search sequence", s.offset)?;
+    }
+    if let Some(c) = table.cycle {
+        cycle = keys(c.keys, "cycle", c.offset)?;
+        check_name(c.mark, "cycle mark", c.offset)?;
+        check_name(c.path, "cycle path", c.offset)?;
+        if c.mark.as_text() == c.path.as_text() {
+            return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
+                "cycle mark column name and cycle path column name are the same").at_offset(c.offset).into());
+        }
+        if let Some(s) = table.search {
+            for (node, label) in [(c.mark, "mark"), (c.path, "path")] {
+                if s.sequence.as_text() == node.as_text() {
+                    return Err(Diagnostic::error(SqlState::SYNTAX_ERROR, format!(
+                        "search sequence column name and cycle {label} column name are the same")).at_offset(s.offset).into());
+                }
+            }
+        }
+    }
+    Ok((search, cycle))
 }

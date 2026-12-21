@@ -108,6 +108,8 @@ impl Binding {
 
 #[derive(Clone)]
 pub(crate) struct CommonRows {
+    /// SEARCH / CYCLE columns are excluded from star expansion in the recursive term.
+    pub implicit_suffix: Option<usize>,
     pub name: Vec<u8>,
     pub columns: Vec<crate::SelectColumn>,
     pub rows: std::sync::Arc<Vec<Vec<values::ScalarValue>>>,
@@ -783,6 +785,11 @@ impl ReadCatalog for &Access<'_> {
         })?.ok_or_else(|| crate::diagnostic::missing_relation(name.table))
     }
 
+    fn is_working_table(&self, table: &BindingId) -> bool {
+        table.common_slot().and_then(|slot| self.common.get(slot))
+            .is_some_and(|entry| entry.implicit_suffix.is_some())
+    }
+
     fn prepare_scan(&mut self, source: Source, only: bool, filters: &[query::Predicate],
         virtuals: query::VirtualColumns, parameters: ScanParameters<'_>) -> error::Result<BindingId>
     {
@@ -1270,7 +1277,11 @@ fn common_table(slot: usize, entry: &CommonRows) -> error::Result<ReadTable<Sour
         width: catalog_types::ColumnWidth::Default,
         id: i as u64 + 1,
         name: output.name.clone(),
-        visibility: catalog_types::ColumnVisibility::Visible,
+        visibility: if i < entry.columns.len() - entry.implicit_suffix.unwrap_or(0) {
+            catalog_types::ColumnVisibility::Visible
+        } else {
+            catalog_types::ColumnVisibility::Invisible
+        },
         not_null_for_read: !output.descriptor.nullable,
         auto_increment: false,
         generated: false,

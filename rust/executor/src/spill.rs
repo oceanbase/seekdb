@@ -92,6 +92,12 @@ impl SortRow {
     }
 
     /// Borrow a row retained in its original form for another grouping pass.
+    pub(super) fn record_array_key(&self, slot: usize) -> Option<(&ScalarValue, &[SqlType])> {
+        let RowData::Scalars { values, .. } = &self.data else { return None };
+        let value = values.get(slot)?;
+        Some((value, value.record_array_types()?))
+    }
+
     pub(super) fn values(&self) -> Result<&[ScalarValue], Error> {
         match &self.data {
             RowData::Scalars { values, payloads, .. } if payloads.is_empty() => Ok(values),

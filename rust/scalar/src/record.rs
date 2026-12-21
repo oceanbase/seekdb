@@ -381,3 +381,37 @@ pub fn image_order(
     }
     Ok(Ordering::Equal)
 }
+
+/// Compare one-dimensional arrays of anonymous records with element
+/// descriptors. A path sorts before all of its proper extensions.
+pub fn array_order(
+    left: (&ScalarValue, &[SqlType]), right: (&ScalarValue, &[SqlType]),
+) -> Result<std::cmp::Ordering, Error> {
+    use std::cmp::Ordering;
+    let elements = |(value, types): (&ScalarValue, &[SqlType])| {
+        let text = std::str::from_utf8(value.as_bytes()?.ok_or(Error::InvalidText)?)
+            .map_err(|_| Error::InvalidText)?;
+        sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY)
+            .filter(|a| a.elements.len() == types.len() && a.dimensions.len() <= 1)
+            .map(|a| a.elements).ok_or(Error::InvalidText)
+    };
+    let a = elements(left)?;
+    let b = elements(right)?;
+    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+        let order = match (x, y) {
+            (Some(x), Some(y)) => {
+                let fields = left.1[i].record_fields().ok_or(Error::TypeMismatch)?;
+                let others = right.1[i].record_fields().ok_or(Error::TypeMismatch)?;
+                if !fields.iter().map(|f| f.1.oid()).eq(others.iter().map(|f| f.1.oid())) {
+                    return Err(Error::TypeMismatch);
+                }
+                field_order(x.as_bytes(), y.as_bytes(), fields.iter().map(|f| &f.1))?
+            }
+            (None, None) => Ordering::Equal,
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+        };
+        if !order.is_eq() { return Ok(order); }
+    }
+    Ok(a.len().cmp(&b.len()))
+}

@@ -118,6 +118,7 @@ impl TransitionTables {
                 old,
                 slots,
                 table: CommonRows {
+                    implicit_suffix: None,
                     name: Vec::new(),
                     columns,
                     rows: Arc::default(),
@@ -159,6 +160,7 @@ impl TransitionTables {
                 .find(|i| i.event == event && i.old == old)
                 .ok_or(catalog::Error::InvalidCatalog)?;
             result.push(CommonRows {
+                implicit_suffix: None,
                 name: name.as_bytes().to_vec(),
                 columns: image.table.columns.clone(),
                 rows: image.table.rows.clone(),

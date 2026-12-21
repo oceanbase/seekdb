@@ -1988,16 +1988,42 @@ peg::parser! {
                 flag:(kw("not") kw("materialized") { false } / kw("materialized") { true }) { flag })? "(" _
             body:(query:query_expression(level+1) { Ok(query) }
                 / enabled(mode.postgres && level == 0)
-                  &(kw("insert") / kw("update") / kw("delete") / kw("merge")) write:write_statement() { Err(write) }) ")" _ {?
+                  &(kw("insert") / kw("update") / kw("delete") / kw("merge")) write:write_statement() { Err(write) }) ")" _
+            search:search_clause()? cycle:cycle_clause(level)? {?
                 let columns = columns.unwrap_or_default();
-                match body {
+                let mut cte = match body {
                     Ok(query) => query.into_cte(name,columns,recursive).map(|cte| cte.value(match materialized { None => 0, Some(true) => 1, Some(false) => 2 })),
                     Err(write) => Ok(Node::new(Kind::CommonTable,vec![
                         Node::name(name),
                         Node::list(Kind::ColumnList,columns.into_iter().map(Node::name).collect()),
                         write,
                     ])),
-                }
+                }?;
+                cte.children.extend(search);
+                cte.children.extend(cycle);
+                Ok(cte)
+            }
+        rule search_clause() -> Node = enabled(mode.postgres) pos:position!() kw("search")
+            breadth:(kw("depth") { false } / kw("breadth") { true }) kw("first") kw("by")
+            keys:(ident() ++ ("," _)) kw("set") seq:ident() end:position!() {
+                Node::new(Kind::SearchClause, vec![
+                    Node::list(Kind::ColumnList, keys.into_iter().map(Node::name).collect()),
+                    Node::name(seq),
+                ]).value(u64::from(breadth)).at(pos, end)
+            }
+        rule cycle_clause(level: usize) -> Node = enabled(mode.postgres) pos:position!() kw("cycle")
+            keys:(ident() ++ ("," _)) kw("set") mark:ident()
+            values:(kw("to") yes:expr(level+1) kw("default") no:expr(level+1) {
+                Node::new(Kind::Select, vec![Node::new(Kind::ProjectList, vec![
+                    Node::projection(yes, None), Node::projection(no, None),
+                ])])
+            })? kw("using") path:ident() end:position!() {
+                let mut fields = vec![
+                    Node::list(Kind::ColumnList, keys.into_iter().map(Node::name).collect()),
+                    Node::name(mark), Node::name(path),
+                ];
+                fields.extend(values);
+                Node::new(Kind::CycleClause, fields).at(pos, end)
             }
         rule set_operator() -> Kind
             = kw("union") modifier:(kw("all") { Kind::UnionAll } / distinct_keyword() { Kind::Union })? { modifier.unwrap_or(Kind::Union) }

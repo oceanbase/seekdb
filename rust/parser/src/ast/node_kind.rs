@@ -57,6 +57,8 @@ pub enum NodeKind {
     Select,
     WithClause,
     CommonTable,
+    SearchClause,
+    CycleClause,
     SelectOptions,
     FoundRows,
     StraightJoin,

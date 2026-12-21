@@ -28,6 +28,7 @@ mod postgres;
 mod subscript;
 mod json_subscript;
 pub mod record;
+pub mod traversal;
 pub use postgres::{collect_array, assign_array, type_output, diagnostic_value, input as postgres_input, render as postgres_text, text_array};
 mod state;
 pub use state::ExpressionState;

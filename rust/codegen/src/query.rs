@@ -131,6 +131,7 @@ pub trait PlanCatalog {
     fn parallel_scan(&self, _table: &Self::Table, _index: bool, _first: bool, _branches: usize)
         -> Result<Option<ParallelScan>, Self::Error> { Ok(None) }
     fn parallel_safe(&self, _oid: sql_types::Oid) -> Result<bool, Self::Error> { Ok(false) }
+    fn is_working_table(&self, _: &Self::Table) -> bool { false }
     fn join_methods(&self) -> JoinMethods { JoinMethods::default() }
     fn hashable_record(&self, _: sql_types::Oid) -> Result<bool, Self::Error> { Ok(false) }
     fn grouping_key(&self, _: &RelationRef<'_>, _: &[u64]) -> Result<Option<Vec<u64>>, Self::Error> {
@@ -452,6 +453,11 @@ fn join_tree<C: PlanCatalog>(
     // Two readers of the same unindexed spool have equal cardinality and
     // no independent key statistics. Prefer sorting both for a complete
     // equality join, keeping the startup path for a first-row consumer.
+    let binary_input = match (&node, inputs.as_slice()) {
+        (LogicalPlan::Scan { table, .. }, [(_, query::JoinKind::Inner, _, _)])
+            if base == 0 && parents.is_empty() && !first_row => Some(table.id),
+        _ => None,
+    };
     let shared_input = !first_row && matches!((&node, inputs.as_slice()),
         (LogicalPlan::Scan { table: left, .. },
          [(LogicalPlan::Scan { table: right, .. }, query::JoinKind::Inner, _, _)])
@@ -674,9 +680,22 @@ fn join_tree<C: PlanCatalog>(
                 && (!want_loop || !small || !filters.is_empty()) && ty.is_signed_integer()
             {
                 if let Some(i) = inner.slots.iter().position(|id| *id == key) {
+                    let inner_width = inner.slots.len();
                     let inner = InputSlot(i);
                     let sort_shared = shared_input && methods.merge && outer_slots.len() == 1;
-                    if methods.hash && !prefer_merge && !sort_shared {
+                    // A work table changes cardinality at every iteration.
+                    // Avoid sizing a hash table from one transient level.
+                    // For two spools the fixed input can be hashed instead.
+                    let work = catalog.is_working_table(handle) && binary_input.is_some()
+                        && outer_slots.len() == 1;
+                    let fixed_spool = binary_input == Some(sql_types::Oid::INVALID);
+                    if work && fixed_spool && methods.hash && ty.oid() == sql_types::Oid::INT4 {
+                        method = Some(JoinMethod::HashPairs {
+                            keys: vec![(outer_slots[0], inner)], build_left: true,
+                            widths: (slots[0].len(), inner_width),
+                        });
+                    } else if methods.hash && !prefer_merge && !sort_shared
+                        && !(work && !fixed_spool && methods.merge) {
                         method = Some(JoinMethod::Hash { outer: outer_slots, inner });
                     } else if let (true, [outer]) = (methods.merge, outer_slots.as_slice()) {
                         method = Some(JoinMethod::Merge { keys: vec![(*outer, inner)] });

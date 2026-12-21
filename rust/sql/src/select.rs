@@ -141,6 +141,8 @@ pub(crate) trait ReadCatalog {
     fn catalog_index(&self, _table: &Self::Table, _encoding: row_store::IndexEncoding, _slots: &[usize])
         -> error::Result<Option<Self::Index>> { Ok(None) }
     fn authorize_select(&mut self, _metadata: &Self::Metadata) -> error::Result<()> { Ok(()) }
+    fn is_working_table(&self, _: &Self::Table) -> bool { false }
+
     fn prepare_scan(&mut self, metadata: Self::Metadata, only: bool,
         filters: &[query::Predicate], virtuals: query::VirtualColumns, parameters: ScanParameters<'_>) -> error::Result<Self::Table>;
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
@@ -1253,6 +1255,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     }
     fn index_scans_enabled(&self) -> bool {
         self.index_scan
+    }
+
+    fn is_working_table(&self, table: &Self::Table) -> bool {
+        self.catalog.is_working_table(table)
     }
 
     fn join_methods(&self) -> codegen::JoinMethods {

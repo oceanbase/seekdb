@@ -168,6 +168,14 @@ impl<'a> WithClause<'a> {
             name: cte_name(cte),
             columns: cte_columns(cte),
             query: cte_query(cte),
+            search: child(cte, Kind::SearchClause).map(|n| SearchClause {
+                offset: n.start, breadth: n.value != 0,
+                keys: &n.children[0].children, sequence: &n.children[1],
+            }),
+            cycle: child(cte, Kind::CycleClause).map(|n| CycleClause {
+                offset: n.start, keys: &n.children[0].children,
+                mark: &n.children[1], path: &n.children[2], values: n.children.get(3),
+            }),
         })
     }
 
@@ -181,12 +189,61 @@ pub enum ConflictTarget<'a> {
     Constraint(&'a [u8]),
 }
 
+#[derive(Clone, Copy)]
+pub struct SearchClause<'a> {
+    pub offset: usize,
+    pub breadth: bool,
+    pub keys: &'a [Node],
+    pub sequence: &'a Node,
+}
+
+#[derive(Clone, Copy)]
+pub struct CycleClause<'a> {
+    pub offset: usize,
+    pub keys: &'a [Node],
+    pub mark: &'a Node,
+    pub path: &'a Node,
+    pub values: Option<&'a Node>,
+}
+
 pub struct CommonTable<'a> {
+    pub search: Option<SearchClause<'a>>,
+    pub cycle: Option<CycleClause<'a>>,
     pub materialized: bool,
     pub inline_requested: bool,
     pub name: &'a Node,
     pub columns: &'a [Node],
     pub query: &'a Node,
+}
+
+impl CommonTable<'_> {
+    /// Carry the parent's generated columns through joins and projection.
+    /// During iteration these columns are addressable by name but omitted
+    /// from star expansion, so the original UNION width is unchanged.
+    pub fn traversal_step(&self, step: &Node) -> Option<Node> {
+        fn source<'a>(table: &'a Node, name: &[u8]) -> Option<&'a Node> {
+            if let Some(join) = table.as_joined_table() {
+                return source(join.left, name).or_else(|| source(join.right, name));
+            }
+            let item = table.as_named_query_table()?;
+            (item.schema.is_none() && item.name.as_text() == name)
+                .then_some(item.alias.unwrap_or(item.name))
+        }
+        let parent = step.as_query()?.sources().iter()
+            .find_map(|table| source(table, self.name.as_text()))?;
+        let mut result = step.copy_subtree();
+        for key in self.search.map(|s| s.sequence).into_iter()
+            .chain(self.cycle.into_iter().flat_map(|c| [c.mark, c.path])) {
+            let column = Node::new(Kind::Column, vec![parent.copy_subtree(), key.copy_subtree()]);
+            if let Some(group) = result.children.iter_mut().find(|node| node.kind == Kind::GroupBy) {
+                let list = group.children.first_mut().filter(|n| n.kind == Kind::SortList)?;
+                list.children.push(Node::new(Kind::SortKey, vec![column.copy_subtree()]));
+            }
+            result.children.iter_mut().find(|n| n.kind == Kind::ProjectList)?
+                .children.push(Node::projection(column, None));
+        }
+        Some(result)
+    }
 }
 
 pub struct SetQuery<'a> {

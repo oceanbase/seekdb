@@ -1,0 +1,35 @@
+--disable_query_log
+SET statement_timeout=4000;
+CREATE TEMP TABLE legs(a int, b int);
+INSERT INTO legs VALUES (0,10),(0,2),(0,-7),(2,10),(10,2);
+WITH RECURSIVE route(a,b) AS (
+ SELECT a,b FROM legs WHERE a=0
+ UNION ALL
+ SELECT e.a,e.b FROM legs e JOIN route r ON r.b=e.a
+) SEARCH DEPTH FIRST BY b SET seq CYCLE b SET seen TO 'yes' DEFAULT 'no' USING trail
+SELECT * FROM route ORDER BY seq;
+WITH RECURSIVE route(a,b) AS (
+ SELECT a,b FROM legs WHERE a=0
+ UNION
+ SELECT e.a,e.b FROM legs e, route r WHERE r.b=e.a AND NOT seen
+) SEARCH BREADTH FIRST BY b,a SET seq CYCLE b SET seen USING trail
+SELECT * FROM route ORDER BY seq,trail;
+WITH RECURSIVE changes(x) AS (
+ SELECT 1 UNION ALL SELECT * FROM changes
+) CYCLE x SET repeated USING trail
+SELECT * FROM changes;
+WITH RECURSIVE progress(i) AS (
+ SELECT 3 UNION ALL SELECT i+3 FROM progress
+) SEARCH BREADTH FIRST BY i SET pos
+SELECT * FROM progress LIMIT 4;
+--error 42701
+WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i FROM s)
+ SEARCH DEPTH FIRST BY i,i SET seq SELECT * FROM s;
+--error 42601
+WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT 2 FROM s)
+ CYCLE i SET i USING path SELECT * FROM s;
+--error 42804
+WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i FROM s)
+ CYCLE i SET mark TO true DEFAULT 7 USING path SELECT * FROM s;
+DROP TABLE legs;
+RESET statement_timeout;
