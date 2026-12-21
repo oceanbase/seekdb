@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE USER lifecycle_actor;
+CREATE ROLE lifecycle_free;
+CREATE ROLE lifecycle_owner;
+CREATE TABLE lifecycle_owned(i int);
+ALTER TABLE lifecycle_owned OWNER TO lifecycle_owner;
+SET ROLE lifecycle_actor;
+--error 42501
+CREATE ROLE lifecycle_denied;
+--error 42501
+ALTER USER lifecycle_free LOGIN;
+--error 42501
+DROP USER lifecycle_free;
+RESET ROLE;
+--error 2BP01
+DROP ROLE lifecycle_free, lifecycle_owner;
+SELECT rolname, rolcanlogin FROM pg_roles WHERE rolname IN ('lifecycle_free','lifecycle_owner','lifecycle_denied') ORDER BY rolname;
+SELECT relowner::regrole AS owner_name FROM pg_class WHERE relname='lifecycle_owned';
+DROP TABLE lifecycle_owned;
+DROP ROLE lifecycle_free, lifecycle_owner, lifecycle_actor;

@@ -103,7 +103,7 @@ fn validate_account(
     user: Option<&str>,
     database: Option<&str>,
 ) -> PgWireResult<()> {
-    if user != Some("root") {
+    if user != Some(instance.bootstrap_role_name().map_err(errors::query_error)?.as_str()) {
         return Err(PgWireError::InvalidPassword(user.unwrap_or("").to_owned()));
     }
     let database = database.unwrap_or(sql::DEFAULT_DATABASE);

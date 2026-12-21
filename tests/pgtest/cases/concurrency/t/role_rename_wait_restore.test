@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE ROLE original;
+--let $original_id = `SELECT oid FROM pg_roles WHERE rolname='original'`
+CREATE TABLE first_table(i int);
+ALTER TABLE first_table OWNER TO original;
+--source include/ddl_sessions.inc
+BEGIN;
+ALTER ROLE original RENAME TO intermediate;
+ALTER ROLE intermediate RENAME TO original;
+--switch waiter
+--send
+ALTER ROLE original RENAME TO wanted;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--error XX000
+--reap
+--switch default
+--eval SELECT rolname, oid=$original_id AS initial_oid FROM pg_roles WHERE rolname IN ('original','retained','wanted','intermediate') ORDER BY rolname
+SELECT c.relname, pg_get_userbyid(c.relowner) AS owner_name, s.refobjid=c.relowner AS dependency_matches
+FROM pg_class c JOIN pg_shdepend s ON s.objid=c.oid
+WHERE c.relname IN ('first_table','second_table') AND s.classid=1259 AND s.refclassid=1260 AND s.deptype='o'
+ORDER BY c.relname;
+DROP TABLE first_table;
+DROP ROLE original;

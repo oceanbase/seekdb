@@ -337,6 +337,20 @@ pub enum Error {
     RoleNotFound,
     #[error("role \"{0}\" already exists")]
     RoleExists(String),
+    #[error("cannot use special role specifier in DROP ROLE")]
+    SpecialDropRole,
+    #[error("tuple concurrently updated")]
+    TupleUpdated,
+    #[error("tuple concurrently deleted")]
+    TupleDeleted,
+    #[error("{0} user cannot be dropped")]
+    CannotDropActiveRole(&'static str),
+    #[error("{0} user cannot be renamed")]
+    CannotRenameActiveRole(&'static str),
+    #[error(r#"role name "{0}" is reserved"#)]
+    ReservedRoleName(String),
+    #[error(r#"role name "{0}" contains a newline or carriage return character"#)]
+    RoleNameNewline(String),
     #[error(r#"role "{0}" cannot be dropped because some objects depend on it"#)]
     RoleDependencies(String, String),
     #[error("cannot drop role {0} because it is required by the database system")]
@@ -564,6 +578,12 @@ impl Table {
 }
 
 impl ClusterCatalog {
+    pub const BOOTSTRAP_ROLE: Oid = Oid(10);
+
+    pub fn bootstrap_role_name(&self, snapshot: &dyn View) -> Result<String> {
+        Ok(self.shared(snapshot).require::<Role>(Self::BOOTSTRAP_ROLE)?.rolname)
+    }
+
     pub fn database(&self, snapshot: &dyn View, name: &str) -> Result<DatabaseCatalog<'static>> {
         Ok(DatabaseCatalog {
             compiler: None,

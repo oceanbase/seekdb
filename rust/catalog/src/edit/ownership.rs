@@ -93,6 +93,9 @@ impl Writer<'_> {
         let after = new.and_then(edge);
         self.change(old, new)?;
         if before != after {
+            if let Some(edge) = &after {
+                self.pin_role(edge.refobjid)?;
+            }
             self.change(before.as_ref(), after.as_ref())?;
         }
         Ok(())

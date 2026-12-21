@@ -24,12 +24,18 @@ const SYSTEM: &str = "pg_catalog";
 pub struct SearchPath<'a> {
     configured: &'a [String],
     user: &'a str,
+    role: Option<Oid>,
     temporary: Option<&'a str>,
 }
 
 impl<'a> SearchPath<'a> {
     pub fn new(configured: &'a [String], user: &'a str) -> Self {
-        Self { configured, user, temporary: None }
+        Self { configured, user, role: None, temporary: None }
+    }
+
+    /// Sessions carry a stable role OID even if an older SQL snapshot still shows its former name.
+    pub fn with_role(self, role: Oid) -> Self {
+        Self { role: Some(role), ..self }
     }
 
     pub fn with_temporary(self, namespace: Option<&'a TemporaryNamespace>) -> Self {
@@ -180,7 +186,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
     }
 
     pub fn require_execute(self, oid: Oid) -> Result<()> {
-        if self.path.user.is_empty() || self.path.user == "root" { return Ok(()); }
+        if self.path.user.is_empty() || self.path.role == Some(ClusterCatalog::BOOTSTRAP_ROLE) { return Ok(()); }
         let row = self.reader.require::<Proc>(oid)?;
         // The initial function ACL grants EXECUTE to PUBLIC. Only an
         // explicit ACL needs to resolve the actor and inherited roles.
@@ -191,7 +197,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
     }
 
     pub fn current_role(self) -> Result<Oid> {
-        self.reader.role_id(self.path.user)
+        self.path.role.map_or_else(|| self.reader.role_id(self.path.user), Ok)
     }
 
     /// Follow the same visibility rule as input lookup. A shadowed name
@@ -310,7 +316,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
     // Explicit qualification reports a denied lookup. The same namespace
     // is simply absent from an unqualified search path.
     pub(super) fn searchable(self, ns: Oid, name: &str, qualified: bool) -> Result<bool> {
-        if self.path.user.is_empty() || self.path.user == "root" { return Ok(true); }
+        if self.path.user.is_empty() || self.path.role == Some(ClusterCatalog::BOOTSTRAP_ROLE) { return Ok(true); }
         if self.reader.schema_access(self.current_role()?, ns, sql_types::postgres::acl::Privileges::USAGE)? {
             Ok(true)
         } else if qualified {

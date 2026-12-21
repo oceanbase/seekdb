@@ -73,6 +73,9 @@ struct Overrides {
 /// RESET removes an override, so it restores the login value and its source.
 #[derive(Clone)]
 pub struct SessionSettings {
+    // SQL identities follow catalog OIDs; SHOW ROLE keeps its assigned GUC spelling.
+    catalog_names: Vec<(u32, String)>,
+    login_name: Option<Value>,
     inherited: Arc<Snapshot>,
     defaults: BTreeMap<Key, (Source, Value)>,
     values: Arc<Overrides>,
@@ -86,6 +89,8 @@ pub struct SessionSettings {
 impl SessionSettings {
     pub fn inherit(global: Arc<Snapshot>) -> Self {
         Self {
+            catalog_names: Vec::new(),
+            login_name: None,
             inherited: global,
             defaults: BTreeMap::new(),
             values: Arc::default(),
@@ -170,7 +175,8 @@ impl SessionSettings {
         };
         match key {
             Key::Role => return self.values.role.get().map(|(_, name, _)| name),
-            Key::SessionAuthorization => return self.values.authorization.get().map(|(_, name, _)| name),
+            Key::SessionAuthorization => return self.values.authorization.get().map(|(_, name, _)| name)
+                .or(self.login_name.as_ref()),
             Key::IsSuperuser => return Some(if self.superuser() { &Value::Bool(true) } else { &Value::Bool(false) }),
             _ => {}
         }
@@ -257,7 +263,23 @@ impl SessionSettings {
         self.values.authorization.get().is_none_or(|(_, _, flag)| *flag)
     }
 
+    pub fn set_login_name(&mut self, name: String) {
+        self.login_name = Some(Value::Text(name.into()));
+        self.report_pending = true;
+    }
+
+    pub fn set_catalog_names(&mut self, names: Vec<(u32, String)>) {
+        self.catalog_names = names;
+    }
+
+    fn catalog_name(&self, role: u32) -> Option<&str> {
+        self.catalog_names.iter().find(|(oid, _)| *oid == role).map(|(_, name)| name.as_str())
+    }
+
     pub fn session_user(&self) -> &str {
+        if let Some(name) = self.catalog_name(self.session_role()) {
+            return name;
+        }
         match self.get(Key::SessionAuthorization) {
             Some(Value::Text(name)) => name,
             _ => "root",
@@ -265,6 +287,9 @@ impl SessionSettings {
     }
 
     pub fn current_user(&self) -> &str {
+        if let Some(name) = self.catalog_name(self.current_role()) {
+            return name;
+        }
         match self.get(Key::Role) {
             Some(Value::Text(name)) => name,
             _ => self.session_user(),

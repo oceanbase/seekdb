@@ -1,0 +1,45 @@
+--disable_query_log
+CREATE ROLE rename_admin SUPERUSER;
+CREATE ROLE report_reader;
+CREATE ROLE delegate;
+CREATE TABLE report_payload(i int);
+GRANT SELECT ON report_payload TO report_reader WITH GRANT OPTION;
+SET ROLE report_reader;
+GRANT SELECT ON report_payload TO delegate;
+RESET ROLE;
+GRANT UPDATE(i) ON report_payload TO report_reader;
+ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO report_reader;
+SET SESSION AUTHORIZATION rename_admin;
+BEGIN;
+ALTER ROLE root RENAME TO initial_owner;
+ALTER ROLE report_reader RENAME TO retained;
+SELECT has_table_privilege('retained','report_payload','SELECT') AS retained_in_tx;
+ROLLBACK;
+SELECT has_table_privilege('report_reader','report_payload','SELECT') AS restored;
+ALTER ROLE root RENAME TO initial_owner;
+ALTER ROLE report_reader RENAME TO retained;
+CREATE ROLE report_reader;
+SELECT has_table_privilege('retained','report_payload','SELECT WITH GRANT OPTION') AS kept,
+       has_table_privilege('delegate','report_payload','SELECT') AS delegated,
+       has_table_privilege('report_reader','report_payload','SELECT') AS replacement;
+SELECT has_column_privilege('retained','report_payload','i','UPDATE') AS kept_column,
+       has_column_privilege('report_reader','report_payload','i','UPDATE') AS replacement_column;
+SELECT relacl FROM pg_class WHERE oid='report_payload'::regclass;
+SELECT pg_get_acl('pg_class'::regclass,'report_payload'::regclass,0) AS object_acl;
+SELECT attacl FROM pg_attribute WHERE attrelid='report_payload'::regclass AND attname='i';
+SELECT defaclacl FROM pg_default_acl WHERE defaclrole=10;
+SET ROLE initial_owner;
+CREATE TABLE later_report(i int);
+RESET ROLE;
+SELECT has_table_privilege('retained','later_report','SELECT') AS applied_default,
+       has_table_privilege('report_reader','later_report','SELECT') AS replacement_default;
+REVOKE SELECT ON report_payload FROM retained CASCADE;
+SELECT has_table_privilege('delegate','report_payload','SELECT') AS after_cascade;
+ALTER ROLE initial_owner RENAME TO root;
+RESET SESSION AUTHORIZATION;
+--kill
+--start
+SELECT has_column_privilege('retained','report_payload','i','UPDATE') AS after_restart;
+DROP TABLE later_report,report_payload;
+ALTER DEFAULT PRIVILEGES REVOKE SELECT ON TABLES FROM retained;
+DROP ROLE rename_admin,report_reader,retained,delegate;

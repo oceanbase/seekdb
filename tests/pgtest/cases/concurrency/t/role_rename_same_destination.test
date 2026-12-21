@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE ROLE alpha;
+CREATE ROLE beta;
+--let $alpha_id = `SELECT oid FROM pg_roles WHERE rolname='alpha'`
+--let $beta_id = `SELECT oid FROM pg_roles WHERE rolname='beta'`
+--source include/ddl_sessions.inc
+BEGIN;
+ALTER ROLE alpha RENAME TO shared_name;
+--switch waiter
+--send
+ALTER ROLE beta RENAME TO shared_name;
+--source include/wait_for_ddl_lock.inc
+COMMIT;
+--switch waiter
+--error 23505
+--reap
+--switch default
+--eval SELECT rolname,oid=$alpha_id AS original_alpha,oid=$beta_id AS original_beta FROM pg_roles WHERE rolname IN ('alpha','beta','shared_name') ORDER BY rolname
+DROP ROLE shared_name,beta;

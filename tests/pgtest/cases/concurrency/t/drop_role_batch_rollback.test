@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE ROLE grp;
+CREATE ROLE mem;
+CREATE ROLE last_drop;
+CREATE TABLE dep(i int);
+ALTER TABLE dep OWNER TO last_drop;
+GRANT grp TO mem;
+--let $old = `SELECT oid FROM pg_roles WHERE rolname='grp'`
+--source include/ddl_sessions.inc
+BEGIN;
+ALTER ROLE grp LOGIN;
+--switch waiter
+--send
+DROP ROLE grp,last_drop;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--error 2BP01
+--reap
+--switch default
+--eval SELECT oid=$old AS original,pg_has_role('mem','grp','MEMBER') AS restored FROM pg_roles WHERE rolname='grp'
+SELECT pg_get_userbyid(relowner) AS owner_name FROM pg_class WHERE relname='dep';
+DROP TABLE dep;
+DROP ROLE grp,mem,last_drop;

@@ -1,0 +1,25 @@
+--disable_query_log
+CREATE ROLE ordinary;
+CREATE ROLE "current_user";
+SET ROLE ordinary;
+--error 42501
+DROP ROLE CURRENT_USER;
+--error 42501
+DROP USER IF EXISTS PUBLIC;
+--error 42939
+DROP ROLE absent, "none";
+RESET ROLE;
+--error 42704
+DROP ROLE absent, CURRENT_USER;
+--error 22023
+DROP GROUP CURRENT_ROLE, absent;
+--error 22023
+DROP ROLE "public";
+--error 22023
+DROP ROLE IF EXISTS SESSION_USER;
+--error 55006
+DROP ROLE root, CURRENT_USER;
+--error 22023
+DROP USER ordinary, CURRENT_USER;
+SELECT rolname FROM pg_roles WHERE rolname='ordinary';
+DROP ROLE "current_user", ordinary;

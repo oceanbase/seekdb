@@ -262,7 +262,13 @@ impl Session {
             if copy.header {
                 csv::write_header(&copy, output)?;
             }
+            let acl_slot = copy.table.is_system().then(|| copy.fields.iter()
+                .find(|f| f.ty == Oid::ACLITEM_ARRAY).map(|f| f.slot)).flatten();
+            let acl_column = access.acl_column(acl_slot)?;
             while let Some(row) = rows.advance()? {
+                let row = if let Some(column) = acl_column {
+                    column.render_row(row, copy.table.codec().layout())?
+                } else { row };
                 text::write_row(&copy, row.values(), output)?;
             }
             output.flush()?;

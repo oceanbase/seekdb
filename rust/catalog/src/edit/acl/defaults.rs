@@ -79,7 +79,7 @@ impl Reader<'_> {
     }
 
     fn initial_acl(self, owner: Oid, kind: AclKind, schema: Oid) -> Result<Acl, Error> {
-        let mut acl = Acl::initial(self.require::<Role>(owner)?.rolname, kind, kind.public());
+        let mut acl = Acl::initial(owner, kind, kind.public());
         if schema != Oid::INVALID {
             acl.items.clear();
         }
@@ -172,11 +172,11 @@ impl Writer<'_> {
     ) -> Result<(), Error> {
         let initial = self.read.initial_acl(owner, kind, namespace)?;
         let mut acl = match old {
-            Some(row) => Acl::load(self.read, row)?,
+            Some(row) => Acl::load(row)?,
             None => initial.clone(),
         };
         for &grantee in grantees {
-            acl.apply(&initial.owner, grantee, rights, change, &[])?;
+            acl.apply(initial.owner, self.read.acl_grantee(grantee)?, rights, change, &[])?;
         }
         if let PrivilegeChange::Revoke { cascade, .. } = change {
             acl.prune(cascade, &[])?;
@@ -230,11 +230,11 @@ impl Writer<'_> {
         }
         let initial = self.read.initial_acl(owner, kind, Oid::INVALID)?;
         let mut acl = match global {
-            Some(default) => Acl::load(self.read, &default)?,
+            Some(default) => Acl::load(&default)?,
             None => initial.clone(),
         };
         if let Some(default) = local {
-            for item in Acl::load(self.read, &default)?.items {
+            for item in Acl::load(&default)?.items {
                 acl.merge(item);
             }
         }

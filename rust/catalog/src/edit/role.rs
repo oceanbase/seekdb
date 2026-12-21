@@ -14,7 +14,7 @@
 
 use super::*;
 
-pub(super) const SUPERUSER: Oid = Oid(10);
+pub(super) const SUPERUSER: Oid = ClusterCatalog::BOOTSTRAP_ROLE;
 
 impl Role {
     pub(crate) const READ_ALL_DATA: Oid = Oid(6181);
@@ -55,7 +55,43 @@ pub struct RoleDefinition<'a> {
     pub parents: Vec<&'a str>,
 }
 
+impl Writer<'_> {
+    pub(super) fn lock_role_object(self, oid: Oid, mode: catalog_storage::ObjectLockMode) -> Result<(), Error> {
+        self.tx.lock(catalog_storage::LockObject {
+            kind: catalog_storage::ObjectLockKind::Role,
+            id: GLOBAL.lock_key(oid)?,
+        }, mode, false)?;
+        Ok(())
+    }
+
+    /// Keep a removable role alive until its new dependency commits.
+    pub(super) fn pin_role(self, oid: Oid) -> Result<(), Error> {
+        if oid < Oid(FIRST) {
+            return Ok(());
+        }
+        self.lock_role_object(oid, catalog_storage::ObjectLockMode::AccessShare)?;
+        let current = self.tx.view()?;
+        if ClusterCatalog.shared(current.as_ref()).get::<Role>(oid)?.is_none() {
+            return Err(Error::RoleNotFound);
+        }
+        Ok(())
+    }
+}
+
 impl ClusterEdit<'_> {
+    /// Protect explicit dependency targets before the caller takes the
+    /// ACL catalog lock. Keep validation of missing names at the DDL
+    /// site so object and permission errors retain their usual precedence.
+    pub fn pin_role_references<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Result<(), Error> {
+        let writer = self.shared();
+        for name in names {
+            if let Some(role) = writer.read.lookup::<Role>(Oid(2676), name.as_bytes())? {
+                writer.pin_role(role.oid)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn create_role(&self, actor: Oid, definition: RoleDefinition<'_>) -> Result<(), Error> {
         let RoleDefinition {
             name,
@@ -66,6 +102,9 @@ impl ClusterEdit<'_> {
         } = definition;
         if !self.shared().read.superuser(actor)? {
             return Err(Error::PermissionDenied("create role"));
+        }
+        if name.starts_with("pg_") {
+            return Err(Error::ReservedRoleName(name.into()));
         }
         check_name(name)?;
         let w = self.shared();
@@ -80,7 +119,49 @@ impl ClusterEdit<'_> {
             rolcanlogin: options.login.unwrap_or(false).into(),
         };
         w.insert(&role)?;
+        if admins.is_empty() && members.is_empty() && parents.is_empty() {
+            return Ok(());
+        }
         w.initial_members(&role, &admins, &members, &parents)
+    }
+
+    pub fn rename_role(&self, actor: Oid, session: Oid, name: &str, dest: &str) -> Result<(), Error> {
+        if dest.contains(['\n', '\r']) {
+            return Err(Error::RoleNameNewline(dest.into()));
+        }
+        check_name(dest)?;
+        let writer = self.shared();
+        let before = writer.read.require::<Role>(writer.read.role_id(name)?)?;
+        if before.oid == session {
+            return Err(Error::CannotRenameActiveRole("session"));
+        }
+        if before.oid == actor {
+            return Err(Error::CannotRenameActiveRole("current"));
+        }
+        for candidate in [name, dest] {
+            if candidate.starts_with("pg_") || matches!(candidate, "public" | "none") {
+                return Err(Error::ReservedRoleName(candidate.into()));
+            }
+        }
+        if writer.read.lookup::<Role>(Oid(2676), dest.as_bytes())?.is_some() {
+            return Err(Error::RoleExists(dest.into()));
+        }
+        if !writer.read.superuser(actor)? {
+            return Err(Error::PermissionDenied("rename role"));
+        }
+        self.lock_role_row(before.oid)?;
+        let after = Role { rolname: dest.into(), ..before.clone() };
+        writer.change(Some(&before), Some(&after))
+    }
+
+    fn lock_role_row(&self, oid: Oid) -> Result<(), Error> {
+        use catalog_storage::RowLockResult;
+        let key = row_store::key(i64::from(oid));
+        match self.tx.lock_row(Role::DEF.tablet(GLOBAL), &key, self.snapshot.version())? {
+            RowLockResult::Locked => Ok(()),
+            RowLockResult::Updated => Err(Error::TupleUpdated),
+            RowLockResult::Deleted => Err(Error::TupleDeleted),
+        }
     }
 
     pub fn alter_role(&self, actor: Oid, name: &str, options: RoleOptions) -> Result<(), Error> {
@@ -89,6 +170,7 @@ impl ClusterEdit<'_> {
         if before.oid < Oid(FIRST) || !w.read.superuser(actor)? {
             return Err(Error::PermissionDenied("alter role"));
         }
+        self.lock_role_row(before.oid)?;
         let mut after = before.clone();
         if let Some(value) = options.login {
             after.rolcanlogin = value.into();
@@ -109,7 +191,7 @@ impl ClusterEdit<'_> {
         &self,
         actor: Oid,
         session: Oid,
-        names: &[&'a str],
+        names: &[Option<&'a str>],
         if_exists: bool,
         database: Oid,
         path: crate::SearchPath<'_>,
@@ -120,9 +202,13 @@ impl ClusterEdit<'_> {
             return Err(Error::PermissionDenied("drop role"));
         }
         let mut missing = Vec::new();
-        let mut dropping = std::collections::BTreeSet::new();
-        let mut roles = Vec::new();
-        for &name in names {
+        let mut ids = Vec::new();
+        // First pass: bind each name only when we reach it. A preceding lock
+        // wait can invalidate later names, but never changes an already bound OID.
+        for target in names {
+            let name = target.ok_or(Error::SpecialDropRole)?;
+            let snapshot = self.tx.view()?;
+            let read = self.catalog.shared(snapshot.as_ref());
             let Some(role) = read.lookup::<Role>(Oid(2676), name.as_bytes())? else {
                 if !if_exists {
                     return Err(Error::MissingMember("role", name.into()));
@@ -130,37 +216,51 @@ impl ClusterEdit<'_> {
                 missing.push(name);
                 continue;
             };
-            if role.oid == SUPERUSER || role.oid == actor || role.oid == session {
+            if role.oid == actor {
+                return Err(Error::CannotDropActiveRole("current"));
+            }
+            if role.oid == session {
+                return Err(Error::CannotDropActiveRole("session"));
+            }
+            if role.oid == SUPERUSER {
                 return Err(Error::PermissionDenied("drop current user"));
             }
             if role.oid < Oid(FIRST) {
                 return Err(Error::PinnedRole(name.into()));
             }
-            if dropping.insert(role.oid) {
-                roles.push(role);
+            if ids.contains(&role.oid) {
+                continue;
             }
-        }
-        // A role or a member can disappear with its memberships. A grantor
-        // can disappear only if all of its grants are removed in this command.
-        let mut removing = std::collections::BTreeMap::new();
-        for &id in &dropping {
+            w.lock_role_object(role.oid, catalog_storage::ObjectLockMode::AccessExclusive)?;
+            // Each pg_auth_members index scan starts with a fresh catalog
+            // view. A wait deleting a child can outlive a concurrent revoke
+            // of this role's own membership in a different parent.
             for index in [Oid(2694), Oid(2695)] {
-                for row in read.children::<Membership>(index, id)? {
-                    removing.insert(row.oid, row);
+                let snapshot = self.tx.view()?;
+                let current = self.catalog.edit(self.tx, snapshot.as_ref());
+                let writer = current.shared();
+                for row in writer.read.children::<Membership>(index, role.oid)? {
+                    writer.remove_membership(&row)?;
                 }
             }
+            ids.push(role.oid);
         }
-        let deps = read.all::<SharedDependency>()?;
-        for role in &roles {
+
+        // Second pass: an earlier tuple delete can wait while a later role
+        // is renamed. Fetch its current tuple by OID immediately before use.
+        for id in ids {
+            let snapshot = self.tx.view()?;
+            let current = self.catalog.edit(self.tx, snapshot.as_ref());
+            let w = current.shared();
+            let read = w.read;
+            let role = read.get::<Role>(id)?.ok_or(Error::TupleDeleted)?;
+            let deps = read.all::<SharedDependency>()?;
             let mut details = Vec::new();
             let mut remote = std::collections::BTreeMap::<Oid, usize>::new();
             for edge in deps
                 .iter()
                 .filter(|d| d.refclassid == Role::DEF.oid && d.refobjid == role.oid)
             {
-                if edge.classid == Membership::DEF.oid && removing.contains_key(&edge.objid) {
-                    continue;
-                }
                 if edge.dbid != Oid::INVALID && edge.dbid != database {
                     *remote.entry(edge.dbid).or_default() += 1;
                 } else {
@@ -186,17 +286,13 @@ impl ClusterEdit<'_> {
                         .join("\n"),
                 ));
             }
-        }
-        for row in removing.values() {
-            w.remove_membership(row)?;
-        }
-        for row in read.all::<DbRoleSetting>()? {
-            if dropping.contains(&row.setrole) {
-                w.remove(&row)?;
+            current.lock_role_row(id)?;
+            w.remove(&role)?;
+            for row in read.all::<DbRoleSetting>()? {
+                if row.setrole == id {
+                    w.remove(&row)?;
+                }
             }
-        }
-        for role in &roles {
-            w.remove(role)?;
         }
         Ok(missing)
     }

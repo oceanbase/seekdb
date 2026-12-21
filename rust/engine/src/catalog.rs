@@ -137,7 +137,12 @@ impl<'a> CatalogTransaction<'a> {
         &self,
         stage: impl FnOnce(&crate::Statement) -> error::Result<T>,
     ) -> error::Result<T> {
-        let statement = self.engine.begin_statement(self.tx)?;
+        self.run_with_statement(self.engine.begin_statement(self.tx)?, stage)
+    }
+
+    fn run_with_statement<T>(&self, statement: crate::Statement,
+        stage: impl FnOnce(&crate::Statement) -> error::Result<T>,
+    ) -> error::Result<T> {
         let result = stage(&statement);
         let end = self
             .engine
@@ -147,14 +152,50 @@ impl<'a> CatalogTransaction<'a> {
         Ok(value)
     }
 
-    fn change_record(&self, tablet: TabletId, change: Mutation<'_>) -> Result<(), TabletError> {
+    fn catalog_statement(&self, observed: u64) -> Result<crate::Statement, crate::TransactionError> {
+        if self.tx.isolation() == Isolation::RepeatableRead {
+            self.engine.engine.begin_catalog_statement(&self.tx.0, observed)
+                .map(crate::Statement).map_err(crate::TransactionError::classify)
+        } else {
+            self.engine.begin_statement(self.tx)
+        }
+    }
+
+    fn reserve_row(&self, tablet: TabletId, key: &[u8], observed: u64) -> error::Result<()> {
+        let start = std::time::Instant::now();
+        let (timeout, expired) = self.tx.wait_limit(start);
+        let engine = &self.engine.engine;
+        loop {
+            let wait = self.run_with_statement(self.catalog_statement(observed)?, |stmt| {
+                match engine.lock_statement_batch(&self.tx.0, &stmt.0, tablet, &[key]) {
+                    Ok(()) => Ok(None),
+                    Err(transaction::Error::Outcome(error::transaction::Failure::Conflict)) => {
+                        // Register while the statement snapshot is still live.
+                        let watch = engine.watch_statement_write_blocker(&self.tx.0, &stmt.0, tablet, &[key])
+                            .map_err(crate::TransactionError::classify)?;
+                        Ok(Some(watch))
+                    }
+                    Err(err) => Err(crate::TransactionError::classify(err).into()),
+                }
+            })?;
+            let Some(watch) = wait else { return Ok(()) };
+            let remaining = timeout.saturating_sub(start.elapsed());
+            let ready = match watch {
+                Some(release) => self.tx.wait_interruptible(remaining, |d| release.wait(d))?,
+                None => !remaining.is_zero(),
+            };
+            if !ready {
+                return Err(expired.into());
+            }
+        }
+    }
+
+    fn change_record(&self, tablet: TabletId, mut observed: Option<u64>, change: Mutation<'_>) -> Result<(), TabletError> {
         let tx = self.tx;
         let start = std::time::Instant::now();
         let (timeout, expired) = tx.wait_limit(start);
         loop {
-            let stmt = self
-                .engine
-                .begin_statement(tx)
+            let stmt = observed.map_or_else(|| self.engine.begin_statement(tx), |v| self.catalog_statement(v))
                 .map_err(TabletError::Transaction)?;
             let write = self.engine.write_or_watch(tx, &stmt, tablet.into(), change);
             let end = self.engine.end_statement(tx, &stmt, write.is_err());
@@ -163,6 +204,11 @@ impl<'a> CatalogTransaction<'a> {
                     end.map_err(TabletError::Transaction)?;
                     crate::catalog_step("record");
                     return Ok(());
+                }
+                Err(crate::WriteError::Tablet(TabletError::Transaction(crate::TransactionError::Outcome(
+                    error::transaction::Failure::StaleWrite,
+                )))) if observed.is_some() && change.is_insert() => {
+                    end.map_err(TabletError::Transaction)?;
                 }
                 Err(crate::WriteError::Tablet(err)) => return Err(err),
                 Err(crate::WriteError::Conflict(release)) => {
@@ -177,26 +223,23 @@ impl<'a> CatalogTransaction<'a> {
                     if !ready {
                         return Err(TabletError::Transaction(expired));
                     }
-                    if change.is_insert() {
-                        let current = self
-                            .engine
-                            .catalog_snapshot(tx)
-                            .map_err(TabletError::Transaction)?;
-                        if self
-                            .engine
-                            .read(tablet, &current, None)?
-                            .get_many(&[change.key()])?
-                            .pop()
-                            .flatten()
-                            .is_some()
-                        {
-                            return Err(TabletError::Transaction(
-                                crate::TransactionError::Outcome(
-                                    error::transaction::Failure::DuplicateKey { row: 0 },
-                                ),
-                            ));
-                        }
-                    }
+                }
+            }
+            if change.is_insert() {
+                // A transaction can claim and release the same unique key before commit.
+                // Retry the insertion against the publication we just checked. The write
+                // still arbitrates ownership if a third transaction acquires the key.
+                let current = self.engine.catalog_snapshot(tx).map_err(TabletError::Transaction)?;
+                if self.engine.read(tablet, &current, None)?.get_many(&[change.key()])?.pop().flatten().is_some() {
+                    return Err(TabletError::Transaction(crate::TransactionError::Outcome(
+                        error::transaction::Failure::DuplicateKey { row: 0 },
+                    )));
+                }
+                if observed.is_some() {
+                    observed = Some(current.version());
+                }
+                if start.elapsed() >= timeout {
+                    return Err(TabletError::Transaction(expired));
                 }
             }
         }
@@ -213,8 +256,29 @@ impl Edit for CatalogTransaction<'_> {
     fn lock(&self, object: LockObject, mode: ObjectLockMode, nowait: bool) -> error::Result<()> {
         Ok(self.engine.lock_object(self.tx, object, mode, nowait)?)
     }
-    fn change(&self, tablet: TabletId, mutation: Mutation<'_>) -> error::Result<()> {
-        Ok(self.change_record(tablet, mutation)?)
+    fn lock_row(&self, tablet: TabletId, key: &[u8], observed: u64) -> error::Result<catalog_storage::RowLockResult> {
+        use catalog_storage::RowLockResult;
+        // A repeatable-read statement can reject a stale key before locking it.
+        // Only refine that error if this key changed since the catalog scan.
+        let result = match self.reserve_row(tablet, key, observed) {
+            Ok(()) => Ok(RowLockResult::Locked),
+            Err(err) if err.chain().any(|cause| matches!(
+                cause.downcast_ref::<error::transaction::Failure>(),
+                Some(error::transaction::Failure::StaleWrite)
+            )) => Err(err),
+            Err(err) => return Err(err),
+        };
+        let snapshot = self.engine.catalog_snapshot(self.tx)?;
+        let read = snapshot.tablets.pin_read(tablet, &snapshot.view)?;
+        match read.get_many(&[key])?.pop().flatten().map(|row| row.version) {
+            None => Ok(RowLockResult::Deleted),
+            Some(transaction::VisibleVersion::Committed { version }) if version > observed =>
+                Ok(RowLockResult::Updated),
+            _ => result,
+        }
+    }
+    fn change(&self, tablet: TabletId, observed: Option<u64>, mutation: Mutation<'_>) -> error::Result<()> {
+        Ok(self.change_record(tablet, observed, mutation)?)
     }
     fn sequence_position(&self, tablet: TabletId) -> error::Result<Option<SequencePosition>> {
         Ok(self.engine.tablets.transaction_position(&self.engine.engine, &self.tx.0, tablet)?)

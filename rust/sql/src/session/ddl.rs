@@ -461,6 +461,10 @@ impl Session {
                 ddl.create_role(definition)?;
                 "CREATE ROLE"
             }
+            RenameRole { name, dest } => {
+                ddl.rename_role(catalog::Oid(self.settings.session_role()), name, dest)?;
+                "ALTER ROLE"
+            }
             AlterRole { name, options } => {
                 ddl.alter_role(name, options)?;
                 "ALTER ROLE"

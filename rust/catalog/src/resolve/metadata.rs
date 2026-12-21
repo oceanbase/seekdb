@@ -36,9 +36,13 @@ impl Resolver<'_, '_> {
         Ok(writes.get(self.reader, &class)?.column(number as u64).updatable())
     }
 
+    pub fn display_acl(self, encoded: &str) -> Result<String> {
+        self.reader.display_acl(encoded)
+    }
+
     pub fn object_acl(self, class: Oid, id: Oid, sub: i32) -> Result<Option<String>> {
         let read = self.reader;
-        Ok(match class {
+        match class {
             c if c == Class::DEF.oid && sub != 0 => {
                 let Ok(number) = i16::try_from(sub) else { return Ok(None) };
                 let key = Attribute::key_for(id, number);
@@ -50,7 +54,7 @@ impl Resolver<'_, '_> {
             c if c == Database::DEF.oid => read.get::<Database>(id)?.and_then(|r| r.datacl),
             c if c == Namespace::DEF.oid => read.get::<Namespace>(id)?.and_then(|r| r.nspacl),
             _ => None,
-        })
+        }.as_deref().map(|acl| read.display_acl(acl)).transpose()
     }
 
     /// A constraint error can expose a whole key only when every part

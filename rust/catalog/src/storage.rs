@@ -290,21 +290,23 @@ impl Writer<'_> {
             }
         }
         self.tx.invalidate(&slots)?;
+        // Role DDL follows its catalog snapshot even inside a repeatable-read transaction.
+        let observed = (T::DEF.oid == Role::DEF.oid).then(|| self.read.snapshot.version());
         for (index, k) in old.iter().filter(|x| !new.contains(x)) {
             self.read
                 .records(T::DEF.secondary(self.read.db, *index)?)
-                .change(self.tx, k, Some(&pk), None)?;
+                .change(self.tx, observed, k, Some(&pk), None)?;
         }
         for (index, k) in new.iter().filter(|x| !old.contains(x)) {
             self.read
                 .records(T::DEF.secondary(self.read.db, *index)?)
-                .change(self.tx, k, None, Some(&pk))?;
+                .change(self.tx, observed, k, None, Some(&pk))?;
         }
         let old = before.map(T::encode).transpose()?;
         let new = after.map(T::encode).transpose()?;
         self.read
             .records(tablet)
-            .change(self.tx, &pk, old.as_deref(), new.as_deref())?;
+            .change(self.tx, observed, &pk, old.as_deref(), new.as_deref())?;
         Ok(())
     }
 }

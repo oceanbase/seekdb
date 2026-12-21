@@ -27,10 +27,12 @@ use storage_row::ScanRange;
 use engine::Isolation;
 use std::ops::Bound::Unbounded;
 
+mod acl;
 mod aggregate;
 mod index;
 
-const FORMAT: &[u8] = b"pg-catalog-v29";
+const FORMAT: &[u8] = b"pg-catalog-v30";
+const NAME_ACL_FORMAT: &[u8] = b"pg-catalog-v29";
 const MARKER: &[u8] = &[0];
 const TEST_DB: DatabaseId = DatabaseId(5);
 
@@ -62,25 +64,24 @@ impl ClusterCatalog {
         use std::io::{Error, ErrorKind, Write};
         let marker = path.join("catalog.format");
         match fs::read(&marker) {
-            Ok(version) if version == FORMAT => Ok(()),
-            Ok(_) => Err(Error::new(
-                ErrorKind::InvalidData,
-                "incompatible catalog format",
-            )),
-            Err(e) if e.kind() == ErrorKind::NotFound && pristine => {
-                let next = path.join("catalog.format.tmp");
-                let mut file = File::create(&next)?;
-                file.write_all(FORMAT)?;
-                file.sync_all()?;
-                fs::rename(next, marker)?;
-                File::open(path)?.sync_all()
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => Err(Error::new(
+            Ok(version) if version == FORMAT => return Ok(()),
+            // Claim the new format before opening the WAL. If interrupted,
+            // the transactional metadata marker below still identifies v29.
+            Ok(version) if version == NAME_ACL_FORMAT => {}
+            Ok(_) => return Err(Error::new(ErrorKind::InvalidData, "incompatible catalog format")),
+            Err(e) if e.kind() == ErrorKind::NotFound && pristine => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => return Err(Error::new(
                 ErrorKind::InvalidData,
                 "missing catalog format in an existing store",
             )),
-            Err(e) => Err(e),
+            Err(e) => return Err(e),
         }
+        let next = path.join("catalog.format.tmp");
+        let mut file = File::create(&next)?;
+        file.write_all(FORMAT)?;
+        file.sync_all()?;
+        fs::rename(next, marker)?;
+        File::open(path)?.sync_all()
     }
 
     /// The marker, fixed roots, indexes and seed rows have one WAL decision.
@@ -91,6 +92,13 @@ impl ClusterCatalog {
             tablet: METADATA_TABLET,
         };
         if let Some(found) = marker.get(MARKER)? {
+            if found == NAME_ACL_FORMAT {
+                return engine.initialize(|tx| {
+                    acl::bind_names(self.shared(&snapshot), tx)?;
+                    marker.change(tx, None, MARKER, Some(NAME_ACL_FORMAT), Some(FORMAT))?;
+                    Ok(())
+                });
+            }
             return if found == FORMAT {
                 Ok(())
             } else {
@@ -135,7 +143,7 @@ impl ClusterCatalog {
             storage_row::catalog_step("shared");
             shared.create_database(TEST_DB, DEFAULT_DATABASE)?;
             storage_row::catalog_step("local");
-            marker.change(tx, MARKER, None, Some(FORMAT))?;
+            marker.change(tx, None, MARKER, None, Some(FORMAT))?;
             storage_row::catalog_step("marker");
             Ok(())
         })
@@ -770,7 +778,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                     tablet: roots[1].tablet(),
                     snapshot: &view,
                 }
-                .change(&engine.catalog_transaction(&tx), &[0; 16], None, Some(&[0; 8]))
+                .change(&engine.catalog_transaction(&tx), None, &[0; 16], None, Some(&[0; 8]))
                 .unwrap();
                 engine.commit(&tx).unwrap();
                 assert!(matches!(
