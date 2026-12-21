@@ -137,7 +137,7 @@ impl Session {
             Some(table) => table.metadata(),
             None => crate::rows::view_metadata(&table)?,
         };
-        if !owner.is_view() && !rule.table_update && !rule.replace && !rule.instead && rule.condition.is_none()
+        if !owner.is_view() && !rule.table_update && rule.condition.is_none()
             && rule.output.is_empty() && matches!(target.kind, WriteKind::Insert)
         {
             let source = owner.open()?.metadata();

@@ -70,12 +70,22 @@ pub(super) fn insert_action(
     }
     let mut fields = Vec::new();
     for row in rows {
+        if columns.is_empty() && targets.is_empty() {
+            for column in dest.columns.iter().take(row.len()) {
+                columns.push((column.id, Vec::new()));
+                types.push(column.column_type.sql_type.clone());
+            }
+        }
+        if rule.instead && (!fields.is_empty() || !row.iter().any(|expr|
+            expr.find_row_reference(b"new", |_| true).is_some())) {
+            return Err(sql_error::unsupported());
+        }
         if row.len() != types.len() || row.is_empty() { return Err(sql_error::syntax()); }
         for (expr, ty) in row.iter().zip(&types) {
             fields.push((false, bind(expr, ty.clone())?));
         }
     }
-    Ok((catalog::RuleInsert { select: rule.select, columns }, fields))
+    Ok((catalog::RuleInsert { select: rule.select, instead: rule.instead, replace: rule.replace, columns }, fields))
 }
 
 fn assignment_target(

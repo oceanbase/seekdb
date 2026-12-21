@@ -260,7 +260,8 @@ impl<'s> Resolver<'s, '_> {
                         let [arg] = operands.as_ref() else { break };
                         value = arg;
                     }
-                    definition.sql_argument(value)
+                    let text = definition.sql_argument(value)?;
+                    Self::format_expression(value, text, pretty)
                 }
             }).collect::<Result<Vec<_>>>()?;
             let Some(dest) = action.target else {
@@ -273,21 +274,22 @@ impl<'s> Resolver<'s, '_> {
             for (name, path) in names.iter_mut().zip(&action.paths) {
                 name.push_str(&path.suffix);
             }
+            let head = format!("{head} DO{}", if action.instead { " INSTEAD" } else { "" });
             if action.select {
-                return Ok(Some(format!("{head} DO  INSERT INTO {relation} ({})  SELECT {};",
+                return Ok(Some(format!("{head}  INSERT INTO {relation} ({})  SELECT {};",
                     names.join(", "), values.join(",\n            "))));
             }
             if values.len() > names.len() {
                 let tuples = values.chunks_exact(names.len()).map(|row| format!("({})", row.join(",")))
                     .collect::<Vec<_>>();
-                return Ok(Some(format!("{head} DO  INSERT INTO {relation} ({}) VALUES {};",
+                return Ok(Some(format!("{head}  INSERT INTO {relation} ({}) VALUES {};",
                     names.join(", "), tuples.join(", "))));
             }
             if rule.ev_type == "4" {
-                return Ok(Some(format!("{head} DO  DELETE FROM {relation}\n  WHERE ({}.{} = {});",
+                return Ok(Some(format!("{head}  DELETE FROM {relation}\n  WHERE ({}.{} = {});",
                     quote(dest.table), names[0], values[0])));
             }
-            return Ok(Some(format!("{head} DO  INSERT INTO {relation} ({})\n  VALUES ({});",
+            return Ok(Some(format!("{head}  INSERT INTO {relation} ({})\n  VALUES ({});",
                 names.join(", "), values.join(", "))));
         }
         let (event, action) = match rule.ev_type.as_str() {

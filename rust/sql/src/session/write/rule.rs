@@ -144,13 +144,14 @@ impl Session {
 pub(super) enum RuleScope {
     Statement,
     With,
+    ModifyingWith,
     Definition,
 }
 
 impl RuleScope {
     pub(super) fn with_clause(self) -> Self {
         match self {
-            Self::Definition => self,
+            Self::Definition | Self::ModifyingWith => self,
             _ => Self::With,
         }
     }
@@ -158,7 +159,7 @@ impl RuleScope {
 
 impl super::WritePlan {
     pub(super) fn check_rule_scope(
-        &self,
+        &mut self,
         access: &crate::rows::Access<'_>,
         scope: RuleScope,
     ) -> error::Result<()> {
@@ -173,7 +174,7 @@ impl super::WritePlan {
                     ..
                 }
             );
-        if scope == RuleScope::Statement && !conflict {
+        if scope == RuleScope::Statement && !conflict && self.event() != Insert {
             return Ok(());
         }
         let mut extra = !self.target.also.is_empty() || !self.target.update_actions.is_empty();
@@ -206,11 +207,22 @@ impl super::WritePlan {
                     }
                     extra |= multiple || conflict;
                 }
-                extra |= resolver
-                    .row_rules(table.oid(), event)?
-                    .iter()
-                    .any(|rule| rule.target.is_some())
-                    || resolver.table_update_rule(table.oid(), event)?.is_some();
+                for rule in resolver.row_rules(table.oid(), event)? {
+                    if rule.instead && rule.target.is_some() {
+                        if rule.select && scope == RuleScope::ModifyingWith {
+                            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                                "INSERT ... SELECT rule actions are not supported for queries having data-modifying statements in WITH").into());
+                        }
+                        if self.returning.is_some() || !self.actions.is_empty() || self.pair.is_some() {
+                            return Err(sql_error::unsupported());
+                        }
+                        self.redirect_insert = true;
+                        extra |= conflict;
+                    } else {
+                        extra |= rule.target.is_some();
+                    }
+                }
+                extra |= resolver.table_update_rule(table.oid(), event)?.is_some();
                 update = conflict && !resolver.row_rules(table.oid(), Update)?.is_empty();
             }
         }
@@ -290,7 +302,7 @@ impl super::WritePlan {
         pending: &mut DeferredChecks,
         input: MutationInput<'_>,
         rules: &mut [RowAction],
-    ) -> error::Result<()> {
+    ) -> error::Result<u64> {
         let session = writer.session;
         let calls = super::super::functions::Calls::new(session, access);
         let captured = self.returning.as_ref().map_or(0, |r| r.source_width);
@@ -300,10 +312,11 @@ impl super::WritePlan {
                 .ok_or_else(sql_error::invalid_row)
         };
         calls.evaluate(|eval| {
+            let mut affected = 0;
             for rule in rules {
                 session.run_row_rule(access, writer, pending, rule, |rows| {
                     rows.delete_key = self.target.delete_key;
-                    self.for_inputs(access, source, input, eval, control, None, |p| {
+                    affected += self.for_inputs(access, source, input, eval, control, None, |p| {
                         let table = match source {
                             Target::Table(table) => table,
                             Target::View(view) => {
@@ -360,7 +373,7 @@ impl super::WritePlan {
                     },
                 )?;
             }
-            Ok(())
+            Ok(affected)
         })
     }
 }

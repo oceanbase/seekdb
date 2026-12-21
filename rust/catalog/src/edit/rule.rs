@@ -157,9 +157,21 @@ impl CatalogEdit<'_> {
         check_name(name)?;
         let owner = self.lock_definition(view, &["r"], catalog_storage::ObjectLockMode::AccessExclusive)?;
         let w = self.writer();
-        if w.read.lookup::<Rewrite>(Oid(2693), &relation_name_key(owner.oid, name))?.is_some() {
-            return Err(Error::RuleExists(name.into(), view.table.into()));
-        }
+        let instead = insert.as_ref().is_some_and(|i| i.instead);
+        let replace = insert.as_ref().is_some_and(|i| i.replace);
+        let event = if delete_column.is_some() { "4" } else if update { "2" } else { "3" };
+        let previous = if instead || replace {
+            self.previous_rule(owner.oid, view.table, name, event, replace)?
+        } else {
+            if w.read.lookup::<Rewrite>(Oid(2693), &relation_name_key(owner.oid, name))?.is_some() {
+                return Err(Error::RuleExists(name.into(), view.table.into()));
+            }
+            if w.read.children::<Rewrite>(Oid(2693), owner.oid)?.iter().any(|rule|
+                rule.ev_type == event && rule.is_instead != 0 && rule.ev_action.starts_with("ROW ") && rule.ev_qual == "<>") {
+                return Err(Error::UnsupportedView);
+            }
+            None
+        };
         let mut attributes = Vec::new();
         let mut paths = Vec::new();
         let select = insert.as_ref().is_some_and(|i| i.select);
@@ -202,12 +214,13 @@ impl CatalogEdit<'_> {
         let qual = if target.is_none() { values.take().ok_or(Error::InvalidCatalog)? } else { "<>".into() };
         let action = crate::rule::StoredRowRule { select, paths, target, attributes, old, values };
         let rule = Rewrite {
-            oid: w.oid()?, rulename: name.into(), ev_class: owner.oid,
-            ev_type: if delete_column.is_some() { "4" } else if update { "2" } else { "3" }.into(), ev_enabled: "O".into(),
-            is_instead: target.is_none().into(), ev_qual: qual, ev_action: action.encode()?,
+            oid: match &previous { Some(old) => old.oid, None => w.oid()? },
+            rulename: name.into(), ev_class: owner.oid, ev_type: event.into(),
+            ev_enabled: previous.as_ref().map_or_else(|| "O".into(), |old| old.ev_enabled.clone()),
+            is_instead: (instead || target.is_none()).into(), ev_qual: qual, ev_action: action.encode()?,
         };
         let (_, deps) = crate::rule::StoredRowRule::load(w.read, &rule)?;
-        self.publish_rule(owner, rule, deps)
+        self.save_rule(owner, previous, rule, deps)
     }
 
     pub fn stage_insert_rule(

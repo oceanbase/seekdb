@@ -42,6 +42,7 @@ use conflict::Conflict;
 /// When a query feeds a write it owns the user parameters. Projected rows
 /// feed separate internal slots of the target's assignment plan.
 pub(super) struct WritePlan {
+    redirect_insert: bool,
     pub(super) join: Option<super::explain::mutation::Join>,
     pub(super) assignment: Option<Box<super::explain::mutation::Assignment>>,
     startup: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
@@ -731,7 +732,7 @@ impl WritePlan {
             // Bind against each physical layout before writing anything. Child
             // columns need not share the parent's IDs, order, or primary key.
             let children = Self::compile_children(access, &root, family, write, types, false)?;
-            return Ok(Self { join: None, assignment: None, startup: Vec::new(), target: root, conflict: None, returning: None, actions: Vec::new(), matched: None, pair: None, key_width: 0, source: None, children });
+            return Ok(Self { redirect_insert: false, join: None, assignment: None, startup: Vec::new(), target: root, conflict: None, returning: None, actions: Vec::new(), matched: None, pair: None, key_width: 0, source: None, children });
         }
         Self::insert_query(access, write, types, None, capture)
     }
@@ -962,7 +963,7 @@ impl WritePlan {
             super::explain::mutation::Assignment::capture(resolver, &analyzed.query, &conditions)
         } else { None };
         let source = analyzed.plan(resolver)?;
-        Ok(Self {join, assignment, startup, target, conflict: None, returning, actions: Vec::new(), matched: None, pair: None, key_width, source: Some(source), children: Vec::new()})
+        Ok(Self {redirect_insert: false, join, assignment, startup, target, conflict: None, returning, actions: Vec::new(), matched: None, pair: None, key_width, source: Some(source), children: Vec::new()})
     }
 
     pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
@@ -1395,7 +1396,7 @@ impl Session {
         if writer.can_rebind && access.needs_rebind(&plan)? {
             return Err(TxFailure::StaleWrite.into());
         }
-        let plan = plan?;
+        let mut plan = plan?;
         let scope = if write.node.has_command_with() { scope.with_clause() } else { scope };
         plan.check_rule_scope(access, scope)?;
         if writer.tx.is_read_only() {
@@ -1490,6 +1491,10 @@ impl Session {
         rules.extend(std::mem::take(&mut plan.target.update_actions).into_iter().map(|action| crate::rows::RowAction {
             target: action.target.clone(), input: crate::rows::RowInput::Projection(action),
         }));
+        if plan.redirect_insert {
+            let count = plan.run_rules(access, writer, target, control, pending, input, &mut rules)?;
+            return Ok(WriteResult { reply: Reply::Command("INSERT", Some(count)), returned: None, settings: None });
+        }
         if !insert && !rules.is_empty() {
             plan.run_rules(access, writer, target, control, pending, input, &mut rules)?;
         }

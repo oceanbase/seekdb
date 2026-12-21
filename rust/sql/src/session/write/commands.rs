@@ -153,6 +153,7 @@ impl Command {
             Operation::Read(plan) => plan.as_ref(),
             Operation::Write { plan, merge: false }
                 if matches!(plan.target.operation, WriteOperation::Insert { .. })
+                    && !plan.redirect_insert
                     && plan.conflict.is_none()
                     && plan.target.also.is_empty() =>
             {
@@ -193,6 +194,7 @@ impl Command {
         let Operation::Write { plan, .. } = &self.operation else {
             return Ok(());
         };
+        if plan.redirect_insert { return Ok(()); }
         access.bindings.replace(mem::take(&mut self.bindings));
         let relation = match &plan.target.table {
             ModifyTarget::Table(id) => Some(access.resolve(id)?),
@@ -216,7 +218,7 @@ impl Command {
         let Operation::Write { plan, merge: false } = &self.operation else {
             return Ok(Producer::Whole);
         };
-        if plan.conflict.is_some() || !plan.target.also.is_empty() || !plan.children.is_empty() {
+        if plan.redirect_insert || plan.conflict.is_some() || !plan.target.also.is_empty() || !plan.children.is_empty() {
             return Ok(Producer::Whole);
         }
         access.bindings.replace(mem::take(&mut self.bindings));
@@ -465,7 +467,7 @@ impl Session {
                 ..query
             },
             params.0,
-            super::RuleScope::With,
+            super::RuleScope::ModifyingWith,
         )?);
 
         let mut results = Results {

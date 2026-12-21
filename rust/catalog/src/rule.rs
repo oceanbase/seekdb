@@ -366,6 +366,8 @@ pub enum RuleStep {
 }
 
 pub struct RuleInsert {
+    pub instead: bool,
+    pub replace: bool,
     pub select: bool,
     pub columns: Vec<(u64, Vec<RuleStep>)>,
 }
@@ -432,6 +434,7 @@ pub struct RuleTarget {
 }
 
 pub struct RowRule {
+    pub instead: bool,
     pub select: bool,
     pub paths: Vec<RulePath>,
     pub target: Option<RuleTarget>,
@@ -461,7 +464,8 @@ impl StoredRowRule {
         let mut paths = Vec::new();
         let target = if let Some(oid) = stored.target {
             let width = stored.attributes.len();
-            if width == 0 || values.len() % width != 0 || rule.is_instead != 0 || rule.ev_qual != "<>"
+            if width == 0 || values.len() % width != 0 || rule.ev_qual != "<>"
+                || (rule.is_instead != 0 && (rule.ev_type != "3" || width != values.len()))
                 || (stored.paths.is_empty() && width != values.len())
                 || (!stored.paths.is_empty() && (width != stored.paths.len() || rule.ev_type != "3"))
                 || (stored.select && width != values.len())
@@ -494,7 +498,7 @@ impl StoredRowRule {
         let deps = InsertAction {
             target: stored.target.unwrap_or(source.oid), attributes: stored.attributes, values: None,
         }.dependencies(rule, &refs)?;
-        Ok((RowRule { select: stored.select, paths, target, fields: stored.old.into_iter().zip(values).collect() }, deps))
+        Ok((RowRule { instead: rule.is_instead != 0, select: stored.select, paths, target, fields: stored.old.into_iter().zip(values).collect() }, deps))
     }
 }
 
