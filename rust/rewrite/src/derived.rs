@@ -26,7 +26,7 @@ fn safe(expr: &Expr) -> bool {
 
 // A type-changing cast can change the equality used by a CASE test.
 fn changes_type(expr: &Expr) -> bool {
-    matches!(expr, Expr::Call { function: query::Function::Cast, operands, .. }
+    matches!(expr, Expr::Call { function: query::Function::Cast | query::Function::AssignmentCast | query::Function::CatalogCast { .. }, operands, .. }
         if operands.first().is_some_and(|arg| arg.depends_on_row() && arg.sql_type() != expr.sql_type()))
         || expr.any_child(changes_type)
 }

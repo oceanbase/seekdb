@@ -363,7 +363,9 @@ impl<'a, E: From<Error> + From<MemoryLimit>> Sort<'a, E> {
             }
             self.stats.bytes = self.stats.bytes.max(self.memory.bytes());
             self.stats.spilled |= self.spill.is_some();
-            if self.window_order {
+            // Equal records may have different images. DISTINCT observes
+            // which peer represents the group, just as a window can.
+            if self.window_order || self.keys.iter().any(|k| k.declaration.record_fields().is_some()) {
                 peer_sort::sort(&mut rows, &self.keys, self.check)?;
             } else {
                 sort(&mut rows, &self.keys[self.prefix..], self.check)?;

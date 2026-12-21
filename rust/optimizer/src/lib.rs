@@ -228,7 +228,15 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         }
         distinct = false;
     }
+    order_derived_union(&mut query, &mut root);
     if !query.filter.is_empty() {
+        // An unordered DISTINCT in a derived table need not preserve
+        // input order for the outer restriction.
+        if let LogicalPlan::Inline { input, .. } = &mut root {
+            if let LogicalPlan::Distinct { prefix: 0, unordered_consumer, .. } = input.as_mut() {
+                *unordered_consumer = true;
+            }
+        }
         root = LogicalPlan::Filter {
             input: Box::new(root),
             predicates: query.filter,
@@ -293,6 +301,35 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     }
     scalar_projection::pull_up(&mut root);
     Ok(root)
+}
+
+// An identity projection can request sorted UNION output directly. This
+// also retains the sorted representative when equal keys differ in image.
+fn order_derived_union(query: &mut Query<'_>, root: &mut LogicalPlan<'_>) {
+    if query.order.is_empty() || query.options.distinct || query.grouping.is_some()
+        || query.limit.is_some() || !query.filter.is_empty() || !query.having.is_empty()
+        || query.order.iter().any(|key| key.comparison != sql_types::query::SortComparison::Default) {
+        return;
+    }
+    let LogicalPlan::Inline { input, lateral: false, .. } = root else { return };
+    let LogicalPlan::Distinct { input: distinct, prefix: 0, .. } = &**input else { return };
+    let LogicalPlan::Project { columns, input: source, .. } = &**distinct else { return };
+    if !matches!(&**source, LogicalPlan::Set { operator: SetOperator::Union, .. })
+        || query.projection.len() != columns.len()
+        || !query.projection.iter().enumerate().all(|(i, item)| matches!(&item.expression,
+            Expr::Column(query::ColumnRef::Column(v)) if v.relation.0 == 0
+                && v.identity == query::ColumnIdentity::Output(query::OutputOrdinal(i)))) {
+        return;
+    }
+    let Some(keys) = query.order.iter().map(|key| {
+        let index = key_output(&query.projection, &key.expression)?;
+        let mut key = key.clone();
+        key.expression = columns.get(index)?.reference(query::OutputOrdinal(index));
+        Some(key)
+    }).collect::<Option<Vec<_>>>() else { return };
+    let child = std::mem::replace(input, Box::new(LogicalPlan::OneRow));
+    **input = LogicalPlan::Order { input: child, keys };
+    query.order.clear();
 }
 
 fn fixed_distinct_keys(query: &Query<'_>) -> bool {

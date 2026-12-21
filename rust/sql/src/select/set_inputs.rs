@@ -47,10 +47,8 @@ fn push_filters(q: &mut Query<'_>) {
     }
     q.filter.retain(|predicate| {
         if !predicate.is_immutable()
-            || !matches!(
-                predicate,
-                Predicate::Compare { .. } | Predicate::NullTest { .. } | Predicate::Logical { .. }
-            )
+            || !(matches!(predicate, Predicate::Compare { .. } | Predicate::NullTest { .. } | Predicate::Logical { .. })
+                || set.operator == SetOperator::UnionAll && matches!(predicate, Predicate::Truth(_)))
         {
             return true;
         }
@@ -66,6 +64,14 @@ fn push_filters(q: &mut Query<'_>) {
                         }
                         _ => None,
                     };
+                    // A UNION or a distinct branch may already have discarded
+                    // equal rows whose binary images differ.
+                    if var.column_type.sql_type.is_composite()
+                        && (set.operator != SetOperator::UnionAll || branch.query.options.distinct)
+                        && !predicate.fixes_record_key(&Expr::Column(query::ColumnRef::Column(var)))
+                    {
+                        valid = false;
+                    }
                     valid &= replacement.is_some();
                     Some(replacement?.expression.clone())
                 });

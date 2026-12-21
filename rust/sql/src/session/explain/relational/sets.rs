@@ -663,7 +663,7 @@ impl Labels {
                 self.node(access, input, depth + 1, lines)
             }
             Node::Aggregate {
-                hashed:false,
+                hashed,
                 input,
                 input_layout,
                 keys,
@@ -676,7 +676,7 @@ impl Labels {
                         return self.parallel_aggregate(access, local, splits.len() + 1, depth, lines);
                     }
                 }
-                if plan::hash_group_keys(sets, input_layout, expressions) && sets.len() == 1 {
+                if *hashed || plan::hash_group_keys(sets, input_layout, expressions) && sets.len() == 1 {
                     lines.push(format!("{prefix}HashAggregate"));
                     output(lines);
                     if access

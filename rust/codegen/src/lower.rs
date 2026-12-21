@@ -1466,7 +1466,8 @@ pub(super) fn project_with_probes<'sql, T, I>(
             let hash = query.hash_distinct && query.distinct && query.distinct_on == 0
                 && !keys.is_empty() && input_layout.len() == keys.len()
                 && (query.order.is_empty() || keys.len() == 1)
-                && input_layout.columns().iter().all(|c| executor::plan::hashable_group_column(&c.sql_type));
+                && input_layout.columns().iter().all(|c| executor::plan::hashable_group_column(&c.sql_type)
+                    || query.hash_record && c.sql_type.is_composite());
             if hash {
                 let mut groups = Vec::new();
                 let expressions = (0..input_layout.len()).map(|i| {
@@ -1477,9 +1478,11 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     AggregateExpr::GroupKey(key.slot)
                 }).collect();
                 root = PhysicalNode::Aggregate {
-                    hashed: false,
+                    hashed: query.hash_record,
                     input: Box::new(root), input_layout: input_layout.clone(), keys: groups.clone(),
-                    sets: vec![executor::plan::GroupingSet { key_count: groups.len(), order: groups }],
+                    sets: if query.hash_record { Vec::new() } else {
+                        vec![executor::plan::GroupingSet { key_count: groups.len(), order: groups }]
+                    },
                     expressions,
                 };
             }

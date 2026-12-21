@@ -1174,10 +1174,10 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::MemoryLimit>>(
         }
         PhysicalNode::SetOp { input_layout, keys, operator, hashed, .. } => {
             open(&mut |child| {
-                if *hashed {
-                    return crate::groups::hash_set_op(child, keys, *operator, memory, &check, run);
-                }
                 let layout = crate::groups::comparison_layout(input_layout, keys, eval)?;
+                if *hashed {
+                    return crate::groups::hash_set_op(child, &layout, keys, *operator, memory, &check, run);
+                }
                 crate::groups::set_op(child, keys, &layout, *operator, memory, &check, run)
             })
         }

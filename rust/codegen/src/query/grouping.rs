@@ -148,26 +148,10 @@ pub(super) fn restrict<C: PlanCatalog>(
     if !ty.is_composite() {
         return Ok(());
     }
-    if let [Predicate::Compare {
-        left,
-        right,
-        operator,
-        ..
-    }] = spec.having.as_slice()
-    {
-        let fixed = |v: &Expr| {
-            v.is_immutable()
-                && !v.depends_on_row()
-                && !v.uses_parameter()
-                && v.sql_type().is_some_and(|other| other.oid() == ty.oid())
-        };
-        if matches!(operator, query::ComparisonOperator::Native(Comparison::Eq))
-            && ((left == expr && fixed(right)) || (right == expr && fixed(left)))
-        {
-            spec.filter.append(&mut spec.having);
-            spec.fixed_group = true;
-            return Ok(());
-        }
+    if matches!(spec.having.as_slice(), [filter] if filter.fixes_record_key(expr)) {
+        spec.filter.append(&mut spec.having);
+        spec.fixed_group = true;
+        return Ok(());
     }
     if catalog.hash_aggregation_enabled()
         && spec.can_hash_group_inputs()

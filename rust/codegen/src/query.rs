@@ -971,6 +971,22 @@ fn lock_policy(policy: query::QueryLock) -> Result<LockPolicy, Unsupported> {
     })
 }
 
+// Catalog-dependent eligibility belongs here, before lowering loses
+// access to the declared fields of a named composite.
+fn hashable_records<C: PlanCatalog>(
+    catalog: &C,
+    types: impl Iterator<Item = sql_types::Oid>,
+) -> Result<bool, C::Error> {
+    let mut found = false;
+    for oid in types {
+        if !catalog.hashable_record(oid)? {
+            return Ok(false);
+        }
+        found = true;
+    }
+    Ok(found)
+}
+
 fn generate_block<'sql, C: PlanCatalog>(
     node: LogicalPlan<'sql>,
     catalog: &mut C,
@@ -1142,6 +1158,10 @@ fn generate_input<'sql, C: PlanCatalog>(
     }
     if spec.distinct && spec.distinct_on == 0 && spec.order.is_empty() && catalog.hash_aggregation_enabled() {
         spec.hash_distinct |= !catalog.sort_enabled();
+        if spec.hash_distinct {
+            spec.hash_record = hashable_records(catalog, spec.projection.iter()
+                .filter_map(|t| t.expression.sql_type()).filter(|ty| ty.is_composite()).map(|ty| ty.oid()))?;
+        }
     }
     if spec.distinct && spec.distinct_on == 0 && !catalog.hash_aggregation_enabled()
         && matches!(node, LogicalPlan::Scan { .. } | LogicalPlan::Inline { .. })
@@ -1582,9 +1602,14 @@ fn generate_input<'sql, C: PlanCatalog>(
             use sql_types::query::SetOperator;
             let convert = operator == SetOperator::UnionAll && spec.projection.iter()
                 .any(|column| !matches!(column.expression, query::Expr::OutputRef { .. }));
+            if operator != SetOperator::UnionAll && catalog.hash_aggregation_enabled() {
+                spec.hash_record = hashable_records(catalog, output.iter()
+                    .filter(|c| c.sql_type.is_composite()).map(|c| c.sql_type.oid()))?;
+            }
             let hashable = !output.is_empty() && (catalog.hash_aggregation_enabled()
                 || output.iter().any(|c| c.sql_type.oid() == sql_types::Oid::XID))
-                && output.iter().all(|c| executor::plan::hashable_group_column(&c.sql_type));
+                && output.iter().all(|c| executor::plan::hashable_group_column(&c.sql_type)
+                    || spec.hash_record && c.sql_type.is_composite());
             use query::SetBranchExecution::{Read, Empty, Pruned};
             let live = branches.iter().filter(|(_, state)| *state != Pruned).count();
             if operator == SetOperator::Union && hashable {

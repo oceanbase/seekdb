@@ -132,7 +132,8 @@ pub(crate) fn finish_set<T, I>(
         keys.push(SortKey { comparison: sql_types::query::SortComparison::Default, slot: InputSlot(index.0), descending: order.descending, nulls_first: order.nulls_first });
     }
     let hash = distinct && query.hash_distinct && !output.is_empty()
-        && output.iter().all(|c| executor::plan::hashable_group_column(&c.sql_type));
+        && output.iter().all(|c| executor::plan::hashable_group_column(&c.sql_type)
+            || query.hash_record && c.sql_type.is_composite());
     if distinct {
         for slot in 0..output.len() {
             if !keys.iter().any(|key| key.slot.0 == slot) {
@@ -144,8 +145,10 @@ pub(crate) fn finish_set<T, I>(
     if hash {
         let order = keys[..query.order.len()].to_vec();
         let expressions = (0..output.len()).map(|i| executor::plan::AggregateExpr::GroupKey(InputSlot(i))).collect();
-        let sets = vec![executor::plan::GroupingSet { key_count: keys.len(), order: keys.clone() }];
-        root = PhysicalNode::Aggregate { hashed:false,
+        let sets = if query.hash_record { Vec::new() } else {
+            vec![executor::plan::GroupingSet { key_count: keys.len(), order: keys.clone() }]
+        };
+        root = PhysicalNode::Aggregate { hashed: query.hash_record,
             input: Box::new(root), input_layout: Arc::new(output.clone()), keys, sets, expressions,
         };
         if !order.is_empty() {

@@ -828,11 +828,28 @@ pub(super) fn append_field_key(key: &mut Vec<u8>, value: &ScalarValue) -> Result
     Ok(())
 }
 
+// Probe one key after the build side has been drained. DISTINCT needs
+// a consumed marker even for an EXCEPT key absent from the build side.
+fn probe_set_count(count: &mut usize, operator: sql_types::query::SetOperator) -> Result<bool, Error> {
+    use sql_types::query::SetOperator;
+    Ok(match operator {
+        SetOperator::Intersect => std::mem::take(count) != 0,
+        SetOperator::Except => std::mem::replace(count, 1) == 0,
+        SetOperator::IntersectAll | SetOperator::ExceptAll => {
+            let matched = *count != 0;
+            *count = count.saturating_sub(1);
+            matched == (operator == SetOperator::IntersectAll)
+        }
+        _ => return Err(Error::InvalidProgram),
+    })
+}
+
 /// The false-tagged build input is drained before the probe starts.
 /// ALL consumes one matching count per probe row. DISTINCT variants also
 /// remember keys already emitted, even when no build row existed.
 pub(super) fn hash_set_op<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
+    layout: &RowLayout,
     keys: &[SortKey],
     operator: sql_types::query::SetOperator,
     budget: &MemoryBudget,
@@ -841,6 +858,33 @@ pub(super) fn hash_set_op<E: From<Error> + From<MemoryLimit>>(
 ) -> Result<(), E> {
     use sql_types::query::SetOperator;
     let mut retained = budget.reserve();
+    if keys.iter().any(|k| layout.column(k.slot.0).is_some_and(|c| c.sql_type.record_fields().is_some())) {
+        // A record's original representation is visible to image operators.
+        // Keep one left-side representative, even when ALL emits it repeatedly.
+        let intersect = matches!(operator, SetOperator::Intersect | SetOperator::IntersectAll);
+        let mut groups = tuple_hash::Table::new(budget);
+        return run(&mut |max| loop {
+            check()?;
+            let Some(rows) = child(max)? else { return Ok(None) };
+            let mut output = Vec::new();
+            for mut row in rows {
+                let probe = row.pop().ok_or(Error::MissingInput)?.truth().map_err(Error::from)? == scalar::Truth::True;
+                let (count, representative) = groups.get_or_insert::<E>(&row, layout, keys, || Ok(((0usize, None), 0)))?;
+                if probe != intersect && representative.is_none() {
+                    retained.grow(row_bytes(&row))?;
+                    *representative = Some(row);
+                }
+                if !probe {
+                    *count += 1;
+                    continue;
+                }
+                if probe_set_count(count, operator)? {
+                    output.push(representative.as_ref().ok_or(Error::InvalidProgram)?.clone());
+                }
+            }
+            if !output.is_empty() { return Ok(Some(output)); }
+        });
+    }
     let mut counts = std::collections::HashMap::<Vec<u8>, usize>::new();
     let mut key = Vec::new();
     run(&mut |max| loop {
@@ -855,16 +899,7 @@ pub(super) fn hash_set_op<E: From<Error> + From<MemoryLimit>>(
                     *count += 1;
                     continue;
                 }
-                match operator {
-                    SetOperator::Intersect => std::mem::take(count) != 0,
-                    SetOperator::Except => false,
-                    SetOperator::IntersectAll | SetOperator::ExceptAll => {
-                        let matched = *count != 0;
-                        *count = count.saturating_sub(1);
-                        matched == (operator == SetOperator::IntersectAll)
-                    }
-                    _ => return Err(Error::InvalidProgram.into()),
-                }
+                probe_set_count(count, operator)?
             } else {
                 if !left || operator == SetOperator::Except {
                     retained.grow(key.len() + 2 * size_of::<(Vec<u8>, usize)>())?;
