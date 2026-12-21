@@ -38,7 +38,7 @@ pub(crate) enum LookupError {
     #[error("ambiguous column in {1:?}")]
     AmbiguousColumn(Vec<u8>, ColumnScope, Option<usize>),
     #[error("missing column of a resolved table")]
-    MissingField(Vec<u8>, usize),
+    MissingField(Vec<u8>, usize, Option<String>),
     #[error("ambiguous table")]
     AmbiguousTable(Vec<u8>),
     #[error("unresolved table")]
@@ -67,10 +67,12 @@ pub(crate) fn finish_lookup(error: error::Error) -> error::Error {
             crate::diagnostic::unknown_column(&name).at_offset(offset).into()
         }
         Ok(LookupError::UnknownColumn(name, _, None)) => sql_error::undefined_column(&name),
-        Ok(LookupError::MissingField(name, offset)) => Diagnostic::error(
-            SqlState::UNDEFINED_COLUMN,
-            format!("column {} does not exist", String::from_utf8_lossy(&name)),
-        ).at_offset(offset).into(),
+        Ok(LookupError::MissingField(name, offset, hint)) => {
+            let mut report = Diagnostic::error(SqlState::UNDEFINED_COLUMN,
+                format!("column {} does not exist", String::from_utf8_lossy(&name)));
+            report.hint = hint;
+            report.at_offset(offset).into()
+        }
         Ok(LookupError::AmbiguousColumn(name, _, offset)) => crate::diagnostic::locate(
             Diagnostic::error(
                 SqlState::AMBIGUOUS_COLUMN,
@@ -544,7 +546,7 @@ fn bind_column_matching(
         if columns.peek().is_some() {
             return unique(columns.filter(|c| names_equal(&c.name, name)).map(|c| c.value.clone()),
                 diagnostic, location, Some(path[0].span().start)).map_err(|error| match error {
-                    LookupError::UnknownColumn(name, _, _) => LookupError::MissingField(name, path[0].span().start),
+                    LookupError::UnknownColumn(name, _, _) => LookupError::MissingField(name, path[0].span().start, None),
                     other => other,
                 });
         }
@@ -555,7 +557,17 @@ fn bind_column_matching(
         let value = unique(table.columns.iter().filter(|column| names_equal(&column.name, name))
             .map(|column| table.column_ref(column)), diagnostic, location, Some(path[0].span().start))
             .map_err(|error| match error {
-                LookupError::UnknownColumn(name, _, _) => LookupError::MissingField(name, path[0].span().start),
+                LookupError::UnknownColumn(full, _, _) => {
+                    let hint = if scope.query.is_some() && !context.view_definition {
+                        let visible = scope.tables.iter().filter(|t| scope.hidden_tables
+                            .is_none_or(|(start,end)| !(start..end).contains(&t.id.0)));
+                        crate::diagnostic::suggest_qualified(Some(table.relation.visible_name()), name,
+                            visible.flat_map(|t| t.columns.iter()
+                                .filter(|c| c.visibility == crate::ColumnVisibility::Visible)
+                                .map(move |c| (t.relation.visible_name(), c.name.as_slice()))))
+                    } else { None };
+                    LookupError::MissingField(full, path[0].span().start, hint)
+                }
                 LookupError::AmbiguousColumn(_, scope, offset) =>
                     LookupError::AmbiguousColumn(name.to_vec(), scope, offset),
                 other => other,

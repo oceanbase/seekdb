@@ -193,13 +193,28 @@ pub(crate) fn column_hint(name: &[u8], tables: &crate::Scope<'_>) -> Option<Stri
 pub fn suggest_column<'a>(
     name: &[u8], columns: impl Iterator<Item = (&'a [u8], &'a [u8])>,
 ) -> Option<String> {
+    suggest_qualified(None, name, columns)
+}
+
+pub(crate) fn suggest_qualified<'a>(
+    qualifier: Option<&[u8]>, name: &[u8], columns: impl Iterator<Item = (&'a [u8], &'a [u8])>,
+) -> Option<String> {
     let input = std::str::from_utf8(name).ok()?;
-    let mut best = 3.min(name.len() / 2);
+    let mut best = 3;
     let mut matches = Vec::new();
     for (relation, column) in columns {
         if column.is_empty() { continue; }
         let Ok(actual) = std::str::from_utf8(column) else { continue };
-        let Some(distance) = edit_distance(input, actual, best) else { continue };
+        // Limit column spelling differences independently of the relation
+        // penalty so a short exact field on a nearby alias can still win.
+        let penalty = if let Some(qualifier) = qualifier {
+            let Some(cost) = edit_distance(std::str::from_utf8(qualifier).ok()?,
+                std::str::from_utf8(relation).ok()?, best) else { continue };
+            cost
+        } else { 0 };
+        let limit = (best - penalty).min(name.len() / 2);
+        let Some(column_cost) = edit_distance(input, actual, limit) else { continue };
+        let distance = penalty + column_cost;
         if distance < best {
             best = distance;
             matches.clear();
