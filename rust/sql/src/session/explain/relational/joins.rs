@@ -32,6 +32,7 @@ pub(super) mod product;
 pub(super) mod dimensions;
 pub(super) mod constants;
 pub(super) mod singleton;
+pub(super) mod grouped;
 
 enum Tree {
     Scan(Range),

@@ -22,6 +22,7 @@ pub mod witness;
 pub mod constant_join;
 mod scalar_projection;
 mod singleton;
+pub use singleton::grouped_scan;
 mod logical_plan;
 
 pub use logical_plan::{LogicalPlan, RowLimit, RowProbe, ScalarProbe, SubqueryTest, Unsupported};

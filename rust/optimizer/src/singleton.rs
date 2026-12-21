@@ -159,6 +159,7 @@ fn local(p: &Predicate, index: RelationIndex, q: &Query<'_>) -> Option<Predicate
 }
 
 pub(super) fn pull_up(q: &mut Query<'_>) {
+    fold_grouped_scan(q);
     prune_forwarded_tail(q);
     let mut reduced = Vec::new();
     for (i, relation) in q.relations.iter_mut().enumerate() {
@@ -273,5 +274,133 @@ fn prune_forwarded_tail(q: &mut Query<'_>) {
                 nullable: true,
             };
         }
+    }
+}
+
+/// A one-row literal source can be substituted into a lateral grouping
+/// expression over a single scan. When another source consumes that
+/// projection, retain its evaluation boundary instead.
+pub fn grouped_scan(q: &Query<'_>) -> Option<Expr> {
+    let g = q.grouping.as_ref()?;
+    if g.rollup
+        || g.sets.is_empty()
+        || !g.dependencies.is_empty()
+        || !q.filter.is_empty()
+        || !q.having.is_empty()
+        || !q.order.is_empty()
+        || !q.subqueries.is_empty()
+        || q.options.distinct
+        || q.lock.is_some()
+        || q.set.is_some()
+        || !q.common_tables.is_empty()
+        || !q.named_window_columns.is_empty()
+        || q.sources.roots.len() != 2
+    {
+        return None;
+    }
+    let [key] = g.keys.as_slice() else {
+        return None;
+    };
+    let [target] = q.projection.as_slice() else {
+        return None;
+    };
+    if super::key_output(&q.projection, &key.expression) != Some(0) {
+        return None;
+    }
+    let Expr::Column(ColumnRef::Column(v)) = &target.expression else {
+        return None;
+    };
+    let ColumnIdentity::Output(i) = v.identity else {
+        return None;
+    };
+    let [Entry::Derived {
+        query: one,
+        lateral: false,
+        snapshot: None,
+        hybrid_search: false,
+        ..
+    }, Entry::Derived {
+        query: body,
+        lateral: true,
+        snapshot: None,
+        hybrid_search: false,
+        ..
+    }] = q.relations.as_slice()
+    else {
+        return None;
+    };
+    if v.relation.0 != 1
+        || !singleton(one)
+        || !plain(body)
+        || body.projection.len() != 1
+        || !matches!(body.relations.as_slice(), [Entry::Table(_)])
+    {
+        return None;
+    }
+    let mut expr = body.projection.get(i.0)?.expression.clone();
+    let Expr::Call {
+        function: query::Function::Procedure(proc),
+        operands,
+        ..
+    } = &expr
+    else {
+        return None;
+    };
+    if proc.operator.is_none()
+        || !expr.is_immutable()
+        || expr.contains_set_returning_call()
+        || !operands.iter().all(|e| {
+            matches!(
+                e,
+                Expr::Column(ColumnRef::Column(_))
+                    | Expr::OuterColumn {
+                        levels: 1,
+                        value: ColumnRef::Column(_)
+                    }
+                    | Expr::SignedInteger { .. }
+            )
+        })
+    {
+        return None;
+    }
+    let mut folded = false;
+    let mut valid = true;
+    expr.substitute_columns(&mut |v, level| {
+        if level == 0 {
+            return None;
+        }
+        let ColumnIdentity::Output(index) = v.identity else {
+            valid = false;
+            return None;
+        };
+        if level != 1 || v.relation.0 != 0 {
+            valid = false;
+            return None;
+        }
+        let Some(t) = one.projection.get(index.0) else {
+            valid = false;
+            return None;
+        };
+        if !matches!(t.expression, Expr::SignedInteger { .. }) {
+            valid = false;
+            return None;
+        }
+        folded = true;
+        Some(t.expression.clone())
+    });
+    (valid && folded).then_some(expr)
+}
+
+fn fold_grouped_scan(q: &mut Query<'_>) {
+    let Some(expr) = grouped_scan(q) else { return };
+    let Some(Entry::Derived { query: body, .. }) = q.relations.pop() else {
+        unreachable!()
+    };
+    q.relations = body.relations;
+    q.sources = body.sources;
+    q.projection[0].expression = expr.clone();
+    let key = &mut q.grouping.as_mut().unwrap().keys[0];
+    if !matches!(key.expression, Expr::OutputRef { .. }) {
+        key.expression = expr;
     }
 }
