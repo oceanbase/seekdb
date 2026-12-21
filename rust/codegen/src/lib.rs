@@ -20,7 +20,7 @@ mod query;
 
 pub use access::{full_hash_clause, key_comparison};
 pub use lower::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
-pub use query::{contradiction, generate, ColumnOrigin, ColumnOrigins, ExtremumPath, JoinMethods, JoinPartition, OrderedIndex, ParallelScan, PlanCatalog, ScanTable};
+pub use query::{LoopQuals, contradiction, generate, ColumnOrigin, ColumnOrigins, ExtremumPath, JoinMethods, JoinPartition, OrderedIndex, ParallelScan, PlanCatalog, ScanTable};
 
 use ::query::BoundWrite;
 use executor::plan::PrimaryKeySelection;

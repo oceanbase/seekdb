@@ -385,6 +385,7 @@ pub(super) fn build_fixed<C: PlanCatalog>(
     spec: &mut ProjectionSpec<'_>,
     catalog: &mut C,
     parameters: &mut BTreeMap<usize, SqlType>,
+    mut restrictions: Option<Vec<Vec<Predicate>>>,
 ) -> Result<(Node<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
     let mut leaves = Vec::new();
     while let LogicalPlan::Join { left, right, .. } = node {
@@ -397,10 +398,10 @@ pub(super) fn build_fixed<C: PlanCatalog>(
     let mut root = None;
     let mut drivers = Vec::new();
     for (i, leaf) in leaves.into_iter().rev().enumerate() {
-        let local = spec
-            .filter
-            .extract_if(.., |p| product::local_filter(p) == Some(i))
-            .collect::<Vec<_>>();
+        let local = match &mut restrictions {
+            Some(by_scan) => std::mem::take(&mut by_scan[i]),
+            None => spec.filter.extract_if(.., |p| product::local_filter(p) == Some(i)).collect(),
+        };
         let scan = input(leaf, &[], &[], &[], catalog, parameters)?;
         let mut columns = Vec::new();
         scan.append_columns(&mut columns)?;
@@ -408,7 +409,7 @@ pub(super) fn build_fixed<C: PlanCatalog>(
         if !local.is_empty() {
             let mut path = outer_node(source);
             if let (true, Some(primary), Node::Scan { table, access }) = (
-                catalog.index_scans_enabled(),
+                restrictions.is_none() && catalog.index_scans_enabled(),
                 scan.origin.primary_key,
                 &mut path,
             ) {
@@ -509,4 +510,168 @@ fn consistent(local: &[Predicate], key: u64) -> bool {
         }
     }
     low == high
+}
+
+/// Local restrictions and one strict equality per loop. Share the
+/// partition with EXPLAIN so a pushed-down test keeps its scan's scope.
+pub struct LoopQuals {
+    pub local: Vec<Vec<Predicate>>,
+    pub joins: Vec<Predicate>,
+    pub reverse: bool,
+}
+
+impl LoopQuals {
+    pub fn split(count: usize, tests: &[Predicate]) -> Option<Self> {
+        if !(2..=16).contains(&count) || tests.len() < count {
+            return None;
+        }
+        let mut local = vec![Vec::new(); count];
+        let mut edges = vec![None; count - 1];
+        for test in tests {
+            if !test.is_immutable() {
+                return None;
+            }
+            if let Predicate::Compare {
+                left: Expr::Column(ColumnRef::Column(a)),
+                right: Expr::Column(ColumnRef::Column(b)),
+                ..
+            } = test
+            {
+                if a.relation != b.relation {
+                    let pos = a.relation.0.max(b.relation.0);
+                    access::join_equality(test, RelationIndex(pos))?;
+                    if edges.get_mut(pos - 1)?.replace(test.clone()).is_some() {
+                        return None;
+                    }
+                    continue;
+                }
+            }
+            fn collect(e: &Expr, side: &mut Option<usize>) -> bool {
+                match e {
+                    Expr::Column(ColumnRef::Column(v)) => {
+                        side.replace(v.relation.0).is_none_or(|n| n == v.relation.0)
+                    }
+                    Expr::Column(_)
+                    | Expr::OuterColumn { .. }
+                    | Expr::Subquery { .. }
+                    | Expr::OutputRef { .. } => false,
+                    _ => !e.any_child(|c| !collect(c, side)),
+                }
+            }
+            let mut side = None;
+            if !matches!(test, Predicate::Compare { .. } | Predicate::NullTest { .. })
+                || test.any_child(|e| !collect(e, &mut side))
+            {
+                return None;
+            }
+            local.get_mut(side?)?.push(test.clone());
+        }
+        let reverse = count == 2 && local[1].is_empty();
+        if local[0].is_empty() || (!reverse && local.iter().any(Vec::is_empty)) {
+            return None;
+        }
+        let mut joins = edges.into_iter().collect::<Option<Vec<_>>>()?;
+        // For a strict integer equality a=b at a scan, use the first
+        // member also for comparisons with later scans. NULL rows have
+        // already been rejected before the join.
+        for edge in &mut joins {
+            let Predicate::Compare { left, right, .. } = edge else {
+                return None;
+            };
+            let (Expr::Column(ColumnRef::Column(a)), Expr::Column(ColumnRef::Column(b))) =
+                (&*left, &*right)
+            else {
+                return None;
+            };
+            let outer = if a.relation.0 < b.relation.0 {
+                left
+            } else {
+                right
+            };
+            let Expr::Column(ColumnRef::Column(v)) = &*outer else {
+                return None;
+            };
+            for p in &local[v.relation.0] {
+                if let Predicate::Compare {
+                    left: l @ Expr::Column(_),
+                    right: r,
+                    operator,
+                    ..
+                } = p
+                {
+                    if r == outer
+                        && l.sql_type() == r.sql_type()
+                        && l.sql_type()?.is_signed_integer()
+                        && access::key_comparison(*operator) == Some(Comparison::Eq)
+                    {
+                        *outer = l.clone();
+                        break;
+                    }
+                }
+            }
+        }
+        Some(Self {
+            local,
+            joins,
+            reverse,
+        })
+    }
+}
+
+pub(super) fn small_loops<C: PlanCatalog>(
+    mut node: &LogicalPlan<'_>,
+    spec: &ProjectionSpec<'_>,
+    catalog: &C,
+) -> Result<Option<LoopQuals>, C::Error> {
+    let methods = catalog.join_methods();
+    if spec.filter.len() < 2
+        || methods.hash
+        || methods.merge
+        || !methods.nested_loop
+        || !catalog.seqscan_enabled()
+        || !spec.order.is_empty()
+        || !spec.group_keys.is_empty()
+        || spec.distinct
+    {
+        return Ok(None);
+    }
+    let mut count = 0;
+    let mut identity = None;
+    loop {
+        let (scan, prev) = match node {
+            LogicalPlan::Join {
+                left,
+                right,
+                kind: JoinKind::Inner,
+                conditions,
+                on_probes,
+                lock: None,
+            } if conditions.is_empty() && on_probes.is_empty() => (&**right, Some(&**left)),
+            LogicalPlan::Scan { .. } => (node, None),
+            _ => return Ok(None),
+        };
+        let LogicalPlan::Scan {
+            table, lock: None, ..
+        } = scan
+        else {
+            return Ok(None);
+        };
+        let id = (table.id, table.version, table.only);
+        if table.id == catalog_types::Oid::INVALID
+            || table.sampling.is_some()
+            || table.snapshot.is_some()
+            || table.partitions.is_some()
+            || table.index_hints.is_some()
+            || identity.replace(id).is_some_and(|old| old != id)
+        {
+            return Ok(None);
+        }
+        if count == 0 && !catalog.estimated_rows(table)?.is_some_and(|n| n <= 16.0) {
+            return Ok(None);
+        }
+        count += 1;
+        let Some(next) = prev else { break };
+        node = next;
+    }
+    Ok(LoopQuals::split(count, &spec.filter))
 }

@@ -16,6 +16,7 @@
 
 mod product;
 mod dimensions;
+pub use dimensions::LoopQuals;
 mod point_join;
 mod probe_chain;
 mod single_row;
@@ -2260,7 +2261,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                     Some(&mut pair_columns), false, false, None, None, None)?
             } else if target.is_none() && spec.filter.is_empty()
                 && product::prefer_left_buffer(&outer, &spec.filter, catalog)? {
-                product::build_reversed(outer, &mut spec, catalog, &mut parameters)?
+                product::build_reversed(outer, &mut spec, catalog, &mut parameters, &[])?
             } else {
                 join_inputs(outer, &[], &mut spec.filter, catalog, &mut parameters)?
             };
@@ -2549,7 +2550,17 @@ fn generate_input<'sql, C: PlanCatalog>(
                 && catalog.index_scans_enabled() && catalog.join_methods().nested_loop && !first_row {
                 lateral_join::seek::request(&node)
             } else {None};
-            let (root, slots, origins) = if let Some(path) = lookup {
+            let loops = if target.is_none() && parents.is_empty() && direct.is_none() && !first_row {
+                dimensions::small_loops(&node, &spec, catalog)?
+            } else { None };
+            let (root, slots, origins) = if let Some(quals) = loops {
+                spec.filter = quals.joins;
+                if quals.reverse {
+                    product::build_reversed(node, &mut spec, catalog, &mut parameters, &quals.local[0])?
+                } else {
+                    dimensions::build_fixed(node, &mut spec, catalog, &mut parameters, Some(quals.local))?
+                }
+            } else if let Some(path) = lookup {
                 path.build(node,catalog,&mut parameters)?
             } else if let Some(path) = disjunction {
                 path.build(node, &mut spec, catalog, &mut parameters)?
@@ -2566,9 +2577,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 && catalog.join_methods().nested_loop && dimensions::optional::eligible(&node) {
                 dimensions::optional::build(node, catalog, &mut parameters)?
             } else if target.is_none() && catalog.join_methods().nested_loop && dimensions::fixed(&node, &spec.filter) {
-                dimensions::build_fixed(node, &mut spec, catalog, &mut parameters)?
+                dimensions::build_fixed(node, &mut spec, catalog, &mut parameters, None)?
             } else if target.is_none() && product::prefer_left_buffer(&node, &spec.filter, catalog)? {
-                product::build_reversed(node, &mut spec, catalog, &mut parameters)?
+                product::build_reversed(node, &mut spec, catalog, &mut parameters, &[])?
             } else if target.is_none() && product::eligible(&node, &spec) {
                 let (root, width) = product::build(node, &mut spec, catalog, &mut parameters)?;
                 spec.filter.clear();

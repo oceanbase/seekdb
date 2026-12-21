@@ -1,0 +1,40 @@
+QUERY PLAN
+Nested Loop
+  Join Filter: (p.id = q.alt)
+  ->  Seq Scan on pairs q
+  ->  Materialize
+        ->  Seq Scan on pairs p
+              Filter: (grp IS NOT NULL)
+id	grp	alt	id	grp	alt
+2	2	1	1	NULL	2
+QUERY PLAN
+Nested Loop
+  Join Filter: (p.id = q.grp)
+  ->  Seq Scan on pairs p
+        Filter: (id = grp)
+  ->  Seq Scan on pairs q
+        Filter: (grp = id)
+alt	id	grp
+1	2	2
+QUERY PLAN
+Nested Loop
+  Join Filter: (p.id = r.grp)
+  ->  Nested Loop
+        Join Filter: (p.id = q.grp)
+        ->  Seq Scan on pairs p
+              Filter: (id = grp)
+        ->  Seq Scan on pairs q
+              Filter: (grp = id)
+  ->  Seq Scan on pairs r
+        Filter: (grp = id)
+alt	id	grp
+1	2	2
+QUERY PLAN
+Nested Loop
+  Join Filter: (p.grp = q.grp)
+  ->  Seq Scan on pairs p
+        Filter: (id = 2)
+  ->  Seq Scan on pairs q
+        Filter: (id = 3)
+id	grp	alt	id	grp	alt
+2	2	1	3	2	3

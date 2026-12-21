@@ -44,6 +44,7 @@ pub(super) mod pulled;
 pub(super) mod restricted;
 pub(super) mod merge_key;
 pub(super) mod scope;
+pub(in crate::session::explain) mod loops;
 pub(super) mod filtered_extension;
 pub(super) mod projected_key;
 pub(super) mod fixed_exists;

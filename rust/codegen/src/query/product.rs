@@ -368,6 +368,7 @@ pub(super) fn build_reversed<C: PlanCatalog>(
     spec: &mut ProjectionSpec<'_>,
     catalog: &mut C,
     parameters: &mut BTreeMap<usize, SqlType>,
+    buffered: &[Predicate],
 ) -> Result<
     (
         PhysicalNode<C::Table, C::Index>,
@@ -383,6 +384,9 @@ pub(super) fn build_reversed<C: PlanCatalog>(
         if table.id == catalog_types::Oid::INVALID && !spec.filter.is_empty());
     let left = input(*left, &[], &[], &[], catalog, parameters)?;
     let right = input(*right, &[], &[], &[], catalog, parameters)?;
+    let left = if buffered.is_empty() { left } else {
+        filtered_scan::<C>(left, 0, buffered, parameters)?
+    };
     let mut outer = super::outer_node(right.source);
     if filter_outer {
         let mut lower = Lowering::join(vec![&[], &right.slots]);
@@ -395,19 +399,28 @@ pub(super) fn build_reversed<C: PlanCatalog>(
     // Compile the left predicates at their physical offset after the right columns.
     let prefix = [right.slots];
     let local = [left.slots];
-    let mut lower = Lowering::correlated(&[&prefix], &local);
-    let predicates: Vec<_> = spec
-        .filter
-        .drain(..)
-        .map(|p| lower.predicate(&p))
-        .collect::<Result<_, _>>()?;
+    let mut lower = if buffered.is_empty() {
+        Lowering::correlated(&[&prefix], &local)
+    } else {
+        Lowering::join(vec![&local[0], &prefix[0]])
+    };
+    let mut predicates = Vec::new();
+    for p in spec.filter.drain(..) {
+        let expr = lower.predicate(&p)?;
+        predicates.push(if buffered.is_empty() {
+            expr
+        } else {
+            super::lateral_join::remap(&expr, &|s| Some((s + outer_width) % width))
+                .ok_or(Unsupported)?
+        });
+    }
     parameters.extend(lower.parameter_types());
     let join = PhysicalNode::Join {
         outer: Box::new(outer),
         inner: left.source,
         method: JoinMethod::NestedLoop { probe: None },
         condition: JoinCondition {
-            reuse: if predicates.is_empty() {
+            reuse: if predicates.is_empty() || !buffered.is_empty() {
                 InnerReuse::Materialize
             } else {
                 InnerReuse::Filtered { outer_width }
