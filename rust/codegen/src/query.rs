@@ -1019,6 +1019,17 @@ fn join_tree<C: PlanCatalog>(
             }
         }
         if kind == query::JoinKind::Full && !lateral && probes.is_empty() && method.is_none() {
+            if methods.hash && !first_row && parents.is_empty() && base == 0
+                && matches!(inner.source, Inner::Table(_)) && slots.len() == prefix + 1
+            {
+                if let Some((i, _, _)) = access::full_hash_clause(&conditions, prefix) {
+                    let width = left_nulls.ok_or(Unsupported)?;
+                    method = reduce::subtree_key(&conditions[i..=i], width, &mut lowering)
+                        .map(|pair| JoinMethod::HashPairs {
+                            keys: vec![pair], build_left: false, widths: (width, slots[prefix].len()),
+                        });
+                }
+            }
             // Computed projections have no input ordering to exploit. Hash
             // the right keys instead of sorting both complete subqueries.
             if methods.hash && !first_row && parents.is_empty() && slots.len() == 2

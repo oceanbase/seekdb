@@ -18,7 +18,7 @@ mod access;
 mod lower;
 mod query;
 
-pub use access::key_comparison;
+pub use access::{full_hash_clause, key_comparison};
 pub use lower::{ColumnDefault, LoweredQuery, LoweredWrite, LoweringError, WriteColumn};
 pub use query::{generate, ColumnOrigin, ColumnOrigins, ExtremumPath, JoinMethods, JoinPartition, OrderedIndex, ParallelScan, PlanCatalog, ScanTable};
 

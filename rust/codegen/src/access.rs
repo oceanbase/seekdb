@@ -64,6 +64,32 @@ pub(super) fn read_access<I, E>(
     })
 }
 
+/// Select a single cross-input integer key from a conjunction above a
+/// joined prefix. Any other tests must be rechecked before marking a hit.
+pub fn full_hash_clause(conditions: &[Predicate], right_range: usize) -> Option<(usize, &Expr, &Expr)> {
+    if conditions.len() < 2 || right_range < 2 {
+        return None;
+    }
+    let mut candidates = conditions.iter().enumerate().filter_map(|(i, p)| {
+        let Predicate::Compare { left, right, operator, .. } = p else { return None };
+        let (Expr::Column(ColumnRef::Column(x)), Expr::Column(ColumnRef::Column(y))) = (left, right)
+            else { return None };
+        if key_comparison(*operator) != Some(Comparison::Eq)
+            || !left.sql_type()?.is_signed_integer() || !right.sql_type()?.is_signed_integer() {
+            return None;
+        }
+        if x.relation.0 < right_range && y.relation.0 == right_range {
+            Some((i, left, right))
+        } else if y.relation.0 < right_range && x.relation.0 == right_range {
+            Some((i, right, left))
+        } else {
+            None
+        }
+    });
+    let key = candidates.next()?;
+    candidates.next().is_none().then_some(key)
+}
+
 pub(super) struct SearchKey<'a> {
     column: &'a Var,
     strategy: Comparison,

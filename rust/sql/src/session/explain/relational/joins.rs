@@ -73,6 +73,7 @@ enum Tree {
         on: Vec<String>,
         unqualified: Option<Vec<String>>,
         equality: Option<Vec<[String; 2]>>,
+        hash_clause: Option<(usize, String)>,
     },
 }
 
@@ -388,7 +389,14 @@ impl Tree {
                 _ => None,
             })
             .collect();
+        let hash_clause = match (kind, q.sources.get(right)?) {
+            (JoinKind::Full, Source::Table(r)) => codegen::full_hash_clause(conditions, r.0)
+                .and_then(|(i, a, b)| Some((i, format!("({} = {})",
+                    term(resolver, q, a, true)?, term(resolver, q, b, true)?)))),
+            _ => None,
+        };
         Some(Self::Join {
+            hash_clause,
             unqualified: conditions
                 .iter()
                 .map(|p| {
@@ -577,6 +585,7 @@ impl Tree {
                     left,
                     right,
                     mut on,
+                    hash_clause,
                     equality,
                     unqualified,
                 },
@@ -625,6 +634,19 @@ impl Tree {
                     _ => return None,
                 };
                 let mut lines = match method {
+                    JoinMethod::HashPairs { keys, build_left: false, .. }
+                        if keys.len() == 1 && on.len() > 1 && condition.left_nulls.is_some() => {
+                        let (index, pair) = hash_clause?;
+                        on.remove(index);
+                        let mut hash = vec!["Hash".into()];
+                        child(&mut hash, rhs);
+                        rhs = hash;
+                        vec![
+                            format!("Hash{suffix} Join"),
+                            format!("  Hash Cond: {pair}"),
+                            format!("  Join Filter: {}", conjunction(&on)),
+                        ]
+                    }
                     JoinMethod::Hash { .. } | JoinMethod::HashPairs { .. } if on.len() == 1 => {
                         let mut terms = equality?.pop()?;
                         let suffix = if matches!(
