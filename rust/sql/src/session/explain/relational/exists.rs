@@ -185,7 +185,7 @@ impl Labels {
         }
         if let Node::SubqueryFilter {
             outer,
-            inner: Inner::Table(rhs),
+            inner,
             test:
                 SubqueryTest::Exists {
                     negated,
@@ -195,13 +195,17 @@ impl Labels {
             ..
         } = node
         {
+            let rhs = match inner {
+                Inner::Table(table) => self.inner.scan(access, table, false)?,
+                Inner::Query(plan) => self.inner.path(access, &plan.root, false)?,
+            };
             let kind = if *negated { "Anti" } else { "Semi" };
             return Some(vec![
                 format!("Hash {kind} Join"),
                 format!("  Hash Cond: {}", self.hash),
                 format!("  ->  {}", self.outer.scan(access, base(outer)?, false)?),
                 "  ->  Hash".into(),
-                format!("        ->  {}", self.inner.scan(access, rhs, false)?),
+                format!("        ->  {rhs}"),
             ]);
         }
         let Node::Filter { input, predicates } = node else {

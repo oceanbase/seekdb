@@ -402,15 +402,8 @@ impl Tree {
                 Some(vec![range.path(access, project(node), false)?])
             }
             (
-                Self::Scan(range),
-                Node::Scan {
-                    table,
-                    access:
-                        plan::ScanAccess::Table(plan::PrimaryScan::Serial(
-                            plan::PrimaryKeySelection::Full,
-                        )),
-                },
-            ) => Some(vec![range.scan(access, table, false)?]),
+                Self::Scan(range), node @ Node::Scan { .. },
+            ) => Some(vec![range.path(access, node, false)?]),
             (
                 Self::Append { input, filters },
                 Node::Filter {
@@ -453,6 +446,9 @@ impl Tree {
                 && condition.on_probes.is_empty()
                 && on.len() == condition.predicates.len() =>
             {
+                if condition.output == JoinOutput::Anti && filters.len() == 1 {
+                    filters.clear();
+                }
                 let mut lhs = left.render(access, outer, filters)?;
                 let mut rhs = match (*right, inner) {
                     (Self::Scan(range), Inner::Table(table)) => {
@@ -465,6 +461,7 @@ impl Tree {
                 };
                 let suffix = match (condition.output, condition.left_nulls.is_some()) {
                     (JoinOutput::Matches, false) => "",
+                    (JoinOutput::Anti, false) => " Anti",
                     (JoinOutput::PreserveLeft { .. }, false) => " Left",
                     (JoinOutput::Matches, true) => " Right",
                     (JoinOutput::PreserveLeft { .. }, true) => " Full",

@@ -539,6 +539,7 @@ fn join_tree<C: PlanCatalog>(
     let mut origins = vec![outer.origin];
     let preserve_right = |kind| matches!(kind, query::JoinKind::Full | query::JoinKind::Right);
     let nullable_prefix = inputs.iter().any(|(_, kind, _, _)| preserve_right(*kind));
+    let binary = base == 0 && inputs.len() == 1;
     for (right, kind, mut conditions, mut on_probes) in inputs.into_iter().rev() {
         let anti = kind == query::JoinKind::Anti;
         let preserve_left = matches!(kind, query::JoinKind::Left | query::JoinKind::Full);
@@ -678,6 +679,11 @@ fn join_tree<C: PlanCatalog>(
             .filter(|_| left_nulls.is_none());
         use executor::plan::JoinMethod;
         let methods = catalog.join_methods();
+        let unmatched_key = if binary && kind == query::JoinKind::Left && subtree.is_none()
+            && !lateral && on_probes.is_empty() && parents.is_empty() && !first_row
+            && methods.hash && matches!(inner.source, Inner::Table(_)) {
+            reduce::unmatched_key(filters, &conditions, relation)
+        } else { None };
         let keys = candidates.clone().find_map(|p| access::join_keys(p, relation));
         let widen = keys.is_none() && methods.hash;
         let keys = keys.or_else(|| {
@@ -724,7 +730,7 @@ fn join_tree<C: PlanCatalog>(
             let ty = &outer_keys[0].column_type.sql_type;
             // A disabled nested loop remains legal if neither of the other
             // methods can evaluate the bound equality.
-            let want_loop = !widen && (methods.nested_loop || !ty.is_signed_integer()
+            let want_loop = unmatched_key.is_none() && !widen && (methods.nested_loop || !ty.is_signed_integer()
                 || !(methods.hash || (methods.merge && outer_slots.len() == 1)));
             if let (true, [slot], Some(primary)) =
                 (want_loop && !small, outer_slots.as_slice(), inner.origin.primary_key)
@@ -761,7 +767,16 @@ fn join_tree<C: PlanCatalog>(
                 }
             }
         }
-        let output = if anti {
+        let mut unmatched = None;
+        if matches!(method, Some(JoinMethod::Hash { .. })) {
+            if let Some(key) = unmatched_key {
+                let slot = inner.slots.iter().position(|id| *id == key).ok_or(Unsupported)?;
+                reduce::cover_key(catalog, &mut inner.source, &inner.slots, &inner.columns, InputSlot(slot))?;
+                unmatched = Some(inner.slots.len());
+                filters.clear();
+            }
+        }
+        let output = if anti || unmatched.is_some() {
             executor::plan::JoinOutput::Anti
         } else if preserve_left {
             let null_width = subtree.as_ref().map_or(inner.slots.len(), |(slots, _)| slots.iter().map(Vec::len).sum());
@@ -882,6 +897,11 @@ fn join_tree<C: PlanCatalog>(
                 method: method.unwrap_or(JoinMethod::NestedLoop { probe }),
             },
         };
+        if let Some(rhs) = unmatched {
+            root = PhysicalNode::Projection {
+                input: Box::new(root), expressions: reduce::null_extend(width, rhs),
+            };
+        }
         if reverse_first && slots.len() == 2 {
             root = product::buffer_left(root, slots[0].len(), slots[1].len());
         }
@@ -1833,6 +1853,34 @@ fn generate_input<'sql, C: PlanCatalog>(
                         *pair = None;
                     }
                     if negated { *pair = None; }
+                }
+            }
+            if unlocked && slots.len() == 1 && spec.filter.is_empty() && !first_row
+                && catalog.join_methods().hash && matches!(outer, PhysicalNode::Scan { .. })
+            {
+                use executor::plan::{SubqueryTest, JoinCondition, JoinOutput, JoinMethod, InnerReuse};
+                match &physical {
+                    SubqueryTest::Exists { membership: Some((_, key)), .. } => {
+                        reduce::cover_key(catalog, &mut inner.source, &inner.slots, &inner.columns, *key)?;
+                    }
+                    SubqueryTest::Quantified { membership: Some((probe, key)), comparison, any, .. }
+                        if anti.is_none() && predicates.is_empty() => {
+                        if reduce::cover_key(catalog, &mut inner.source, &inner.slots, &inner.columns, *key)? && *any && !negated {
+                            let root = PhysicalNode::Join {
+                                outer: Box::new(outer), inner: inner.source,
+                                method: JoinMethod::Hash { outer: vec![*probe], inner: *key },
+                                condition: JoinCondition {
+                                    reuse: InnerReuse::Scan, on_probes: Vec::new(), lateral: false,
+                                    parent_width: 0, predicates: vec![comparison.clone()],
+                                    output: JoinOutput::Semi, left_nulls: None,
+                                },
+                            };
+                            let mut plan = lower::project_query(spec, lowering, root, limit)?;
+                            plan.parameter_types.extend(parameters);
+                            return Ok((plan, ColumnOrigins::Relations(origins)));
+                        }
+                    }
+                    _ => {}
                 }
             }
             let logical = test;

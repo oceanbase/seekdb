@@ -18,6 +18,52 @@
 use super::{access, LogicalPlan, PlanCatalog, RelationIndex};
 use query::{Expr, JoinKind, Predicate};
 
+/// Only the equality key is read for an existence test. Keep the original
+/// slot numbers so a residual comparison can still run on a hash miss or
+/// after abandoning a hash table under memory pressure.
+pub(super) fn cover_key<C: PlanCatalog>(
+    catalog: &C,
+    source: &mut executor::plan::Inner<C::Table, C::Index>,
+    slots: &[u64],
+    columns: &[catalog_types::Column],
+    slot: scalar::InputSlot,
+) -> Result<bool, C::Error> {
+    use executor::plan::{Inner, PhysicalNode, PhysicalPlan};
+    let Inner::Table(table) = &*source else { return Ok(false) };
+    if !catalog.index_scans_enabled() { return Ok(false); }
+    let key = *slots.get(slot.0).ok_or(super::Unsupported)?;
+    let Some(index) = catalog.covering_index(table, &[key], &[key])?
+        .filter(|p| !p.fetch_heap && p.positions == [0])
+    else { return Ok(false) };
+    let columns = slots.iter().map(|id| {
+        columns.iter().find(|c| c.id == *id).map(|c| c.column_type.clone()).ok_or(super::Unsupported)
+    }).collect::<Result<_, _>>()?;
+    let plan = PhysicalPlan { root: PhysicalNode::OneRow, output: sql_types::RowLayout::new(columns) };
+    let Inner::Table(table) = std::mem::replace(source, Inner::Query(Box::new(plan)))
+        else { unreachable!() };
+    let Inner::Query(plan) = source else { unreachable!() };
+    plan.root = PhysicalNode::Scan { table, access: super::merge_group::scan(index) };
+    Ok(true)
+}
+
+/// A strict equality can never match a null right key. Testing that same
+/// key for NULL after a left join therefore selects exactly unmatched rows.
+pub(super) fn unmatched_key(filters: &[Predicate], on: &[Predicate], right: RelationIndex) -> Option<u64> {
+    let [Predicate::NullTest { operand: Expr::Column(query::ColumnRef::Column(v)), negated: false }] = filters
+        else { return None };
+    let [equality] = on else { return None };
+    let (_, key) = access::hash_equality(equality, right)?;
+    (v.relation == right && v.catalog_id()?.0 == key && v.column_type.sql_type.is_signed_integer()).then_some(key)
+}
+
+pub(super) fn null_extend(left: usize, right: usize) -> executor::plan::Projection {
+    use executor::plan::{Projection, ProjectionItem};
+    let items = (0..left).map(|i| ProjectionItem::Forward(scalar::InputSlot(i)))
+        .chain((0..right).map(|_| ProjectionItem::Constant(values::ScalarValue::NULL)))
+        .collect();
+    Projection::Expressions { items, memo_slots: 0 }
+}
+
 pub(super) fn outer<C: PlanCatalog>(
     node: &mut LogicalPlan<'_>,
     filters: &mut Vec<Predicate>,

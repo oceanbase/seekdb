@@ -241,7 +241,8 @@ impl Labels {
                 inner,
                 method,
                 condition,
-            } if condition.output == JoinOutput::Anti => {
+            } if condition.output == JoinOutput::Anti || condition.output == JoinOutput::Semi
+                && matches!(method, JoinMethod::Hash { .. }) => {
                 let scans = [
                     vec![format!("->  {}", left.scan(access, base(outer)?, false)?)],
                     inner_path(access, right, inner, "")?,
@@ -287,7 +288,8 @@ impl Labels {
                         }
                     }
                     JoinMethod::Hash { .. } => {
-                        lines.push("Hash Anti Join".into());
+                        let kind = if condition.output == JoinOutput::Semi { "Semi" } else { "Anti" };
+                        lines.push(format!("Hash {kind} Join"));
                         lines.push(format!("  Hash Cond: {}", terms.first()?));
                         if terms.len() > 1 {
                             lines.push(format!("  Join Filter: {}", and(&terms[1..])));
@@ -442,6 +444,10 @@ fn inner_path(
                         .map(|_| format!("{indent}Group Key: ()")));
                 }
                 base(input)?
+            }
+            node @ Node::Scan { .. } => {
+                lines.push(format!("{indent}->  {}", range.path(access, node, false)?));
+                return Some(lines);
             }
             node => base(node)?,
         },
