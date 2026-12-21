@@ -1,0 +1,49 @@
+--disable_query_log
+create temp table inputs(n int);
+insert into inputs values (-1),(1),(null),(3);
+vacuum inputs;
+create temp table seed();
+insert into seed default values;
+analyze seed;
+explain (verbose,costs off)
+select z.param, i from (select 9) d
+ left join (select m.n,2 from inputs m,seed p left join seed q on true) x(a,b) on true
+ left join lateral (select x.b from seed r) z(param) on true,
+ lateral generate_series(z.param,4) i
+ where z.param>x.a;
+select z.param,i from (select 9) d
+ left join (select m.n,2 from inputs m,seed p left join seed q on true) x(a,b) on true
+ left join lateral (select x.b from seed r) z(param) on true,
+ lateral generate_series(z.param,4) i
+ where z.param>x.a;
+create temp table drivers();
+create temp table optional_rows();
+create temp table probes();
+insert into drivers default values;
+insert into probes default values;
+analyze drivers;
+analyze optional_rows;
+analyze probes;
+select d.id,s.x,v.k,g from (select 7 id) d
+ left join (select a.n,2 from inputs a, drivers b left join optional_rows c on true) s(x,y) on true
+ left join lateral (select s.y from probes p) v(k) on true,
+ lateral generate_series(v.k,3) g where v.k>s.x order by 2,4;
+insert into drivers default values;
+insert into optional_rows default values;
+insert into optional_rows default values;
+insert into probes default values;
+select v.k from (select 7 id) d
+ left join (select a.n,2 from inputs a, drivers b left join optional_rows c on true) s(x,y) on true
+ left join lateral (select s.y from probes p) v(k) on true where v.k>s.x;
+truncate probes;
+select v.k from (select 7 id) d
+ left join (select a.n,2 from inputs a, drivers b left join optional_rows c on true) s(x,y) on true
+ left join lateral (select s.y from probes p) v(k) on true where v.k>s.x;
+select s.x,v.k from (select 7 id) d
+ left join (select a.n,2 from inputs a, drivers b left join optional_rows c on true) s(x,y) on true
+ left join lateral (select s.y from probes p) v(k) on true where v.k is null order by 1 limit 5;
+select z.param, i from (select 9) d
+ left join (select m.n,2 from inputs m,seed p left join seed q on true) x(a,b) on true
+ left join lateral (select x.a from seed r) z(param) on true,
+ lateral generate_series(z.param,1) i
+ where z.param<x.b;

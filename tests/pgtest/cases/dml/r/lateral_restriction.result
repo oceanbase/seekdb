@@ -1,0 +1,59 @@
+QUERY PLAN
+Nested Loop
+  Output: ((2)), i.i
+  ->  Nested Loop
+        Output: ((2))
+        ->  Nested Loop Left Join
+              ->  Seq Scan on pg_temp.seed p
+              ->  Seq Scan on pg_temp.seed q
+        ->  Nested Loop
+              Output: ((2))
+              ->  Seq Scan on pg_temp.inputs m
+                    Output: m.n, 2
+              ->  Seq Scan on pg_temp.seed r
+                    Output: (2)
+                    Filter: ((2) > m.n)
+  ->  Function Scan on pg_catalog.generate_series i
+        Output: i.i
+        Function Call: generate_series(((2)), 4)
+param	i
+2	2
+2	3
+2	4
+2	2
+2	3
+2	4
+id	x	k	g
+7	-1	2	2
+7	-1	2	3
+7	1	2	2
+7	1	2	3
+k
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+2
+k
+x	k
+-1	NULL
+-1	NULL
+-1	NULL
+-1	NULL
+1	NULL
+param	i
+-1	-1
+-1	0
+-1	1
+1	1
