@@ -1006,6 +1006,9 @@ pub(super) fn bind_function(
         }
         FunctionMatch::Routine(selected) => selected,
     };
+    if named && explicit && selected.routine.slots.last() != Some(&(inputs.len() - 1)) {
+        return Err(resolution_error(ResolutionError::Undefined, CallName::Function(name), &inputs));
+    }
     let routine = match &selected.routine.candidate {
         Candidate::Builtin(routine) => *routine,
         Candidate::Sql(def) => {
