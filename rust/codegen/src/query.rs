@@ -2883,9 +2883,14 @@ fn generate_input<'sql, C: PlanCatalog>(
                     && window.is_none() && !ordered && lookups.is_none() && methods.hash {
                     foreign_join::estimate(catalog, &node, &spec)?
                 } else { None };
+                let mut computed_columns = Vec::new();
+                let computed = target.is_none() && parents.is_empty() && !startup && window.is_none()
+                    && !ordered && !methods.hash && methods.merge && catalog.sort_enabled()
+                    && lateral_join::computed::eligible(&spec);
                 let columns = lookups.as_mut().map(|p| &mut p.columns)
                     .or_else(|| foreign.as_mut().map(|p| &mut p.columns))
-                    .or_else(|| regroup.then_some(&mut lateral_columns));
+                    .or_else(|| regroup.then_some(&mut lateral_columns))
+                    .or_else(|| computed.then_some(&mut computed_columns));
                 let mut result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, &[],
                     columns, startup,
                     !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path), access_path)?;
@@ -2894,6 +2899,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 }
                 if let Some(path) = foreign {
                     path.apply(&mut result.0, &result.1);
+                }
+                if !computed_columns.is_empty() && spec.filter.is_empty() {
+                    lateral_join::computed::apply(catalog, &mut result.0, &result.1, computed_columns, &spec)?;
                 }
                 if !path.is_empty() { grouping::merge_order(&mut spec, path); }
                 spec.window_presorted = window.is_some_and(|request| request.ordered);

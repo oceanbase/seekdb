@@ -23,7 +23,7 @@ use query::{ColumnRef, Comparison, Expr, Predicate, RelationIndex};
 use scalar::InputSlot;
 use sql_types::{ColumnDesc, Oid, RowLayout};
 
-fn sort<T, I>(
+pub(super) fn sort<T, I>(
     input: Node<T, I>,
     layout: RowLayout,
     slots: impl Iterator<Item = InputSlot>,
