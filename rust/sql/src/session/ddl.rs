@@ -530,7 +530,7 @@ impl Session {
             CreateExtension { name, if_absent } => {
                 use catalog::ExtensionDeclaration;
                 use sql_error::{Diagnostic, SqlState};
-                match ddl.declare_extension(name)? {
+                match ddl.declare_extension(name, if_absent)? {
                     ExtensionDeclaration::Unavailable => {
                         let message = format!(r#"extension "{name}" is not available"#);
                         return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, message).into());
@@ -543,9 +543,9 @@ impl Session {
                         }
                         notices.push((state, format!("{message}, skipping")));
                     }
-                    ExtensionDeclaration::Declared => {
+                    ExtensionDeclaration::Skipped => {
                         notices.push((SqlState::SUCCESSFUL_COMPLETION,
-                            format!(r#"extension "{name}" declared only, no extension objects installed"#)));
+                            format!(r#"extension "{name}" is not installed, skipping compatibility declaration"#)));
                     }
                 }
                 "CREATE EXTENSION"

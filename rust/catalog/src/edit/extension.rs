@@ -13,11 +13,10 @@
 // limitations under the License.
 
 use super::*;
-use catalog_storage::{LockObject, ObjectLockKind, ObjectLockMode};
 use sql_types::postgres::acl::Privileges;
 
 pub enum ExtensionDeclaration {
-    Declared,
+    Skipped,
     Existing,
     Unavailable,
 }
@@ -36,46 +35,17 @@ impl Extension {
 }
 
 impl CatalogEdit<'_> {
-    /// Optional packages are database-wide declarations. They have no member
-    /// objects or target schema, so keep the marker in the system namespace
-    /// and never advertise an upstream package version.
-    pub fn declare_extension(&self, name: &str) -> Result<ExtensionDeclaration, Error> {
-        // Reserve name locks below the user OID range. Object locks for
-        // reassignment and removal use the allocated extension OID.
-        let slot = match name {
-            "plpgsql" => None,
-            "vector" => Some(Oid(1)),
-            "uuid-ossp" => Some(Oid(2)),
-            "pg_trgm" => Some(Oid(3)),
-            "pgcrypto" => Some(Oid(4)),
-            _ => return Ok(ExtensionDeclaration::Unavailable),
-        };
-        let w = self.writer();
-        if w.read.lookup::<Extension>(Extension::NAME_INDEX, name.as_bytes())?.is_some() {
+    pub fn declare_extension(&self, name: &str, if_absent: bool) -> Result<ExtensionDeclaration, Error> {
+        let read = self.writer().read;
+        if read.lookup::<Extension>(Extension::NAME_INDEX, name.as_bytes())?.is_some() {
             return Ok(ExtensionDeclaration::Existing);
         }
-        let slot = slot.ok_or(Error::InvalidCatalog)?;
-        w.read.require_database(self.actor, Privileges::CREATE)?;
-        let lock = LockObject {
-            kind: ObjectLockKind::Extension,
-            id: w.read.db.lock_key(slot)?,
-        };
-        self.tx.lock(lock, ObjectLockMode::AccessExclusive, false)?;
-        // Another creator can commit while we wait. Recheck the name,
-        // leaving unrelated uniqueness and storage errors untouched.
-        let snapshot = self.tx.view()?;
-        let current = self.catalog.local(snapshot.as_ref());
-        if current.lookup::<Extension>(Extension::NAME_INDEX, name.as_bytes())?.is_some() {
-            return Ok(ExtensionDeclaration::Existing);
+        // A compatibility declaration must not claim the name or create
+        // owner dependencies that could outlive a future real installation.
+        if if_absent && matches!(name, "vector" | "uuid-ossp" | "pg_trgm" | "pgcrypto") {
+            read.require_database(self.actor, Privileges::CREATE)?;
+            return Ok(ExtensionDeclaration::Skipped);
         }
-        w.change_owned(None, Some(&Extension {
-            oid: w.oid()?,
-            extname: name.into(),
-            extowner: self.actor,
-            extnamespace: crate::PG_CATALOG,
-            extrelocatable: 0,
-            extversion: "declaration-only".into(),
-        }))?;
-        Ok(ExtensionDeclaration::Declared)
+        Ok(ExtensionDeclaration::Unavailable)
     }
 }

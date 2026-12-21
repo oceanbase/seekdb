@@ -7,37 +7,33 @@ NOTICE	42710	extension "plpgsql" already exists, skipping
 Warnings:
 NOTICE	42710	extension "plpgsql" already exists, skipping
 Warnings:
-NOTICE	00000	extension "vector" declared only, no extension objects installed
+NOTICE	00000	extension "vector" is not installed, skipping compatibility declaration
 inside_tx
-1
+0
 after_rollback
 0
 Warnings:
-NOTICE	00000	extension "vector" declared only, no extension objects installed
+NOTICE	00000	extension "vector" is not installed, skipping compatibility declaration
 Warnings:
-NOTICE	42710	extension "vector" already exists, skipping
+NOTICE	00000	extension "vector" is not installed, skipping compatibility declaration
+concurrent
+0
 Warnings:
-NOTICE	00000	extension "uuid-ossp" declared only, no extension objects installed
+NOTICE	00000	extension "uuid-ossp" is not installed, skipping compatibility declaration
 Warnings:
-NOTICE	42710	extension "uuid-ossp" already exists, skipping
+NOTICE	00000	extension "uuid-ossp" is not installed, skipping compatibility declaration
 Warnings:
-NOTICE	00000	extension "pg_trgm" declared only, no extension objects installed
+NOTICE	00000	extension "pg_trgm" is not installed, skipping compatibility declaration
 Warnings:
-NOTICE	42710	extension "pg_trgm" already exists, skipping
+NOTICE	00000	extension "pg_trgm" is not installed, skipping compatibility declaration
 Warnings:
-NOTICE	00000	extension "pgcrypto" declared only, no extension objects installed
+NOTICE	00000	extension "pgcrypto" is not installed, skipping compatibility declaration
 Warnings:
-NOTICE	42710	extension "pgcrypto" already exists, skipping
+NOTICE	00000	extension "pgcrypto" is not installed, skipping compatibility declaration
 extname
 plpgsql
 extname	extversion	owner
-pg_trgm	declaration-only	ext_author
-pgcrypto	declaration-only	ext_author
-uuid-ossp	declaration-only	ext_author
-vector	declaration-only	ext_author
 available
 0
-Warnings:
-NOTICE	42710	extension "vector" already exists, skipping
 extname
 plpgsql

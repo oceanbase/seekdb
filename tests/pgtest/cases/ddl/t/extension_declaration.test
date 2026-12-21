@@ -38,26 +38,17 @@ CREATE EXTENSION IF NOT EXISTS vector;
 SELECT count(*) AS inside_tx FROM pg_extension WHERE extname='vector';
 ROLLBACK;
 SELECT count(*) AS after_rollback FROM pg_extension WHERE extname='vector';
---let $holder_pid = `SELECT pg_backend_pid()`
 --connect (waiter,,,,ext_other)
---let $waiter_pid = `SELECT pg_backend_pid()`
---connect (observer,,,,ext_other)
---let $observer_pid = `SELECT pg_backend_pid()`
 --switch author
 BEGIN;
 CREATE EXTENSION IF NOT EXISTS VECTOR;
 --switch waiter
---send
 CREATE EXTENSION IF NOT EXISTS vector;
---source include/wait_for_ddl_lock.inc
+SELECT count(*) AS concurrent FROM pg_extension WHERE extname='vector';
 --switch author
 COMMIT;
---switch waiter
---reap
---switch author
 --disconnect waiter
---disconnect observer
---error 42710
+--error 0A000
 CREATE EXTENSION vector;
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
@@ -65,11 +56,16 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
+--error 0A000
+CREATE EXTENSION "uuid-ossp";
+--error 0A000
+CREATE EXTENSION pg_trgm;
+--error 0A000
+CREATE EXTENSION pgcrypto;
 RESET ROLE;
 --switch default
 SELECT extname FROM pg_extension ORDER BY extname;
 REVOKE CREATE ON DATABASE ext_other FROM ext_author;
---error 2BP01
 DROP ROLE ext_author;
 --kill
 --start
@@ -79,10 +75,9 @@ SELECT count(*) AS available FROM pg_available_extensions() WHERE name IN ('pgcr
 --error 42883
 SELECT uuid_generate_v4();
 SET ROLE ext_successor;
+--error 42501
 CREATE EXTENSION IF NOT EXISTS vector;
 RESET ROLE;
-REASSIGN OWNED BY ext_author TO ext_successor;
-DROP ROLE ext_author;
 DROP OWNED BY ext_successor;
 DROP ROLE ext_successor;
 SELECT extname FROM pg_extension ORDER BY extname;
