@@ -125,7 +125,12 @@ fn clauses(q: &Query<'_>) -> Option<Vec<Predicate>> {
             if matches!(q.sources.get(*right),Some(Source::Table(RelationIndex(1)))))
         && q.filter.iter().any(|p| {
             matches!(p,Predicate::NullTest{operand:Expr::Column(ColumnRef::Column(v)),negated:true}
-            if v.relation.0==1 && v.catalog_id().is_some())
+            if v.relation.0==1)
+                || equality(p).is_some_and(|(l, r)| {
+                    [l, r]
+                        .into_iter()
+                        .any(|e| field(e).is_some_and(|v| v.relation.0 == 1))
+                })
         });
     let mut tests = vec![];
     for (_, source) in &q.sources.nodes {
@@ -256,6 +261,9 @@ fn collapse(e: &mut Expr) {
 fn residuals(required: &[u64], tests: Vec<Predicate>) -> Vec<Predicate> {
     let mut keep = vec![];
     for mut p in tests {
+        if matches!(p, Predicate::Truth(Expr::Boolean(true))) {
+            continue;
+        }
         p.for_each_child_mut(collapse);
         if let Some((left, right)) = equality(&p) {
             if left == right
@@ -326,7 +334,16 @@ pub(super) fn merge<'s>(
             return preserved(r, q, discarded);
         }
     }
-    let Some(first) = q.relations.first().and_then(base) else {
+    let derived = q
+        .relations
+        .iter()
+        .rposition(|e| matches!(e, RangeTableEntry::Derived { .. }));
+    if derived.is_some()
+        && (count != 2 || !q.subqueries.is_empty() || q.grouping.is_some() || !q.having.is_empty())
+    {
+        return Ok(());
+    }
+    let Some(first) = q.relations.first().and_then(underlying) else {
         return Ok(());
     };
     if !q
@@ -334,7 +351,12 @@ pub(super) fn merge<'s>(
         .iter()
         .chain(q.subqueries.iter().flat_map(|s| &s.relations))
         .all(|e| {
-            base(e).is_some_and(|t| {
+            let table = if derived.is_some() {
+                underlying(e)
+            } else {
+                base(e)
+            };
+            table.is_some_and(|t| {
                 t.id == first.id && t.only == first.only && t.version == first.version
             })
         })
@@ -343,6 +365,14 @@ pub(super) fn merge<'s>(
     }
     let Some(tests) = clauses(q) else {
         return Ok(());
+    };
+    let (tests, targets) = if derived.is_some() {
+        let Some((tests, targets)) = expand(q, tests) else {
+            return Ok(());
+        };
+        (tests, Some(targets))
+    } else {
+        (tests, None)
     };
     if tests.iter().any(|p| {
         p.any_child(|e| !safe(e))
@@ -381,6 +411,18 @@ pub(super) fn merge<'s>(
         return Ok(());
     }
     let filters = residuals(&r.required_attributes(first.id)?, tests);
+    if let (Some(survivor), Some(targets)) = (derived, targets) {
+        for (item, e) in q.projection.iter_mut().zip(targets) {
+            item.expression = e
+        }
+        for entry in &mut q.relations {
+            if let RangeTableEntry::Derived { query, .. } = entry {
+                *entry = query.relations.remove(0);
+            }
+        }
+        // Pulled-up scans follow the parent range table.
+        q.relations.swap(survivor, count - 1);
+    }
     if let Some(child) = q.subqueries.pop() {
         q.relations.extend(child.relations);
     }
@@ -502,4 +544,111 @@ fn preserved<'s>(
     };
     discarded.push(t);
     Ok(())
+}
+
+// A projected table may pass a preceding column through a LATERAL
+// boundary. Resolve that column in the parent, never as a new local key.
+fn underlying<'a, 's>(entry: &'a RangeTableEntry<'s>) -> Option<&'a RelationRef<'s>> {
+    match entry {
+        RangeTableEntry::Derived {
+            query: q,
+            joined: false,
+            snapshot: None,
+            hybrid_search: false,
+            ..
+        } if q.relations.len() == 1
+            && q.grouping.is_none()
+            && q.having.is_empty()
+            && q.set.is_none()
+            && !q.locks_rows()
+            && q.limit.is_none()
+            && q.order.is_empty()
+            && !q.options.distinct
+            && q.subqueries.is_empty()
+            && q.common_tables.is_empty()
+            && q.named_window_columns.is_empty()
+            && q.filter
+                .iter()
+                .all(|p| p.is_immutable() && !p.any_child(|e| !safe(e)))
+            && q.projection.iter().all(|t| {
+                matches!(
+                    t.expression,
+                    Expr::Column(ColumnRef::Column(_))
+                        | Expr::OuterColumn {
+                            levels: 1,
+                            value: ColumnRef::Column(_)
+                        }
+                )
+            }) =>
+        {
+            base(&q.relations[0])
+        }
+        _ => base(entry),
+    }
+}
+
+fn expand(q: &Query<'_>, mut tests: Vec<Predicate>) -> Option<(Vec<Predicate>, Vec<Expr>)> {
+    let mut restrictions = Vec::new();
+    for (i, entry) in q.relations.iter().enumerate() {
+        if let RangeTableEntry::Derived { query: child, .. } = entry {
+            for mut p in child.filter.clone() {
+                p.substitute_columns(&mut |mut v, _| {
+                    v.relation = RelationIndex(i);
+                    Some(Expr::Column(ColumnRef::Column(v)))
+                });
+                restrictions.push(p)
+            }
+        }
+    }
+    let mut valid = true;
+    let mut map = |v: Var, level: usize| {
+        let i = v.relation.0;
+        if level != 0 {
+            valid = false;
+            return None;
+        }
+        let Some(RangeTableEntry::Derived {
+            query: child,
+            lateral,
+            ..
+        }) = q.relations.get(i)
+        else {
+            return None;
+        };
+        let query::ColumnIdentity::Output(slot) = v.identity else {
+            valid = false;
+            return None;
+        };
+        match child.projection.get(slot.0).map(|t| &t.expression) {
+            Some(Expr::Column(ColumnRef::Column(local))) => {
+                let mut local = local.clone();
+                local.relation = RelationIndex(i);
+                Some(Expr::Column(ColumnRef::Column(local)))
+            }
+            Some(Expr::OuterColumn {
+                value: ColumnRef::Column(parent),
+                levels: 1,
+            }) if *lateral
+                && parent.relation.0 < i
+                && base(&q.relations[parent.relation.0]).is_some() =>
+            {
+                Some(Expr::Column(ColumnRef::Column(parent.clone())))
+            }
+            _ => {
+                valid = false;
+                None
+            }
+        }
+    };
+    for p in &mut tests {
+        p.substitute_columns(&mut map)
+    }
+    let mut targets = Vec::new();
+    for item in &q.projection {
+        let mut e = item.expression.clone();
+        e.substitute_columns(&mut map);
+        targets.push(e);
+    }
+    restrictions.extend(tests);
+    valid.then_some((restrictions, targets))
 }
