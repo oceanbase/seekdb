@@ -3959,6 +3959,9 @@ peg::parser! {
             / kw("insert") kw("into") name:relation_name() kw("default") kw("values") {?
                 Ok(Node::new(Kind::Insert, vec![Node::relation(name)?]))
             }
+            / kw("select") field:ident() kw("from") name:relation_name() {?
+                Ok(Node::new(Kind::Select, vec![Node::relation(name)?]).text(field.text))
+            }
             / kw("notify") channel:ident() { Node::name(channel) }
         rule rule_new_row()
             = kw("select") kw("new") "." _ "*" _

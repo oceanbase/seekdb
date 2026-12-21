@@ -1547,7 +1547,12 @@ impl Session {
         if let Some(rule) = statement {
             let matches = writer.statement_filter.take().map_or(1, |filter| filter.matched);
             std::mem::take(after).finish(access, writer, pending)?;
-            let count = self.run_statement_actions(access, writer, control, pending, source_oid, &rule, matches)?;
+            let count = if let [catalog::StatementAction::SelectColumn(id, num, label)] = rule.actions.as_slice() {
+                result.returned = Some(self.rule_select(access, writer, control, *id, *num, label, matches)?);
+                0
+            } else {
+                self.run_statement_actions(access, writer, control, pending, source_oid, &rule, matches)?
+            };
             if replaced && insert { result.reply = Reply::Command("INSERT", Some(count)); }
         }
         if plan.replaces_delete { result.reply = Reply::Command("DELETE", Some(0)); }

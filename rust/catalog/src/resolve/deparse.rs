@@ -102,6 +102,22 @@ impl<'s> Resolver<'s, '_> {
         Ok(sql)
     }
 
+    pub fn rule_column_number(self, table: crate::TableName<'_>, column: &[u8]) -> Result<i64> {
+        let id = self.relation(table)?.ok_or(Error::TableNotFound)?.oid();
+        self.reader.attributes(id)?.iter()
+            .find(|a| a.attnum > 0 && a.attisdropped == 0 && a.attname.as_bytes() == column)
+            .map(|a| a.attnum).ok_or(Error::MissingColumn)
+    }
+
+    pub fn rule_select_sql(self, id: Oid, num: i64, label: &str) -> Result<String> {
+        let table = self.relation_label(id)?.ok_or(Error::TableNotFound)?;
+        let column = self.reader.attributes(id)?.into_iter()
+            .find(|a| a.attnum == num && a.attisdropped == 0).ok_or(Error::MissingColumn)?;
+        use sql_types::postgres::identifier::quote;
+        let alias = if label == column.attname { String::new() } else { format!(" AS {}", quote(label.to_owned())) };
+        Ok(format!("SELECT {}{alias} FROM {table}", quote(column.attname)))
+    }
+
     pub fn rule_sql(self, oid: Oid, pretty: bool) -> Result<Option<String>> {
         use crate::records::{Namespace, Rewrite};
         use sql_types::postgres::identifier::quote;
@@ -148,6 +164,7 @@ impl<'s> Resolver<'s, '_> {
                     InsertReturning(oid, values) => sql.push_str(&format!(" {};", self.rule_insert_sql(*oid, values, pretty, true)?)),
                     Update(oid, update) => sql.push_str(&format!(" {};", self.rule_update_sql(*oid, update, pretty)?)),
                     DeleteAll(oid) => sql.push_str(&format!(" DELETE FROM {};", relation(*oid)?)),
+                    SelectColumn(oid, num, label) => sql.push_str(&format!(" {};", self.rule_select_sql(*oid, *num, label)?)),
                     InsertDefault(oid) => sql.push_str(&format!(" INSERT INTO {} DEFAULT VALUES;", relation(*oid)?)),
                     Notify(channel) => sql.push_str(&format!(" NOTIFY {};", quote(channel.clone()))),
                 }

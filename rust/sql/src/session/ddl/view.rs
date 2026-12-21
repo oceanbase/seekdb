@@ -109,6 +109,14 @@ impl Session {
             actions.push(match action.kind() {
                 NodeKind::Delete => StatementAction::DeleteAll(dest()?),
                 NodeKind::Insert => StatementAction::InsertDefault(dest()?),
+                NodeKind::Select => {
+                    if event != TriggerEvent::Insert || !rule.instead || rule.actions.len() != 1 {
+                        return Err(sql_error::unsupported());
+                    }
+                    let table = dest()?;
+                    StatementAction::SelectColumn(table, resolver.rule_column_number(table, action.as_text())?,
+                        std::str::from_utf8(action.as_text())?.to_owned())
+                }
                 _ => StatementAction::Notify(std::str::from_utf8(action.as_text())?.to_owned()),
             });
         }

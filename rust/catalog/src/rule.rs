@@ -546,6 +546,7 @@ pub enum StatementAction<T> {
     InsertReturning(T, RuleUpdate),
     DeleteAll(T),
     InsertDefault(T),
+    SelectColumn(T, i64, String),
     Notify(String),
 }
 
@@ -597,6 +598,15 @@ impl StoredStatementRule {
                 StatementAction::Update(oid, update) | StatementAction::InsertReturning(oid, update) => {
                     let refs = update.references(reader, *oid)?;
                     deps.extend(DependencyEdge::references(dependent, &refs, None)?);
+                    *oid
+                }
+                StatementAction::SelectColumn(oid, num, _) => {
+                    if *num <= 0 || !reader.attributes(*oid)?.iter().any(|a| a.attnum == *num && a.attisdropped == 0) {
+                        return Err(Error::InvalidCatalog);
+                    }
+                    deps.push(DependencyEdge {
+                        dependent, referenced: ObjectAddress::column(*oid, *num)?, kind: DependencyKind::Normal,
+                    });
                     *oid
                 }
                 StatementAction::Notify(channel) => {

@@ -51,6 +51,7 @@ impl CatalogEdit<'_> {
                 }
                 DeleteAll(table) => DeleteAll(target(table)?),
                 InsertDefault(table) => InsertDefault(target(table)?),
+                SelectColumn(table, num, label) => SelectColumn(target(table)?, num, label),
                 Notify(channel) => { check_name(&channel)?; Notify(channel) }
             });
         }
