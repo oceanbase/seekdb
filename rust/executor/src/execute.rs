@@ -1439,7 +1439,20 @@ fn scan<R: StatementReader>(
                 return send_rows(Scan(move || Ok(first.take().map(|n| vec![ScalarValue::bigint(n)]))), run);
             }
             let bound;
-            let key = if let IndexSearch::OuterCoalesce(slots) = key {
+            let key = if let IndexSearch::OuterTuple(slots) = key {
+                let row = outer.ok_or(Error::MissingInput)?;
+                let mut values = Vec::with_capacity(slots.len());
+                for slot in slots {
+                    let value = row.get(slot.0).ok_or(Error::MissingInput)?;
+                    if value.is_null() { return run(&mut |_| Ok(None)); }
+                    values.push(value.clone());
+                }
+                bound = IndexSearch::Tuple(crate::plan::TupleSearch {
+                    bound: values, comparison: scalar::Comparison::Eq,
+                    heap: Some(crate::plan::HeapFetch::Ordered), bitmap: false,
+                });
+                &bound
+            } else if let IndexSearch::OuterCoalesce(slots) = key {
                 let row = outer.ok_or(Error::MissingInput)?;
                 let mut value = None;
                 for slot in slots {

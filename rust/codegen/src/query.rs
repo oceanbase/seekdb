@@ -21,6 +21,7 @@ mod single_row;
 mod derived_probe;
 mod or_join;
 mod movable;
+mod lookup_order;
 mod multiplicity;
 mod reduce;
 mod set_cost;
@@ -2224,8 +2225,15 @@ fn generate_input<'sql, C: PlanCatalog>(
                 let ordered = !spec.group_keys.is_empty() && spec.group_sets.is_empty() && !spec.hash_group
                     && methods.merge && !methods.hash && !methods.nested_loop && window.is_none();
                 let access_path = target.is_none().then(|| point_join::access_path(&spec, &node)).flatten();
-                let result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, 0, None, startup,
+                let mut lookups = if target.is_none() && !startup && window.is_none() && !ordered {
+                    lookup_order::request(catalog, &node, &spec)?
+                } else { None };
+                let mut result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, 0,
+                    lookups.as_mut().map(|p| &mut p.columns), startup,
                     !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path), access_path)?;
+                if let Some(lookups) = lookups {
+                    lookups.apply(catalog, &mut result.0, &result.1)?;
+                }
                 if !path.is_empty() { grouping::merge_order(&mut spec, path); }
                 spec.window_presorted = window.is_some_and(|request| request.ordered);
                 result

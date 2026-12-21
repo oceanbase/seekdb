@@ -116,6 +116,8 @@ pub enum IndexSearch {
     OuterCoalesce(Vec<InputSlot>),
     /// Single leading equality with heap-order bitmap visits.
     OuterBitmap(InputSlot),
+    /// Equalities on consecutive keys, possibly from different enclosing rows.
+    OuterTuple(Vec<InputSlot>),
     Tuple(TupleSearch),
     Point(scalar::ScalarValue),
     SignedRange { lower: i64, upper: i64 },

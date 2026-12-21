@@ -36,6 +36,7 @@ pub(super) mod derived_probe;
 pub(super) mod projected;
 pub(super) mod disjunction;
 pub(super) mod movable;
+pub(super) mod lookup_order;
 pub(in crate::session::explain) mod singleton;
 pub(super) mod grouped;
 pub(super) mod parameterized;
