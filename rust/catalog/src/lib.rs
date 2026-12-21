@@ -337,6 +337,8 @@ pub enum Error {
     RoleNotFound,
     #[error("role \"{0}\" already exists")]
     RoleExists(String),
+    #[error("cannot use special role specifier in DROP ROLE")]
+    SpecialDropRole,
     #[error("tuple concurrently updated")]
     TupleUpdated,
     #[error("tuple concurrently deleted")]

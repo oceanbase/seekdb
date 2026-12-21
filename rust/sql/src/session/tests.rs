@@ -1188,3 +1188,64 @@ fn waiting_role_rename_succeeds_after_rollback() {
 fn waiting_role_rename_leaves_same_name_replacement_alone() {
     concurrent_role_rename("COMMIT", true);
 }
+
+#[test]
+fn unrelated_role_writes_commit_while_a_rename_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut peer = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE ROLE alpha", "CREATE ROLE beta", "BEGIN", "ALTER ROLE alpha RENAME TO pending"] {
+        query(&mut holder, sql).unwrap();
+    }
+    for sql in ["SET lock_timeout='1s'", "BEGIN", "ALTER ROLE beta RENAME TO done",
+        "ALTER ROLE done LOGIN", "COMMIT"] {
+        query(&mut peer, sql).unwrap();
+    }
+    query(&mut holder, "ROLLBACK").unwrap();
+    assert_eq!(query(&mut peer, "SELECT count(*) FROM pg_roles WHERE rolname='alpha' OR (rolname='done' AND rolcanlogin)").unwrap(),
+        query(&mut peer, "SELECT 2::bigint").unwrap());
+}
+
+#[test]
+fn drop_special_roles_checks_privileges_then_each_target() {
+    use sql_error::SqlState;
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut client = Session::new(instance.main, config, || false, 1);
+    query(&mut client, "CREATE ROLE ordinary").unwrap();
+    query(&mut client, "SET ROLE ordinary").unwrap();
+    for (sql, state) in [("DROP ROLE CURRENT_USER", SqlState::INSUFFICIENT_PRIVILEGE),
+        ("DROP USER IF EXISTS none", SqlState::RESERVED_NAME)] {
+        assert_eq!(crate::into_diagnostic(query(&mut client, sql).unwrap_err()).unwrap().state, state);
+    }
+    query(&mut client, "RESET ROLE").unwrap();
+    for (sql, state) in [("DROP ROLE missing, SESSION_USER", SqlState::UNDEFINED_OBJECT),
+        ("DROP ROLE ordinary, PUBLIC", SqlState::INVALID_PARAMETER_VALUE)] {
+        assert_eq!(crate::into_diagnostic(query(&mut client, sql).unwrap_err()).unwrap().state, state);
+    }
+    query(&mut client, "DROP ROLE ordinary").unwrap();
+}
+
+#[test]
+fn repeatable_read_identity_follows_the_oid_while_role_scan_keeps_its_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut writer = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut reader = Session::new(instance.main, config, || false, 2);
+    query(&mut writer, "CREATE ROLE first_login").unwrap();
+    for sql in ["SET ROLE first_login", "SET default_transaction_isolation='repeatable read'", "BEGIN"] {
+        query(&mut reader, sql).unwrap();
+    }
+    let scan = "SELECT rolname FROM pg_roles WHERE rolname='first_login'";
+    let before = query(&mut reader, scan).unwrap();
+    assert_eq!(before.len(), 1);
+    query(&mut writer, "ALTER ROLE first_login RENAME TO next_login").unwrap();
+    assert_eq!(query(&mut reader, scan).unwrap(), before);
+    let observed = query(&mut reader,
+        "SELECT current_user='next_login',pg_get_userbyid(oid)='next_login' FROM pg_roles WHERE rolname='first_login'").unwrap();
+    assert_eq!(observed, query(&mut reader, "SELECT true,true").unwrap());
+}

@@ -83,7 +83,7 @@ impl ClusterEdit<'_> {
         w.initial_members(&role, &admins, &members, &parents)
     }
 
-    pub fn role_to_rename(&self, actor: Oid, session: Oid, name: &str, dest: &str) -> Result<Oid, Error> {
+    pub fn rename_role(&self, actor: Oid, session: Oid, name: &str, dest: &str) -> Result<(), Error> {
         if dest.contains(['\n', '\r']) {
             return Err(Error::RoleNameNewline(dest.into()));
         }
@@ -107,24 +107,19 @@ impl ClusterEdit<'_> {
         if !writer.read.superuser(actor)? || before.oid == SUPERUSER {
             return Err(Error::PermissionDenied("rename role"));
         }
-        Ok(before.oid)
-    }
-
-    /// The settings writer lock stabilizes the current row and the destination name.
-    pub fn rename_role(&self, oid: Oid, observed: u64, dest: &str) -> Result<(), Error> {
-        let writer = self.shared();
-        let before = writer.read.get::<Role>(oid)?.ok_or(Error::TupleDeleted)?;
-        if self.snapshot.version() != observed {
-            let key = row_store::key(i64::from(oid));
-            if self.snapshot.updated_since(Role::DEF.tablet(GLOBAL), &key, observed)? {
-                return Err(Error::TupleUpdated);
-            }
-            if writer.read.lookup::<Role>(Oid(2676), dest.as_bytes())?.is_some() {
-                return Err(Error::RoleExists(dest.into()));
-            }
-        }
+        self.lock_role_row(before.oid)?;
         let after = Role { rolname: dest.into(), ..before.clone() };
         writer.change(Some(&before), Some(&after))
+    }
+
+    fn lock_role_row(&self, oid: Oid) -> Result<(), Error> {
+        use catalog_storage::RowLockResult;
+        let key = row_store::key(i64::from(oid));
+        match self.tx.lock_row(Role::DEF.tablet(GLOBAL), &key, self.snapshot.version())? {
+            RowLockResult::Locked => Ok(()),
+            RowLockResult::Updated => Err(Error::TupleUpdated),
+            RowLockResult::Deleted => Err(Error::TupleDeleted),
+        }
     }
 
     pub fn alter_role(&self, actor: Oid, name: &str, options: RoleOptions) -> Result<(), Error> {
@@ -133,6 +128,7 @@ impl ClusterEdit<'_> {
         if before.oid < Oid(FIRST) || !w.read.superuser(actor)? {
             return Err(Error::PermissionDenied("alter role"));
         }
+        self.lock_role_row(before.oid)?;
         let mut after = before.clone();
         if let Some(value) = options.login {
             after.rolcanlogin = value.into();
@@ -153,7 +149,7 @@ impl ClusterEdit<'_> {
         &self,
         actor: Oid,
         session: Oid,
-        names: &[&'a str],
+        names: &[Option<&'a str>],
         if_exists: bool,
         database: Oid,
         path: crate::SearchPath<'_>,
@@ -166,7 +162,8 @@ impl ClusterEdit<'_> {
         let mut missing = Vec::new();
         let mut dropping = std::collections::BTreeSet::new();
         let mut roles = Vec::new();
-        for &name in names {
+        for target in names {
+            let name = target.ok_or(Error::SpecialDropRole)?;
             let Some(role) = read.lookup::<Role>(Oid(2676), name.as_bytes())? else {
                 if !if_exists {
                     return Err(Error::MissingMember("role", name.into()));
@@ -187,6 +184,7 @@ impl ClusterEdit<'_> {
                 return Err(Error::PinnedRole(name.into()));
             }
             if dropping.insert(role.oid) {
+                self.lock_role_row(role.oid)?;
                 roles.push(role);
             }
         }

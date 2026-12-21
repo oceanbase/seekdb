@@ -17,7 +17,7 @@ use crate::{rows::table_name, TableReference};
 
 impl Session {
     pub(super) fn search_path(&self) -> catalog::SearchPath<'_> {
-        catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user()).with_temporary(self.temporary.get())
+        catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user()).with_role(catalog::Oid(self.settings.current_role())).with_temporary(self.temporary.get())
     }
 
     pub(super) fn session_key(name: &[u8]) -> error::Result<Key> {

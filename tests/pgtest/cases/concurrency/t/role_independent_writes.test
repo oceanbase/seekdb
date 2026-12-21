@@ -1,0 +1,20 @@
+--disable_query_log
+CREATE ROLE alpha;
+CREATE ROLE beta;
+CREATE ROLE obsolete;
+--connect peer
+SET lock_timeout='2s';
+--switch default
+BEGIN;
+ALTER ROLE alpha RENAME TO renamed_alpha;
+--switch peer
+BEGIN;
+ALTER ROLE beta RENAME TO renamed_beta;
+ALTER ROLE renamed_beta LOGIN;
+CREATE ROLE extra;
+DROP ROLE obsolete;
+COMMIT;
+--switch default
+ROLLBACK;
+SELECT rolname FROM pg_roles WHERE rolname IN ('alpha','renamed_alpha','beta','renamed_beta','extra','obsolete') ORDER BY rolname;
+DROP ROLE alpha, renamed_beta, extra;

@@ -54,7 +54,9 @@ pub struct ObjectNames<'a>(Option<&'a Access<'a>>);
 
 impl ObjectNames<'_> {
     pub fn label(self, kind: Oid, id: u32) -> error::Result<String> {
-        Ok(self.0.ok_or_else(sql_error::invalid_row)?.resolver()?.object_name(kind, catalog::Oid(id))?)
+        let access = self.0.ok_or_else(sql_error::invalid_row)?;
+        let resolver = if kind == Oid::REGROLE { access.role_resolver()? } else { access.resolver()? };
+        Ok(resolver.object_name(kind, catalog::Oid(id))?)
     }
 }
 
@@ -346,13 +348,21 @@ impl Session {
         }
     }
 
+    fn role_catalog_snapshot(&self, owner: Option<&engine::Transaction>) -> error::Result<engine::Snapshot> {
+        let engine = self.instance.engine();
+        Ok(match owner {
+            Some(tx) => engine.catalog_snapshot(tx)?,
+            None => engine.snapshot(None)?,
+        })
+    }
+
     fn refresh_role_names(&mut self) -> error::Result<()> {
         let current = self.settings.current_role();
         let session = self.settings.session_role();
         if self.settings.get(Key::Role).is_none() && self.settings.get(Key::SessionAuthorization).is_none() {
             return Ok(());
         }
-        let snapshot = self.instance.engine().snapshot(self.active.as_ref())?;
+        let snapshot = self.role_catalog_snapshot(self.active.as_ref())?;
         let db = self.instance.catalog()?;
         let resolver = db.resolver(&snapshot);
         let mut names = Vec::with_capacity(2);
@@ -428,6 +438,7 @@ impl Session {
         &'s self,
     ) -> error::Result<Access<'s>> {
         Ok(Access {
+            role_catalog: Default::default(),
             settings: Some((self.config.as_ref(), &self.settings)),
             path: self.search_path(),
             bindings: Default::default(),
@@ -519,8 +530,8 @@ impl Session {
             Statement::Session(SessionCommand::Identity { local, authorization, name }) => {
                 let role = if let Some(name) = name {
                     let name = std::str::from_utf8(name)?;
-                    let access = self.read_access()?;
-                    let resolver = access.resolver()?;
+                    let snapshot = self.role_catalog_snapshot(self.active.as_ref())?;
+                    let resolver = self.instance.catalog()?.resolver(&snapshot);
                     let (id, superuser) = resolver.role_identity(name)?;
                     let session = self.settings.session_role();
                     if !authorization && !self.settings.session_superuser() && session != id.0
@@ -755,8 +766,9 @@ impl Session {
         if implicit {
             let reads = RefCell::new(catalog::StatementReads::default());
             let access = Access {
+                role_catalog: Default::default(),
                 settings: Some((self.config.as_ref(), &self.settings)),
-                path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
+                path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user()).with_role(catalog::Oid(self.settings.current_role()))
                     .with_temporary(self.temporary.get()),
                 bindings: Default::default(),
                 instance: &self.instance,
@@ -796,8 +808,9 @@ impl Session {
         }
         let result = (|| {
             let mut access = Access {
+                role_catalog: Default::default(),
                 settings: Some((self.config.as_ref(), &self.settings)),
-                path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user())
+                path: catalog::SearchPath::new(self.settings.search_path(), self.settings.current_user()).with_role(catalog::Oid(self.settings.current_role()))
                     .with_temporary(self.temporary.get()),
                 bindings: Default::default(),
                 owner: self.active.as_ref(),

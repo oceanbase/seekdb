@@ -101,8 +101,6 @@ pub trait View: Sync {
     fn lock_activity(&self) -> error::Result<LockSnapshot>;
     fn sstable_bytes(&self, tablet: TabletId) -> error::Result<u64>;
     fn version(&self) -> u64;
-    /// Whether the visible row was committed after the supplied catalog snapshot.
-    fn updated_since(&self, tablet: TabletId, key: &[u8], observed: u64) -> error::Result<bool>;
     fn cache_generation(&self, slot: u16) -> Option<u64>;
     fn has_transaction_writes(&self) -> bool;
     fn physical_layout(&self, tablet: TabletId) -> error::Result<Option<Layout>>;
@@ -114,12 +112,19 @@ pub trait View: Sync {
     ) -> error::Result<Box<dyn Iterator<Item = error::Result<ScannedRow>>>>;
 }
 
+pub enum RowLockResult {
+    Locked,
+    Updated,
+    Deleted,
+}
+
 /// Catalog edits can refresh their view after locking, but cannot finish the transaction.
 pub trait Edit {
     fn is_read_only(&self) -> bool;
     fn view(&self) -> error::Result<Box<dyn View>>;
     fn lock(&self, object: LockObject, mode: ObjectLockMode, nowait: bool) -> error::Result<()>;
-    fn change(&self, tablet: TabletId, mutation: Mutation<'_>) -> error::Result<()>;
+    fn lock_row(&self, tablet: TabletId, key: &[u8], observed: u64) -> error::Result<RowLockResult>;
+    fn change(&self, tablet: TabletId, observed: Option<u64>, mutation: Mutation<'_>) -> error::Result<()>;
     fn sequence_position(&self, tablet: TabletId) -> error::Result<Option<SequencePosition>>;
     /// Install the next revision only if the preceding one is still current.
     fn update_sequence(&self, tablet: TabletId, next: SequencePosition, log: SequenceLog) -> error::Result<bool>;

@@ -283,7 +283,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::CannotDropActiveRole(_) => Some(SqlState::OBJECT_IN_USE),
             Catalog::CannotRenameActiveRole(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::ReservedRoleName(_) => Some(SqlState::RESERVED_NAME),
-            Catalog::RoleNameNewline(_) => Some(SqlState::INVALID_PARAMETER_VALUE),
+            Catalog::RoleNameNewline(_) | Catalog::SpecialDropRole => Some(SqlState::INVALID_PARAMETER_VALUE),
             Catalog::ActiveRelation(..) | Catalog::PendingTriggers(..) => Some(SqlState::OBJECT_IN_USE),
             Catalog::InvalidFunctionReplacement(_) | Catalog::RemoveFunctionDefaults => Some(SqlState::INVALID_FUNCTION_DEFINITION),
             Catalog::FunctionExists(_) => Some(SqlState::DUPLICATE_FUNCTION),

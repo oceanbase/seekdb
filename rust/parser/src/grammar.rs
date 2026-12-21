@@ -4295,7 +4295,7 @@ peg::parser! {
             / kw("reassign") kw("owned") kw("by") roles:(pg_role_spec() ++ ("," _)) kw("to") target:pg_role_spec() {
                   Node::new(Kind::PgReassignOwned, vec![Node::new(Kind::Roles, roles), target])
               }
-            / kw("drop") (kw("role") / kw("user") / kw("group")) present:if_exists()? names:pg_role_names() {
+            / kw("drop") (kw("role") / kw("user") / kw("group")) present:if_exists()? names:(pg_role_spec() ++ ("," _)) {
                 Node::new(if present.is_some() { Kind::PgDropRoleIfExists } else { Kind::PgDropRole }, names)
             }
             / action:(kw("set") local:kw("local")? { (false, local.is_some()) } / kw("reset") { (true, false) })

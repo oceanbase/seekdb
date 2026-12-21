@@ -198,7 +198,7 @@ pub(crate) enum DdlStatement<'sql> {
     RenameRole { name: &'sql str, dest: &'sql str },
     AlterRole { name: &'sql str, options: catalog::RoleOptions },
     DropRole {
-        names: Vec<&'sql str>,
+        names: Vec<Option<&'sql str>>,
         if_exists: bool,
     },
     CreateDatabase {
@@ -296,10 +296,14 @@ pub(crate) fn prepare_ddl<'a>(
                 None => DdlStatement::DropOwned(roles, drop_behavior(node)),
             }
         }
-        NodeKind::PgDropRole | NodeKind::PgDropRoleIfExists => DdlStatement::DropRole {
-            names: node.role_names(),
-            if_exists: node.kind() == NodeKind::PgDropRoleIfExists,
-        },
+        NodeKind::PgDropRole | NodeKind::PgDropRoleIfExists => {
+            let names = node.drop_role_targets();
+            // PostgreSQL rejects NONE in the grammar, before checking role management privileges.
+            if names.contains(&Some("none")) {
+                return Err(catalog::Error::ReservedRoleName("none".into()).into());
+            }
+            DdlStatement::DropRole { names, if_exists: node.kind() == NodeKind::PgDropRoleIfExists }
+        }
         NodeKind::AlterPersistence => {
             let (name, unlogged) = node.sequence_persistence().ok_or_else(sql_error::syntax)?;
             let target = TableReference {

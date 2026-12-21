@@ -114,28 +114,21 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn create_role(&self, definition: catalog::RoleDefinition<'_>) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
+        if !(definition.admins.is_empty() && definition.members.is_empty() && definition.parents.is_empty()) {
+            self.catalog.lock_settings(&self.storage)?;
+        }
         self.execute_cluster(|catalog| Ok(catalog.create_role(self.actor, definition)?))
     }
 
     pub fn rename_role(&self, session: catalog::Oid, name: &str, dest: &str) -> error::Result<()> {
-        self.storage.with_savepoint(|| {
-            let selected = self.storage.view()?;
-            let oid = catalog::ClusterCatalog.edit(&self.storage, selected.as_ref())
-                .role_to_rename(self.actor, session, name, dest)?;
-            self.catalog.lock_settings(&self.storage)?;
-            let current = self.storage.view()?;
-            Ok(catalog::ClusterCatalog.edit(&self.storage, current.as_ref())
-                .rename_role(oid, selected.version(), dest)?)
-        })
+        self.execute_cluster(|catalog| Ok(catalog.rename_role(self.actor, session, name, dest)?))
     }
 
     pub fn alter_role(&self, name: &str, options: catalog::RoleOptions) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
         self.execute_cluster(|catalog| Ok(catalog.alter_role(self.actor, name, options)?))
     }
 
-    pub fn drop_roles<'a>(&self, session: catalog::Oid, names: &[&'a str], if_exists: bool, path: catalog::SearchPath<'_>)
+    pub fn drop_roles<'a>(&self, session: catalog::Oid, names: &[Option<&'a str>], if_exists: bool, path: catalog::SearchPath<'_>)
         -> error::Result<Vec<&'a str>> {
         self.catalog.lock_settings(&self.storage)?;
         self.execute_cluster(|catalog| Ok(catalog.drop_roles(self.actor, session, names, if_exists, self.catalog.database_oid(), path)?))
