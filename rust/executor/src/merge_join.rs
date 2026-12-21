@@ -63,7 +63,7 @@ fn extract(row: &[ScalarValue], keys: &JoinMethod, left: bool) -> Result<Option<
         }
         return Ok(None);
     }
-    let JoinMethod::Merge { keys } = keys else {
+    let (JoinMethod::Merge { keys } | JoinMethod::OrderedFull {keys,..}) = keys else {
         return Err(Error::InvalidRow);
     };
     let read = |(a, b): &Slots| field(if left { a } else { b });
@@ -131,6 +131,13 @@ where
         control.check()?;
         push::<E>(&mut rhs, keys, false, row, &mut reserved)?;
     }
+    if let JoinMethod::OrderedFull{descending,..}=keys {
+        let (Some(width),JoinOutput::PreserveLeft{null_width})=(left_nulls,output) else {
+            return Err(Error::InvalidRow.into());
+        };
+        reserved.grow(lhs.len())?;
+        return preserve_right(&rhs,&lhs,null_width,JoinOutput::PreserveLeft{null_width:width},Some(descending),control,run,accept);
+    }
     for rows in [&mut lhs, &mut rhs] {
         // A covering path can already supply the merge key in order.
         if !rows.is_sorted_by(|a,b| (a.0.is_none(), &a.0) <= (b.0.is_none(), &b.0)) {
@@ -140,7 +147,7 @@ where
     }
     if let Some(width) = left_nulls {
         reserved.grow(rhs.len())?;
-        return preserve_right(&lhs, &rhs, width, output, control, run, accept);
+        return preserve_right(&lhs, &rhs, width, output, None, control, run, accept);
     }
     let mut sorted = lhs.into_iter();
     let mut group = 0..0;
@@ -196,6 +203,7 @@ fn preserve_right<E>(
     right: &[Entry],
     left_width: usize,
     output: JoinOutput,
+    reversed: Option<&[bool]>,
     control: ExecContext<'_>,
     run: &mut Run<'_, E>,
     mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
@@ -209,6 +217,12 @@ where
         JoinOutput::Matches => None,
         _ => return Err(Error::InvalidRow.into()),
     };
+    // Physical order may be the reverse of the SQL column order.
+    let restore = |row: &mut Row| {
+        if reversed.is_some() {
+            row.rotate_left(left_width);
+        }
+    };
     let mut seen = vec![false; right.len()];
     let (mut i, mut j, mut probe) = (0, 0, 0);
     let mut matched = false;
@@ -220,7 +234,27 @@ where
                 (None, None) => break,
                 (None, _) => Ordering::Greater,
                 (_, None) => Ordering::Less,
-                (Some((Some(a), ..)), Some((Some(b), ..))) => a.cmp(b),
+                (Some((Some(a), ..)), Some((Some(b), ..))) => {
+                    if let Some(directions) = reversed {
+                        fn components(k: &Key) -> impl Iterator<Item = &Component> {
+                            std::iter::once(&k.0).chain(k.1.iter())
+                        }
+                        components(a)
+                            .zip(components(b))
+                            .zip(directions)
+                            .find_map(|((x, y), desc)| {
+                                let order = if *desc { y.cmp(x) } else { x.cmp(y) };
+                                (order != Ordering::Equal).then_some(order)
+                            })
+                            .unwrap_or(Ordering::Equal)
+                    } else {
+                        a.cmp(b)
+                    }
+                }
+                // With presorted composite inputs a NULL can occur in any
+                // position. Emit the unmatchable driver before advancing.
+                (Some((None, ..)), _) if reversed.is_some() => Ordering::Less,
+                (_, Some((None, ..))) if reversed.is_some() => Ordering::Greater,
                 // NULLs sort last and never form an equality group.
                 (_, Some((None, ..))) => Ordering::Less,
                 _ => Ordering::Greater,
@@ -229,6 +263,7 @@ where
                 if !seen[j] {
                     let mut row = vec![ScalarValue::NULL; left_width];
                     row.extend_from_slice(&right[j].2);
+                    restore(&mut row);
                     batch.push(row);
                 }
                 j += 1;
@@ -238,6 +273,7 @@ where
             if order == Ordering::Equal && right.get(probe).is_some_and(|r| r.0 == left[i].0) {
                 let mut row = left[i].2.clone();
                 row.extend_from_slice(&right[probe].2);
+                restore(&mut row);
                 if accept(&row)? {
                     matched = true;
                     seen[probe] = true;
@@ -249,6 +285,7 @@ where
             if let Some(width) = right_width.filter(|_| !matched) {
                 let mut row = left[i].2.clone();
                 row.resize(row.len() + width, ScalarValue::NULL);
+                restore(&mut row);
                 batch.push(row);
             }
             i += 1;

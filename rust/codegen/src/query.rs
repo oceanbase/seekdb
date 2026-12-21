@@ -522,7 +522,10 @@ fn join_tree<C: PlanCatalog>(
     if let Some(columns) = output_columns.as_deref_mut() { outer.append_columns(columns)?; }
     let mut projected = Vec::new();
     if inputs.len() != 1 || !filters.is_empty() { merge_order = None; }
-    if request.is_some() || merge_order.is_some() { outer.append_columns(&mut projected)?; }
+    let ordered_full = base == 0 && matches!(inputs.as_slice(),
+        [(LogicalPlan::Inline{lateral:false,..},query::JoinKind::Full,_,_)])
+        && matches!(outer.source, Inner::Table(_));
+    if request.is_some() || merge_order.is_some() || ordered_full { outer.append_columns(&mut projected)?; }
     let mut root = outer_node(outer.source);
     slots.push(outer.slots);
     let mut origins = vec![outer.origin];
@@ -783,6 +786,9 @@ fn join_tree<C: PlanCatalog>(
             && !first_row && parents.is_empty() && !lateral && probes.is_empty() && method.is_none())
         {
             method = reduce::preserving_merge(&conditions, width, &mut lowering);
+            if let Some(chosen) = method.as_mut().filter(|_| ordered_full) {
+                sorted_inputs::ordered_full(&mut root, &inner.source, &projected, chosen, conditions.len());
+            }
         }
         let width = slots[..prefix].iter().map(Vec::len).sum();
         if methods.merge && !lateral && probes.is_empty() && method.is_none() && !first_row

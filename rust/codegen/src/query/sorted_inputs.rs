@@ -138,3 +138,52 @@ pub(super) fn order_scan<C: PlanCatalog>(
     plan.root = std::mem::replace(input.as_mut(), Node::OneRow);
     Ok(())
 }
+
+/// When the right relation already supplies the entire merge order, sort
+/// just the left side. An equality can reuse a left column with a different
+/// direction later: the earlier term already decides all non-peer rows.
+pub(super) fn ordered_full<T, I>(
+    left: &mut Node<T, I>,
+    right: &Inner<T, I>,
+    columns: &[sql_types::ColumnDesc],
+    method: &mut JoinMethod,
+    tests: usize,
+) {
+    let JoinMethod::Merge { keys } = method else {
+        return;
+    };
+    let Inner::Query(plan) = right else { return };
+    let Node::Sort { keys: order, .. } = &plan.root else {
+        return;
+    };
+    if keys.len() != tests || keys.len() > order.len() || columns.is_empty() {
+        return;
+    }
+    let mut sort = Vec::<SortKey>::new();
+    let mut descending = Vec::new();
+    for (&(l, r), &key) in keys.iter().zip(order) {
+        if key.slot != r
+            || key.comparison != Default::default()
+            || !columns
+                .get(l.0)
+                .is_some_and(|c| c.sql_type.is_signed_integer())
+        {
+            return;
+        }
+        if !sort.iter().any(|s| s.slot == l) {
+            sort.push(SortKey { slot: l, ..key });
+        }
+        descending.push(key.descending);
+    }
+    *left = Node::Sort {
+        input: Box::new(std::mem::replace(left, Node::OneRow)),
+        input_layout: sql_types::RowLayout::new(columns.to_vec()).into(),
+        keys: sort,
+        presorted: 0,
+        window_order: true,
+    };
+    *method = JoinMethod::OrderedFull {
+        keys: std::mem::take(keys),
+        descending,
+    };
+}

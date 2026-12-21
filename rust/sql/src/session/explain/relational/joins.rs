@@ -40,7 +40,7 @@ enum Tree {
         right: Box<Tree>,
         on: Vec<String>,
         unqualified: Option<Vec<String>>,
-        equality: Option<[String; 2]>,
+        equality: Option<Vec<[String; 2]>>,
     },
 }
 
@@ -218,26 +218,29 @@ impl Tree {
                     .ok()
             })
             .collect::<Option<_>>()?;
-        let equality = match conditions.as_slice() {
-            [query::Predicate::Compare {
-                left: a @ Expr::Column(ColumnRef::Column(x)),
-                right: b @ Expr::Column(ColumnRef::Column(y)),
-                operator,
-                ..
-            }] if codegen::key_comparison(*operator) == Some(query::Comparison::Eq)
-                && x.relation != y.relation =>
-            {
-                let mut pair = [
-                    resolver.plan_term(None, q, a, true).ok()?,
-                    resolver.plan_term(None, q, b, true).ok()?,
-                ];
-                if x.relation.0 > y.relation.0 {
-                    pair.swap(0, 1);
+        let equality = conditions
+            .iter()
+            .map(|p| match p {
+                query::Predicate::Compare {
+                    left: a @ Expr::Column(ColumnRef::Column(x)),
+                    right: b @ Expr::Column(ColumnRef::Column(y)),
+                    operator,
+                    ..
+                } if codegen::key_comparison(*operator) == Some(query::Comparison::Eq)
+                    && x.relation != y.relation =>
+                {
+                    let mut pair = [
+                        resolver.plan_term(None, q, a, true).ok()?,
+                        resolver.plan_term(None, q, b, true).ok()?,
+                    ];
+                    if x.relation.0 > y.relation.0 {
+                        pair.swap(0, 1);
+                    }
+                    Some(pair)
                 }
-                Some(pair)
-            }
-            _ => None,
-        };
+                _ => None,
+            })
+            .collect();
         Some(Self::Join {
             unqualified: conditions
                 .iter()
@@ -276,6 +279,28 @@ impl Tree {
             }
         }
         match (self, n) {
+            (
+                Self::Scan(range),
+                Node::Sort {
+                    keys,
+                    input,
+                    presorted: 0,
+                    ..
+                },
+            ) => {
+                let mut targets = ordered::input_names(access, input, keys)?;
+                for t in &mut targets {
+                    if !t.is_empty() {
+                        *t = format!("{}.{}", super::quote(range.alias.clone()), t);
+                    }
+                }
+                let order = ordered::Labels::keys(&targets, keys)?;
+                Some(vec![
+                    "Sort".into(),
+                    format!("  Sort Key: {order}"),
+                    format!("  ->  {}", range.path(access, project(input), false)?),
+                ])
+            }
             (
                 Self::Ordered { range, targets },
                 Node::Sort {
@@ -366,7 +391,7 @@ impl Tree {
                 };
                 let mut lines = match method {
                     JoinMethod::Hash { .. } | JoinMethod::HashPairs { .. } if on.len() == 1 => {
-                        let mut terms = equality?;
+                        let mut terms = equality?.pop()?;
                         let suffix = if matches!(
                             method,
                             JoinMethod::HashPairs {
@@ -390,6 +415,17 @@ impl Tree {
                         vec![
                             format!("Hash{suffix} Join"),
                             format!("  Hash Cond: ({} = {})", terms[0], terms[1]),
+                        ]
+                    }
+                    JoinMethod::OrderedFull { keys, .. } if keys.len() == on.len() => {
+                        std::mem::swap(&mut lhs, &mut rhs);
+                        let terms = equality?
+                            .into_iter()
+                            .map(|[a, b]| format!("({b} = {a})"))
+                            .collect::<Vec<_>>();
+                        vec![
+                            format!("Merge{suffix} Join"),
+                            format!("  Merge Cond: {}", conjunction(&terms)),
                         ]
                     }
                     JoinMethod::Merge { keys }
