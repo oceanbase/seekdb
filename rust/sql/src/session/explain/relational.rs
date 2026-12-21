@@ -322,6 +322,7 @@ pub(super) enum Terms {
     Binary(joins::binary::Labels),
     Partitioned(joins::partitioned::Labels),
     Computed(joins::computed::Labels),
+    Unit(joins::unit::Labels),
     Parameterized(joins::parameterized::Labels),
     AppendJoin(joins::append::Labels),
     ForwardAppend(joins::append::forward::Labels),
@@ -612,6 +613,9 @@ impl Terms {
             }
             if let Some(labels) = joins::computed::Labels::capture(resolver, q) {
                 return Some(Self::Computed(labels));
+            }
+            if let Some(labels) = joins::unit::Labels::capture(resolver, q) {
+                return Some(Self::Unit(labels));
             }
             if let Some(labels) = joins::parameterized::Labels::capture(resolver, q) { return Some(Self::Parameterized(labels)); }
             if let Some(labels) = joins::singleton::Labels::capture(resolver, q) { return Some(Self::Singleton(labels)); }
@@ -1165,6 +1169,7 @@ impl Terms {
             Self::Binary(labels) => return labels.render(access, node),
             Self::Partitioned(labels) => return labels.render(access, node),
             Self::Computed(labels) => return labels.render(access, node),
+            Self::Unit(labels) => return labels.render(access, node),
             Self::Parameterized(labels) => return labels.render(access, root),
             Self::AppendJoin(labels) => return labels.render(access, root),
             Self::ForwardAppend(labels) => return labels.render(access, root),

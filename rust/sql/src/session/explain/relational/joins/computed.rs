@@ -237,7 +237,7 @@ impl Labels {
                 _ if count == 0 => Some(n),
                 _ => None,
             }
-        };
+        }
         let scan = peel(left, self.filters[0].len())?;
         let fields = parameterized::scan_fields(driver, access, base(scan)?)?;
         tree.node(&driver.path(access, scan, true)?, &[fields]);

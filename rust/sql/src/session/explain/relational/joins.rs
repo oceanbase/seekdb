@@ -80,6 +80,7 @@ pub(super) mod full_constant;
 pub(in crate::session::explain) mod singleton;
 pub(super) mod grouped;
 pub(super) mod parameterized;
+pub(super) mod unit;
 pub(super) mod computed;
 pub(super) mod partitioned;
 pub(super) mod binary;

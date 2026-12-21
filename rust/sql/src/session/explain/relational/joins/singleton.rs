@@ -725,3 +725,72 @@ impl OuterValues {
         Some(lines)
     }
 }
+
+pub(in crate::session::explain) fn filtered_product(
+    node: &Node,
+    verbose: bool,
+) -> Option<Vec<String>> {
+    let (pair, right, c) = nested(project(node))?;
+    if c.lateral
+        || !matches!(c.output, JoinOutput::PreserveLeft { .. })
+        || !c.on_probes.is_empty()
+        || c.predicates.len() < 2
+    {
+        return None;
+    }
+    let (left, middle, cross) = nested(pair)?;
+    if cross.lateral || cross.output != JoinOutput::Matches || !cross.predicates.is_empty() {
+        return None;
+    }
+    let fields = |n: &Node| {
+        Some(fixed_row(n)?.into_iter().map(|i| i.to_string()).collect::<Vec<_>>())
+    };
+    let (a, b, d) = (fields(left)?, fields(middle)?, fields(right)?);
+    if !matches!(node,Node::Projection{expressions: Projection::Prefix(n), ..} if *n==a.len()+b.len()+d.len()) {
+        return None;
+    }
+    let labels = a
+        .iter()
+        .chain(&b)
+        .chain(&d)
+        .map(|s| format!("({s})"))
+        .collect::<Vec<_>>();
+    let tests = c
+        .predicates
+        .iter()
+        .map(|p| {
+            let Kind::Call {
+                function,
+                arguments,
+                ..
+            } = p.kind()
+            else {
+                return None;
+            };
+            let [x, y] = arguments.as_ref() else {
+                return None;
+            };
+            Some(format!(
+                "({} {} {})",
+                labels.get(x.input_slot()?.0)?,
+                function.comparison()?.symbol(),
+                labels.get(y.input_slot()?.0)?
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut lines = vec!["Nested Loop Left Join".into()];
+    let mut first = vec!["Nested Loop".into()];
+    if verbose {
+        lines.push(format!("  Output: {}", labels.join(", ")));
+        first.push(format!(
+            "  Output: {}",
+            labels[..a.len() + b.len()].join(", ")
+        ));
+    }
+    lines.push(format!("  Join Filter: ({})", tests.join(" AND ")));
+    child(&mut first, result(if verbose { &a } else { &[] }));
+    child(&mut first, result(if verbose { &b } else { &[] }));
+    child(&mut lines, first);
+    child(&mut lines, result(if verbose { &d } else { &[] }));
+    Some(lines)
+}

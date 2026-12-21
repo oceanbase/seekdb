@@ -595,6 +595,18 @@ impl<'s> Resolver<'s, '_> {
         sql.expr(expr)
     }
 
+    /// A whole-row alias of a join denotes a record constructed from
+    /// the individual columns, including the nullable side of the join.
+    pub fn row_plan_term(self, query: &Query<'_>, inputs: &[Vec<String>], expr: &Expr) -> Result<String> {
+        let mut sql = Definition::new(self, None);
+        sql.scopes.push(query);
+        sql.show_operators = true;
+        sql.plan_aliases = Some(true);
+        sql.input_labels = Some(inputs);
+        sql.expand_rows = true;
+        sql.expr(expr)
+    }
+
     /// A pulled-up input has no catalog row of its own. Substitute the
     /// already resolved child outputs for this projection's ordinal Vars.
     pub fn projected_terms(self, query: &Query<'_>, outputs: &[String])
@@ -1636,6 +1648,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     format!("({lhs} {op} {rhs})")
                 }
             }
+            NullTest { operand: Expr::Call { function: query::Function::WholeRow(..), operands, .. }, negated }
+                if self.expand_rows && self.plan_aliases.is_some() && !operands.is_empty() => {
+                    let tests = operands.iter().map(|v| Ok(format!("({} IS {}NULL)", self.expr(v)?, not(*negated))))
+                        .collect::<Result<Vec<_>>>()?;
+                    format!("({})", tests.join(" AND "))
+                }
             NullTest { operand, negated } => format!("({} IS {}NULL)", self.expr(operand)?, not(*negated)),
             Exists { query, negated } if self.pretty => format!("{}(EXISTS {})", not(*negated), self.expr(query)?),
             Exists { query, negated } => format!("{}EXISTS {}", not(*negated), self.expr(query)?),

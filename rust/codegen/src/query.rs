@@ -806,6 +806,12 @@ fn join_tree<C: PlanCatalog>(
     let buffered = base == 0 && parents.is_empty() && !first_row && filters.is_empty()
         && matches!(inputs.as_slice(),[(LogicalPlan::Join{..},query::JoinKind::Left,..),
             (LogicalPlan::Scan{lock:None,..},query::JoinKind::Left,..)]);
+    // Keep both producers when a parameterized LEFT join can move
+    // predicates from its right input to the complete prefix.
+    let keep_units = base==0 && parents.is_empty() && !first_row
+        && matches!(inputs.as_slice(),[(LogicalPlan::Inline{lateral:true,..},query::JoinKind::Left,..),
+            (LogicalPlan::Inline{lateral:false,..},query::JoinKind::Inner,..)])
+        && lateral_join::unit::constant(&root);
     let mut middle_columns=Vec::new();
     let binary = base == 0 && inputs.len() == 1;
     for (right, kind, mut conditions, mut on_probes) in inputs.into_iter().rev() {
@@ -1477,7 +1483,7 @@ fn join_tree<C: PlanCatalog>(
             }
         }
         if kind == query::JoinKind::Inner && !lateral && probes.is_empty() {
-            let trailing = reduce::append_constants(&inner.source, width);
+            let trailing = if keep_units { None } else { reduce::append_constants(&inner.source, width) };
             let leading = if binary && matches!(inner.source, Inner::Table(_))
                 && index_probe.is_none() && probe.is_none() {
                 reduce::prepend_constants(&root,slots[prefix].len())
@@ -2924,6 +2930,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                 lateral_join::function_filter(&mut root, &slots, &mut spec.filter);
                 values_join::filter_probe(&mut root, &slots, &mut spec.filter)?;
                 multiplicity::compact(catalog,&mut root,&slots,&mut spec)?;
+                lateral_join::unit::postpone(&mut root, &slots);
                 lateral_join::qualify::empty(&mut root);
                 reduce::discard_empty_join(&mut root);
                 if slots.len() == 2 && parents.is_empty() {
@@ -2939,6 +2946,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             let mut plan = lower::project_query(spec, lowering, root, limit)?;
             dimensions::nullable::apply(&mut plan.plan.root,&slots,&lateral_columns);
             if unlocked {
+                lateral_join::unit::reuse(&mut plan.plan.root, &slots, &lateral_columns);
                 lateral_join::append::filter(&mut plan.plan.root, &slots);
                 lateral_join::value_probe::apply(&mut plan.plan.root, &slots, catalog)?;
                 lateral_join::group_forward(&mut plan.plan.root, &slots, catalog.join_methods().hash);
