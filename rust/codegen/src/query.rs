@@ -1257,7 +1257,8 @@ fn join_tree<C: PlanCatalog>(
             let ty = &outer_keys[0].column_type.sql_type;
             // A disabled nested loop remains legal if neither of the other
             // methods can evaluate the bound equality.
-            let want_loop = !covered_driver && unmatched_key.is_none() && !widen && (methods.nested_loop || !ty.is_signed_integer()
+            let frequency = methods.hash && matches!(access_path, Some(point_join::Access::Frequency));
+            let want_loop = !frequency && !covered_driver && unmatched_key.is_none() && !widen && (methods.nested_loop || !ty.is_signed_integer()
                 || !(methods.hash || (methods.merge && outer_slots.len() == 1)));
             if let (true, [slot], Some(primary)) =
                 (want_loop && !small, outer_slots.as_slice(), inner.origin.primary_key)
@@ -2940,7 +2941,12 @@ fn generate_input<'sql, C: PlanCatalog>(
                             plan.parameter_types.extend(parameters);
                             return Ok((plan,ColumnOrigins::Relations(origins)));
                         }
-                        if *any && !negated && (unique_member || reduce::cover_key(catalog, &mut inner.source, &inner.slots, &inner.columns, *key)?) {
+                        // A negative membership test still consumes only
+                        // the key. Keep its three-valued subquery test even
+                        // when the scan can be covered.
+                        let covered = unique_member || reduce::cover_key(catalog, &mut inner.source,
+                            &inner.slots, &inner.columns, *key)?;
+                        if *any && !negated && covered {
                             let root = PhysicalNode::Join {
                                 outer: Box::new(outer), inner: inner.source,
                                 method: JoinMethod::Hash { outer: vec![*probe], inner: *key },

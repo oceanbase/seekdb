@@ -96,14 +96,24 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         for predicate in &mut query.filter {
             // A correlated aggregate or VALUES branch must be evaluated
             // with the current parent row, including nested subqueries.
-            if let Predicate::Compare { left, right: Expr::Quantified { query: sub, .. }, .. } = predicate {
+            if let Predicate::Compare { left, operator, right: Expr::Quantified { query: sub, any }, .. } = predicate {
                 if let Expr::Subquery { index, .. } = **sub {
                     let child = query.subqueries.get(index).ok_or(Unsupported)?;
                     let grouped = child.grouping.is_some() || !child.having.is_empty()
                         || child.projection.iter().any(|c| c.expression.contains_aggregate());
                     // An ordinary derived table nested inside LATERAL can
                     // still inherit ancestors beyond its immediate parent.
-                    let parameterized = lateral || !independent_probe(child, 1);
+                    // A simple scalar key referencing only a more distant
+                    // ancestor can be computed once per probe row. The
+                    // immediate parent need not be part of the binding.
+                    let hashable = lateral && !grouped && simple_subquery(child)
+                        && child.filter.is_empty() && !child.options.distinct
+                        && matches!(child.relations.as_slice(), [query::RangeTableEntry::Table(_)])
+                        && matches!(left, Expr::Column(query::ColumnRef::Column(v))
+                            if v.column_type.sql_type.is_signed_integer())
+                        && *any && operator.operation() == Some(query::Comparison::Eq)
+                        && matches!(child.projection.as_slice(), [p] if ancestor_key(&p.expression));
+                    let parameterized = !hashable && (lateral || !independent_probe(child, 1));
                     if (parameterized || child.options.values_list || grouped && matches!(left, Expr::Row(_)))
                         && !independent_probe(child, 0)
                     {
@@ -888,6 +898,20 @@ fn simple_exists_projection(child: &Query<'_>) -> bool {
         Expr::Column(_) | Expr::OuterColumn { .. } | Expr::Null
         | Expr::Boolean(_) | Expr::SignedInteger { .. }
         | Expr::UnsignedInteger { .. } | Expr::Literal(_)))
+}
+
+fn ancestor_key(e: &Expr) -> bool {
+    if !e.is_immutable() || !e.sql_type().is_some_and(|t|t.is_signed_integer())
+        || e.contains_set_returning_call() || e.contains_window() || !e.references_beyond(1)
+    {
+        return false;
+    }
+    let mut local = false;
+    e.clone().substitute_columns(&mut |_, levels| {
+        local |= levels == 1;
+        None
+    });
+    !local
 }
 
 fn simple_subquery(child: &Query<'_>) -> bool {

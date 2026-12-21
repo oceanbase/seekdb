@@ -484,6 +484,7 @@ pub(super) enum Access {
     Lookup,
     KeyProduct,
     KeyAlternatives,
+    Frequency,
     Composite(u64),
     FixedGroup,
     ProjectedKey,
@@ -494,6 +495,9 @@ pub(super) enum Access {
 pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Access> {
     if let Some(key) = composite_driver(spec, node) {
         return Some(Access::Composite(key));
+    }
+    if super::multiplicity::filtered_count(spec,node) {
+        return Some(Access::Frequency);
     }
     if super::or_join::count_alternatives(spec, node) {
         return Some(Access::KeyAlternatives);

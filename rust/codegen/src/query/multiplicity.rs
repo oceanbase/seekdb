@@ -32,6 +32,45 @@ fn local(expr: &Expr) -> bool {
     }
 }
 
+/// Repeated index probes would fetch every duplicate before testing
+/// an inner-local filter. Count the qualified build keys in one pass.
+pub(super) fn filtered_count(spec: &ProjectionSpec<'_>, node: &super::LogicalPlan<'_>) -> bool {
+    use super::LogicalPlan;
+    let LogicalPlan::Join {
+        left,
+        right,
+        kind: query::JoinKind::Inner,
+        conditions,
+        on_probes,
+        lock: None,
+    } = node
+    else {
+        return false;
+    };
+    if !conditions.is_empty()
+        || !on_probes.is_empty()
+        || spec.filter.len() < 2
+        || ![left, right]
+            .iter()
+            .all(|p| matches!(&***p, LogicalPlan::Scan { lock: None, .. }))
+        || !cardinality_only(spec)
+    {
+        return false;
+    }
+    let mut equality = false;
+    for p in &spec.filter {
+        if let Some((v, _)) = access::join_equality(p, RelationIndex(1)) {
+            if equality || v.relation.0 != 0 || !v.column_type.sql_type.is_signed_integer() {
+                return false;
+            }
+            equality = true;
+        } else if p.uses_parameter() || !p.is_immutable() || p.any_child(|e| !local(e)) {
+            return false;
+        }
+    }
+    equality
+}
+
 pub(super) fn compact<C: PlanCatalog>(
     catalog: &C,
     root: &mut Node<C::Table, C::Index>,
@@ -39,16 +78,7 @@ pub(super) fn compact<C: PlanCatalog>(
     spec: &mut ProjectionSpec<'_>,
 ) -> Result<(), C::Error> {
     let [lhs, rhs] = slots else { return Ok(()) };
-    if !spec.group_keys.is_empty()
-        || !spec.group_sets.is_empty()
-        || !spec.having.is_empty()
-        || !spec.order.is_empty()
-        || spec.projection.is_empty()
-        || !spec.projection.iter().all(|t| {
-            matches!(&t.expression,Expr::Aggregate(a)
-            if a.arguments.is_empty() && a.filter.is_none() && a.order.is_empty() && !a.distinct)
-        })
-    {
+    if !cardinality_only(spec) {
         return Ok(());
     }
     let Node::Join {
@@ -150,4 +180,16 @@ pub(super) fn compact<C: PlanCatalog>(
     };
     *method = JoinMethod::CountedHash { probe: *probe };
     Ok(())
+}
+
+fn cardinality_only(spec: &ProjectionSpec<'_>) -> bool {
+    spec.group_keys.is_empty()
+        && spec.group_sets.is_empty()
+        && spec.having.is_empty()
+        && spec.order.is_empty()
+        && !spec.projection.is_empty()
+        && spec.projection.iter().all(|t| {
+            matches!(&t.expression,Expr::Aggregate(a)
+        if a.arguments.is_empty() && a.filter.is_none() && a.order.is_empty() && !a.distinct)
+        })
 }
