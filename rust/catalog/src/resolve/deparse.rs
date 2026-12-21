@@ -125,12 +125,12 @@ impl<'s> Resolver<'s, '_> {
         Ok(move |expression: &Expr| Definition::new(resolver, Some(&fields)).expr(expression))
     }
 
-    /// Bind base column names or the projected expressions of a view by
-    /// their catalog identifiers. Only EXPLAIN exposes the expanded row.
+    /// Bind base columns or the projected expressions of an inline query.
+    /// Only EXPLAIN exposes the expanded row.
     pub fn plan_renderer(
-        self, relation: Oid, range: &str, view: Option<Vec<String>>,
+        self, relation: Oid, range: &str, projection: Option<Vec<String>>,
     ) -> Result<impl FnMut(&Expr) -> Result<String> + use<'s>> {
-        let fields = if let Some(outputs) = view {
+        let fields = if let Some(outputs) = projection {
             outputs.into_iter().enumerate().map(|(i, s)| (i as u64 + 1, s)).collect()
         } else {
             let mut fields = BTreeMap::new();
@@ -431,8 +431,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn column(&mut self, c: &ColumnRef, levels: usize) -> Result<String> {
         if let Some(fields) = self.fields {
             let ColumnRef::Column(var) = c else { return Err(Error::InvalidCatalog) };
-            let ColumnIdentity::Catalog(id) = var.identity else { return Err(Error::InvalidCatalog) };
-            return fields.get(&id.0).cloned().ok_or(Error::InvalidCatalog);
+            let id = match var.identity {
+                ColumnIdentity::Catalog(id) => id.0,
+                ColumnIdentity::Output(slot) if self.expand_rows => slot.0 as u64 + 1,
+                _ => return Err(Error::InvalidCatalog),
+            };
+            return fields.get(&id).cloned().ok_or(Error::InvalidCatalog);
         }
         let q = self.scope(levels)?;
         let var = match c {

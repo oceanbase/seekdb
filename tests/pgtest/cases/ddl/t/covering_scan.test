@@ -14,6 +14,7 @@ insert into tags values ('abc',2,3.5),('abc',2,4.5),('abc',10,1),('abcd',2,5);
 --start
 set enable_seqscan=off;
 explain (costs off) select payload from tags where code='abc' and n=2;
+explain (costs off) select * from (select payload from tags where code='abc' and n=2) t where payload > 1;
 select payload from tags where code='abc' and n=2 order by payload;
 select tag from ranges where a=2 and b=5;
 drop table ranges,tags;

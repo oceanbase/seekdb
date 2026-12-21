@@ -15,6 +15,10 @@ a	b	extra	tag
 QUERY PLAN
 Index Only Scan using tags_lookup on tags
   Index Cond: ((code = 'abc'::name) AND (n = 2))
+QUERY PLAN
+Index Only Scan using tags_lookup on tags
+  Index Cond: ((code = 'abc'::name) AND (n = 2))
+  Filter: (payload > (1)::double precision)
 payload
 3.5
 4.5

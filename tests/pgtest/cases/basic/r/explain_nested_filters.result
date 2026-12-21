@@ -1,0 +1,30 @@
+QUERY PLAN
+Seq Scan on users
+  Filter: (age > 18)
+QUERY PLAN
+Seq Scan on users
+  Filter: (age > 18)
+QUERY PLAN
+Seq Scan on users
+  Filter: (age > 18)
+QUERY PLAN
+Seq Scan on public.users
+  Output: users.id
+  Filter: ((age > 18) AND (id = 1))
+QUERY PLAN
+Seq Scan on users
+  Filter: ((age > 18) AND (id = 1))
+QUERY PLAN
+Seq Scan on users
+  Filter: ((age > 18) AND (id = 1))
+QUERY PLAN
+Seq Scan on public.users
+  Output: users.id
+  Filter: ((age > 18) AND (id = 1))
+QUERY PLAN
+Seq Scan on users
+  Filter: ((age > 18) AND (id > 2) AND (id < 10) AND (id = 4))
+QUERY PLAN
+Seq Scan on public.users u
+  Output: (u.age + 2)
+  Filter: ((id > 0) AND ((age + 2) > 20))
