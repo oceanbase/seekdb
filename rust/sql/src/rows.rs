@@ -879,6 +879,33 @@ impl ReadCatalog for &Access<'_> {
         Ok(!relation.has_descendants() && !relation.is_partitioned() && !relation.codec().has_virtual_columns()
             && relation.codec().columns().get(slot).is_some_and(|column| column.not_null_for_read))
     }
+    fn record_equality_index(&self, table: &BindingId, slot: usize)
+        -> error::Result<Option<(Oid, Vec<sql_types::SqlType>)>> {
+        if table.is_virtual() || self.settings.is_some_and(|(_, s)|
+            !s.boolean(variables::Key::EnableIndexscan) || !s.boolean(variables::Key::EnableIndexonlyscan))
+        {
+            return Ok(None);
+        }
+        let relation = self.resolve(table)?;
+        // Integer fields have a canonical stored spelling, including NULL
+        // markers. Numeric scale and collatable fields need typed comparison.
+        let Some((_, fields)) = relation.record_fields().iter().find(|(i, _)| *i == slot) else {
+            return Ok(None);
+        };
+        if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned()
+            || fields.is_empty() || !fields.iter().all(|ty|
+                matches!(ty.builtin(), Some(Oid::INT2 | Oid::INT4 | Oid::INT8))) {
+            return Ok(None);
+        }
+        for index in relation.indexes().iter().filter(|i| !i.partial) {
+            if relation.index_target(index.oid)?.record_column_key(relation.codec())
+                .is_some_and(|key| key.slots() == [slot]) {
+                return Ok(Some((index.oid, fields.clone())));
+            }
+        }
+        Ok(None)
+    }
+
     fn positive_key_index(&self, table: &BindingId, slot: usize) -> error::Result<Option<Oid>> {
         if table.is_virtual() || self.settings.is_some_and(|(_, s)|
             !s.boolean(variables::Key::EnableIndexscan) || !s.boolean(variables::Key::EnableIndexonlyscan))

@@ -27,13 +27,14 @@ type Row = Vec<ScalarValue>;
 enum Component {
     Integer(i64),
     Text(Box<[u8]>),
+    NullField,
 }
 
 type Key = (Component, Box<[Component]>);
 
 fn key_bytes((first, rest): &Key) -> usize {
     size_of_val(rest.as_ref()) + std::iter::once(first).chain(rest.iter()).map(|v| match v {
-        Component::Integer(_) => 0,
+        Component::Integer(_) | Component::NullField => 0,
         Component::Text(bytes) => bytes.len(),
     }).sum::<usize>()
 }
@@ -51,6 +52,18 @@ fn extract(row: &[ScalarValue], keys: &JoinMethod, left: bool) -> Result<Option<
                 .map_err(Error::from),
         }
     };
+    if let JoinMethod::RecordMerge { left: a, right: b, fields } = keys {
+        let slot = if left { a } else { b };
+        let value = row.get(slot.0).ok_or(Error::MissingInput)?;
+        // A null record cannot match. Null fields in two present records
+        // compare equal, and sort after non-null fields of the same type.
+        if value.is_null() { return Ok(None); }
+        let mut parts = scalar::record::expand(value, fields.clone())?.into_iter().map(|v| {
+            Ok(v.as_i64()?.map_or(Component::NullField, Component::Integer))
+        });
+        let first = parts.next().ok_or(Error::MissingInput)??;
+        return Ok(Some((first, parts.collect::<Result<Box<[_]>, Error>>()?)));
+    }
     if let JoinMethod::MergeUsing {
         left: lhs,
         right: rhs,

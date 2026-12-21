@@ -29,7 +29,7 @@ impl Range {
         &self, access: &Access<'_>, node: &Node, outer: &Range, input: &catalog::Relation,
     ) -> Option<(String, String)> {
         let Node::Scan {
-            table, access: ScanAccess::Secondary { index, key: IndexSearch::Outer { slot, position, covered: false } },
+            table, access: ScanAccess::Secondary { index, key: IndexSearch::Outer { slot, position, covered } },
         } = node else { return None };
         let relation = self.relation(access, table, false)?;
         let binding = access.binding(table).ok()?;
@@ -39,7 +39,8 @@ impl Range {
         let key = access.resolver().ok()?.index_definition(index.oid, i64::try_from(*position).ok()? + 1, true).ok()??;
         let field = quote(String::from_utf8(input.codec().columns().get(slot.0)?.name.clone()).ok()?);
         let alias = quote(outer.alias.clone());
-        Some((format!("Index Scan using {name} on {relation}"), format!("({key} = {alias}.{field})")))
+        let scan = if *covered { "Index Only Scan" } else { "Index Scan" };
+        Some((format!("{scan} using {name} on {relation}"), format!("({key} = {alias}.{field})")))
     }
 
     pub(super) fn path(&self, access: &Access<'_>, node: &Node, verbose: bool) -> Option<String> {

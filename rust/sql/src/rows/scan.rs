@@ -549,9 +549,11 @@ impl<'tx> IndexReader for Access<'tx> {
             key.heap.filter(|_| !key.bound.is_empty())
         {
             let [bound] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
-            let value = bound.as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)?;
+            let value = bound.clone();
             let codec = leaf.codec();
-            let covering = leaf.index_target(*id)?.projected_key(codec, &[]).ok_or_else(sql_error::invalid_row)?;
+            let target = leaf.index_target(*id)?;
+            let covering = target.projected_key(codec, &[]).or_else(|| target.record_column_key(codec))
+                .ok_or_else(sql_error::invalid_row)?;
             let slot = *covering.slots().get(position).ok_or_else(sql_error::invalid_row)?;
             let [(_, read)] = reads.as_slice() else { return Err(sql_error::invalid_row()) };
             let prefix = (position == 0).then_some(key.bound.as_slice());
@@ -563,7 +565,7 @@ impl<'tx> IndexReader for Access<'tx> {
                     check()?;
                     let (bytes, payload) = entry?;
                     let values = covering.decode(codec, &bytes, &payload)?;
-                    if values[slot].as_i64().ok().flatten() != Some(value) { continue; }
+                    if position != 0 && values[slot] != value { continue; }
                     if covered { return finish(values, None).map(Some); }
                     let id = row_store::LocatorBitmap::locator(&payload)?;
                     let mut point = scan(table, leaf, read, ScanBounds::PrimaryKey(id))?;
@@ -630,7 +632,7 @@ impl<'tx> IndexReader for Access<'tx> {
             })));
         }
         let covering = if key.bound.is_empty() || key.comparison == Comparison::Lt {
-            target.projected_key(table.codec(), &[])
+            target.projected_key(table.codec(), &[]).or_else(|| target.record_column_key(table.codec()))
         } else {
             target.covering_key(table.codec())
         }.ok_or_else(sql_error::invalid_row)?;

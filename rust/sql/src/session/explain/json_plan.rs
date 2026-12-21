@@ -463,7 +463,7 @@ fn render(access: &Access<'_>, metrics: &PlanMetrics, node: &Node) -> error::Res
                 Join { method: JoinMethod::CountedHash { .. }, .. } => "Hash Join",
                 Join { method: JoinMethod::HashRightSemi { .. }, .. } => "Hash Join",
                 Join { method: JoinMethod::MergeRightAnti { .. }, .. } => "Merge Join",
-                Join { method: JoinMethod::Merge { .. } | JoinMethod::MergeUsing { .. } | JoinMethod::MergeFromRight { .. } | JoinMethod::OrderedFull { .. }, .. } => "Merge Join",
+                Join { method: JoinMethod::Merge { .. } | JoinMethod::RecordMerge { .. } | JoinMethod::MergeUsing { .. } | JoinMethod::MergeFromRight { .. } | JoinMethod::OrderedFull { .. }, .. } => "Merge Join",
                 _ => "Nested Loop",
             }
         }

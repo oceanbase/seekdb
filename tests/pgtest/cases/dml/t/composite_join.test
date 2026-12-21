@@ -1,0 +1,16 @@
+--disable_query_log
+begin;
+create type pair_key as (x int, y bigint);
+create temp table pair_left (k pair_key);
+create temp table pair_right (k pair_key);
+create index on pair_left (k);
+create index on pair_right (k);
+insert into pair_left values ('(-3,8)'), ('(2,9)'), ('(2,9)'), ('(,)'), (null), ('(6,4)');
+insert into pair_right values ('(2,9)'), ('(,)'), ('(2,9)'), ('(-3,8)'), (null), ('(8,4)');
+explain (costs off) select l.k, r.k from pair_left l, pair_right r where r.k = l.k;
+select l.k, r.k from pair_left l, pair_right r where r.k = l.k;
+set local enable_mergejoin = off;
+set local enable_hashjoin = off;
+explain (costs off) select l.k, r.k from pair_left l, pair_right r where l.k = r.k;
+select l.k, r.k from pair_left l, pair_right r where l.k = r.k;
+rollback;

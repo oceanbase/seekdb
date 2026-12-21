@@ -600,6 +600,17 @@ impl IndexTarget {
         self.projected_key(codec, &all)
     }
 
+    /// Ordinary record columns store the normalized value verbatim.
+    /// This supports equality probes but does not imply field-wise sort order.
+    pub fn record_column_key(&self, codec: &RowCodec) -> Option<CoveringKey> {
+        let [KeyPart::Column(slot, order)] = self.parts.as_slice() else { return None };
+        if self.encoding != super::IndexEncoding::Tuple || codec.has_virtual_columns()
+            || *order != KeyOrder::default() || !codec.layout().column(*slot)?.sql_type.is_composite() {
+            return None;
+        }
+        Some(CoveringKey { keys: vec![*slot], included: Vec::new() })
+    }
+
     /// Recover only columns consumed by the projection. The locator is
     /// present even when there are no INCLUDE attributes in the payload.
     pub fn projected_key(&self, codec: &RowCodec, required: &[u64]) -> Option<CoveringKey> {
@@ -667,7 +678,7 @@ impl CoveringKey {
                     let encoded = u64::from_be_bytes(bytes.try_into().map_err(|_| Error::InvalidRow)?);
                     ScalarValue::bigint((encoded ^ (1 << 63)) as i64)
                 }
-                0 if matches!(ty.builtin(), Some(sql_types::Oid::NAME | sql_types::Oid::TEXT)) => {
+                0 if ty.is_composite() || matches!(ty.builtin(), Some(sql_types::Oid::NAME | sql_types::Oid::TEXT)) => {
                     let mut bytes = Vec::new();
                     loop {
                         let byte = *key.split_off_first().ok_or(Error::InvalidRow)?;

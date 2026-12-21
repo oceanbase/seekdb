@@ -21,6 +21,7 @@ mod reduce;
 mod set_cost;
 mod ordered_union;
 mod window;
+mod record_join;
 mod window_join;
 mod extrema;
 mod exists;
@@ -150,6 +151,8 @@ pub trait PlanCatalog {
     fn required_input(&self, _table: &Self::Table, _slot: usize) -> Result<bool, Self::Error> {
         Ok(false)
     }
+    fn record_equality_index(&self, _table: &Self::Table, _slot: usize)
+        -> Result<Option<(Self::Index, Vec<sql_types::SqlType>)>, Self::Error> { Ok(None) }
     /// Integer key scan for a positive test where an absent key and
     /// UNKNOWN have identical effects. NULL entries need not be present.
     fn positive_key_index(&self, _table: &Self::Table, _slot: usize)
@@ -427,7 +430,7 @@ fn join_inputs<C: PlanCatalog>(
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
-    join_tree(node, parents, filters, catalog, parameters, 0, None, false, false, None, None)
+    join_tree(node, parents, filters, catalog, parameters, 0, None, false, false, None, None, None)
 }
 
 // A subtree keeps the range table's absolute relation indices. Empty
@@ -441,6 +444,7 @@ fn join_tree<C: PlanCatalog>(
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
     base: usize, mut output_columns: Option<&mut Vec<sql_types::ColumnDesc>>, first_row: bool, grouped:bool, mut window: Option<&mut window_join::Request>,
     mut merge_order: Option<&mut Vec<(query::Expr, query::Expr)>>,
+    record: Option<record_join::Request>,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
     if matches!(node, LogicalPlan::OneRow) {
         return Ok((PhysicalNode::OneRow, Vec::new(), Vec::new()));
@@ -653,7 +657,7 @@ fn join_tree<C: PlanCatalog>(
                 std::mem::take(&mut conditions)
             } else { Vec::new() };
             let (root, child_slots, child_origins) = join_tree(
-                right, parents, &mut right_filters, catalog, parameters, slots.len(), Some(&mut columns), false, false, None, None,
+                right, parents, &mut right_filters, catalog, parameters, slots.len(), Some(&mut columns), false, false, None, None, None,
             )?;
             if !right_filters.is_empty() { return Err(Unsupported.into()); }
             subtree = Some((child_slots, child_origins));
@@ -890,6 +894,15 @@ fn join_tree<C: PlanCatalog>(
             method = conditions.first().and_then(|p| access::record_keys(p, relation, &slots))
                 .filter(|(_, rhs)| rhs.input.0 < inner.slots.len())
                 .map(|(outer, inner)| JoinMethod::RecordHash { outer, inner });
+        }
+        if let Some(request) = record.filter(|_| binary && kind == query::JoinKind::Inner
+            && conditions.is_empty() && on_probes.is_empty() && !lateral && subtree.is_none()) {
+            if let Some((chosen, correlated)) = request.bind(catalog, &mut root, &slots[0], &mut inner)? {
+                conditions.append(filters);
+                method = Some(chosen);
+                index_probe = None;
+                lateral = correlated;
+            }
         }
         if let Some(order) = merge_order.take() {
             if kind == query::JoinKind::Inner && on_probes.is_empty() && !lateral && !conditions.is_empty() {
@@ -1801,7 +1814,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                 (outer_node(scan.source),vec![scan.slots],vec![scan.origin])
             } else if pairs {
                 join_tree(outer, &[], &mut spec.filter, catalog, &mut parameters, 0,
-                    Some(&mut pair_columns), false, false, None, None)?
+                    Some(&mut pair_columns), false, false, None, None, None)?
             } else if target.is_none() && spec.filter.is_empty()
                 && product::prefer_left_buffer(&outer, &spec.filter, catalog)? {
                 product::build_reversed(outer, &mut spec, catalog, &mut parameters)?
@@ -2064,8 +2077,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 let mut path = Vec::new();
                 let ordered = !spec.group_keys.is_empty() && spec.group_sets.is_empty() && !spec.hash_group
                     && methods.merge && !methods.hash && !methods.nested_loop && window.is_none();
+                let record = target.is_none().then(|| record_join::request(&spec)).flatten();
                 let result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, 0, None, startup,
-                    !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path))?;
+                    !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path), record)?;
                 if !path.is_empty() { grouping::merge_order(&mut spec, path); }
                 spec.window_presorted = window.is_some_and(|request| request.ordered);
                 result

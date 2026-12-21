@@ -157,6 +157,8 @@ pub(crate) trait ReadCatalog {
     fn required_input(&self, _table: &Self::Table, _slot: usize) -> error::Result<bool> {
         Ok(false)
     }
+    fn record_equality_index(&self, _table: &Self::Table, _slot: usize)
+        -> error::Result<Option<(Self::Index, Vec<sql_types::SqlType>)>> { Ok(None) }
     fn positive_key_index(&self, _table: &Self::Table, _slot: usize)
         -> error::Result<Option<Self::Index>> { Ok(None) }
     fn probe_partitions(&self, _: &Self::Table, _: &Self::Table)
@@ -549,7 +551,7 @@ fn describe_node<'a, T, I>(
                 JoinMethod::CountedHash { .. } => ("Hash Join",false),
                 JoinMethod::HashRightSemi { .. } => ("Hash Right Semi Join",false),
                 JoinMethod::MergeRightAnti { .. } => ("Merge Right Anti Join", false),
-                JoinMethod::Merge { .. } | JoinMethod::MergeUsing { .. } | JoinMethod::MergeFromRight { .. } | JoinMethod::OrderedFull { .. } => ("Merge Join", false),
+                JoinMethod::Merge { .. } | JoinMethod::RecordMerge { .. } | JoinMethod::MergeUsing { .. } | JoinMethod::MergeFromRight { .. } | JoinMethod::OrderedFull { .. } => ("Merge Join", false),
             };
             writeln!(description, "{label}")?;
             describe_node(description, outer, indent + 2, table_name, index_name)?;
@@ -1228,6 +1230,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     }
     fn required_input(&self, table: &Self::Table, slot: usize) -> error::Result<bool> {
         self.catalog.required_input(table, slot)
+    }
+    fn record_equality_index(&self, table: &Self::Table, slot: usize)
+        -> error::Result<Option<(Self::Index, Vec<sql_types::SqlType>)>> {
+        self.catalog.record_equality_index(table, slot)
     }
     fn positive_key_index(&self, table: &Self::Table, slot: usize)
         -> error::Result<Option<Self::Index>> {

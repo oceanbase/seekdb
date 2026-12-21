@@ -30,7 +30,7 @@ mod points;
 enum Tree {
     Scan(Range),
     Derived(Box<Labels>),
-    Counted {
+    Equality {
         left: Range,
         right: Range,
         key: String,
@@ -102,7 +102,7 @@ impl Labels {
                 );
             }
             return Some(Self {
-                root: Tree::Counted {
+                root: Tree::Equality {
                     left: Range::new(left)?,
                     right: Range::new(right)?,
                     key: key?,
@@ -376,7 +376,37 @@ impl Tree {
         }
         match (self, n) {
             (
-                Self::Counted {
+                Self::Equality { left, right, key, filters },
+                Node::Join { outer, inner: Inner::Query(rhs), condition, method },
+            ) if filters.is_empty() && condition.predicates.len() == 1
+                && matches!(condition.output, JoinOutput::Matches)
+                && matches!(method, JoinMethod::RecordMerge { .. } | JoinMethod::NestedLoop { probe: None }) =>
+            {
+                let path = left.path(access, outer, false)?;
+                match method {
+                    JoinMethod::RecordMerge { .. } => Some(vec![
+                        "Merge Join".into(),
+                        format!("  Merge Cond: {key}"),
+                        format!("  ->  {path}"),
+                        "  ->  Materialize".into(),
+                        format!("        ->  {}", right.path(access, &rhs.root, false)?),
+                    ]),
+                    JoinMethod::NestedLoop { .. } if condition.lateral => {
+                        let Node::Scan { table, .. } = outer.as_ref() else { return None };
+                        let binding = access.binding(table).ok()?;
+                        let (probe, cond) = right.parameter_path(access, &rhs.root, &left, &binding.table)?;
+                        Some(vec![
+                            "Nested Loop".into(),
+                            format!("  ->  {path}"),
+                            format!("  ->  {probe}"),
+                            format!("        Index Cond: {cond}"),
+                        ])
+                    }
+                    _ => None,
+                }
+            }
+            (
+                Self::Equality {
                     left,
                     right,
                     key,
