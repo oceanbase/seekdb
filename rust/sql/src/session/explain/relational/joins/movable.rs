@@ -152,28 +152,12 @@ impl Labels {
         if !self.residual.is_empty() {
             pair.push(format!("  Join Filter: {}", conjunction(&self.residual)))
         }
-        let (name, field) = index(access, table, *idx)?;
         let value = format!(
             "{}.{}",
             quote(a.alias),
             ordered::input_name(access, driver, slot.0)?
         );
-        let check = if self.reversed {
-            format!("{field} = {value}")
-        } else {
-            format!("{value} = {field}")
-        };
-        let mut heap = vec![
-            format!("Bitmap Heap Scan on {}", b.relation(access, table, false)?),
-            format!("  Recheck Cond: ({check})"),
-        ];
-        child(
-            &mut heap,
-            vec![
-                format!("Bitmap Index Scan on {name}"),
-                format!("  Index Cond: ({field} = {value})"),
-            ],
-        );
+        let heap = bitmap(access, &b, table, *idx, value, self.reversed)?;
         child(&mut pair, heap);
         let (idx, col) = index(access, &join.inner.table, join.inner.index)?;
         let param = ordered::input_name(access, &join.outer, join.outer_slot.0)?;
@@ -190,4 +174,32 @@ impl Labels {
         child(&mut lines, pair);
         Some(lines)
     }
+}
+
+pub(super) fn bitmap(
+    access: &Access<'_>,
+    b: &Range,
+    table: &super::super::BindingId,
+    idx: sql_types::Oid,
+    value: String,
+    reversed: bool,
+) -> Option<Vec<String>> {
+    let (name, field) = index(access, table, idx)?;
+    let check = if reversed {
+        format!("{field} = {value}")
+    } else {
+        format!("{value} = {field}")
+    };
+    let mut heap = vec![
+        format!("Bitmap Heap Scan on {}", b.relation(access, table, false)?),
+        format!("  Recheck Cond: ({check})"),
+    ];
+    child(
+        &mut heap,
+        vec![
+            format!("Bitmap Index Scan on {name}"),
+            format!("  Index Cond: ({field} = {value})"),
+        ],
+    );
+    Some(heap)
 }

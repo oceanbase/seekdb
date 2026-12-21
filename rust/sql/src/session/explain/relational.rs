@@ -252,6 +252,7 @@ pub(super) enum Terms {
     Exclusion(joins::Exclusion),
     GroupedProduct(joins::grouped::Labels),
     ArrayJoin(joins::array::Labels),
+    InheritedLookup(joins::coalesced::Labels),
     FullValues(joins::full_values::Labels),
     FullConstant(joins::full_constant::Labels),
     PostFilter(joins::post_filter::Labels),
@@ -334,6 +335,9 @@ impl Terms {
             }
             if let Some(labels) = joins::full_constant::Labels::capture(resolver, q) {
                 return Some(Self::FullConstant(labels));
+            }
+            if let Some(labels) = joins::coalesced::Labels::capture(resolver, q) {
+                return Some(Self::InheritedLookup(labels));
             }
             if let Some(labels) = joins::array::Labels::capture(resolver, q) {
                 return Some(Self::ArrayJoin(labels));
@@ -858,6 +862,7 @@ impl Terms {
             Self::WholeRow(labels) => return labels.render(access, root),
             Self::GroupedProduct(labels) => return labels.render(access, node),
             Self::ArrayJoin(labels) => return labels.render(node),
+            Self::InheritedLookup(labels) => return labels.render(access, node),
             Self::FullValues(labels) => return labels.render(node),
             Self::FullConstant(labels) => return labels.render(access, node),
             Self::PostFilter(labels) => return labels.render(access, node),

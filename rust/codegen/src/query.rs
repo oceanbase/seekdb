@@ -504,6 +504,8 @@ fn join_tree<C: PlanCatalog>(
         && catalog.index_scans_enabled() {
         parameterized::request(&node, first_row)
     } else { None };
+    let inherited = (base == 0 && parents.is_empty() && !first_row && catalog.index_scans_enabled()
+        && catalog.join_methods().nested_loop).then(|| coalesced::inherited(&node, filters)).flatten();
     let mut fixed_keys = if base == 0 && parents.is_empty() && catalog.join_methods().merge {
         full_constant::request(&node, filters)
     } else { None };
@@ -688,8 +690,8 @@ fn join_tree<C: PlanCatalog>(
         let early: Vec<_> = filters.extract_if(.., |p| !anti && !nullable_prefix && access::prefix_filter(p, slots.len())).collect();
         if !early.is_empty() {
             estimates.filter(&early);
-            if (point_access || derived.is_some() || movable.is_some()) && slots.len() == 1 {
-                point_join::seek(catalog, &mut root, &early)?;
+            if (point_access || derived.is_some() || movable.is_some() || inherited.is_some()) && slots.len() == 1 {
+                point_join::seek(catalog, &mut root, &early, inherited.is_some())?;
             }
             let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let predicates = early.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
@@ -829,6 +831,9 @@ fn join_tree<C: PlanCatalog>(
                 origins.push(inner.origin);
                 return Ok((joined, slots, origins));
             }
+        }
+        if let Some(path) = &inherited {
+            lateral |= path.apply(catalog, &slots, &mut inner)?;
         }
         let mut probe = None;
         let mut index_probe = None;

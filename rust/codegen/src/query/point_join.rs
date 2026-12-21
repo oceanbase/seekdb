@@ -460,6 +460,7 @@ pub(super) fn seek<C: PlanCatalog>(
     catalog: &C,
     node: &mut Node<C::Table, C::Index>,
     filter: &[Predicate],
+    range: bool,
 ) -> Result<(), C::Error> {
     let Node::Scan {
         table,
@@ -479,7 +480,7 @@ pub(super) fn seek<C: PlanCatalog>(
         return Ok(());
     };
     let keys = access::search_keys(filter);
-    let Some(key) = access::index_search_key(&keys, id.0, false) else {
+    let Some(key) = access::index_search_key(&keys, id.0, range) else {
         return Ok(());
     };
     if let Some(index) = catalog
