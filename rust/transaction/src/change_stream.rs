@@ -287,6 +287,8 @@ pub struct ChangeStream {
     resume: ChangeCheckpoint,
     catalog_version: u64,
     catalog_only: bool,
+    // Keep the first metadata LSN pinned until its normal commit decision.
+    schema_rows: BTreeMap<TxId, (u64, NonZeroU64)>,
     pending: Pending,
     delivery: Option<Delivery>,
     dispatch_identity: Arc<()>,
@@ -323,6 +325,7 @@ impl ChangeStream {
             resume: checkpoint,
             catalog_version: checkpoint.catalog_version,
             catalog_only: false,
+            schema_rows: BTreeMap::new(),
             pending: Pending::default(),
             delivery: None,
             dispatch_identity: Arc::new(()),
@@ -385,33 +388,40 @@ impl ChangeStream {
             let payload = self.cursor.payload();
             let is_transaction = log::is_transaction_record(payload);
             let mut published_catalog = None;
-            let delivery = if is_transaction && self.catalog_only {
-                log::committed_schema_version(self.wal.max_log_body_size(), payload)?.map(|(transaction, version)| {
-                    let commit = ChangeCommit { transaction, version: self.cursor.scn(), lsn };
-                    published_catalog = Some(version);
-                    Delivery::Schema(commit, version)
-                })
-            } else if is_transaction {
+            let delivery = if is_transaction {
                 let (id, part, event) = log::decode(self.wal.max_log_body_size(), payload)?;
-                if lsn >= self.resume.delivered_through_lsn {
-                    if let Decoded::CommitEffects(effects) = &event {
-                        published_catalog = log::max_schema_version(effects);
+                let commit = ChangeCommit { transaction: id, version: self.cursor.scn(), lsn };
+                match &event {
+                    Decoded::Redo { tablet: storage_row::METADATA_TABLET, rows, .. } => {
+                        for row in rows {
+                            if let Some(version) = crate::metadata::catalog_version(row)? {
+                                let (_, current) = self.schema_rows.entry(id).or_insert((lsn, version));
+                                *current = (*current).max(version);
+                            }
+                        }
                     }
+                    Decoded::Decision(decision) => {
+                        if let Some((_, version)) = self.schema_rows.remove(&id) {
+                            if *decision == Decision::Commit && lsn >= self.resume.delivered_through_lsn {
+                                published_catalog = Some(version);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
-                let commit = ChangeCommit {
-                    transaction: id,
-                    version: self.cursor.scn(),
-                    lsn,
-                };
-                record(
-                    &mut self.pending,
-                    commit,
-                    part,
-                    event,
-                    self.resume.delivered_through_lsn,
-                    self.cursor.entry_position().ok_or(Error::InvalidLog)?,
-                )?
-                .map(|changes| Delivery::Commit(commit, Arc::new(changes)))
+                if self.catalog_only {
+                    published_catalog.map(|version| Delivery::Schema(commit, version))
+                } else {
+                    record(
+                        &mut self.pending,
+                        commit,
+                        part,
+                        event,
+                        self.resume.delivered_through_lsn,
+                        self.cursor.entry_position().ok_or(Error::InvalidLog)?,
+                    )?
+                    .map(|changes| Delivery::Commit(commit, Arc::new(changes)))
+                }
             } else {
                 None
             };
@@ -544,6 +554,9 @@ impl ChangeStream {
             .first_records
             .first()
             .copied()
+            .into_iter()
+            .chain(self.schema_rows.values().map(|&(lsn, _)| lsn))
+            .min()
             .unwrap_or(self.scanned_through_lsn);
         ChangeCheckpoint {
             replay_lsn,
@@ -644,10 +657,9 @@ fn record(
         Decoded::Decision(Decision::Abort) => {
             pending.remove(id);
         }
-        Decoded::Decision(Decision::Commit) | Decoded::CommitEffects(_) => {
-            let has_effects = matches!(event, Decoded::CommitEffects(_));
+        Decoded::Decision(Decision::Commit) => {
             let tx = pending.remove(id).ok_or(Error::InvalidLog)?;
-            return Ok((!historical && (has_effects || tx.has_changes())).then_some(tx));
+            return Ok((!historical && tx.has_changes()).then_some(tx));
         }
         _ => return Err(Error::InvalidLog),
     }

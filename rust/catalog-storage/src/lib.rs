@@ -20,7 +20,7 @@ use std::ops::Range;
 use storage_row::{Layout, Mutation, RowRead, ScanRange, ScannedRow, StatementWrite, TabletId};
 
 /// Fixed root for application metadata, provisioned before WAL recovery.
-pub const METADATA_TABLET: TabletId = TabletId(1);
+pub use storage_row::METADATA_TABLET;
 /// Layout records are ordered by the big-endian tablet ID after this prefix.
 pub const LAYOUT_PREFIX: u8 = 3;
 

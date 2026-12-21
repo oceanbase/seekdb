@@ -1804,6 +1804,27 @@ impl State {
             .map(|redo| redo.lock().unwrap().iter().map(|(_, record)| record.to_vec()).collect()).unwrap_or_default()
     }
 
+    // A single publication protocol for ordinary and metadata writes. Hold
+    // the transaction state lock across row installation and visibility.
+    fn publish_rows(&mut self, id: TxId, part: u64, apply: &DurableCommit,
+        effects: &[StorageEffect<Box<[u8]>>]) -> Outcome {
+        let (buffered, metadata) = apply.redo.split_at(apply.redo.len() - apply.metadata_records);
+        if !buffered.is_empty() {
+            self.confirm_buffered_redo(id, buffered);
+        }
+        if let Some(first) = metadata.first() {
+            let tablet = storage_row::METADATA_TABLET;
+            let start = first.position();
+            let rows: Vec<_> = apply.metadata.iter().map(crate::metadata::MetadataRow::mutation).collect();
+            let entry = self.transactions.get_mut(&id).unwrap();
+            self.rows.install(tablet, entry.sequence + 1, &rows, &entry.visibility);
+            entry.visibility.resident_rows.fetch_add(rows.len(), Ordering::Relaxed);
+            entry.sequence += rows.len() as u64;
+            self.redo.record(tablet, start.lsn, start.scn, metadata.last().unwrap().position().scn);
+        }
+        self.apply_decision(id, part, Decision::Commit, apply.decision.position().scn, effects)
+    }
+
     fn confirm_buffered_redo(&mut self, id: TxId, applied: &[DurableApply]) {
         let entry = self.transactions.get_mut(&id).unwrap();
         let through = entry.current_sequence();
@@ -3135,11 +3156,7 @@ impl CommitPublisher {
         let mut receipts = Vec::new();
         let mut completed = Vec::with_capacity(ready.len());
         for (id, part, mut apply) in ready {
-            if !apply.redo.is_empty() {
-                state.confirm_buffered_redo(id, &apply.redo);
-            }
-            let position = apply.decision.position();
-            let outcome = state.apply_decision::<&[u8]>(id, part, Decision::Commit, position.scn, &[]);
+            let outcome = state.publish_rows(id, part, &apply, &[]);
             retired.extend(release_decision_resources(&self.deadlines, &mut state, id, outcome, WaitEnd::Cancelled));
             receipts.append(&mut apply.redo);
             receipts.push(apply.decision);
@@ -3175,7 +3192,7 @@ impl CommitPublisher {
     fn await_rows(&self, rows: RowPublication) -> Result<(TxId, u64, DurableCommit)> {
         let (redo, decision) = rows.ticket.wait().map_err(|_| TxFailure::CommitUnknown)?;
         self.reader.wait_for_redo(rows.id).map_err(|_| TxFailure::CommitUnknown)?;
-        Ok((rows.id, rows.part, DurableCommit { decision, redo }))
+        Ok((rows.id, rows.part, DurableCommit { decision, redo, metadata: Vec::new(), metadata_records: 0 }))
     }
 }
 
@@ -3215,6 +3232,8 @@ enum CheckpointMode {
 }
 
 struct DurableCommit {
+    metadata: Vec<crate::metadata::MetadataRow>,
+    metadata_records: usize,
     decision: DurableApply,
     redo: Vec<DurableApply>,
 }
@@ -4552,6 +4571,9 @@ impl Engine {
     ) -> Result<log::UndoRange> {
         let tablet = target.tablet;
         self.reader.check_owner(&tx.owner)?;
+        if tablet == storage_row::METADATA_TABLET && mutations.iter().any(|row| crate::metadata::reserved(tablet, row.key())) {
+            return Err(Error::InvalidBatch);
+        }
         statement.check_write(tx, tablet)?;
         self.pace_write(tablet)?;
         let _operation = self.lock_write_operation(tx, parallel)?;
@@ -5336,34 +5358,22 @@ impl Engine {
         let mut operation = tx.lock_operation()?;
         operation.require_serial()?;
         self.check_deadline_locked(tx)?;
-        let staged_commit = {
+        let staged = {
             let state = self.reader.state.read().unwrap();
             state.running()?;
             let entry = &state.transactions[&tx.id];
-            match &entry.workspace().effects {
-                Some(effects) => {
-                    let part = state.last_part(tx.id).checked_add(1).ok_or(Error::Exhausted)?;
-                    let payload = self.encode_log(tx.id, part, Event::CommitEffects(effects))?;
-                    Some((part, payload))
-                }
-                None => None,
-            }
+            entry.workspace().effects.as_ref().map(|effects| {
+                (state.last_part(tx.id), entry.current_sequence(), Arc::clone(effects))
+            })
         };
-        let Some((part, payload)) = staged_commit else {
+        let Some((prior_part, sequence, effects)) = staged else {
             return match self.decide_locked(tx.id, Decision::Commit, WaitEnd::Cancelled)? {
                 Outcome::Committed { version } => Ok(CommitProgress::Published(version)),
                 _ => unreachable!(),
             };
         };
-        // reserve_commit appends the buffered rows before the decision and pins
-        // their application until installation. A single large effect record
-        // can exceed the WAL batch limit even when legal on its own.
-        if payload.len() > wal::MAX_APPEND_BATCH_BYTES - log::RedoBuffer::BYTES {
-            self.flush_buffered_redo(tx.id)?;
-        }
-        let apply = self.enqueue_commit(tx.id, payload)?;
+        let (part, apply) = self.enqueue_metadata(tx.id, prior_part, sequence, &effects)?;
         let (pending, state) = self.wait_for_commit(apply.decision.position().lsn)?;
-        let effects = Arc::clone(state.transactions[&tx.id].workspace().effects.as_ref().unwrap());
         drop(state);
         drop(pending);
         if effects.iter().all(StorageEffect::installs_in_engine) {
@@ -5602,8 +5612,8 @@ impl Engine {
     }
 
     fn commit_durable(&self, id: TxId, part: u64) -> Result<Outcome> {
-        let payload = self.encode_log(id, part, Event::Decision(Decision::Commit))?;
-        let turn = self.reserve_commit(id, payload, |ticket| {
+        let records = self.reader.state.read().unwrap().buffered_records(id);
+        let turn = self.reserve_commit(id, part, records, |ticket| {
             let rows = Some(RowPublication { id, part, ticket });
             let turn = Arc::new(CommitTurn::default());
             (PendingCommit { rows, delivery: CommitDelivery::Wait(Arc::clone(&turn)) }, turn)
@@ -5611,23 +5621,56 @@ impl Engine {
         turn.wait_outcome()
     }
 
-    fn enqueue_commit(&self, id: TxId, payload: Vec<u8>) -> Result<DurableCommit> {
-        let ticket = self.reserve_commit(id, payload, |ticket| (PendingCommit::default(), ticket))?;
-        let (redo, decision) = self.check_append(ticket.wait()).map_err(|_| TxFailure::CommitUnknown)?;
+    fn enqueue_metadata(&self, id: TxId, prior_part: u64, sequence: u64,
+        effects: &log::EffectBatch) -> Result<(u64, DurableCommit)> {
+        let metadata = crate::metadata::project(effects);
+        let mut records = log::metadata_redo(self.wal.max_log_body_size(), id, prior_part, sequence, &metadata)?;
+        let metadata_records = records.len();
+        let part = prior_part.checked_add(metadata_records as u64 + 1).ok_or(Error::Exhausted)?;
+        let bytes = records.iter().map(Vec::len).sum::<usize>() + log::DECISION_BYTES;
+        let mut buffered = self.reader.state.read().unwrap().buffered_records(id);
+        if buffered.len() + records.len() + 1 > wal::MAX_APPEND_BATCH_REQUESTS
+            || bytes + buffered.iter().map(Vec::len).sum::<usize>() > wal::MAX_APPEND_BATCH_BYTES
+        {
+            self.flush_buffered_redo(id)?;
+            buffered.clear();
+        }
+        // A large projection can exceed the WAL queue's batch limit. Keep
+        // every receipt pinned through the decision, including on WASI.
+        let mut prefix = Vec::new();
+        if bytes > wal::MAX_APPEND_BATCH_BYTES || records.len() >= wal::MAX_APPEND_BATCH_REQUESTS {
+            for record in records.drain(..) {
+                match self.append(record) {
+                    Ok(receipt) => prefix.push(receipt),
+                    Err(e) if prefix.is_empty() => return Err(e),
+                    Err(_) => {
+                        self.fence_unpublished_effects();
+                        return Err(Error::Fenced);
+                    }
+                }
+            }
+        }
+        buffered.extend(records);
+        let ticket = self.reserve_commit(id, part, buffered, |ticket| (PendingCommit::default(), ticket))
+            .inspect_err(|_| {
+                // Never retry part numbers after a durable, uncommitted prefix.
+                if !prefix.is_empty() { self.fence_unpublished_effects(); }
+            })?;
+        let (mut redo, decision) = self.check_append(ticket.wait()).map_err(|_| TxFailure::CommitUnknown)?;
         self.reader.wait_for_redo(id).map_err(|_| TxFailure::CommitUnknown)?;
-        Ok(DurableCommit { decision, redo })
+        prefix.append(&mut redo);
+        Ok((part, DurableCommit { decision, redo: prefix, metadata, metadata_records }))
     }
 
     fn reserve_commit<T>(
         &self,
         id: TxId,
-        payload: Vec<u8>,
+        part: u64,
+        mut records: Vec<Vec<u8>>,
         register: impl FnOnce(TrackedAppendBatch) -> (PendingCommit, T),
     ) -> Result<T> {
-        let (mut records, serial) = {
-            let state = self.reader.state.read().unwrap();
-            (state.buffered_records(id), state.transactions[&id].workspace().serial.clone())
-        };
+        let serial = self.reader.state.read().unwrap().transactions[&id].workspace().serial.clone();
+        let payload = self.encode_log(id, part, Event::Decision(Decision::Commit))?;
         let result = {
             let _admission = self.commit_admission.lock().unwrap();
             if let Some(serial) = serial {
@@ -5687,10 +5730,7 @@ impl Engine {
     ) -> Result<Outcome> {
         let receipt = apply.decision.position();
         let (mut pending, mut state) = self.wait_for_commit(receipt.lsn)?;
-        if !apply.redo.is_empty() {
-            state.confirm_buffered_redo(id, &apply.redo);
-        }
-        let outcome = state.apply_decision(id, part, Decision::Commit, receipt.scn, effects);
+        let outcome = state.publish_rows(id, part, &apply, effects);
         let retired = release_decision_resources(&self.deadlines, &mut state, id, outcome, WaitEnd::Cancelled);
         drop(state);
         drop(retired);

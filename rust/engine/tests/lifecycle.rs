@@ -1069,6 +1069,8 @@ fn a_decision_without_more_tablet_redo_releases_published_identities() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
     let id = create(&db);
+    // Isolate the user tablet's memory from the new topology row.
+    flush(&db, METADATA_TABLET);
     test_support::set_memory_budget(&db, 0);
     let baseline = test_support::resident_bytes(&db);
     let tx = begin(&db);
@@ -1253,6 +1255,8 @@ fn retiring_a_large_tablet_releases_all_resident_versions_after_the_last_reader(
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
     let id = create(&db);
+    // Isolate the user tablet's memory from the new topology row.
+    flush(&db, METADATA_TABLET);
     let before = test_support::resident_bytes(&db);
     let keys: Vec<_> = (0u64..8192).map(u64::to_be_bytes).collect();
     let rows: Vec<_> = keys.iter().map(|key| Mutation::put(key, b"data")).collect();
@@ -1272,6 +1276,8 @@ fn retiring_a_large_tablet_releases_all_resident_versions_after_the_last_reader(
     drop(reader);
     drop(snapshot);
 
+    // Only now may eviction also release the DROP metadata versions.
+    flush(&db, METADATA_TABLET);
     test_support::checkpoint_without_flush(&db);
     assert!(test_support::resident_bytes(&db) > before);
     test_support::reclaim_retired(&db);
@@ -1426,6 +1432,8 @@ fn retirement_releases_frozen_and_active_generations_after_a_pinned_read() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);
     let id = create(&db);
+    // Isolate the user tablet's memory from the new topology row.
+    flush(&db, METADATA_TABLET);
     let baseline = test_support::resident_bytes(&db);
     put(&db, id, b"first");
     let snapshot = db.snapshot(None).unwrap();
@@ -1445,6 +1453,8 @@ fn retirement_releases_frozen_and_active_generations_after_a_pinned_read() {
     assert_eq!(&*reader.get_many(&[b"k"]).unwrap()[0].as_ref().unwrap().value, b"first");
     drop((reader, snapshot));
 
+    // Only now may eviction also release the DROP metadata versions.
+    flush(&db, METADATA_TABLET);
     test_support::checkpoint_without_flush(&db);
     test_support::reclaim_retired(&db);
     assert_eq!(test_support::resident_bytes(&db), baseline);
@@ -1580,4 +1590,46 @@ fn virtual_base_survives_a_row_free_checkpoint_and_materializes_on_flush() {
     let db = open(dir.path(), false);
     assert_eq!(latest(&db, id).unwrap(), b"durable");
     assert!(test_support::flush_coverage(&db, id).is_some());
+}
+
+#[test]
+fn lifecycle_and_schema_rows_follow_snapshot_commit_and_recovery() {
+    use transaction::MetadataKey;
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let tx = begin(&db);
+    let id = db.stage_create_tablet(&tx).unwrap().id();
+    db.write(&tx, id, Mutation::put(b"k", b"inserted")).unwrap();
+    let keys = [MetadataKey::Tablet(id).encode(), MetadataKey::WriteSchema(id).encode()];
+    let lookup = |db: &StorageEngine, snapshot: &Snapshot| {
+        db.read(METADATA_TABLET, snapshot, None).unwrap().get_many(&[&keys[0], &keys[1]])
+            .unwrap().into_iter().map(|value| value.map(|row| row.value.to_vec())).collect::<Vec<_>>()
+    };
+    let old = db.snapshot(None).unwrap();
+    db.commit(&tx).unwrap();
+    assert_eq!(lookup(&db, &old), [None, None]);
+    drop(old);
+    let tx = begin(&db);
+    db.stage_tablet_write_revision(&tx, id, NonZeroU64::new(7).unwrap()).unwrap();
+    db.commit(&tx).unwrap();
+    let expected = [Some(vec![1]), Some(7u64.to_be_bytes().to_vec())];
+    assert_eq!(lookup(&db, &db.snapshot(None).unwrap()), expected);
+    // Physical metadata may be newer than the last transaction checkpoint.
+    flush(&db, METADATA_TABLET);
+    drop(db);
+    let db = open(dir.path(), false);
+    let saved = db.snapshot(None).unwrap();
+    assert_eq!(lookup(&db, &saved), expected);
+    assert_eq!(latest(&db, id).unwrap(), b"inserted");
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &[id]).unwrap();
+    db.commit(&tx).unwrap();
+    assert_eq!(lookup(&db, &saved), expected);
+    assert_eq!(lookup(&db, &db.snapshot(None).unwrap()), [None, None]);
+    drop(saved);
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    assert_eq!(lookup(&db, &db.snapshot(None).unwrap()), [None, None]);
+    assert!(!db.live_tablets().unwrap().contains(&id));
 }

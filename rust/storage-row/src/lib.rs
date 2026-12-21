@@ -22,6 +22,9 @@ mod version;
 mod write;
 pub use write::{StatementWrite, WriteFailure};
 pub use mutation::{Dml, Mutation, RowData};
+/// Bootstrap root shared by the catalog and transaction metadata codecs.
+pub const METADATA_TABLET: TabletId = TabletId(1);
+
 pub use version::{FrozenRowVersion, FrozenTabletData, ScanRange, TabletId, TxId, WriteTarget};
 pub use layout::{Column, Layout, StorageType};
 pub use encode::{Encoder, Selection, IMAGE_HEADER_BYTES, field_size};

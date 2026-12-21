@@ -81,6 +81,7 @@ pub struct Recovery {
     awaiting_physical_coverage: bool,
     sealed_lsn: Option<u64>,
     effect_commit: Option<ReplayEffectCommit>,
+    metadata: BTreeMap<TxId, Vec<crate::metadata::Install>>,
     partial_redo: BTreeMap<TxId, PartialRedo>,
 }
 
@@ -200,6 +201,7 @@ impl Recovery {
             awaiting_physical_coverage,
             sealed_lsn: None,
             effect_commit: None,
+            metadata: BTreeMap::new(),
             partial_redo: BTreeMap::new(),
         })
     }
@@ -399,10 +401,31 @@ impl Recovery {
             }
             self.partial_redo.remove(&id);
         }
+        // The final metadata rows and their decision share an application
+        // boundary. A checkpoint can cover both or neither. A physical flush
+        // can cover the rows independently, so derive installs before skip.
+        if !checkpointed {
+            match &event {
+                Decoded::Redo { tablet, rows, .. }
+                    if rows.iter().any(|row| crate::metadata::reserved(*tablet, row.key())) =>
+                {
+                    let installs = self.metadata.entry(id).or_default();
+                    for row in rows {
+                        if let Some(install) = crate::metadata::decode(row)? {
+                            installs.push(install);
+                        }
+                    }
+                }
+                Decoded::Decision(Decision::Abort) => { self.metadata.remove(&id); }
+                Decoded::Decision(Decision::Commit) => {}
+                _ if self.metadata.contains_key(&id) => return Err(Error::InvalidLog),
+                _ => {}
+            }
+        }
         if matches!(event, Decoded::Redo { .. }) {
             return replay_rows(&mut state, start, scn, id, part, event, checkpointed);
         }
-        if let Decoded::CommitEffects(effects) = event {
+        if let (Decoded::Decision(Decision::Commit), Some(effects)) = (&event, self.metadata.remove(&id)) {
             let (last_part, outcome) = state
                 .transactions
                 .get(&id)
@@ -427,13 +450,7 @@ impl Recovery {
                 transaction: id,
                 lsn,
                 version: scn,
-                effects: effects
-                    .into_iter()
-                    .map(|effect| StorageEffect {
-                        kind: effect.kind,
-                        payload: effect.payload.to_vec(),
-                    })
-                    .collect(),
+                effects,
                 part,
             });
             Err(Error::EffectsPending)

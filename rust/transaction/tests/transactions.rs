@@ -1147,3 +1147,50 @@ fn failed_spill_admission_preserves_the_private_tail_for_retry() {
     assert_eq!(rows[0].as_ref(), Some(&data));
     assert_eq!(rows[1].as_ref(), Some(&data));
 }
+
+#[test]
+fn metadata_redo_waits_for_a_normal_commit_on_both_change_cursors() {
+    let (_dir, wal) = new_wal();
+    let engine = Arc::new(recover(wal.clone()));
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let start = wal.applied_tail().unwrap().curr_lsn;
+    let stage = |version: u64| engine.stage_storage_effect(&tx, StorageEffect {
+        kind: EffectKind::DdlSignal, payload: &version.to_be_bytes(),
+    }).unwrap();
+    stage(15);
+    let point = engine.savepoint(&tx).unwrap();
+    stage(42);
+    engine.rollback_to(&tx, &point).unwrap();
+    let CommitProgress::Install(commit) = engine.commit_with_storage(&tx).unwrap() else {
+        panic!("metadata must be installed before publication");
+    };
+    let version = commit.publish().unwrap();
+    let mut catalog = ChangeStream::open_catalog(wal.clone(), start).unwrap();
+    let budget = NonZeroUsize::new(64).unwrap();
+    assert_eq!(catalog.poll(version - 1, budget), Ok(ChangePoll::CaughtUp));
+    assert_eq!(catalog.catalog_version(), None);
+    let cp = catalog.checkpoint().unwrap();
+    assert!(cp.replay_lsn < cp.delivered_through_lsn);
+    catalog.confirm_checkpoint(cp).unwrap();
+    let mut resumed = ChangeStream::open_catalog(wal.clone(), cp.replay_lsn).unwrap();
+    for reader in [&mut catalog, &mut resumed] {
+        let ChangePoll::Ready(change) = reader.poll(version, budget).unwrap() else { panic!() };
+        assert_eq!(change.version, version);
+        assert_eq!(reader.schema_version().unwrap().get(), 15);
+        reader.acknowledge_catalog(change).unwrap();
+        assert_eq!(reader.poll(version, budget), Ok(ChangePoll::CaughtUp));
+    }
+    let mut all = ChangeStream::open(wal, cp).unwrap();
+    assert!(matches!(all.poll(version, budget), Ok(ChangePoll::Ready(_))));
+    assert_eq!(all.catalog_version().unwrap().get(), 15);
+}
+
+#[test]
+fn bootstrap_metadata_keys_cannot_be_forged_by_normal_writers() {
+    let (_dir, engine) = new_engine();
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let key = transaction::MetadataKey::Tablet(TabletId(42)).encode();
+    assert_eq!(write(&engine, &tx, storage_row::METADATA_TABLET,
+        &[Mutation::put(&key, &[1])]), Err(Error::InvalidBatch));
+    engine.abort(&tx).unwrap();
+}

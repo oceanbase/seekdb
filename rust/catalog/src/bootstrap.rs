@@ -249,7 +249,7 @@ impl ClusterCatalog {
         }
         .range(
             &[LAYOUT_PREFIX],
-            None,
+            Some(&[LAYOUT_PREFIX + 1]),
             |key, _| -> Result<TabletId> {
                 let suffix = key
                     .strip_prefix(&[LAYOUT_PREFIX])
