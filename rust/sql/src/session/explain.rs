@@ -81,10 +81,11 @@ pub(super) fn describe(
     // references with their underlying scans. Only scan plans use these terms.
     let range = analyzed.query.relations.first()
         .map(|source| String::from_utf8_lossy(source.visible_name())).unwrap_or_default();
-    let terms = analyzed.query.filter.iter()
+    let mut terms = analyzed.query.filter.iter()
         .map(|p| filter(resolver, &analyzed.query, &range, p))
         .collect::<error::Result<Vec<_>>>();
-    let filters = analyzed.query.filter.clone();
+    let mut filters = analyzed.query.filter.clone();
+    let had_subqueries = !analyzed.query.subqueries.is_empty();
     let sort_keys = measured::Ordered::sort_keys(resolver, &analyzed.query, false).unwrap_or_default();
     let joined = analyzed.query.relations.len() > 1;
     let mut alias = match analyzed.query.relations.as_slice() {
@@ -104,9 +105,17 @@ pub(super) fn describe(
     let mut product = None;
     let mut pruned = None;
     let plan = select::plan_observing_rewrite(resolver, analyzed, crate::select::ScanParameters::Execute(&[]), |expanded| {
-        if joined {
+        if joined || had_subqueries && expanded.subqueries.is_empty() {
             if let [query::RangeTableEntry::Table(table)] = expanded.relations.as_slice() {
                 alias = table.alias.as_ref().map(|s| String::from_utf8_lossy(s).into_owned());
+                // A removed self join can replace a strict equality with a
+                // null test, or move a join condition to the surviving scan.
+                if filters != expanded.filter {
+                    filters = expanded.filter.clone();
+                    terms = filters.iter().map(|p| {
+                        Ok(resolver.plan_term(None, expanded, &Expr::Predicate(Box::new(p.clone())), false)?)
+                    }).collect::<error::Result<Vec<_>>>();
+                }
             }
         }
         if !verbose { barrier = barrier_scan(resolver, expanded, true); }

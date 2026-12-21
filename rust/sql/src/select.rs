@@ -14,6 +14,7 @@
 
 mod associate;
 mod prune;
+mod self_join;
 mod full;
 mod scalar_source;
 mod presence;
@@ -187,6 +188,7 @@ pub(crate) trait ReadCatalog {
     fn parallel_scan(&self, _table: &Self::Table, _index: bool, _first: bool, _branches: usize)
         -> error::Result<Option<codegen::ParallelScan>> { Ok(None) }
     fn sort_enabled(&self) -> bool { true }
+    fn seqscan_enabled(&self) -> bool { true }
     fn memoize_enabled(&self) -> bool { true }
     fn presorted_aggregate_enabled(&self) -> bool { true }
     fn hash_aggregation_enabled(&self) -> bool { true }
@@ -1332,6 +1334,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     }
 
     fn sort_enabled(&self) -> bool { self.catalog.sort_enabled() }
+    fn seqscan_enabled(&self) -> bool { self.catalog.seqscan_enabled() }
 
     fn memoize_enabled(&self) -> bool { self.catalog.memoize_enabled() }
     fn presorted_aggregate_enabled(&self) -> bool {

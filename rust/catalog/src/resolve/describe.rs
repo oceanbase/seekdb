@@ -754,6 +754,14 @@ impl Resolver<'_, '_> {
         Ok(self.unique_key(table, only, available, false)?.is_some())
     }
 
+    /// Row security can make the visible set differ between scans even
+    /// for identical relation IDs. Never merge such scans.
+    pub fn self_join_key(self, table: Oid, only: bool, columns: &[u64]) -> Result<bool> {
+        let Some(class) = self.reader.get::<Class>(table)? else { return Ok(false) };
+        if class.relrowsecurity != 0 || class.relkind != "r" { return Ok(false); }
+        self.strict_join_key(table, only, columns)
+    }
+
     fn unique_key(
         self, table: Oid, only: bool, available: &[u64], nulls_match: bool,
     ) -> Result<Option<Vec<u64>>> {

@@ -1137,6 +1137,10 @@ impl ReadCatalog for &Access<'_> {
         Ok(Some(codegen::ParallelScan { splits, leader_end }))
     }
 
+    fn seqscan_enabled(&self) -> bool {
+        self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableSeqscan))
+    }
+
     fn sort_enabled(&self) -> bool {
         self.settings.is_none_or(|(_, settings)| settings.boolean(variables::Key::EnableSort))
     }

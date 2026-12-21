@@ -2136,7 +2136,12 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                             let [value] = operands.as_ref() else { return Err(Error::InvalidCatalog) };
                             return Ok(format!("({} AT LOCAL)", self.expr(value)?));
                         }
-                        if self.pretty || (self.show_operators && proc.proname == "timezone") {
+                        if self.pretty || (self.show_operators && proc.proname == "timezone")
+                            || self.plan_aliases.is_some() && matches!(p.oid,
+                                procedure::EXTRACT_TEXT_TIME | procedure::EXTRACT_TEXT_TIMETZ
+                                | procedure::EXTRACT_TEXT_DATE | procedure::EXTRACT_TEXT_TIMESTAMP
+                                | procedure::EXTRACT_TEXT_TIMESTAMPTZ | procedure::EXTRACT_TEXT_INTERVAL)
+                        {
                             if let Some(syntax) = self.special_syntax(&proc.proname, operands)? {
                                 return Ok(syntax);
                             }

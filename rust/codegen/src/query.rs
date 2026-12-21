@@ -202,6 +202,7 @@ pub trait PlanCatalog {
     fn distinct_index(&self, _table: &Self::Table, _keys: &[u64], _required: &[u64])
         -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> { Ok(None) }
     fn sort_enabled(&self) -> bool { true }
+    fn seqscan_enabled(&self) -> bool { true }
     fn memoize_enabled(&self) -> bool { true }
     fn presorted_aggregate_enabled(&self) -> bool { true }
     fn hash_aggregation_enabled(&self) -> bool { true }
@@ -3055,6 +3056,16 @@ fn scan<C: PlanCatalog>(
                 != h.exclude
         })
     };
+    let keys = access::search_keys(&spec.filter);
+    // A narrow, analyzed scan that fits on one page can test its
+    // residuals without a second index-to-heap lookup.
+    if hint.is_none() && catalog.seqscan_enabled() && !parallel && spec.order.is_empty()
+        && spec.filter.len() > 1 && input.columns.len() <= 16
+        && keys.len() < spec.filter.len()
+        && catalog.estimated_rows(source)?.is_some_and(|n| n <= 16.0)
+    {
+        return Ok(AccessStrategy::Base(PrimaryKeySelection::Full));
+    }
     if hint.is_none() && !catalog.index_scans_enabled() {
         return Ok(if parallel {
             AccessStrategy::ParallelScan
@@ -3068,7 +3079,6 @@ fn scan<C: PlanCatalog>(
         _ if allowed(b"PRIMARY") => IndexPolicy::AllowPrimary,
         _ => IndexPolicy::ExcludePrimary,
     };
-    let keys = access::search_keys(&spec.filter);
     Ok(
         match access::read_access(&keys, input.origin.primary_key, policy, |primary| {
             catalog.index(&input.handle, primary, allowed, |id, use_range| {

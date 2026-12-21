@@ -241,6 +241,7 @@ pub(super) fn suffix<'s>(
             }
         }
     }
+    super::self_join::merge(resolver, q, discarded)?;
     forward_alias(resolver, q, discarded)?;
     fold_constant_range(q);
     drive_filtered_join(resolver, q)?;
