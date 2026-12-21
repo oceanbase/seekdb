@@ -696,6 +696,18 @@ fn join_tree<C: PlanCatalog>(
     // A repeated probe into a small relation becomes costly when it
     // sits below a further join. Build a reusable input for these paths.
     let repeated = !first_row && parents.is_empty() && (base > 0 || inputs.len() > 1);
+    // With no hash or merge alternative, an analyzed small relation
+    // joined to itself is cheaper to reuse than to probe once per row.
+    let small_self = match (&node, inputs.as_slice()) {
+        (LogicalPlan::Scan { table: a, lock: None, .. },
+            [(LogicalPlan::Scan { table: b, lock: None, .. }, query::JoinKind::Inner, _, _)])
+            if !first_row && base == 0 && parents.is_empty() && a.id == b.id
+                && a.sampling.is_none() && b.sampling.is_none() && b.index_hints.is_none()
+                && !catalog.join_methods().merge && !catalog.join_methods().hash
+                && catalog.join_methods().nested_loop && catalog.seqscan_enabled() =>
+            catalog.estimated_rows(b)?.is_some_and(|n| n<=16.0),
+        _ => false,
+    };
     let small_driver = match (&node, inputs.as_slice()) {
         (LogicalPlan::Scan { table: a, lock: None, .. },
             [(LogicalPlan::Scan { table: b, lock: None, .. }, query::JoinKind::Left, _, _)])
@@ -889,7 +901,7 @@ fn join_tree<C: PlanCatalog>(
         let rescan = estimates.extend(right_rows, &conditions);
         let single_pass_product = preserve_left && !first_row && !lateral && rescan
             && product::single_pass(&right, catalog)?;
-        let small = right_rows.is_some_and(|n| n <= 16.0);
+        let small = small_self || right_rows.is_some_and(|n| n <= 16.0);
         let empty = preserve_left && left_nulls.is_none() && on_probes.is_empty()
             && matches!(conditions.as_slice(), [query::Predicate::Truth(e)] if e.is_null_literal()
                 || matches!(e, query::Expr::Boolean(false))
@@ -1539,7 +1551,7 @@ fn join_tree<C: PlanCatalog>(
                     | query::Comparison::Gt | query::Comparison::Le | query::Comparison::Ge)));
         // Reopening a small table for every result of a projected
         // index join costs more than buffering it once.
-        let buffer_scan = buffer_scan && method.is_none() && probe.is_none()
+        let buffer_scan = (buffer_scan || small_self) && method.is_none() && probe.is_none()
             && index_probe.is_none() && matches!(inner.source, Inner::Table(_));
         let filtered_left = binary && kind == query::JoinKind::Left && !early.is_empty()
             && !first_row && !lateral && parents.is_empty() && on_probes.is_empty()

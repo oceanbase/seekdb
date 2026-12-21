@@ -914,6 +914,9 @@ impl Node {
         let items = self.children.iter().find(|n| n.kind == Kind::Returning)?;
         let target = self.children.iter().find(|n| matches!(n.kind, Kind::InsertTarget | Kind::FromList))?;
         let mut read = Box::<Select>::default();
+        if self.simple_write_source() {
+            read.with = self.children.iter().find(|n| n.kind == Kind::WithClause).map(Self::copy_subtree);
+        }
         read.from = if target.kind == Kind::InsertTarget {
             vec![target.aliased_target()]
         } else {

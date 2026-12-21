@@ -435,6 +435,23 @@ impl Node {
             || child(self, Kind::InsertQuery).is_some_and(|source| source.value != 0)
     }
 
+    // Both the joined source and its RETURNING projection can bind a
+    // single read-only passthrough definition in their own namespaces.
+    pub(crate) fn simple_write_source(&self) -> bool {
+        if self.kind != Kind::Update || self.with_clause().is_recursive() { return false; }
+        let mut definitions = self.with_clause().definitions();
+        let Some(def) = definitions.next() else { return false };
+        if definitions.next().is_some() || def.materialized || !def.columns.is_empty() { return false; }
+        let Some(q) = def.query.as_query() else { return false };
+        let [projection] = query_projection(def.query) else { return false };
+        let [base] = q.sources() else { return false };
+        let [source] = self.write_sources() else { return false };
+        q.has_only_projection_source_filter() && q.filter().is_none()
+            && matches!(projection_expression(projection).wildcard_path(), Some([]))
+            && base.as_named_query_table().is_some_and(|r| r.sampling.is_none() && r.snapshot.is_none())
+            && source.as_named_query_table().is_some_and(|r| r.schema.is_none() && r.name.as_text()==def.name.as_text())
+    }
+
     pub fn requires_cte_materialization(&self) -> bool {
         if self.materialized_with_clause().is_recursive() { return true; }
         let Some(clause) = self.with_clause().0 else { return false };
@@ -444,7 +461,8 @@ impl Node {
         matches!(self.kind, Kind::Merge | Kind::Insert)
             || matches!(self.kind, Kind::Update | Kind::Delete)
             && (self.children.iter().any(|n| n.kind != Kind::WithClause && n.contains_subquery())
-                || child(self, Kind::WriteSources).is_some() && child(self, Kind::Returning).is_some())
+                || child(self, Kind::WriteSources).is_some() && child(self, Kind::Returning).is_some()
+                    && !self.simple_write_source())
             || self.kind == Kind::Select && self.shared_cte_input(&clause.children, &mut seen)
             || clause.children.iter().enumerate().any(|(i, cte)| {
                 let body = cte_query(cte);

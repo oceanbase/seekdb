@@ -1034,6 +1034,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
         order_view_filters(resolver, &mut bound)?;
     }
     authorize_row_locks(resolver, &mut bound, stored_owner)?;
+    let has_write_target = write_input.is_some();
     if let Some(input) = write_input {
         input.project(&mut bound)?;
     }
@@ -1059,7 +1060,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     let mut discarded = Vec::new();
     let retained = optimizer::prune_scalar_outputs(&mut bound, &mut discarded);
     optimizer::collapse_from(&mut bound, collapse.from);
-    prune::suffix(resolver, &mut bound, &mut discarded)?;
+    prune::suffix(resolver, &mut bound, &mut discarded, has_write_target)?;
     if bound.relations.len() <= collapse.join {
         associate::left_inputs(&mut bound);
     }

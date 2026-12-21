@@ -909,6 +909,11 @@ fn render_write(
             return finish(root);
         }
         if let Some(other) = &join.other {
+            if !verbose && plan.children.is_empty() {
+                if let Some(tree) = join.self_update(plan,&table) {
+                    return finish(tree);
+                }
+            }
             let family = std::iter::once(Ok(table.clone()))
                 .chain(plan.children.iter().map(|c| access.resolve(c.table.stored()?)))
                 .collect::<Result<Vec<_>>>()?;
@@ -1048,6 +1053,7 @@ pub(in crate::session) struct Join {
     value: Option<String>,
     scan: String,
     other: Option<Relation>,
+    self_ranges: Option<[String;2]>,
     common: Option<(usize, String, String)>,
     values: bool,
     probes: Option<Box<probes::Terms>>,
@@ -1153,6 +1159,7 @@ impl Join {
             value: None,
             scan: String::new(),
             other: None,
+            self_ranges: None,
             common: None,
             values: false,
             probes: probes::Terms::capture(resolver, q, on_terms),
@@ -1179,6 +1186,10 @@ impl Join {
             join.right = fields(&other, &ident(source.visible_name()).ok()?)
                 .ok()?
                 .remove(&src.catalog_id()?.0)?;
+            if matches!(target.kind,WriteKind::Update) && q.relations.len()==2 && q.filter.len()==1
+                && target.views.is_empty() && matches!(&q.relations[target_slot],Entry::Table(t) if t.id==r.id) {
+                join.self_ranges=Some([ident(q.relations[target_slot].visible_name()).ok()?,ident(source.visible_name()).ok()?]);
+            }
             join.other = Some(other);
             return Some(join);
         }
@@ -1306,4 +1317,87 @@ fn joined(plan: &WritePlan, alias: &str, scan: Tree, filters: &[Predicate]) -> R
     }
     root.child(right);
     Ok(root)
+}
+
+impl Join {
+    /// Match the compiled source of the mutation. The separate locator
+    /// lookup in the write action is not a user-specified restriction.
+    fn self_update(&self, plan: &WritePlan, table: &Relation) -> Option<Tree> {
+        use executor::plan::{
+            Inner, InnerReuse, JoinMethod, PhysicalNode as Node, PrimaryKeySelection, PrimaryScan,
+            ScanAccess,
+        };
+        let [dst, src] = self.self_ranges.as_ref()?;
+        let name = relation(table, false);
+        let label = |alias: &str| {
+            if alias == name {
+                name.clone()
+            } else {
+                format!("{name} {alias}")
+            }
+        };
+        let mut input = plan.source.as_ref()?.root();
+        while let Node::Projection { input: child, .. } = input {
+            input = child
+        }
+        // The WHERE equality can be a recheck on the joined rows, or
+        // reside in the loop itself. Both consume the same two inputs.
+        let mut filters = 0;
+        if let Node::Filter {
+            input: child,
+            predicates,
+        } = input
+        {
+            filters = predicates.len();
+            input = child;
+        }
+        let left = format!("{dst}.{}", self.left);
+        let mut join = Tree::node("Nested Loop");
+        let (outer, right) = match input {
+            Node::IndexNestedLoopJoin(probe)
+                if probe.suffix.is_none() && probe.inner.table.version.oid == table.oid() =>
+            {
+                let index = table
+                    .indexes()
+                    .iter()
+                    .find(|idx| idx.oid == probe.inner.index)?;
+                let field = self.right.strip_prefix(src)?.strip_prefix('.')?;
+                let mut right = Tree::node(format!(
+                    "Index Scan using {} on {}",
+                    ident(&index.name).ok()?,
+                    label(src)
+                ));
+                right.detail(format!("Index Cond: ({field} = {left})"));
+                (&*probe.outer, right)
+            }
+            Node::Join {
+                outer,
+                inner: Inner::Table(other),
+                condition,
+                method: JoinMethod::NestedLoop { probe: None },
+            } if other.version.oid == table.oid()
+                && condition.predicates.len() + filters == 1
+                && !condition.lateral =>
+            {
+                join.detail(format!("Join Filter: ({left} = {})", self.right));
+                let mut right = Tree::node(format!("Seq Scan on {}", label(src)));
+                if condition.reuse == InnerReuse::Materialize {
+                    let mut buffer = Tree::node("Materialize");
+                    buffer.child(right);
+                    right = buffer;
+                }
+                (&**outer, right)
+            }
+            _ => return None,
+        };
+        if !matches!(outer,Node::Scan{table:id,access:ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full))} if id.version.oid==table.oid())
+        {
+            return None;
+        }
+        join.child(Tree::node(format!("Seq Scan on {}", label(dst))));
+        join.child(right);
+        let mut result = Tree::node(format!("Update on {}", label(dst)));
+        result.child(join);
+        Some(result)
+    }
 }

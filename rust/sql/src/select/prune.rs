@@ -230,18 +230,21 @@ pub(super) fn suffix<'s>(
     resolver: catalog::Resolver<'_, '_>,
     q: &mut Query<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
+    has_write_target: bool,
 ) -> error::Result<()> {
     for sub in &mut q.subqueries {
-        suffix(resolver, sub, discarded)?;
+        suffix(resolver, sub, discarded, false)?;
     }
     for entry in &mut q.relations {
         if let RangeTableEntry::Derived { query, lateral, .. } = entry {
             if !*lateral || query.relations.iter().all(plain_table) {
-                suffix(resolver, query, discarded)?;
+                suffix(resolver, query, discarded, false)?;
             }
         }
     }
-    super::self_join::merge(resolver, q, discarded)?;
+    // The write target supplies the locator of the tuple to modify;
+    // a source row with the same key cannot replace it.
+    if !has_write_target { super::self_join::merge(resolver, q, discarded)?; }
     forward_alias(resolver, q, discarded)?;
     fold_constant_range(q);
     drive_filtered_join(resolver, q)?;
