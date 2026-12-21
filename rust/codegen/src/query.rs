@@ -3231,6 +3231,10 @@ fn generate_input<'sql, C: PlanCatalog>(
             bind_lock(&mut spec, target, &origins, &slots)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let mut plan = lower::project_query(spec, lowering, root, limit)?;
+            if unlocked && parents.is_empty() && methods.partitionwise && methods.nested_loop
+                && catalog.index_scans_enabled() {
+                lateral_join::partitions::count(catalog, &mut plan.plan.root, &slots)?;
+            }
             if let Some(request) = partition_full {
                 request.apply(catalog, &mut plan.plan.root)?;
             }

@@ -280,7 +280,7 @@ fn subtree(
     }
     if let Some((outer, inner, c)) = singleton::nested(join) {
         if c.lateral && c.predicates.is_empty() && c.output == JoinOutput::Matches {
-            return sample(access, ranges, number, outer, inner);
+            return lateral_scan(access, ranges, number, outer, inner);
         }
     }
     if let Node::IndexNestedLoopJoin(j) = project(join) {
@@ -541,7 +541,7 @@ fn membership(
     Some(lines)
 }
 
-fn sample(
+fn lateral_scan(
     access: &Access<'_>,
     ranges: &[Range],
     number: usize,
@@ -558,19 +558,6 @@ fn sample(
     let Node::BindOuter { input } = input.as_ref() else {
         return None;
     };
-    let Node::Sample {
-        percent,
-        seed: Some(seed),
-        block,
-        input,
-        ..
-    } = input.as_ref()
-    else {
-        return None;
-    };
-    let Node::Scan { table, .. } = input.as_ref() else {
-        return None;
-    };
     let Node::Scan { table: driver, .. } = outer else {
         return None;
     };
@@ -583,27 +570,106 @@ fn sample(
         let [i] = fields.as_slice() else { return None };
         field(*i)
     };
-    let method = if *block { "system" } else { "bernoulli" };
     let range = Range {
         schema: b.schema.clone(),
         alias: format!("{}_{number}", b.alias),
     };
-    let text = predicate(test, &|i| {
-        if i < width {
-            field(i)
+    let scan = if let Node::Scan {
+        table,
+        access:
+            plan::ScanAccess::Secondary {
+                index,
+                key:
+                    plan::IndexSearch::Outer {
+                        slot,
+                        position: 0,
+                        covered,
+                    },
+            },
+    } = input.as_ref()
+    {
+        let binding = access.binding(table).ok()?;
+        let (_, child) = binding.leaves().next()?;
+        let idx = child.indexes().iter().find(|i| i.oid == *index)?;
+        let name = quote(String::from_utf8(idx.name.clone()).ok()?);
+        let key = access
+            .resolver()
+            .ok()?
+            .index_definition(*index, 1, true)
+            .ok()??;
+        let mode = if *covered {
+            "Index Only Scan"
         } else {
-            ordered::input_name(access, input, i - width)
-        }
-    })?;
-    let scan = vec![
-        format!("Sample Scan on {}", range.relation(access, table, false)?),
-        format!(
-            "  Sampling: {method} ({}) REPEATABLE ({})",
-            parameter(percent)?,
-            parameter(seed)?
-        ),
-        format!("  Filter: {text}"),
-    ];
+            "Index Scan"
+        };
+        let mut lines = vec![
+            format!(
+                "{mode} using {name} on {}",
+                range.relation(access, table, false)?
+            ),
+            format!("  Index Cond: ({key} = {})", field(slot.0)?),
+        ];
+        let term = |i| {
+            if i < width {
+                field(i)
+            } else {
+                ordered::input_name(access, input, i - width)
+            }
+        };
+        let filter = if *covered {
+            let Kind::Call {
+                arguments,
+                function,
+                ..
+            } = test.kind()
+            else {
+                return None;
+            };
+            let [l, r] = arguments.as_ref() else {
+                return None;
+            };
+            if function.comparison() != Some(query::Comparison::Eq) {
+                return None;
+            }
+            let (l, r) = (l.input_slot()?.0, r.input_slot()?.0);
+            format!("({key} = {})", field(l.min(r))?)
+        } else {
+            predicate(test, &term)?
+        };
+        lines.push(format!("  Filter: {filter}"));
+        lines
+    } else {
+        let Node::Sample {
+            percent,
+            seed: Some(seed),
+            block,
+            input,
+            ..
+        } = input.as_ref()
+        else {
+            return None;
+        };
+        let Node::Scan { table, .. } = input.as_ref() else {
+            return None;
+        };
+        let method = if *block { "system" } else { "bernoulli" };
+        let text = predicate(test, &|i| {
+            if i < width {
+                field(i)
+            } else {
+                ordered::input_name(access, input, i - width)
+            }
+        })?;
+        vec![
+            format!("Sample Scan on {}", range.relation(access, table, false)?),
+            format!(
+                "  Sampling: {method} ({}) REPEATABLE ({})",
+                parameter(percent)?,
+                parameter(seed)?
+            ),
+            format!("  Filter: {text}"),
+        ]
+    };
     Some(scope::join(
         "Nested Loop",
         None,

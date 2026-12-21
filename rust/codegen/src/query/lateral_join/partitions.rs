@@ -151,3 +151,157 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     *root = Node::Append { children };
     Ok(())
 }
+
+fn sides(test: &PhysicalExpr, width: usize) -> Option<Keys> {
+    let (query::Comparison::Eq, l, r) = product::operands(test)? else {
+        return None;
+    };
+    if !l.result_type().is_signed_integer() || !r.result_type().is_signed_integer() {
+        return None;
+    }
+    let (l, r) = (l.input_slot()?, r.input_slot()?);
+    let (outer, inner) = if l.0 < width { (l, r) } else { (r, l) };
+    (outer.0 < width && inner.0 >= width).then_some((outer, inner))
+}
+
+/// Count-only projections do not consume the right tuple. A strict
+/// equality above the nullable projection rejects every unmatched row.
+pub(in super::super) fn count<C: PlanCatalog>(
+    catalog: &C,
+    root: &mut Node<C::Table, C::Index>,
+    slots: &[Vec<u64>],
+) -> Result<(), C::Error> {
+    use executor::plan::IndexSearch;
+    let [driver, _] = slots else { return Ok(()) };
+    let Node::Aggregate { input, .. } = root else {
+        return Ok(());
+    };
+    let Node::Projection {
+        input: rows,
+        expressions: Projection::Prefix(0),
+    } = input.as_mut()
+    else {
+        return Ok(());
+    };
+    let Node::Filter { input, predicates } = rows.as_ref() else {
+        return Ok(());
+    };
+    let [test] = predicates.as_slice() else {
+        return Ok(());
+    };
+    let Node::Join {
+        outer,
+        inner: Inner::Query(q),
+        condition,
+        method: JoinMethod::NestedLoop { probe: None },
+    } = input.as_ref()
+    else {
+        return Ok(());
+    };
+    if !condition.lateral
+        || !condition.on_probes.is_empty()
+        || condition.parent_width != 0
+        || condition.left_nulls.is_some()
+        || !qualify::unconditional(condition)
+        || !matches!(
+            condition.output,
+            JoinOutput::PreserveLeft { .. } | JoinOutput::Matches
+        )
+    {
+        return Ok(());
+    }
+    let Node::Projection { input, expressions } = &q.root else {
+        return Ok(());
+    };
+    let Projection::Expressions {
+        items,
+        memo_slots: 0,
+    } = expressions
+    else {
+        return Ok(());
+    };
+    if !items.iter().all(|i| matches!(i, Item::Forward(_))) {
+        return Ok(());
+    }
+    let Node::Filter { input, predicates } = input.as_ref() else {
+        return Ok(());
+    };
+    let [on] = predicates.as_slice() else {
+        return Ok(());
+    };
+    let Node::BindOuter { input } = input.as_ref() else {
+        return Ok(());
+    };
+    let (Some(left), Some(right)) = (table(outer), table(input)) else {
+        return Ok(());
+    };
+    let width = driver.len();
+    let Some((probe, key)) = sides(on, width) else {
+        return Ok(());
+    };
+    let Some(filter) = remap(test, &|slot| {
+        let Item::Forward(i) = items.get(slot.checked_sub(width)?)? else {
+            return None;
+        };
+        Some(i.0)
+    }) else {
+        return Ok(());
+    };
+    let Some((_, check)) = sides(&filter, width) else {
+        return Ok(());
+    };
+    let Some(id) = catalog.stored_column(right, key.0 - width)? else {
+        return Ok(());
+    };
+    let pairs =
+        catalog.aligned_partitions([left, right], [driver[probe.0], id], i64::MIN..=i64::MAX)?;
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    let mut children = Vec::new();
+    for [(l, _), (r, _)] in pairs {
+        let Some(index) = catalog.leaf_key(&r, id)?.1 else {
+            return Ok(());
+        };
+        let lookup = Node::Scan {
+            table: r,
+            access: ScanAccess::Secondary {
+                index,
+                key: IndexSearch::Outer {
+                    slot: probe,
+                    position: 0,
+                    covered: key == check,
+                },
+            },
+        };
+        let filtered = Node::Filter {
+            input: Box::new(Node::BindOuter {
+                input: Box::new(lookup),
+            }),
+            predicates: vec![filter.clone()],
+        };
+        let root = Node::Projection {
+            input: Box::new(filtered),
+            expressions: expressions.clone(),
+        };
+        children.push(Node::Join {
+            outer: Box::new(outer_node(Inner::Table(l))),
+            inner: Inner::Query(Box::new(PhysicalPlan {
+                root,
+                output: q.output.clone(),
+            })),
+            method: JoinMethod::NestedLoop { probe: None },
+            condition: JoinCondition {
+                reuse: InnerReuse::Scan,
+                on_probes: vec![],
+                lateral: true,
+                parent_width: 0,
+                predicates: vec![],
+                output: JoinOutput::Matches,
+                left_nulls: None,
+            },
+        });
+    }
+    **rows = Node::Append { children };
+    Ok(())
+}

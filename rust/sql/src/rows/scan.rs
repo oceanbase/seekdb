@@ -531,8 +531,8 @@ impl<'tx> IndexReader for Access<'tx> {
                 Comparison::Lt | Comparison::Le | Comparison::Ge);
         if *encoding == IndexEncoding::Signed && !key.bound.is_empty() && !signed_range {
             let [value] = key.bound.as_slice() else { return Err(sql_error::invalid_row()) };
-            let codec = table.codec();
-            let target = table.index_target(*id)?;
+            let codec = leaf.codec();
+            let target = leaf.index_target(*id)?;
             if matches!(key.heap, Some(executor::plan::HeapFetch::Member {position:0,covered:true})) {
                 let slot = codec.columns().iter().position(|c| c.id == target.column)
                     .ok_or_else(sql_error::invalid_row)?;
@@ -542,7 +542,11 @@ impl<'tx> IndexReader for Access<'tx> {
                     let mut values = vec![ScalarValue::NULL; codec.layout().len()];
                     values[codec.primary_slot()] = ScalarValue::bigint(id?);
                     values[slot] = value.clone();
-                    finish(values, None)
+                    let parent = leaf.parent_values(&values)?;
+                    finish(match parent {
+                        std::borrow::Cow::Borrowed(_) => values,
+                        std::borrow::Cow::Owned(mapped) => mapped,
+                    }, None)
                 })));
             }
             if need_xid || key.comparison != Comparison::Eq || codec.columns().len() != 2
