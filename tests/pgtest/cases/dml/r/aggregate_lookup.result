@@ -1,0 +1,18 @@
+QUERY PLAN
+Nested Loop
+  ->  Aggregate
+        ->  Seq Scan on first_data aa
+  ->  Nested Loop
+        Join Filter: ((sum(bb.z)) = ((sum(aa.z) + 1)))
+        ->  Aggregate
+              ->  Seq Scan on second_data bb
+        ->  Index Only Scan using look_xy on look_data t
+              Index Cond: ((x = (sum(bb.z))) AND (y = ((((sum(aa.z) + 1)) + (sum(bb.z))) + 3)))
+u	v	x	y
+3	3	3	9
+3	3	3	9
+y	x	v
+y	x	v
+9	3	3
+9	3	3
+y	x	v

@@ -44,6 +44,7 @@ pub(super) mod pulled;
 pub(super) mod restricted;
 pub(super) mod merge_key;
 pub(super) mod scope;
+pub(super) mod aggregate_lookup;
 pub(super) mod probe_hash;
 pub(super) mod semi_filter;
 pub(super) mod paired;

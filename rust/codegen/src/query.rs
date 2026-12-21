@@ -3036,6 +3036,10 @@ fn generate_input<'sql, C: PlanCatalog>(
                     && catalog.index_scans_enabled() && window.is_none() && !ordered {
                     derived_probe::RangeProbe::request(&spec, &node)
                 } else { None };
+                let mut aggregate_columns = Vec::new();
+                let aggregate_lookup = target.is_none() && parents.is_empty() && !startup
+                    && methods.nested_loop && catalog.index_scans_enabled() && window.is_none()
+                    && lateral_join::aggregate_lookup::candidate(&node, &spec);
                 let mut computed_columns = Vec::new();
                 let computed = target.is_none() && parents.is_empty() && !startup && window.is_none()
                     && !ordered && !methods.hash && methods.merge && catalog.sort_enabled()
@@ -3046,7 +3050,8 @@ fn generate_input<'sql, C: PlanCatalog>(
                     .or_else(|| paired.as_mut().map(|p| &mut p.columns))
                     .or_else(|| regroup.then_some(&mut lateral_columns))
                     .or_else(|| computed.then_some(&mut computed_columns))
-                    .or_else(|| range.as_mut().map(|p| &mut p.columns));
+                    .or_else(|| range.as_mut().map(|p| &mut p.columns))
+                    .or_else(|| aggregate_lookup.then_some(&mut aggregate_columns));
                 let mut result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, &[],
                     columns, startup,
                     !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path), access_path)?;
@@ -3064,6 +3069,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 }
                 if let Some(path) = foreign {
                     path.apply(&mut result.0, &result.1);
+                }
+                if !aggregate_columns.is_empty() {
+                    lateral_join::aggregate_lookup::apply(catalog, &mut result.0, &result.1, aggregate_columns, &mut spec)?;
                 }
                 if !computed_columns.is_empty() && spec.filter.is_empty() {
                     lateral_join::computed::apply(catalog, &mut result.0, &result.1, computed_columns, &spec)?;

@@ -226,7 +226,7 @@ fn condition<T, I>() -> JoinCondition<T, I> {
     }
 }
 
-fn dependent<T, I>(outer: Node<T, I>, root: Node<T, I>, columns: Vec<ColumnDesc>) -> Node<T, I> {
+pub(super) fn dependent<T, I>(outer: Node<T, I>, root: Node<T, I>, columns: Vec<ColumnDesc>) -> Node<T, I> {
     let mut bind = condition();
     bind.lateral = true;
     Node::Join {

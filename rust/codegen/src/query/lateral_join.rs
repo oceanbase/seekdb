@@ -27,6 +27,7 @@ use std::sync::Arc;
 mod product;
 pub(super) mod semi_filter;
 pub(super) mod probe_hash;
+pub(super) mod aggregate_lookup;
 pub(super) mod unit;
 pub(super) mod restrict;
 pub(super) mod parameter_gate;
