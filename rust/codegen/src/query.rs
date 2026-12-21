@@ -636,10 +636,17 @@ fn join_tree<C: PlanCatalog>(
         // A WHERE equality can constrain the inner side of an inner join.
         // Never use a post-join filter to decide whether a left join matched.
         // Keep every original predicate as a residual check.
-        let keys = conditions.iter().chain(filters.iter().filter(|_| !anti && !preserve_left && !nullable_prefix))
-            .filter(|_| left_nulls.is_none()).find_map(|p| access::join_keys(p, relation));
+        let candidates = conditions.iter().chain(filters.iter().filter(|_| !anti && !preserve_left && !nullable_prefix))
+            .filter(|_| left_nulls.is_none());
         use executor::plan::JoinMethod;
         let methods = catalog.join_methods();
+        let keys = candidates.clone().find_map(|p| access::join_keys(p, relation));
+        let widen = keys.is_none() && methods.hash;
+        let keys = keys.or_else(|| {
+            if !widen { return None; }
+            candidates.into_iter().find_map(|p| access::hash_equality(p, relation))
+                .map(|(outer, inner)| (vec![outer], inner))
+        });
         let mut method = hash_build.and_then(|build_left| {
             let keys = conditions.iter().filter_map(|p| {
                 let (var, id) = access::join_equality(p, relation)?;
@@ -666,8 +673,8 @@ fn join_tree<C: PlanCatalog>(
             let ty = &outer_keys[0].column_type.sql_type;
             // A disabled nested loop remains legal if neither of the other
             // methods can evaluate the bound equality.
-            let want_loop = methods.nested_loop || !ty.is_signed_integer()
-                || !(methods.hash || (methods.merge && outer_slots.len() == 1));
+            let want_loop = !widen && (methods.nested_loop || !ty.is_signed_integer()
+                || !(methods.hash || (methods.merge && outer_slots.len() == 1)));
             if let (true, [slot], Some(primary)) =
                 (want_loop && !small, outer_slots.as_slice(), inner.origin.primary_key)
             {
@@ -694,7 +701,7 @@ fn join_tree<C: PlanCatalog>(
                             keys: vec![(outer_slots[0], inner)], build_left: true,
                             widths: (slots[0].len(), inner_width),
                         });
-                    } else if methods.hash && !prefer_merge && !sort_shared
+                    } else if widen || methods.hash && !prefer_merge && !sort_shared
                         && !(work && !fixed_spool && methods.merge) {
                         method = Some(JoinMethod::Hash { outer: outer_slots, inner });
                     } else if let (true, [outer]) = (methods.merge, outer_slots.as_slice()) {

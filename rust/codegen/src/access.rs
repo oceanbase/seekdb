@@ -299,6 +299,16 @@ pub(super) fn join_keys(condition: &Predicate, inner: RelationIndex) -> Option<(
 }
 
 pub(super) fn join_equality(condition: &Predicate, inner: RelationIndex) -> Option<(Var, u64)> {
+    equality_keys(condition, inner, false)
+}
+
+// Hash keys are normalized to signed i64 on both sides. An index probe
+// would instead have to check the storage type's bounds before narrowing.
+pub(super) fn hash_equality(condition: &Predicate, inner: RelationIndex) -> Option<(Var, u64)> {
+    equality_keys(condition, inner, true)
+}
+
+fn equality_keys(condition: &Predicate, inner: RelationIndex, widen: bool) -> Option<(Var, u64)> {
     let Predicate::Compare {
         operator,
         left: Expr::Column(ColumnRef::Column(left)),
@@ -324,6 +334,8 @@ pub(super) fn join_equality(condition: &Predicate, inner: RelationIndex) -> Opti
     if outer_key.relation.0 >= inner.0
         || inner_key.relation != inner
         || (outer_key.column_type.sql_type != inner_key.column_type.sql_type
+            && !(widen && outer_key.column_type.sql_type.is_signed_integer()
+                && inner_key.column_type.sql_type.is_signed_integer())
             && !(oid_key(outer_key) && oid_key(inner_key)))
     {
         return None;

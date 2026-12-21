@@ -746,6 +746,15 @@ fn render_write(
     if verbose && !plan.output().is_empty() {
         root.detail(format!("Output: {}", plan.output().join(", ")));
     }
+    if let Some(join) = plan.join.as_ref().filter(|j| j.common.is_some() && !plan.children.is_empty()) {
+        if let Some(input) = join.inherited_delete(access, plan, &table, verbose, &mut root)? {
+            for (cte, tree) in access.common.iter().zip(definitions) {
+                root.subplan(&format!("CTE {}", ident(&cte.name)?), tree);
+            }
+            root.child(input);
+            return finish(root);
+        }
+    }
     for (cte, tree) in access.common.iter().zip(definitions) {
         root.subplan(&format!("CTE {}", ident(&cte.name)?), tree);
     }
@@ -1028,6 +1037,7 @@ pub(in crate::session) struct Join {
     value: Option<String>,
     scan: String,
     other: Option<Relation>,
+    common: Option<(usize, String, String)>,
     values: bool,
     probes: Option<Box<probes::Terms>>,
     pub(in crate::session) singleton: Option<(Vec<u8>, Vec<Predicate>)>,
@@ -1036,6 +1046,47 @@ pub(in crate::session) struct Join {
 }
 
 impl Join {
+    fn inherited_delete(
+        &self, access: &Access<'_>, plan: &WritePlan, table: &Relation, verbose: bool, root: &mut Tree,
+    ) -> Result<Option<Tree>> {
+        use executor::plan::{PhysicalNode as Node, JoinMethod, Inner};
+        let Some((slot, alias, parent)) = &self.common else { return Ok(None) };
+        let Some(source) = &plan.source else { return Ok(None) };
+        let mut node = source.root();
+        while let Node::Projection { input, .. } | Node::Filter { input, .. } = node { node = input; }
+        let Node::Join { method: JoinMethod::Hash { .. }, outer, inner: Inner::Table(id), .. } = node
+            else { return Ok(None) };
+        if id.common_slot() != Some(*slot) || !matches!(outer.as_ref(),
+            Node::Scan { table: base, .. } if base.version.oid == table.oid()) { return Ok(None); }
+        let mut append = Tree::node("Append");
+        let family = std::iter::once(Ok(table.clone()))
+            .chain(plan.children.iter().map(|member| access.resolve(member.table.stored()?)));
+        for (i, relation_table) in family.enumerate() {
+            let range = quote(format!("{parent}_{}", i + 1));
+            let label = format!("{} {range}", relation(&relation_table?, verbose));
+            root.detail(format!("Delete on {label}"));
+            let mut member = Tree::node(format!("Seq Scan on {label}"));
+            if verbose {
+                member.detail(format!("Output: {range}.{}, {range}.tableoid, {range}.ctid", self.left));
+            }
+            append.child(member);
+        }
+        let mut join = Tree::node("Hash Join");
+        let mut hash = Tree::node("Hash");
+        let mut scan = Tree::node(&self.scan);
+        if verbose {
+            join.detail(format!("Output: {alias}.*, {parent}.tableoid, {parent}.ctid"));
+            let output = format!("Output: {alias}.*, {}", self.right);
+            hash.detail(&output);
+            scan.detail(&output);
+        }
+        join.detail(format!("Hash Cond: ({parent}.{} = {})", self.left, self.right));
+        join.child(append);
+        hash.child(scan);
+        join.child(hash);
+        Ok(Some(join))
+    }
+
     pub(in crate::session) fn capture(
         access: &Access<'_>,
         resolver: Resolver<'_, '_>,
@@ -1091,6 +1142,7 @@ impl Join {
             value: None,
             scan: String::new(),
             other: None,
+            common: None,
             values: false,
             probes: probes::Terms::capture(resolver, q, on_terms),
             singleton: None,
@@ -1098,6 +1150,20 @@ impl Join {
             keep_source: insert,
         };
         if let Entry::Table(r) = source {
+            if r.id == catalog::Oid::INVALID && matches!(target.kind, WriteKind::Delete)
+                && q.relations.len() == 2 && q.filter.len() == 1
+            {
+                let slot = usize::try_from(r.version.get().checked_sub(1)?).ok()?;
+                let cte = access.common.get(slot)?;
+                let pos = usize::try_from(src.catalog_id()?.0.checked_sub(1)?).ok()?;
+                let alias = ident(source.visible_name()).ok()?;
+                let name = ident(&cte.name).ok()?;
+                join.scan = format!("CTE Scan on {name}");
+                if alias != name { join.scan.push_str(&format!(" {alias}")); }
+                join.right = format!("{alias}.{}", ident(&cte.columns.get(pos)?.name).ok()?);
+                join.common = Some((slot, alias, ident(q.relations[target_slot].visible_name()).ok()?));
+                return Some(join);
+            }
             let other = resolver.stored_relation(r).ok()?.open_for_scan().ok()?;
             join.right = fields(&other, &ident(source.visible_name()).ok()?)
                 .ok()?
