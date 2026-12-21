@@ -1523,6 +1523,7 @@ pub fn generate<'sql, C: PlanCatalog>(
     parallel: bool,
 ) -> Result<GeneratedQuery<'sql, C::Table, C::Index>, C::Error> {
     let mut result = generate_block(node, catalog, parallel, &[])?;
+    retained_group::replace_empty(&mut result.0.plan);
     if !parallel {
         partition::rewrite(&mut result.0.plan.root, catalog)?;
         parallel::collections(&mut result.0.plan.root, catalog)?;

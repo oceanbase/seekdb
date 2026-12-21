@@ -266,6 +266,7 @@ pub(super) enum Terms {
     ProjectedHash(joins::projected::Labels),
     JoinAliases(joins::aliases::Labels),
     NestedOuter(joins::nested::Labels),
+    ConstantGroup,
     EmptyJoin(joins::empty::Labels),
     MarkerJoin(joins::scope::Marker),
     DependentJoin(joins::dependent::Labels),
@@ -349,6 +350,11 @@ impl Terms {
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
+        if !verbose && q.grouping.as_ref().is_some_and(|g|
+            g.keys.is_empty() && matches!(g.sets.as_slice(), [set] if set.is_empty()))
+            && q.having.is_empty() && q.projection.iter().all(|p| !p.expression.contains_aggregate()) {
+            return Some(Self::ConstantGroup);
+        }
         if let Some(labels) = joins::empty::Labels::capture(resolver, q, verbose) {
             return Some(Self::EmptyJoin(labels));
         }
@@ -945,6 +951,8 @@ impl Terms {
             node = input
         }
         match self {
+            Self::ConstantGroup => return matches!(node, Node::OneRow)
+                .then(|| vec!["Result".into(), "  Replaces: Aggregate".into()]),
             Self::ValuesJoin(labels) => return labels.render(access, node),
             Self::LateralMembership(labels) => return labels.render(access, node),
             Self::ProbeFilter(labels) => return labels.render(access, node),

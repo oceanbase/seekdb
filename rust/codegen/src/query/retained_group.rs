@@ -60,7 +60,7 @@ fn full_scan<T, I>(node: &Node<T, I>) -> bool {
 
 // A constant projection over independent empty grouping sets emits one
 // row per set, even on an empty relation. The internal count is unused.
-fn replace_empty<T, I>(plan: &mut PhysicalPlan<T, I>) -> bool {
+pub(super) fn replace_empty<T, I>(plan: &mut PhysicalPlan<T, I>) -> bool {
     let Node::Projection {
         input,
         expressions: expr @ Projection::Expressions { items, .. },
@@ -85,7 +85,7 @@ fn replace_empty<T, I>(plan: &mut PhysicalPlan<T, I>) -> bool {
         return false;
     };
     if !keys.is_empty()
-        || sets.len() < 2
+        || sets.is_empty()
         || !sets.iter().all(|s| s.key_count == 0 && s.order.is_empty())
         || !matches!(expressions.as_slice(), [AggregateExpr::CountAll])
     {
@@ -98,8 +98,36 @@ fn replace_empty<T, I>(plan: &mut PhysicalPlan<T, I>) -> bool {
     else {
         return false;
     };
-    if !full_scan(input) {
+    // Do not discard modifying CTEs, locking scans, or an unrecognized
+    // producer. Ordinary reads cannot affect the one result per set.
+    fn read_only<T, I>(node: &Node<T, I>) -> bool {
+        match node {
+            Node::Scan { .. } | Node::OneRow => true,
+            Node::Filter { input, .. } | Node::Projection { input, .. } => read_only(input),
+            Node::Join {
+                outer,
+                inner,
+                condition,
+                ..
+            } if condition.on_probes.is_empty() && !condition.lateral => {
+                read_only(outer)
+                    && match inner {
+                        Inner::Table(_) => true,
+                        Inner::Query(plan) => read_only(&plan.root),
+                    }
+            }
+            _ => false,
+        }
+    }
+    if !read_only(input) {
         return false;
+    }
+    if sets.len() == 1 {
+        plan.root = Node::Projection {
+            input: Box::new(Node::OneRow),
+            expressions: expr.clone(),
+        };
+        return true;
     }
     let children = (0..sets.len())
         .map(|_| Node::Projection {

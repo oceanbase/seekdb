@@ -224,7 +224,7 @@ pub(super) fn suffix<'s>(
             if simple(query))
     };
     if !(2..=128).contains(&q.relations.len())
-        || q.sources.roots.len() != 1
+        || q.sources.roots.is_empty()
         || q.locks_rows()
         || q.grouping.is_some()
         || !q.having.is_empty()
@@ -246,20 +246,23 @@ pub(super) fn suffix<'s>(
     for p in &q.filter {
         p.for_each_child(|e| require(e, &mut needed));
     }
+    // Earlier comma-separated inputs cannot refer to a later range.
+    // Remove a suffix from the final tree without renumbering them.
+    let last = q.sources.roots.len() - 1;
     while let Some(Source::Join {
         kind: JoinKind::Left,
         left,
         right,
         conditions,
         ..
-    }) = q.sources.single_root()
+    }) = q.sources.get(q.sources.roots[last])
     {
         let mut end = q.relations.len();
-        let mut removed = vec![q.sources.roots[0]];
+        let mut removed = vec![q.sources.roots[last]];
         if !unique(resolver, q, *right, conditions, &mut removed, &mut end)? || needed > end {
             break;
         }
-        q.sources.roots[0] = *left;
+        q.sources.roots[last] = *left;
         q.sources.nodes.retain(|(id, _)| !removed.contains(id));
         for entry in q.relations.drain(end..) {
             match entry {
