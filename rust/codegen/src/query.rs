@@ -3178,6 +3178,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             bind_lock(&mut spec, target, &origins, &slots)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let mut plan = lower::project_query(spec, lowering, root, limit)?;
+            if unlocked && parents.is_empty() && methods.merge && !methods.nested_loop && !methods.hash {
+                merge_group::count_runs(catalog, &mut plan.plan.root, &slots)?;
+            }
             dimensions::nullable::apply(&mut plan.plan.root,&slots,&lateral_columns);
             if unlocked {
                 if parents.is_empty() && methods.nested_loop && !methods.hash && !methods.merge {

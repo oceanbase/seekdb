@@ -235,9 +235,12 @@ impl FunctionManager {
             FunctionRegistry::final_function(definition.final_function)?
         };
         let step = FunctionRegistry::transition(definition.transition)?;
-        let program = if state == Oid::INTERNAL && definition.transition != procedure::INTERVAL_AVG_ACCUM {
-            // Only the validated numeric and integer INTERNAL pairs above
-            // have a transferable exact state.
+        let program = if state == Oid::INTERNAL && definition.transition != procedure::INTERVAL_AVG_ACCUM
+            || definition.transition == procedure::INT8INC && initial == Some(0)
+                && definition.final_function == Oid::INVALID
+        {
+            // The validated exact accumulators and zero-seeded row counts
+            // combine by adding their intermediate totals.
             Program::Exact(step, finalize)
         } else {
             Program::Unary(step, finalize)

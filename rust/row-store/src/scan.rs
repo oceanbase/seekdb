@@ -275,6 +275,16 @@ pub fn tuple_range<R: RowRead>(
     scan_prefixes(read, lower, upper, true)
 }
 
+/// Stream all visible entries in descending physical key order.
+pub fn index_backward<R: RowRead>(read: &R) -> Result<R::Rows, Error> {
+    read.scan(ScanRange {
+        lower: Unbounded,
+        upper: Unbounded,
+        reverse: true,
+        limit: usize::MAX,
+    }).map_err(Error::Engine)
+}
+
 /// Stop before all entries whose leading components match the upper bound.
 pub fn tuple_before<R: RowRead>(read: &R, upper: &[ScalarValue]) -> Result<R::Rows, Error> {
     scan_prefixes(read, None, Some(upper), false)

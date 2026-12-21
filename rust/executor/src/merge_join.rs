@@ -76,7 +76,7 @@ fn extract(row: &[ScalarValue], keys: &JoinMethod, left: bool) -> Result<Option<
         }
         return Ok(None);
     }
-    let (JoinMethod::Merge { keys } | JoinMethod::MergeFromRight {keys} | JoinMethod::OrderedFull {keys,..}) = keys else {
+    let (JoinMethod::Merge { keys } | JoinMethod::MergeDescending { keys } | JoinMethod::MergeFromRight {keys} | JoinMethod::OrderedFull {keys,..}) = keys else {
         return Err(Error::InvalidRow);
     };
     let read = |(a, b): &Slots| field(if left { a } else { b });
@@ -229,9 +229,14 @@ where
         reserved.grow(lhs.len())?;
         return preserve_right(&rhs,&lhs,null_width,JoinOutput::PreserveLeft{null_width:width},Some(descending),control,run,accept);
     }
+    let descending = matches!(keys, JoinMethod::MergeDescending { .. });
     for rows in [&mut lhs, &mut rhs] {
         // A covering path can already supply the merge key in order.
-        if !rows.is_sorted_by(|a,b| (a.0.is_none(), &a.0) <= (b.0.is_none(), &b.0)) {
+        if descending {
+            if !rows.is_sorted_by(|a,b| (a.0.is_none(), &a.0) >= (b.0.is_none(), &b.0)) {
+                rows.sort_unstable_by(|a, b| (b.0.is_none(), &b.0, a.1).cmp(&(a.0.is_none(), &a.0, b.1)));
+            }
+        } else if !rows.is_sorted_by(|a,b| (a.0.is_none(), &a.0) <= (b.0.is_none(), &b.0)) {
             rows.sort_unstable_by(|a, b| (a.0.is_none(), &a.0, a.1).cmp(&(b.0.is_none(), &b.0, b.1)));
         }
         control.check()?;
@@ -267,7 +272,11 @@ where
             if let Some(value) = &key {
                 if previous != key {
                     while group.end < rhs.len()
-                        && rhs[group.end].0.as_ref().is_some_and(|k| k < value)
+                        && match &rhs[group.end].0 {
+                            None => descending,
+                            Some(k) if descending => k > value,
+                            Some(k) => k < value,
+                        }
                     {
                         group.end += 1;
                     }

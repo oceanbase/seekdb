@@ -577,7 +577,7 @@ fn describe_node<'a, T, I>(
                 JoinMethod::HashRightSemi { .. } => ("Hash Right Semi Join",false),
                 JoinMethod::MergeRightAnti { .. } => ("Merge Right Anti Join", false),
                 JoinMethod::ConstantFull { .. } => ("Merge Full Join", false),
-                JoinMethod::Merge { .. } | JoinMethod::RecordMerge { .. } | JoinMethod::MergeUsing { .. } | JoinMethod::MergeFromRight { .. } | JoinMethod::OrderedFull { .. } => ("Merge Join", false),
+                JoinMethod::Merge { .. } | JoinMethod::RecordMerge { .. } | JoinMethod::MergeUsing { .. } | JoinMethod::MergeFromRight { .. } | JoinMethod::MergeDescending { .. } | JoinMethod::OrderedFull { .. } => ("Merge Join", false),
             };
             writeln!(description, "{label}")?;
             describe_node(description, outer, indent + 2, table_name, index_name)?;

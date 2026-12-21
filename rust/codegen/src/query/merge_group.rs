@@ -330,3 +330,200 @@ pub(super) fn partial<C: PlanCatalog>(
     }
     Ok(None)
 }
+
+/// For a row count grouped entirely on the left, a matching key on
+/// the right contributes its multiplicity to every left tuple. Transfer
+/// that state across the join instead of expanding every matching pair.
+pub(super) fn count_runs<C: PlanCatalog>(
+    catalog: &C,
+    root: &mut Node<C::Table, C::Index>,
+    slots: &[Vec<u64>],
+) -> Result<(), C::Error> {
+    use executor::plan::{AggregateExpr as Agg, JoinOutput, Projection, ProjectionItem};
+    let Node::Aggregate {
+        hashed: false,
+        keys,
+        input,
+        input_layout,
+        expressions,
+        sets,
+    } = root
+    else {
+        return Ok(());
+    };
+    let Some((Agg::Call(count), groups)) = expressions.split_last_mut() else {
+        return Ok(());
+    };
+    if !sets.is_empty()
+        || keys.len() < 2
+        || groups.len() != keys.len()
+        || groups
+            .iter()
+            .enumerate()
+            .any(|(i, g)| !matches!(g,Agg::GroupKey(s) if s.0==i))
+        || !keys[0].descending
+        || !keys[0].nulls_first
+        || keys[0].slot.0 != 0
+        || keys[0].comparison != Default::default()
+        || !catalog.index_scans_enabled()
+    {
+        return Ok(());
+    }
+    let Node::Sort {
+        input,
+        keys: order,
+        input_layout: sort_layout,
+        presorted: prefix,
+        ..
+    } = &mut **input
+    else {
+        return Ok(());
+    };
+    if order.len() != keys.len()
+        || !order[0].descending
+        || !order[0].nulls_first
+        || order[0].slot.0 != 0
+        || order[0].comparison != Default::default()
+    {
+        return Ok(());
+    }
+    let Node::Projection {
+        input,
+        expressions:
+            Projection::Expressions {
+                items,
+                memo_slots: 0,
+            },
+    } = &mut **input
+    else {
+        return Ok(());
+    };
+    let Node::Join {
+        outer,
+        inner: Inner::Query(rhs),
+        condition,
+        method,
+    } = &mut **input
+    else {
+        return Ok(());
+    };
+    let JoinMethod::Merge { keys: pairs } = method else {
+        return Ok(());
+    };
+    let ([(a, b)], [left, right]) = (pairs.as_slice(), slots) else {
+        return Ok(());
+    };
+    let (a, b) = (*a, *b);
+    if !matches!(condition.output, JoinOutput::Matches)
+        || condition.lateral
+        || condition.parent_width != 0
+        || !condition.on_probes.is_empty()
+        || condition.left_nulls.is_some()
+        || condition.predicates.len() > 1
+        || items.len() != keys.len()
+        || !matches!(items.first(),Some(ProjectionItem::Forward(s)) if *s==a)
+        || items
+            .iter()
+            .any(|item| !matches!(item,ProjectionItem::Forward(s) if s.0<left.len()))
+    {
+        return Ok(());
+    }
+    let Node::Sort {
+        input: driver,
+        keys: driver_order,
+        input_layout: driver_layout,
+        ..
+    } = &mut **outer
+    else {
+        return Ok(());
+    };
+    let Node::Sort {
+        input: lookup,
+        keys: probe_order,
+        ..
+    } = &mut rhs.root
+    else {
+        return Ok(());
+    };
+    let Node::Scan { table, access } = &mut **lookup else {
+        return Ok(());
+    };
+    if !matches!(**driver, Node::Scan { .. })
+        || !matches!(driver_order.as_slice(),[k] if k.slot==a)
+        || !matches!(probe_order.as_slice(),[k] if k.slot==b)
+    {
+        return Ok(());
+    }
+    let (Some(id), Some(col)) = (right.get(b.0), rhs.output.column(b.0)) else {
+        return Ok(());
+    };
+    if !col.sql_type.is_signed_integer() {
+        return Ok(());
+    }
+    let Some(path) = catalog.distinct_index(table, &[*id], &[*id])? else {
+        return Ok(());
+    };
+    if path.fetch_heap || path.positions != [0] {
+        return Ok(());
+    }
+    let Some((partial, combine)) = count.row_count_calls(InputSlot(items.len())) else {
+        return Ok(());
+    };
+    let Some(predicates) = condition
+        .predicates
+        .iter()
+        .map(|p| {
+            super::lateral_join::remap(p, &|s| {
+                if s < left.len() {
+                    Some(2 + s)
+                } else {
+                    (s == left.len() + b.0).then_some(0)
+                }
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(());
+    };
+
+    // The new merge input emits (key, count state). Shift the original
+    // driver slots past these two fields and carry the state through sort.
+    *access = ScanAccess::Secondary {
+        index: path.storage,
+        key: IndexSearch::Tuple(TupleSearch {
+            heap: Some(HeapFetch::CoveredBackward),
+            bound: vec![],
+            comparison: Comparison::Eq,
+            bitmap: false,
+        }),
+    };
+    let key = SortKey { slot: b, ..keys[0] };
+    driver_order[0] = SortKey { slot: a, ..key };
+    let local = Node::Aggregate {
+        input: std::mem::replace(lookup, Box::new(Node::OneRow)),
+        input_layout: rhs.output.clone().into(),
+        hashed: false,
+        keys: vec![key],
+        sets: vec![],
+        expressions: vec![Agg::GroupKey(b), Agg::Call(partial)],
+    };
+    rhs.output = (**driver_layout).clone();
+    rhs.root = std::mem::replace(&mut **outer, local);
+    *method = JoinMethod::MergeDescending {
+        keys: vec![(InputSlot(0), a)],
+    };
+    condition.predicates = predicates;
+    for item in items.iter_mut() {
+        if let ProjectionItem::Forward(s) = item {
+            s.0 += 2;
+        }
+    }
+    items.push(ProjectionItem::Forward(InputSlot(1)));
+    let mut columns = input_layout.columns().to_vec();
+    columns.push(ColumnDesc::new(Oid::BYTEA.sql_type(), false));
+    *input_layout = RowLayout::new(columns).into();
+    *sort_layout = input_layout.clone();
+    *prefix = 1;
+    *count = combine;
+    Ok(())
+}

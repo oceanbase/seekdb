@@ -448,7 +448,7 @@ impl<'tx> IndexReader for Access<'tx> {
             layout.column(layout.len() - 1).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::XID)
         });
         let key_only = matches!(key.heap, Some(executor::plan::HeapFetch::Member { covered: true, .. }
-            | executor::plan::HeapFetch::CoveredPrefix));
+            | executor::plan::HeapFetch::CoveredPrefix | executor::plan::HeapFetch::CoveredBackward));
         let finish = move |mut values: Vec<ScalarValue>, writer: Option<u32>| -> error::Result<_> {
             // A covering probe requests no system columns. Keep BindOuter's
             // slot offsets without looking up a heap writer for unused slots.
@@ -591,6 +591,9 @@ impl<'tx> IndexReader for Access<'tx> {
             return Ok(Box::new(std::iter::from_fn(move || next().transpose())));
         }
         let rows = match encoding {
+            IndexEncoding::Tuple | IndexEncoding::Signed if key.bound.is_empty() && !key.bitmap
+                && matches!(key.heap, Some(executor::plan::HeapFetch::CoveredBackward)) =>
+                row_store::index_backward(index)?,
             IndexEncoding::NamePrefix if matches!(key.heap, Some(executor::plan::HeapFetch::NamePrefix(_))) =>
                 row_store::name_range(index, &key.bound)?,
             IndexEncoding::Signed if signed_range => {

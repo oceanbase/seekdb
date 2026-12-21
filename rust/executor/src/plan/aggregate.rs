@@ -44,6 +44,13 @@ impl AggregateCall {
         Some(self.split(state, self.function.split_moments(self.second.is_some())?))
     }
 
+    /// Only an argument-free count can be moved across a join without
+    /// evaluating an expression on the matching pair.
+    pub fn row_count_calls(&self, state: InputSlot) -> Option<(Self, Self)> {
+        if self.input.is_some() { return None; }
+        self.parallel_calls(state)
+    }
+
     pub fn parallel_calls(&self, state: InputSlot) -> Option<(Self, Self)> {
         Some(self.split(state, self.function.split_exact()?))
     }

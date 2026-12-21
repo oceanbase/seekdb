@@ -91,7 +91,8 @@ impl Labels {
             || (!q.filter.is_empty()
                 && (q.filter.len() != 1 || q.relations.len() != 1 || !q.having.is_empty() && !filtered_group))
             || q.having.len() > 1
-            || (q.relations.len() > 1 && (!q.having.is_empty() || !q.order.is_empty()))
+            || (q.relations.len() > 1 && (!q.having.is_empty()
+                || !q.order.is_empty() && !q.order[0].descending))
             || q.options.distinct
             || q.relations.is_empty()
             || q.relations.len() > 2
@@ -451,6 +452,110 @@ impl Labels {
         };
         while let Node::Projection { input, .. } = source {
             source = input;
+        }
+        if let Node::Join {
+            outer,
+            inner: Inner::Query(rhs),
+            method: plan::JoinMethod::MergeDescending { .. },
+            ..
+        } = source
+        {
+            use super::joins::child;
+            let Node::Aggregate { expressions, .. } = node else {
+                return None;
+            };
+            let Node::Aggregate {
+                hashed: false,
+                input: scan,
+                expressions: local,
+                keys: partial_keys,
+                ..
+            } = &**outer
+            else {
+                return None;
+            };
+            if !matches!(expressions.last(), Some(plan::AggregateExpr::Call(c)) if c.is_combine())
+                || !matches!(local.last(),Some(plan::AggregateExpr::Call(c)) if c.is_partial())
+                || partial_keys.len() != 1
+            {
+                return None;
+            }
+            let [[left, right]] = self.conditions.as_slice() else {
+                return None;
+            };
+            let (order, prefix) = sort?;
+            let groups = keys
+                .iter()
+                .map(|k| self.keys.get(k.slot.0).map(|t| t.1.clone()))
+                .collect::<Option<Vec<_>>>()?;
+            let targets = self.keys.iter().map(|t| t.1.clone()).collect::<Vec<_>>();
+            let Node::Sort {
+                input: driver,
+                keys: order_left,
+                ..
+            } = &rhs.root
+            else {
+                return None;
+            };
+            let [driver_key] = order_left.as_slice() else {
+                return None;
+            };
+            let mut partial = vec![
+                "Partial GroupAggregate".into(),
+                format!("  Group Key: {right}"),
+            ];
+            child(
+                &mut partial,
+                vec![self.ranges[1].path(access, scan, false)?],
+            );
+            let mut sorted = vec![
+                "Sort".into(),
+                format!(
+                    "  Sort Key: {}",
+                    super::ordered::Labels::keys(
+                        std::slice::from_ref(left),
+                        &[plan::SortKey {
+                            slot: scalar::InputSlot(0),
+                            ..*driver_key
+                        }]
+                    )?
+                ),
+            ];
+            child(
+                &mut sorted,
+                vec![self.ranges[0].path(access, driver, false)?],
+            );
+            let mut merge = vec![
+                "Merge Join".into(),
+                format!("  Merge Cond: ({right} = {left})"),
+            ];
+            child(&mut merge, partial);
+            child(&mut merge, sorted);
+            let mut finish = vec![
+                if prefix == 0 {
+                    "Sort"
+                } else {
+                    "Incremental Sort"
+                }
+                .into(),
+                format!(
+                    "  Sort Key: {}",
+                    super::ordered::Labels::keys(&targets, order)?
+                ),
+            ];
+            if prefix != 0 {
+                finish.push(format!(
+                    "  Presorted Key: {}",
+                    groups.get(..prefix)?.join(", ")
+                ));
+            }
+            child(&mut finish, merge);
+            let mut lines = vec![
+                "Finalize GroupAggregate".into(),
+                format!("  Group Key: {}", groups.join(", ")),
+            ];
+            child(&mut lines, finish);
+            return Some(lines);
         }
         let Node::Join {
             outer,

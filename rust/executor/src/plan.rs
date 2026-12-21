@@ -55,6 +55,8 @@ pub enum HeapFetch {
     BitmapPoints,
     /// Read the matching tuple prefix from a covering index.
     CoveredPrefix,
+    /// Read every tuple from a covering index in reverse key order.
+    CoveredBackward,
     /// The search key contains an exact name or a half-open name range.
     /// Keep the complete regular expression as a filter.
     NamePrefix(usize),
@@ -340,6 +342,8 @@ pub enum JoinMethod {
     RecordHash { outer: RecordKey, inner: RecordKey },
     HashPairs { keys: Vec<(InputSlot, InputSlot)>, build_left: bool, widths: (usize, usize) },
     Merge { keys: Vec<(InputSlot, InputSlot)> },
+    /// Merge on descending keys with NULLs first on both inputs.
+    MergeDescending { keys: Vec<(InputSlot, InputSlot)> },
     /// Keyless full merge. The inputs form one group, or two disjoint groups.
     ConstantFull { matches: bool },
     /// Integer fields sort independently, with member nulls ordered last.
