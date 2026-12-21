@@ -1,0 +1,15 @@
+QUERY PLAN
+Nested Loop
+  Join Filter: (l.label = CASE f.flag WHEN 0 THEN 'red'::text ELSE NULL::text END)
+  ->  Nested Loop
+        ->  Seq Scan on pick p
+        ->  Index Scan using facts_k on facts f
+              Index Cond: (k = p.id)
+              Filter: (word !~* CASE flag WHEN 0 THEN 'red'::text ELSE NULL::text END)
+  ->  Materialize
+        ->  Seq Scan on labels l
+label
+red
+red
+label
+blue

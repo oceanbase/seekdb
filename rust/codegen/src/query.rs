@@ -733,6 +733,15 @@ fn join_tree<C: PlanCatalog>(
             LogicalPlan::Scan { table, .. } if preserve_left && left_nulls.is_none() => catalog.estimated_rows(table)?,
             _ => None,
         };
+        let buffer_scan = binary && !first_row && parents.is_empty()
+            && kind == query::JoinKind::Inner && !lateral && on_probes.is_empty()
+            && matches!(&root, PhysicalNode::Projection { input, .. }
+                if matches!(input.as_ref(), PhysicalNode::IndexNestedLoopJoin(_)))
+            && match &right {
+                LogicalPlan::Scan { table, lock: None, .. } if table.sampling.is_none() =>
+                    catalog.estimated_rows(table)?.is_some_and(|rows| rows <= 16.0),
+                _ => false,
+            };
         // A simple immutable projection can share the same scan buffer
         // as a base table. Keep volatile and parameterized inputs local.
         let projected_scan = matches!(&right, LogicalPlan::Inline {input,lateral:false,..}
@@ -1260,7 +1269,11 @@ fn join_tree<C: PlanCatalog>(
                 && right.sql_type().is_some_and(|t| t.is_signed_integer())
                 && matches!(access::key_comparison(*operator), Some(query::Comparison::Lt
                     | query::Comparison::Gt | query::Comparison::Le | query::Comparison::Ge)));
-        let reusable = (rescan || covered_driver) && !lateral && left_nulls.is_none() && !anti && !first_row
+        // Reopening a small table for every result of a projected
+        // index join costs more than buffering it once.
+        let buffer_scan = buffer_scan && method.is_none() && probe.is_none()
+            && index_probe.is_none() && matches!(inner.source, Inner::Table(_));
+        let reusable = buffer_scan || (rescan || covered_driver) && !lateral && left_nulls.is_none() && !anti && !first_row
             && method.is_none() && probe.is_none() && index_probe.is_none() && parents.is_empty()
             && (range_rescan || joined_input || repeat_append || (repeated || projected_join
                 || unconditional_left && (projected_scan || matches!(inner.source, Inner::Table(_)))) && (conditions.is_empty() || matches!(conditions.as_slice(),

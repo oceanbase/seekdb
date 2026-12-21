@@ -175,7 +175,7 @@ fn unique(
                     let a = &v.column_type.sql_type;
                     let b = other.sql_type()?;
                     let same_text = a.oid() == sql_types::Oid::TEXT
-                        && b.oid() == a.oid()
+                        && matches!(b.oid(), sql_types::Oid::TEXT | sql_types::Oid::NAME)
                         && a.collation() == b.collation()
                         && comparison_type
                             .collation()
@@ -237,6 +237,7 @@ pub(super) fn suffix<'s>(
     }
     forward_alias(resolver, q, discarded)?;
     fold_constant_range(q);
+    drive_filtered_join(resolver,q)?;
     let plain = |e: &RangeTableEntry<'_>| {
         plain_table(e)
             || matches!(e,
@@ -759,4 +760,112 @@ fn exchange_ranges(q: &mut Query<'_>, i: usize, join: usize, new_kind: JoinKind)
             }
         }
     }
+}
+
+// A strict filter on a projected join discards its synthetic null row.
+// Drive the join from the smaller base scan and evaluate the restriction
+// once per matching tuple, before pairing it with the outer table.
+fn drive_filtered_join(r: catalog::Resolver<'_, '_>, q: &mut Query<'_>) -> error::Result<()> {
+    fn pair(q: &Query<'_>, kind: JoinKind) -> Option<(usize, SourceId)> {
+        if q.relations.len() != 2
+            || !can_exchange(q)
+            || q.options.distinct
+            || q.locks_rows()
+            || q.set.is_some()
+            || q.grouping.is_some()
+            || !q.order.is_empty()
+            || !q.having.is_empty()
+            || !q.subqueries.is_empty()
+            || !q.common_tables.is_empty()
+            || !q.named_window_columns.is_empty()
+            || q.projection
+                .iter()
+                .any(|p| !p.expression.is_immutable() || p.expression.contains_set_returning_call())
+        {
+            return None;
+        }
+        let id = q.sources.root_id()?;
+        let Source::Join {
+            kind: k,
+            left,
+            right,
+            conditions,
+            ..
+        } = q.sources.get(id)?
+        else {
+            return None;
+        };
+        if *k != kind
+            || !matches!(q.sources.get(*left),Some(Source::Table(i)) if i.0==0)
+            || !matches!(q.sources.get(*right),Some(Source::Table(i)) if i.0==1)
+            || !conditions.iter().all(Predicate::is_immutable)
+        {
+            return None;
+        }
+        Some((q.sources.nodes.iter().position(|(i, _)| *i == id)?, *right))
+    }
+    let [RangeTableEntry::Table(_), RangeTableEntry::Derived {
+        query: sub,
+        lateral: false,
+        snapshot: None,
+        joined: false,
+        hybrid_search: false,
+        ..
+    }] = q.relations.as_slice()
+    else {
+        return Ok(());
+    };
+    let [p] = q.filter.as_slice() else {
+        return Ok(());
+    };
+    let Some((top, right)) = pair(q, JoinKind::Left) else {
+        return Ok(());
+    };
+    let Some((child, _)) = pair(sub, JoinKind::Inner) else {
+        return Ok(());
+    };
+    if !plain_table(&q.relations[0])
+        || !sub.relations.iter().all(plain_table)
+        || !sub.filter.is_empty()
+        || !p.is_immutable()
+        || !super::full::rejects_nulls(q, right, p)
+    {
+        return Ok(());
+    }
+    let [RangeTableEntry::Table(a), RangeTableEntry::Table(b)] = sub.relations.as_slice() else {
+        return Ok(());
+    };
+    let (Some(large), Some(small)) = (r.estimated_rows(a.id)?, r.estimated_rows(b.id)?) else {
+        return Ok(());
+    };
+    if large <= 16.0 || large <= small * 4.0 {
+        return Ok(());
+    }
+    let mut filter = p.clone();
+    let mut local = true;
+    filter.substitute_columns(&mut |v, level| {
+        if let (0, 1, ColumnIdentity::Output(i)) = (level, v.relation.0, v.identity) {
+            if let Some(item) = sub.projection.get(i.0) {
+                return Some(item.expression.clone());
+            }
+        }
+        local = false;
+        None
+    });
+    if !local {
+        return Ok(());
+    }
+    let RangeTableEntry::Derived { query: sub, .. } = &mut q.relations[1] else {
+        unreachable!()
+    };
+    // This is an inner join. Attach the condition to the lookup so
+    // rejected rows never enter its projection.
+    let Source::Join { conditions, .. } = &mut sub.sources.nodes[child].1 else {
+        unreachable!()
+    };
+    conditions.push(filter);
+    exchange_ranges(sub, 0, child, JoinKind::Inner);
+    q.filter.clear();
+    exchange_ranges(q, 0, top, JoinKind::Inner);
+    Ok(())
 }

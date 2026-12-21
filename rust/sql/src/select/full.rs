@@ -128,6 +128,16 @@ fn reducible(q: &Query<'_>, mut id: SourceId, a: &Input, b: &Input) -> bool {
     false
 }
 
+pub(super) fn rejects_nulls(q: &Query<'_>, id: SourceId, filter: &Predicate) -> bool {
+    let input = Input::collect(&q.sources, id);
+    match filter {
+        Predicate::Compare { operator: query::ComparisonOperator::Catalog(proc), left, right, .. } =>
+            proc.null_behavior.is_strict() && (input.null_extended(left) || input.null_extended(right)),
+        Predicate::Compare { operator: query::ComparisonOperator::Native(query::Comparison::NullSafeEq), .. } => false,
+        _ => input.rejected_by(filter),
+    }
+}
+
 pub(super) fn validate(q: &Query<'_>) -> error::Result<()> {
     for (id, source) in &q.sources.nodes {
         let Source::Join {
