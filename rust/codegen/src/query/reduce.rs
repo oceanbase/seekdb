@@ -762,3 +762,57 @@ pub(super) fn discard_empty_join<T, I>(root: &mut executor::plan::PhysicalNode<T
         }
     }
 }
+
+/// A contradiction empties an inner join. A left join propagates that
+/// proof only from its preserved input. Keep the proof local to scans
+/// and joins, without crossing aggregates, subqueries, or row locks.
+pub(super) fn impossible_branch(node: &LogicalPlan<'_>) -> bool {
+    fn equality(p: &Predicate) -> Option<(&Expr, i64)> {
+        let Predicate::Compare { operator, left, right, .. } = p else {
+            return None;
+        };
+        if access::key_comparison(*operator) != Some(query::Comparison::Eq) {
+            return None;
+        }
+        let (expr, value) = match (left, right) {
+            (e, Expr::SignedInteger { value, .. }) | (Expr::SignedInteger { value, .. }, e) => (e, *value),
+            _ => return None,
+        };
+        expr.sql_type()?.is_signed_integer().then_some((expr, value))
+    }
+
+    fn contradiction(tests: &[Predicate]) -> bool {
+        if tests.iter().any(|p| matches!(p, Predicate::Truth(Expr::Boolean(false)))) {
+            return true;
+        }
+        // Bound the pair comparison work for long conjunctions.
+        let mut equalities = Vec::new();
+        for (expr, value) in tests.iter().filter_map(equality).take(64) {
+            if equalities.iter().any(|&(prev, n)| n != value && prev == expr) {
+                return true;
+            }
+            equalities.push((expr, value));
+        }
+        false
+    }
+
+    fn empty(node: &LogicalPlan<'_>) -> Option<bool> {
+        match node {
+            LogicalPlan::Scan {lock:None,..} => Some(false),
+            LogicalPlan::Join {left,right,kind,conditions,on_probes,lock:None}
+                if on_probes.is_empty() && conditions.iter().all(Predicate::is_immutable) => {
+                let a=empty(left)?;
+                let b=empty(right)?;
+                match kind {
+                    JoinKind::Inner => Some(a || b || contradiction(conditions)),
+                    JoinKind::Left => Some(a),
+                    JoinKind::Right => Some(b),
+                    JoinKind::Full => Some(a && b),
+                    _ => None,
+                }
+            }
+            _=>None,
+        }
+    }
+    empty(node) == Some(true)
+}

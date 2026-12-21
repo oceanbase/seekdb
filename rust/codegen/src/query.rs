@@ -744,6 +744,7 @@ fn join_tree<C: PlanCatalog>(
         let mut subtree = None;
         let mut inner = if matches!(right, LogicalPlan::Join { .. }) {
             let mut columns = Vec::new();
+            let impossible = reduce::impossible_branch(&right);
             let mut right_filters = if kind == query::JoinKind::Left && parents.is_empty()
                 && on_probes.is_empty() && catalog.join_methods().hash && reduce::unused_extension(&right, &conditions) {
                 std::mem::take(&mut conditions)
@@ -752,6 +753,16 @@ fn join_tree<C: PlanCatalog>(
                 right, parents, &mut right_filters, catalog, parameters, &slots, Some(&mut columns), false, false, None, None, None,
             )?;
             if !right_filters.is_empty() { return Err(Unsupported.into()); }
+            // Bind first to keep the original null-extension widths, range
+            // slots, and table-handle consumption even when no row can pass.
+            let root = if impossible {
+                PhysicalNode::Filter {
+                    input: Box::new(PhysicalNode::OneRow),
+                    predicates: vec![scalar::PhysicalExpr::constant(
+                        scalar::ScalarValue::boolean(false), sql_types::Oid::BOOL.sql_type(),
+                    )],
+                }
+            } else { root };
             subtree = Some((child_slots, child_origins));
             Input {
                 columns: Vec::new(),

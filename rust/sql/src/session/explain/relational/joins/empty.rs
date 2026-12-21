@@ -112,6 +112,20 @@ impl Labels {
         Some(Self { names, output })
     }
 
+    pub(super) fn branch(tree: &Tree, node: &Node) -> Option<Vec<String>> {
+        let mut ranges = Vec::new();
+        points::ranges(tree, &mut ranges)?;
+        let names = ranges
+            .into_iter()
+            .map(|range| super::super::quote(range.alias.clone()))
+            .collect();
+        Self {
+            names,
+            output: None,
+        }
+        .render(node)
+    }
+
     pub(in super::super) fn render(self, node: &Node) -> Option<Vec<String>> {
         let Node::Filter { input, predicates } = node else {
             return None;

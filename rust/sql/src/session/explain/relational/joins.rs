@@ -448,6 +448,9 @@ impl Tree {
             return labels.render(access, n);
         }
         if let Node::Filter { input, predicates } = n {
+            if matches!(self, Self::Join { .. }) && matches!(**input, Node::OneRow) {
+                return empty::Labels::branch(&self, n);
+            }
             if !matches!(self, Self::Append { .. }) {
                 if filters.is_empty() || filters.len() != predicates.len() {
                     return None;

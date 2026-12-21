@@ -18,7 +18,7 @@ use super::super::quote;
 use super::{child, ordered, Access, Inner, JoinMethod, JoinOutput, Node, Range, Tree};
 use executor::plan::{HeapFetch, IndexSearch, ScanAccess};
 
-fn ranges<'a>(tree: &'a Tree, out: &mut Vec<&'a Range>) -> Option<()> {
+pub(super) fn ranges<'a>(tree: &'a Tree, out: &mut Vec<&'a Range>) -> Option<()> {
     match tree {
         Tree::Scan(range) => out.push(range),
         Tree::Join { left, right, .. } => {
