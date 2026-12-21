@@ -916,7 +916,7 @@ impl Tree {
     }
 }
 
-fn conjunction(terms: &[String]) -> String {
+pub(super) fn conjunction(terms: &[String]) -> String {
     if terms.len() == 1 {
         terms[0].clone()
     } else {

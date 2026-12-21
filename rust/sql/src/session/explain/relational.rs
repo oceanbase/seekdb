@@ -821,11 +821,9 @@ impl Terms {
                     }
                     _ => (Range::new(r)?, None),
                 };
-                let condition = conditions
-                    .iter()
-                    .map(predicate)
-                    .collect::<Option<Vec<_>>>()?
-                    .join(" AND ");
+                let condition = joins::conjunction(
+                    &conditions.iter().map(predicate).collect::<Option<Vec<_>>>()?,
+                );
                 let filters = q
                     .filter
                     .iter()

@@ -1557,9 +1557,16 @@ fn join_tree<C: PlanCatalog>(
             && !first_row && !lateral && parents.is_empty() && on_probes.is_empty()
             && method.is_none() && probe.is_none() && index_probe.is_none()
             && matches!(inner.source, Inner::Table(_)) && small;
+        // When only a loop is available, compound ON conditions must
+        // be rechecked for each preserved row. Reuse the unfiltered
+        // inner scan instead of opening it for each comparison.
+        let compound_loop = binary && kind == query::JoinKind::Left && early.is_empty()
+            && !methods.hash && !methods.merge && methods.nested_loop && on_probes.is_empty()
+            && matches!(inner.source, Inner::Table(_)) && conditions.len() > 1
+            && right_rows.is_some_and(|rows| rows > 1.0);
         let reusable = filtered_left || buffer_scan || (rescan || covered_driver) && !lateral && left_nulls.is_none() && !anti && !first_row
             && method.is_none() && probe.is_none() && index_probe.is_none() && parents.is_empty()
-            && (range_rescan || joined_input || repeat_append || (repeated || projected_join
+            && (compound_loop || range_rescan || joined_input || repeat_append || (repeated || projected_join
                 || unconditional_left && (projected_scan || matches!(inner.source, Inner::Table(_)))) && (conditions.is_empty() || matches!(conditions.as_slice(),
                 [query::Predicate::Truth(query::Expr::Boolean(true))])));
         let local = rescan && repeated && small && method.is_none() && on_probes.is_empty() && !lateral

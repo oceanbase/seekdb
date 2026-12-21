@@ -449,7 +449,9 @@ pub(super) fn empty_filter(q: &Query<'_>) -> bool {
     let bounded = matches!(q.relations.as_slice(),[RangeTableEntry::Derived {
         query:child, lateral:false, snapshot:None, hybrid_search:false, ..
     }] if child.limit.is_some() && child.common_tables.is_empty());
-    (bounded || q.filter.len() >= 2 && !q.relations.is_empty() && q.relations.iter().all(plain_table))
+    let false_join = q.relations.len() >= 2 && q.filter.iter()
+        .any(|p| matches!(p, Predicate::Truth(Expr::Boolean(false))));
+    (bounded || false_join || q.filter.len() >= 2 && !q.relations.is_empty() && q.relations.iter().all(plain_table))
         && q.grouping.is_none()
         && q.having.is_empty()
         && !q.locks_rows()

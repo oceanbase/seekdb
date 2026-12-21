@@ -333,6 +333,7 @@ pub(super) fn merge<'s>(
         }
         return Ok(());
     }
+    reduce_inner_branch(r, q, discarded)?;
     let count = q.relations.len() + q.subqueries.len();
     if !(2..=16).contains(&count) || !simple(q) {
         return Ok(());
@@ -705,4 +706,105 @@ fn expand(q: &Query<'_>, mut tests: Vec<Predicate>) -> Option<(Vec<Predicate>, V
     }
     restrictions.extend(tests);
     valid.then_some((restrictions, targets))
+}
+
+/// An inner pair on the optional side can be reduced locally. No
+/// restriction may escape to the parent, since that would reject a row
+/// produced by null-extension. Require an unconditional identity proof.
+fn reduce_inner_branch<'s>(
+    r: catalog::Resolver<'_, '_>,
+    q: &mut Query<'s>,
+    discarded: &mut Vec<RelationRef<'s>>,
+) -> error::Result<()> {
+    if q.relations.len()<3 || q.limit.is_some() || q.options.distinct || !q.relations.iter().all(|e|base(e).is_some())
+        || q.locks_rows() || !q.subqueries.is_empty() || q.grouping.is_some() || !q.having.is_empty()
+        || !q.named_window_columns.is_empty() || !q.order.is_empty() || !q.common_tables.is_empty()
+        || !q.projection.iter().all(|p|safe(&p.expression)) || q.filter.iter().any(|p|p.any_child(|e|!safe(e)))
+        || q.sources.nodes.iter().any(|(_,s)|matches!(s,Source::Join{keys,using_alias,conditions,..}
+            if !keys.is_empty() || using_alias.is_some() || conditions.iter().any(|p|p.any_child(|e|!safe(e))))) {return Ok(())}
+    let Some(Source::Join {
+        kind: JoinKind::Left | JoinKind::Inner,
+        right,
+        ..
+    }) = q.sources.single_root()
+    else {
+        return Ok(());
+    };
+    let Some(Source::Join {
+        kind: JoinKind::Inner,
+        left: l,
+        right: h,
+        conditions,
+        ..
+    }) = q.sources.get(*right)
+    else {
+        return Ok(());
+    };
+    let (Some(Source::Table(i)), Some(Source::Table(j))) = (q.sources.get(*l), q.sources.get(*h))
+    else {
+        return Ok(());
+    };
+    if i.0 + 1 != j.0 {
+        return Ok(());
+    }
+    let (Some(a), Some(b)) = (base(&q.relations[i.0]), base(&q.relations[j.0])) else {
+        return Ok(());
+    };
+    if (a.id, a.version, a.only) != (b.id, b.version, b.only) {
+        return Ok(());
+    }
+    if !conditions.iter().all(|p| {
+        equality(p).is_some_and(|(x, y)| {
+            [x, y]
+                .iter()
+                .all(|e| field(e).is_some_and(|v| v.relation == *i || v.relation == *j))
+        })
+    }) {
+        return Ok(());
+    }
+    let (ids, expressions) = keys_for_pair(conditions, i.0, j.0);
+    if ids.is_empty()
+        || !expressions.is_empty()
+        || !r.self_join_key(a.id, a.only, &ids, &[])?
+        || !residuals(&r.required_attributes(a.id)?, conditions.clone()).is_empty()
+    {
+        return Ok(());
+    }
+    let (pair, l, h, index) = (*right, *l, *h, i.0);
+    let shift = |id: usize| if id > index { id - 1 } else { id };
+    let map = |expr: &mut Expr| {
+        expr.substitute_columns(&mut |mut v, level| {
+            if level != 0 {
+                return None;
+            }
+            v.relation.0 = shift(v.relation.0);
+            Some(Expr::Column(ColumnRef::Column(v)))
+        })
+    };
+    q.sources.nodes.retain(|(id, _)| *id != l && *id != h);
+    for (id, source) in &mut q.sources.nodes {
+        if *id == pair {
+            *source = Source::Table(RelationIndex(index));
+            continue;
+        }
+        match source {
+            Source::Table(t) => t.0 = shift(t.0),
+            Source::Join { conditions, .. } => {
+                for p in conditions {
+                    p.for_each_child_mut(map)
+                }
+            }
+        }
+    }
+    for item in &mut q.projection {
+        map(&mut item.expression)
+    }
+    for p in &mut q.filter {
+        p.for_each_child_mut(map)
+    }
+    let RangeTableEntry::Table(t) = q.relations.remove(index) else {
+        unreachable!()
+    };
+    discarded.push(t);
+    Ok(())
 }
