@@ -378,7 +378,7 @@ pub(in crate::session) fn walk_definitions(
                     work.rows = current.iter().filter(|row| traversal.expandable(row))
                         .cloned().collect::<Vec<_>>().into();
                     result.append(&mut std::sync::Arc::unwrap_or_clone(current));
-                    if work.rows.is_empty() {
+                    if work.rows.is_empty() && !result.is_empty() {
                         work.rows = result.into();
                         break;
                     }

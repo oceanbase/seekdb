@@ -1,0 +1,44 @@
+QUERY PLAN
+Limit
+  Output: steps.n, steps.level_order
+  CTE steps
+    ->  Recursive Union
+          ->  Result
+                Output: 9, '(0,9)'::record
+          ->  WorkTable Scan on steps steps_1
+                Output: (steps_1.n + 1), ROW(int8inc((steps_1.level_order)."*DEPTH*"), (steps_1.n + 1))
+  ->  CTE Scan on steps
+        Output: steps.n, steps.level_order
+QUERY PLAN
+CTE Scan on steps
+  Output: steps.n, steps.visited, steps.trail
+  CTE steps
+    ->  Recursive Union
+          ->  Result
+                Output: 4, false, '{(4)}'::record[]
+          ->  WorkTable Scan on steps steps_1
+                Output: ((steps_1.n + 1) % 7), CASE WHEN (ROW(((steps_1.n + 1) % 7)) = ANY (steps_1.trail)) THEN true ELSE false END, array_cat(steps_1.trail, ARRAY[ROW(((steps_1.n + 1) % 7))])
+                Filter: (NOT steps_1.visited)
+QUERY PLAN
+Sort
+  Output: links.src, links.dst, links.tag, links.seq
+  Sort Key: links.seq
+  CTE links
+    ->  Recursive Union
+          ->  Seq Scan on pg_temp.edges e
+                Output: e.src, e.dst, e.tag, ARRAY[ROW(e.dst)]
+          ->  Merge Join
+                Output: e_1.src, e_1.dst, e_1.tag, array_cat(prior.seq, ARRAY[ROW(e_1.dst)])
+                Merge Cond: (e_1.src = prior.dst)
+                ->  Sort
+                      Output: e_1.src, e_1.dst, e_1.tag
+                      Sort Key: e_1.src
+                      ->  Seq Scan on pg_temp.edges e_1
+                            Output: e_1.src, e_1.dst, e_1.tag
+                ->  Sort
+                      Output: prior.seq, prior.dst
+                      Sort Key: prior.dst
+                      ->  WorkTable Scan on links prior
+                            Output: prior.seq, prior.dst
+  ->  CTE Scan on links
+        Output: links.src, links.dst, links.tag, links.seq

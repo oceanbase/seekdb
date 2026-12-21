@@ -40,6 +40,11 @@ impl Range {
         })
     }
 
+    pub(super) fn with_alias(mut self, alias: String) -> Self {
+        self.alias = alias;
+        self
+    }
+
     pub(super) fn scan(&self, access: &Access<'_>, binding: &BindingId, verbose: bool) -> Option<String> {
         Some(format!("Seq Scan on {}", self.relation(access, binding, verbose)?))
     }

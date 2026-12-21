@@ -22,6 +22,7 @@ use query::Query;
 use sql_types::postgres::identifier::quote;
 
 pub(super) mod ordinary;
+mod traversal;
 
 struct Path {
     name: String,
@@ -198,6 +199,20 @@ impl Labels {
             limit.inputs.push(self.render(input)?);
             return Some(limit);
         }
+        if let Node::Sort { input, keys, presorted: 0, .. } = bare(node) {
+            let mut sort = Path::new("Sort".into(), self.output.clone());
+            let order = keys.iter().map(|key| {
+                let mut name = self.output.get(key.slot.0)?.clone();
+                if key.descending { name.push_str(" DESC"); }
+                if key.nulls_first != key.descending {
+                    name.push_str(if key.nulls_first { " NULLS FIRST" } else { " NULLS LAST" });
+                }
+                Some(name)
+            }).collect::<Option<Vec<_>>>()?;
+            sort.filter = Some(("Sort Key", order.join(", ")));
+            sort.inputs.push(self.render(input)?);
+            return Some(sort);
+        }
         let mut path = match bare(node) {
             Node::Values { .. } if self.sources.is_empty() => {
                 let alias = r#""*VALUES*""#;
@@ -284,7 +299,7 @@ pub(super) fn describe(
     let Some(def) = definitions.next() else {
         return Ok(None);
     };
-    let Some((_, step)) = binding::recursive_terms(&def, query.settings.binding(b"", false))?
+    let Some((anchor, step)) = binding::recursive_terms(&def, query.settings.binding(b"", false))?
     else {
         return Ok(None);
     };
@@ -296,6 +311,7 @@ pub(super) fn describe(
         .collect::<Option<Vec<_>>>()
         .ok_or_else(sql_error::unsupported)?;
     let mut paths = vec![];
+    let mut traversal = traversal::Description::default();
     let common = walk_definitions(
         access,
         query,
@@ -303,7 +319,14 @@ pub(super) fn describe(
         executor::ExecContext::default(),
         &[],
         |scope, part| {
-            let (columns, path) = plan(scope, part, types, Some(name), verbose)?;
+            let (columns, path) = if def.search.is_some() || def.cycle.is_some() {
+                if def.cycle.and_then(|c| c.values).is_some_and(|v| std::ptr::eq(v, part.node)) {
+                    return Ok((crate::session::compile_read(scope, part, types)?.columns().to_vec(), vec![]));
+                }
+                traversal.plan(&def, scope, part, types, verbose, std::ptr::eq(anchor, part.node))?
+            } else {
+                plan(scope, part, types, Some(name), verbose)?
+            };
             paths.push(path);
             Ok((columns, vec![]))
         },

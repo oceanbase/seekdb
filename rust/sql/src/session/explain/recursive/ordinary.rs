@@ -261,7 +261,7 @@ impl Pair {
     }
 }
 
-fn plan(
+pub(super) fn plan(
     access: &Access<'_>,
     part: QuerySource<'_>,
     types: Parameters<'_>,
