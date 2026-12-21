@@ -576,6 +576,11 @@ pub(crate) fn coerce(
     {
         return Ok(value);
     }
+    // An unknown NULL can acquire the anonymous descriptor directly.
+    // There is no catalog cast to the RECORD pseudo-type.
+    if target.record_fields().is_some() && matches!(value, Expr::Null) {
+        return call(Function::Cast, vec![value], target);
+    }
     if target.record_fields().is_some() && value.sql_type().as_ref() == Some(&target) {
         return Ok(value);
     }

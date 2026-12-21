@@ -113,6 +113,38 @@ fn block<T>(q: &mut Query<'_>, tables: &[ReadTable<T>], scopes: &mut Vec<Scope>)
             })
         })
         .collect();
+    // Mirror the binder's parent chain. A non-lateral FROM item, CTE
+    // or set operand inherits the parent without seeing this block's
+    // own ranges. Only lateral children add the local FROM namespace.
+    for entry in &mut q.relations {
+        if let RangeTableEntry::Derived {
+            query,
+            lateral: false,
+            ..
+        }
+        | RangeTableEntry::View { query, .. } = entry
+        {
+            block(query, tables, scopes);
+        }
+    }
+    for cte in &mut q.common_tables {
+        block(&mut cte.query, tables, scopes);
+    }
+    if let Some(set) = &mut q.set {
+        match &mut set.input {
+            query::SetInput::Compound(branches) => {
+                for branch in branches {
+                    block(&mut branch.query, tables, scopes);
+                }
+            }
+            query::SetInput::Recursive(branches, _) => {
+                for branch in branches.iter_mut() {
+                    block(branch, tables, scopes);
+                }
+            }
+            query::SetInput::Values { .. } => {}
+        }
+    }
     scopes.push(witnesses);
     for target in &mut q.projection {
         wrap(&mut target.expression, scopes);
@@ -136,9 +168,11 @@ fn block<T>(q: &mut Query<'_>, tables: &[ReadTable<T>], scopes: &mut Vec<Scope>)
     }
     for entry in &mut q.relations {
         match entry {
-            RangeTableEntry::Derived { query, .. } | RangeTableEntry::View { query, .. } => {
-                block(query, tables, scopes)
-            }
+            RangeTableEntry::Derived {
+                query,
+                lateral: true,
+                ..
+            } => block(query, tables, scopes),
             RangeTableEntry::Generator { argument, .. } => wrap(argument, scopes),
             _ => (),
         }
@@ -146,26 +180,9 @@ fn block<T>(q: &mut Query<'_>, tables: &[ReadTable<T>], scopes: &mut Vec<Scope>)
     for sub in &mut q.subqueries {
         block(sub, tables, scopes);
     }
-    for cte in &mut q.common_tables {
-        block(&mut cte.query, tables, scopes);
-    }
-    if let Some(set) = &mut q.set {
-        match &mut set.input {
-            query::SetInput::Compound(branches) => {
-                for branch in branches {
-                    block(&mut branch.query, tables, scopes);
-                }
-            }
-            query::SetInput::Recursive(branches, _) => {
-                for branch in branches.iter_mut() {
-                    block(branch, tables, scopes);
-                }
-            }
-            query::SetInput::Values { rows, .. } => {
-                for cell in rows {
-                    wrap(cell, scopes);
-                }
-            }
+    if let Some(query::SetInput::Values { rows, .. }) = q.set.as_mut().map(|set| &mut set.input) {
+        for cell in rows {
+            wrap(cell, scopes);
         }
     }
     let scope = scopes.pop().unwrap();
