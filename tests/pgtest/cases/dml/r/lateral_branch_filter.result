@@ -1,0 +1,32 @@
+QUERY PLAN
+Nested Loop
+  Output: u.v, ((u.v > 2)), (10)
+  ->  Seq Scan on pg_temp.inputs u
+        Output: u.v
+        Filter: (u.v >= 0)
+  ->  Append
+        ->  Subquery Scan on q
+              Output: (u.v > 2), 10
+              Filter: (u.v > 2)
+              ->  Sort
+                    Output: (random())
+                    Sort Key: (random())
+                    ->  Result
+                          Output: random()
+        ->  Result
+              Output: true, 20
+v	keep	n
+1	t	20
+3	t	10
+3	t	10
+3	t	20
+3	t	20
+v	keep	n
+3	t	10
+3	t	10
+v	keep	n
+3	t	10
+3	t	10
+v	keep	n
+3	t	10
+3	t	10

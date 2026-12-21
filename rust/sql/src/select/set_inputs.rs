@@ -17,12 +17,103 @@ use super::{constant_value, ColumnRef, Expr};
 use query::{ColumnIdentity, Predicate, Query, RangeTableEntry, SetInput};
 use sql_types::query::SetOperator;
 
+/// A boolean output of an inner LATERAL UNION ALL can be tested by
+/// each arm in its own scope. This preserves any outer-column levels
+/// already bound inside the arm. Do not move tests across LIMIT, a
+/// volatile target, a window or a set-returning projection.
+fn lateral_filters(q: &mut Query<'_>) {
+    let comma = matches!(q.sources.roots.as_slice(), [a, b]
+        if matches!(q.sources.get(*a), Some(query::Source::Table(query::RelationIndex(0))))
+            && matches!(q.sources.get(*b), Some(query::Source::Table(query::RelationIndex(1)))));
+    if !comma
+        && !matches!(q.sources.single_root(), Some(query::Source::Join {
+        kind: query::JoinKind::Inner, conditions, keys, ..
+    }) if keys.is_empty() && conditions.iter().all(|p| matches!(p, Predicate::Truth(Expr::Boolean(true)))))
+    {
+        return;
+    }
+    let [RangeTableEntry::Table(_), RangeTableEntry::Derived {
+        query: child,
+        lateral: true,
+        snapshot: None,
+        ..
+    }] = q.relations.as_mut_slice()
+    else {
+        return;
+    };
+    if child.limit.is_some()
+        || child.lock.is_some()
+        || !child.common_tables.is_empty()
+        || !child.order.is_empty()
+    {
+        return;
+    }
+    let Some(set) = &mut child.set else { return };
+    let SetInput::Compound(branches) = &mut set.input else {
+        return;
+    };
+    if set.operator != SetOperator::UnionAll
+        || branches.is_empty()
+        || branches.iter().any(|branch| {
+            let arm = &branch.query;
+            arm.limit.is_some()
+                || arm.lock.is_some()
+                || arm.grouping.is_some()
+                || arm.options.distinct
+                || arm.set.is_some()
+                || !arm.order.is_empty()
+                || !arm.having.is_empty()
+                || !arm.subqueries.is_empty()
+                || arm.projection.iter().any(|item| {
+                    let e = &item.expression;
+                    !e.is_immutable()
+                        || e.contains_aggregate()
+                        || e.contains_window()
+                        || e.contains_set_returning_call()
+                })
+        })
+    {
+        return;
+    }
+    q.filter.retain(|p| {
+        let Predicate::Truth(Expr::Column(ColumnRef::Column(v))) = p else {
+            return true;
+        };
+        let ColumnIdentity::Output(index) = v.identity else {
+            return true;
+        };
+        if v.relation.0 != 1
+            || !branches.iter().all(|b| {
+                b.query.projection.get(index.0).is_some_and(|t| {
+                    t.expression
+                        .sql_type()
+                        .is_some_and(|ty| ty.oid() == sql_types::Oid::BOOL)
+                })
+            })
+        {
+            return true;
+        }
+        for branch in &mut *branches {
+            let expr = branch.query.projection[index.0].expression.clone();
+            if !matches!(expr, Expr::Boolean(true)) {
+                let predicate = match expr {
+                    Expr::Predicate(p) => *p,
+                    e => Predicate::Truth(e),
+                };
+                add_filter(&mut branch.query.filter, predicate);
+            }
+        }
+        false
+    });
+}
+
 /// A predicate can move across UNION only if every branch has a safe
 /// replacement. Never expose a partially translated predicate to planning.
 fn push_filters(q: &mut Query<'_>) {
     if q.filter.is_empty() || !q.subqueries.is_empty() || q.lock.is_some() {
         return;
     }
+    lateral_filters(q);
     let [RangeTableEntry::Derived {
         query: child,
         lateral: false,

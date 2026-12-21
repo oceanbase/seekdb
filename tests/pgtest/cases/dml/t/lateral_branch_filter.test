@@ -1,0 +1,8 @@
+--disable_query_log
+create temp table inputs (v int);
+insert into inputs values (1),(3),(-1),(null),(3);
+explain (verbose,costs off) select * from inputs u, lateral (select u.v>2 as keep, 10 as n from (select random() order by 1) q union all select true,20) s where keep and v>=0;
+select * from inputs u, lateral (select u.v>2 as keep,10 as n from (select random() order by 1) q union all select true,20) s where keep and v>=0 order by v,n;
+select * from inputs u cross join lateral (select u.v>2 as keep,10 as n union all select true,20 limit 1) s where keep order by v,n;
+select * from inputs u left join lateral (select u.v>2 as keep,10 as n union all select null,20) s on true where keep order by v,n;
+select * from inputs u, lateral (select u.v>2 as keep,10 as n union all select false,20) s where keep order by v,n;
