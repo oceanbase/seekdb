@@ -1034,15 +1034,23 @@ fn generate_input<'sql, C: PlanCatalog>(
     set_member: bool,
     first_row: bool,
 ) -> Result<GeneratedQuery<'sql, C::Table, C::Index>, C::Error> {
-    if let LogicalPlan::Recursive { anchor, distinct, filter, projection } = node {
+    if let LogicalPlan::Recursive { anchor, joined, distinct, filter, projection } = node {
         let (mut seed, origins) = generate_block(*anchor, catalog, false, parents)?;
-        let local = [(1..=projection.len() as u64).collect()];
+        let mut local = vec![(1..=projection.len() as u64).collect()];
+        let joined = if let Some((position, relation)) = joined {
+            let table = catalog.take_table(&relation, &[])?;
+            if !table.ordinary { return Err(Unsupported.into()); }
+            catalog.require_base(&table.handle)?;
+            local.insert(position, table.slots);
+            Some((position, table.handle))
+        } else { None };
         let mut lower = Lowering::correlated(parents, &local);
         let predicates = filter.iter().map(|p| lower.predicate(p)).collect::<Result<_, _>>()?;
         let expressions = projection.iter().map(|p| lower.expression(&p.expression))
             .collect::<Result<_, _>>()?;
         seed.parameter_types.extend(lower.parameter_types());
         seed.plan.root = PhysicalNode::Recursive {
+            joined,
             input: Box::new(seed.plan.root),
             parent_width: parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum(),
             distinct, predicates, expressions,

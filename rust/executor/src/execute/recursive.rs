@@ -18,17 +18,22 @@ use scalar::PhysicalExpr;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
-pub(super) fn iterate<E: From<Error> + From<crate::MemoryLimit>>(
-    anchor: &mut Pull<'_, E>,
+pub(super) fn iterate<R: StatementReader>(
+    anchor: &mut Pull<'_, R::Error>,
+    reader: &R,
+    joined: Option<&(usize, R::Table)>,
     distinct: bool,
     predicates: &[Arc<PhysicalExpr>],
     expressions: &[Arc<PhysicalExpr>],
     params: &[ScalarValue],
     eval: EvalContext<'_>,
     memory: &MemoryBudget,
-    check: &dyn Fn() -> Result<(), E>,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
+    check: &dyn Fn() -> Result<(), R::Error>,
+    run: &mut Run<'_, R::Error>,
+) -> Result<(), R::Error> {
+    let base = joined.map(|(_, table)| reader.prepare(table)).transpose()?;
+    let mut cursor = None;
+    let mut current = Vec::new();
     // One invocation per rescan. Queue the anchor before expanding any
     // row, and put each successor behind all remaining rows of its level.
     let mut work = VecDeque::<Vec<ScalarValue>>::new();
@@ -49,13 +54,36 @@ pub(super) fn iterate<E: From<Error> + From<crate::MemoryLimit>>(
             };
             rows
         } else {
-            let Some(row) = work.pop_front() else {
-                return Ok(None);
-            };
-            size -= row_bytes(&row);
-            queued.resize(size)?;
             inputs.truncate(outer.len());
-            inputs.extend(row);
+            if let (Some((position, _)), Some(table)) = (joined, &base) {
+                // Resume the same scan across pulls. The current work
+                // row stays charged until every match has been consumed.
+                if cursor.is_none() {
+                    let Some(row) = work.pop_front() else { return Ok(None) };
+                    current = row;
+                    cursor = Some(reader.scan(table, ScanBounds::Full)?);
+                }
+                let Some(row) = cursor.as_mut().ok_or(Error::MissingInput)?.advance()? else {
+                    cursor = None;
+                    size -= row_bytes(&current);
+                    current.clear();
+                    queued.resize(size)?;
+                    continue;
+                };
+                let values = row.into_row_values(R::layout(table)).map_err(Error::from)?;
+                if *position == 0 {
+                    inputs.extend(values);
+                    inputs.extend_from_slice(&current);
+                } else {
+                    inputs.extend_from_slice(&current);
+                    inputs.extend(values);
+                }
+            } else {
+                let Some(row) = work.pop_front() else { return Ok(None) };
+                size -= row_bytes(&row);
+                queued.resize(size)?;
+                inputs.extend(row);
+            }
             let mut keep = true;
             for test in predicates {
                 let value = test.evaluate_with_values(&inputs, params, eval)?;

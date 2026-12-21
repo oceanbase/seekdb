@@ -658,6 +658,7 @@ pub enum PhysicalNode<T, I> {
     Gather { input: Box<Self>, leader_end: Option<i64>, splits: Vec<i64>, keys: Vec<SortKey> },
     Recursive {
         input: Box<Self>,
+        joined: Option<(usize, T)>,
         parent_width: usize,
         distinct: bool,
         predicates: Vec<Arc<PhysicalExpr>>,

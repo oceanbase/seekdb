@@ -56,6 +56,8 @@ pub enum LogicalPlan<'sql> {
     OneRow,
     Recursive {
         anchor: Box<Self>,
+        /// Optional inner-joined base relation and its original range index.
+        joined: Option<(usize, RelationRef<'sql>)>,
         distinct: bool,
         filter: Vec<Predicate>,
         projection: Vec<TargetEntry<'sql>>,

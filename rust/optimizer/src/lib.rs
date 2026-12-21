@@ -119,12 +119,27 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
                 branches: branches.into_iter().map(|b| optimize_block(b.query, lateral).map(|p| (p, b.execution))).collect::<Result<_, _>>()?,
             },
             SetInput::Recursive(terms) => {
-                let [anchor, step] = *terms;
-                // A single work-table scan can be evaluated lazily, one
-                // output row per qualifying input. Deduplicate *inside*
-                // the iteration, before expanding a row for the next pass.
-                if !matches!(step.relations.as_slice(), [RangeTableEntry::WorkingTable { .. }])
-                    || !step.subqueries.is_empty() || !step.common_tables.is_empty()
+                let [anchor, mut step] = *terms;
+                // Keep the work-table scan lazy. If there is an additional
+                // table, scan it once for each queued row and retain the
+                // original range order when binding the step.
+                let joined = match step.relations.as_slice() {
+                    [RangeTableEntry::WorkingTable { .. }] => None,
+                    [RangeTableEntry::Table(_), RangeTableEntry::WorkingTable { .. }]
+                    | [RangeTableEntry::WorkingTable { .. }, RangeTableEntry::Table(_)] => {
+                        if let Some(Source::Join { kind: query::JoinKind::Inner, keys, conditions, .. }) = step.sources.single_root() {
+                            if !keys.is_empty() { return Err(Unsupported); }
+                            step.filter.extend(conditions.iter().cloned());
+                        } else if step.sources.roots.len() != 2 { return Err(Unsupported); }
+                        let position = usize::from(matches!(step.relations[0], RangeTableEntry::WorkingTable { .. }));
+                        let RangeTableEntry::Table(table) = step.relations.remove(position) else { return Err(Unsupported) };
+                        if table.index_hints.is_some() || table.snapshot.is_some() || table.sampling.is_some()
+                            || table.partitions.is_some() || step.lock.is_some() { return Err(Unsupported); }
+                        Some((position, table))
+                    }
+                    _ => return Err(Unsupported),
+                };
+                if !step.subqueries.is_empty() || !step.common_tables.is_empty()
                     || !query.order.is_empty() || query.limit.is_some()
                     || step.projection.iter().zip(&anchor.projection).any(|(a,b)| a.sql_type != b.sql_type)
                 {
@@ -132,7 +147,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
                 }
                 return Ok(LogicalPlan::Recursive {
                     anchor: Box::new(optimize_block(anchor, lateral)?),
-                    distinct,
+                    joined, distinct,
                     filter: step.filter,
                     projection: step.projection,
                 });
