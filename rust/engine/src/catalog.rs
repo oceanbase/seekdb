@@ -263,7 +263,7 @@ impl Edit for CatalogTransaction<'_> {
         count: NonZeroU64,
         end: u64,
     ) -> error::Result<Option<Range<u64>>> {
-        match self.engine.reserve_bounded_ids(tablet, count, end, self.tx.deadline()) {
+        match self.engine.tablets.reserve_catalog_ids(&self.engine.engine, &self.tx.0, tablet, count, end) {
             Err(crate::tablet::Error::UnregisteredTablet(_)) => {
                 // A newly created root is private to this transaction.
                 let used = self.allocated_row_ids(tablet)?;

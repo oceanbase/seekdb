@@ -409,6 +409,76 @@ fn composite_oid_fills_across_two_databases() -> error::Result<()> {
 }
 
 #[test]
+fn catalog_oid_batches_span_transactions_and_skip_unused_ids_on_restart() -> error::Result<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = u64::from(Oid::FIRST_USER.0);
+    let batch = 8192;
+    let allocate = |engine: &StorageEngine, count| -> error::Result<_> {
+        let tx = engine.begin(Isolation::ReadCommitted, false)?;
+        let view = engine.catalog_snapshot(&tx)?;
+        let read = ClusterCatalog
+            .database(&view, DEFAULT_DATABASE)?
+            .local(&view);
+        let writer = Writer {
+            read,
+            tx: &engine.catalog_transaction(&tx),
+        };
+        let ids = writer.ids(count)?;
+        engine.abort(&tx)?;
+        Ok(ids)
+    };
+    {
+        let engine = store(tmp.path());
+        assert_eq!(allocate(&engine, 1)?, first..first + 1);
+        assert_eq!(allocate(&engine, 8190)?, first + 1..first + batch - 1);
+        // A contiguous request straddles two reservations.
+        assert_eq!(allocate(&engine, 3)?, first + batch - 1..first + batch + 2);
+    }
+    let next = first + 2 * batch;
+    assert_eq!(allocate(&store(tmp.path()), 1)?, next..next + 1);
+    Ok(())
+}
+
+#[test]
+fn concurrent_catalog_oid_batches_are_disjoint() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = &store(tmp.path());
+    let start = &Barrier::new(8);
+    let mut ranges = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+                    let view = engine.catalog_snapshot(&tx).unwrap();
+                    let read = ClusterCatalog
+                        .database(&view, DEFAULT_DATABASE)
+                        .unwrap()
+                        .local(&view);
+                    let writer = Writer {
+                        read,
+                        tx: &engine.catalog_transaction(&tx),
+                    };
+                    start.wait();
+                    let ranges: Vec<_> = (0..32).map(|_| writer.ids(129).unwrap()).collect();
+                    engine.abort(&tx).unwrap();
+                    ranges
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    ranges.sort_by_key(|range| range.start);
+    let mut next = u64::from(Oid::FIRST_USER.0);
+    for range in ranges {
+        assert_eq!(range, next..next + 129);
+        next = range.end;
+    }
+}
+
+#[test]
 fn bounded_catalog_ids_survive_abort_and_restart() -> error::Result<()> {
     let tmp = tempfile::tempdir().unwrap();
     for restart in [false, true] {

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::btree_map::Entry;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::sync::{Arc, MutexGuard};
@@ -23,6 +24,11 @@ use super::effects::SET_POSITION;
 
 use super::{Error, TabletStore, effects::RESERVE_SEQUENCE, metadata::Key};
 
+const OID_PREFETCH: u64 = 8192;
+
+// Only installed catalog roots have cached IDs. The full tablet ID includes
+// the database OID (zero for shared objects). Reopening a store starts empty.
+pub(super) type OidRanges = std::collections::BTreeMap<TabletId, Range<u64>>;
 
 /// Table row IDs and SQL sequences use distinct encodings. Only an SQL
 /// sequence can move its value backwards or be marked uncalled.
@@ -182,6 +188,38 @@ impl TabletStore {
         next_sequence(&snapshot, tablet)
     }
 
+    /// Return consecutive catalog IDs, extending the durable reservation
+    /// before handing out any part of a request that crosses its boundary.
+    pub(crate) fn reserve_catalog_ids(
+        &self,
+        engine: &Arc<Engine>,
+        tx: &Transaction,
+        tablet: TabletId,
+        count: NonZeroU64,
+        exclusive_end: u64,
+    ) -> Result<Option<Range<u64>>, Error> {
+        let mut ranges = self.lock_sequence(tablet)?;
+        engine.check_reservation_write(tx).map_err(Error::transaction)?;
+        let range = match ranges.entry(tablet) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let next = self.sequence_upper_bound(tablet)?;
+                entry.insert(next..next)
+            }
+        };
+        let start = range.start;
+        let Some(end) = start.checked_add(count.get()).filter(|&end| end <= exclusive_end) else {
+            return Ok(None);
+        };
+        if end > range.end {
+            let through = range.end.saturating_add(OID_PREFETCH).min(exclusive_end).max(end);
+            self.commit_sequence_upper_bound(engine, tablet, through, tx.deadline())?;
+            range.end = through;
+        }
+        range.start = end;
+        Ok(Some(start..end))
+    }
+
     /// Reserve a range before any row that uses it can enter WAL.
     pub fn reserve_sequence(
         &self,
@@ -202,12 +240,14 @@ impl TabletStore {
         exclusive_end:u64,
         deadline: Option<Instant>,
     ) -> Result<Option<Range<u64>>, Error> {
-        let _reservation = self.lock_sequence(tablet)?;
+        let mut ranges = self.lock_sequence(tablet)?;
         let start = self.sequence_upper_bound(tablet)?;
         let Some(end) = start.checked_add(count.get()).filter(|end|*end<=exclusive_end) else {
             return Ok(None);
         };
         self.commit_sequence_upper_bound(engine, tablet, end, deadline)?;
+        // An exact reservation on this root breaks contiguity with a cached tail.
+        ranges.remove(&tablet);
         Ok(Some(start..end))
     }
 
@@ -218,15 +258,17 @@ impl TabletStore {
         upper_bound: NonZeroU64,
         deadline: Instant,
     ) -> Result<(), Error> {
-        let _reservation = self.lock_sequence(tablet)?;
+        let mut ranges = self.lock_sequence(tablet)?;
         if upper_bound.get() > self.sequence_upper_bound(tablet)? {
             self.commit_sequence_upper_bound(engine, tablet, upper_bound.get(), Some(deadline))?;
+            ranges.remove(&tablet);
         }
         Ok(())
     }
 
-    fn lock_sequence(&self, tablet: TabletId) -> Result<MutexGuard<'_, ()>, Error> {
-        let shard = tablet.0 as usize % self.sequence_reservations.len();
+    pub(super) fn lock_sequence(&self, tablet: TabletId) -> Result<MutexGuard<'_, OidRanges>, Error> {
+        // Local catalog roots have identical low bits across databases.
+        let shard = (tablet.0 ^ (tablet.0 >> 32)) as usize % self.sequence_reservations.len();
         self.sequence_reservations[shard].lock().map_err(|_| crate::kv::Error::Poisoned.into())
     }
 

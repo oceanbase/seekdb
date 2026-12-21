@@ -1146,6 +1146,37 @@ fn checkpoint_before_create_commit_keeps_private_redo() {
 }
 
 #[test]
+fn catalog_reservations_skip_wal_on_hits_and_expire_with_the_root() {
+    use catalog_storage::Edit;
+
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let tx = begin(&db);
+    let edit = db.catalog_transaction(&tx);
+    let reserve = || edit.reserve(id, NonZeroU64::MIN, 100);
+    let before = test_support::wal_position(&db);
+    assert_eq!(reserve().unwrap(), Some(1..2));
+    let reserved = test_support::wal_position(&db);
+    assert!(reserved.1 > before.1);
+    assert_eq!(reserve().unwrap(), Some(2..3));
+    assert_eq!(test_support::wal_position(&db), reserved);
+    db.abort(&tx).unwrap();
+
+    let tx = begin(&db);
+    db.stage_retire_tablets(&tx, &[id]).unwrap();
+    db.commit(&tx).unwrap();
+    test_support::advance_history_floor(&db, db.snapshot(None).unwrap().version());
+    test_support::checkpoint_without_flush(&db);
+    test_support::reclaim_retired(&db);
+    assert!(!test_support::retirement_pending(&db));
+
+    let tx = begin(&db);
+    assert!(db.catalog_transaction(&tx).reserve(id, NonZeroU64::MIN, 100).is_err());
+    db.abort(&tx).unwrap();
+}
+
+#[test]
 fn retirement_finishes_even_when_other_tablets_need_older_redo() {
     let dir = tempdir().unwrap();
     let db = open(dir.path(), true);

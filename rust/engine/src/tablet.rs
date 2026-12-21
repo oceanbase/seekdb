@@ -185,7 +185,7 @@ pub(crate) struct TabletStore {
     tables: sstable_manifest::Store,
     layout: TableLayout,
     publishers: [Mutex<()>; 64],
-    sequence_reservations: [Mutex<()>; 64],
+    sequence_reservations: [Mutex<sequence::OidRanges>; 64],
     backfill_writers: Mutex<BTreeSet<TabletId>>,
     major_sum_build: Mutex<Option<MajorSumBuild>>,
 }
@@ -880,7 +880,7 @@ impl TabletStore {
             layout,
             tables,
             publishers: std::array::from_fn(|_| Mutex::new(())),
-            sequence_reservations: std::array::from_fn(|_| Mutex::new(())),
+            sequence_reservations: std::array::from_fn(|_| Mutex::default()),
             backfill_writers: Mutex::new(BTreeSet::new()),
             major_sum_build: Mutex::new(None),
         })
