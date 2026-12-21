@@ -195,3 +195,138 @@ impl Labels {
         Some(rows)
     }
 }
+
+/// Resolve derived grouping expressions in the scope where they are
+/// evaluated, before null extension of the optional input.
+pub(in crate::session::explain) struct Sorted {
+    left: Range,
+    right: Range,
+    keys: Vec<String>,
+}
+
+impl Sorted {
+    pub(in super::super) fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let group = q.grouping.as_ref()?;
+        if !group.sets.is_empty()
+            || group.keys.is_empty()
+            || !q.having.is_empty()
+            || !q.order.is_empty()
+            || !q.filter.is_empty()
+            || q.projection
+                .iter()
+                .any(|p| p.expression.contains_aggregate())
+        {
+            return None;
+        }
+        let [left, RangeTableEntry::Derived {
+            query: sub,
+            lateral: false,
+            ..
+        }] = q.relations.as_slice()
+        else {
+            return None;
+        };
+        let [right] = sub.relations.as_slice() else {
+            return None;
+        };
+        if !matches!(q.sources.single_root()?,Source::Join{kind:JoinKind::Left,conditions,..}
+            if matches!(conditions.as_slice(),[] | [query::Predicate::Truth(Expr::Boolean(true))]))
+        {
+            return None;
+        }
+        let keys = group
+            .keys
+            .iter()
+            .map(|k| {
+                let Expr::Column(ColumnRef::Column(v)) = &k.expression else {
+                    return None;
+                };
+                let ColumnIdentity::Output(i) = v.identity else {
+                    return None;
+                };
+                if v.relation.0 != 1 {
+                    return None;
+                }
+                let value = &sub.projection.get(i.0)?.expression;
+                let name = r.plan_term(Some(q), sub, value, true).ok()?;
+                Some(if matches!(value, Expr::Column(_)) {
+                    name
+                } else {
+                    format!("({name})")
+                })
+            })
+            .collect::<Option<_>>()?;
+        Some(Self {
+            left: Range::new(left)?,
+            right: Range::new(right)?,
+            keys,
+        })
+    }
+
+    pub(in super::super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let Node::Aggregate {
+            hashed: false,
+            input,
+            keys,
+            expressions,
+            sets,
+            ..
+        } = node
+        else {
+            return None;
+        };
+        let Node::Sort {
+            input,
+            keys: sort,
+            presorted: 0,
+            ..
+        } = &**input
+        else {
+            return None;
+        };
+        if !sets.is_empty()
+            || keys.len() != self.keys.len()
+            || !expressions
+                .iter()
+                .all(|a| matches!(a, plan::AggregateExpr::GroupKey(_)))
+        {
+            return None;
+        }
+        let Node::Join {
+            outer,
+            inner,
+            condition: c,
+            method: JoinMethod::NestedLoop { probe: None },
+        } = project(input)
+        else {
+            return None;
+        };
+        if c.lateral || !matches!(c.output, JoinOutput::PreserveLeft { .. }) {
+            return None;
+        }
+        let mut right = vec![match inner {
+            Inner::Table(table) => self.right.scan(access, table, false)?,
+            Inner::Query(plan) => self.right.path(access, project(&plan.root), false)?,
+        }];
+        if matches!(c.reuse, InnerReuse::Materialize) {
+            right = scope::wrap("Materialize", right)
+        }
+        let join = scope::join(
+            "Nested Loop Left Join",
+            None,
+            vec![self.left.path(access, outer, false)?],
+            right,
+        );
+        let mut sorted = vec![
+            "Sort".into(),
+            format!("  Sort Key: {}", ordered::Labels::keys(&self.keys, sort)?),
+        ];
+        child(&mut sorted, join);
+        let mut lines = vec![
+            "Group".into(),
+            format!("  Group Key: {}", ordered::Labels::keys(&self.keys, keys)?),
+        ];
+        child(&mut lines, sorted);
+        Some(lines)
+    }
+}

@@ -708,6 +708,11 @@ fn join_tree<C: PlanCatalog>(
             },
         _ => false,
     };
+    let single_group_driver = match &node {
+        LogicalPlan::Scan { table, .. } if grouped && base == 0 && parents.is_empty() && inputs.len() == 1 =>
+            catalog.estimated_rows(table)?.is_some_and(|n| n <= 1.0),
+        _ => false,
+    };
     let first_rows = match &node {
         LogicalPlan::Scan { table, .. } if repeated && base == 0 => catalog.estimated_rows(table)?,
         _ => None,
@@ -845,6 +850,9 @@ fn join_tree<C: PlanCatalog>(
                 if matches!(&**input, LogicalPlan::Scan{lock:None,..})
                     && columns.iter().all(|p|p.expression.is_immutable()
                         && !p.expression.contains_set_returning_call())));
+        let group_scan = if single_group_driver && projected_scan {
+            grouping::scan_width(&right, catalog)
+        } else { None };
         let driver_keys = if binary && kind == query::JoinKind::Left && lateral && parents.is_empty() {
             lateral_join::qualify::driver_keys(&right)
         } else { None };
@@ -1567,6 +1575,9 @@ fn join_tree<C: PlanCatalog>(
                 method: method.unwrap_or(JoinMethod::NestedLoop { probe }),
             },
         };
+        if let Some(right) = group_scan.filter(|_| unconditional_left) {
+            grouping::lift_optional(&mut root, width, right);
+        }
         if !parents.is_empty() {
             if !build_columns.is_empty() {
                 lateral_join::qualify::build_filter(&mut root,width,build_columns);

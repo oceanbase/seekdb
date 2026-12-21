@@ -48,7 +48,7 @@ pub(super) fn direct_columns(right: &LogicalPlan<'_>) -> Option<Vec<u64>> {
         .collect()
 }
 
-fn full_scan<T, I>(node: &Node<T, I>) -> bool {
+pub(super) fn full_scan<T, I>(node: &Node<T, I>) -> bool {
     matches!(
         node,
         Node::Scan {

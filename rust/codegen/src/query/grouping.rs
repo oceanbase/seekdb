@@ -373,3 +373,93 @@ pub(super) fn indexed_path<C: PlanCatalog>(
         value: executor::plan::IndexSearch::Tuple(key),
     }))
 }
+
+pub(super) fn scan_width<C: PlanCatalog>(node: &LogicalPlan<'_>, catalog: &C) -> Option<usize> {
+    let LogicalPlan::Inline { input, .. } = node else {
+        return None;
+    };
+    let LogicalPlan::Project { input, .. } = &**input else {
+        return None;
+    };
+    let LogicalPlan::Scan { table, .. } = &**input else {
+        return None;
+    };
+    catalog.scan_width(table)
+}
+
+/// For a single expected pass, forward the scan directly to the loop.
+/// Lifting a derived key across null extension is valid only if it yields
+/// NULL on an all-null input. COALESCE of bare columns has this property.
+pub(super) fn lift_optional<T, I>(
+    root: &mut executor::plan::PhysicalNode<T, I>,
+    width: usize,
+    right: usize,
+) -> Option<()> {
+    use executor::plan::{
+        Inner, InnerReuse, JoinMethod, JoinOutput, PhysicalNode as Node, Projection,
+        ProjectionItem as Item,
+    };
+    use scalar::{InputSlot, PhysicalExprKind as Kind};
+    let Node::Join {
+        inner,
+        condition: c,
+        method: JoinMethod::NestedLoop { probe: None },
+        ..
+    } = root
+    else {
+        return None;
+    };
+    if c.lateral
+        || c.left_nulls.is_some()
+        || c.parent_width != 0
+        || !matches!(c.output, JoinOutput::PreserveLeft { .. })
+        || !c.on_probes.is_empty()
+    {
+        return None;
+    }
+    let Inner::Query(plan) = inner else {
+        return None;
+    };
+    let Node::Projection {
+        input,
+        expressions:
+            Projection::Expressions {
+                items,
+                memo_slots: 0,
+            },
+    } = &mut plan.root
+    else {
+        return None;
+    };
+    if !super::retained_group::full_scan(input) {
+        return None;
+    }
+    let mut output = (0..width)
+        .map(|i| Item::Forward(InputSlot(i)))
+        .collect::<Vec<_>>();
+    for item in items {
+        output.push(match item {
+            Item::Forward(slot) if slot.0<right=>Item::Forward(InputSlot(width+slot.0)),
+            Item::Compute{expr,result_type} if matches!(expr.kind(),Kind::FirstNonNull{inputs,..} if inputs.iter().all(|e|e.input_slot().is_some())) => Item::Compute{
+                expr:super::lateral_join::remap(expr,&|i| (i<right).then_some(width+i))?,
+                result_type:result_type.clone(),
+            },
+            _=>return None,
+        });
+    }
+    let Node::Scan { table, .. } = std::mem::replace(&mut **input, Node::OneRow) else {
+        unreachable!()
+    };
+    *inner = Inner::Table(table);
+    c.predicates.clear();
+    c.reuse = InnerReuse::Scan;
+    c.output = JoinOutput::PreserveLeft { null_width: right };
+    *root = Node::Projection {
+        input: Box::new(std::mem::replace(root, Node::OneRow)),
+        expressions: Projection::Expressions {
+            items: output,
+            memo_slots: 0,
+        },
+    };
+    Some(())
+}
