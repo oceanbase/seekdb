@@ -275,7 +275,8 @@ pub(crate) fn bind_quoted_expression(
         matches!(expr, query::Expr::Call {
             function: query::Function::RegclassLiteral | query::Function::RegprocLiteral, ..
         }) || expr.try_return_type().is_some_and(|ty| !ty.oid().is_builtin()
-            && ty.oid() != def.result.oid() && !def.args.iter().any(|a| a.oid() == ty.oid()))
+            && !def.args.iter().chain([&def.result])
+                .any(|a| a.oid() == ty.oid() || a.record_element() == Some(ty.oid())))
             || expr.any_child(|e| needs_caller(e, def))
     }
     match signature.try_expression(settings, resolver, scope, expr).ok()?? {

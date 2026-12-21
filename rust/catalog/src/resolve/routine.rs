@@ -206,7 +206,7 @@ impl Resolver<'_, '_> {
                 return Ok(oid.sql_type());
             }
             let ty = self.resolve_type(oid, -1, Oid::INVALID)?;
-            if !ty.is_composite() && !ty.is_named_enum() {
+            if !ty.is_composite() && !ty.is_named_enum() && ty.record_element().is_none() {
                 return Err(Error::InvalidCatalog);
             }
             Ok(ty)
