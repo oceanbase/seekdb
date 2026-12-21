@@ -1085,3 +1085,49 @@ fn insert_values_rebinds_after_a_target_lock_wait() {
     task.join().unwrap().unwrap();
     assert_eq!(query(&mut owner, "SELECT label FROM dst").unwrap(), [vec![text("x")]]);
 }
+
+#[test]
+fn role_rename_keeps_the_original_oid_across_name_reuse() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut admin = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut peer = Session::new(instance.main, config, || false, 2);
+    query(&mut admin, "CREATE ROLE first_name").unwrap();
+    query(&mut admin, "CREATE TABLE owned(i int)").unwrap();
+    query(&mut admin, "ALTER TABLE owned OWNER TO first_name").unwrap();
+    let initial = query(&mut admin, "SELECT oid FROM pg_roles WHERE rolname='first_name'").unwrap();
+    query(&mut peer, "SET SESSION AUTHORIZATION first_name").unwrap();
+
+    query(&mut admin, "BEGIN").unwrap();
+    query(&mut admin, "ALTER USER first_name RENAME TO second_name").unwrap();
+    assert_eq!(query(&mut admin, "SELECT oid FROM pg_roles WHERE rolname='second_name'").unwrap(), initial);
+    assert_eq!(query(&mut peer, "SELECT oid FROM pg_roles WHERE rolname='first_name'").unwrap(), initial);
+    query(&mut admin, "ROLLBACK").unwrap();
+    assert_eq!(query(&mut admin, "SELECT oid FROM pg_roles WHERE rolname='first_name'").unwrap(), initial);
+
+    query(&mut admin, "ALTER ROLE first_name RENAME TO second_name").unwrap();
+    query(&mut admin, "CREATE ROLE first_name").unwrap();
+    assert_ne!(query(&mut admin, "SELECT oid FROM pg_roles WHERE rolname='first_name'").unwrap(), initial);
+    assert_eq!(query(&mut admin, "SELECT relowner FROM pg_class WHERE relname='owned'").unwrap(), initial);
+    assert_eq!(query(&mut peer, "SELECT current_user, session_user").unwrap(),
+        query(&mut admin, "SELECT 'second_name'::name, 'second_name'::name").unwrap());
+}
+
+#[test]
+fn drop_role_distinguishes_current_and_session_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut client = Session::new(instance.main, config, || false, 1);
+    for sql in ["CREATE ROLE login_role SUPERUSER", "CREATE ROLE active_role SUPERUSER",
+        "SET SESSION AUTHORIZATION login_role", "SET ROLE active_role"] {
+        query(&mut client, sql).unwrap();
+    }
+    for (sql, message) in [("DROP USER active_role", "current user cannot be dropped"),
+        ("DROP ROLE login_role", "session user cannot be dropped")] {
+        let error = crate::into_diagnostic(query(&mut client, sql).unwrap_err()).unwrap();
+        assert_eq!(error.state, sql_error::SqlState::OBJECT_IN_USE);
+        assert_eq!(error.message, message);
+    }
+}

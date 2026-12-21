@@ -346,10 +346,30 @@ impl Session {
         }
     }
 
+    fn refresh_role_names(&mut self) -> error::Result<()> {
+        let current = self.settings.current_role();
+        let session = self.settings.session_role();
+        if self.settings.get(Key::Role).is_none() && self.settings.get(Key::SessionAuthorization).is_none() {
+            return Ok(());
+        }
+        let snapshot = self.instance.engine().snapshot(self.active.as_ref())?;
+        let db = self.instance.catalog()?;
+        let resolver = db.resolver(&snapshot);
+        let mut names = Vec::with_capacity(2);
+        for id in [current, session] {
+            if !names.iter().any(|(oid, _)| *oid == id) {
+                names.push((id, resolver.user_name(catalog::Oid(id))?));
+            }
+        }
+        self.settings.set_catalog_names(names);
+        Ok(())
+    }
+
     pub fn describe_prepared(
         &mut self, source: &[u8], supplied: &[Option<SqlType>],
     ) -> error::Result<PreparedMetadata> {
         self.reset_wait_limits();
+        self.refresh_role_names()?;
         let parsed = parse(source, self.compile_settings())?;
         let count = usize::from(parsed.parameter_count().map_err(|error| match error {
             crate::PrepareError::Unsupported => sql_error::unsupported(),
@@ -443,6 +463,9 @@ impl Session {
     ) -> error::Result<Reply> {
         let _activity = self.backend_active.clone().map(QueryActivity::start);
         self.notices.get_mut().clear();
+        if !failed_transaction {
+            self.refresh_role_names()?;
+        }
         // NOW and LOCALTIMESTAMP see the first command's time, including
         // across savepoints and retries. An implicit read has no tx owner.
         if self.active.is_none() {

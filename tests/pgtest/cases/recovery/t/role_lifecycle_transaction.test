@@ -5,6 +5,7 @@ BEGIN;
 CREATE ROLE lifecycle_transient;
 ALTER ROLE lifecycle_keep NOLOGIN;
 DROP USER lifecycle_restore;
+SELECT rolname, rolcanlogin FROM pg_roles WHERE rolname IN ('lifecycle_keep','lifecycle_restore','lifecycle_transient') ORDER BY rolname;
 ROLLBACK;
 SELECT rolname, rolcanlogin FROM pg_roles WHERE rolname IN ('lifecycle_keep','lifecycle_restore','lifecycle_transient') ORDER BY rolname;
 BEGIN;

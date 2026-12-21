@@ -195,6 +195,7 @@ pub(crate) enum DdlStatement<'sql> {
     ReassignOwned(Vec<parser::RoleSpec<'sql>>, parser::RoleSpec<'sql>),
     RoleMembership(parser::RoleMembership<'sql>),
     CreateRole(catalog::RoleDefinition<'sql>),
+    RenameRole { name: &'sql str, dest: &'sql str },
     AlterRole { name: &'sql str, options: catalog::RoleOptions },
     DropRole {
         names: Vec<&'sql str>,
@@ -270,6 +271,10 @@ pub(crate) fn prepare_ddl<'a>(
             DdlStatement::Privileges(node.relation_privileges().ok_or_else(sql_error::syntax)?),
         NodeKind::PgGrantMembers | NodeKind::PgRevokeMembers =>
             DdlStatement::RoleMembership(node.pg_role_membership().ok_or_else(sql_error::syntax)?),
+        NodeKind::PgRenameRole => {
+            let (name, dest) = node.role_rename().ok_or_else(sql_error::syntax)?;
+            DdlStatement::RenameRole { name, dest }
+        }
         NodeKind::PgCreateRole | NodeKind::PgCreateUser | NodeKind::PgAlterRole => {
             let name = std::str::from_utf8(node.as_text())?;
             let syntax = node.role_definition().ok_or_else(sql_error::syntax)?;

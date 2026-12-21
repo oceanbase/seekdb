@@ -2478,6 +2478,11 @@ impl Node {
         self.children.iter().map(|n| n.text.as_str()).collect()
     }
 
+    pub fn role_rename(&self) -> Option<(&str, &str)> {
+        let [dest] = self.children.as_slice() else { return None };
+        (self.kind == Kind::PgRenameRole).then_some((self.text.as_str(), dest.text.as_str()))
+    }
+
     pub fn role_definition(&self) -> Option<RoleDefinition<'_>> {
         let mut syntax = RoleDefinition::default();
         for item in &self.children {

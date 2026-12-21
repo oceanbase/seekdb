@@ -4283,6 +4283,9 @@ peg::parser! {
                 name:ident() opts:(kw("with")? opts:(pg_role_attribute() / pg_role_initial())+ { opts })? {
                     Node::new(kind, opts.unwrap_or_default()).text(name.text)
                 }
+            / kw("alter") (kw("role") / kw("user") / kw("group")) name:ident() kw("rename") kw("to") dest:ident() {?
+                if name.text.is_empty() || dest.text.is_empty() { Err("nonempty role name") } else { Ok(Node::new(Kind::PgRenameRole, vec![Node::name(dest)]).text(name.text)) }
+              }
             / kw("alter") (kw("role") / kw("user")) name:ident() kw("with")? opts:pg_role_attribute()+ {
                 Node::new(Kind::PgAlterRole, opts).text(name.text)
             }

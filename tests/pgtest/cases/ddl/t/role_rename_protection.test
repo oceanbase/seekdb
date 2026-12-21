@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE ROLE role_actor SUPERUSER;
+CREATE ROLE role_session SUPERUSER;
+CREATE ROLE role_target;
+--error 42704
+ALTER ROLE role_missing RENAME TO other_role;
+--error 42710
+ALTER ROLE role_target RENAME TO role_actor;
+--error 42710
+ALTER ROLE role_target RENAME TO role_target;
+--error 42939
+ALTER ROLE role_target RENAME TO pg_role_reserved;
+SET SESSION AUTHORIZATION role_session;
+SET ROLE role_actor;
+--error 55006
+DROP ROLE role_actor;
+--error 55006
+DROP USER role_session;
+--error 0A000
+ALTER ROLE role_actor RENAME TO other_role;
+--error 0A000
+ALTER USER role_session RENAME TO other_role;
+RESET ROLE;
+RESET SESSION AUTHORIZATION;
+SET ROLE role_target;
+--error 42501
+ALTER USER role_actor RENAME TO other_role;
+RESET ROLE;
+SELECT count(*) AS intact FROM pg_roles WHERE rolname IN ('role_actor','role_session','role_target');
+DROP ROLE role_actor, role_session, role_target;

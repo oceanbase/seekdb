@@ -118,6 +118,11 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.execute_cluster(|catalog| Ok(catalog.create_role(self.actor, definition)?))
     }
 
+    pub fn rename_role(&self, session: catalog::Oid, name: &str, dest: &str) -> error::Result<()> {
+        self.catalog.lock_settings(&self.storage)?;
+        self.execute_cluster(|catalog| Ok(catalog.rename_role(self.actor, session, name, dest)?))
+    }
+
     pub fn alter_role(&self, name: &str, options: catalog::RoleOptions) -> error::Result<()> {
         self.catalog.lock_settings(&self.storage)?;
         self.execute_cluster(|catalog| Ok(catalog.alter_role(self.actor, name, options)?))

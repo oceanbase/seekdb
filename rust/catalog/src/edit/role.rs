@@ -83,6 +83,34 @@ impl ClusterEdit<'_> {
         w.initial_members(&role, &admins, &members, &parents)
     }
 
+    pub fn rename_role(&self, actor: Oid, session: Oid, name: &str, dest: &str) -> Result<(), Error> {
+        if dest.contains(['\n', '\r']) {
+            return Err(Error::RoleNameNewline(dest.into()));
+        }
+        check_name(dest)?;
+        let writer = self.shared();
+        let before = writer.read.require::<Role>(writer.read.role_id(name)?)?;
+        if before.oid == session {
+            return Err(Error::CannotRenameActiveRole("session"));
+        }
+        if before.oid == actor {
+            return Err(Error::CannotRenameActiveRole("current"));
+        }
+        for candidate in [name, dest] {
+            if candidate.starts_with("pg_") || matches!(candidate, "public" | "none") {
+                return Err(Error::ReservedRoleName(candidate.into()));
+            }
+        }
+        if writer.read.lookup::<Role>(Oid(2676), dest.as_bytes())?.is_some() {
+            return Err(Error::RoleExists(dest.into()));
+        }
+        if !writer.read.superuser(actor)? || before.oid == SUPERUSER {
+            return Err(Error::PermissionDenied("rename role"));
+        }
+        let after = Role { rolname: dest.into(), ..before.clone() };
+        writer.change(Some(&before), Some(&after))
+    }
+
     pub fn alter_role(&self, actor: Oid, name: &str, options: RoleOptions) -> Result<(), Error> {
         let w = self.shared();
         let before = w.read.require::<Role>(w.read.role_id(name)?)?;
@@ -130,7 +158,13 @@ impl ClusterEdit<'_> {
                 missing.push(name);
                 continue;
             };
-            if role.oid == SUPERUSER || role.oid == actor || role.oid == session {
+            if role.oid == actor {
+                return Err(Error::CannotDropActiveRole("current"));
+            }
+            if role.oid == session {
+                return Err(Error::CannotDropActiveRole("session"));
+            }
+            if role.oid == SUPERUSER {
                 return Err(Error::PermissionDenied("drop current user"));
             }
             if role.oid < Oid(FIRST) {

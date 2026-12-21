@@ -1,0 +1,24 @@
+--disable_query_log
+CREATE ROLE old_owner;
+CREATE TABLE role_owned(i int);
+ALTER TABLE role_owned OWNER TO old_owner;
+--let $original = `SELECT oid FROM pg_roles WHERE rolname='old_owner'`
+ALTER USER old_owner RENAME TO "New Owner";
+--eval SELECT oid=$original AS same_oid FROM pg_roles WHERE rolname='New Owner'
+CREATE USER old_owner;
+--eval SELECT oid<>$original AS fresh_oid FROM pg_roles WHERE rolname='old_owner'
+SELECT pg_get_userbyid(relowner) AS owner_name FROM pg_class WHERE relname='role_owned';
+SELECT r.rolname AS dependency_owner FROM pg_shdepend s JOIN pg_roles r ON r.oid=s.refobjid
+WHERE s.objid='role_owned'::regclass AND s.classid=1259 AND s.deptype='o';
+--error 2BP01
+DROP ROLE "New Owner";
+--let $removed = `SELECT oid FROM pg_roles WHERE rolname='old_owner'`
+DROP USER old_owner;
+CREATE ROLE old_owner;
+--kill
+--start
+--eval SELECT oid<>$removed AS replaced_oid FROM pg_roles WHERE rolname='old_owner'
+--eval SELECT relowner=$original AS preserved_owner FROM pg_class WHERE relname='role_owned'
+DROP ROLE old_owner;
+DROP TABLE role_owned;
+DROP ROLE "New Owner";
