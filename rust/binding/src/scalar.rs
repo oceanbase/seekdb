@@ -505,7 +505,9 @@ impl<'sql> OperandInput<'sql> {
             }
             Self::Temporal(kind,bytes)=>{
                 let converter=context.temporal_converter.ok_or_else(sql_error::unsupported)?;
-                let Ok(crate::TemporalValue::Valid{value,scale})=converter.convert(*kind,bytes) else{
+                let crate::TemporalValue::Valid{value,scale}=converter.convert(*kind,bytes).map_err(|_| {
+                    sql_error::Diagnostic::error(sql_error::SqlState::INVALID_DATETIME_FORMAT,"invalid date or time")
+                })? else{
                     return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATETIME_FIELD_OVERFLOW,"date/time field value out of range").into())
                 };
                 let ty=if *kind==crate::TemporalKind::Date{sql_types::Oid::DATE.sql_type()}else{sql_types::SqlType::from_catalog(sql_types::Oid::TIMESTAMP,i32::from(scale),sql_types::Oid::INVALID).ok_or_else(sql_error::unsupported)?};
@@ -582,7 +584,7 @@ impl<'sql> OperandInput<'sql> {
             Self::NamedCast(value, schema, name, modifiers) => {
                 let Some(value) = value.bind(scope, context, location, parameters)? else { return Ok(None) };
                 let Some(catalog) = parameters.builtins() else { return Ok(None) };
-                return crate::overload::explicit(catalog, value, *schema, name, modifiers).map(Some);
+                return crate::overload::explicit(catalog, value, *schema, name, modifiers, context.temporal_converter).map(Some);
             }
             Self::BinaryOperator { schema, symbol, operands } => {
                 let [left, right] = &**operands;

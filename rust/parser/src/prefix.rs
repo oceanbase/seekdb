@@ -200,6 +200,9 @@ impl<'a> Tokens<'a> {
 
 pub fn normalized_sql_length(sql: &[u8]) -> usize {
     let mut end = sql.len();
+    while end > 0 && space(sql[end - 1]) {
+        end -= 1;
+    }
     if end > 0 && sql[end - 1] == 0 {
         end -= 1;
     }

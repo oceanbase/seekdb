@@ -480,6 +480,13 @@ mod tests {
         assert_eq!(crate::postgres_object_name("ns.2"), Some((Some("ns".into()), "2".into())));
         assert_eq!(crate::postgres_object_name("\"\""), None);
         assert!(parse(b"SELECT 'a' 'b', upper('a' 'b'), DATE \"2026-03-15\", `a`, 123abc, _utf8'x'", SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).is_ok());
+        assert!(parse(b"SELECT 1\0 ", SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).is_ok());
+        assert!(parse(b"SELECT 1\0", SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).is_ok());
+        assert!(parse(b"SELECT 1::national character varying(5)", SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).is_err());
+        let non_pg_dec = parse(b"SELECT 1::dec(5,2)", SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).unwrap();
+        assert_eq!(crate::query::projection_expression(&crate::query::query_projection(non_pg_dec.root())[0]).named_cast().unwrap().2, "dec");
+        let pg_dec = parse(b"SELECT 1::national character varying(5), 1::dec(5,2)", pg, ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).unwrap();
+        assert_eq!(crate::query::projection_expression(&crate::query::query_projection(pg_dec.root())[1]).named_cast().unwrap().2, "numeric");
         assert_eq!(classify_statement(b"-- x\rSELECT 1", SqlMode::default()).kind, crate::StatementClass::Other);
         assert_eq!(classify_statement(b"-- x\rSELECT 1", pg).kind, crate::StatementClass::Select);
         let non_pg_eof_dash = crate::scan_sql(b"SELECT 1--", crate::ScanOptions {

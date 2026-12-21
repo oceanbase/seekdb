@@ -38,14 +38,74 @@ impl DateOrder {
         }
     }
 
-    fn date(self, text: &str) -> Option<chrono::NaiveDate> {
-        let format = match (text.find(['-', '/', '.'])?, self) {
-            (4, _) | (_, Self::Ymd) => "%Y-%m-%d",
-            (_, Self::Mdy) => "%m-%d-%Y",
-            (_, Self::Dmy) => "%d-%m-%Y",
+    fn parse_date_part(self, text: &str) -> Result<Option<chrono::NaiveDate>, TemporalConversionError> {
+        let sep = text.find(['-', '/', '.']).ok_or(TemporalConversionError::Invalid)?;
+        let mut parts = text.split(['-', '/', '.']);
+        let (Some(a), Some(b), Some(c), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+            return Err(TemporalConversionError::Invalid);
         };
-        chrono::NaiveDate::parse_from_str(&text.replace(['/', '.'], "-"), format).ok()
+        if [a, b, c].iter().any(|p| p.is_empty() || !p.bytes().all(|ch| ch.is_ascii_digit())) {
+            return Err(TemporalConversionError::Invalid);
+        }
+        let (y, m, d) = match (sep, self) {
+            (4, _) | (_, Self::Ymd) => (a, b, c),
+            (_, Self::Mdy) => (c, a, b),
+            (_, Self::Dmy) => (c, b, a),
+        };
+        if y.len() != 4 || !(1..=2).contains(&m.len()) || !(1..=2).contains(&d.len()) {
+            return Err(TemporalConversionError::Invalid);
+        }
+        let year = y.parse::<i32>().map_err(|_| TemporalConversionError::Invalid)?;
+        let month = m.parse::<u32>().map_err(|_| TemporalConversionError::Invalid)?;
+        let day = d.parse::<u32>().map_err(|_| TemporalConversionError::Invalid)?;
+        if year <= 0 {
+            return Ok(None);
+        }
+        Ok(chrono::NaiveDate::from_ymd_opt(year, month, day))
     }
+}
+
+fn parse_clock_part(clock: &str) -> Result<Option<(i64, i16)>, TemporalConversionError> {
+    let mut parts = clock.split(':');
+    let (Some(h), Some(m), Some(tail), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return Err(TemporalConversionError::Invalid);
+    };
+    let (s, frac) = match tail.split_once('.') {
+        Some((s, f)) => {
+            if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(TemporalConversionError::Invalid);
+            }
+            (s, f)
+        }
+        None => (tail, ""),
+    };
+    if ![h, m, s].iter().all(|p| (1..=2).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit())) {
+        return Err(TemporalConversionError::Invalid);
+    }
+    let hour = h.parse::<u32>().map_err(|_| TemporalConversionError::Invalid)?;
+    let minute = m.parse::<u32>().map_err(|_| TemporalConversionError::Invalid)?;
+    let second = s.parse::<u32>().map_err(|_| TemporalConversionError::Invalid)?;
+    if (hour == 24 && (minute != 0 || second != 0 || frac.bytes().any(|b| b != b'0')))
+        || hour > 24
+        || minute >= 60
+        || second >= 60
+    {
+        return Ok(None);
+    }
+    let head = &frac[..frac.len().min(6)];
+    let mut micros = if head.is_empty() {
+        0i64
+    } else {
+        head.parse::<i64>().map_err(|_| TemporalConversionError::Invalid)?
+            * 10_i64.pow(6 - head.len() as u32)
+    };
+    if frac.as_bytes().get(6).is_some_and(|&d| d >= b'5') {
+        micros += 1;
+    }
+    let total = (i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second))
+        * 1_000_000
+        + micros;
+    Ok(Some((total, frac.len().min(6) as i16)))
 }
 
 impl TemporalConverter for DateOrder {
@@ -54,32 +114,42 @@ impl TemporalConverter for DateOrder {
         kind: TemporalKind,
         text: &[u8],
     ) -> Result<TemporalValue, TemporalConversionError> {
-        let text = std::str::from_utf8(text).map_err(|_| TemporalConversionError::Invalid)?;
-        if text.trim().eq_ignore_ascii_case("epoch") {
+        let text = std::str::from_utf8(text)
+            .map_err(|_| TemporalConversionError::Invalid)?
+            .trim_ascii();
+        if text.eq_ignore_ascii_case("epoch") {
             return Ok(TemporalValue::Valid { value: 0, scale: 0 });
         }
-        let (date, clock) = text
-            .split_once(' ')
-            .map_or((text, None), |(date, time)| (date, Some(time)));
-        let Some(date) = self.date(date) else {
+        let mut tokens = text.split_ascii_whitespace();
+        let Some(date_str) = tokens.next() else {
+            return Err(TemporalConversionError::Invalid);
+        };
+        let clock = tokens.next();
+        if tokens.next().is_some() {
+            return Err(TemporalConversionError::Invalid);
+        }
+        let Some(date) = self.parse_date_part(date_str)? else {
             return Ok(TemporalValue::Invalid);
         };
+        let days = date
+            .signed_duration_since(chrono::DateTime::UNIX_EPOCH.date_naive())
+            .num_days();
         let (value, scale) = match (kind, clock) {
-            (TemporalKind::Date, None) => (
-                date.signed_duration_since(chrono::DateTime::UNIX_EPOCH.date_naive())
-                    .num_days(),
+            (TemporalKind::Date, None) => (days, 0),
+            (TemporalKind::DateTime, None) => (
+                days.checked_mul(86_400_000_000)
+                    .ok_or(TemporalConversionError::Invalid)?,
                 0,
             ),
             (TemporalKind::DateTime, Some(clock)) => {
-                let time = chrono::NaiveTime::parse_from_str(clock, "%H:%M:%S%.f")
-                    .map_err(|_| TemporalConversionError::Invalid)?;
-                let digits = clock
-                    .split_once('.')
-                    .map_or(0, |(_, fraction)| fraction.len().min(6));
-                (
-                    date.and_time(time).and_utc().timestamp_micros(),
-                    digits as i16,
-                )
+                let Some((clock_micros, scale)) = parse_clock_part(clock)? else {
+                    return Ok(TemporalValue::Invalid);
+                };
+                let value = days
+                    .checked_mul(86_400_000_000)
+                    .and_then(|d| d.checked_add(clock_micros))
+                    .ok_or(TemporalConversionError::Invalid)?;
+                (value, scale)
             }
             _ => return Err(TemporalConversionError::Invalid),
         };

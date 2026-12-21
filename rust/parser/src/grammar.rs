@@ -575,11 +575,7 @@ peg::parser! {
         rule temporal_kind() -> Kind = keyword("date") { Kind::DateLiteral }
             / keyword("time") { Kind::TimeLiteral } / keyword("timestamp") { Kind::TimestampLiteral }
         rule temporal_literal() -> Node
-            = enabled(mode.postgres) start:position!() kind:temporal_kind() _ &pg_string_start() value:string() {?
-                let end = value.end;
-                Node::new(kind, vec![]).bytes(value.as_text().to_vec()).expression(start, end)
-            }
-            / enabled(!mode.postgres) start:position!() kind:temporal_kind() _
+            = enabled(!mode.postgres) start:position!() kind:temporal_kind() _
               text:("'" text:$([^b'\'']*) "'" { text } / "\"" text:$([^b'"']*) "\"" { text }) end:position!() _ {?
                 Node::new(kind,vec![]).bytes(text.to_vec()).expression(start,end)
             }
@@ -1975,14 +1971,23 @@ peg::parser! {
                 Node::new(Kind::CastType,children).text(name).at(start,end)
             }
         rule pg_type_alias() -> String
-            = (kw("smallint") { "int2".into() } / (kw("int") / kw("integer")) { "int4".into() }
+            = enabled(mode.postgres) value:(kw("smallint") { "int2".into() } / (kw("int") / kw("integer")) { "int4".into() }
                 / kw("bigint") { "int8".into() } / kw("boolean") { "bool".into() }
                 / kw("real") { "float4".into() } / kw("double") kw("precision") { "float8".into() }
                 / (kw("decimal") / kw("dec")) { "numeric".into() }
                 / (kw("national") (kw("character") / kw("char")) / kw("nchar") / kw("character") / kw("char")) kw("varying") { "varchar".into() }
                 / (kw("national") (kw("character") / kw("char")) / kw("nchar") / kw("char") / kw("character")) { "char".into() }
-                / value:ident() { if mode.postgres && value.quoted && value.text == "char" { "\"char\"".into() } else { value.text } }
-                / !(enabled(mode.postgres) ([b'u'|b'U'] "&\"" / "$")) value:syntax_text(<$(word())>) _ { value.to_ascii_lowercase() })
+                / value:ident() { if value.quoted && value.text == "char" { "\"char\"".into() } else { value.text } }
+                / !([b'u'|b'U'] "&\"" / "$") value:syntax_text(<$(word())>) _ { value.to_ascii_lowercase() }) { value }
+            / enabled(!mode.postgres) value:(kw("smallint") { "int2".into() } / (kw("int") / kw("integer")) { "int4".into() }
+                / kw("bigint") { "int8".into() } / kw("boolean") { "bool".into() }
+                / kw("real") { "float4".into() } / kw("double") kw("precision") { "float8".into() }
+                / kw("decimal") { "numeric".into() }
+                / kw("character") kw("varying") { "varchar".into() }
+                / "\"char\"" _ { "\"char\"".into() }
+                / (kw("char") / kw("character")) { "char".into() }
+                / value:syntax_text(<$(word())>) _ { value.to_ascii_lowercase() }
+                / value:ident() { value.text }) { value }
         rule cast_type() -> Node
             = start:position!() (kw("nchar") / kw("national") (kw("char") / kw("character")))
                 parameters:("(" _ value:string_length() ")" _ { vec![value] })? end:position!() {?

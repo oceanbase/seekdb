@@ -402,6 +402,26 @@ pub(crate) fn coerce(
             return object_literal(oid, target);
         }
     }
+    if let Expr::Literal(ref literal) = value {
+        if literal.form == LiteralForm::Text
+            && !matches!(
+                to,
+                Oid::REGCLASS
+                    | Oid::REGTYPE
+                    | Oid::REGPROC
+                    | Oid::REGPROCEDURE
+                    | Oid::REGCLASS_ARRAY
+                    | Oid::REGROLE
+                    | Oid::REGNAMESPACE
+                    | Oid::TIMESTAMPTZ
+            )
+        {
+            let raw = std::str::from_utf8(&literal.bytes).map_err(|_| sql_error::invalid_row())?;
+            if let Err(err) = sql_function::conversion::postgres_input(raw.to_owned(), to, -1) {
+                return Err(input_diagnostic(err).into());
+            }
+        }
+    }
     if let Expr::Parameter(BoundParameter::Prepare { sql_type, index }) = &mut value {
         if sql_type.is_none() {
             catalog.parameter_inference().infer(*index, &to.sql_type())?;
@@ -450,12 +470,60 @@ pub(crate) fn coerce(
     checked_call(catalog, function, value, target)
 }
 
+fn input_diagnostic(error: sql_function::FunctionError) -> Diagnostic {
+    use sql_function::FunctionError::*;
+    use sql_types::IntegerWidth;
+    let integer_name = |w| match w {
+        IntegerWidth::I16 => "smallint",
+        IntegerWidth::I64 => "bigint",
+        _ => "integer",
+    };
+    if error.is_invalid_decimal_literal() {
+        return Diagnostic::error(
+            SqlState::INVALID_TEXT_REPRESENTATION,
+            "invalid input syntax for type numeric",
+        );
+    }
+    match error {
+        InvalidAclItem(msg) => Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, msg),
+        InvalidIntegerLiteral(w, s) => Diagnostic::error(
+            SqlState::INVALID_TEXT_REPRESENTATION,
+            format!(r#"invalid input syntax for type {}: "{s}""#, integer_name(w)),
+        ),
+        InvalidText | InvalidIntegerText => {
+            Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type")
+        }
+        SignedOutOfRange { width, .. } => Diagnostic::error(
+            SqlState::NUMERIC_VALUE_OUT_OF_RANGE,
+            format!("{} out of range", integer_name(width)),
+        ),
+        FloatOutOfRange
+        | IntegerDomainOutOfRange
+        | Overflow { .. }
+        | FloatingOverflow { .. }
+        | NumericFunctionOverflow
+        | NegationOverflow
+        | Decimal(_) => {
+            Diagnostic::error(SqlState::NUMERIC_VALUE_OUT_OF_RANGE, "numeric value out of range")
+        }
+        TemporalFieldOverflow => {
+            Diagnostic::error(SqlState::DATETIME_FIELD_OVERFLOW, "date/time field value out of range")
+        }
+        InvalidTemporal => {
+            Diagnostic::error(SqlState::INVALID_DATETIME_FORMAT, "invalid date or time")
+        }
+        StringTooLong => Diagnostic::error(SqlState::STRING_DATA_RIGHT_TRUNCATION, "value too long"),
+        _ => Diagnostic::error(SqlState::INVALID_TEXT_REPRESENTATION, "invalid input syntax for type"),
+    }
+}
+
 pub(crate) fn explicit(
     catalog: &dyn Builtins,
-    value: Expr,
+    mut value: Expr,
     schema: Option<&str>,
     name: &str,
     modifiers: &[parser::Node],
+    temporal: Option<&dyn crate::TemporalConverter>,
 ) -> error::Result<Expr> {
     let canonical = match name {
         "char" if schema.is_none() => "bpchar",
@@ -509,6 +577,45 @@ pub(crate) fn explicit(
         _ => None,
     }.ok_or_else(invalid)?;
     let target = result_collation(target, std::iter::once(&value))?;
+    if matches!(builtin, Oid::DATE | Oid::TIMESTAMP) {
+        if let (Some(converter), Expr::Literal(ref mut lit)) = (temporal, &mut value) {
+            if lit.form == LiteralForm::Text {
+                let kind = if builtin == Oid::DATE {
+                    crate::TemporalKind::Date
+                } else {
+                    crate::TemporalKind::DateTime
+                };
+                let parsed = match converter.convert(kind, &lit.bytes) {
+                    Ok(crate::TemporalValue::Valid { value, .. }) => value,
+                    Ok(crate::TemporalValue::Invalid) => {
+                        return Err(Diagnostic::error(
+                            SqlState::DATETIME_FIELD_OVERFLOW,
+                            "date/time field value out of range",
+                        )
+                        .into());
+                    }
+                    Err(_) => {
+                        return Err(Diagnostic::error(
+                            SqlState::INVALID_DATETIME_FORMAT,
+                            "invalid date or time",
+                        )
+                        .into());
+                    }
+                };
+                let Some(iso) = sql_function::conversion::canonical_temporal_text(
+                    builtin == Oid::DATE,
+                    parsed,
+                ) else {
+                    return Err(Diagnostic::error(
+                        SqlState::DATETIME_FIELD_OVERFLOW,
+                        "date/time field value out of range",
+                    )
+                    .into());
+                };
+                lit.bytes = iso.into_bytes().into_boxed_slice();
+            }
+        }
+    }
     coerce(catalog, value, target, Coercion::Explicit)
 }
 

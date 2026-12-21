@@ -256,22 +256,64 @@ fn escape_literals_are_validated_before_case_binding() {
     query(&mut session, "SET DateStyle = 'SQL', 'DMY'").unwrap();
     query(&mut session, "SET DateStyle TO ISO").unwrap();
     assert_eq!(
-        query(&mut session, "SELECT (DATE '06/05/2024')::text, (DATE E'06/05/2024')::text").unwrap(),
-        [vec![text("2024-05-06"), text("2024-05-06")]]
+        query(
+            &mut session,
+            "SELECT (DATE '06/05/2024')::text, (DATE E'06/05/2024')::text, \
+             (TIMESTAMP '06/05/2024 01:02:03.123')::text, \
+             (TIMESTAMP(3) '06/05/2024 01:02:03.123')::text, \
+             (TIMESTAMP(3) '06/05/2024 23:59:59.9999')::text, \
+             (TIMESTAMP(3) E'2024-12-31 23:59:59.9999')::text",
+        )
+        .unwrap(),
+        [vec![
+            text("2024-05-06"),
+            text("2024-05-06"),
+            text("2024-05-06 01:02:03.123"),
+            text("2024-05-06 01:02:03.123"),
+            text("2024-05-07 00:00:00"),
+            text("2025-01-01 00:00:00"),
+        ]]
     );
     query(&mut session, "RESET DateStyle").unwrap();
     assert_eq!(
-        query(&mut session, "SELECT (DATE '06/05/2024')::text").unwrap(),
-        [vec![text("2024-06-05")]]
+        query(&mut session, "SELECT (DATE '06/05/2024')::text, (TIMESTAMP(3) '06/05/2024 01:02:03.123')::text").unwrap(),
+        [vec![text("2024-06-05"), text("2024-06-05 01:02:03.123")]]
     );
-    for invalid_date in ["SELECT DATE '2024-02-30'", "SELECT DATE '13/05/2024'"] {
-        let err = query(&mut session, invalid_date).err().unwrap();
+    for (invalid_typed, expected_state) in [
+        ("SELECT DATE '2024-02-30'", SqlState::DATETIME_FIELD_OVERFLOW),
+        ("SELECT DATE '13/05/2024'", SqlState::DATETIME_FIELD_OVERFLOW),
+        ("SELECT DATE 'not-a-date'", SqlState::INVALID_DATETIME_FORMAT),
+        ("SELECT CASE WHEN false THEN int4 E'abc' ELSE 1 END", SqlState::INVALID_TEXT_REPRESENTATION),
+        ("SELECT CASE WHEN false THEN int2 '99999' ELSE 1 END", SqlState::NUMERIC_VALUE_OUT_OF_RANGE),
+        ("SELECT CASE WHEN false THEN numeric(3,1) 'abc' ELSE 1.0 END", SqlState::INVALID_TEXT_REPRESENTATION),
+        ("SELECT CASE WHEN false THEN TIMESTAMP(3) '2024-02-30 01:02:03' END", SqlState::DATETIME_FIELD_OVERFLOW),
+        ("SELECT CASE WHEN false THEN TIMESTAMP(3) 'not-a-timestamp' END", SqlState::INVALID_DATETIME_FORMAT),
+    ] {
+        let prep_err = session.describe_prepared(invalid_typed.as_bytes(), &[]).err().unwrap();
         assert_eq!(
-            crate::into_diagnostic(err).unwrap().state,
-            SqlState::DATETIME_FIELD_OVERFLOW,
-            "{invalid_date}"
+            crate::into_diagnostic(prep_err).unwrap().state,
+            expected_state,
+            "describe_prepared: {invalid_typed}"
+        );
+        let exec_err = query(&mut session, invalid_typed).err().unwrap();
+        assert_eq!(
+            crate::into_diagnostic(exec_err).unwrap().state,
+            expected_state,
+            "query: {invalid_typed}"
         );
     }
+    assert_eq!(
+        query(&mut session, "SELECT CASE WHEN false THEN numeric(3,1) '999.9' ELSE 1.0 END").unwrap()[0][0]
+            .as_decimal()
+            .unwrap()
+            .unwrap()
+            .to_sql_text(),
+        "1.0"
+    );
+    assert_eq!(
+        query(&mut session, "SELECT CASE WHEN false THEN 'abc'::text::int4 ELSE 1 END").unwrap(),
+        [vec![ScalarValue::integer(1)]]
+    );
     let regclass_missing = query(&mut session, "SELECT '2'::text::regclass").err().unwrap();
     assert_eq!(
         crate::into_diagnostic(regclass_missing).unwrap().state,
