@@ -216,7 +216,7 @@ impl Session {
         (types, parameters): (crate::catalog::Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<(Reply, Option<Box<variables::SessionSettings>>)> {
         let checks = std::cell::RefCell::new(crate::rows::DeferredChecks::default());
-        let functions = super::functions::Calls::new(self, access).with_checks(&checks);
+        let functions = super::functions::Calls::controlled(self, access, control).with_checks(&checks);
         let plan = WritePlan::compile(access, write, types);
         // Binding can wait on a DDL lock. Recheck the snapshot before running any functions.
         if ((self.autocommit() && self.active.is_none()) || writer.tx.isolation() == Isolation::ReadCommitted)
@@ -258,7 +258,7 @@ impl Session {
             }
             changed += functions.evaluate(|eval| {
                 let result = if index == 0 {
-                    plan.execute(access, writer, relation, &parameters, eval, control)
+                    plan.execute(access, writer, relation, &parameters, eval, functions.execution())
                 } else {
                     target.execute(writer, relation, &parameters, eval, control)
                         .map(|counts| target.affected(counts))

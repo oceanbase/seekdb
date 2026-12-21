@@ -231,7 +231,7 @@ impl Session {
                 let plan = copy.insert.as_ref().ok_or_else(sql_error::invalid_row)?;
                 let table = &copy.table;
                 writer.details.clone_from(&copy.details);
-                let functions = super::functions::Calls::new(session, access);
+                let functions = super::functions::Calls::controlled(session, access, control);
                 let catalog = session.instance.catalog()?;
                 writer.prepare_references(catalog, table)?;
                 session.fire_triggers(writer, table, TriggerEvent::Insert, true)?;

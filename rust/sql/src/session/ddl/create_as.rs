@@ -121,7 +121,7 @@ impl Session {
             let mut count = 0;
             let functions = super::super::functions::Calls::new(self, &access);
             let result = functions.evaluate(|eval| {
-                plan.execute(&[], &access, Default::default(), eval, |mut batches| {
+                plan.execute(&[], &access, functions.execution(), eval, |mut batches| {
                     while let Some(batch) = batches.next_batch(NonZeroUsize::new(128).unwrap())? {
                         for mut row in batch {
                             row.insert(0, ScalarValue::NULL);

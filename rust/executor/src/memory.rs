@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::{cell::Cell, mem::size_of};
+use std::{cell::Cell, collections::VecDeque, mem::size_of, ops::Deref, rc::Rc};
 
 use values::ScalarValue;
 
@@ -27,7 +27,7 @@ impl From<MemoryLimit> for error::Error {
     }
 }
 
-pub(super) struct MemoryBudget {
+pub struct MemoryBudget {
     limit: usize,
     used: Cell<usize>,
     pub(super) spill: Option<super::spill::SpillBudget>,
@@ -43,12 +43,14 @@ impl MemoryBudget {
     }
 }
 
-pub(super) struct Reservation<'a> {
-    budget: &'a MemoryBudget,
+pub(super) type Reservation<'a> = Charge<&'a MemoryBudget>;
+
+pub(super) struct Charge<B: Deref<Target = MemoryBudget>> {
+    budget: B,
     bytes: usize,
 }
 
-impl Reservation<'_> {
+impl<B: Deref<Target = MemoryBudget>> Charge<B> {
     pub(super) fn grow(&mut self, bytes: usize) -> Result<(), MemoryLimit> {
         self.resize(self.bytes.checked_add(bytes).ok_or(MemoryLimit)?)
     }
@@ -67,11 +69,54 @@ impl Reservation<'_> {
     }
 }
 
-impl Drop for Reservation<'_> {
+impl<B: Deref<Target = MemoryBudget>> Drop for Charge<B> {
     fn drop(&mut self) {
         self.release(self.bytes);
     }
 }
+
+/// A session function returns an owned iterator. Keep the same execution
+/// budget alive until its last buffered row is consumed or the scan closes.
+pub struct RoutineRows {
+    rows: VecDeque<Vec<ScalarValue>>,
+    memory: Charge<Rc<MemoryBudget>>,
+}
+
+impl RoutineRows {
+    pub fn new(budget: Rc<MemoryBudget>) -> Self {
+        Self { rows: VecDeque::new(), memory: Charge { budget, bytes: 0 } }
+    }
+
+    pub fn push(&mut self, row: Vec<ScalarValue>) -> Result<(), MemoryLimit> {
+        self.memory.grow(row_bytes(&row))?;
+        if self.rows.len() == self.rows.capacity() {
+            let before = self.rows.capacity();
+            let extra = before.max(4);
+            let width = size_of::<Vec<ScalarValue>>();
+            self.memory.grow(extra.saturating_mul(width))?;
+            self.rows.try_reserve_exact(extra).map_err(|_| MemoryLimit)?;
+            self.memory.grow((self.rows.capacity() - before - extra).saturating_mul(width))?;
+        }
+        self.rows.push_back(row);
+        Ok(())
+    }
+}
+
+impl Iterator for RoutineRows {
+    type Item = Vec<ScalarValue>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let row = self.rows.pop_front()?;
+        self.memory.release(row_bytes(&row));
+        Some(row)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.rows.iter().size_hint()
+    }
+}
+
+impl ExactSizeIterator for RoutineRows {}
 
 pub(super) fn row_bytes(row: &Vec<ScalarValue>) -> usize {
     retained_bytes(row, row.capacity())

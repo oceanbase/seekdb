@@ -17,6 +17,8 @@
 use crate::plan::{AnnSearch, FulltextSearch};
 use sql_types::RowLayout;
 use std::ops::RangeInclusive;
+use std::rc::Rc;
+use crate::MemoryBudget;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use values::{RowAccess, ScalarValue};
@@ -31,6 +33,7 @@ pub use scalar::ExecutionInterruption as ReadInterruption;
 pub struct ExecContext<'a> {
     execution: scalar::ExecControl<'a>,
     memory_budget_bytes: Option<usize>,
+    memory: Option<&'a Rc<MemoryBudget>>,
     spill_limit: Option<u64>,
 }
 
@@ -51,7 +54,17 @@ impl<'a> ExecContext<'a> {
         Self { execution: self.execution.with_cancellation_probe(probe), ..self }
     }
 
-    pub(crate) fn execution(self) -> scalar::ExecControl<'a> {
+    pub fn budget(self) -> Rc<MemoryBudget> {
+        self.memory.cloned().unwrap_or_else(|| {
+            Rc::new(MemoryBudget::new(self.memory_budget_bytes(), self.spill_limit()))
+        })
+    }
+
+    pub fn with_budget(self, memory: &'a Rc<MemoryBudget>) -> Self {
+        Self { memory: Some(memory), ..self }
+    }
+
+    pub fn execution(self) -> scalar::ExecControl<'a> {
         self.execution
     }
 

@@ -160,7 +160,7 @@ pub fn execute<R: StatementReader>(
     eval: EvalContext<'_>,
     mut consume: impl FnMut(QueryBatches<'_, R::Error>) -> Result<(), R::Error>,
 ) -> Result<(), R::Error> {
-    let memory = MemoryBudget::new(control.memory_budget_bytes(), control.spill_limit());
+    let memory = control.budget();
     let execution = control.execution();
     let eval = eval.with_control(&execution);
     let ordered = crate::projection::needs_row_order(&plan.root);
@@ -802,6 +802,7 @@ fn scan<R: StatementReader>(
             let storage = reader.prepare(table)?;
             let layout = R::layout(&storage);
             let snapshot = reader.snapshot(&storage)?;
+            let control = control.execution();
             with_partitions(
                 partitions.iter().cloned(),
                 |range, cancelled| {

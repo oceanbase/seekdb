@@ -214,7 +214,7 @@ impl Session {
             plan.execute(
                 &parameters,
                 access,
-                executor::ExecContext::default(),
+                functions.execution(),
                 eval,
                 |mut batches| {
                     if result.is_none() {
@@ -249,6 +249,7 @@ impl Session {
     pub(in crate::session) fn call_block(
         &self,
         access: &Access<'_>,
+        control: executor::ExecContext<'_>,
         oid: Oid,
         args: &[ScalarValue],
         pending: Option<&mut crate::rows::DeferredChecks>,
@@ -257,8 +258,8 @@ impl Session {
         let (source, def) = resolver.session_function(oid)?;
         if matches!(def.body, query::FunctionBody::Query { .. }) {
             let plan = self.routine_query(access, source.as_bytes(), &def)?;
-            let mut rows = self.execute_routine_query(access, plan, args, false)?;
-            let Some(mut row) = rows.pop() else { return Ok(ScalarValue::NULL) };
+            let mut rows = self.execute_routine_query(access, control, plan, args, false)?;
+            let Some(mut row) = rows.next() else { return Ok(ScalarValue::NULL) };
             if row.len() == 1 { return Ok(row.remove(0)); }
             let types = def.outputs.iter().map(|(_, ty)| ty.sql_type()).collect::<Vec<_>>();
             return Ok(scalar::record::construct(row, &types)?);
@@ -289,15 +290,15 @@ impl Session {
     }
 
     pub(in crate::session) fn block_rows(
-        &self, access: &Access<'_>, oid: Oid, args: &[ScalarValue],
-    ) -> error::Result<Vec<Vec<ScalarValue>>> {
+        &self, access: &Access<'_>, control: executor::ExecContext<'_>, oid: Oid, args: &[ScalarValue],
+    ) -> error::Result<executor::RoutineRows> {
         let resolver = access.resolver()?;
         let (source, def) = resolver.session_function(oid)?;
         if matches!(def.body, query::FunctionBody::Query { .. }) {
             let plan = self.routine_query(access, source.as_bytes(), &def)?;
-            let mut rows = self.execute_routine_query(access, plan, args, def.returns_set)?;
-            if !def.returns_set && rows.is_empty() {
-                rows.push(vec![ScalarValue::NULL; def.outputs.len().max(1)]);
+            let mut rows = self.execute_routine_query(access, control, plan, args, def.returns_set)?;
+            if !def.returns_set && rows.len() == 0 {
+                rows.push(vec![ScalarValue::NULL; def.outputs.len().max(1)])?;
             }
             return Ok(rows);
         }
@@ -321,19 +322,24 @@ impl Session {
             return Err(sql_error::Diagnostic::error(sql_error::SqlState::DATATYPE_MISMATCH,
                 "structure of query does not match function result type").into());
         }
-        self.execute_routine_query(access, plan, &parameters, true)
+        self.execute_routine_query(access, control, plan, &parameters, true)
     }
 
     fn execute_routine_query(
-        &self, access: &Access<'_>, plan: crate::session::ReadPlan, parameters: &[ScalarValue], set: bool,
-    ) -> error::Result<Vec<Vec<ScalarValue>>> {
-        let mut rows = Vec::new();
-        functions::Calls::new(self, access).evaluate(|eval| {
-            plan.execute(parameters, access, executor::ExecContext::default(), eval, |mut batches| {
+        &self, access: &Access<'_>, control: executor::ExecContext<'_>, plan: crate::session::ReadPlan,
+        parameters: &[ScalarValue], set: bool,
+    ) -> error::Result<executor::RoutineRows> {
+        let functions = functions::Calls::controlled(self, access, control);
+        let control = functions.execution();
+        let mut rows = executor::RoutineRows::new(control.budget());
+        functions.evaluate(|eval| {
+            plan.execute(parameters, access, control, eval, |mut batches| {
                 let size = if set { NonZeroUsize::new(64).unwrap() } else { NonZeroUsize::MIN };
                 while let Some(batch) = batches.next_batch(size)? {
-                    rows.extend(batch);
-                    if !set && !rows.is_empty() { break; }
+                    for row in batch {
+                        rows.push(row)?;
+                    }
+                    if !set && rows.len() != 0 { break; }
                 }
                 Ok(())
             })

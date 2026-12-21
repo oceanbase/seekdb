@@ -134,6 +134,8 @@ pub(super) struct Calls<'a> {
     names: crate::RelationNames<'a>,
     counters: RefCell<std::collections::BTreeMap<Oid, catalog::SequenceCounter>>,
     control: ExecControl<'a>,
+    execution: ExecContext<'a>,
+    memory: std::rc::Rc<executor::MemoryBudget>,
     expressions: ExpressionState,
     namespace: OnceCell<Option<String>>,
     labels: OnceCell<Arc<ProcedureLabels>>,
@@ -177,6 +179,14 @@ impl<'a> Calls<'a> {
     }
 
     pub(super) fn new(session: &'a Session, access: &'a Access<'a>) -> Self {
+        Self::controlled(session, access, ExecContext::default())
+    }
+
+    pub(super) fn execution(&self) -> ExecContext<'_> {
+        self.execution.with_budget(&self.memory)
+    }
+
+    pub(super) fn controlled(session: &'a Session, access: &'a Access<'a>, execution: ExecContext<'a>) -> Self {
         Self {
             session,
             access,
@@ -184,7 +194,9 @@ impl<'a> Calls<'a> {
             clock: crate::temporal::StatementClock::new(session.time_zone()),
             names: crate::RelationNames::new(access),
             counters: RefCell::default(),
-            control: ExecControl::default(),
+            control: execution.execution(),
+            execution,
+            memory: execution.budget(),
             expressions: ExpressionState::default(),
             namespace: OnceCell::new(),
             labels: OnceCell::new(),
@@ -378,7 +390,7 @@ Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
 
             }
             (Block { oid, .. }, args) => self.routine_frame(|| self.session.call_block(
-                self.access, oid, args, self.checks.map(|queue| queue.borrow_mut()).as_deref_mut(),
+                self.access, self.execution(), oid, args, self.checks.map(|queue| queue.borrow_mut()).as_deref_mut(),
             )),
             (ToJson(Some(ty)), [value]) => self.to_json(value, ty).map(text),
             (TrimLeft | TrimRight | TrimBoth, [input, rest @ ..]) =>{let input=input.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
@@ -719,9 +731,9 @@ impl Calls<'_> {
     ) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, scalar::Error> {
         match (function, arguments) {
             (SessionFunction::Block { oid, .. }, args) => {
-                let rows = self.routine_frame(|| self.session.block_rows(self.access, oid, args))
+                let rows = self.routine_frame(|| self.session.block_rows(self.access, self.execution(), oid, args))
                     .map_err(function_error)?;
-                Ok(Box::new(rows.into_iter()))
+                Ok(Box::new(rows))
             }
             // This installation has no extension control files or loader.
             (SessionFunction::AvailableExtensions, []) => Ok(Box::new(std::iter::empty())),
@@ -934,6 +946,49 @@ mod tests {
     use crate::{catalog::Parameters, system_view::text, Statement};
     use std::num::NonZeroUsize;
     use variables::instance::Config;
+
+    #[test]
+    fn routine_rows_share_the_budget_until_consumed_or_dropped() -> error::Result<()> {
+        use crate::session::tests::query;
+        use std::mem::size_of;
+        use std::sync::atomic::AtomicBool;
+
+        let dir = tempfile::tempdir()?;
+        let instance = Instance::open(dir.path())?;
+        let config = Config::open(&dir.path().join("etc/test.conf"), Default::default())?;
+        let mut session = Session::new(instance.main, Arc::new(config), || false, 1);
+        query(&mut session, "CREATE FUNCTION series(n int) RETURNS SETOF int LANGUAGE sql AS \
+            $$SELECT i FROM generate_series(1,n) g(i)$$")?;
+        query(&mut session, "CREATE FUNCTION nested(n int) RETURNS SETOF int LANGUAGE sql AS \
+            $$SELECT * FROM series(n)$$")?;
+        query(&mut session, "BEGIN")?;
+        let access = session.read_access()?;
+        let oid = |name| access.resolver()?.function_oid(None, name, &[Oid::INT4])?
+            .ok_or_else(sql_error::invalid_row);
+        let series = oid("series")?;
+        let nested = oid("nested")?;
+        let cancelled = AtomicBool::new(false);
+        let control = ExecContext::new(Instant::now() + std::time::Duration::from_secs(60), Some(&cancelled))
+            .with_memory_budget_bytes(128 * (size_of::<Vec<ScalarValue>>() + size_of::<ScalarValue>()));
+        let memory = control.budget();
+        let call = |id, n| session.block_rows(&access, control.with_budget(&memory), id, &[ScalarValue::integer(n)]);
+        let exhausted = |result: error::Result<executor::RoutineRows>| {
+            let error = result.err().expect("expected an exhausted budget");
+            assert_eq!(crate::into_diagnostic(error).unwrap().state, SqlState::OUT_OF_MEMORY);
+        };
+        exhausted(call(series, 129));
+        let mut held = call(series, 128)?;
+        exhausted(call(series, 1));
+        assert_eq!(held.next().unwrap()[0].as_i64(), Ok(Some(1)));
+        drop(held);
+        exhausted(call(nested, 128));
+        assert_eq!(call(nested, 32)?.count(), 32);
+        cancelled.store(true, Ordering::Release);
+        assert!(call(series, 128).is_err());
+        cancelled.store(false, Ordering::Release);
+        assert_eq!(call(series, 128)?.count(), 128);
+        Ok(())
+    }
 
     #[test]
     fn snapshot_services_load_only_for_evaluated_values() {

@@ -709,12 +709,12 @@ impl Session {
         let control = self.read_control(&probe);
         let checks = RefCell::new(crate::rows::DeferredChecks::default());
         let mut run = |session: &Session, access: &Access<'_>, execution: ReadExecution| {
-            let functions = functions::Calls::new(session, access).with_checks(&checks);
+            let functions = functions::Calls::controlled(session, access, control).with_checks(&checks);
             let (plan, parameters) = execution.parts();
             let limit = output_batch_size(plan, access)?;
             let columns = plan.columns();
             functions.evaluate(|eval| {
-                plan.execute(parameters, access, control, eval, |mut batches| {
+                plan.execute(parameters, access, functions.execution(), eval, |mut batches| {
                     while let Some(batch) = batches.next_batch(limit)? {
                         let output = functions.output_columns(columns, &batch)?;
                         emit(&output, batch, ObjectNames(Some(access)))?;
