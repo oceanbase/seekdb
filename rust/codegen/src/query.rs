@@ -520,7 +520,17 @@ fn join_tree<C: PlanCatalog>(
         && reduce::outer(&mut node, filters, catalog, first_row)?;
     let request = if base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
         && catalog.index_scans_enabled() {
-        parameterized::request(&node, first_row)
+        let reverse = match &node {
+            LogicalPlan::Join { left, right, kind:query::JoinKind::Inner, .. }
+                if !first_row && filters.is_empty() && !grouped => match (&**left,&**right) {
+                    (LogicalPlan::Scan{table:a,..},LogicalPlan::Scan{table:b,..}) =>
+                        matches!((catalog.estimated_rows(a)?,catalog.estimated_rows(b)?),
+                            (Some(l),Some(r)) if r * 4.0 < l),
+                    _ => false,
+                },
+            _ => false,
+        };
+        parameterized::request(&node, first_row, reverse)
     } else { None };
     let inherited = (base == 0 && parents.is_empty() && !first_row && catalog.index_scans_enabled()
         && catalog.join_methods().nested_loop).then(|| coalesced::inherited(&node, filters)).flatten();

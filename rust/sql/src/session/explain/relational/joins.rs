@@ -223,6 +223,13 @@ impl Labels {
             lines.push("Aggregate".into());
             node = project(input);
         }
+        if self.filters.is_empty() {
+            if let Some(rows) = points::parameterized(access, &self.root, node) {
+                if lines.is_empty() { return Some(rows); }
+                child(&mut lines, rows);
+                return Some(lines);
+            }
+        }
         if let Some(lines) = points::render(access, &self.root, node, self.reverse_points) {
             return Some(lines);
         }

@@ -29,7 +29,7 @@ pub(super) struct Request {
     pub(super) filters: Vec<Predicate>,
 }
 
-pub(super) fn request(node: &LogicalPlan<'_>, first_row: bool) -> Option<Request> {
+pub(super) fn request(node: &LogicalPlan<'_>, first_row: bool, reverse: bool) -> Option<Request> {
     let LogicalPlan::Join {
         left,
         right,
@@ -79,8 +79,7 @@ pub(super) fn request(node: &LogicalPlan<'_>, first_row: bool) -> Option<Request
         table, lock: None, ..
     } = &**left
     {
-        if !first_row
-            || filters.is_empty()
+        if !(first_row && !filters.is_empty() || reverse && filters.is_empty())
             || table.index_hints.is_some()
             || table.sampling.is_some()
             || !matches!(key, Expr::Column(ColumnRef::Column(v)) if v.relation.0 == 0)
@@ -196,6 +195,17 @@ impl Request {
                 ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full))
             ) {
                 return Ok(false);
+            }
+            let direct = match expr {
+                Expr::Column(ColumnRef::Column(v)) => v.catalog_id(),
+                _ => None,
+            };
+            if let Some(id) = direct {
+                if let Some(path) = catalog.covering_index(table, &[id.0], &[id.0])?
+                    .filter(|path| path.positions == [0]) {
+                    paths.push((access, (path.storage, 0)));
+                    continue;
+                }
             }
             let Some(index) = catalog.parameter_index(table, expr)? else {
                 return Ok(false);

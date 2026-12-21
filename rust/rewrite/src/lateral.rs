@@ -43,16 +43,67 @@ pub(super) fn pull_up(q: &mut Query<'_>) {
     else {
         return;
     };
-    let Some(Source::Join {
-        kind: JoinKind::Left | JoinKind::Inner,
-        keys,
-        ..
-    }) = q.sources.single_root()
-    else {
-        return;
+    // A direct equality between two base columns can move to ON.
+    // In particular it must stay below null extension on a left join.
+    let link = match child.filter.as_slice() {
+        [] => None,
+        [p @ query::Predicate::Compare {
+            left,
+            right,
+            operator,
+            ..
+        }] if operator.operation() == Some(query::Comparison::Eq) && p.is_immutable() => {
+            let (local, outer) = match (left, right) {
+                (
+                    Expr::Column(ColumnRef::Column(a)),
+                    Expr::OuterColumn {
+                        levels: 1,
+                        value: ColumnRef::Column(b),
+                    },
+                )
+                | (
+                    Expr::OuterColumn {
+                        levels: 1,
+                        value: ColumnRef::Column(b),
+                    },
+                    Expr::Column(ColumnRef::Column(a)),
+                ) => (a, b),
+                _ => return,
+            };
+            if local.relation.0 != 0
+                || outer.relation.0 != 0
+                || !local.column_type.sql_type.is_signed_integer()
+                || outer.column_type.sql_type.oid() != local.column_type.sql_type.oid()
+            {
+                return;
+            }
+            let mut p = p.clone();
+            p.substitute_columns(&mut |mut v, level| {
+                if level == 0 {
+                    v.relation = RelationIndex(1);
+                }
+                Some(Expr::Column(ColumnRef::Column(v)))
+            });
+            Some(p)
+        }
+        _ => return,
     };
-    if !keys.is_empty()
-        || !q.named_window_columns.is_empty()
+    match q.sources.single_root() {
+        Some(Source::Join {
+            kind: JoinKind::Left | JoinKind::Inner,
+            keys,
+            conditions,
+            ..
+        }) if keys.is_empty()
+            && (link.is_none()
+                || matches!(
+                    conditions.as_slice(),
+                    [] | [query::Predicate::Truth(Expr::Boolean(true))]
+                )) => {}
+        None if link.is_some() && q.sources.roots.len() == 2 => {}
+        _ => return,
+    }
+    if !q.named_window_columns.is_empty()
         || q.lock.is_some()
         || !q.subqueries.is_empty()
         || !q.common_tables.is_empty()
@@ -67,7 +118,6 @@ pub(super) fn pull_up(q: &mut Query<'_>) {
         || child.grouping.is_some()
         || !child.order.is_empty()
         || !child.having.is_empty()
-        || !child.filter.is_empty()
         || !child.subqueries.is_empty()
         || !child.common_tables.is_empty()
     {
@@ -138,4 +188,38 @@ pub(super) fn pull_up(q: &mut Query<'_>) {
         return;
     };
     q.relations[1] = child.relations.remove(0);
+    if let Some(predicate) = link {
+        if let Some(root) = q.sources.root_id() {
+            for (id, node) in &mut q.sources.nodes {
+                if *id == root {
+                    if let Source::Join { conditions, .. } = node {
+                        *conditions = vec![predicate];
+                    }
+                    break;
+                }
+            }
+        } else {
+            let id = query::SourceId(
+                q.sources
+                    .nodes
+                    .iter()
+                    .map(|(id, _)| id.0)
+                    .max()
+                    .unwrap_or(0)
+                    + 1,
+            );
+            q.sources.nodes.push((
+                id,
+                Source::Join {
+                    kind: JoinKind::Inner,
+                    left: q.sources.roots[0],
+                    right: q.sources.roots[1],
+                    conditions: vec![predicate],
+                    keys: Vec::new(),
+                    using_alias: None,
+                },
+            ));
+            q.sources.roots = vec![id];
+        }
+    }
 }

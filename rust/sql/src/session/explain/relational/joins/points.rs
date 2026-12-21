@@ -198,3 +198,86 @@ pub(super) fn render(
     let path = chain(access, &mut entries, node)?;
     entries.next().is_none().then_some(path.lines)
 }
+
+/// A parameterized equality is either a direct index probe or a reversed
+/// loop with a scan bound to the driver. In both cases use the actual
+/// probe slot and physical index, independent of the written operand order.
+pub(super) fn parameterized(access: &Access<'_>, tree: &Tree, node: &Node) -> Option<Vec<String>> {
+    let Tree::Join {
+        left, right, on, ..
+    } = tree
+    else {
+        return None;
+    };
+    let (Tree::Scan(a), Tree::Scan(b)) = (&**left, &**right) else {
+        return None;
+    };
+    if on.len() != 1 {
+        return None;
+    }
+    let (driver, outer, lookup, table, index, slot, output) = match node {
+        Node::IndexNestedLoopJoin(j)
+            if j.suffix.is_none()
+                && j.condition.predicates.len() == 1
+                && j.condition.on_probes.is_empty()
+                && j.condition.left_nulls.is_none() =>
+        {
+            (
+                a,
+                &*j.outer,
+                b,
+                &j.inner.table,
+                j.inner.index,
+                j.outer_slot,
+                &j.condition.output,
+            )
+        }
+        Node::Join {
+            outer,
+            inner: Inner::Query(plan),
+            method: JoinMethod::NestedLoop { probe: None },
+            condition,
+        } if condition.lateral
+            && condition.predicates.is_empty()
+            && condition.on_probes.is_empty()
+            && matches!(condition.output, JoinOutput::Matches) =>
+        {
+            let Node::Scan {
+                table,
+                access:
+                    ScanAccess::Secondary {
+                        index,
+                        key:
+                            IndexSearch::Outer {
+                                slot,
+                                position: 0,
+                                covered: false,
+                            },
+                    },
+            } = &plan.root
+            else {
+                return None;
+            };
+            (b, &**outer, a, table, *index, *slot, &condition.output)
+        }
+        _ => return None,
+    };
+    let label = match output {
+        JoinOutput::Matches => "Nested Loop",
+        JoinOutput::PreserveLeft { .. } => "Nested Loop Left Join",
+        _ => return None,
+    };
+    let col = ordered::input_name(access, outer, slot.0)?;
+    let alias = quote(driver.alias.clone());
+    let (name, key) = super::movable::index(access, table, index)?;
+    let relation = lookup.relation(access, table, false)?;
+    Some(super::scope::join(
+        label,
+        None,
+        vec![driver.path(access, outer, false)?],
+        vec![
+            format!("Index Scan using {name} on {relation}"),
+            format!("  Index Cond: ({key} = {alias}.{col})"),
+        ],
+    ))
+}
