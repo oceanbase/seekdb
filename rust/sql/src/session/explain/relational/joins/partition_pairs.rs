@@ -82,7 +82,8 @@ fn leaf(
         return match items.get(slot)? {
             ProjectionItem::Forward(field) => leaf(access, range, number, input, field.0),
             ProjectionItem::Compute { expr, .. } => {
-                let lines = leaf(access, range, number, input, 0)?.0;
+                let scan = project(input);
+                let lines = leaf(access, range, number, scan, 0)?.0;
                 let name = ordered_key::calculation(expr, &|s| Some(leaf(access, range, number, input, s)?.1))?;
                 Some((lines, name))
             }
@@ -289,6 +290,35 @@ impl Labels {
     }
 }
 
+// A projected constant is null-extended with the rest of its input.
+fn output_term(
+    access: &Access<'_>,
+    ranges: &[Range],
+    number: usize,
+    node: &Node,
+    slot: usize,
+) -> Option<String> {
+    if let Some((input, items)) = singleton::items(node) {
+        match items.get(slot)? {
+            ProjectionItem::Constant(c) => return Some(format!("({})", c.as_i64().ok()??)),
+            ProjectionItem::Forward(i) => return output_term(access, ranges, number, input, i.0),
+            _ => {}
+        }
+    }
+    let (last, prefix) = ranges.split_last()?;
+    if prefix.is_empty() {
+        let number = if matches!(node,Node::Append { .. }) { 0 } else { number };
+        return Some(leaf(access,last,number,node,slot)?.1);
+    }
+    let Node::Join { outer, inner: Inner::Query(inner),
+        method: JoinMethod::HashPairs { widths: (w,_), .. }, .. } = node else { return None };
+    if slot < *w {
+        output_term(access,prefix,number,outer,slot)
+    } else {
+        output_term(access,std::slice::from_ref(last),number,&inner.root,slot-w)
+    }
+}
+
 fn prefix_key(
     access: &Access<'_>,
     ranges: &[Range],
@@ -476,23 +506,7 @@ fn subtree(
     child(&mut hash, build);
     let mut lines = vec![name.into(), format!("  Hash Cond: ({a} = {b})")];
     if !post.is_empty() {
-        let [a, b] = ranges else { return None };
-        let term = |slot: usize| {
-            let (node, range, i) = if slot < widths.0 {
-                (outer.as_ref(), a, slot)
-            } else {
-                (&inner.root, b, slot - widths.0)
-            };
-            if matches!(node, Node::Append { .. }) {
-                return Some(leaf(access, range, 0, node, i)?.1);
-            }
-            let (_, items) = singleton::items(node)?;
-            match items.get(i)? {
-                ProjectionItem::Constant(c) => Some(format!("({})", c.as_i64().ok()??)),
-                ProjectionItem::Forward(_) => Some(leaf(access, range, number, node, i)?.1),
-                _ => None,
-            }
-        };
+        let term = |slot| output_term(access, ranges, number, join, slot);
         let tests = post
             .iter()
             .map(|p| predicate(p, &term))
@@ -537,6 +551,9 @@ fn predicate(
             let [a, b] = arguments.as_ref() else {
                 return None;
             };
+            if function.comparison().is_none() {
+                return ordered_key::calculation(expr, term);
+            }
             Some(format!(
                 "({} {} {})",
                 predicate(a, term)?,

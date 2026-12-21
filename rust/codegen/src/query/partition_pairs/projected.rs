@@ -19,6 +19,8 @@ use executor::plan::{PrimaryKeySelection, PrimaryScan, Projection, ProjectionIte
 use scalar::PhysicalExpr;
 use std::sync::Arc;
 
+mod chain;
+
 struct Input {
     fields: Vec<Option<u64>>,
     filters: Vec<Predicate>,
@@ -35,6 +37,7 @@ impl Input {
 
 pub(in super::super) struct Request {
     inputs: [Input; 2],
+    continuation: Option<chain::Continuation>,
     keys: (InputSlot, InputSlot),
 }
 
@@ -192,6 +195,26 @@ impl Request {
         {
             return None;
         }
+        if matches!(
+            left.as_ref(),
+            LogicalPlan::Join {
+                kind: JoinKind::Full,
+                ..
+            }
+        ) && matches!(
+            node,
+            LogicalPlan::Join {
+                kind: JoinKind::Full,
+                ..
+            }
+        ) {
+            let mut pair = Self::choose(left, spec)?;
+            if pair.continuation.is_some() {
+                return None;
+            }
+            pair.continuation = Some(chain::Continuation::choose(&pair, right, a, b)?);
+            return Some(pair);
+        }
         let key = |e: &Expr, side: usize| {
             let Expr::Column(ColumnRef::Column(v)) = e else {
                 return None;
@@ -206,17 +229,21 @@ impl Request {
             .find_map(|(l, r)| Some((key(l, 0)?, key(r, 1)?)))?;
         Some(Self {
             inputs: [columns(left)?, columns(right)?],
+            continuation: None,
             keys,
         })
     }
 
     pub(in super::super) fn apply<C: PlanCatalog>(
-        self,
+        mut self,
         catalog: &C,
         mut root: &mut Node<C::Table, C::Index>,
     ) -> Result<(), C::Error> {
         while let Node::Projection { input, .. } | Node::Sort { input, .. } = root {
             root = input;
+        }
+        if let Some(last) = self.continuation.take() {
+            return last.apply(self, catalog, root);
         }
         let (node, post) = match &*root {
             Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),

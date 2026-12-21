@@ -32,6 +32,8 @@ select d.k,m.v,e.x,e.y from expr_d d,expr_v m,expr_l e where d.k=m.k and d.k=e.x
 select d.k,m.v,e.x,e.y from (expr_d d left join expr_v m on d.k=m.k) left join expr_l e on d.k=e.x+e.y where d.i=0 order by 1,2,3,4;
 select d.k,m.v,e.x,e.y from (expr_d d left join expr_v m on d.k=m.k) right join expr_l e on d.k=e.x+e.y where e.label=0 order by 1,2,3,4;
 select count(*) from (expr_d d left join expr_v m on true) left join expr_l e on d.k=m.k and d.k=e.x+e.y where d.i=0;
+select d.k,d.p,m.k,m.p,e.x+e.y,e.p from ((select 5 p,* from expr_d where i=0) d full join (select 13 p,* from expr_v where v>0) m on d.k=m.k) full join (select 10 p,* from expr_l where label=0) e on d.k=e.x+e.y where d.k=d.p or m.k=m.p or e.x+e.y=e.p order by 1,3,5,2,4,6;
+select d.k,d.p,m.k,m.p,e.x+e.y,e.p from ((select 5 p,* from expr_d where i=0) d full join (select 13 p,* from expr_v where v>0) m on d.k=m.k) full join (select 10 p,* from expr_l where label=0) e on d.k=e.x+e.y order by 1,3,5,2,4,6;
 drop table expr_d,expr_v;
 reset enable_partitionwise_join;
 select l.*,r.* from expr_l l join expr_r r on l.x+l.y=r.y-r.x order by l.y,l.x,r.y;
