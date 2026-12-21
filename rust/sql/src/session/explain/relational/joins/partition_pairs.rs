@@ -16,6 +16,7 @@
 use super::super::quote;
 use super::*;
 use scalar::PhysicalExprKind as Kind;
+mod external;
 mod grouped;
 mod independent;
 mod probe;
@@ -303,6 +304,11 @@ fn subtree(
     if let Node::Join { condition, .. } = join {
         if matches!(condition.output, JoinOutput::Semi | JoinOutput::Anti) {
             return membership(access, ranges, number, join);
+        }
+    }
+    if ranges.len() == 4 && number == 0 {
+        if let Some(lines) = external::render(access, ranges, join) {
+            return Some(lines);
         }
     }
     if ranges.len() == 3 {
