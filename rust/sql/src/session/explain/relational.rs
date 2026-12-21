@@ -275,6 +275,7 @@ pub(super) enum Terms {
     ProbeChainJoin(joins::probe_chain::Labels),
     NullableAnyJoin(joins::nullable_any::Labels),
     DerivedSetJoin(joins::derived_set::Labels),
+    SeriesFilterJoin(joins::series_filter::Labels),
     ScopeJoin(joins::scope::Labels),
     MergeKeyJoin(joins::merge_key::Labels),
     RestrictedJoin(joins::restricted::Labels),
@@ -382,6 +383,9 @@ impl Terms {
             }
             if let Some(labels) = joins::derived_set::Labels::capture(resolver, q) {
                 return Some(Self::DerivedSetJoin(labels));
+            }
+            if let Some(labels) = joins::series_filter::Labels::capture(resolver, q) {
+                return Some(Self::SeriesFilterJoin(labels));
             }
             if let Some(labels) = joins::scope::Labels::capture(resolver, q) {
                 return Some(Self::ScopeJoin(labels));
@@ -983,6 +987,7 @@ impl Terms {
             Self::ProbeChainJoin(labels) => return labels.render(access, node),
             Self::NullableAnyJoin(labels) => return labels.render(access, node),
             Self::DerivedSetJoin(labels) => return labels.render(access, node),
+            Self::SeriesFilterJoin(labels) => return labels.render(access, node),
             Self::ScopeJoin(labels) => return labels.render(access, node),
             Self::MergeKeyJoin(labels) => return labels.render(access, node),
             Self::RestrictedJoin(labels) => return labels.render(access, node),

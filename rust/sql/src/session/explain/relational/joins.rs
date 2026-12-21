@@ -43,6 +43,7 @@ pub(super) mod pulled;
 pub(super) mod restricted;
 pub(super) mod merge_key;
 pub(super) mod scope;
+pub(super) mod series_filter;
 pub(super) mod derived_set;
 pub(super) mod nullable_any;
 pub(super) mod probe_chain;

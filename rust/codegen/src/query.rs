@@ -2502,6 +2502,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                         lateral_join::projected::reduce(catalog, &mut root, &slots)?;
                     }
                 }
+                lateral_join::function_filter(&mut root, &slots, &mut spec.filter);
                 values_join::filter_probe(&mut root, &slots, &mut spec.filter)?;
                 multiplicity::compact(catalog,&mut root,&slots,&mut spec)?;
                 reduce::discard_empty_join(&mut root);

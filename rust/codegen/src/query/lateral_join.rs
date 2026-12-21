@@ -436,3 +436,86 @@ pub(super) fn reduce<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>], repeated:b
     };
     Ok(())
 }
+
+// Map the fixed prefix of a joined tuple to a parameterized child.
+fn filter(expr: &Arc<PhysicalExpr>, width: usize) -> Option<Arc<PhysicalExpr>> {
+    let ty = expr.result_type().clone();
+    if let Some(slot) = expr.input_slot() {
+        return if slot.0 < width {
+            PhysicalExpr::try_new(Kind::OuterInput(slot), ty).ok()
+        } else {
+            Some(PhysicalExpr::input(InputSlot(slot.0 - width), ty))
+        };
+    }
+    let kind = expr
+        .kind()
+        .clone()
+        .try_map_children(|arg| filter(&arg, width).ok_or(()))
+        .ok()?;
+    PhysicalExpr::try_new(kind, ty).ok()
+}
+
+// Filter generated rows within a parameterized scan. Its original
+// arguments read the left row directly, but in a subplan both the
+// arguments and the fixed side of the comparison must read outer slots.
+pub(super) fn function_filter<T, I>(
+    root: &mut Node<T, I>,
+    slots: &[Vec<u64>],
+    filters: &mut Vec<query::Predicate>,
+) -> Option<()> {
+    let [base, result] = slots else { return None };
+    let [test @ query::Predicate::Compare {
+        left: query::Expr::Column(query::ColumnRef::Column(a)),
+        right: query::Expr::Column(query::ColumnRef::Column(b)),
+        ..
+    }] = filters.as_slice()
+    else {
+        return None;
+    };
+    if result.len() != 1 || !test.is_immutable() || a.relation == b.relation {
+        return None;
+    }
+    let Node::Join {
+        outer,
+        inner: Inner::Query(plan),
+        condition,
+        method: JoinMethod::NestedLoop { probe: None },
+    } = root
+    else {
+        return None;
+    };
+    if !matches!(**outer, Node::Projection { .. })
+        || !matches!(condition.output, JoinOutput::Matches)
+        || !condition.predicates.is_empty()
+        || !condition.on_probes.is_empty()
+        || condition.left_nulls.is_some()
+        || condition.parent_width != 0
+        || !matches!(condition.reuse, InnerReuse::Scan)
+    {
+        return None;
+    }
+    let Node::FunctionScan {
+        function,
+        input: None,
+        ordinality: false,
+        ..
+    } = &mut plan.root
+    else {
+        return None;
+    };
+    let mut reads_outer = false;
+    function.visit_inputs(&mut |_| reads_outer = true);
+    if !reads_outer {
+        return None;
+    }
+    let mut lower = super::Lowering::join(vec![base.as_slice(), result.as_slice()]);
+    let predicate = filter(&lower.predicate(test).ok()?, base.len())?;
+    *function = filter(function, base.len())?;
+    plan.root = Node::Filter {
+        input: Box::new(std::mem::replace(&mut plan.root, Node::OneRow)),
+        predicates: vec![predicate],
+    };
+    condition.lateral = true;
+    filters.clear();
+    Some(())
+}

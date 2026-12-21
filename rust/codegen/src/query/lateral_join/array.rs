@@ -40,23 +40,6 @@ fn argument(expr: &PhysicalExpr) -> Option<InputSlot> {
     }
 }
 
-fn filter(expr: &Arc<PhysicalExpr>, width: usize) -> Option<Arc<PhysicalExpr>> {
-    let ty = expr.result_type().clone();
-    if let Some(slot) = expr.input_slot() {
-        return if slot.0 < width {
-            PhysicalExpr::try_new(Kind::OuterInput(slot), ty).ok()
-        } else {
-            Some(PhysicalExpr::input(InputSlot(slot.0 - width), ty))
-        };
-    }
-    let kind = expr
-        .kind()
-        .clone()
-        .try_map_children(|arg| filter(&arg, width).ok_or(()))
-        .ok()?;
-    PhysicalExpr::try_new(kind, ty).ok()
-}
-
 struct Path {
     function: Arc<PhysicalExpr>,
     filter: Arc<PhysicalExpr>,
