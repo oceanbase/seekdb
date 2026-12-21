@@ -215,6 +215,14 @@ pub(super) fn merge_right<T, I>(
     );
 }
 
+// A projection over OneRow has no ordering to reuse for a merge.
+pub(super) fn singleton<T, I>(mut node: &Node<T, I>) -> bool {
+    while let Node::Projection { input, .. } = node {
+        node = input;
+    }
+    matches!(node, Node::OneRow)
+}
+
 pub(super) fn literal<T, I>(node: &Node<T, I>) -> Option<&scalar::ScalarValue> {
     let Node::Projection {
         input,

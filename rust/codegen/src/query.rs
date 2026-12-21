@@ -1119,7 +1119,9 @@ fn join_tree<C: PlanCatalog>(
             // Computed projections have no input ordering to exploit. Hash
             // the right keys instead of sorting both complete subqueries.
             if methods.hash && !first_row && parents.is_empty() && slots.len() == 2
-                && coalesced::computed(&root) && matches!(&inner.source, Inner::Query(q) if coalesced::computed(&q.root))
+                && matches!(&inner.source, Inner::Query(q)
+                    if coalesced::computed(&root) && coalesced::computed(&q.root)
+                    || full_keys::singleton(&root) && full_keys::singleton(&q.root))
             {
                 if let Some(pair) = reduce::subtree_key(&conditions, slots[0].len(), &mut lowering) {
                     method = Some(JoinMethod::HashPairs {

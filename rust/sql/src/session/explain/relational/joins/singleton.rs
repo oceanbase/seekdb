@@ -43,6 +43,69 @@ fn literal(item: &Item) -> Option<String> {
     Some(v.as_i64().ok()??.to_string())
 }
 
+// Read a single projected key through prefix projections introduced
+// by a derived range. Use the type of the physical cast for typed NULL.
+fn projected_key(r: catalog::Resolver<'_, '_>, mut node: &Node) -> Option<String> {
+    while let Node::Projection {
+        input,
+        expressions: Projection::Prefix(1),
+    } = node
+    {
+        node = input;
+    }
+    let (Node::OneRow, [item]) = items(node)? else {
+        return None;
+    };
+    if let Item::Compute { expr, .. } = item {
+        let Kind::Convert { input } = expr.kind() else {
+            return None;
+        };
+        if matches!(input.kind(), Kind::Constant(v) if v.is_null()) {
+            return Some(format!(
+                "NULL::{}",
+                r.format_type(expr.result_type().oid(), None).ok()?
+            ));
+        }
+    }
+    literal(item)
+}
+
+pub(in crate::session::explain) fn full_pair(
+    r: catalog::Resolver<'_, '_>,
+    root: &Node,
+) -> Option<Vec<String>> {
+    let Node::Join {
+        outer,
+        inner: Inner::Query(right),
+        method:
+            JoinMethod::HashPairs {
+                keys,
+                build_left: false,
+                widths: (1, 1),
+            },
+        condition,
+    } = project(root)
+    else {
+        return None;
+    };
+    if condition.left_nulls.is_none()
+        || !matches!(condition.output, JoinOutput::PreserveLeft { .. })
+        || condition.predicates.len() != 1
+        || !condition.on_probes.is_empty()
+        || !matches!(keys.as_slice(), [(a,b)] if a.0 == 0 && b.0 == 0)
+    {
+        return None;
+    }
+    let a = projected_key(r, outer)?;
+    let b = projected_key(r, &right.root)?;
+    Some(scope::join(
+        "Hash Full Join",
+        Some(format!("  Hash Cond: (({a}) = ({b}))")),
+        result(&[]),
+        scope::wrap("Hash", result(&[])),
+    ))
+}
+
 // The comparison executes once because its entire input is OneRow.
 pub(in crate::session::explain) fn comparison(node: &Node, verbose: bool) -> Option<Vec<String>> {
     let (Node::Filter { input, predicates }, targets) = items(node)? else {

@@ -1,0 +1,14 @@
+QUERY PLAN
+Hash Full Join
+  Hash Cond: ((7) = (NULL::integer))
+  ->  Result
+  ->  Hash
+        ->  Result
+k	k
+7	NULL
+NULL	NULL
+k	k
+3	3
+k	k
+1	NULL
+NULL	2

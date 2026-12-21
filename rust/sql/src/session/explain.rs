@@ -126,6 +126,7 @@ pub(super) fn describe(
         Ok(())
     })?;
     if let Some(lines) = relational::joins::singleton::comparison(plan.root(), verbose)
+        .or_else(|| (!verbose).then(|| relational::joins::singleton::full_pair(resolver, plan.root())).flatten())
         .or_else(|| (!verbose).then(|| relational::joins::singleton::lateral_append(plan.root())).flatten())
     {
         return Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()));
