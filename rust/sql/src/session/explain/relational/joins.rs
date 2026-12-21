@@ -87,6 +87,7 @@ pub(super) mod full_constant;
 pub(in crate::session::explain) mod singleton;
 pub(super) mod grouped;
 pub(super) mod parameterized;
+pub(super) mod propagated;
 pub(super) mod parameter_gate;
 pub(super) mod append_lookup;
 pub(super) mod restriction;

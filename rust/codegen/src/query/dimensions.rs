@@ -31,6 +31,7 @@ use std::{collections::BTreeMap, sync::Arc};
 pub(super) mod optional;
 pub(super) mod nullable;
 pub(super) mod projected;
+pub(super) mod propagate;
 pub(super) mod preserved;
 
 pub(super) struct Path {

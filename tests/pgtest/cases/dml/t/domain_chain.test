@@ -1,0 +1,51 @@
+--disable_query_log
+create temp table facts(id int,grp int,k int);
+create temp table detail(k int);
+create temp table refs(v bigint);
+create temp table local_key(v int);
+create temp table seed(id int);
+create index by_key on facts(grp,k);
+insert into facts values (1,1,5),(2,2,5),(6,3,5),(1,2,4),(1,1,null);
+insert into detail values (4),(5),(5),(null);
+insert into refs values (5),(5),(1),(null);
+insert into local_key values (5),(4),(null);
+insert into seed values (-2),(-1),(null),(1);
+create temp sequence observed;
+select s.x from facts f
+join detail d on f.k=d.k
+join refs r left join local_key l
+join (select 5::information_schema.cardinal_number as x from seed t,
+lateral (select abs(t.id)+nextval('observed')) z(y) where t.id<0) s
+on l.v=s.x on r.v=l.v on f.k=s.x
+where f.id<l.v;
+select currval('observed');
+drop index by_key;
+select f.id,f.grp,d.k,r.v,l.v,s.x from facts f
+join detail d on f.k=d.k
+join refs r left join local_key l
+join (select 5::information_schema.cardinal_number as x from seed t,
+lateral (select abs(t.id)+random()) z(y) where t.id<0) s
+on l.v=s.x on r.v=l.v on f.k=s.x
+where f.id<l.v order by 1,2;
+select s.x from facts f
+join detail d on f.k=d.k
+join refs r left join local_key l
+join (select 5::information_schema.cardinal_number as x from seed t,
+lateral (select abs(t.id)+random()) z(y) where t.id<0) s
+on l.v=s.x on r.v=l.v on f.k=s.x
+where f.id<l.v;
+delete from local_key where v=5;
+select s.x from facts f
+join detail d on f.k=d.k
+join refs r left join local_key l
+join (select 5::information_schema.cardinal_number as x from seed t,
+lateral (select abs(t.id)+random()) z(y) where t.id<0) s
+on l.v=s.x on r.v=l.v on f.k=s.x
+where f.id<l.v;
+select s.x from facts f
+join detail d on f.k=d.k
+join refs r left join local_key l
+join (select 4::information_schema.cardinal_number as x from seed t,
+lateral (select abs(t.id)+random()) z(y) where t.id<0) s
+on l.v=s.x on r.v=l.v on f.k=s.x
+where f.id<l.v;

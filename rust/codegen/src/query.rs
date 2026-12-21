@@ -3006,6 +3006,10 @@ fn generate_input<'sql, C: PlanCatalog>(
             let direct = values_join::Direct::candidate(catalog, &node, &spec.filter)?;
             let target = take_lock(&mut node);
             let chain = if target.is_none() { point_join::Chain::choose(catalog,&node,&spec)? } else { None };
+            let propagated = if target.is_none() && parents.is_empty() && direct.is_none()
+                && methods.hash && methods.nested_loop && catalog.index_scans_enabled() {
+                dimensions::propagate::Path::choose(&node, &spec, catalog)
+            } else { None };
             let dimensions = if target.is_none() && direct.is_none() && chain.is_none() {
                 dimensions::Path::choose(catalog, &node, &spec)?
             } else { None };
@@ -3052,6 +3056,8 @@ fn generate_input<'sql, C: PlanCatalog>(
                 dimensions::preserved::build(node, test, catalog, &mut parameters)?
             } else if let Some(chain) = chain {
                 chain.build(node, &mut spec, catalog, &mut parameters)?
+            } else if let Some(path) = propagated {
+                path.build(node, &mut spec, catalog, &mut parameters)?
             } else if let Some(path) = dimensions {
                 path.build(node, &mut spec, catalog, &mut parameters)?
             } else if target.is_none() && parents.is_empty() && direct.is_none() && spec.filter.is_empty()

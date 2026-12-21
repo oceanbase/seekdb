@@ -26,7 +26,7 @@ pub(in super::super) struct Path {
     recheck: Predicate,
 }
 
-fn split<'a, 's>(
+pub(super) fn split<'a, 's>(
     node: &'a LogicalPlan<'s>,
     expected: JoinKind,
 ) -> Option<(&'a LogicalPlan<'s>, &'a LogicalPlan<'s>, &'a [Predicate])> {
@@ -44,7 +44,7 @@ fn split<'a, 's>(
     (*kind == expected && on_probes.is_empty()).then_some((left, right, conditions))
 }
 
-fn scan(node: &LogicalPlan<'_>, i: usize) -> bool {
+pub(super) fn scan(node: &LogicalPlan<'_>, i: usize) -> bool {
     matches!(node,LogicalPlan::Scan{relation,table,lock:None} if relation.0==i && table.sampling.is_none() && table.index_hints.is_none())
 }
 
