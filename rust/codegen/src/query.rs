@@ -218,6 +218,7 @@ pub trait PlanCatalog {
         -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> { Ok(Vec::new()) }
     fn join_partitions(&self, _tables: [&Self::Table; 3], _columns: [u64; 3])
         -> Result<Vec<JoinPartition<Self::Table, Self::Index>>, Self::Error> { Ok(Vec::new()) }
+    fn partition_aggregation_enabled(&self) -> bool { false }
     fn aggregation_partitions(&self, _table: &Self::Table)
         -> Result<Vec<(Self::Table, f32)>, Self::Error> { Ok(Vec::new()) }
     /// A separate scan handle for each selected leaf, paired with an
@@ -3065,6 +3066,11 @@ fn generate_input<'sql, C: PlanCatalog>(
                 lateral_join::append_lookup::request(&node, catalog)?
             } else { None };
             let mut lateral_columns = vec![];
+            let mut group_columns = Vec::new();
+            let partition_group = methods.partitionwise && methods.merge && !methods.hash
+                && target.is_none() && parents.is_empty() && !spec.group_keys.is_empty()
+                && spec.filter.iter().all(query::Predicate::is_immutable)
+                && catalog.partition_aggregation_enabled();
             let disjunction = if target.is_none() && parents.is_empty() && direct.is_none() {
                 or_join::Path::choose(catalog, &node, &spec)?
             } else { None };
@@ -3169,7 +3175,8 @@ fn generate_input<'sql, C: PlanCatalog>(
                     .or_else(|| computed.then_some(&mut computed_columns))
                     .or_else(|| range.as_mut().map(|p| &mut p.columns))
                     .or_else(|| aggregate_lookup.then_some(&mut aggregate_columns))
-                    .or_else(|| partitions.as_mut().map(|p| &mut p.columns));
+                    .or_else(|| partitions.as_mut().map(|p| &mut p.columns))
+                    .or_else(|| partition_group.then_some(&mut group_columns));
                 let mut result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, &[],
                     columns, startup,
                     !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path), access_path)?;
@@ -3241,6 +3248,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             if unlocked && parents.is_empty() && methods.partitionwise && methods.nested_loop
                 && catalog.index_scans_enabled() {
                 lateral_join::partitions::count(catalog, &mut plan.plan.root, &slots)?;
+            }
+            if !group_columns.is_empty() {
+                partition_pairs::grouped::apply(catalog, &mut plan.plan.root, &slots, &group_columns)?;
             }
             if let Some(widths) = local_widths {
                 lateral_join::independent::apply(catalog, &mut plan.plan.root, &slots, widths)?;

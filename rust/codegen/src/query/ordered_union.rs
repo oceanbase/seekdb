@@ -197,8 +197,16 @@ pub(super) fn apply<C: PlanCatalog>(
 
 // Balance the binary pull operators to keep their stack depth logarithmic.
 pub(super) fn merge<T, I>(
-    mut nodes: Vec<Node<T, I>>,
+    nodes: Vec<Node<T, I>>,
     key: SortKey,
+    layout: &Arc<sql_types::RowLayout>,
+) -> Node<T, I> {
+    merge_keys(nodes, &[key], layout)
+}
+
+pub(super) fn merge_keys<T, I>(
+    mut nodes: Vec<Node<T, I>>,
+    keys: &[SortKey],
     layout: &Arc<sql_types::RowLayout>,
 ) -> Node<T, I> {
     if nodes.len() == 1 {
@@ -206,8 +214,8 @@ pub(super) fn merge<T, I>(
     }
     let right = nodes.split_off(nodes.len() / 2);
     Node::MergeAppend {
-        children: Box::new([merge(nodes, key, layout), merge(right, key, layout)]),
-        keys: vec![key],
+        children: Box::new([merge_keys(nodes, keys, layout), merge_keys(right, keys, layout)]),
+        keys: keys.to_vec(),
         input_layout: layout.clone(),
     }
 }

@@ -1072,10 +1072,12 @@ impl ReadCatalog for &Access<'_> {
         }).collect())
     }
 
+    fn partition_aggregation_enabled(&self) -> bool {
+        self.settings.is_some_and(|(_, settings)| settings.boolean(variables::Key::EnablePartitionwiseAggregate))
+    }
+
     fn aggregation_partitions(&self, table: &BindingId) -> error::Result<Vec<(BindingId, f32)>> {
-        if table.is_virtual() || !self.settings.is_some_and(|(_, settings)|
-            settings.boolean(variables::Key::EnablePartitionwiseAggregate))
-        {
+        if table.is_virtual() || !self.partition_aggregation_enabled() {
             return Ok(Vec::new());
         }
         self.leaf_scans(table)

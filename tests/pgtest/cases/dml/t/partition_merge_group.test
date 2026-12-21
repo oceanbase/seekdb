@@ -1,0 +1,21 @@
+--disable_query_log
+set enable_partitionwise_join = on;
+set enable_partitionwise_aggregate = on;
+set enable_hashjoin = off;
+create table g_left (k int, v int) partition by range(k);
+create table gl_hi partition of g_left for values from (10) to (30);
+create table gl_lo partition of g_left for values from (0) to (10);
+create table g_right (i int, j int) partition by range(j);
+create table gr_lo partition of g_right for values from (0) to (10);
+create table gr_hi partition of g_right for values from (10) to (30);
+insert into g_left values (2,1),(2,1),(2,null),(8,0),(10,1),(13,0),(29,null);
+insert into g_right values (1,2),(1,2),(null,2),(2,2),(8,8),(8,10),(0,13),(null,19);
+analyze g_left;
+analyze g_right;
+select k,v from g_left full join g_right r(v,k) using(k,v) where k >= 2 group by 1,2 order by 1,2;
+select k,v from g_left full join g_right r(v,k) using(k,v) group by 1,2 order by 1,2;
+reset enable_partitionwise_aggregate;
+select k,v from g_left full join g_right r(v,k) using(k,v) group by 1,2 order by 1,2;
+drop table g_left, g_right;
+reset enable_hashjoin;
+reset enable_partitionwise_join;

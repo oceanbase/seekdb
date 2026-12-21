@@ -12,14 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Explain partitionwise hash joins using the selected scan handles.
+//! Explain partitionwise joins using the selected scan handles.
 use super::super::quote;
 use super::*;
 use scalar::PhysicalExprKind as Kind;
+mod grouped;
 mod independent;
 
 pub(in crate::session::explain) struct Labels {
     ranges: Vec<Range>,
+    using: Vec<String>,
     targets: Vec<String>,
     independent: Option<independent::Terms>,
 }
@@ -157,7 +159,14 @@ impl Labels {
             .map(|t| r.expanded_plan_term(q, &t.expression, true).ok())
             .collect::<Option<_>>()?;
         let independent = independent::Terms::capture(r, q);
+        let using = match q.sources.single_root() {
+            Some(query::Source::Join { kind: JoinKind::Full, keys, .. }) =>
+                keys.iter().map(|k| std::str::from_utf8(&k.name).ok().map(|s| quote(s.to_owned())))
+                    .collect::<Option<_>>()?,
+            _ => vec![],
+        };
         Some(Self {
+            using,
             ranges,
             targets,
             independent,
@@ -168,6 +177,11 @@ impl Labels {
         access: &Access<'_>,
         root: &Node,
     ) -> Option<Vec<String>> {
+        if !self.using.is_empty() {
+            if let Some(lines) = grouped::render(access, &self.ranges, &self.using, project(root)) {
+                return Some(lines);
+            }
+        }
         let (root, aggregate) = match project(root) {
             Node::Aggregate { input, keys, .. } if keys.is_empty() => (input.as_ref(), true),
             node => (node, false),
@@ -447,6 +461,10 @@ fn predicate(
         return term(slot.0);
     }
     match expr.kind() {
+        Kind::FirstNonNull { inputs, .. } => {
+            let args = inputs.iter().map(|arg| predicate(arg, term)).collect::<Option<Vec<_>>>()?;
+            Some(format!("COALESCE({})", args.join(", ")))
+        }
         Kind::Or(args) | Kind::And(args) => {
             let op = if matches!(expr.kind(), Kind::Or(_)) {
                 " OR "

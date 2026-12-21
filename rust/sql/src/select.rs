@@ -185,6 +185,7 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
     fn join_partitions(&self, _tables: [&Self::Table; 3], _columns: [u64; 3])
         -> error::Result<Vec<codegen::JoinPartition<Self::Table, Self::Index>>> { Ok(Vec::new()) }
+    fn partition_aggregation_enabled(&self) -> bool { false }
     fn aggregation_partitions(&self, _table: &Self::Table)
         -> error::Result<Vec<(Self::Table, f32)>> { Ok(Vec::new()) }
     fn extremum_leaves(&self, _table: &Self::Table, _column: u64)
@@ -1365,6 +1366,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         -> error::Result<Vec<codegen::JoinPartition<Self::Table, Self::Index>>> {
         self.catalog.join_partitions(tables, columns)
     }
+    fn partition_aggregation_enabled(&self) -> bool { self.catalog.partition_aggregation_enabled() }
     fn aggregation_partitions(&self, table: &Self::Table)
         -> error::Result<Vec<(Self::Table, f32)>> {
         self.catalog.aggregation_partitions(table)
