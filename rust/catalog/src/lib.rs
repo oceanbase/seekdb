@@ -578,6 +578,12 @@ impl Table {
 }
 
 impl ClusterCatalog {
+    pub const BOOTSTRAP_ROLE: Oid = Oid(10);
+
+    pub fn bootstrap_role_name(&self, snapshot: &dyn View) -> Result<String> {
+        Ok(self.shared(snapshot).require::<Role>(Self::BOOTSTRAP_ROLE)?.rolname)
+    }
+
     pub fn database(&self, snapshot: &dyn View, name: &str) -> Result<DatabaseCatalog<'static>> {
         Ok(DatabaseCatalog {
             compiler: None,

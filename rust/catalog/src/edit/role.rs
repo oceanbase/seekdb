@@ -14,7 +14,7 @@
 
 use super::*;
 
-pub(super) const SUPERUSER: Oid = Oid(10);
+pub(super) const SUPERUSER: Oid = ClusterCatalog::BOOTSTRAP_ROLE;
 
 impl Role {
     pub(crate) const READ_ALL_DATA: Oid = Oid(6181);
@@ -103,6 +103,9 @@ impl ClusterEdit<'_> {
         if !self.shared().read.superuser(actor)? {
             return Err(Error::PermissionDenied("create role"));
         }
+        if name.starts_with("pg_") {
+            return Err(Error::ReservedRoleName(name.into()));
+        }
         check_name(name)?;
         let w = self.shared();
         if w.read.lookup::<Role>(Oid(2676), name.as_bytes())?.is_some() {
@@ -143,7 +146,7 @@ impl ClusterEdit<'_> {
         if writer.read.lookup::<Role>(Oid(2676), dest.as_bytes())?.is_some() {
             return Err(Error::RoleExists(dest.into()));
         }
-        if !writer.read.superuser(actor)? || before.oid == SUPERUSER {
+        if !writer.read.superuser(actor)? {
             return Err(Error::PermissionDenied("rename role"));
         }
         self.lock_role_row(before.oid)?;

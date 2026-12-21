@@ -195,6 +195,10 @@ struct TransactionOverrides {
 }
 
 impl RowStore {
+    pub fn bootstrap_role_name(&self) -> error::Result<String> {
+        Ok(ClusterCatalog.bootstrap_role_name(&self.engine().snapshot(None)?)?)
+    }
+
     pub fn database_exists(&self, database: &str) -> error::Result<bool> {
         let snapshot = self.engine().snapshot(None)?;
         Ok(ClusterCatalog.database_exists(&snapshot, database)?)
@@ -262,7 +266,10 @@ impl Session {
             let name = database.unwrap_or(catalog::DEFAULT_DATABASE);
             let connection = self.instance.directory.connect(self.instance.engine().as_ref(), name)?;
             let engine = self.instance.engine();
-            let defaults = connection.catalog().login_defaults(&engine.snapshot(None)?, "root")?;
+            let snapshot = engine.snapshot(None)?;
+            let user = ClusterCatalog.bootstrap_role_name(&snapshot)?;
+            let defaults = connection.catalog().login_defaults(&snapshot, &user)?;
+            self.settings.set_login_name(user);
             for (source, values) in [
                 (variables::Source::Global, defaults.global),
                 (variables::Source::Database, defaults.database),
@@ -359,9 +366,6 @@ impl Session {
     fn refresh_role_names(&mut self) -> error::Result<()> {
         let current = self.settings.current_role();
         let session = self.settings.session_role();
-        if self.settings.get(Key::Role).is_none() && self.settings.get(Key::SessionAuthorization).is_none() {
-            return Ok(());
-        }
         let snapshot = self.role_catalog_snapshot(self.active.as_ref())?;
         let db = self.instance.catalog()?;
         let resolver = db.resolver(&snapshot);

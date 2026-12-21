@@ -16,3 +16,11 @@ ALTER USER lifecycle_user LOGIN;
 --error 42704
 DROP ROLE lifecycle_role;
 SELECT count(*) AS remaining FROM pg_roles WHERE rolname IN ('lifecycle_role','lifecycle_user');
+--error 42939
+CREATE ROLE pg_reserved_case;
+--error 42939
+CREATE USER "pg_Quoted";
+--error 42939
+CREATE ROLE pg_read_all_data;
+CREATE ROLE "PG_allowed_case";
+DROP ROLE "PG_allowed_case";

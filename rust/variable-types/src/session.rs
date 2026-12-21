@@ -75,6 +75,7 @@ struct Overrides {
 pub struct SessionSettings {
     // SQL identities follow catalog OIDs; SHOW ROLE keeps its assigned GUC spelling.
     catalog_names: Vec<(u32, String)>,
+    login_name: Option<Value>,
     inherited: Arc<Snapshot>,
     defaults: BTreeMap<Key, (Source, Value)>,
     values: Arc<Overrides>,
@@ -89,6 +90,7 @@ impl SessionSettings {
     pub fn inherit(global: Arc<Snapshot>) -> Self {
         Self {
             catalog_names: Vec::new(),
+            login_name: None,
             inherited: global,
             defaults: BTreeMap::new(),
             values: Arc::default(),
@@ -173,7 +175,8 @@ impl SessionSettings {
         };
         match key {
             Key::Role => return self.values.role.get().map(|(_, name, _)| name),
-            Key::SessionAuthorization => return self.values.authorization.get().map(|(_, name, _)| name),
+            Key::SessionAuthorization => return self.values.authorization.get().map(|(_, name, _)| name)
+                .or(self.login_name.as_ref()),
             Key::IsSuperuser => return Some(if self.superuser() { &Value::Bool(true) } else { &Value::Bool(false) }),
             _ => {}
         }
@@ -258,6 +261,11 @@ impl SessionSettings {
 
     pub fn session_superuser(&self) -> bool {
         self.values.authorization.get().is_none_or(|(_, _, flag)| *flag)
+    }
+
+    pub fn set_login_name(&mut self, name: String) {
+        self.login_name = Some(Value::Text(name.into()));
+        self.report_pending = true;
     }
 
     pub fn set_catalog_names(&mut self, names: Vec<(u32, String)>) {

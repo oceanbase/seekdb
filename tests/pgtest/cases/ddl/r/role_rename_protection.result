@@ -1,2 +1,8 @@
 intact
 3
+after_rollback
+root
+active_name	session_name
+initial_owner	initial_owner
+same_oid	same_owner
+t	t

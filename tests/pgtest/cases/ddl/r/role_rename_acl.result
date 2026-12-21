@@ -1,0 +1,22 @@
+retained_in_tx
+t
+restored
+t
+kept	delegated	replacement
+t	t	f
+kept_column	replacement_column
+t	f
+relacl
+{initial_owner=arwdDxtm/initial_owner,retained=r*/initial_owner,delegate=r/retained}
+object_acl
+{initial_owner=arwdDxtm/initial_owner,retained=r*/initial_owner,delegate=r/retained}
+attacl
+{retained=w/initial_owner}
+defaclacl
+{initial_owner=arwdDxtm/initial_owner,retained=r/initial_owner}
+applied_default	replacement_default
+t	f
+after_cascade
+f
+after_restart
+t

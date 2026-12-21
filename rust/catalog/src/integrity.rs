@@ -24,8 +24,9 @@ fn ensure(valid: bool) -> Result<()> {
 impl Reader<'_> {
     pub(super) fn verify_ownership(self) -> Result<()> {
         let mut owners = self.all::<SharedDependency>()?;
-        let root = self.require::<Role>(Oid(10))?;
-        ensure(root.rolname == "root" && root.rolsuper == 1 && root.rolinherit == 1 && root.rolcanlogin == 1)?;
+        let root = self.require::<Role>(ClusterCatalog::BOOTSTRAP_ROLE)?;
+        crate::check_name(&root.rolname)?;
+        ensure(root.rolsuper == 1 && root.rolinherit == 1 && root.rolcanlogin == 1)?;
         for &(id, name) in Role::BUILTINS {
             let role = self.require::<Role>(id)?;
             ensure(role.rolname == name && role.rolsuper == 0 && role.rolinherit == 1 && role.rolcanlogin == 0)?;

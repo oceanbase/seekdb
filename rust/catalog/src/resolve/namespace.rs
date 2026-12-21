@@ -186,7 +186,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
     }
 
     pub fn require_execute(self, oid: Oid) -> Result<()> {
-        if self.path.user.is_empty() || self.path.user == "root" { return Ok(()); }
+        if self.path.user.is_empty() || self.path.role == Some(ClusterCatalog::BOOTSTRAP_ROLE) { return Ok(()); }
         let row = self.reader.require::<Proc>(oid)?;
         // The initial function ACL grants EXECUTE to PUBLIC. Only an
         // explicit ACL needs to resolve the actor and inherited roles.
@@ -316,7 +316,7 @@ impl<'s, 'p> Resolver<'s, 'p> {
     // Explicit qualification reports a denied lookup. The same namespace
     // is simply absent from an unqualified search path.
     pub(super) fn searchable(self, ns: Oid, name: &str, qualified: bool) -> Result<bool> {
-        if self.path.user.is_empty() || self.path.user == "root" { return Ok(true); }
+        if self.path.user.is_empty() || self.path.role == Some(ClusterCatalog::BOOTSTRAP_ROLE) { return Ok(true); }
         if self.reader.schema_access(self.current_role()?, ns, sql_types::postgres::acl::Privileges::USAGE)? {
             Ok(true)
         } else if qualified {

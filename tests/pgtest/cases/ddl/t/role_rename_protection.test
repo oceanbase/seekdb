@@ -28,3 +28,28 @@ ALTER USER role_actor RENAME TO other_role;
 RESET ROLE;
 SELECT count(*) AS intact FROM pg_roles WHERE rolname IN ('role_actor','role_session','role_target');
 DROP ROLE role_actor, role_session, role_target;
+CREATE ROLE rename_admin SUPERUSER;
+CREATE TABLE bootstrap_owned (v integer);
+--connect observer
+--switch default
+SET SESSION AUTHORIZATION rename_admin;
+SET ROLE root;
+--error 0A000
+ALTER ROLE root RENAME TO initial_owner;
+RESET ROLE;
+BEGIN;
+ALTER USER root RENAME TO initial_owner;
+ROLLBACK;
+SELECT pg_get_userbyid(relowner) AS after_rollback FROM pg_class WHERE relname='bootstrap_owned';
+ALTER USER root RENAME TO initial_owner;
+--switch observer
+SELECT current_user AS active_name, session_user AS session_name;
+SELECT r.oid=10 AS same_oid,c.relowner=r.oid AS same_owner FROM pg_roles r,pg_class c WHERE r.rolname='initial_owner' AND c.relname='bootstrap_owned';
+--error 0A000
+ALTER ROLE initial_owner RENAME TO root;
+--switch default
+ALTER ROLE initial_owner RENAME TO root;
+RESET SESSION AUTHORIZATION;
+--disconnect observer
+DROP TABLE bootstrap_owned;
+DROP ROLE rename_admin;

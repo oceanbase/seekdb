@@ -1087,6 +1087,46 @@ fn insert_values_rebinds_after_a_target_lock_wait() {
 }
 
 #[test]
+fn reserved_role_creation_checks_privileges_before_the_prefix_and_duplicates() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut session = Session::new(instance.main, config, || false, 1);
+    for sql in ["CREATE ROLE pg_new", "CREATE USER pg_read_all_data"] {
+        let error = crate::into_diagnostic(query(&mut session, sql).unwrap_err()).unwrap();
+        assert_eq!(error.state, sql_error::SqlState::RESERVED_NAME);
+    }
+    query(&mut session, "CREATE ROLE ordinary").unwrap();
+    query(&mut session, "SET ROLE ordinary").unwrap();
+    let error = crate::into_diagnostic(query(&mut session, "CREATE ROLE pg_new").unwrap_err()).unwrap();
+    assert_eq!(error.state, sql_error::SqlState::INSUFFICIENT_PRIVILEGE);
+}
+
+#[test]
+fn bootstrap_identity_and_login_defaults_survive_a_committed_rename() {
+    use crate::system_view::text;
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    {
+        let instance = Instance::open(dir.path()).unwrap();
+        let mut session = Session::new(instance.main, config.clone(), || false, 1);
+        query(&mut session, "CREATE ROLE rename_admin SUPERUSER").unwrap();
+        query(&mut session, "SET SESSION AUTHORIZATION rename_admin").unwrap();
+        query(&mut session, "ALTER ROLE root SET statement_timeout='5s'").unwrap();
+        query(&mut session, "ALTER ROLE root RENAME TO initial_owner").unwrap();
+        catalog::ClusterCatalog.validate_storage_references(session.instance.engine().as_ref()).unwrap();
+    }
+    let instance = Instance::open_existing(dir.path()).unwrap();
+    assert_eq!(instance.main.bootstrap_role_name().unwrap(), "initial_owner");
+    let mut session = Session::new(instance.main, config, || false, 2);
+    session.start(None).unwrap();
+    assert_eq!(query(&mut session, "SELECT current_user,session_user").unwrap(),
+        [vec![text("initial_owner"), text("initial_owner")]]);
+    assert_eq!(query(&mut session, "SHOW statement_timeout").unwrap(), [vec![text("5s")]]);
+}
+
+#[test]
 fn role_rename_keeps_the_original_oid_across_name_reuse() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();
