@@ -510,28 +510,32 @@ impl Path {
         };
         spec.filter.clear();
         if self.kind == JoinKind::Inner && !spec.distinct && spec.group_keys.is_empty() {
-            let mut seen = false;
-            spec.order.retain(|term| {
-                let expr = match &term.expression {
-                    Expr::OutputRef { index, .. } => {
-                        spec.projection.get(index.0).map(|t| &t.expression)
-                    }
-                    e => Some(e),
-                };
-                if let Some(Expr::Column(ColumnRef::Column(v))) = expr {
-                    if v.catalog_id().is_some_and(|id| {
-                        self.equalities
-                            .iter()
-                            .any(|pair| pair.get(v.relation.0) == Some(&id.0))
-                    }) {
-                        return !std::mem::replace(&mut seen, true);
-                    }
-                }
-                true
-            });
+            dedup_keys(spec, &self.equalities);
         }
         Ok(())
     }
+}
+
+fn dedup_keys(spec: &mut ProjectionSpec<'_>, equalities: &[[u64; 2]]) {
+    let mut seen = false;
+    spec.order.retain(|term| {
+        let expr = match &term.expression {
+            Expr::OutputRef { index, .. } => {
+                spec.projection.get(index.0).map(|t| &t.expression)
+            }
+            e => Some(e),
+        };
+        if let Some(Expr::Column(ColumnRef::Column(v))) = expr {
+            if v.catalog_id().is_some_and(|id| {
+                equalities
+                    .iter()
+                    .any(|pair| pair.get(v.relation.0) == Some(&id.0))
+            }) {
+                return !std::mem::replace(&mut seen, true);
+            }
+        }
+        true
+    });
 }
 
 fn probe<T, I>(

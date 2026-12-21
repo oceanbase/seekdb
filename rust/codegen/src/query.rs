@@ -3215,6 +3215,11 @@ fn generate_input<'sql, C: PlanCatalog>(
                     && target.is_none() && parents.is_empty() && !startup && window.is_none() && !ordered {
                     partition_pairs::computed::Request::choose(&node, &spec)
                 } else { None };
+                let mut expression_chain = if expression_pairs.is_none() && partitions.is_none()
+                    && methods.partitionwise && methods.hash && target.is_none() && parents.is_empty()
+                    && !startup && window.is_none() && !ordered {
+                    partition_pairs::computed::chain::Request::choose(&node, &spec)
+                } else { None };
                 let columns = lookups.as_mut().map(|p| &mut p.columns)
                     .or_else(|| foreign.as_mut().map(|p| &mut p.columns))
                     .or_else(|| indexed.as_mut().map(|p| &mut p.columns))
@@ -3225,6 +3230,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                     .or_else(|| aggregate_lookup.then_some(&mut aggregate_columns))
                     .or_else(|| partitions.as_mut().map(|p| &mut p.columns))
                     .or_else(|| expression_pairs.as_mut().map(|p| &mut p.columns))
+                    .or_else(|| expression_chain.as_mut().map(|p| &mut p.columns))
                     .or_else(|| partition_group.then_some(&mut group_columns))
                     .or_else(|| (external.is_some() || ordered_key || matches!(partition_probe,Some(partition_pairs::probe::Input::Pair(..))))
                         .then_some(&mut probe_columns));
@@ -3256,6 +3262,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                     path.apply(catalog, &mut result.0, &result.1, &mut spec)?;
                 }
                 if let Some(path) = expression_pairs {
+                    path.apply(catalog, &mut result.0, &result.1, &mut spec)?;
+                }
+                if let Some(path) = expression_chain {
                     path.apply(catalog, &mut result.0, &result.1, &mut spec)?;
                 }
                 if !path.is_empty() { grouping::merge_order(&mut spec, path); }

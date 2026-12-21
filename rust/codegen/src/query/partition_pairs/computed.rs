@@ -19,6 +19,8 @@ use executor::plan::{Projection, ProjectionItem as Item};
 use scalar::PhysicalExpr;
 use std::sync::Arc;
 
+pub(in super::super) mod chain;
+
 pub(in super::super) struct Request {
     keys: [Expr; 2],
     filters: [Vec<Predicate>; 2],

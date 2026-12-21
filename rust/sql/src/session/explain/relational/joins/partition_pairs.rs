@@ -16,6 +16,7 @@
 use super::super::quote;
 use super::*;
 use scalar::PhysicalExprKind as Kind;
+mod chain;
 mod external;
 mod grouped;
 mod independent;
@@ -165,7 +166,14 @@ impl Labels {
         let targets = q
             .projection
             .iter()
-            .map(|t| r.expanded_plan_term(q, &t.expression, true).ok())
+            .map(|t| {
+                let text = r.expanded_plan_term(q, &t.expression, true).ok()?;
+                Some(match &t.expression {
+                    Expr::Call { function: query::Function::Procedure(p), .. } if p.operator.is_some() =>
+                        format!("({text})"),
+                    _ => text,
+                })
+            })
             .collect::<Option<_>>()?;
         let independent = independent::Terms::capture(r, q);
         let using = match q.sources.single_root() {
@@ -338,6 +346,9 @@ fn subtree(
         }
     }
     if let Node::IndexNestedLoopJoin(j) = project(join) {
+        if ranges.len() == 3 {
+            return chain::render(access, ranges, number, j);
+        }
         let [left, right] = ranges else { return None };
         let inner = j.condition.output == JoinOutput::Matches;
         if !inner && (!matches!(j.condition.output, JoinOutput::PreserveLeft { .. })

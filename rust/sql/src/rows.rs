@@ -1145,7 +1145,15 @@ impl ReadCatalog for &Access<'_> {
 
     fn parameter_index(&self, table: &BindingId, key: &query::Expr) -> error::Result<Option<(Oid, usize)>> {
         if table.is_virtual() { return Ok(None); }
-        let relation = self.resolve(table)?;
+        let mut relation = self.resolve(table)?;
+        if relation.is_partitioned() && !relation.has_row_security() && key.is_immutable() {
+            let binding = self.binding(table)?;
+            if binding.selected.is_none() { return Ok(None); }
+            let mut leaves = binding.leaves();
+            let Some((_, leaf)) = leaves.next() else { return Ok(None) };
+            if leaves.next().is_some() || leaf.converts_partition_row() { return Ok(None); }
+            relation = leaf.clone();
+        }
         if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned() {
             return Ok(None);
         }
