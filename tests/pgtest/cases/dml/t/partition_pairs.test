@@ -19,6 +19,8 @@ select l.k,r.v from pl l left join pr r on l.k=r.v and r.v < 10 order by l.k,r.v
 explain (costs off) select count(*) from pl l left join pl m on l.k=m.k left join pl r on m.k=r.k;
 select l.k,l.i,m.v,r.k,r.i from pl l left join pr m on l.k=m.v left join pl r on m.v=r.k order by l.k,l.i,m.v,r.i;
 select l.k,l.i,m.v,r.k,r.i from pl l left join pr m on l.k=m.v left join pl r on l.k=r.k order by l.k,l.i,m.v,r.i;
+select l,r from pl l left join pr r on l.k=r.v where l.i=0 order by l.k,r.v,r.j;
+select l,r from pl l left join pr r on l.k=r.v order by l.k,l.i,r.v,r.j;
 reset enable_nestloop;
 reset enable_mergejoin;
 select l.k,l.i,r.v,r.j from pl l,pr r where l.k=r.v and l.i=0 order by l.k,r.v,r.j;

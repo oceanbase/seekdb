@@ -53,6 +53,14 @@ fn leaf(
     node: &Node,
     slot: usize,
 ) -> Option<(Vec<String>, String)> {
+    if let Node::Append { children } = node {
+        let mut lines = vec!["Append".into()];
+        for (i, scan) in children.iter().enumerate() {
+            child(&mut lines, leaf(access, range, i + 1, scan, slot)?.0);
+        }
+        let name = ordered::input_name(access, children.first()?, slot)?;
+        return Some((lines, format!("{}.{name}", quote(range.alias.clone()))));
+    }
     let alias = if number == 0 {
         range.alias.clone()
     } else {
@@ -111,7 +119,7 @@ impl Labels {
     ) -> Option<Vec<String>> {
         let (root, aggregate) = match project(root) {
             Node::Aggregate { input, keys, .. } if keys.is_empty() => (input.as_ref(), true),
-            _ => (root, false),
+            node => (node, false),
         };
         let (node, sort) = match root {
             Node::Sort {
@@ -121,7 +129,37 @@ impl Labels {
                 ..
             } => (
                 input.as_ref(),
-                Some(ordered::Labels::keys(&self.targets, keys)?),
+                Some(ordered::Labels::keys(&self.targets, keys).or_else(|| {
+                    // Deferred record construction leaves the sort inputs
+                    // in hidden columns of the projection below the sort.
+                    let (
+                        Node::Join {
+                            outer,
+                            inner: Inner::Query(inner),
+                            method: JoinMethod::HashPairs { widths, .. },
+                            ..
+                        },
+                        items,
+                    ) = singleton::items(input)?
+                    else {
+                        return None;
+                    };
+                    let [a, b] = self.ranges.as_slice() else {
+                        return None;
+                    };
+                    let mut names = vec![String::new(); items.len()];
+                    for key in keys {
+                        let ProjectionItem::Forward(slot) = items.get(key.slot.0)? else {
+                            return None;
+                        };
+                        names[key.slot.0] = if slot.0 < widths.0 {
+                            leaf(access, a, 0, outer, slot.0)?.1
+                        } else {
+                            leaf(access, b, 0, &inner.root, slot.0 - widths.0)?.1
+                        };
+                    }
+                    ordered::Labels::keys(&names, keys)
+                })?),
             ),
             _ => (root, None),
         };

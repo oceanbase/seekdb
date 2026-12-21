@@ -21,6 +21,16 @@ use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
 use scalar::InputSlot;
 use sql_types::{ColumnDesc, RowLayout};
 
+fn whole_row(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::Call {
+            function: query::Function::WholeRow(..),
+            ..
+        }
+    ) || e.any_child(whole_row)
+}
+
 struct Link {
     source: usize,
     keys: [u64; 2],
@@ -339,6 +349,35 @@ impl Path {
                 }
             }
         };
+        let hash = |outer, inner, build_left| Node::Join {
+            outer: Box::new(outer),
+            inner: Inner::Query(Box::new(PhysicalPlan {
+                root: inner,
+                output: RowLayout::new(self.columns[l.len()..l.len() + r.len()].to_vec()),
+            })),
+            method: JoinMethod::HashPairs {
+                keys: vec![(InputSlot(x), InputSlot(y))],
+                build_left,
+                widths: (l.len(), r.len()),
+            },
+            condition: JoinCondition {
+                reuse: InnerReuse::Scan,
+                on_probes: vec![],
+                lateral: false,
+                parent_width: 0,
+                predicates: vec![],
+                output: condition.output,
+                left_nulls: condition.left_nulls,
+            },
+        };
+        // A whole-row reference must retain the parent's record layout
+        // and NULL extension. Join the two complete append inputs.
+        let parent_join = self.chain.is_empty()
+            && leaves.len() > 1
+            && spec.projection.iter().any(|t| whole_row(&t.expression));
+        let mut left_children = Vec::new();
+        let mut right_children = Vec::new();
+        let mut sizes = [0.; 2];
         let mut children = Vec::new();
         for [(left, n), (right, m)] in leaves {
             let n = self.filtered_rows(catalog, &left, 0, n)?;
@@ -346,7 +385,8 @@ impl Path {
             let build_left = n < m;
             // A single expected preserved row can probe the other leaf
             // without first reading and hashing it in full.
-            if self.chain.is_empty()
+            if !parent_join
+                && self.chain.is_empty()
                 && catalog.join_methods().nested_loop
                 && catalog.index_scans_enabled()
             {
@@ -380,27 +420,25 @@ impl Path {
                     }
                 }
             }
-            children.push(Node::Join {
-                outer: Box::new(scan(0, left)),
-                inner: Inner::Query(Box::new(PhysicalPlan {
-                    root: scan(1, right),
-                    output: RowLayout::new(self.columns[l.len()..l.len() + r.len()].to_vec()),
-                })),
-                method: JoinMethod::HashPairs {
-                    keys: vec![(InputSlot(x), InputSlot(y))],
-                    build_left,
-                    widths: (l.len(), r.len()),
+            if parent_join {
+                left_children.push(scan(0, left));
+                right_children.push(scan(1, right));
+                sizes[0] += n;
+                sizes[1] += m;
+            } else {
+                children.push(hash(scan(0, left), scan(1, right), build_left));
+            }
+        }
+        if parent_join {
+            children.push(hash(
+                Node::Append {
+                    children: left_children,
                 },
-                condition: JoinCondition {
-                    reuse: InnerReuse::Scan,
-                    on_probes: vec![],
-                    lateral: false,
-                    parent_width: 0,
-                    predicates: vec![],
-                    output: condition.output,
-                    left_nulls: condition.left_nulls,
+                Node::Append {
+                    children: right_children,
                 },
-            });
+                sizes[0] < sizes[1],
+            ));
         }
         // Each added relation must partition on the strict equality
         // with a previous input. Keep the actual source slot: replacing
