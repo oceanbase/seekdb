@@ -1,0 +1,69 @@
+QUERY PLAN
+Nested Loop
+  Output: t.batch, t.id, c.batch, c.id
+  Join Filter: (t.batch = c.batch)
+  ->  Seq Scan on pg_temp.checks c
+        Output: c.batch, c.id
+  ->  Seq Scan on pg_temp.tickets t
+        Output: t.batch, t.id
+QUERY PLAN
+Nested Loop
+  Output: t.batch, t.id, c.batch, c.id
+  Inner Unique: true
+  Join Filter: ((t.batch = c.batch) AND (t.id = c.id))
+  ->  Seq Scan on pg_temp.checks c
+        Output: c.batch, c.id
+  ->  Seq Scan on pg_temp.tickets t
+        Output: t.batch, t.id
+QUERY PLAN
+Nested Loop Left Join
+  Output: t.batch, t.id, c.batch, c.id
+  Join Filter: (t.batch = c.batch)
+  ->  Seq Scan on pg_temp.tickets t
+        Output: t.batch, t.id
+        Filter: (t.id = 7)
+  ->  Seq Scan on pg_temp.checks c
+        Output: c.batch, c.id
+QUERY PLAN
+Nested Loop
+  Output: t.batch, t.id, c.batch, c.id
+  Join Filter: (c.id = t.id)
+  ->  Seq Scan on pg_temp.checks c
+        Output: c.batch, c.id
+  ->  Seq Scan on pg_temp.tickets t
+        Output: t.batch, t.id
+QUERY PLAN
+Hash Join
+  Output: p.id, o.pid
+  Inner Unique: true
+  Hash Cond: (o.pid = p.id)
+  ->  Seq Scan on pg_temp.orders o
+        Output: o.pid
+  ->  Hash
+        Output: p.id
+        ->  Seq Scan on pg_temp.products p
+              Output: p.id
+QUERY PLAN
+Hash Right Join
+  Output: p.id, o.pid
+  Hash Cond: (p.id = o.pid)
+  ->  Seq Scan on pg_temp.products p
+        Output: p.id
+  ->  Hash
+        Output: o.pid
+        ->  Seq Scan on pg_temp.orders o
+              Output: o.pid
+QUERY PLAN
+Nested Loop
+  Output: p.id, orders.pid
+  Inner Unique: true
+  Join Filter: (p.id = orders.pid)
+  ->  Unique
+        Output: orders.pid
+        ->  Sort
+              Output: orders.pid
+              Sort Key: orders.pid
+              ->  Seq Scan on pg_temp.orders
+                    Output: orders.pid
+  ->  Seq Scan on pg_temp.products p
+        Output: p.id
