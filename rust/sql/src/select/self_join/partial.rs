@@ -24,11 +24,13 @@ pub(super) fn finish<'s>(
     proof: Vec<Predicate>,
 ) {
     let (removed, driver) = pair;
+    // A surviving, independent EXISTS input must never be converted to
+    // a product. It must itself be the alias proved identical to a parent.
+    let witness = matches!(q.subqueries.as_slice(), [_]) && driver == q.relations.len();
     if q.locks_rows()
         || q.grouping.is_some()
         || !q.having.is_empty()
-        || !q.subqueries.is_empty()
-        || !q.filter.is_empty()
+        || !witness && (!q.subqueries.is_empty() || !q.filter.is_empty())
         || !q.relations.iter().all(|r| base(r).is_some())
         || !q.projection.iter().all(|p| field(&p.expression).is_some())
     {
@@ -37,7 +39,7 @@ pub(super) fn finish<'s>(
     let mut local = vec![];
     let mut edges = vec![];
     let mut connected = vec![];
-    for p in proof {
+    for mut p in proof {
         if matches!(p, Predicate::Truth(Expr::Boolean(true))) {
             continue;
         }
@@ -53,6 +55,13 @@ pub(super) fn finish<'s>(
                 if !connected.contains(&sibling) {
                     connected.push(sibling)
                 }
+                if a == driver {
+                    if let Predicate::Compare { left, right, .. } = &mut p {
+                        if left.sql_type() == right.sql_type() {
+                            std::mem::swap(left, right);
+                        }
+                    }
+                }
                 edges.push((sibling, p));
             }
         }
@@ -64,6 +73,10 @@ pub(super) fn finish<'s>(
             .all(|p| matches!(p, Predicate::NullTest { negated: true, .. }))
     {
         return;
+    }
+    if witness {
+        let mut child = q.subqueries.pop().unwrap();
+        q.relations.append(&mut child.relations);
     }
     let mut order = vec![driver];
     order.extend(connected);

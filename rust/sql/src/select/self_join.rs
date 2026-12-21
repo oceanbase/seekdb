@@ -107,7 +107,7 @@ fn clauses(q: &Query<'_>) -> Option<Vec<Predicate>> {
         else {
             return None;
         };
-        if q.relations.len() != 1
+        if !(1..=2).contains(&q.relations.len())
             || child.relations.len() != 1
             || !child.subqueries.is_empty()
             // An aggregate EXISTS can emit a row on empty input.
@@ -118,17 +118,35 @@ fn clauses(q: &Query<'_>) -> Option<Vec<Predicate>> {
         {
             return None;
         }
+        let parent = if q.relations.len() == 2 {
+            let Source::Join { kind: JoinKind::Inner, conditions, keys, using_alias: None, .. }
+                = q.sources.single_root()? else { return None };
+            if !keys.is_empty() || q.locks_rows() || child.locks_rows()
+                || !child.projection.iter().all(|t| matches!(t.expression, Expr::SignedInteger { .. })
+                    || field(&t.expression).is_some())
+                || !matches!(child.filter.as_slice(), [test] if equality(test).is_some())
+            {
+                return None;
+            }
+            Some(conditions)
+        } else { None };
         let mut tests = child.filter.clone();
         let mut valid = true;
         for test in &mut tests {
             test.substitute_columns(&mut |mut v, level| {
-                if level > 1 || v.relation.0 != 0 {
-                    valid = false;
-                    return None;
+                match level {
+                    0 if v.relation.0 == 0 => v.relation.0 = q.relations.len(),
+                    1 if v.relation.0 < q.relations.len() => {}
+                    _ => {
+                        valid = false;
+                        return None;
+                    }
                 }
-                v.relation.0 = 1 - level;
                 Some(Expr::Column(ColumnRef::Column(v)))
             });
+        }
+        if let Some(conditions) = parent {
+            tests.extend_from_slice(conditions);
         }
         return valid.then_some(tests);
     }
