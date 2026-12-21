@@ -41,6 +41,7 @@ pub(super) mod limited;
 pub(super) mod pulled;
 pub(super) mod restricted;
 pub(super) mod scope;
+pub(super) mod seek;
 pub(super) mod branch;
 pub(super) mod dependent;
 pub(super) mod empty;

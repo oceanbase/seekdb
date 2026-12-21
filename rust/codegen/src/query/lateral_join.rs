@@ -25,6 +25,7 @@ use sql_types::{postgres::routines::Volatility, RowLayout};
 use std::sync::Arc;
 
 mod product;
+pub(super) mod seek;
 mod nested;
 mod dependent;
 pub(super) use dependent::repeated;

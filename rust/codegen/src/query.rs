@@ -2321,7 +2321,13 @@ fn generate_input<'sql, C: PlanCatalog>(
                 && catalog.join_methods().nested_loop && !first_row {
                 dimensions::projected::Path::choose(&node,&spec.filter)
             } else {None};
-            let (root, slots, origins) = if let Some(path) = disjunction {
+            let lookup = if target.is_none() && parents.is_empty() && spec.filter.is_empty()
+                && catalog.index_scans_enabled() && catalog.join_methods().nested_loop && !first_row {
+                lateral_join::seek::request(&node)
+            } else {None};
+            let (root, slots, origins) = if let Some(path) = lookup {
+                path.build(node,catalog,&mut parameters)?
+            } else if let Some(path) = disjunction {
                 path.build(node, &mut spec, catalog, &mut parameters)?
             } else if let Some(path)=pulled {
                 spec.filter.clear();
