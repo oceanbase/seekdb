@@ -816,7 +816,7 @@ impl Node {
     /// Supply the conflicting tuple as the only outer row. Its columns
     /// participate in normal SQL name resolution and can be shadowed by
     /// tables inside the assignment query.
-    pub fn conflict_projection(&self, offset: usize, names: &[&[u8]]) -> Option<(Self, Self)> {
+    fn conflict_input(&self, offset: usize, names: &[&[u8]]) -> Option<Box<Select>> {
         let [source] = crate::query::query_sources(self) else { return None };
         let table = source.as_named_table()?;
         let alias = table.alias.unwrap_or(table.name).copy_subtree();
@@ -830,6 +830,18 @@ impl Node {
         }
         read.from.push(Self::new(Kind::Table, vec![Self::select(row).ok()?,
             Self::new(Kind::TableAlias, vec![alias])]));
+        Some(read)
+    }
+
+    pub fn conflict_guard_query(&self, offset: usize, names: &[&[u8]]) -> Option<Self> {
+        let mut read = self.conflict_input(offset, names)?;
+        read.projection.push(Self::projection(Self::number("1", 0, 0).ok()?, None));
+        read.filter = Some(crate::query::query_filter(self).copy_subtree());
+        Self::select(read).ok()
+    }
+
+    pub fn conflict_projection(&self, offset: usize, names: &[&[u8]]) -> Option<(Self, Self)> {
+        let mut read = self.conflict_input(offset, names)?;
         let assignments = self.project_assignments(&mut read, offset)?;
         let mut write = self.copy_subtree();
         write.children.iter_mut().find(|n| n.kind == Kind::AssignList)?.children = assignments;

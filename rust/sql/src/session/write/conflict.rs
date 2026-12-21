@@ -52,13 +52,36 @@ fn implies(given: &query::Expr, required: &query::Expr) -> bool {
     }
 }
 
-struct AssignmentQuery {
+struct ConflictProjection {
     read: crate::session::ReadPlan,
     slots: Vec<usize>,
 }
 
+impl ConflictProjection {
+    /// The guard and SET target list are separate projections. Both use
+    /// the locked conflict image, and a false or null guard skips SET.
+    fn project(
+        &self, before: &values::Row, values: &[ScalarValue], access: &Access<'_>,
+        eval: scalar::EvalContext<'_>, control: ExecContext<'_>,
+    ) -> error::Result<Option<Vec<ScalarValue>>> {
+        let mut args = values.to_vec();
+        args.extend(self.slots.iter().map(|&slot| before.values()[slot].clone()));
+        let mut projected = None;
+        self.read.execute(&args, access, control, eval, |mut batches| {
+            while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(2).unwrap())? {
+                for row in batch {
+                    if projected.replace(row).is_some() { return Err(sql_error::invalid_row()); }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(projected)
+    }
+}
+
 pub(super) struct Conflict {
-    assignment_query: Option<Box<AssignmentQuery>>,
+    assignment_query: Option<Box<ConflictProjection>>,
+    guard_query: Option<Box<ConflictProjection>>,
     pub(super) arbiters: Vec<engine::TabletId>,
     pub(super) exists: Option<Box<super::exists::Exists>>,
     pub(super) conditions: Vec<query::Predicate>,
@@ -151,7 +174,7 @@ impl Conflict {
                         // Only DO NOTHING can use this arbiter. The index
                         // computes both its predicate and its expression keys.
                         return Ok(Self {
-                            assignment_query: None,
+                            assignment_query: None, guard_query: None,
                             exists: None, conditions: vec![],
                             arbiters: vec![target.tablet], expressions: Vec::new(), excluded: Vec::new(), projected: Vec::new(), select_lock: None,
                             guard: Vec::new(), update: None, parameters: Vec::new(),
@@ -329,6 +352,7 @@ impl Conflict {
         let mut guard = Vec::new();
         let mut conditions = Vec::new();
         let mut assignment_query = None;
+        let mut guard_query = None;
         let mut exists = None;
         let update = action
             .map(|(mut node, count, mut condition)| {
@@ -380,7 +404,10 @@ impl Conflict {
                         binding::state::Parameters::Prepared(&params))?));
                     condition = None;
                 }
-                if node.contains_subquery() {
+                let guard_probe = condition.as_ref().and_then(|action|
+                    action.as_update().and_then(|q| q.filter()).or_else(|| action.as_delete().and_then(|q| q.filter())))
+                    .is_some_and(|filter| filter.as_node().contains_subquery());
+                if node.contains_subquery() || guard_probe {
                     super::validate_assignment_sources(&node)?;
                     if !layers.is_empty() { return Err(sql_error::unsupported()); }
                     let slots = input.iter().enumerate().filter_map(|(slot, col)|
@@ -390,20 +417,28 @@ impl Conflict {
                         for &slot in &slots { acl.require_select(Some(input[slot].id))?; }
                     }
                     let columns = slots.iter().map(|&i| names[i]).collect::<Vec<_>>();
-                    let (source, assignments) = node.conflict_projection(params.len(), &columns)
-                        .ok_or_else(sql_error::unsupported)?;
-                    if let Some(filter) = &mut condition {
-                        *filter = filter.conflict_projection(params.len(), &columns)
-                            .ok_or_else(sql_error::unsupported)?.1;
-                    }
                     let mut hints = params.clone();
                     hints.extend(slots.iter().map(|&i| params[i].clone()));
-                    let read = crate::session::compile_read(access,
-                        crate::QuerySource { node: &source, source: write.source, settings: write.settings },
-                        binding::state::Parameters::Prepared(&hints))?;
-                    params.extend(read.columns().iter().map(|c| Some(c.descriptor.sql_type.clone())));
-                    assignment_query = Some(Box::new(AssignmentQuery { read, slots }));
-                    node = assignments;
+                    let bind = |node: &parser::Node| crate::session::compile_read(access,
+                        crate::QuerySource { node, source: write.source, settings: write.settings },
+                        binding::state::Parameters::Prepared(&hints));
+                    if guard_probe {
+                        let guard = condition.take().and_then(|action| action.conflict_guard_query(params.len(), &columns))
+                            .ok_or_else(sql_error::unsupported)?;
+                        guard_query = Some(Box::new(ConflictProjection { read: bind(&guard)?, slots: slots.clone() }));
+                    }
+                    if node.contains_subquery() {
+                        let (source, assignments) = node.conflict_projection(params.len(), &columns)
+                            .ok_or_else(sql_error::unsupported)?;
+                        if let Some(filter) = &mut condition {
+                            *filter = filter.conflict_projection(params.len(), &columns)
+                                .ok_or_else(sql_error::unsupported)?.1;
+                        }
+                        let read = bind(&source)?;
+                        params.extend(read.columns().iter().map(|c| Some(c.descriptor.sql_type.clone())));
+                        assignment_query = Some(Box::new(ConflictProjection { read, slots }));
+                        node = assignments;
+                    }
                 }
                 let compile = |source| crate::write::prepare_action(
                     access.resolver()?, source, binding::state::Parameters::Prepared(&params),
@@ -441,6 +476,7 @@ impl Conflict {
             .transpose()?;
         Ok(Self {
             assignment_query,
+            guard_query,
             exists,
             conditions,
             arbiters,
@@ -537,7 +573,7 @@ impl Conflict {
                     Some(ConflictSelect::NoKeyUpdate) => Some(engine::RowLockMode::NoKeyUpdate),
                     Some(ConflictSelect::Share) => Some(engine::RowLockMode::Share),
                     Some(ConflictSelect::KeyShare) => Some(engine::RowLockMode::KeyShare),
-                    None if self.exists.is_some() || !self.guard.is_empty() => Some(engine::RowLockMode::Update),
+                    None if self.exists.is_some() || self.guard_query.is_some() || !self.guard.is_empty() => Some(engine::RowLockMode::Update),
                     _ => None,
                 };
                 if let Some(mode) = mode {
@@ -546,6 +582,9 @@ impl Conflict {
                 }
                 if let Some(exists) = &self.exists {
                     return exists.matches(access, values, eval, control);
+                }
+                if let Some(query) = &self.guard_query {
+                    return Ok(query.project(before, values, access, eval, control)?.is_some());
                 }
                 Ok(scalar::matches_filter(&self.guard, before, values, eval)?)
             };
@@ -587,18 +626,7 @@ impl Conflict {
                 };
                 if !check(writer, before)? { return Ok(false); }
                 let mut args = values.to_vec();
-                args.extend(query.slots.iter().map(|&slot| before.values()[slot].clone()));
-                let mut projected = None;
-                query.read.execute(&args, access, control, eval, |mut batches| {
-                    while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(2).unwrap())? {
-                        for row in batch {
-                            if projected.replace(row).is_some() { return Err(sql_error::invalid_row()); }
-                        }
-                    }
-                    Ok(())
-                })?;
-                args.truncate(values.len());
-                args.extend(projected.ok_or_else(sql_error::invalid_row)?);
+                args.extend(query.project(before, values, access, eval, control)?.ok_or_else(sql_error::invalid_row)?);
                 executor::execute_write_batch(&update.operation, &args, writer, table, eval, control,
                     executor::WriteBatch::Image(0, before), |_, _| Ok(true))
             } else {
