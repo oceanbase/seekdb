@@ -262,6 +262,7 @@ pub(super) enum Terms {
     ProjectedHash(joins::projected::Labels),
     JoinAliases(joins::aliases::Labels),
     NestedOuter(joins::nested::Labels),
+    OptionalProduct(joins::optional::Labels),
     DerivedProbe(joins::derived_probe::Labels),
     SingleRow(joins::single_row::Labels),
     Singleton(joins::singleton::Labels),
@@ -386,6 +387,9 @@ impl Terms {
             return Some(Self::ValuesAggregate);
         }
         if verbose {
+            if let Some(labels) = joins::optional::Labels::capture(resolver, q) {
+                return Some(Self::OptionalProduct(labels));
+            }
             if let Some(labels) = joins::nested::Labels::capture(resolver, q) {
                 return Some(Self::NestedOuter(labels));
             }
@@ -884,6 +888,7 @@ impl Terms {
             Self::ProjectedHash(labels) => return labels.render(access, node),
             Self::JoinAliases(labels) => return labels.render(access, root),
             Self::NestedOuter(labels) => return labels.render(access, node),
+            Self::OptionalProduct(labels) => return labels.render(access, node),
             Self::DerivedProbe(labels) => return labels.render(access, node),
             Self::SingleRow(labels) => return labels.render(access, root),
             Self::Singleton(labels) => return labels.render(access, root),

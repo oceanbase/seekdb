@@ -2268,6 +2268,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 chain.build(node, &mut spec, catalog, &mut parameters)?
             } else if let Some(path) = dimensions {
                 path.build(node, &mut spec, catalog, &mut parameters)?
+            } else if target.is_none() && parents.is_empty() && direct.is_none() && spec.filter.is_empty()
+                && catalog.join_methods().nested_loop && dimensions::optional::eligible(&node) {
+                dimensions::optional::build(node, catalog, &mut parameters)?
             } else if target.is_none() && catalog.join_methods().nested_loop && dimensions::fixed(&node, &spec.filter) {
                 dimensions::build_fixed(node, &mut spec, catalog, &mut parameters)?
             } else if target.is_none() && product::prefer_left_buffer(&node, &spec.filter, catalog)? {
