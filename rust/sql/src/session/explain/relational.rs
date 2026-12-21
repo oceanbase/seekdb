@@ -300,6 +300,7 @@ pub(super) enum Terms {
     AntiProbeJoin(joins::anti_probe::Labels),
     SortedGroup(joins::grouped::Sorted),
     ReverseProbe(joins::derived_probe::Reverse),
+    ForeignJoin(joins::foreign_join::Labels),
     ScopeJoin(joins::scope::Labels),
     MergeKeyJoin(joins::merge_key::Labels),
     RestrictedJoin(joins::restricted::Labels),
@@ -483,6 +484,9 @@ impl Terms {
             }
             if let Some(labels) = joins::derived_probe::Reverse::capture(resolver, q) {
                 return Some(Self::ReverseProbe(labels));
+            }
+            if let Some(labels) = joins::foreign_join::Labels::capture(resolver, q) {
+                return Some(Self::ForeignJoin(labels));
             }
             if let Some(labels) = joins::scope::Labels::capture(resolver, q) {
                 return Some(Self::ScopeJoin(labels));
@@ -1135,6 +1139,7 @@ impl Terms {
             Self::AntiProbeJoin(labels) => return labels.render(access, node),
             Self::SortedGroup(labels) => return labels.render(access, node),
             Self::ReverseProbe(labels) => return labels.render(access, node),
+            Self::ForeignJoin(labels) => return labels.render(access, node),
             Self::ScopeJoin(labels) => return labels.render(access, node),
             Self::MergeKeyJoin(labels) => return labels.render(access, node),
             Self::RestrictedJoin(labels) => return labels.render(access, node),

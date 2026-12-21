@@ -24,6 +24,7 @@ mod derived_probe;
 mod or_join;
 mod movable;
 mod lookup_order;
+mod foreign_join;
 mod multiplicity;
 mod reduce;
 pub use reduce::contradiction;
@@ -157,6 +158,8 @@ pub trait PlanCatalog {
     fn is_working_table(&self, _: &Self::Table) -> bool { false }
     fn join_methods(&self) -> JoinMethods { JoinMethods::default() }
     fn hashable_record(&self, _: sql_types::Oid) -> Result<bool, Self::Error> { Ok(false) }
+    fn foreign_join(&self, _: &RelationRef<'_>, _: &RelationRef<'_>, _: &[(u64,u64)])
+        -> Result<bool, Self::Error> { Ok(false) }
     fn strict_join_columns(&self, _: &RelationRef<'_>, _: &[u64]) -> Result<bool, Self::Error> {
         Ok(false)
     }
@@ -2876,12 +2879,21 @@ fn generate_input<'sql, C: PlanCatalog>(
                     && window.is_none() && spec.filter.len()==1 && spec.group_keys.is_empty()
                     && matches!(&node,LogicalPlan::Join {right,..}
                         if matches!(&**right,LogicalPlan::Inline { lateral:true,.. }));
-                let columns=lookups.as_mut().map(|p| &mut p.columns).or_else(|| regroup.then_some(&mut lateral_columns));
+                let mut foreign = if target.is_none() && !startup && parents.is_empty()
+                    && window.is_none() && !ordered && lookups.is_none() && methods.hash {
+                    foreign_join::estimate(catalog, &node, &spec)?
+                } else { None };
+                let columns = lookups.as_mut().map(|p| &mut p.columns)
+                    .or_else(|| foreign.as_mut().map(|p| &mut p.columns))
+                    .or_else(|| regroup.then_some(&mut lateral_columns));
                 let mut result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, &[],
                     columns, startup,
                     !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path), access_path)?;
                 if let Some(lookups) = lookups {
                     lookups.apply(catalog, &mut result.0, &result.1)?;
+                }
+                if let Some(path) = foreign {
+                    path.apply(&mut result.0, &result.1);
                 }
                 if !path.is_empty() { grouping::merge_order(&mut spec, path); }
                 spec.window_presorted = window.is_some_and(|request| request.ordered);

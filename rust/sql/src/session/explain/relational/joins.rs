@@ -44,6 +44,7 @@ pub(super) mod pulled;
 pub(super) mod restricted;
 pub(super) mod merge_key;
 pub(super) mod scope;
+pub(super) mod foreign_join;
 pub(super) mod anti_probe;
 pub(super) mod alternatives;
 pub(super) mod partial;

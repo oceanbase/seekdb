@@ -785,6 +785,23 @@ impl Resolver<'_, '_> {
         Ok(self.unique_key(table, only, available, false)?.is_some())
     }
 
+    /// Match the complete referencing-to-referenced column mapping.
+    /// A partial set of equalities cannot use referential selectivity.
+    pub fn foreign_join(self, child: Oid, parent: Oid, pairs: &[(u64, u64)]) -> Result<bool> {
+        for c in self.reader.constraints(child)? {
+            if c.contype != "f" || c.confrelid != parent || c.convalidated == 0
+                || c.conenforced == 0 || c.condeferrable != 0 {
+                continue;
+            }
+            let key = self.reader.foreign_key(&c)?;
+            if key.columns.len() == pairs.len() && key.casts.is_empty()
+                && key.columns.into_iter().zip(key.referenced).all(|p| pairs.contains(&p)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Read the base constraint after an outer join that previously
     /// made its output nullable has been reduced.
     pub fn required_attributes(self, table: Oid) -> Result<Vec<u64>> {

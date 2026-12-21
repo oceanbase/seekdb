@@ -1225,6 +1225,11 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
             executor::plan::hashable_group_column(ty) && ty.oid().array_element().is_none()))
     }
 
+    fn foreign_join(&self, child: &RelationRef<'_>, parent: &RelationRef<'_>, pairs: &[(u64,u64)])
+        -> error::Result<bool> {
+        Ok(self.resolver.foreign_join(child.id, parent.id, pairs)?)
+    }
+
     fn strict_join_columns(&self, source: &RelationRef<'_>, columns: &[u64]) -> error::Result<bool> {
         Ok(self.resolver.strict_join_key(source.id, source.only, columns)?)
     }
