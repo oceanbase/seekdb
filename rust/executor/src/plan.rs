@@ -328,6 +328,8 @@ pub enum JoinMethod {
     Merge { keys: Vec<(InputSlot, InputSlot)> },
     /// A nested FULL USING key takes the first non-NULL input on each side.
     MergeUsing { left: Vec<InputSlot>, right: Vec<InputSlot> },
+    /// Stream exclusion keys on the left and return unmatched right rows.
+    MergeRightAnti { exclusion: InputSlot, candidate: InputSlot },
     /// Full merge driven by an ordered right input. Both sides are sorted.
     OrderedFull { keys: Vec<(InputSlot, InputSlot)>, descending: Vec<bool> },
 }

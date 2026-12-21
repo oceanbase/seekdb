@@ -23,6 +23,7 @@ mod window_join;
 mod extrema;
 mod exists;
 mod anti;
+mod right_anti;
 mod joined_membership;
 mod lateral_join;
 mod unique_pairs;
@@ -1650,6 +1651,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             } else {
                 join_inputs(outer, &[], &mut spec.filter, catalog, &mut parameters)?
             };
+            let unlocked = target.is_none();
             let allow_semi = !negated && target.is_none() && slots.len() == 1 && catalog.join_methods().hash;
             bind_lock(&mut spec, target, &origins, &slots)?;
             let mut outer = outer;
@@ -1674,6 +1676,14 @@ fn generate_input<'sql, C: PlanCatalog>(
                     let mut plan = lower::project_query(spec, lowering, root, limit)?;
                     plan.parameter_types.extend(parameters);
                     return Ok((plan, ColumnOrigins::Relations(origins)));
+                }
+            }
+            if unlocked && !negated && slots.len()==1 && matches!(test, optimizer::SubqueryTest::Exists { negated:true }) {
+                if let Some(path) = right_anti::choose(catalog,&outer,&inner,&slots[0],&predicates,&spec.filter)? {
+                    let root=path.build(outer,inner.source,&columns,&slots[0],&mut lowering,&mut spec.filter)?;
+                    let mut plan=lower::project_query(spec,lowering,root,limit)?;
+                    plan.parameter_types.extend(parameters);
+                    return Ok((plan,ColumnOrigins::Relations(origins)));
                 }
             }
             let mut anti = anti::method(catalog.join_methods(), &columns, &slots, &inner, &predicates, &mut test, negated);

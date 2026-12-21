@@ -295,3 +295,46 @@ where
         Ok((!batch.is_empty()).then_some(batch))
     })
 }
+
+/// Compare sorted candidates with a monotone stream of exclusion keys.
+/// Keep the first key >= the candidate across calls so both sides can
+/// contain duplicates. A null candidate never satisfies strict equality.
+pub(super) fn right_anti<E>(
+    exclusions: &mut Pull<'_, E>,
+    mut next: impl FnMut() -> Result<Option<Row>, E>,
+    exclusion: InputSlot,
+    candidate: InputSlot,
+    control: ExecContext<'_>,
+    run: &mut Run<'_, E>,
+) -> Result<(), E>
+where
+    E: From<Error> + From<ReadInterruption>,
+{
+    let read = |row: &Row, key: InputSlot| -> Result<Option<i64>, Error> {
+        Ok(row.get(key.0).ok_or(Error::MissingInput)?.as_i64()?)
+    };
+    let mut current = None;
+    let mut exhausted = false;
+    run(&mut |limit| {
+        let mut rows = Vec::new();
+        while rows.len() < limit.get() {
+            control.check()?;
+            let Some(row) = next()? else { break };
+            if let Some(want) = read(&row, candidate)? {
+                while !exhausted && current.is_none_or(|n| n < want) {
+                    control.check()?;
+                    let Some(mut batch) = exclusions(NonZeroUsize::MIN)? else {
+                        exhausted = true;
+                        break;
+                    };
+                    current = read(&batch.pop().ok_or(Error::InvalidRow)?, exclusion)?;
+                }
+                if current == Some(want) {
+                    continue;
+                }
+            }
+            rows.push(row);
+        }
+        Ok((!rows.is_empty()).then_some(rows))
+    })
+}

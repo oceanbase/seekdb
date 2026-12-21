@@ -20,6 +20,7 @@ pub(in crate::session::explain) struct Labels {
     outer: Range,
     inner: Range,
     hash: String,
+    right_anti: Option<(String, String, String)>,
     local: String,
     negated: bool,
 }
@@ -76,12 +77,68 @@ impl Labels {
             outer,
             inner,
             hash: format!("({key} = {rhs})"),
+            right_anti: q
+                .filter
+                .iter()
+                .find(|p| matches!(p, Predicate::Compare { .. }))
+                .and_then(|p| {
+                    let cond = resolver
+                        .plan_term(None, q, &Expr::Predicate(Box::new(p.clone())), false)
+                        .ok()?;
+                    Some((format!("({rhs} = {key})"), key, cond))
+                }),
             local,
             negated,
         })
     }
 
     pub(super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        if let Node::Join {
+            outer,
+            inner: Inner::Query(candidates),
+            method: plan::JoinMethod::MergeRightAnti { .. },
+            ..
+        } = node
+        {
+            let (join, key, filter) = self.right_anti?;
+            let Node::Sort { input, .. } = &candidates.root else {
+                return None;
+            };
+            let Node::Filter { input, .. } = input.as_ref() else {
+                return None;
+            };
+            let Node::Scan {
+                table,
+                access:
+                    ScanAccess::Secondary {
+                        index,
+                        key: plan::IndexSearch::Tuple(search),
+                    },
+            } = input.as_ref()
+            else {
+                return None;
+            };
+            if !search.bitmap || search.heap.is_none() {
+                return None;
+            }
+            let binding = access.binding(table).ok()?;
+            let (_, leaf) = binding.leaves().next()?;
+            let storage = leaf.indexes().iter().find(|i| i.oid == *index)?;
+            let name = quote(String::from_utf8(storage.name.clone()).ok()?);
+            let relation = self.outer.relation(access, table, false)?;
+            let probe = self.inner.path(access, outer, false)?;
+            return Some(vec![
+                "Merge Right Anti Join".into(),
+                format!("  Merge Cond: {join}"),
+                format!("  ->  {probe}"),
+                "  ->  Sort".into(),
+                format!("        Sort Key: {key}"),
+                format!("        ->  Bitmap Heap Scan on {relation}"),
+                format!("              Recheck Cond: {filter}"),
+                format!("              ->  Bitmap Index Scan on {name}"),
+                format!("                    Index Cond: {filter}"),
+            ]);
+        }
         if let Node::SubqueryFilter {
             outer,
             inner: Inner::Table(rhs),
