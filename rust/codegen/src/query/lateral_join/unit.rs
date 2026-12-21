@@ -351,3 +351,53 @@ pub(in super::super) fn postpone<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]
     right.root = std::mem::replace(input.as_mut(), Node::OneRow);
     Some(())
 }
+
+/// Reject a NULL driver key before rescanning a side that only forwards
+/// parameters or scan fields. A volatile right side cannot be skipped.
+pub(in super::super) fn filter_driver<T, I>(
+    root: &mut Node<T, I>,
+    slots: &[Vec<u64>],
+) -> Option<()> {
+    let [left, _] = slots else { return None };
+    let Node::Projection { input: root, .. } = root else {
+        return None;
+    };
+    let Node::Filter { input, predicates } = &mut **root else {
+        return None;
+    };
+    let Node::Join {
+        outer,
+        inner: Inner::Query(q),
+        condition: c,
+        method: JoinMethod::NestedLoop { probe: None },
+    } = &mut **input
+    else {
+        return None;
+    };
+    if c.parent_width!=0 || !c.on_probes.is_empty() || c.output!=JoinOutput::Matches || c.left_nulls.is_some()
+        || !qualify::unconditional(c) || !matches!(**outer,Node::Scan{..})
+        || !predicates.iter().all(|p|matches!(p.kind(),Kind::IsNotNull(x) if x.input_slot().is_some_and(|i|i.0<left.len()))) {return None}
+    let Node::Projection {
+        input: source,
+        expressions: Projection::Expressions { items, .. },
+    } = &q.root
+    else {
+        return None;
+    };
+    let scan = match &**source {
+        Node::BindOuter { input } => input.as_ref(),
+        n => n,
+    };
+    if !matches!(scan, Node::OneRow | Node::Scan { .. })
+        || !items.iter().all(|i| matches!(i, Item::Forward(_)))
+    {
+        return None;
+    }
+    let driver = std::mem::replace(outer, Box::new(Node::OneRow));
+    **outer = Node::Filter {
+        input: driver,
+        predicates: std::mem::take(predicates),
+    };
+    **root = std::mem::replace(&mut **input, Node::OneRow);
+    Some(())
+}

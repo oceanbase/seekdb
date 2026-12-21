@@ -2997,6 +2997,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             let mut plan = lower::project_query(spec, lowering, root, limit)?;
             dimensions::nullable::apply(&mut plan.plan.root,&slots,&lateral_columns);
             if unlocked {
+                lateral_join::unit::filter_driver(&mut plan.plan.root, &slots);
                 lateral_join::unit::reuse(&mut plan.plan.root, &slots, &lateral_columns);
                 lateral_join::append::filter(&mut plan.plan.root, &slots);
                 if let Some(keys) = filtered {

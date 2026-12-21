@@ -35,6 +35,10 @@ fn base<'a, 's>(e: &'a RangeTableEntry<'s>) -> Option<&'a RelationRef<'s>> {
 }
 
 fn simple(q: &Query<'_>) -> bool {
+    q.limit.is_none() && simple_body(q)
+}
+
+fn simple_body(q: &Query<'_>) -> bool {
     // Only identical row marks can be represented by one surviving
     // scan. Keep partial lock lists and locks in nested scopes intact.
     let common_lock = q.lock.is_some()
@@ -57,7 +61,6 @@ fn simple(q: &Query<'_>) -> bool {
         && q.set.is_none()
         && q.common_tables.is_empty()
         && q.named_window_columns.is_empty()
-        && q.limit.is_none()
         && q.order.is_empty()
         && !q.options.distinct
         && q.projection.iter().all(|p| output(&p.expression))
@@ -351,6 +354,10 @@ pub(super) fn merge<'s>(
         if count > 2 {
             return preserved(r, q, discarded);
         }
+    } else if matches!(q.relations.as_slice(), [_, _, RangeTableEntry::Derived { lateral: true, .. }])
+        && matches!(q.sources.single_root(), Some(Source::Join {kind:JoinKind::Inner,..}))
+    {
+        return preserved(r, q, discarded);
     }
     let derived = q
         .relations
@@ -471,7 +478,18 @@ pub(super) fn merge<'s>(
 }
 
 fn direct_parameters(q: &Query<'_>) -> bool {
-    if !simple(q)
+    if !simple_body(q)
+        || q.limit.as_ref().is_some_and(|limit| {
+            limit.with_ties
+                || limit.count.is_some()
+                || !limit.offset.as_ref().is_some_and(|offset| {
+                    matches!(offset.expression, Expr::SignedInteger { value: 0, .. })
+                })
+        })
+        || q.sources
+            .nodes
+            .iter()
+            .any(|(_, s)| matches!(s, Source::Join { .. }))
         || !q.subqueries.is_empty()
         || !q.filter.is_empty()
         || !q.having.is_empty()
@@ -485,13 +503,99 @@ fn direct_parameters(q: &Query<'_>) -> bool {
         return false;
     }
     match q.relations.as_slice() {
+        [] => true,
         [RangeTableEntry::Generator { argument, .. }] => !argument.references_outer(),
+        [RangeTableEntry::Derived { query, .. }] => direct_parameters(query),
+        [table, RangeTableEntry::Derived { query, .. }] => {
+            base(table).is_some() && direct_parameters(query)
+        }
         [table] => base(table).is_some(),
         _ => false,
     }
 }
 
-// The preserved input of a left join can be reduced independently.
+// Each LATERAL input adds a sibling scope. A non-lateral derived
+// table inherits its parent's outer scopes without adding a level.
+fn remap_parameters(q: &mut Query<'_>, depth: usize) {
+    for item in &mut q.projection {
+        item.expression.substitute_columns(&mut |mut v, levels| {
+            if levels != depth {
+                return None;
+            }
+            v.relation.0 = v.relation.0.saturating_sub(1);
+            Some(Expr::OuterColumn {
+                value: ColumnRef::Column(v),
+                levels,
+            })
+        });
+    }
+    for entry in &mut q.relations {
+        if let RangeTableEntry::Derived { query, lateral, .. } = entry {
+            remap_parameters(query, depth + usize::from(*lateral));
+        }
+    }
+}
+
+// A parameter-only SELECT with no FROM or restrictions produces exactly
+// one row. Inline its direct projection, or drop it when a sibling scan
+// supplies every required field. direct_parameters ruled out other limits.
+fn inline_parameter(q: &mut Query<'_>) {
+    let Some(RangeTableEntry::Derived { query: child, lateral, .. }) = q.relations.last() else {
+        return;
+    };
+    if !child.relations.is_empty()
+        || child.output_target.is_some()
+        || !child.warnings.is_empty()
+        || !child
+            .projection
+            .iter()
+            .all(|p| matches!(p.expression, Expr::OuterColumn { levels, .. } if levels == 1 + usize::from(*lateral)))
+    {
+        return;
+    }
+    match q.relations.len() {
+        1 => {
+            let Some(values) = q
+                .projection
+                .iter()
+                .map(|p| {
+                    let query::ColumnIdentity::Output(i) = field(&p.expression)?.identity else {
+                        return None;
+                    };
+                    let Expr::OuterColumn { value, .. } = &child.projection.get(i.0)?.expression
+                    else {
+                        return None;
+                    };
+                    Some(Expr::OuterColumn {
+                        value: value.clone(),
+                        levels: 1,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+            else {
+                return;
+            };
+            for (t, value) in q.projection.iter_mut().zip(values) {
+                t.expression = value
+            }
+        }
+        2 if q
+            .projection
+            .iter()
+            .all(|p| field(&p.expression).is_some_and(|v| v.relation.0 == 0)) => {}
+        _ => return,
+    }
+    q.relations.pop();
+    q.sources
+        .nodes
+        .retain(|(_, s)| matches!(s,Source::Table(i) if i.0<q.relations.len()));
+    q.sources
+        .roots
+        .retain(|root| q.sources.nodes.iter().any(|(id, _)| id == root));
+}
+
+// The preserved input of a left join or the driver of a lateral join
+// can be reduced independently.
 // Its residual conditions must still run before null extension.
 fn preserved<'s>(
     r: catalog::Resolver<'_, '_>,
@@ -521,7 +625,7 @@ fn preserved<'s>(
         return Ok(());
     }
     let Some(Source::Join {
-        kind: JoinKind::Left,
+        kind: JoinKind::Left | JoinKind::Inner,
         left,
         right,
         keys,
@@ -588,14 +692,9 @@ fn preserved<'s>(
     for t in &mut q.projection {
         remap(&mut t.expression)
     }
-    if let RangeTableEntry::Derived {query, ..}=&mut q.relations[2] {
-        for item in &mut query.projection {
-            item.expression.substitute_columns(&mut |mut v,levels|{
-                if levels!=1{return None}
-                v.relation.0=v.relation.0.saturating_sub(1);
-                Some(Expr::OuterColumn{value:ColumnRef::Column(v),levels})
-            });
-        }
+    if let RangeTableEntry::Derived { query, .. } = &mut q.relations[2] {
+        remap_parameters(query, 1);
+        inline_parameter(query);
     }
     let RangeTableEntry::Table(t) = q.relations.remove(0) else {
         unreachable!()
