@@ -216,6 +216,8 @@ pub struct TableIndexHints<'sql> {
 
 #[derive(Default)]
 pub struct QueryHints<'sql> {
+    /// Bound on flattening independent FROM groups in this planning run.
+    pub from_collapse_limit: Option<usize>,
     pub name: Vec<u8>,
     pub items: Vec<QueryHint<'sql>>,
     pub enable_hidden_rowid: bool,

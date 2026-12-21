@@ -21,6 +21,7 @@ use query::{
 };
 
 pub fn collapse_from(q: &mut Query<'_>, limit: usize) {
+    q.hints.from_collapse_limit = Some(limit);
     if limit < 3 {
         return;
     }

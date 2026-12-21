@@ -989,6 +989,21 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
         // in range-table order without recursing down long left-deep chains.
         let count = query.relations.len();
         let lateral = query.relations.iter().any(|e| matches!(e, RangeTableEntry::Derived { lateral: true, .. }));
+        // When flattening would exceed the FROM budget, keep an
+        // equijoin whose leading input is parameterized as one item.
+        // Its caller supplies the outer row once per execution.
+        let bounded = query.hints.from_collapse_limit.is_some_and(|n| query.relations.len() > n);
+        let grouped = if bounded && lateral {
+            query.sources.roots.iter().copied().filter(|root| {
+                let Some(Source::Join { left, right, kind: JoinKind::Inner, conditions, .. }) = query.sources.get(*root)
+                    else { return false };
+                let (Some(Source::Table(i)), Some(Source::Table(j))) =
+                    (query.sources.get(*left), query.sources.get(*right)) else { return false };
+                !conditions.is_empty()
+                    && matches!(query.relations.get(i.0), Some(RangeTableEntry::Derived { lateral: true, .. }))
+                    && matches!(query.relations.get(j.0), Some(RangeTableEntry::Table(_)))
+            }).collect::<Vec<_>>()
+        } else { vec![] };
         let mut relations = std::mem::take(&mut query.relations).into_iter();
         let mut plan = None;
         for root in std::mem::take(&mut query.sources.roots) {
@@ -997,7 +1012,7 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
             // however, must not null-extend that preceding item.
             let mut first = root;
             while let Some(Source::Join { left, kind, .. }) = query.sources.get(first) {
-                if matches!(kind, JoinKind::Full | JoinKind::Right) { break; }
+                if matches!(kind, JoinKind::Full | JoinKind::Right) || grouped.contains(&first) { break; }
                 first = *left;
             }
             let mut stack = vec![Ok(root)];

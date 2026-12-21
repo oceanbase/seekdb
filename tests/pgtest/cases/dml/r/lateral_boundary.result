@@ -1,0 +1,34 @@
+QUERY PLAN
+Aggregate
+  ->  Nested Loop
+        Join Filter: ((t3.n) > t1.k)
+        ->  Nested Loop
+              ->  Nested Loop Left Join
+                    ->  Seq Scan on boundary_a t1
+                    ->  Materialize
+                          ->  Seq Scan on boundary_a t2
+              ->  Hash Full Join
+                    Hash Cond: (t3.k = (t2.k))
+                    ->  Seq Scan on boundary_b t3
+                    ->  Hash
+                          ->  Result
+        ->  Result
+count
+44
+QUERY PLAN
+Aggregate
+  ->  Nested Loop
+        Join Filter: ((t3.n) > t1.k)
+        ->  Nested Loop
+              ->  Nested Loop Left Join
+                    ->  Seq Scan on boundary_a t1
+                    ->  Materialize
+                          ->  Seq Scan on boundary_a t2
+              ->  Hash Join
+                    Hash Cond: (t3.k = (t2.k))
+                    ->  Seq Scan on boundary_b t3
+                    ->  Hash
+                          ->  Result
+        ->  Result
+count
+8

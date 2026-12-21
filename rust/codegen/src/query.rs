@@ -1057,16 +1057,31 @@ fn join_tree<C: PlanCatalog>(
                 method = Some(JoinMethod::Hash { outer: vec![probe], inner: key });
             }
         }
+        // A projected outer parameter over OneRow has exactly one
+        // tuple per call. Build on that side of a parameterized hash
+        // join, including when unmatched rows from both sides survive.
+        if parameterized && methods.hash && prefix == base + 1 && !lateral && probes.is_empty()
+            && matches!(kind, query::JoinKind::Inner | query::JoinKind::Full)
+            && probe.is_none() && index_probe.is_none() && matches!(inner.source, Inner::Table(_))
+            && matches!(&root, PhysicalNode::Projection { input, .. }
+                if matches!(input.as_ref(), PhysicalNode::BindOuter { input } if matches!(**input, PhysicalNode::OneRow)))
+        {
+            let width=slots[base].len();
+            if let Some(pair) = reduce::subtree_key(&conditions, width, &mut lowering) {
+                method = Some(JoinMethod::HashPairs {
+                    keys:vec![pair], build_left:true, widths:(width,slots[prefix].len()),
+                });
+            }
+        }
         if kind == query::JoinKind::Full && !lateral && probes.is_empty() && method.is_none() {
-            if methods.hash && !first_row && parents.is_empty() && (base == 0 || parameterized)
+            if methods.hash && !first_row && parents.is_empty() && base == 0
                 && matches!(inner.source, Inner::Table(_)) && slots.len() == prefix + 1
             {
                 if let Some((i, _, _)) = access::full_hash_clause(&conditions, prefix) {
                     let width = left_nulls.ok_or(Unsupported)?;
                     method = reduce::subtree_key(&conditions[i..=i], width, &mut lowering)
                         .map(|pair| JoinMethod::HashPairs {
-                            keys: vec![pair], build_left: parameterized && prefix == base + 1,
-                            widths: (width, slots[prefix].len()),
+                            keys: vec![pair], build_left: false, widths: (width, slots[prefix].len()),
                         });
                 }
             }

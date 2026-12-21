@@ -39,6 +39,7 @@ pub(super) mod nested;
 pub(super) mod optional;
 pub(super) mod limited;
 pub(super) mod restricted;
+pub(super) mod scope;
 pub(super) mod empty;
 pub(super) mod preserved;
 pub(super) mod disjunction;
