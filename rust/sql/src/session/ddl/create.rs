@@ -500,6 +500,13 @@ impl Session {
             return Err(crate::diagnostic::duplicate_index(&table, index_name));
         }
         match result {
+            Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::IndexBuildConflict { .. })) => {
+                // Backfill has the duplicate key, but only the resolved relation has the schema.
+                let mut report = crate::into_diagnostic(e)?;
+                report.schema = Some(table.schema_name.to_string());
+                report.table = Some(table.name.to_string());
+                Err(report.into())
+            }
             Err(e) if matches!(e.downcast_ref(), Some(catalog::Error::IndexExists)) => {
                 relation_exists(&String::from_utf8_lossy(index_name), index.if_not_exists, notices).map(|_| None)
             }

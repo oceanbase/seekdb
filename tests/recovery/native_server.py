@@ -306,7 +306,8 @@ def run_error_fields(binary, work):
             cursor.execute("SELECT amount FROM items ORDER BY id")
             assert cursor.fetchall() == [(10,), (10,)]
             diag = expect_error(cursor, "CREATE UNIQUE INDEX by_amount ON items(amount)", "23505")
-            assert (diag.table_name, diag.constraint_name) == ("items", "by_amount")
+            assert (diag.schema_name, diag.table_name, diag.constraint_name) == ("public", "items", "by_amount")
+            assert diag.message_detail == "Key (amount)=(10) is duplicated."
             cursor.execute("UPDATE items SET amount=20 WHERE id=2")
             cursor.execute("CREATE UNIQUE INDEX by_amount ON items(amount)")
             diag = expect_error(cursor, "INSERT INTO items VALUES (1,30)", "23505")
