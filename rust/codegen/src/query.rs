@@ -38,6 +38,7 @@ mod exists;
 mod anti;
 mod right_anti;
 mod joined_membership;
+mod nullable_any;
 mod branch_membership;
 mod lateral_join;
 mod unique_pairs;
@@ -2046,6 +2047,11 @@ fn generate_input<'sql, C: PlanCatalog>(
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
         LogicalPlan::SubqueryFilter { outer, inner, predicates, test, negated } => {
+            if !negated && !first_row && parents.is_empty() && catalog.join_methods().hash {
+                if let Some(required)=nullable_any::request(&outer,&inner,&predicates,&test,&spec) {
+                    return required.build(*outer,*inner,&predicates,&test,spec,limit,catalog);
+                }
+            }
             let semi_rows=match outer.as_ref() {
                 LogicalPlan::Scan{table,lock:None,..} if !negated && catalog.join_methods().hash
                     && matches!(test.as_ref(),optimizer::SubqueryTest::Exists{negated:false})
