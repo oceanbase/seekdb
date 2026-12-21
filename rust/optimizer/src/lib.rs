@@ -369,8 +369,11 @@ fn order_derived_union(query: &mut Query<'_>, root: &mut LogicalPlan<'_>) {
                 && v.identity == query::ColumnIdentity::Output(query::OutputOrdinal(i)))) {
         return;
     }
-    let Some(keys) = query.order.iter().map(|key| {
+    // A derived UNION owns its duplicate-elimination key order. The
+    // parent can reuse that order only for a leading sequence of keys.
+    let Some(keys) = query.order.iter().enumerate().map(|(position, key)| {
         let index = key_output(&query.projection, &key.expression)?;
+        if index != position { return None; }
         let mut key = key.clone();
         key.expression = columns.get(index)?.reference(query::OutputOrdinal(index));
         Some(key)
