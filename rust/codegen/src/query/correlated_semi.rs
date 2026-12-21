@@ -305,6 +305,85 @@ fn on_keys(
     ))
 }
 
+/// Restrict the nullable input of a left join by a right-only EXISTS.
+/// Preserve the join equality as ON, including its residual recheck.
+/// A parameter gate applies before opening the membership scan and is
+/// rebound for each execution of a prepared statement.
+fn existence(
+    conditions: &[Predicate],
+    probes: &[(usize, ScalarProbe<'_>)],
+    relation: RelationIndex,
+) -> Option<(usize, usize)> {
+    let [(id, ScalarProbe::Rows(probe))] = probes else {
+        return None;
+    };
+    if probe.kind != query::SubqueryKind::Set
+        || !probe.children.is_empty()
+        || probe.limit.count.is_some()
+        || probe.limit.offset != 0
+        || !probe.order.is_empty()
+        || probe.distinct
+        || !matches!(&probe.input,LogicalPlan::Scan {table, lock:None,..} if table.sampling.is_none())
+        || !matches!(
+            probe.target.expression,
+            Expr::SignedInteger { .. }
+                | Expr::UnsignedInteger { .. }
+                | Expr::Boolean(_)
+                | Expr::Column(_)
+                | Expr::Null
+        )
+        || conditions.len() != 2
+    {
+        return None;
+    }
+    let index = conditions.iter().position(|p| {
+        matches!(p, Predicate::Exists {query:Expr::Subquery{index,..},negated:false}
+        | Predicate::Truth(Expr::Subquery{index,..}) if index==id)
+    })?;
+    access::hash_equality(&conditions[1 - index], relation)?;
+    let mut key = None;
+    for (i, p) in probe.predicates.iter().enumerate() {
+        match p {
+            Predicate::Compare {
+                left,
+                right,
+                operator,
+                ..
+            } if access::key_comparison(*operator) == Some(Comparison::Eq) => {
+                let (outer, inner) = match (left, right) {
+                    (
+                        Expr::OuterColumn {
+                            levels: 1,
+                            value: ColumnRef::Column(v),
+                        },
+                        Expr::Column(ColumnRef::Column(w)),
+                    )
+                    | (
+                        Expr::Column(ColumnRef::Column(w)),
+                        Expr::OuterColumn {
+                            levels: 1,
+                            value: ColumnRef::Column(v),
+                        },
+                    ) => (v, w),
+                    _ => return None,
+                };
+                if key.is_some()
+                    || outer.relation != relation
+                    || inner.relation.0 != 0
+                    || !outer.column_type.sql_type.is_signed_integer()
+                    || !inner.column_type.sql_type.is_signed_integer()
+                {
+                    return None;
+                }
+                key = Some(i);
+            }
+            Predicate::Truth(Expr::Parameter(_) | Expr::Boolean(_) | Expr::Null) => (),
+            _ => return None,
+        }
+    }
+    Some((index, key?))
+}
+
 /// For LEFT JOIN, only the null-extended input may be restricted this way.
 /// Keys::new checks both the tested column and every correlated reference.
 pub(super) fn restrict_right<C: PlanCatalog>(
@@ -317,6 +396,47 @@ pub(super) fn restrict_right<C: PlanCatalog>(
 ) -> Result<(Input<C::Table, C::Index>, bool), C::Error> {
     if !matches!(input.source, Inner::Table(_)) {
         return Ok((input, false));
+    }
+    if let Some((index, key)) = existence(conditions, probes, relation) {
+        let Some((_, ScalarProbe::Rows(mut probe))) = probes.pop() else {
+            return Err(Unsupported.into());
+        };
+        let inner = super::input(probe.input, &[], &[], &[], catalog, parameters)?;
+        let mut columns = Vec::new();
+        input.append_columns(&mut columns)?;
+        let mut slots = vec![&[][..]; relation.0];
+        slots.push(input.slots.as_slice());
+        let mut lower = super::Lowering::join(slots);
+        let equality = probe.predicates.remove(key);
+        let mut outer = outer_node(input.source);
+        if !probe.predicates.is_empty() {
+            let gates = probe
+                .predicates
+                .iter()
+                .map(|p| lower.predicate(p))
+                .collect::<Result<Vec<_>, _>>()?;
+            outer = Node::Filter {
+                input: Box::new(outer),
+                predicates: gates,
+            };
+        }
+        let (predicates, test) = lower.subquery(
+            &inner.slots,
+            &[equality],
+            &SubqueryTest::Exists { negated: false },
+        )?;
+        parameters.extend(lower.parameter_types());
+        input.source = Inner::Query(Box::new(PhysicalPlan {
+            root: Node::SubqueryFilter {
+                outer: Box::new(outer),
+                inner: inner.source,
+                predicates,
+                test,
+            },
+            output: RowLayout::new(columns),
+        }));
+        conditions.remove(index);
+        return Ok((input, true));
     }
     let Some((keys, minimum)) = on_keys(conditions, probes, relation, relation) else {
         return Ok((input, false));

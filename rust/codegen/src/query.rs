@@ -927,7 +927,7 @@ fn join_tree<C: PlanCatalog>(
                 }
             }
         }
-        if joined_input && methods.hash && !first_row && !lateral && probes.is_empty()
+        if (joined_input || pushed) && methods.hash && !first_row && !lateral && probes.is_empty()
             && left_nulls.is_none() && method.is_none() && parents.is_empty()
         {
             method = reduce::subtree_key(&conditions, width, &mut lowering)
