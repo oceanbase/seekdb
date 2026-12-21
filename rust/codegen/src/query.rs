@@ -20,6 +20,7 @@ mod point_join;
 mod single_row;
 mod derived_probe;
 mod or_join;
+mod movable;
 mod multiplicity;
 mod reduce;
 mod set_cost;
@@ -453,6 +454,8 @@ fn join_tree<C: PlanCatalog>(
     mut merge_order: Option<&mut Vec<(query::Expr, query::Expr)>>,
     access_path: Option<point_join::Access>,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
+    let movable = (base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
+        && catalog.index_scans_enabled()).then(|| movable::request(&node, filters)).flatten();
     if matches!(node, LogicalPlan::OneRow) {
         return Ok((PhysicalNode::OneRow, Vec::new(), Vec::new()));
     }
@@ -665,7 +668,7 @@ fn join_tree<C: PlanCatalog>(
         let early: Vec<_> = filters.extract_if(.., |p| !anti && !nullable_prefix && access::prefix_filter(p, slots.len())).collect();
         if !early.is_empty() {
             estimates.filter(&early);
-            if (point_access || derived.is_some()) && slots.len() == 1 {
+            if (point_access || derived.is_some() || movable.is_some()) && slots.len() == 1 {
                 point_join::seek(catalog, &mut root, &early)?;
             }
             let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
@@ -1155,6 +1158,9 @@ fn join_tree<C: PlanCatalog>(
         if anti {
             slots.truncate(prefix);
         }
+    }
+    if let Some(request) = movable {
+        request.apply(catalog, &mut root, &slots)?;
     }
     slots.drain(..base);
     Ok((root, slots, origins))

@@ -25,7 +25,7 @@ pub(in super::super) struct Labels {
     reversed: bool,
 }
 
-fn lookup(access: &Access<'_>, range: &Range, node: &Node) -> Option<(String, String)> {
+pub(super) fn lookup(access: &Access<'_>, range: &Range, node: &Node) -> Option<(String, String)> {
     let Node::Scan {
         table,
         access: ScanAccess::Secondary { index, .. },
