@@ -25,6 +25,7 @@ mod or_join;
 mod movable;
 mod lookup_order;
 mod foreign_join;
+mod partition_pairs;
 mod indexed_branch;
 mod multiplicity;
 mod reduce;
@@ -112,6 +113,7 @@ pub struct ScanTable<T> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct JoinMethods {
+    pub partitionwise: bool,
     pub nested_loop: bool,
     pub hash: bool,
     pub merge: bool,
@@ -119,7 +121,7 @@ pub struct JoinMethods {
 
 impl Default for JoinMethods {
     fn default() -> Self {
-        Self { nested_loop: true, hash: true, merge: true }
+        Self { partitionwise: false, nested_loop: true, hash: true, merge: true }
     }
 }
 
@@ -203,7 +205,9 @@ pub trait PlanCatalog {
     }
     fn probe_partitions(&self, _: &Self::Table, _: &Self::Table)
         -> Result<Vec<(Self::Table, Self::Table, f32)>, Self::Error> { Ok(Vec::new()) }
-    /// Selected leaf scan handles and row estimates for partitionwise aggregation.
+    /// Corresponding leaf scans with matching key types and bounds.
+    fn aligned_partitions(&self, _tables: [&Self::Table; 2], _columns: [u64; 2])
+        -> Result<Vec<[(Self::Table, f32); 2]>, Self::Error> { Ok(Vec::new()) }
     fn join_partitions(&self, _tables: [&Self::Table; 3], _columns: [u64; 3])
         -> Result<Vec<JoinPartition<Self::Table, Self::Index>>, Self::Error> { Ok(Vec::new()) }
     fn aggregation_partitions(&self, _table: &Self::Table)
@@ -3127,6 +3131,10 @@ fn generate_input<'sql, C: PlanCatalog>(
                 let computed = target.is_none() && parents.is_empty() && !startup && window.is_none()
                     && !ordered && !methods.hash && methods.merge && catalog.sort_enabled()
                     && lateral_join::computed::eligible(&spec);
+                let mut partitions = if methods.partitionwise && target.is_none() && parents.is_empty() && !startup
+                    && methods.hash && window.is_none() && !ordered && !aggregate_lookup && !regroup {
+                    partition_pairs::Path::request(&node, &spec)
+                } else { None };
                 let columns = lookups.as_mut().map(|p| &mut p.columns)
                     .or_else(|| foreign.as_mut().map(|p| &mut p.columns))
                     .or_else(|| indexed.as_mut().map(|p| &mut p.columns))
@@ -3134,7 +3142,8 @@ fn generate_input<'sql, C: PlanCatalog>(
                     .or_else(|| regroup.then_some(&mut lateral_columns))
                     .or_else(|| computed.then_some(&mut computed_columns))
                     .or_else(|| range.as_mut().map(|p| &mut p.columns))
-                    .or_else(|| aggregate_lookup.then_some(&mut aggregate_columns));
+                    .or_else(|| aggregate_lookup.then_some(&mut aggregate_columns))
+                    .or_else(|| partitions.as_mut().map(|p| &mut p.columns));
                 let mut result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, &[],
                     columns, startup,
                     !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path), access_path)?;
@@ -3158,6 +3167,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 }
                 if !computed_columns.is_empty() && spec.filter.is_empty() {
                     lateral_join::computed::apply(catalog, &mut result.0, &result.1, computed_columns, &spec)?;
+                }
+                if let Some(path) = partitions {
+                    path.apply(catalog, &mut result.0, &result.1, &mut spec)?;
                 }
                 if !path.is_empty() { grouping::merge_order(&mut spec, path); }
                 spec.window_presorted = window.is_some_and(|request| request.ordered);

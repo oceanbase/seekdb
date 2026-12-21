@@ -1,0 +1,64 @@
+QUERY PLAN
+Sort
+  Sort Key: l.k, r.j
+  ->  Append
+        ->  Hash Join
+              Hash Cond: (r_1.v = l_1.k)
+              ->  Seq Scan on pr_lo r_1
+              ->  Hash
+                    ->  Seq Scan on pl_lo l_1
+                          Filter: (i = 0)
+        ->  Hash Join
+              Hash Cond: (r_2.v = l_2.k)
+              ->  Seq Scan on pr_hi r_2
+              ->  Hash
+                    ->  Seq Scan on pl_hi l_2
+                          Filter: (i = 0)
+k	i	v	j
+2	0	2	2
+2	0	2	4
+8	0	8	8
+13	0	13	13
+k	i	v	j
+2	0	2	2
+2	1	2	2
+8	0	8	8
+13	0	13	13
+k	i	v	j
+2	0	2	2
+2	1	2	2
+8	0	NULL	NULL
+10	1	NULL	NULL
+13	0	NULL	NULL
+29	NULL	NULL	NULL
+k	i	v	j
+8	0	8	8
+10	1	10	8
+k	i	v	j
+2	0	2	2
+2	0	2	4
+2	1	2	2
+2	1	2	4
+8	0	8	8
+10	1	10	8
+13	0	13	13
+29	NULL	NULL	NULL
+NULL	NULL	16	16
+NULL	NULL	19	NULL
+k	j	v
+2	2	2
+2	2	2
+8	8	8
+8	8	10
+13	13	13
+k	i	v	j
+2	0	2	2
+2	0	2	4
+8	0	8	8
+13	0	13	13
+k	i	k
+2	0	2
+2	1	2
+10	1	10
+13	0	13
+29	NULL	29

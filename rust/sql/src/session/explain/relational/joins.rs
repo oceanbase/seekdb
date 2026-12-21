@@ -100,6 +100,7 @@ pub(super) mod constant_scan;
 pub(super) mod unit;
 pub(super) mod computed;
 pub(super) mod partitioned;
+pub(in super::super) mod partition_pairs;
 pub(super) mod binary;
 pub(super) mod row_any;
 pub(super) mod indexed_any;

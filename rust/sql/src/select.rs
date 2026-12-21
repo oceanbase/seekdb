@@ -175,6 +175,8 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Option<Self::Index>> { Ok(None) }
     fn probe_partitions(&self, _: &Self::Table, _: &Self::Table)
         -> error::Result<Vec<(Self::Table, Self::Table, f32)>> { Ok(Vec::new()) }
+    fn aligned_partitions(&self, _tables: [&Self::Table; 2], _columns: [u64; 2])
+        -> error::Result<Vec<[(Self::Table, f32); 2]>> { Ok(Vec::new()) }
     fn join_partitions(&self, _tables: [&Self::Table; 3], _columns: [u64; 3])
         -> error::Result<Vec<codegen::JoinPartition<Self::Table, Self::Index>>> { Ok(Vec::new()) }
     fn aggregation_partitions(&self, _table: &Self::Table)
@@ -1339,6 +1341,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     fn probe_partitions(&self, table: &Self::Table, probe: &Self::Table)
         -> error::Result<Vec<(Self::Table, Self::Table, f32)>> {
         self.catalog.probe_partitions(table, probe)
+    }
+    fn aligned_partitions(&self, tables: [&Self::Table; 2], columns: [u64; 2])
+        -> error::Result<Vec<[(Self::Table, f32); 2]>> {
+        self.catalog.aligned_partitions(tables, columns)
     }
     fn join_partitions(&self, tables: [&Self::Table; 3], columns: [u64; 3])
         -> error::Result<Vec<codegen::JoinPartition<Self::Table, Self::Index>>> {

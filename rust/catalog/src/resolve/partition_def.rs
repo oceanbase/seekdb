@@ -148,6 +148,28 @@ impl Resolver<'_, '_> {
         Ok(map.ordered_slot() == Some(slot) && map.items.iter().map(|(id, _)| id).eq(leaves))
     }
 
+    /// Pair scans only if every key is routed to the same position on
+    /// both sides. Matching leaf counts or creation order is insufficient.
+    pub fn aligned_ranges(self, sides: [(Oid, usize, &[Oid]); 2]) -> Result<bool> {
+        let mut first = None;
+        for (oid, slot, leaves) in sides {
+            let class = self.reader.require::<Class>(oid)?;
+            let schema = self.reader.column_schema(&class)?;
+            let map = self.reader.partition_map(&class, &schema)?;
+            if map.ordered_slot() != Some(slot)
+                || !map.items.iter().map(|(id, _)| id).eq(leaves)
+            {
+                return Ok(false);
+            }
+            let signature = (map.types, map.items.into_iter().map(|(_, b)| b).collect::<Vec<_>>());
+            if let Some(other) = first {
+                return Ok(other == signature);
+            }
+            first = Some(signature);
+        }
+        Ok(false)
+    }
+
     pub fn partition_key(self, oid: Oid) -> Result<Option<String>> {
         let Some(table) = self.reader.get::<Partitioned>(oid)? else {
             return Ok(None);

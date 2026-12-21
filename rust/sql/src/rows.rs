@@ -971,6 +971,31 @@ impl ReadCatalog for &Access<'_> {
         Ok(None)
     }
 
+    fn aligned_partitions(&self, tables: [&BindingId; 2], columns: [u64; 2])
+        -> error::Result<Vec<[(BindingId, f32); 2]>> {
+        let mut layouts = [(Oid::INVALID, 0, Vec::new()), (Oid::INVALID, 0, Vec::new())];
+        for (i, table) in tables.iter().enumerate() {
+            if table.is_virtual() || self.binding(table)?.selected.is_some() {
+                return Ok(Vec::new());
+            }
+            let relation = self.resolve(table)?;
+            if !relation.is_partitioned() || relation.has_row_security()
+                || relation.codec().has_virtual_columns() || relation.leaves().len() < 2
+            {
+                return Ok(Vec::new());
+            }
+            let Some(slot) = relation.codec().columns().iter().position(|c| c.id == columns[i])
+                else { return Ok(Vec::new()) };
+            layouts[i] = (relation.oid(), slot, relation.leaves().iter().map(|l| l.oid()).collect());
+        }
+        let sides = layouts.each_ref().map(|(oid, slot, leaves)| (*oid, *slot, leaves.as_slice()));
+        if !self.resolver()?.aligned_ranges(sides)? {
+            return Ok(Vec::new());
+        }
+        Ok(self.leaf_scans(tables[0])?.into_iter().zip(self.leaf_scans(tables[1])?)
+            .map(|(l, r)| [l, r]).collect())
+    }
+
     fn join_partitions(&self, tables: [&BindingId; 3], columns: [u64; 3])
         -> error::Result<Vec<codegen::JoinPartition<BindingId, Oid>>> {
         use variables::Key;

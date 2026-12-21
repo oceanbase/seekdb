@@ -100,6 +100,7 @@ pub(super) fn describe(
     let ordered = (!verbose).then(|| measured::Ordered::capture(resolver, &analyzed.query)).flatten();
     let mut relational = None;
     let mut joins = None;
+    let mut partition_pairs = None;
     let mut loops = None;
     let mut partial = None;
     let mut page = None;
@@ -130,6 +131,9 @@ pub(super) fn describe(
         if !verbose {
             partial = relational::partial::Labels::capture(resolver, expanded);
             joins = relational::joins::Labels::capture(resolver, expanded);
+            if query.settings.joins.partitionwise {
+                partition_pairs = relational::joins::partition_pairs::Labels::capture(resolver, expanded);
+            }
             loops = relational::joins::loops::Labels::capture(resolver, expanded);
         }
         pruned = relational::Pruned::capture(resolver, expanded);
@@ -404,6 +408,7 @@ pub(super) fn describe(
             lines.insert(0,"LockRows".to_owned());
         }
     } else if let Some(rendered) = relational.and_then(|terms| terms.render(access, plan.root()))
+        .or_else(|| partition_pairs.and_then(|labels| labels.render(access, plan.root())))
         .or_else(|| loops.and_then(|labels| labels.render(access, plan.root())))
         .or_else(|| joins.and_then(|labels| labels.render(access, plan.root()))) {
         lines = rendered;
