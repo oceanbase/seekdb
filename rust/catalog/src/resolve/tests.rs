@@ -19,6 +19,47 @@ use ::sql_types::postgres::{
 };
 
 #[test]
+fn loading_sql_functions_cross_checks_parameter_arrays() -> error::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let engine = races::store(dir.path());
+    let view = engine.snapshot(None)?;
+    let db = ClusterCatalog.database(&view, DEFAULT_DATABASE)?;
+    let resolver = db.resolver(&view);
+    let args = [Oid::INT4.sql_type(), Oid::INT4.sql_type()];
+    let body = query::codec::RoutineBody {
+        atomic: false,
+        result: query::FunctionBody::Query { result: Oid::RECORD, stored: None },
+        notices: Vec::new(),
+    };
+    let valid = Proc {
+        prolang: Proc::SQL,
+        prosrc: "SELECT $1,$2".into(),
+        prorettype: Oid::RECORD,
+        proallargtypes: Some("{23,23,23}".into()),
+        proargmodes: Some("{i,o,b}".into()),
+        proargnames: Some("{a,x,b}".into()),
+        _body: query::codec::encode_body(body, &args, &resolver).unwrap().0,
+        ..db.local(&view).require::<Proc>(procedure::INT4PL)?
+    };
+    let function = resolver.load_function(valid.clone())?;
+    assert_eq!(function.args, args);
+    assert_eq!(function.names, ["a", "b"]);
+    assert_eq!(function.outputs, [("x".into(), Oid::INT4), ("b".into(), Oid::INT4)]);
+    for damaged in [
+        Proc { pronargs: 3, ..valid.clone() },
+        Proc { proargtypes: "23 20".into(), ..valid.clone() },
+        Proc { proallargtypes: None, ..valid.clone() },
+        Proc { proargmodes: None, ..valid.clone() },
+        Proc { proargmodes: Some("{i,b}".into()), ..valid.clone() },
+        Proc { proargmodes: Some("{i,z,b}".into()), ..valid.clone() },
+        Proc { proargnames: Some("{a,b}".into()), ..valid },
+    ] {
+        assert!(matches!(resolver.load_function(damaged), Err(Error::InvalidCatalog)));
+    }
+    Ok(())
+}
+
+#[test]
 fn missing_operator_procedure_fails_even_when_its_kernel_is_registered() -> error::Result<()> {
     let dir = tempfile::tempdir().unwrap();
     let engine = races::store(dir.path());

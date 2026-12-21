@@ -131,11 +131,13 @@ impl CatalogEdit<'_> {
         };
         let mut indexes = RecordIndexes::default();
         if let Some(old) = previous {
-            if old.prorettype == Oid::RECORD && old.outputs()? != row.outputs()? {
+            let prior = old.call_signature()?;
+            let replacement = row.call_signature()?;
+            if old.prorettype == Oid::RECORD && prior.outputs != replacement.outputs {
                 return Err(Error::InvalidFunctionReplacement("return type"));
             }
-            if old.argument_names()?.iter().zip(row.argument_names()?)
-                .any(|(old, new)| !old.is_empty() && *old != new) {
+            if prior.names.iter().zip(&replacement.names)
+                .any(|(old, new)| !old.is_empty() && old != new) {
                 return Err(Error::InvalidFunctionReplacement("name of input parameter"));
             }
             // Calls stored with omitted arguments load the new defaults.

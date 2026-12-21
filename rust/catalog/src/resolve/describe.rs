@@ -192,7 +192,7 @@ impl Resolver<'_, '_> {
             let function = self.load_function(p.clone())?;
             match &function.body {
                 query::FunctionBody::Expression(expr) => {
-                    let value = self.render_function_expression(expr, &p.argument_names()?, function.args.len())?;
+                    let value = self.render_function_expression(expr, &function.names, function.args.len())?;
                     if function.atomic {
                         format!("BEGIN ATOMIC\n SELECT {value};\nEND")
                     } else {

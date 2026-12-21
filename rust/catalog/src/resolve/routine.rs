@@ -17,6 +17,12 @@ use query::{Candidate, SqlFunction};
 use sql_types::SqlType;
 use std::sync::Arc;
 
+pub(crate) struct CallSignature {
+    types: Vec<Oid>,
+    pub(crate) names: Vec<String>,
+    pub(crate) outputs: Vec<(String, Oid)>,
+}
+
 impl Proc {
     pub(super) fn unqualified_label(&self) -> String {
         // Additional overloads may exist outside the local seed. Apply that
@@ -49,14 +55,15 @@ impl Proc {
 
     /// pg_proc stores names in declaration order, but call positions and
     /// defaults count only IN, INOUT and VARIADIC parameters.
-    pub(crate) fn parameters(&self) -> Result<Vec<(char, String, Oid)>> {
+    pub(crate) fn parameters(&self) -> Result<impl Iterator<Item = (char, String, Oid)>> {
         use sql_types::postgres::decode_text_array;
         let inputs = self.proargtypes.split_ascii_whitespace()
             .map(|id| id.parse().map(Oid).map_err(|_| Error::InvalidCatalog))
             .collect::<Result<Vec<_>>>()?;
-        if inputs.len() as i64 != self.pronargs { return Err(Error::InvalidCatalog); }
+        let count = inputs.len();
+        if count as i64 != self.pronargs { return Err(Error::InvalidCatalog); }
         let (types, modes) = match (&self.proallargtypes, &self.proargmodes) {
-            (None, None) => (inputs.clone(), vec!['i'; inputs.len()]),
+            (None, None) => (inputs, vec!['i'; count]),
             (Some(types), Some(modes)) => {
                 let types = decode_text_array(types).ok_or(Error::InvalidCatalog)?
                     .iter().map(|id| id.parse().map(Oid).map_err(|_| Error::InvalidCatalog))
@@ -80,19 +87,27 @@ impl Proc {
                 .ok_or(Error::InvalidCatalog)?,
         };
         Ok(modes.into_iter().zip(names).zip(types)
-            .map(|((mode, name), ty)| (mode, name, ty)).collect())
+            .map(|((mode, name), ty)| (mode, name, ty)))
     }
 
-    pub(crate) fn argument_names(&self) -> Result<Vec<String>> {
-        Ok(self.parameters()?.into_iter().filter(|(mode, ..)| !matches!(mode, 'o' | 't'))
-            .map(|(_, name, _)| name).collect())
+    pub(crate) fn call_signature(&self) -> Result<CallSignature> {
+        let parameters = self.parameters()?;
+        let mut types = Vec::with_capacity(self.pronargs as usize);
+        let mut names = Vec::with_capacity(self.pronargs as usize);
+        let mut outputs = Vec::new();
+        for (mode, name, ty) in parameters {
+            if matches!(mode, 'o' | 't') {
+                outputs.push((name, ty));
+                continue;
+            }
+            if mode == 'b' {
+                outputs.push((name.clone(), ty));
+            }
+            types.push(ty);
+            names.push(name);
+        }
+        Ok(CallSignature { types, names, outputs })
     }
-
-    pub(crate) fn outputs(&self) -> Result<Vec<(String, Oid)>> {
-        Ok(self.parameters()?.into_iter().filter(|(mode, ..)| matches!(mode, 'o' | 'b' | 't'))
-            .map(|(_, name, ty)| (name, ty)).collect())
-    }
-
 }
 
 impl Resolver<'_, '_> {
@@ -150,8 +165,7 @@ impl Resolver<'_, '_> {
             || (p.prosqlbody.is_some() && (p.prolang != Proc::SQL || !p._body.is_empty())) {
             return Err(Error::InvalidCatalog);
         }
-        let names = p.argument_names()?;
-        let mut outputs = p.outputs()?;
+        let CallSignature { types, names, mut outputs } = p.call_signature()?;
         let single = outputs.len() == 1;
         for (i, (name, _)) in outputs.iter_mut().enumerate() {
             if name.is_empty() {
@@ -159,11 +173,8 @@ impl Resolver<'_, '_> {
             }
         }
         let variadic = (p.provariadic != Oid::INVALID).then_some(p.provariadic);
-        let args = p
-            .proargtypes
-            .split_ascii_whitespace()
-            .map(|s| {
-                let oid = Oid(s.parse().map_err(|_| Error::InvalidCatalog)?);
+        let args = types.into_iter()
+            .map(|oid| {
                 if let Some(ty) = Oid::as_builtin(oid) { return Ok(ty.sql_type()); }
                 let ty = self.reader.require::<TypeDefinition>(oid)?;
                 if ty.typtype != "c" { return Err(Error::InvalidCatalog); }

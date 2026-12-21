@@ -736,7 +736,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
             Expr::Call { function, operands, return_type: result, .. } => match function {
                 Function::Sql { oid, supplied, skipped } => {
                     let p = self.resolver.reader.require::<Proc>(*oid)?;
-                    let names = p.argument_names()?;
+                    let names = p.call_signature()?.names;
                     let mut args = Vec::new();
                     let mut named = false;
                     for (index, value) in operands.get(..*supplied).ok_or(Error::InvalidCatalog)?.iter().enumerate() {
