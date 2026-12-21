@@ -130,10 +130,10 @@ impl Privileges {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AclItem {
+pub struct AclItem<R = String> {
     /// The empty grantee denotes PUBLIC.
-    pub grantee: String,
-    pub grantor: String,
+    pub grantee: R,
+    pub grantor: R,
     pub rights: Privileges,
     pub options: Privileges,
 }

@@ -30,7 +30,7 @@ use row_store::IndexEncoding;
 use std::ops::RangeInclusive;
 
 pub(crate) enum BaseRead {
-    Stored { table: Relation, reads: Vec<(usize, TabletRead)>, with_oid: Option<RowLayout> },
+    Stored { table: Relation, reads: Vec<(usize, TabletRead)>, with_oid: Option<RowLayout>, acl_slot: Option<usize> },
     Virtual { layout: RowLayout, rows: Vec<Vec<ScalarValue>> },
 }
 
@@ -40,6 +40,10 @@ pub(crate) enum Probe {
 }
 
 impl Access<'_> {
+    pub(crate) fn acl_column(&self, slot: Option<usize>) -> error::Result<Option<AclColumn<'_>>> {
+        slot.map(|slot| self.role_resolver().map(|resolver| AclColumn { slot, resolver })).transpose()
+    }
+
     fn open_base(&self, version: &BindingId, slots: Option<&[usize]>) -> error::Result<BaseRead> {
         if let ScanSource::Virtual(source) = version.source {
             use catalog::SystemView;
@@ -92,7 +96,12 @@ impl Access<'_> {
                 )?))
             })
             .collect::<error::Result<_>>()?;
-        Ok(BaseRead::Stored { table, reads, with_oid })
+        // A physical ACL in a system catalog stores role OIDs. SQL consumers
+        // see aclitem[] with the role names visible to this statement.
+        let acl_slot = table.is_system().then(|| (0..layout.len()).find(|&i|
+            layout.column(i).unwrap().sql_type.oid() == sql_types::Oid::ACLITEM_ARRAY
+                && slots.is_none_or(|s| s.contains(&i)))).flatten();
+        Ok(BaseRead::Stored { table, reads, with_oid, acl_slot })
     }
 }
 
@@ -130,8 +139,34 @@ pub(super) fn scan<'a>(
     })
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct AclColumn<'a> {
+    slot: usize,
+    resolver: catalog::Resolver<'a, 'a>,
+}
+
+impl AclColumn<'_> {
+    pub(crate) fn render_row(self, row: values::Row, layout: &RowLayout) -> error::Result<values::Row> {
+        if row.values()[self.slot].is_null() {
+            return Ok(row);
+        }
+        let mut values = row.into_values();
+        self.render(&mut values)?;
+        values::Row::new(layout, values).map_err(|_| sql_error::invalid_row())
+    }
+
+    fn render(self, values: &mut [ScalarValue]) -> error::Result<()> {
+        let value = &mut values[self.slot];
+        if let Some(bytes) = value.as_bytes().map_err(|_| sql_error::invalid_row())? {
+            let display = self.resolver.display_acl(std::str::from_utf8(bytes)?)?;
+            *value = ScalarValue::binary(display.into_bytes().into());
+        }
+        Ok(())
+    }
+}
+
 pub(crate) enum QueryCursor<'a> {
-    Stored(std::vec::IntoIter<LeafCursor<'a>>, Option<&'a RowLayout>),
+    Stored(std::vec::IntoIter<LeafCursor<'a>>, Option<&'a RowLayout>, Option<AclColumn<'a>>),
     Virtual { layout: &'a RowLayout, rows: std::slice::Iter<'a, Vec<ScalarValue>> },
 }
 
@@ -163,9 +198,12 @@ impl Cursor for QueryCursor<'_> {
 
     fn advance(&mut self) -> error::Result<Option<impl RowAccess + '_>> {
         match self {
-            Self::Stored(cursors, with_oid) => {
+            Self::Stored(cursors, with_oid, acl_column) => {
                 while let Some(cursor) = cursors.as_mut_slice().first_mut() {
                     if let Some(row) = cursor.advance()? {
+                        let row = if let Some(column) = acl_column {
+                            column.render_row(row, cursor.parent)?
+                        } else { row };
                         return Ok(Some(ScanRow {
                             data: row,
                             origin: with_oid.map(|layout| (layout, cursor.table.oid())),
@@ -224,11 +262,12 @@ impl ScanReader for Access<'_> {
         selection: ScanBounds,
     ) -> error::Result<QueryCursor<'a>> {
         match table {
-            BaseRead::Stored { table, reads, with_oid } => {
+            BaseRead::Stored { table, reads, with_oid, acl_slot } => {
                 let cursors = reads.iter()
                     .map(|(i, read)| scan(table, &table.leaves()[*i], read, selection))
                     .collect::<error::Result<Vec<_>>>()?;
-                Ok(QueryCursor::Stored(cursors.into_iter(), with_oid.as_ref()))
+                let acl_column = self.acl_column(*acl_slot)?;
+                Ok(QueryCursor::Stored(cursors.into_iter(), with_oid.as_ref(), acl_column))
             }
             BaseRead::Virtual { layout, rows } if matches!(selection, ScanBounds::Full) => {
                 Ok(QueryCursor::Virtual {
@@ -269,14 +308,16 @@ impl<'tx> IndexReader for Access<'tx> {
         check: &mut dyn FnMut() -> error::Result<()>,
     ) -> error::Result<Box<dyn Iterator<Item = error::Result<Vec<ScalarValue>>> + 'a>> {
         use scalar::Comparison;
-        let BaseRead::Stored { table, reads, with_oid } = base else { return Err(sql_error::invalid_row()) };
+        let BaseRead::Stored { table, reads, with_oid, acl_slot } = base else { return Err(sql_error::invalid_row()) };
         let Probe::Secondary(index, IndexEncoding::Tuple, id) = probe else { return Err(sql_error::invalid_row()) };
         let lower = (key.comparison != Comparison::Le).then_some(key.bound.as_slice());
         let upper = (key.comparison != Comparison::Ge).then_some(key.bound.as_slice());
         let rows = row_store::tuple_range(index, lower, upper)?;
-        let finish = move |mut values: Vec<ScalarValue>| {
+        let acl_column = self.acl_column(*acl_slot)?;
+        let finish = move |mut values: Vec<ScalarValue>| -> error::Result<_> {
+            if let Some(column) = acl_column { column.render(&mut values)?; }
             if with_oid.is_some() { values.push(ScalarValue::bigint(i64::from(table.oid()))); }
-            values
+            Ok(values)
         };
         if key.bitmap {
             let mut bitmap = row_store::LocatorBitmap::default();
@@ -288,13 +329,13 @@ impl<'tx> IndexReader for Access<'tx> {
             return Ok(Box::new(bitmap.locators().map(move |id| {
                 let mut point = row_store::scan(table.codec(), read, Some(id), Some(id))?;
                 let row = point.advance()?.ok_or_else(sql_error::invalid_row)?;
-                Ok(finish(row.into_values()))
+                finish(row.into_values())
             })));
         }
         let covering = table.index_target(*id)?.covering_key(table.codec()).ok_or_else(sql_error::invalid_row)?;
         Ok(Box::new(rows.map(move |row| {
             let (key, payload) = row?;
-            Ok(finish(covering.decode(table.codec(), &key, &payload)?))
+            finish(covering.decode(table.codec(), &key, &payload)?)
         })))
     }
 

@@ -51,10 +51,10 @@ impl Reader<'_> {
         if object.acl().is_none() {
             return Ok(!object.public_rights()?.intersection(rights).is_empty());
         }
-        for item in Acl::load(self, object)?.items {
+        for item in Acl::load(object)?.items {
             if (!item.rights.intersection(rights).is_empty()
                 || !item.options.intersection(options).is_empty())
-                && (item.grantee.is_empty() || roles.contains(&self.role_id(&item.grantee)?))
+                && (item.grantee == Oid::INVALID || roles.contains(&item.grantee))
             {
                 return Ok(true);
             }

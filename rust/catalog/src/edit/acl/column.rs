@@ -31,7 +31,7 @@ impl Attribute {
 }
 
 impl Acl {
-    fn column(owner: String, attr: &Attribute) -> Result<Self, Error> {
+    fn column(owner: Oid, attr: &Attribute) -> Result<Self, Error> {
         match &attr.attacl {
             Some(text) => Self::decode(owner, Privileges::COLUMN, text),
             None => Ok(Self {
@@ -152,8 +152,8 @@ impl Reader<'_> {
     ) -> Result<(Privileges, Privileges), Error> {
         let mut rights = Privileges::default();
         let mut options = Privileges::default();
-        for item in Acl::column(String::new(), attr)?.items {
-            if item.grantee.is_empty() || inherited.contains(&self.role_id(&item.grantee)?) {
+        for item in Acl::column(Oid::INVALID, attr)?.items {
+            if item.grantee == Oid::INVALID || inherited.contains(&item.grantee) {
                 rights = rights.union(item.rights);
                 options = options.union(item.options);
             }
@@ -224,8 +224,7 @@ impl Reader<'_> {
         class: &Class,
         attr: &Attribute,
     ) -> Result<BTreeSet<Oid>, Error> {
-        let owner = self.require::<Role>(class.relowner)?.rolname;
-        Acl::column(owner, attr)?.roles(self)
+        Ok(Acl::column(class.relowner, attr)?.roles())
     }
 
     pub(crate) fn verify_column_grants(self, class: &Class, attr: &Attribute) -> Result<(), Error> {
@@ -260,7 +259,7 @@ impl CatalogEdit<'_> {
     ) -> Result<bool, Error> {
         let writer = self.writer();
         let read = writer.read;
-        let mut table = Acl::load(read, class)?;
+        let mut table = Acl::load(class)?;
         let mut allowed =
             !modes.is_empty() && self.edit_acl(&mut table, None, grantees, modes, change)?;
         if allowed {
@@ -288,7 +287,7 @@ impl CatalogEdit<'_> {
         }
         // Select the grantor using the original authority, even when the
         // same command changes both the table and its columns.
-        let original = Acl::load(read, class)?;
+        let original = Acl::load(class)?;
         for attr in attrs {
             let mut rights = requested.get(&attr.attnum).copied().unwrap_or_default();
             if attr.attacl.is_some() {
@@ -297,7 +296,7 @@ impl CatalogEdit<'_> {
             if rights.is_empty() {
                 continue;
             }
-            let mut acl = Acl::column(original.owner.clone(), &attr)?;
+            let mut acl = Acl::column(original.owner, &attr)?;
             if self.edit_acl(&mut acl, Some(&original), grantees, rights, change)? {
                 writer.publish_column_acl(&attr, &acl)?;
                 allowed = true;
@@ -339,9 +338,8 @@ impl Writer<'_> {
     ) -> Result<(), Error> {
         for attr in self.read.all_attributes(class.oid)? {
             if attr.attacl.is_some() {
-                let mut acl =
-                    Acl::column(self.read.require::<Role>(class.relowner)?.rolname, &attr)?;
-                Self::move_grants(&mut acl, self.read.require::<Role>(owner)?.rolname);
+                let mut acl = Acl::column(class.relowner, &attr)?;
+                Self::move_grants(&mut acl, owner);
                 self.publish_column_acl(&attr, &acl)?;
             }
         }

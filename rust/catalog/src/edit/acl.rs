@@ -76,33 +76,33 @@ impl Class {
 #[derive(Clone)]
 struct Acl {
     all: Privileges,
-    owner: String,
-    items: Vec<AclItem>,
+    owner: Oid,
+    items: Vec<AclItem<Oid>>,
 }
 
 impl Acl {
-    fn initial(owner: String, kind: AclKind, public: Privileges) -> Self {
+    fn initial(owner: Oid, kind: AclKind, public: Privileges) -> Self {
         let all = kind.modes();
         let mut items = Vec::new();
         if !public.is_empty() {
             items.push(AclItem {
-                grantor: owner.clone(),
-                grantee: String::new(),
+                grantor: owner,
+                grantee: Oid::INVALID,
                 rights: public,
                 options: Privileges::default(),
             });
         }
         items.push(AclItem {
-            grantor: owner.clone(),
-            grantee: owner.clone(),
+            grantor: owner,
+            grantee: owner,
             rights: all,
             options: Privileges::default(),
         });
         Self { all, owner, items }
     }
 
-    fn load(read: Reader<'_>, row: &impl AclRecord) -> Result<Self, Error> {
-        let owner = read.require::<Role>(row.acl_owner())?.rolname;
+    fn load(row: &impl AclRecord) -> Result<Self, Error> {
+        let owner = row.acl_owner();
         let kind = row.kind()?;
         let Some(text) = row.acl() else {
             return Ok(Self::initial(owner, kind, row.public_rights()?));
@@ -110,24 +110,32 @@ impl Acl {
         Self::decode(owner, kind.modes(), text)
     }
 
-    fn decode(owner: String, all: Privileges, text: &str) -> Result<Self, Error> {
-        let items = decode_text_array(text)
-            .ok_or(Error::InvalidCatalog)?
-            .iter()
-            .map(|s| s.parse().map_err(|_| Error::InvalidCatalog))
-            .collect::<Result<_, _>>()?;
-        Ok(Self {
-            owner,
-            items,
-            all,
-        })
+    fn decode(owner: Oid, all: Privileges, text: &str) -> Result<Self, Error> {
+        let items = decode_text_array(text).ok_or(Error::InvalidCatalog)?
+            .into_iter().map(|s| {
+                let item: AclItem = s.parse().map_err(|_| Error::InvalidCatalog)?;
+                let oid = |field: &str| field.parse::<u32>().ok().filter(|id| *id != 0)
+                    .map(Oid).ok_or(Error::InvalidCatalog);
+                Ok(AclItem {
+                    grantee: if item.grantee.is_empty() { Oid::INVALID } else { oid(&item.grantee)? },
+                    grantor: oid(&item.grantor)?,
+                    rights: item.rights,
+                    options: item.options,
+                })
+            }).collect::<Result<_, Error>>()?;
+        Ok(Self { owner, all, items })
     }
 
     fn encode(&self) -> String {
-        encode_text_array(self.items.iter().map(ToString::to_string))
+        encode_text_array(self.items.iter().map(|item| AclItem {
+            grantee: if item.grantee == Oid::INVALID { String::new() } else { item.grantee.0.to_string() },
+            grantor: item.grantor.0.to_string(),
+            rights: item.rights,
+            options: item.options,
+        }.to_string()))
     }
 
-    fn merge(&mut self, item: AclItem) {
+    fn merge(&mut self, item: AclItem<Oid>) {
         if let Some(prev) = self
             .items
             .iter_mut()
@@ -140,16 +148,12 @@ impl Acl {
         }
     }
 
-    fn roles(&self, read: Reader<'_>) -> Result<BTreeSet<Oid>, Error> {
-        self.items
-            .iter()
-            .flat_map(|item| [&item.grantee, &item.grantor])
-            .filter(|name| !name.is_empty() && **name != self.owner)
-            .map(|name| read.role_id(name))
-            .collect()
+    fn roles(&self) -> BTreeSet<Oid> {
+        self.items.iter().flat_map(|i| [i.grantee, i.grantor])
+            .filter(|&id| id != Oid::INVALID && id != self.owner).collect()
     }
 
-    fn options(&self, actor: &str) -> Privileges {
+    fn options(&self, actor: Oid) -> Privileges {
         if actor == self.owner {
             return self.all;
         }
@@ -163,11 +167,11 @@ impl Acl {
 
     fn apply(
         &mut self,
-        grantor: &str,
-        grantee: &str,
+        grantor: Oid,
+        grantee: Oid,
         modes: Privileges,
         change: PrivilegeChange,
-        parents: &[AclItem],
+        parents: &[AclItem<Oid>],
     ) -> Result<(), Error> {
         let entry = self
             .items
@@ -175,14 +179,14 @@ impl Acl {
             .position(|item| item.grantee == grantee && item.grantor == grantor);
         match change {
             PrivilegeChange::Grant { with_option } => {
-                if with_option && grantee.is_empty() {
+                if with_option && grantee == Oid::INVALID {
                     return Err(Error::PublicGrantOption);
                 }
                 if with_option && grantor != self.owner {
                     // A grantor must still be able to delegate without any
                     // grant options derived from this grantee.
                     let independent = self.reachable(Some(grantee), parents);
-                    let allowed = independent.get(grantor).copied().unwrap_or_default();
+                    let allowed = independent.get(&grantor).copied().unwrap_or_default();
                     if !modes.without(allowed).is_empty() {
                         return Err(Error::CircularGrant);
                     }
@@ -191,8 +195,8 @@ impl Acl {
                     Some(index) => &mut self.items[index],
                     None => {
                         self.items.push(AclItem {
-                            grantee: grantee.to_owned(),
-                            grantor: grantor.to_owned(),
+                            grantee,
+                            grantor,
                             rights: Privileges::default(),
                             options: Privileges::default(),
                         });
@@ -221,18 +225,18 @@ impl Acl {
 
     /// Keep grants reachable from the owner for each mode independently.
     /// An alternate grant path survives a revoke, a disconnected cycle does not.
-    fn reachable(&self, exclude: Option<&str>, parents: &[AclItem]) -> BTreeMap<String, Privileges> {
-        let mut reachable = BTreeMap::from([(self.owner.clone(), self.all)]);
+    fn reachable(&self, exclude: Option<Oid>, parents: &[AclItem<Oid>]) -> BTreeMap<Oid, Privileges> {
+        let mut reachable = BTreeMap::from([(self.owner, self.all)]);
         loop {
             let mut changed = false;
             for item in self.items.iter().chain(parents) {
-                if exclude == Some(&item.grantee) {
+                if exclude == Some(item.grantee) {
                     continue;
                 }
                 let Some(&source) = reachable.get(&item.grantor) else {
                     continue;
                 };
-                let target = reachable.entry(item.grantee.clone()).or_default();
+                let target = reachable.entry(item.grantee).or_default();
                 let next = target.union(source.intersection(item.options));
                 changed |= next != *target;
                 *target = next;
@@ -244,7 +248,7 @@ impl Acl {
         reachable
     }
 
-    fn prune(&mut self, cascade: bool, parents: &[AclItem]) -> Result<(), Error> {
+    fn prune(&mut self, cascade: bool, parents: &[AclItem<Oid>]) -> Result<(), Error> {
         let reachable = self.reachable(None, parents);
         for item in &mut self.items {
             let available = reachable.get(&item.grantor).copied().unwrap_or_default();
@@ -261,6 +265,30 @@ impl Acl {
 }
 
 impl Reader<'_> {
+    fn acl_grantee(self, name: &str) -> Result<Oid, Error> {
+        if name.is_empty() { Ok(Oid::INVALID) } else { self.role_id(name) }
+    }
+
+    fn acl_role_name(self, id: Oid) -> Result<String, Error> {
+        // A repeatable-read scan can return an ACL whose role has since gone.
+        Ok(self.get::<Role>(id)?.map_or_else(|| id.0.to_string(), |r| r.rolname))
+    }
+
+    pub(crate) fn display_acl(self, encoded: &str) -> Result<String, Error> {
+        let acl = Acl::decode(Oid::INVALID, Privileges::default(), encoded)?;
+        let mut items = Vec::with_capacity(acl.items.len());
+        for entry in acl.items {
+            items.push(AclItem {
+                grantee: if entry.grantee == Oid::INVALID { String::new() }
+                    else { self.acl_role_name(entry.grantee)? },
+                grantor: self.acl_role_name(entry.grantor)?,
+                rights: entry.rights,
+                options: entry.options,
+            }.to_string());
+        }
+        Ok(encode_text_array(items))
+    }
+
     pub(crate) fn relation_rights(self, class: &Class, actor: Oid) -> Result<Privileges, Error> {
         if (class.relacl.is_none() && class.relowner == actor)
             || (actor != Oid::INVALID && self.superuser(actor)?)
@@ -286,8 +314,8 @@ impl Reader<'_> {
             }
             rights = public;
         } else {
-            for item in Acl::load(self, class)?.items {
-                if item.grantee.is_empty() || inherited.contains(&self.role_id(&item.grantee)?) {
+            for item in Acl::load(class)?.items {
+                if item.grantee == Oid::INVALID || inherited.contains(&item.grantee) {
                     rights = rights.union(item.rights);
                 }
             }
@@ -314,10 +342,10 @@ impl Reader<'_> {
         if self.superuser(actor)? || class.relowner == actor {
             return Ok(class.all_privileges());
         }
-        let acl = Acl::load(self, class)?;
+        let acl = Acl::load(class)?;
         let mut rights = Privileges::default();
         for role in self.inherited_roles(actor)? {
-            rights = rights.union(acl.options(&self.require::<Role>(role)?.rolname));
+            rights = rights.union(acl.options(role));
         }
         Ok(rights)
     }
@@ -355,7 +383,7 @@ impl Reader<'_> {
         if row.acl().is_none() {
             return Ok(BTreeSet::new());
         }
-        Acl::load(self, row)?.roles(self)
+        Ok(Acl::load(row)?.roles())
     }
 
     pub(crate) fn acl_dependencies<T: AclRecord>(
@@ -436,8 +464,7 @@ impl CatalogEdit<'_> {
         change: PrivilegeChange,
     ) -> Result<bool, Error> {
         let writer = self.writer();
-        let read = writer.read;
-        let mut acl = Acl::load(read, class)?;
+        let mut acl = Acl::load(class)?;
         if !self.edit_acl(&mut acl, None, grantees, requested, change)? {
             return Ok(false);
         }
@@ -454,16 +481,15 @@ impl CatalogEdit<'_> {
         requested: Privileges, change: PrivilegeChange,
     ) -> Result<bool, Error> {
         let read = self.writer().read;
-        let mut actor = acl.owner.clone();
+        let mut actor = acl.owner;
         let mut modes = requested;
         if !self.superuser()? {
             modes = Privileges::default();
             for id in read.inherited_roles(self.actor)? {
-                let name = read.require::<Role>(id)?.rolname;
-                let inherited = parent.map(|p| p.options(&name)).unwrap_or_default();
-                let available = acl.options(&name).union(inherited).intersection(requested);
+                let inherited = parent.map(|p| p.options(id)).unwrap_or_default();
+                let available = acl.options(id).union(inherited).intersection(requested);
                 if available.count() > modes.count() {
-                    actor = name;
+                    actor = id;
                     modes = available;
                 }
                 if modes == requested {
@@ -471,11 +497,7 @@ impl CatalogEdit<'_> {
                 }
             }
         }
-        for &name in grantees {
-            if !name.is_empty() {
-                read.role_id(name)?;
-            }
-        }
+        let recipients = grantees.iter().map(|name| read.acl_grantee(name)).collect::<Result<Vec<_>, _>>()?;
         if requested.is_empty() {
             return Ok(true);
         }
@@ -483,8 +505,8 @@ impl CatalogEdit<'_> {
             return Ok(false);
         }
         let parents = parent.map_or(&[][..], |p| p.items.as_slice());
-        for &name in grantees {
-            acl.apply(&actor, name, modes, change, parents)?;
+        for id in recipients {
+            acl.apply(actor, id, modes, change, parents)?;
         }
         if let PrivilegeChange::Revoke { cascade, .. } = change {
             acl.prune(cascade, parents)?;
@@ -510,21 +532,21 @@ impl Writer<'_> {
         if before.acl().is_none() {
             return Ok(());
         }
-        let mut acl = Acl::load(self.read, before)?;
-        let owner = self.read.require::<Role>(after.acl_owner())?.rolname;
+        let mut acl = Acl::load(before)?;
+        let owner = after.acl_owner();
         Self::move_grants(&mut acl, owner);
         after.set_acl(acl.encode());
         self.sync_acl_roles(before, &acl)
     }
 
-    fn move_grants(acl: &mut Acl, owner: String) {
+    fn move_grants(acl: &mut Acl, owner: Oid) {
         let old = std::mem::replace(&mut acl.owner, owner);
         for mut item in std::mem::take(&mut acl.items) {
             if item.grantor == old {
-                item.grantor.clone_from(&acl.owner);
+                item.grantor = acl.owner;
             }
             if item.grantee == old {
-                item.grantee.clone_from(&acl.owner);
+                item.grantee = acl.owner;
             }
             acl.merge(item);
         }
@@ -547,7 +569,7 @@ impl Writer<'_> {
     fn sync_grant_edges(
         self, db: DatabaseId, object: ObjectAddress, had_acl: bool, acl: &Acl,
     ) -> Result<(), Error> {
-        let mut roles = acl.roles(self.read)?;
+        let mut roles = acl.roles();
         if had_acl {
             for edge in self.read.acl_edges(Oid(db.0), object)? {
                 if !roles.remove(&edge.refobjid) {
