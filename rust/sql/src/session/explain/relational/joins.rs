@@ -83,6 +83,7 @@ pub(super) mod full_constant;
 pub(in crate::session::explain) mod singleton;
 pub(super) mod grouped;
 pub(super) mod parameterized;
+pub(super) mod append_lookup;
 pub(super) mod restriction;
 pub(super) mod projected_range;
 pub(super) mod forward;

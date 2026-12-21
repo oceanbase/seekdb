@@ -2938,6 +2938,10 @@ fn generate_input<'sql, C: PlanCatalog>(
             let independent = if target.is_none() && parents.is_empty() && methods.nested_loop && spec.filter.len()==1 {
                 lateral_join::restrict::request(&node, catalog)?
             } else { None };
+            let append_key = if target.is_none() && parents.is_empty() && methods.nested_loop
+                && catalog.index_scans_enabled() && spec.filter.is_empty() {
+                lateral_join::append_lookup::request(&node, catalog)?
+            } else { None };
             let mut lateral_columns = vec![];
             let disjunction = if target.is_none() && parents.is_empty() && direct.is_none() {
                 or_join::Path::choose(catalog, &node, &spec)?
@@ -3098,6 +3102,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 }
                 if let Some(path) = independent {
                     lateral_join::restrict::apply(&mut plan.plan.root, path);
+                }
+                if let Some(key) = append_key {
+                    lateral_join::append_lookup::apply(&mut plan.plan.root, catalog, key)?;
                 }
                 lateral_join::unit::filter_driver(&mut plan.plan.root, &slots);
                 lateral_join::unit::reuse(&mut plan.plan.root, &slots, &lateral_columns);

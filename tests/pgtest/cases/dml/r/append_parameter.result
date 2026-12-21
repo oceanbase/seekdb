@@ -1,0 +1,30 @@
+QUERY PLAN
+Nested Loop
+  Output: COALESCE(src.k, (2)), ((COALESCE(src.k, (2))))
+  ->  Limit
+        Output: 2
+        ->  Result
+              Output: 2
+  ->  Nested Loop
+        Output: src.k, ((COALESCE(src.k, (2))))
+        ->  Result
+              Output: src.k, COALESCE(src.k, (2))
+              ->  Append
+                    ->  Index Only Scan using src_pkey on pg_temp.src
+                          Output: src.k
+                          Index Cond: (src.k = (2))
+                    ->  Result
+                          Output: 2
+                          One-Time Filter: ((2) = 2)
+        ->  Limit
+              Output: ((COALESCE(src.k, (2))))
+              ->  Result
+                    Output: (COALESCE(src.k, (2)))
+key	copy
+2	2
+2	2
+key	copy
+key	copy
+2	2
+2	2
+2	2

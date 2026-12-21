@@ -336,6 +336,7 @@ pub(super) enum Terms {
     ForwardUsing(joins::forward::Using),
     ProjectedRange(joins::projected_range::Labels),
     Restriction(joins::restriction::Labels),
+    AppendLookup(joins::append_lookup::Labels),
     Parameterized(joins::parameterized::Labels),
     AppendJoin(joins::append::Labels),
     ForwardAppend(joins::append::forward::Labels),
@@ -668,6 +669,9 @@ impl Terms {
             }
             if let Some(labels) = joins::restriction::Labels::capture(resolver, q) {
                 return Some(Self::Restriction(labels));
+            }
+            if let Some(labels) = joins::append_lookup::Labels::capture(resolver, q) {
+                return Some(Self::AppendLookup(labels));
             }
             if let Some(labels) = joins::parameterized::Labels::capture(resolver, q) { return Some(Self::Parameterized(labels)); }
             if let Some(labels) = joins::singleton::Labels::capture(resolver, q) { return Some(Self::Singleton(labels)); }
@@ -1233,6 +1237,7 @@ impl Terms {
             Self::Forward(labels) => return labels.render(access, node),
             Self::ProjectedRange(labels) => return labels.render(access, node),
             Self::Restriction(labels) => return labels.render(access, node),
+            Self::AppendLookup(labels) => return labels.render(access, node),
             Self::Parameterized(labels) => return labels.render(access, root),
             Self::AppendJoin(labels) => return labels.render(access, root),
             Self::ForwardAppend(labels) => return labels.render(access, root),

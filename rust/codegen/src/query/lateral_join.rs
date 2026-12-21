@@ -37,6 +37,7 @@ pub(super) mod seek;
 mod nested;
 mod dependent;
 pub(super) mod append;
+pub(super) mod append_lookup;
 pub(super) use dependent::{inject,repeated};
 pub(super) mod projected;
 mod array;
