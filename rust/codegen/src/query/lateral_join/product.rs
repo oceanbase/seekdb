@@ -23,7 +23,7 @@ struct Rewrite {
     local: Arc<PhysicalExpr>,
 }
 
-fn operands(
+pub(super) fn operands(
     test: &PhysicalExpr,
 ) -> Option<(query::Comparison, &Arc<PhysicalExpr>, &Arc<PhysicalExpr>)> {
     let (op, a, b) = match test.kind() {

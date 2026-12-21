@@ -2689,6 +2689,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             let mut plan = lower::project_query(spec, lowering, root, limit)?;
             dimensions::nullable::apply(&mut plan.plan.root,&slots,&lateral_columns);
             if unlocked {
+                lateral_join::value_probe::apply(&mut plan.plan.root, &slots, catalog)?;
                 lateral_join::group_forward(&mut plan.plan.root, &slots, catalog.join_methods().hash);
             }
             memoize::reject_missing(&mut plan.plan.root, &slots, catalog.memoize_enabled());
