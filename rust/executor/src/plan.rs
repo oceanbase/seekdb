@@ -526,6 +526,13 @@ pub enum Inner<T, I> {
     Query(Box<PhysicalPlan<T, I>>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ExistsStrategy {
+    Rescan,
+    HashInner,
+    HashOuter,
+}
+
 pub enum ProbeKind {
     Scalar,
     Row(Vec<SqlType>),
@@ -533,7 +540,7 @@ pub enum ProbeKind {
     Array(sql_types::Oid),
     Exists,
     /// EXISTS over a single table with one direct correlated equality.
-    IntegerExists { outer: InputSlot, inner: InputSlot, build_outer: bool },
+    IntegerExists { outer: InputSlot, inner: InputSlot, strategy: ExistsStrategy },
     /// An unordered scalar equality lookup. Only LIMIT 1 can ignore a
     /// second row matching the requested key.
     IntegerLookup { key: Arc<PhysicalExpr>, inner: InputSlot, output: InputSlot, first_only: bool },

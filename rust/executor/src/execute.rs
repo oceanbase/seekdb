@@ -310,7 +310,7 @@ fn instantiate_node<R: StatementReader>(
             let mut joined = None;
             let mut reservation = memory.reserve();
             let mut build = probes.iter().enumerate().find_map(|(i, probe)| {
-                let crate::plan::ProbeKind::IntegerExists { outer, inner, build_outer: true } = probe.kind else { return None };
+                let crate::plan::ProbeKind::IntegerExists { outer, inner, strategy: crate::plan::ExistsStrategy::HashOuter } = probe.kind else { return None };
                 let PhysicalNode::Scan { table, .. } = &probe.input else { return None };
                 Some((i, table, outer, inner))
             });
@@ -362,16 +362,18 @@ fn instantiate_node<R: StatementReader>(
                                     );
                                 }
                                 if joined == Some(index) { return Ok(ScalarValue::bigint(1)); }
-                                if let crate::plan::ProbeKind::IntegerExists { outer, inner, .. } =
+                                if let crate::plan::ProbeKind::IntegerExists { outer, inner, strategy } =
                                     probes[index].kind
                                 {
-                                    let PhysicalNode::Scan { table, .. } = &probes[index].input else {
+                                    let PhysicalNode::Scan { table, access } = &probes[index].input else {
                                         return Err(R::invalid_row());
                                     };
                                     return inner::exists(
-                                        &memberships[index],
+                                        (strategy != crate::plan::ExistsStrategy::Rescan).then_some(&memberships[index]),
                                         reader,
                                         table,
+                                        access,
+                                        inputs,
                                         parent.get(outer.0),
                                         inner,
                                         control,

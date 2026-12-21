@@ -170,6 +170,26 @@ impl catalog::ILiteralOutput for Access<'_> {
 }
 
 impl Access<'_> {
+    fn leaf_scans(&self, table: &BindingId) -> error::Result<Vec<(BindingId, f32)>> {
+        let relation = self.resolve(table)?;
+        if !relation.is_partitioned() || relation.has_row_security() {
+            return Ok(Vec::new());
+        }
+        let resolver = self.resolver()?;
+        let slots = self.binding(table)?.leaves().map(|(i, leaf)|
+            Ok((i, resolver.estimated_rows(leaf.oid())?.unwrap_or(1000.0).max(1.0)))
+        ).collect::<error::Result<Vec<_>>>()?;
+        if slots.len() < 2 {
+            return Ok(Vec::new());
+        }
+        let mut bindings = self.bindings.borrow_mut();
+        Ok(slots.into_iter().map(|(slot, rows)| {
+            let id = BindingId { version: table.version, source: ScanSource::Stored(bindings.len()) };
+            bindings.push(Binding { table: relation.clone(), selected: Some(vec![slot]) });
+            (id, rows)
+        }).collect())
+    }
+
     /// Resolving a relation may wait on a DDL lock. An invalidation during
     /// that wait can also invalidate a negative routine lookup.
     pub(crate) fn needs_rebind<T>(&self, binding: &error::Result<T>) -> error::Result<bool> {
@@ -825,6 +845,23 @@ impl ReadCatalog for &Access<'_> {
     fn fulltext_indexes(&mut self, _: &BindingId) -> error::Result<Vec<FulltextIndex>> {
         Ok(Vec::new())
     }
+    fn bitmap_key(&self, table: &BindingId, key: u64) -> error::Result<Option<Oid>> {
+        if table.is_virtual() || self.settings.is_some_and(|(_, s)| !s.boolean(variables::Key::EnableBitmapscan)) {
+            return Ok(None);
+        }
+        let relation = self.resolve(table)?;
+        if relation.has_descendants() || relation.is_partitioned() || relation.has_row_security() {
+            return Ok(None);
+        }
+        for index in relation.indexes().iter().filter(|i| !i.partial && i.column == key) {
+            let target = relation.index_target(index.oid)?;
+            if matches!(target.encoding, row_store::IndexEncoding::Signed | row_store::IndexEncoding::Tuple) {
+                return Ok(Some(index.oid));
+            }
+        }
+        Ok(None)
+    }
+
     fn covering_index(&self, table: &BindingId, keys: &[u64], required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
         tuple::ordered_index(self, table, keys, required, true)
@@ -872,23 +909,15 @@ impl ReadCatalog for &Access<'_> {
         {
             return Ok(Vec::new());
         }
-        let relation = self.resolve(table)?;
-        if !relation.is_partitioned() || relation.has_row_security() {
+        self.leaf_scans(table)
+    }
+
+    fn probe_partitions(&self, table: &BindingId, probe: &BindingId)
+        -> error::Result<Vec<(BindingId, BindingId, f32)>> {
+        if table.is_virtual() || probe.is_virtual() {
             return Ok(Vec::new());
         }
-        let resolver = self.resolver()?;
-        let slots = self.binding(table)?.leaves().map(|(i, leaf)|
-            Ok((i, resolver.estimated_rows(leaf.oid())?.unwrap_or(1000.0).max(1.0)))
-        ).collect::<error::Result<Vec<_>>>()?;
-        if slots.len() < 2 {
-            return Ok(Vec::new());
-        }
-        let mut bindings = self.bindings.borrow_mut();
-        Ok(slots.into_iter().map(|(slot, rows)| {
-            let id = BindingId { version: table.version, source: ScanSource::Stored(bindings.len()) };
-            bindings.push(Binding { table: relation.clone(), selected: Some(vec![slot]) });
-            (id, rows)
-        }).collect())
+        Ok(self.leaf_scans(table)?.into_iter().map(|(leaf, rows)| (leaf, *probe, rows)).collect())
     }
 
     fn extremum_leaves(&self, table: &BindingId, column: u64)

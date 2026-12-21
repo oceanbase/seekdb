@@ -145,6 +145,7 @@ pub(crate) trait ReadCatalog {
         filters: &[query::Predicate], virtuals: query::VirtualColumns, parameters: ScanParameters<'_>) -> error::Result<Self::Table>;
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
+    fn bitmap_key(&self, _: &Self::Table, _: u64) -> error::Result<Option<Self::Index>> { Ok(None) }
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
         self.distinct_index(table, keys, required)
@@ -154,6 +155,8 @@ pub(crate) trait ReadCatalog {
     }
     fn positive_key_index(&self, _table: &Self::Table, _slot: usize)
         -> error::Result<Option<Self::Index>> { Ok(None) }
+    fn probe_partitions(&self, _: &Self::Table, _: &Self::Table)
+        -> error::Result<Vec<(Self::Table, Self::Table, f32)>> { Ok(Vec::new()) }
     fn aggregation_partitions(&self, _table: &Self::Table)
         -> error::Result<Vec<(Self::Table, f32)>> { Ok(Vec::new()) }
     fn extremum_leaves(&self, _table: &Self::Table, _column: u64)
@@ -1182,6 +1185,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         self.catalog.positive_key_index(table, slot)
     }
 
+    fn probe_partitions(&self, table: &Self::Table, probe: &Self::Table)
+        -> error::Result<Vec<(Self::Table, Self::Table, f32)>> {
+        self.catalog.probe_partitions(table, probe)
+    }
     fn aggregation_partitions(&self, table: &Self::Table)
         -> error::Result<Vec<(Self::Table, f32)>> {
         self.catalog.aggregation_partitions(table)
@@ -1235,6 +1242,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         self.catalog.hash_aggregation_enabled()
     }
 
+    fn bitmap_key(&self, table: &Self::Table, key: u64) -> error::Result<Option<Self::Index>> {
+        self.catalog.bitmap_key(table, key)
+    }
     fn index_scans_enabled(&self) -> bool {
         self.index_scan
     }

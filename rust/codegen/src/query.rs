@@ -21,6 +21,7 @@ mod ordered_union;
 mod window;
 mod window_join;
 mod extrema;
+mod exists;
 mod anti;
 mod joined_membership;
 mod values_join;
@@ -135,6 +136,8 @@ pub trait PlanCatalog {
         -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
         self.distinct_index(table, keys, required)
     }
+    fn probe_partitions(&self, _: &Self::Table, _: &Self::Table)
+        -> Result<Vec<(Self::Table, Self::Table, f32)>, Self::Error> { Ok(Vec::new()) }
     /// Selected leaf scan handles and row estimates for partitionwise aggregation.
     fn aggregation_partitions(&self, _table: &Self::Table)
         -> Result<Vec<(Self::Table, f32)>, Self::Error> { Ok(Vec::new()) }
@@ -152,6 +155,7 @@ pub trait PlanCatalog {
     fn memoize_enabled(&self) -> bool { true }
     fn presorted_aggregate_enabled(&self) -> bool { true }
     fn hash_aggregation_enabled(&self) -> bool { true }
+    fn bitmap_key(&self, _: &Self::Table, _: u64) -> Result<Option<Self::Index>, Self::Error> { Ok(None) }
     fn index_scans_enabled(&self) -> bool { true }
     type Table;
     type Index;
@@ -855,7 +859,7 @@ fn lower_probes<C: PlanCatalog>(
         {
             if let Some((outer, inner)) = child.integer_correlation(&probe.predicates, width) {
                 plans.push(executor::plan::ScalarProbe {
-                    input, kind: ProbeKind::IntegerExists { outer, inner, build_outer: false }, independent: false,
+                    input, kind: ProbeKind::IntegerExists { outer, inner, strategy: executor::plan::ExistsStrategy::HashInner }, independent: false,
                 });
                 continue;
             }
@@ -1300,6 +1304,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             {
                 computed_semi::estimate(&outer, &probes, catalog)?
             } else { None };
+            let existence = if parents.is_empty() {
+                exists::estimate(&outer, &filters, &probes, catalog)?
+            } else { None };
             let target = take_lock(&mut outer);
             if !parents.is_empty() && target.is_some() { return Err(Unsupported.into()); }
             let mut scopes = parents.to_vec();
@@ -1341,10 +1348,13 @@ fn generate_input<'sql, C: PlanCatalog>(
             scopes.push(&slots);
             if !probes.is_empty() {
                 let mut plans = lower_probes(probes, &scopes, true, catalog, &mut parameters)?;
+                if let Some(choice) = existence {
+                    choice.apply(catalog, &mut root, &mut plans, &spec, &filters, &slots)?;
+                }
                 // A restriction on the correlation key bounds both inputs.
                 // A selective equality on another attribute bounds only the
                 // outer side, so try building a small hash table there.
-                if let Some(executor::plan::ProbeKind::IntegerExists { outer, build_outer, .. }) =
+                if let Some(executor::plan::ProbeKind::IntegerExists { outer, strategy, .. }) =
                     semi.and_then(|i| plans.get_mut(i)).map(|p| &mut p.kind)
                 {
                     if parents.is_empty() && unlocked && matches!(root, PhysicalNode::Scan { .. })
@@ -1353,7 +1363,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                         let local = filters.extract_if(.., |p| matches!(p, query::Predicate::Compare { .. }));
                         let predicates = local.map(|p| lower.predicate(&p)).collect::<Result<_, _>>()?;
                         root = PhysicalNode::Filter { input: Box::new(root), predicates };
-                        *build_outer = true;
+                        *strategy = executor::plan::ExistsStrategy::HashOuter;
                     }
                 }
                 let apply = |input, probes| PhysicalNode::ScalarApply { outer: Box::new(input), probes };
@@ -1394,6 +1404,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             if !filters.is_empty() {
                 let predicates = filters.iter().map(|p| lower.predicate(p)).collect::<Result<_, _>>()?;
                 root = PhysicalNode::Filter { input: Box::new(root), predicates };
+            }
+            if existence.is_some() {
+                exists::partition(catalog, &mut root)?;
             }
             let mut plan = lower::project_with_probes(
                 spec, lower, root, limit, post_ids.into_iter().zip(post).collect(),

@@ -136,9 +136,11 @@ pub(super) fn right_semi_join<R: StatementReader>(
 }
 
 pub(super) fn exists<'a, R: StatementReader>(
-    cache: &std::cell::OnceCell<Option<NumericKeys<'a>>>,
+    cache: Option<&std::cell::OnceCell<Option<NumericKeys<'a>>>>,
     reader: &R,
     table: &R::Table,
+    access: &ScanAccess<R::Index>,
+    inputs: Inputs<'_>,
     key: Option<&ScalarValue>,
     slot: scalar::InputSlot,
     control: ExecContext<'_>,
@@ -149,12 +151,31 @@ pub(super) fn exists<'a, R: StatementReader>(
         Some(None) => return Ok(ScalarValue::bigint(0)),
         _ => return Err(R::invalid_row()),
     };
-    if cache.get().is_none() {
-        let storage = Prepared::Table(reader.prepare(table)?);
-        let keys = storage.integer_keys(reader, slot, control, memory)?;
+    if let Some(cache) = cache.filter(|cache| cache.get().is_none()) {
+        let keys = if matches!(access, ScanAccess::Secondary { .. }) {
+            let mut reservation = memory.reserve();
+            let mut keys = std::collections::HashSet::new();
+            let mut complete = false;
+            super::scan(table, access, inputs, reader, control, None, &mut |pull| {
+                while let Some(batch) = pull(NonZeroUsize::new(256).unwrap())? {
+                    for row in batch {
+                        control.check()?;
+                        let Some(value) = row.get(slot.0).ok_or_else(R::invalid_row)?
+                            .as_i64().map_err(scalar::Error::from)? else { continue };
+                        if !insert_key(&mut keys, &mut reservation, value) { return Ok(()); }
+                    }
+                }
+                complete = true;
+                Ok(())
+            })?;
+            complete.then_some(NumericKeys { keys, has_null: false, _memory: reservation })
+        } else {
+            let storage = Prepared::Table(reader.prepare(table)?);
+            storage.integer_keys(reader, slot, control, memory)?
+        };
         let _ = cache.set(keys);
     }
-    if let Some(Some(keys)) = cache.get() {
+    if let Some(Some(keys)) = cache.and_then(|cache| cache.get()) {
         return Ok(ScalarValue::bigint(keys.contains(key).into()));
     }
     let table = reader.prepare(table)?;
@@ -265,6 +286,19 @@ pub(super) fn float_key(value: f64) -> i64 {
     if value == 0.0 { 0 }
     else if value.is_nan() { f64::NAN.to_bits() as i64 }
     else { value.to_bits() as i64 }
+}
+
+fn insert_key(keys: &mut std::collections::HashSet<i64>, reservation: &mut Reservation<'_>, value: i64) -> bool {
+    if keys.len() == keys.capacity() {
+        let target = keys.len().saturating_mul(2).max(16);
+        if reservation.resize(target.saturating_mul(24)).is_err()
+            || keys.try_reserve(target - keys.len()).is_err()
+        {
+            return false;
+        }
+    }
+    keys.insert(value);
+    true
 }
 
 pub(super) struct NumericKeys<'a> {
@@ -464,15 +498,7 @@ impl<'m, S> Prepared<'m, S> {
                 ScalarValueView::Float64 { value, .. } => float_key(value),
                 v => v.as_i64().map_err(scalar::Error::from)?.ok_or_else(R::invalid_row)?,
             };
-            if keys.len() == keys.capacity() {
-                let target = keys.len().saturating_mul(2).max(16);
-                if reservation.resize(target.saturating_mul(24)).is_err()
-                    || keys.try_reserve(target - keys.len()).is_err()
-                {
-                    return Ok(None);
-                }
-            }
-            keys.insert(value);
+            if !insert_key(&mut keys, &mut reservation, value) { return Ok(None); }
         }
         Ok(Some(NumericKeys {
             keys,
