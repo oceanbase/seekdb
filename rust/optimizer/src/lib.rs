@@ -205,6 +205,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         let simple_exists = !lateral && query.relations.len() == 1
             && query.subqueries.len() == 1 && query.subqueries[0].relations.len() == 1
             && simple_subquery(&query.subqueries[0])
+            && simple_exists_projection(&query.subqueries[0])
             && !matches!(&query.subqueries[0].relations[0], RangeTableEntry::Table(t) if t.sampling.is_some())
             && query.filter.iter().any(|p| matches!(p, Predicate::Exists { .. }));
         let correlation = if lateral { None } else { existence::pull_up(&mut query) };
@@ -772,6 +773,9 @@ fn plan_probes<'sql>(
         // Grouping and HAVING must see the complete child row stream
         // before the enclosing probe consumes its result.
         if child.set.is_some() || child.grouping.is_some() || !child.having.is_empty()
+            // An implicit aggregate still emits one row for empty input.
+            // EXISTS must test that result, not the aggregate's input.
+            || kind == SubqueryKind::Set && child.projection.iter().any(|p| p.expression.contains_aggregate())
             || limit.is_err() || child.projection.is_empty()
             || kind == SubqueryKind::Scalar && child.projection.len() > 1
             || child.limit.as_ref().is_some_and(|limit| limit.with_ties)
