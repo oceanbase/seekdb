@@ -53,6 +53,21 @@ fn leaf(
     node: &Node,
     slot: usize,
 ) -> Option<(Vec<String>, String)> {
+    if let Node::Filter { input, predicates } = node {
+        if singleton::items(input).is_some() {
+            let (mut lines, key) = leaf(access, range, number, input, slot)?;
+            let mut labels = Vec::new();
+            if let Some(prev) = lines.last().and_then(|s| s.strip_prefix("  Filter: ")) {
+                labels.push(prev.to_owned());
+                lines.pop();
+            }
+            for p in predicates {
+                labels.push(restriction(access, input, p)?);
+            }
+            lines.push(format!("  Filter: {}", conjunction(&labels)));
+            return Some((lines, key));
+        }
+    }
     if let Some((input, items)) = singleton::items(node) {
         let ProjectionItem::Forward(field) = items.get(slot)? else {
             return None;
@@ -64,7 +79,11 @@ fn leaf(
         for (i, scan) in children.iter().enumerate() {
             child(&mut lines, leaf(access, range, i + 1, scan, slot)?.0);
         }
-        let name = ordered::input_name(access, children.first()?, slot)?;
+        let mut first = children.first()?;
+        if let Node::Filter { input, .. } = first {
+            first = input;
+        }
+        let name = ordered::input_name(access, first, slot)?;
         return Some((lines, format!("{}.{name}", quote(range.alias.clone()))));
     }
     let alias = if number == 0 {
@@ -187,7 +206,7 @@ impl Labels {
         };
         let (children, first) = match project(node) {
             Node::Append { children } => (children.as_slice(), 1),
-            join @ Node::Join { .. } => (std::slice::from_ref(join), 0),
+            join @ (Node::Join { .. } | Node::Filter { .. }) => (std::slice::from_ref(join), 0),
             _ => return None,
         };
         let mut append = vec!["Append".to_string()];
@@ -368,6 +387,9 @@ fn subtree(
             } else {
                 (&inner.root, b, slot - widths.0)
             };
+            if matches!(node, Node::Append { .. }) {
+                return Some(leaf(access, range, 0, node, i)?.1);
+            }
             let (_, items) = singleton::items(node)?;
             match items.get(i)? {
                 ProjectionItem::Constant(c) => Some(format!("({})", c.as_i64().ok()??)),

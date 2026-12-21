@@ -105,6 +105,18 @@ k	p	v	p
 NULL	NULL	16	16
 k	p	v	p
 10	10	NULL	NULL
+k	i	v
+2	0	NULL
+8	0	NULL
+13	0	13
+k	i	v
+2	0	NULL
+8	0	NULL
+NULL	NULL	16
+k	i	v
+2	0	NULL
+8	0	NULL
+10	1	10
 k	i	v	j
 2	0	2	2
 2	0	2	4

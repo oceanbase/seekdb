@@ -12,16 +12,33 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Partition a full join of projected scans. Reproduce each input
+//! Partition an outer join of projected scans. Reproduce each input
 //! projection below null extension, and the WHERE tests above it.
 use super::*;
 use executor::plan::{PrimaryKeySelection, PrimaryScan, Projection, ProjectionItem, ScanAccess};
 use scalar::PhysicalExpr;
 use std::sync::Arc;
 
-pub(in super::super) struct Request([Vec<Option<u64>>; 2]);
+struct Input {
+    fields: Vec<Option<u64>>,
+    filters: Vec<Predicate>,
+}
 
-fn columns(node: &LogicalPlan<'_>) -> Option<Vec<Option<u64>>> {
+impl Input {
+    fn bounds(&self, id: u64) -> std::ops::RangeInclusive<i64> {
+        match access::index_search_key(&access::search_keys(&self.filters), id, true) {
+            Some(executor::plan::IndexSearch::SignedRange { lower, upper }) => lower..=upper,
+            _ => i64::MIN..=i64::MAX,
+        }
+    }
+}
+
+pub(in super::super) struct Request {
+    inputs: [Input; 2],
+    keys: (InputSlot, InputSlot),
+}
+
+fn columns(node: &LogicalPlan<'_>) -> Option<Input> {
     let LogicalPlan::Inline {
         input,
         lateral: false,
@@ -42,18 +59,18 @@ fn columns(node: &LogicalPlan<'_>) -> Option<Vec<Option<u64>>> {
     if !final_outputs.is_empty() {
         return None;
     }
-    let scan = match input.as_ref() {
+    let (scan, filters) = match input.as_ref() {
         LogicalPlan::Filter { input, predicates }
             if predicates.iter().all(Predicate::is_immutable) =>
         {
-            input.as_ref()
+            (input.as_ref(), predicates.clone())
         }
-        n => n,
+        n => (n, vec![]),
     };
     if plain_scan(scan)? != 0 {
         return None;
     }
-    columns
+    let fields = columns
         .iter()
         .map(|item| match &item.expression {
             Expr::Column(ColumnRef::Column(v)) if v.relation.0 == 0 => {
@@ -62,17 +79,23 @@ fn columns(node: &LogicalPlan<'_>) -> Option<Vec<Option<u64>>> {
             Expr::SignedInteger { .. } => Some(None),
             _ => None,
         })
-        .collect()
+        .collect::<Option<_>>()?;
+    Some(Input { fields, filters })
 }
 
 struct Scan<'a, T> {
     table: &'a T,
     projection: &'a Projection,
     filters: &'a [Arc<PhysicalExpr>],
+    above: &'a [Arc<PhysicalExpr>],
 }
 
 impl<'a, T> Scan<'a, T> {
     fn read<I>(node: &'a Node<T, I>, slot: usize) -> Option<Self> {
+        let (node, above) = match node {
+            Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
+            n => (n, &[][..]),
+        };
         let Node::Projection {
             input,
             expressions: projection,
@@ -109,6 +132,7 @@ impl<'a, T> Scan<'a, T> {
             table,
             projection,
             filters,
+            above,
         })
     }
     fn branch<I>(&self, table: T) -> Node<T, I> {
@@ -119,9 +143,17 @@ impl<'a, T> Scan<'a, T> {
                 predicates: self.filters.to_vec(),
             };
         }
-        Node::Projection {
+        node = Node::Projection {
             input: Box::new(node),
             expressions: self.projection.clone(),
+        };
+        if self.above.is_empty() {
+            node
+        } else {
+            Node::Filter {
+                input: Box::new(node),
+                predicates: self.above.to_vec(),
+            }
         }
     }
 }
@@ -134,7 +166,7 @@ impl Request {
         let LogicalPlan::Join {
             left,
             right,
-            kind: JoinKind::Full,
+            kind: JoinKind::Full | JoinKind::Left,
             conditions,
             on_probes,
             lock: None,
@@ -160,7 +192,22 @@ impl Request {
         {
             return None;
         }
-        Some(Self([columns(left)?, columns(right)?]))
+        let key = |e: &Expr, side: usize| {
+            let Expr::Column(ColumnRef::Column(v)) = e else {
+                return None;
+            };
+            let query::ColumnIdentity::Output(index) = v.identity else {
+                return None;
+            };
+            (v.relation.0 == side).then_some(InputSlot(index.0))
+        };
+        let keys = [(a, b), (b, a)]
+            .into_iter()
+            .find_map(|(l, r)| Some((key(l, 0)?, key(r, 1)?)))?;
+        Some(Self {
+            inputs: [columns(left)?, columns(right)?],
+            keys,
+        })
     }
 
     pub(in super::super) fn apply<C: PlanCatalog>(
@@ -178,70 +225,105 @@ impl Request {
         let Node::Join {
             outer,
             inner: Inner::Query(inner),
-            method: JoinMethod::Merge { keys } | JoinMethod::HashPairs { keys, .. },
+            method,
             condition,
         } = node
         else {
             return Ok(());
         };
-        let [(a, b)] = keys.as_slice() else {
-            return Ok(());
-        };
-        let [l, r] = &self.0;
-        let (Some(Some(x)), Some(Some(y))) = (l.get(a.0), r.get(b.0)) else {
+        let (a, b) = self.keys;
+        match method {
+            JoinMethod::Merge { keys } | JoinMethod::HashPairs { keys, .. }
+                if keys.as_slice() == [self.keys] => {}
+            JoinMethod::NestedLoop { probe: None } if condition.predicates.len() == 1 => {}
+            _ => return Ok(()),
+        }
+        let [l, r] = &self.inputs;
+        let (Some(Some(x)), Some(Some(y))) = (l.fields.get(a.0), r.fields.get(b.0)) else {
             return Ok(());
         };
         let (Some(left), Some(right)) = (Scan::read(outer, a.0), Scan::read(&inner.root, b.0))
         else {
             return Ok(());
         };
-        if !matches!(condition.output,JoinOutput::PreserveLeft{null_width} if null_width==r.len())
-            || condition.left_nulls != Some(l.len())
+        if !matches!(condition.output,JoinOutput::PreserveLeft{null_width} if null_width==r.fields.len())
+            || condition.left_nulls.is_some_and(|n| n != l.fields.len())
             || condition.lateral
             || !condition.on_probes.is_empty()
         {
             return Ok(());
         }
-        let pairs =
-            catalog.aligned_partitions([left.table, right.table], [*x, *y], i64::MIN..=i64::MAX)?;
+        let (lb, rb) = (l.bounds(*x), r.bounds(*y));
+        let scans =
+            |bounds| catalog.aligned_partitions([left.table, right.table], [*x, *y], bounds);
+        let pairs = scans(lb.clone())?;
         if pairs.is_empty() {
             return Ok(());
         }
-        let children = pairs
-            .into_iter()
-            .map(|[(lt, n), (rt, m)]| {
-                let join = Node::Join {
-                    outer: Box::new(left.branch(lt)),
-                    inner: Inner::Query(Box::new(PhysicalPlan {
-                        root: right.branch(rt),
-                        output: inner.output.clone(),
-                    })),
-                    method: JoinMethod::HashPairs {
-                        keys: keys.clone(),
-                        build_left: n < m,
-                        widths: (l.len(), r.len()),
-                    },
-                    condition: JoinCondition {
-                        output: condition.output,
-                        left_nulls: condition.left_nulls,
-                        reuse: InnerReuse::Scan,
-                        predicates: condition.predicates.clone(),
-                        on_probes: vec![],
-                        lateral: false,
-                        parent_width: 0,
-                    },
-                };
-                if post.is_empty() {
-                    join
-                } else {
-                    Node::Filter {
-                        input: Box::new(join),
-                        predicates: post.to_vec(),
-                    }
+        let hash = |outer, inner_node, build_left| {
+            let join = Node::Join {
+                outer: Box::new(outer),
+                inner: Inner::Query(Box::new(PhysicalPlan {
+                    root: inner_node,
+                    output: inner.output.clone(),
+                })),
+                method: JoinMethod::HashPairs {
+                    keys: vec![self.keys],
+                    build_left,
+                    widths: (l.fields.len(), r.fields.len()),
+                },
+                condition: JoinCondition {
+                    output: condition.output,
+                    left_nulls: condition.left_nulls,
+                    reuse: InnerReuse::Scan,
+                    predicates: condition.predicates.clone(),
+                    on_probes: vec![],
+                    lateral: false,
+                    parent_width: 0,
+                },
+            };
+            if post.is_empty() {
+                join
+            } else {
+                Node::Filter {
+                    input: Box::new(join),
+                    predicates: post.to_vec(),
                 }
-            })
-            .collect();
-        *root = Node::Append { children };
+            }
+        };
+        // Different child selections cannot be zipped for an outer join.
+        // Keep both independently pruned inputs, even their disjoint tails.
+        if lb != rb {
+            let other = scans(rb)?;
+            if other.is_empty() {
+                return Ok(());
+            }
+            let n = pairs.iter().map(|[(.., n), _]| *n).sum::<f32>();
+            let m = other.iter().map(|[_, (.., m)]| *m).sum::<f32>();
+            let l = Node::Append {
+                children: pairs
+                    .into_iter()
+                    .map(|[(t, _), _]| left.branch(t))
+                    .collect(),
+            };
+            let r = Node::Append {
+                children: other
+                    .into_iter()
+                    .map(|[_, (t, _)]| right.branch(t))
+                    .collect(),
+            };
+            let build_left = match left.above.len().cmp(&right.above.len()) {
+                std::cmp::Ordering::Equal => n < m,
+                ord => ord.is_gt(),
+            };
+            *root = hash(l, r, build_left);
+        } else {
+            let children = pairs
+                .into_iter()
+                .map(|[(lt, n), (rt, m)]| hash(left.branch(lt), right.branch(rt), n < m))
+                .collect();
+            *root = Node::Append { children };
+        }
         Ok(())
     }
 }
