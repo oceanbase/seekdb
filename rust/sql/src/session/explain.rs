@@ -114,6 +114,9 @@ pub(super) fn describe(
                 if filters != expanded.filter {
                     filters = expanded.filter.clone();
                     terms = filters.iter().map(|p| {
+                        if matches!(p, Predicate::Truth(Expr::Call { function: Function::ArrayComparison { .. }, .. })) {
+                            return render_filter(resolver, expanded, None, p, verbose);
+                        }
                         Ok(resolver.plan_term(None, expanded, &Expr::Predicate(Box::new(p.clone())), verbose)?)
                     }).collect::<error::Result<Vec<_>>>();
                 }
@@ -291,8 +294,18 @@ pub(super) fn describe(
                     lines.push(format!("{indent}Filter: {}", other.join(" AND ")));
                 }
             } else if matches!(key.heap, Some(executor::plan::HeapFetch::BitmapPoints)) {
-                condition = terms.first().ok_or_else(sql_error::invalid_row)?.clone();
+                let slot = filters.iter().position(|p| matches!(p, Predicate::Truth(Expr::Call {
+                    function: query::Function::ArrayComparison { all: false, .. }, ..
+                }))).ok_or_else(sql_error::invalid_row)?;
+                condition = terms.get(slot).ok_or_else(sql_error::invalid_row)?.clone();
                 lines.push(format!("{indent}Recheck Cond: {condition}"));
+                let other = terms.iter().enumerate().filter(|(i, _)| *i != slot)
+                    .map(|(_, text)| text.as_str()).collect::<Vec<_>>();
+                match other.as_slice() {
+                    [] => {}
+                    [test] => lines.push(format!("{indent}Filter: {test}")),
+                    _ => lines.push(format!("{indent}Filter: ({})", other.join(" AND "))),
+                }
             } else if encoding == row_store::IndexEncoding::Signed {
                 let slot = filters.iter().position(|p| crate::rows::signed_bound(p)
                     .is_some_and(|(column, op, _)| column == index.column && op == key.comparison))

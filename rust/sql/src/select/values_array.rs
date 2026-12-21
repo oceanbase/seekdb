@@ -163,15 +163,7 @@ pub(crate) fn fold(q: &mut Query<'_>, params: &[ScalarValue]) -> Option<()> {
     {
         return None;
     }
-    let return_type = element.array_type()?.sql_type();
-    let array = Expr::Call {
-        function: Function::ArrayConstructor,
-        operands: items.into(),
-        return_type: return_type.clone(),
-        nullable: false,
-        sql: None,
-    };
-    let bytes = evaluate(&array, params)?.into_bytes().ok()?;
+    let literal = array_literal(element, items, params)?;
     if procedure.null_behavior.is_strict() && left.is_immutable() && null_subject(left, params) {
         q.filter[0] = Predicate::Truth(Expr::Boolean(false));
         q.subqueries.clear();
@@ -181,11 +173,6 @@ pub(crate) fn fold(q: &mut Query<'_>, params: &[ScalarValue]) -> Option<()> {
     if !params.is_empty() {
         bind_text(&mut subject, params);
     }
-    let literal = Expr::Literal(Box::new(Literal {
-        bytes: bytes.to_vec().into_boxed_slice(),
-        return_type,
-        form: LiteralForm::Text,
-    }));
     let test = Expr::Call {
         function: Function::ArrayComparison {
             procedure: *procedure,
@@ -205,4 +192,65 @@ pub(crate) fn fold(q: &mut Query<'_>, params: &[ScalarValue]) -> Option<()> {
     }
     q.subqueries.clear();
     Some(())
+}
+
+fn array_literal(element: Oid, items: Vec<Expr>, params: &[ScalarValue]) -> Option<Expr> {
+    let return_type = element.array_type()?.sql_type();
+    let array = Expr::Call {
+        function: Function::ArrayConstructor,
+        operands: items.into(),
+        return_type: return_type.clone(),
+        nullable: false,
+        sql: None,
+    };
+    let bytes = evaluate(&array, params)?.into_bytes().ok()?;
+    let literal = Expr::Literal(Box::new(Literal {
+        bytes: bytes.to_vec().into_boxed_slice(),
+        return_type,
+        form: LiteralForm::Text,
+    }));
+    Some(literal)
+}
+
+/// A list of integer constants compared with the same built-in equality
+/// as a positive semi join can use the array comparison directly.
+pub(super) fn points(
+    p: &Predicate,
+    operator: ComparisonOperator,
+    subject: &Expr,
+) -> Option<Predicate> {
+    let Predicate::Membership {
+        operator: op,
+        subject: key,
+        values,
+        negated: false,
+        ..
+    } = p
+    else {
+        return None;
+    };
+    let ComparisonOperator::Catalog(procedure) = operator else {
+        return None;
+    };
+    if *op != operator
+        || codegen::key_comparison(operator) != Some(query::Comparison::Eq)
+        || !matches!((key,subject),(Expr::Column(query::ColumnRef::Column(x)),Expr::Column(query::ColumnRef::Column(y))) if x.identity==y.identity)
+        || !values
+            .iter()
+            .all(|v| matches!(v, Expr::SignedInteger { .. }))
+    {
+        return None;
+    }
+    let element = key.sql_type()?.builtin()?;
+    let literal = array_literal(element, values.clone(), &[])?;
+    Some(Predicate::Truth(Expr::Call {
+        function: Function::ArrayComparison {
+            procedure,
+            all: false,
+        },
+        operands: vec![subject.clone(), literal].into(),
+        return_type: Oid::BOOL.sql_type(),
+        nullable: true,
+        sql: None,
+    }))
 }

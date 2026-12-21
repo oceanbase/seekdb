@@ -1,0 +1,19 @@
+QUERY PLAN
+Aggregate
+  ->  Bitmap Heap Scan on messages
+        Recheck Cond: (k = ANY ('{4,9}'::integer[]))
+        Filter: ((status IS NULL) OR (status = 0))
+        ->  Bitmap Index Scan on messages_pkey
+              Index Cond: (k = ANY ('{4,9}'::integer[]))
+count
+2
+count
+1
+count
+1
+count
+0
+count
+2
+count
+1

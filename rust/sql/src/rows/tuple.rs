@@ -333,9 +333,14 @@ fn array_bitmap(
     access: &Access<'_>, relation: &catalog::Relation, filter: &[Predicate],
 ) -> error::Result<Option<(Oid, TupleSearch)>> {
     use row_store::{IndexEncoding, KeyPart};
-    let [Predicate::Truth(Expr::Call {
-        function: Function::ArrayComparison { procedure, all: false }, operands, ..
-    })] = filter else { return Ok(None) };
+    let mut arrays = filter.iter().filter_map(|p| match p {
+        Predicate::Truth(Expr::Call {
+            function: Function::ArrayComparison { procedure, all: false }, operands, ..
+        }) => Some((procedure, operands)),
+        _ => None,
+    });
+    let Some((procedure, operands)) = arrays.next() else { return Ok(None) };
+    if arrays.next().is_some() { return Ok(None); }
     let [Expr::Column(ColumnRef::Column(var)), Expr::Literal(array)] = operands.as_ref()
         else { return Ok(None) };
     let Some(CatalogColumnId(id)) = var.catalog_id() else { return Ok(None) };
@@ -353,22 +358,31 @@ fn array_bitmap(
         let target = relation.index_target(index.oid)?;
         match (target.encoding, target.parts.as_slice()) {
             (IndexEncoding::Signed, []) if signed => {}
-            (IndexEncoding::Tuple, [KeyPart::Column(slot, order)]) if name
-                && *order == Default::default() && relation.codec().columns()[*slot].id == id => {}
+            (IndexEncoding::Tuple, [KeyPart::Column(slot, order)])
+                if (name || signed && array_type.array_element() == Some(ty))
+                    && *order == Default::default() && relation.codec().columns()[*slot].id == id => {}
             _ => continue,
         }
         let resolver = access.resolver()?;
-        let Some(groups) = resolver.estimated_groups(relation.oid(), id)? else { continue };
-        let Some(rows) = resolver.estimated_rows(relation.oid())? else { continue };
+        let stats = resolver.estimated_groups(relation.oid(), id)?
+            .zip(resolver.estimated_rows(relation.oid())?);
         let Some(values) = std::str::from_utf8(&array.bytes).ok()
             .and_then(|raw| sql_types::postgres::Array::parse(raw, array_type))
             else { continue };
         let keys = values.elements.into_iter().flatten().collect::<std::collections::BTreeSet<_>>();
         if keys.is_empty() { continue; }
-        let width = 28 + resolver.estimated_payload(relation.oid())?;
-        let pages = (f64::from(rows) * width as f64 / 8192.).ceil();
-        let hits = f64::from(rows / groups.max(1.)) * keys.len() as f64;
-        if 2. + 4. * hits.min(pages) >= pages { continue; }
+        if let Some((groups, rows)) = stats {
+            let width = 28 + resolver.estimated_payload(relation.oid())?;
+            let pages = (f64::from(rows) * width as f64 / 8192.).ceil();
+            let hits = f64::from(rows / groups.max(1.)) * keys.len() as f64;
+            if 2. + 4. * hits.min(pages) >= pages { continue; }
+        } else {
+            // A unique point has at most one heap hit. Use the same
+            // initial ten pages as an unmeasured fixed-width heap scan.
+            if !signed || !target.unique || filter.len() == 1 || 2. + 4. * keys.len() as f64 > 10. {
+                continue;
+            }
+        }
         let Some(bound) = keys.into_iter().map(|value| {
             if signed {
                 Some(ScalarValue::bigint(value.parse().ok()?))

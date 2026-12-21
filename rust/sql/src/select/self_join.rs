@@ -361,6 +361,7 @@ pub(super) fn merge<'s>(
         }
         return Ok(());
     }
+    membership(r, q, discarded)?;
     scalar::reduce(r, q, discarded)?;
     optional::reduce(r, q, discarded)?;
     reduce_inner_branch(r, q, discarded)?;
@@ -960,5 +961,91 @@ fn reduce_inner_branch<'s>(
         super::prune::exchange_ranges(q, 0, join, JoinKind::Left);
         q.filter.extend(local);
     }
+    Ok(())
+}
+
+/// Move a constant membership restriction through a strict same-key
+/// semi join. Other outer restrictions, including ORs, remain untouched.
+fn membership<'s>(
+    r: catalog::Resolver<'_, '_>,
+    q: &mut Query<'s>,
+    discarded: &mut Vec<RelationRef<'s>>,
+) -> error::Result<()> {
+    let ([entry], [child]) = (q.relations.as_slice(), q.subqueries.as_slice()) else {
+        return Ok(());
+    };
+    let ([arm], [target], [restriction]) = (
+        child.relations.as_slice(),
+        child.projection.as_slice(),
+        child.filter.as_slice(),
+    ) else {
+        return Ok(());
+    };
+    let (Some(a), Some(b)) = (base(entry), base(arm)) else {
+        return Ok(());
+    };
+    if (a.id, a.version, a.only) != (b.id, b.version, b.only)
+        || !simple(q)
+        || !simple(child)
+        || q.locks_rows()
+        || child.locks_rows()
+        || !child.subqueries.is_empty()
+        || child.grouping.is_some()
+        || !child.having.is_empty()
+        || !q.having.is_empty()
+        || q.grouping.is_some()
+        || q.projection.iter().any(|p| p.expression.any_child(|e| !safe(e)))
+    {
+        return Ok(());
+    }
+    let Some((pos, left, op)) = q.filter.iter().enumerate().find_map(|(i, p)| match p {
+        Predicate::Compare {
+            left,
+            operator,
+            right: Expr::Quantified { any: true, query },
+            ..
+        } if matches!(
+            query.as_ref(),
+            Expr::Subquery {
+                index: 0,
+                width: 1,
+                ..
+            }
+        ) =>
+        {
+            Some((i, left, *operator))
+        }
+        _ => None,
+    }) else {
+        return Ok(());
+    };
+    if q.filter
+        .iter()
+        .enumerate()
+        .any(|(i, p)| i != pos && p.any_child(|e| !safe(e)))
+    {
+        return Ok(());
+    }
+    let (Some(x), Some(y)) = (field(left), field(&target.expression)) else {
+        return Ok(());
+    };
+    let Some(id) = x.catalog_id() else {
+        return Ok(());
+    };
+    if x.identity != y.identity
+        || !x.column_type.sql_type.is_signed_integer()
+        || !r.self_join_key(a.id, a.only, &[id.0], &[])?
+    {
+        return Ok(());
+    }
+    let Some(test) = super::values_array::points(restriction, op, left) else {
+        return Ok(());
+    };
+    q.filter[pos] = test;
+    let mut sub = q.subqueries.pop().unwrap();
+    let RangeTableEntry::Table(table) = sub.relations.pop().unwrap() else {
+        unreachable!()
+    };
+    discarded.push(table);
     Ok(())
 }
