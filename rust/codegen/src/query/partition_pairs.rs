@@ -25,6 +25,7 @@ pub(super) mod projected;
 pub(super) mod membership;
 pub(super) mod grouped;
 pub(super) mod full_chain;
+pub(super) mod record;
 pub(super) mod probe;
 pub(super) mod nested;
 pub(super) mod ordered_key;

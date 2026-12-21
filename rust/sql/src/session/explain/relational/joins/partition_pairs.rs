@@ -21,6 +21,7 @@ mod full_chain;
 mod external;
 mod driver;
 mod merge;
+mod record;
 mod grouped;
 mod independent;
 mod probe;
@@ -207,6 +208,7 @@ impl Labels {
         access: &Access<'_>,
         root: &Node,
     ) -> Option<Vec<String>> {
+        if let Some(lines) = record::render(access,&self.ranges,project(root)){return Some(lines)}
         if let Some(lines) = merge::incremental(access,&self.ranges,project(root)){return Some(lines)}
         if let Some(lines) = driver::render(access, &self.ranges, project(root)) {
             return Some(lines);
