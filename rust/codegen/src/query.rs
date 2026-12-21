@@ -1213,7 +1213,8 @@ fn join_tree<C: PlanCatalog>(
         } else { None };
         let reusable = (rescan || covered_driver) && !lateral && left_nulls.is_none() && !anti && !first_row
             && method.is_none() && probe.is_none() && index_probe.is_none() && parents.is_empty()
-            && (joined_input || repeat_append || (repeated || projected_join) && (conditions.is_empty() || matches!(conditions.as_slice(),
+            && (joined_input || repeat_append || (repeated || projected_join
+                || unconditional_left && matches!(inner.source, Inner::Table(_))) && (conditions.is_empty() || matches!(conditions.as_slice(),
                 [query::Predicate::Truth(query::Expr::Boolean(true))])));
         let local = rescan && repeated && small && method.is_none() && on_probes.is_empty() && !lateral
             && !conditions.is_empty() && matches!(inner.source, Inner::Table(_))
@@ -1239,6 +1240,9 @@ fn join_tree<C: PlanCatalog>(
         } else {
             executor::plan::InnerReuse::Scan
         };
+        let predicates = if unconditional_left && matches!(inner.source, Inner::Table(_)) {
+            Vec::new()
+        } else { predicates };
         let condition = executor::plan::JoinCondition {
             reuse,
             on_probes, predicates, output, left_nulls, lateral,
@@ -2102,6 +2106,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 && catalog.index_scans_enabled() && matches!(outer,PhysicalNode::Scan{..}) {
                 branch_membership::choose(&inner,&test)
             } else {None};
+            let unique_member = if allow_semi && predicates.is_empty() && !first_row && spec.filter.is_empty() {
+                joined_membership::unique_member(catalog, &inner, &test)?
+            } else { false };
             let streaming=branch.is_some();
             let mut inner = if let Some(path)=branch {
                 branch_membership::build(path,*inner,catalog,&mut parameters)?
@@ -2304,16 +2311,19 @@ fn generate_input<'sql, C: PlanCatalog>(
                             plan.parameter_types.extend(parameters);
                             return Ok((plan,ColumnOrigins::Relations(origins)));
                         }
-                        if reduce::cover_key(catalog, &mut inner.source, &inner.slots, &inner.columns, *key)? && *any && !negated {
+                        if *any && !negated && (unique_member || reduce::cover_key(catalog, &mut inner.source, &inner.slots, &inner.columns, *key)?) {
                             let root = PhysicalNode::Join {
                                 outer: Box::new(outer), inner: inner.source,
                                 method: JoinMethod::Hash { outer: vec![*probe], inner: *key },
                                 condition: JoinCondition {
                                     reuse: InnerReuse::Scan, on_probes: Vec::new(), lateral: false,
                                     parent_width: 0, predicates: vec![comparison.clone()],
-                                    output: JoinOutput::Semi, left_nulls: None,
+                                    output: if unique_member {JoinOutput::Matches} else {JoinOutput::Semi}, left_nulls: None,
                                 },
                             };
+                            let root=if unique_member {
+                                PhysicalNode::Projection{input:Box::new(root),expressions:executor::plan::Projection::Prefix(slots[0].len())}
+                            }else{root};
                             let mut plan = lower::project_query(spec, lowering, root, limit)?;
                             plan.parameter_types.extend(parameters);
                             return Ok((plan, ColumnOrigins::Relations(origins)));

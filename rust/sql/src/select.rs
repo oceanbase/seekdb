@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod associate;
+mod prune;
 mod full;
 mod scalar_source;
 mod presence;
@@ -1038,6 +1039,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     let mut discarded = Vec::new();
     let retained = optimizer::prune_scalar_outputs(&mut bound, &mut discarded);
     optimizer::collapse_from(&mut bound, collapse.from);
+    prune::suffix(resolver, &mut bound, &mut discarded)?;
     if bound.relations.len() <= collapse.join {
         associate::left_inputs(&mut bound);
     }

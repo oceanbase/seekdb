@@ -1185,7 +1185,9 @@ impl Terms {
                 } else {
                     condition
                 };
-                lines.push(format!("{pad}{label}: {condition}"));
+                if hash || !join.predicates.is_empty() || !join.on_probes.is_empty() {
+                    lines.push(format!("{pad}{label}: {condition}"));
+                }
                 if !filters.is_empty() {
                     lines.push(format!("{pad}Filter: {filters}"))
                 }

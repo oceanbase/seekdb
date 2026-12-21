@@ -86,7 +86,8 @@ pub(super) fn describe(
         .collect::<error::Result<Vec<_>>>();
     let filters = analyzed.query.filter.clone();
     let sort_keys = measured::Ordered::sort_keys(resolver, &analyzed.query, false).unwrap_or_default();
-    let alias = match analyzed.query.relations.as_slice() {
+    let joined = analyzed.query.relations.len() > 1;
+    let mut alias = match analyzed.query.relations.as_slice() {
         [query::RangeTableEntry::Table(r)] => r
             .alias
             .as_ref()
@@ -103,6 +104,11 @@ pub(super) fn describe(
     let mut product = None;
     let mut pruned = None;
     let plan = select::plan_observing_rewrite(resolver, analyzed, crate::select::ScanParameters::Execute(&[]), |expanded| {
+        if joined {
+            if let [query::RangeTableEntry::Table(table)] = expanded.relations.as_slice() {
+                alias = table.alias.as_ref().map(|s| String::from_utf8_lossy(s).into_owned());
+            }
+        }
         if !verbose { barrier = barrier_scan(resolver, expanded, true); }
         if verbose {
             page = relational::page::Labels::capture(resolver, expanded);

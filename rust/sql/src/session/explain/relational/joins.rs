@@ -373,8 +373,13 @@ impl Tree {
                 }
             }
         }
+        let unconditional = kind == JoinKind::Left && matches!(conditions.as_slice(),
+            [query::Predicate::Truth(Expr::Boolean(true))])
+            && matches!(q.sources.get(right)?,Source::Table(i)
+                if matches!(q.relations.get(i.0),Some(RangeTableEntry::Table(_))));
         let on = conditions
             .iter()
+            .filter(|_| !unconditional)
             .map(|p| {
                 resolver
                     .plan_term(None, q, &Expr::Predicate(Box::new(p.clone())), true)

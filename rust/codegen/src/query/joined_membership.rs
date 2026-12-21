@@ -443,3 +443,21 @@ pub(super) fn repeated_key<T, I>(
         left_nulls: None,
     }))
 }
+
+/// A positive equality test against a unique base key cannot multiply
+/// outer rows. Keep the comparison recheck and hide the extra columns.
+pub(super) fn unique_member<C: PlanCatalog>(
+    catalog: &C,
+    inner: &LogicalPlan<'_>,
+    test: &optimizer::SubqueryTest,
+) -> Result<bool, C::Error> {
+    let LogicalPlan::Scan { table, lock: None, .. } = inner else { return Ok(false) };
+    let optimizer::SubqueryTest::Quantified {
+        operator, right: Expr::Column(query::ColumnRef::Column(v)), any: true, ..
+    } = test else { return Ok(false) };
+    let Some(id) = v.catalog_id() else { return Ok(false) };
+    Ok(table.sampling.is_none() && table.index_hints.is_none()
+        && access::key_comparison(*operator) == Some(query::Comparison::Eq)
+        && v.column_type.sql_type.is_signed_integer()
+        && catalog.grouping_key(table, &[id.0])?.is_some())
+}
