@@ -18,6 +18,7 @@ use super::*;
 use scalar::PhysicalExprKind as Kind;
 mod grouped;
 mod independent;
+mod probe;
 
 pub(in crate::session::explain) struct Labels {
     ranges: Vec<Range>,
@@ -312,9 +313,9 @@ fn subtree(
     }
     if let Node::IndexNestedLoopJoin(j) = project(join) {
         let [left, right] = ranges else { return None };
-        if !matches!(j.condition.output, JoinOutput::PreserveLeft { .. })
-            || !j.condition.predicates.is_empty()
-            || j.suffix.is_some()
+        let inner = j.condition.output == JoinOutput::Matches;
+        if !inner && (!matches!(j.condition.output, JoinOutput::PreserveLeft { .. })
+            || !j.condition.predicates.is_empty()) || j.suffix.is_some()
         {
             return None;
         }
@@ -342,15 +343,20 @@ fn subtree(
             .ok()?
             .index_definition(index.oid, 1, true)
             .ok()??;
-        let mut lines = vec!["Nested Loop Left Join".into()];
+        let mut path = vec![
+            format!("Index Scan using {name} on {table}"),
+            format!("  Index Cond: ({key} = {value})"),
+        ];
+        let title = if inner {
+            let filter = probe::filter(access, j, driver, number)?;
+            path.push(format!("  Filter: {filter}"));
+            "Nested Loop"
+        } else {
+            "Nested Loop Left Join"
+        };
+        let mut lines = vec![title.into()];
         child(&mut lines, outer);
-        child(
-            &mut lines,
-            vec![
-                format!("Index Scan using {name} on {table}"),
-                format!("  Index Cond: ({key} = {value})"),
-            ],
-        );
+        child(&mut lines, path);
         return Some(lines);
     }
     let (join, post) = match join {

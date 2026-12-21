@@ -3046,6 +3046,10 @@ fn generate_input<'sql, C: PlanCatalog>(
             let local_widths = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty() {
                 lateral_join::independent::widths(catalog, &node)
             } else { None };
+            let partition_probe = methods.partitionwise && methods.nested_loop && !methods.hash
+                && !methods.merge && target.is_none() && parents.is_empty() && catalog.index_scans_enabled()
+                && spec.filter.iter().all(query::Predicate::is_immutable)
+                && partition_pairs::probe::candidate(&node);
             let partition_full = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty() {
                 partition_pairs::projected::Request::choose(&node, &spec)
             } else { None };
@@ -3248,6 +3252,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             if unlocked && parents.is_empty() && methods.partitionwise && methods.nested_loop
                 && catalog.index_scans_enabled() {
                 lateral_join::partitions::count(catalog, &mut plan.plan.root, &slots)?;
+            }
+            if partition_probe {
+                partition_pairs::probe::apply(catalog, &mut plan.plan.root, &slots)?;
             }
             if !group_columns.is_empty() {
                 partition_pairs::grouped::apply(catalog, &mut plan.plan.root, &slots, &group_columns)?;

@@ -50,7 +50,7 @@ mod array;
 
 type Keys = (InputSlot, InputSlot);
 
-fn equality<T, I>(condition: &JoinCondition<T, I>, width: usize) -> Option<Keys> {
+pub(super) fn equality<T, I>(condition: &JoinCondition<T, I>, width: usize) -> Option<Keys> {
     if !condition.on_probes.is_empty()
         || condition.left_nulls.is_some()
         || condition.parent_width != 0
