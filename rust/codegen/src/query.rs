@@ -781,8 +781,10 @@ fn join_tree<C: PlanCatalog>(
         while let LogicalPlan::Join { left, .. } = first {
             first = left;
         }
+        let external = base>0 && lateral_join::reads_prefix(&right,base);
         let mut lateral = matches!(first, LogicalPlan::Inline { lateral: true, .. })
-            || matches!(&right, LogicalPlan::FunctionScan { probes, .. } if !probes.is_empty());
+            || matches!(&right, LogicalPlan::FunctionScan { probes, .. } if !probes.is_empty())
+            || matches!(&right,LogicalPlan::Join{..}) && lateral_join::reads_prefix(&right,slots.len());
         if left_nulls.is_some() && (lateral || matches!(right, LogicalPlan::FunctionScan { .. })) {
             return Err(Unsupported.into());
         }
@@ -867,7 +869,15 @@ fn join_tree<C: PlanCatalog>(
                     }
                 }
             }
-            input(right, &restrictions, &slots, parents, catalog, parameters)?
+            if external {
+                // The sibling rows are in the same SQL scope, even when
+                // a binary join lives inside another join's right subtree.
+                let mut visible=slots.clone();
+                visible[..base].clone_from_slice(preceding);
+                input(right, &restrictions, &visible, parents, catalog, parameters)?
+            } else {
+                input(right, &restrictions, &slots, parents, catalog, parameters)?
+            }
         };
         if inject && slots.len()==1 {
             inner.append_columns(&mut middle_columns)?;
@@ -1182,7 +1192,15 @@ fn join_tree<C: PlanCatalog>(
             if !anti { origins.push(inner.origin); }
         }
         let (ids, probes): (Vec<_>, Vec<_>) = on_probes.into_iter().unzip();
-        let mut lowering = Lowering::correlated(parents, &slots).with_scalar_ids(ids);
+        // qualify() prefixes the same preceding tuple that the lateral
+        // input sees. Keep local column positions after that prefix.
+        let qualified = external.then(|| {
+            let mut visible=slots.clone();
+            visible[..base].clone_from_slice(preceding);
+            visible
+        });
+        let qualification=qualified.as_deref().unwrap_or(&slots);
+        let mut lowering = Lowering::correlated(parents, qualification).with_scalar_ids(ids);
         let predicates = conditions.iter().map(|p| lowering.predicate(p)).collect::<Result<Vec<_>, _>>()?;
         if kind == query::JoinKind::Left && methods.hash && !lateral && !first_row && !grouped
             && method.is_none() && probes.is_empty() && parents.is_empty() && slots.len() == 2
@@ -1366,7 +1384,7 @@ fn join_tree<C: PlanCatalog>(
             Vec::new()
         } else {
             let mut scopes = parents.to_vec();
-            scopes.push(&slots);
+            scopes.push(qualification);
             lower_probes(probes, &scopes, false, catalog, parameters)?
         };
         // A non-correlated derived join can require a complete product
@@ -1455,7 +1473,8 @@ fn join_tree<C: PlanCatalog>(
         let condition = executor::plan::JoinCondition {
             reuse,
             on_probes, predicates, output, left_nulls, lateral,
-            parent_width: parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum(),
+            parent_width: parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum::<usize>()
+                + if external { preceding.iter().map(Vec::len).sum() } else {0},
         };
         root = match (inner.source, index_probe) {
             (Inner::Table(table), Some((index, outer_slot))) =>

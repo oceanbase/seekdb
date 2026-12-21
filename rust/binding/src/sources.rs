@@ -417,7 +417,7 @@ impl<'sql> SourceInput<'sql> {
                             input.nodes.push((id, SourceInputNode::Derived(table, lateral)));
                         } else {
                             let join = node.as_joined_table()?;
-                            let product = join.kind == JoinKind::Inner && matches!(&join.constraint, JoinConstraint::None);
+                            let inherits_prefix = matches!(join.kind, JoinKind::Inner | JoinKind::Left);
                             // A LATERAL source inside a joined left subtree binds
                             // to its own siblings. Moving that subtree behind an
                             // unrelated RIGHT input invalidates its range ordinals.
@@ -446,9 +446,10 @@ impl<'sql> SourceInput<'sql> {
                                 }
                             };
                             let (first, second) = if right_first { (join.right, join.left) } else { (join.left, join.right) };
-                            // Unaliased products preserve the surrounding
-                            // prefix. Keep other join boundaries intact.
-                            let start = if product { visible } else { completed.len() };
+                            // A nested lateral input can read left operands
+                            // from enclosing inner and left joins. Its ON
+                            // clause still has a separate local namespace.
+                            let start = if inherits_prefix { visible } else { completed.len() };
                             pending.push(Visit::FinishJoin(id, join.kind, constraint, right_first));
                             pending.push(Visit::Enter(second, start));
                             // The first operand of a nested join inherits the

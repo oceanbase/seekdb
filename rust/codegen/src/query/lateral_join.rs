@@ -787,3 +787,59 @@ pub(super) fn scan_equality<T, I>(node: &mut Node<T, I>, slots: &[Vec<u64>]) -> 
     condition.predicates.clear();
     Some(())
 }
+
+/// A joined right operand may contain a lateral item that needs
+/// relations preceding the entire subtree. Its local ON clauses do not
+/// gain access to these sibling rows.
+pub(super) fn reads_prefix(node: &super::LogicalPlan<'_>, end: usize) -> bool {
+    use super::LogicalPlan as Plan;
+    use query::{ColumnRef, Expr};
+    fn reads(e: &Expr, end: usize) -> bool {
+        match e {
+            Expr::OuterColumn {
+                levels: 1,
+                value: ColumnRef::Column(v),
+            } => v.relation.0 < end,
+            Expr::OuterColumn { levels: 1, .. } => true,
+            _ => e.any_child(|e| reads(e, end)),
+        }
+    }
+    fn block(n: &Plan<'_>, end: usize) -> bool {
+        match n {
+            Plan::Set { branches, .. } => branches.iter().any(|(branch, _)| block(branch, end)),
+            Plan::Filter { input, predicates } => {
+                predicates.iter().any(|p| p.any_child(|e| reads(e, end))) || block(input, end)
+            }
+            Plan::Project { input, columns, .. }
+            | Plan::Window { input, columns, .. }
+            | Plan::Aggregate { input, columns, .. } => {
+                columns.iter().any(|t| reads(&t.expression, end)) || block(input, end)
+            }
+            Plan::Order { input, .. }
+            | Plan::Limit { input, .. }
+            | Plan::Page { input, .. }
+            | Plan::Distinct { input, .. } => block(input, end),
+            Plan::Values { cells } => cells.iter().any(|e| reads(e, end)),
+            Plan::Join {
+                left,
+                right,
+                conditions,
+                ..
+            } => {
+                conditions.iter().any(|p| p.any_child(|e| reads(e, end)))
+                    || block(left, end)
+                    || block(right, end)
+            }
+            _ => false,
+        }
+    }
+    match node {
+        Plan::Inline {
+            lateral: true,
+            input,
+            ..
+        } => block(input, end),
+        Plan::Join { left, right, .. } => reads_prefix(left, end) || reads_prefix(right, end),
+        _ => false,
+    }
+}
