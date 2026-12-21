@@ -946,7 +946,8 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
         // Preserve the two inputs of each explicit join. In particular,
         // null extension applies to the whole nullable subtree. Visit leaves
         // in range-table order without recursing down long left-deep chains.
-        let mut relations = std::mem::take(&mut query.relations).into_iter().enumerate();
+        let count = query.relations.len();
+        let mut relations = std::mem::take(&mut query.relations).into_iter();
         let mut plan = None;
         for root in std::mem::take(&mut query.sources.roots) {
             // A preceding comma item may supply LATERAL references
@@ -975,8 +976,8 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
                 let pos = query.sources.nodes.iter().position(|(id,_)| *id == current).ok_or(Unsupported)?;
                 match query.sources.nodes.swap_remove(pos).1 {
                     Source::Table(id) => {
-                        let (index, relation) = relations.next().ok_or(Unsupported)?;
-                        if id.0 != index { return Err(Unsupported); }
+                        if id.0 != count - relations.len() { return Err(Unsupported); }
+                        let relation = relations.next().ok_or(Unsupported)?;
                         let input = scan(id, relation, &mut definitions)?;
                         let input = if current == first && plan.is_some() {
                             LogicalPlan::Join {
@@ -999,6 +1000,11 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
                             for (_, tests) in stack.iter_mut().filter_map(|step| step.as_mut().err()) {
                                 for test in tests {
                                     test.for_each_child_mut(|e| expand(e, 0));
+                                }
+                            }
+                            for relation in relations.as_mut_slice() {
+                                if let RangeTableEntry::Generator { argument, .. } = relation {
+                                    expand(argument, 0);
                                 }
                             }
                             for target in &mut query.projection { expand(&mut target.expression, 0); }

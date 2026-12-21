@@ -617,9 +617,6 @@ impl<'sql> SourceInput<'sql> {
                     Source::Table(relation)
                 }
                 SourceInputNode::Generator(table) => {
-                    if rows.is_some() {
-                        return Ok(None);
-                    }
                     let input = if table.function_source {
                         OperandInput::read(table.argument, context)
                     } else {
@@ -628,7 +625,21 @@ impl<'sql> SourceInput<'sql> {
                     let Some(input) = input else { return Ok(None) };
                     // PostgreSQL function arguments can refer to preceding FROM items.
                     let previous = if table.function_source { &scope[..] } else { &[] };
-                    let namespace = Namespace { query: Some(frame), ..Namespace::from_tables(previous) };
+                    // Completed joins replace their two input rows. A function
+                    // sees the merged USING columns of that visible prefix.
+                    let prefix = rows.as_ref().filter(|_| table.function_source).map(|rows| {
+                        let mut prefix = JoinRow::default();
+                        for row in rows.rows.iter().flatten() {
+                            prefix.columns.extend_from_slice(&row.columns);
+                            prefix.full_keys.extend_from_slice(&row.full_keys);
+                        }
+                        prefix
+                    });
+                    let mut namespace = Namespace { query: Some(frame), ..Namespace::from_tables(previous) };
+                    if let Some(prefix) = &prefix {
+                        namespace.rows = Some([&prefix.columns, &[]]);
+                        namespace.full_keys = &prefix.full_keys;
+                    }
                     let Some(mut argument) = input.bind(&namespace, context, ColumnScope::From, catalog)? else {
                         return Ok(None);
                     };
@@ -690,6 +701,9 @@ impl<'sql> SourceInput<'sql> {
                             generated_id,function_source:table.function_source,ordinality:table.ordinality,
                         },
                         columns);
+                    if let Some(rows) = &mut rows {
+                        rows.rows[id.0] = Some(JoinRow::from_table(&scope[relation.0]));
+                    }
                     Source::Table(relation)
                 }
                 SourceInputNode::JsonTable(table) => {
