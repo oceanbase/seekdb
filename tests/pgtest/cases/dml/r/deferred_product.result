@@ -1,0 +1,23 @@
+QUERY PLAN
+Nested Loop
+  ->  Nested Loop Left Join
+        Filter: (d.y IS NULL)
+        ->  Seq Scan on mid b
+        ->  Materialize
+              ->  Nested Loop Left Join
+                    Join Filter: (c.x > 1)
+                    ->  Seq Scan on opt c
+                          Filter: (x > 0)
+                    ->  Seq Scan on last_match d
+  ->  Seq Scan on late_side a
+v	k	x	y
+5	1	1	NULL
+6	1	1	NULL
+5	2	1	NULL
+6	2	1	NULL
+v	k	x	y
+5	1	NULL	NULL
+6	1	NULL	NULL
+5	2	NULL	NULL
+6	2	NULL	NULL
+v	k	x	y

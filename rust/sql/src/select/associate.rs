@@ -20,9 +20,10 @@ use query::{
 
 /// (A LEFT B) LEFT C can use A LEFT (B LEFT C) when the upper
 /// qualification is local to B,C and rejects a null-extended B.
-/// Only reassociate across a product or an inequality preceding an
-/// equijoin. Keep leaf order so the range table and output slots agree.
+/// A deferred product can also expose a local restriction on B.
+/// Keep leaf order aligned with the range table after any rotation.
 pub(super) fn left_inputs(q: &mut Query<'_>) {
+    let delayed = defer_product(q);
     if !(3..=64).contains(&q.relations.len())
         || q.sources.roots.len() != 1
         || !local_lateral(q) && q.relations
@@ -37,8 +38,8 @@ pub(super) fn left_inputs(q: &mut Query<'_>) {
         let first = expose_input(&q.sources, upper, !q.filter.is_empty());
         let inverse = first.is_some();
         let lower = first.or_else(|| {
-            if q.filter.is_empty() {
-                candidate(&q.sources, upper)
+            if q.filter.is_empty() || delayed {
+                candidate(&q.sources, upper, delayed)
             } else {
                 None
             }
@@ -88,7 +89,7 @@ pub(super) fn left_inputs(q: &mut Query<'_>) {
     }
 }
 
-fn candidate(tree: &Sources<Predicate>, upper: usize) -> Option<usize> {
+fn candidate(tree: &Sources<Predicate>, upper: usize, delayed: bool) -> Option<usize> {
     let Source::Join {
         kind: JoinKind::Left,
         left,
@@ -143,6 +144,8 @@ fn candidate(tree: &Sources<Predicate>, upper: usize) -> Option<usize> {
     }
     match earlier.as_slice() {
         [] | [Predicate::Truth(Expr::Boolean(true))] => (),
+        [p @ Predicate::Compare { left: Expr::Column(ColumnRef::Column(v)), right: Expr::SignedInteger { .. }, .. }]
+            if delayed && contains(tree, *b, v.relation) && p.is_immutable() => (),
         [p @ Predicate::Compare { operator, .. }]
             if op == Comparison::Eq
                 && p.is_immutable()
@@ -455,4 +458,80 @@ fn local_lateral(q: &Query<'_>) -> bool {
         [RangeTableEntry::Generator { argument, .. }] => safe(argument),
         _ => false,
     }
+}
+
+/// A comma input independent of a left-join tree can run after the
+/// post-join null test. The filter must stay above the nullable join.
+fn defer_product(q: &mut Query<'_>) -> bool {
+    let [first, branch] = q.sources.roots.as_slice() else {
+        return false;
+    };
+    let (first, branch) = (*first, *branch);
+    let n = q.relations.len();
+    if !(3..=64).contains(&n) || q.locks_rows() || !q.subqueries.is_empty() || !q.common_tables.is_empty()
+        || q.set.is_some() || q.grouping.is_some() || !q.having.is_empty() || !q.order.is_empty() || q.limit.is_some()
+        || q.options.distinct || !q.named_window_columns.is_empty() || !q.hints.items.is_empty()
+        || !q.relations.iter().all(|r|matches!(r,RangeTableEntry::Table(t) if t.sampling.is_none()&&t.snapshot.is_none()&&t.index_hints.is_none()))
+        || !matches!(q.sources.get(first),Some(Source::Table(RelationIndex(0))))
+        || !matches!(q.sources.get(branch),Some(Source::Join{kind:JoinKind::Left,..}))
+        || !matches!(q.filter.as_slice(),[Predicate::NullTest{operand:Expr::Column(ColumnRef::Column(v)),negated:false}] if v.relation.0==n-1)
+        || !q.projection.iter().all(|t|t.source_relation().is_some()){return false}
+    let simple = |e: &Expr| {
+        matches!(e,Expr::Column(ColumnRef::Column(v)) if v.relation.0>0)
+            || matches!(e, Expr::SignedInteger { .. })
+    };
+    if !q.sources.nodes.iter().all(|(_,node)|match node{
+        Source::Table(_)=>true,
+        Source::Join{kind:JoinKind::Left,keys,conditions,using_alias:None,..}=>keys.is_empty()&&conditions.iter().all(|p|
+            matches!(p,Predicate::Compare{left,right,..} if p.is_immutable()&&simple(left)&&simple(right))),
+        _=>false
+    }){return false}
+    let Some(next) = q
+        .sources
+        .nodes
+        .iter()
+        .map(|(id, _)| id.0)
+        .max()
+        .and_then(|i| i.checked_add(1))
+    else {
+        return false;
+    };
+    let root = SourceId(next);
+    q.relations.rotate_left(1);
+    let rotate = |i: &mut RelationIndex| {
+        i.0 = if i.0 == 0 { n - 1 } else { i.0 - 1 };
+    };
+    let mut remap = |mut v: query::Var, _: usize| {
+        rotate(&mut v.relation);
+        Some(Expr::Column(ColumnRef::Column(v)))
+    };
+    for t in &mut q.projection {
+        t.expression.substitute_columns(&mut remap);
+    }
+    for p in &mut q.filter {
+        p.substitute_columns(&mut remap);
+    }
+    for (_, source) in &mut q.sources.nodes {
+        match source {
+            Source::Table(i) => rotate(i),
+            Source::Join { conditions, .. } => {
+                for p in conditions {
+                    p.substitute_columns(&mut remap);
+                }
+            }
+        }
+    }
+    q.sources.nodes.push((
+        root,
+        Source::Join {
+            left: branch,
+            right: first,
+            kind: JoinKind::Inner,
+            conditions: vec![],
+            keys: vec![],
+            using_alias: None,
+        },
+    ));
+    q.sources.roots = vec![root];
+    true
 }

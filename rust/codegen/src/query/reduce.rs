@@ -405,10 +405,13 @@ pub(super) struct ProbeEstimate {
 }
 
 impl ProbeEstimate {
-    pub(super) fn new(rows: Option<f32>) -> Self {
+    pub(super) fn new(rows: Option<f32>, base: usize) -> Self {
+        // Predicates retain absolute range indexes in nested join trees.
+        let mut distinct = vec![None; base];
+        distinct.push(rows);
         Self {
             rows,
-            distinct: vec![rows],
+            distinct,
             nonnull: Vec::new(),
         }
     }

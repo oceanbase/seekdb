@@ -765,7 +765,8 @@ fn join_tree<C: PlanCatalog>(
         && inputs.iter().all(|(input,kind,_,probes)| *kind == query::JoinKind::Inner
             && probes.is_empty() && matches!(input, LogicalPlan::Scan { lock: None, .. }));
     let first_rows = match &node {
-        LogicalPlan::Scan { table, .. } if (repeated || restricted_driver) && base == 0 =>
+        LogicalPlan::Scan { table, .. } if (repeated || restricted_driver)
+            && (base == 0 || !filters.is_empty()) =>
             catalog.estimated_rows(table)?,
         _ => None,
     };
@@ -784,7 +785,7 @@ fn join_tree<C: PlanCatalog>(
             _ => None,
         }
     } else { None };
-    let mut estimates = reduce::ProbeEstimate::new(first_rows);
+    let mut estimates = reduce::ProbeEstimate::new(first_rows, base);
     if let (true, LogicalPlan::Scan { table, .. }) = (restricted_driver, &node) {
         estimates.driver_statistics(catalog, table, filters)?;
     }
@@ -877,8 +878,12 @@ fn join_tree<C: PlanCatalog>(
         let left_nulls = preserve_right(kind).then(|| slots.iter().map(Vec::len).sum());
         // A comparison on the completed prefix can run before opening the
         // next probe. Never move WHERE into the nullable side's ON clause.
+        let trailing_product = kind == query::JoinKind::Inner && slots.len() > 1
+            && conditions.is_empty() && on_probes.is_empty() && matches!(right, LogicalPlan::Scan { .. });
         let early: Vec<_> = filters.extract_if(.., |p| !anti && !nullable_prefix &&
-            (access::prefix_filter(p, slots.len()) || (kind == query::JoinKind::Left || restricted_driver)
+            (trailing_product && matches!(p, query::Predicate::NullTest {
+                operand: query::Expr::Column(query::ColumnRef::Column(v)), negated: false
+            } if v.relation.0 < slots.len()) || access::prefix_filter(p, slots.len()) || (kind == query::JoinKind::Left || restricted_driver)
                 && matches!(p,query::Predicate::NullTest {operand:query::Expr::Column(query::ColumnRef::Column(v)),negated:true}
                     if v.relation.0 < slots.len()))).collect();
         if !early.is_empty() {
@@ -1665,7 +1670,8 @@ fn join_tree<C: PlanCatalog>(
             executor::plan::InnerReuse::Empty
         } else if local {
             executor::plan::InnerReuse::Filtered { outer_width: width }
-        } else if filtered_scan || single_driver && prefix == 1 {
+        } else if filtered_scan || single_driver && prefix == 1
+            || trailing_product && matches!(early.as_slice(), [query::Predicate::NullTest { negated: false, .. }]) {
             executor::plan::InnerReuse::Scan
         } else if projected_scalar && rescan || bitmap_anti || reusable || method.is_none() && (pushed || (!on_probes.is_empty() && !lateral && left_nulls.is_none()
             && probe.is_none() && index_probe.is_none()) || (small && rescan) || (grouped && !lateral && !anti && !nullable_prefix

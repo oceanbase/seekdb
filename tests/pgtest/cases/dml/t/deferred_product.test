@@ -1,0 +1,18 @@
+--disable_query_log
+create temp table late_side(v int);
+create temp table mid(k int);
+create temp table opt(x int);
+create temp table last_match(y int);
+insert into late_side values (5),(6);
+insert into mid values (1),(2);
+insert into opt values (-1),(1),(2);
+insert into last_match values (8),(9);
+vacuum late_side;
+vacuum mid;
+vacuum opt;
+vacuum last_match;
+explain (costs off)
+select a.v,b.k,c.x,d.y from late_side a,mid b left join opt c on c.x>0 left join last_match d on c.x>1 where d.y is null;
+select a.v,b.k,c.x,d.y from late_side a,mid b left join opt c on c.x>0 left join last_match d on c.x>1 where d.y is null;
+select a.v,b.k,c.x,d.y from late_side a,mid b left join opt c on c.x>2 left join last_match d on c.x>1 where d.y is null;
+select a.v,b.k,c.x,d.y from late_side a,mid b left join opt c on c.x>1 left join last_match d on c.x>1 where d.y is null;
