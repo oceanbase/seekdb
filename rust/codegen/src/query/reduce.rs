@@ -907,10 +907,11 @@ pub(super) fn discard_empty_join<T, I>(root: &mut executor::plan::PhysicalNode<T
 
     fn proof<T, I>(node: &Node<T, I>) -> Option<&Arc<PhysicalExpr>> {
         match node {
-            Node::Filter { input, predicates } if matches!(**input, Node::OneRow) => {
-                predicates.iter().find(|test| rejects(test))
-            }
-            Node::Projection { input, .. } | Node::Filter { input, .. } => proof(input),
+            // A constant false qualification rejects every row, even
+            // when the child still contains scans or preserving joins.
+            Node::Filter { input, predicates } => predicates.iter().find(|test| rejects(test))
+                .or_else(|| proof(input)),
+            Node::Projection { input, .. } => proof(input),
             Node::Join { outer, inner, condition, .. }
                 if condition.left_nulls.is_none() && matches!(condition.output, JoinOutput::Matches) => {
                 condition.predicates.iter().find(|test| rejects(test)).or_else(|| proof(outer)).or_else(|| match inner {

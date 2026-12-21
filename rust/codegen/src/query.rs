@@ -906,6 +906,11 @@ fn join_tree<C: PlanCatalog>(
             let predicates = early.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
             parameters.extend(lowering.parameter_types());
             root = PhysicalNode::Filter { input: Box::new(root), predicates };
+            // A prefix filter on a projected marker can reject its
+            // null extension before a later join hides that boundary.
+            if base == 0 && parents.is_empty() {
+                memoize::reject_missing(&mut root, &slots, catalog.memoize_enabled());
+            }
         }
         let relation = RelationIndex(slots.len());
         let mut first = &right;
@@ -977,7 +982,8 @@ fn join_tree<C: PlanCatalog>(
             let impossible = reduce::impossible_branch(&right);
             let mut right_filters = if kind == query::JoinKind::Left && parents.is_empty()
                 && on_probes.is_empty() && (catalog.join_methods().hash && reduce::unused_extension(&right, &conditions)
-                    || !lateral && reduce::preserved_restriction(&right, &conditions, relation.0)) {
+                    || !lateral && !matches!(access_path, Some(point_join::Access::NestedKey {..}))
+                        && reduce::preserved_restriction(&right, &conditions, relation.0)) {
                 std::mem::take(&mut conditions)
             } else { Vec::new() };
             let (root, child_slots, child_origins) = join_tree(
@@ -1203,6 +1209,7 @@ fn join_tree<C: PlanCatalog>(
             Some(JoinMethod::HashPairs { keys, build_left, widths: (slots[base].len(), inner.slots.len()) })
         }));
         if method.is_none() && !lateral && left_nulls.is_none() && matches!(inner.source, Inner::Table(_))
+            && !prefer_merge && !covered_driver
             && matches!(driver_floor.zip(right_rows), Some((left, right)) if right > 16.0 && left >= right)
         {
             let widths = (slots.iter().map(Vec::len).sum(), inner.slots.len());

@@ -628,6 +628,9 @@ impl Skipped {
         }
         let op = match n {
             Node::Scan { .. } if self.inputs.len() == 1 => "Scan",
+            // A proven-empty branch may already have been reduced to a
+            // false gate. Its original pulled-up ranges still describe it.
+            Node::OneRow if self.inputs.len() > 1 && matches!(project(inner),Node::Filter{..}) => "Join",
             Node::Join { .. } | Node::IndexNestedLoopJoin(_) if self.inputs.len() > 1 => "Join",
             _ => return None,
         };
