@@ -31,6 +31,7 @@ pub(super) mod gates;
 pub(super) mod driver;
 pub(super) mod qualify;
 pub(super) mod value_probe;
+pub(super) mod filtered;
 pub(super) mod seek;
 mod nested;
 mod dependent;

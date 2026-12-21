@@ -20,6 +20,8 @@ use query::{
 };
 use sql_types::postgres::routines::Volatility;
 
+mod optional;
+
 fn base<'a, 's>(e: &'a RangeTableEntry<'s>) -> Option<&'a RelationRef<'s>> {
     let RangeTableEntry::Table(t) = e else {
         return None;
@@ -333,6 +335,7 @@ pub(super) fn merge<'s>(
         }
         return Ok(());
     }
+    optional::reduce(r, q, discarded)?;
     reduce_inner_branch(r, q, discarded)?;
     let count = q.relations.len() + q.subqueries.len();
     if !(2..=16).contains(&count) || !simple(q) {

@@ -2860,6 +2860,10 @@ fn generate_input<'sql, C: PlanCatalog>(
         LogicalPlan::Join { .. } | LogicalPlan::FunctionScan { .. } | LogicalPlan::Sample { .. } => {
             if access::match_predicate(&spec.filter).is_some() {return Err(Unsupported.into());}
             let mut parameters = Default::default();
+            let methods = catalog.join_methods();
+            let filtered = if parents.is_empty() && methods.nested_loop && !methods.hash && !methods.merge {
+                lateral_join::filtered::columns(&node)
+            } else { None };
             let direct = values_join::Direct::candidate(catalog, &node, &spec.filter)?;
             let target = take_lock(&mut node);
             let chain = if target.is_none() { point_join::Chain::choose(catalog,&node,&spec)? } else { None };
@@ -2995,6 +2999,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             if unlocked {
                 lateral_join::unit::reuse(&mut plan.plan.root, &slots, &lateral_columns);
                 lateral_join::append::filter(&mut plan.plan.root, &slots);
+                if let Some(keys) = filtered {
+                    lateral_join::filtered::apply(&mut plan.plan.root, &slots, &keys, catalog)?;
+                }
                 lateral_join::value_probe::apply(&mut plan.plan.root, &slots, catalog)?;
                 lateral_join::group_forward(&mut plan.plan.root, &slots, catalog.join_methods().hash);
             }
