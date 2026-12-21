@@ -1399,7 +1399,17 @@ fn scan<R: StatementReader>(
                 return send_rows(Scan(move || Ok(first.take().map(|n| vec![ScalarValue::bigint(n)]))), run);
             }
             let bound;
-            let key = if let IndexSearch::Outer { slot, position, covered } = key {
+            let key = if let IndexSearch::OuterBitmap(slot) = key {
+                let value = outer.and_then(|row| row.get(slot.0)).ok_or(Error::MissingInput)?;
+                if value.is_null() {
+                    return run(&mut |_| Ok(None));
+                }
+                bound = IndexSearch::Tuple(crate::plan::TupleSearch {
+                    heap: Some(crate::plan::HeapFetch::BitmapPoints),
+                    bound: vec![value.clone()], comparison: scalar::Comparison::Eq, bitmap: true,
+                });
+                &bound
+            } else if let IndexSearch::Outer { slot, position, covered } = key {
                 let value = outer.and_then(|row| row.get(slot.0)).ok_or(Error::MissingInput)?;
                 if value.is_null() {
                     return run(&mut |_| Ok(None));

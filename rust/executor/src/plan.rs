@@ -112,6 +112,8 @@ pub enum IndexSearch {
     Endpoint(IndexEndpoint),
     /// Equality parameter supplied by the current outer join row.
     Outer { slot: InputSlot, position: usize, covered: bool },
+    /// Single leading equality with heap-order bitmap visits.
+    OuterBitmap(InputSlot),
     Tuple(TupleSearch),
     Point(scalar::ScalarValue),
     SignedRange { lower: i64, upper: i64 },

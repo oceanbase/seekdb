@@ -24,6 +24,7 @@ mod extrema;
 mod exists;
 mod anti;
 mod joined_membership;
+mod unique_pairs;
 mod values_join;
 mod lateral_membership;
 mod computed_semi;
@@ -389,7 +390,7 @@ fn join_inputs<C: PlanCatalog>(
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
-    join_tree(node, parents, filters, catalog, parameters, 0, &mut Vec::new(), false, false, None, None)
+    join_tree(node, parents, filters, catalog, parameters, 0, None, false, false, None, None)
 }
 
 // A subtree keeps the range table's absolute relation indices. Empty
@@ -401,7 +402,7 @@ fn join_tree<C: PlanCatalog>(
     filters: &mut Vec<query::Predicate>,
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
-    base: usize, output_columns: &mut Vec<sql_types::ColumnDesc>, first_row: bool, grouped:bool, mut window: Option<&mut window_join::Request>,
+    base: usize, mut output_columns: Option<&mut Vec<sql_types::ColumnDesc>>, first_row: bool, grouped:bool, mut window: Option<&mut window_join::Request>,
     mut merge_order: Option<&mut Vec<(query::Expr, query::Expr)>>,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
     if matches!(node, LogicalPlan::OneRow) {
@@ -475,7 +476,7 @@ fn join_tree<C: PlanCatalog>(
     };
     let mut slots = vec![Vec::new(); base];
     let outer = input(node, &[], &slots, parents, catalog, parameters)?;
-    if base != 0 { outer.append_columns(output_columns)?; }
+    if let Some(columns) = output_columns.as_deref_mut() { outer.append_columns(columns)?; }
     let mut projected = Vec::new();
     if inputs.len() != 1 || !filters.is_empty() { merge_order = None; }
     if request.is_some() || merge_order.is_some() { outer.append_columns(&mut projected)?; }
@@ -514,7 +515,7 @@ fn join_tree<C: PlanCatalog>(
         let mut inner = if matches!(right, LogicalPlan::Join { .. }) {
             let mut columns = Vec::new();
             let (root, child_slots, child_origins) = join_tree(
-                right, parents, &mut Vec::new(), catalog, parameters, slots.len(), &mut columns, false, false, None, None,
+                right, parents, &mut Vec::new(), catalog, parameters, slots.len(), Some(&mut columns), false, false, None, None,
             )?;
             subtree = Some((child_slots, child_origins));
             Input {
@@ -588,7 +589,7 @@ fn join_tree<C: PlanCatalog>(
                     catalog, parameters)?;
             }
         }
-        if base != 0 && !anti {
+        if let Some(output_columns) = output_columns.as_deref_mut().filter(|_| !anti) {
             if preserve_right(kind) {
                 for column in output_columns.iter_mut() { column.nullable = true; }
             }
@@ -1444,6 +1445,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             let values = if !negated && predicates.is_empty() {
                 values_join::estimate(catalog, &outer, &inner, &test)?
             } else { None };
+            let pairs = !negated && predicates.is_empty()
+                && unique_pairs::candidate(catalog, &outer, &inner, &test, &spec)?;
+            let mut pair_columns = Vec::new();
             let hash_expansion = !negated && predicates.is_empty()
                 && joined_membership::hash_expansion(catalog, &outer, &inner)?;
             let merge = joined_membership::prefer_merge(catalog, &inner)?;
@@ -1458,6 +1462,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 let scan = input(outer, &[], &[], &[], catalog, &mut parameters)?;
                 columns = scan.columns;
                 (outer_node(scan.source),vec![scan.slots],vec![scan.origin])
+            } else if pairs {
+                join_tree(outer, &[], &mut spec.filter, catalog, &mut parameters, 0,
+                    Some(&mut pair_columns), false, false, None, None)?
             } else if target.is_none() && spec.filter.is_empty()
                 && product::prefer_left_buffer(&outer, &spec.filter, catalog)? {
                 product::build_reversed(outer, &mut spec, catalog, &mut parameters)?
@@ -1495,6 +1502,14 @@ fn generate_input<'sql, C: PlanCatalog>(
                 anti::projected(catalog, &columns, &slots, &mut outer, &mut inner, &test, &mut lowering, merge)?
             } else { None };
             let (mut predicates, mut physical) = lowering.subquery(&inner.slots, &predicates, &test)?;
+            if pairs {
+                if let Some(path) = unique_pairs::choose(catalog, &outer, &slots, &inner, &physical, &spec)? {
+                    let root = path.apply(outer, inner.source, &slots, pair_columns, &mut spec, &test)?;
+                    let mut plan = lower::project_query(spec, lowering, root, limit)?;
+                    plan.parameter_types.extend(parameters);
+                    return Ok((plan, ColumnOrigins::Relations(origins)));
+                }
+            }
             if let Some(estimate) = values {
                 if let Some(path) = estimate.choose(catalog, &outer, &inner, &physical, slots[0].len())? {
                     let optimizer::SubqueryTest::Quantified { left, .. } = &test else { return Err(Unsupported.into()) };
@@ -1629,7 +1644,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                 let mut path = Vec::new();
                 let ordered = !spec.group_keys.is_empty() && spec.group_sets.is_empty() && !spec.hash_group
                     && methods.merge && !methods.hash && !methods.nested_loop && window.is_none();
-                let result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, 0, &mut Vec::new(), startup,
+                let result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, 0, None, startup,
                     !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path))?;
                 if !path.is_empty() { grouping::merge_order(&mut spec, path); }
                 spec.window_presorted = window.is_some_and(|request| request.ordered);
