@@ -481,11 +481,19 @@ pub(super) enum Access {
     Single(super::single_row::Request),
     Derived(super::derived_probe::Request),
     Lookup,
+    KeyProduct,
+    FixedGroup,
     Driver(u64),
     NestedKey { column: u64, value: i64 },
 }
 
 pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Access> {
+    if spec.fixed_distinct.is_some() {
+        return Some(Access::FixedGroup);
+    }
+    if key_product(spec, node).is_some() {
+        return Some(Access::KeyProduct);
+    }
     if let Some(key) = nested_key(spec, node) {
         return Some(key);
     }
@@ -606,10 +614,12 @@ pub(super) fn seek<C: PlanCatalog>(
     let Some(key) = access::index_search_key(&keys, id.0, range) else {
         return Ok(());
     };
-    if let Some(index) = catalog
-        .covering_index(table, &[id.0], &[id.0])?
-        .filter(|p| p.positions == [0])
-    {
+    let index = if matches!(key, IndexSearch::Point(_)) {
+        catalog.strict_point_index(table, id.0)?
+    } else {
+        catalog.covering_index(table, &[id.0], &[id.0])?
+    };
+    if let Some(index) = index.filter(|p| p.positions == [0]) {
         *path = ScanAccess::Secondary {
             index: index.storage,
             key,
@@ -626,20 +636,16 @@ pub(super) fn probe<C: PlanCatalog>(
     relation: query::RelationIndex,
 ) -> Result<bool, C::Error> {
     let (_, key) = access::join_equality(&conditions[0], relation).ok_or(Unsupported)?;
-    let i = inner
-        .slots
-        .iter()
-        .position(|n| *n == key)
-        .ok_or(Unsupported)?;
-    if !super::reduce::cover_key(
-        catalog,
-        &mut inner.source,
-        &inner.slots,
-        &inner.columns,
-        InputSlot(i),
-    )? {
+    let Inner::Table(table) = &inner.source else {
         return Ok(false);
-    }
+    };
+    let Some(index) = catalog
+        .strict_point_index(table, key)?
+        .filter(|p| !p.fetch_heap && p.positions == [0])
+    else {
+        return Ok(false);
+    };
+    super::reduce::install_cover::<C>(&mut inner.source, &inner.slots, &inner.columns, index)?;
     let Inner::Query(plan) = &mut inner.source else {
         unreachable!()
     };
@@ -980,5 +986,136 @@ pub(super) fn restrict_nested<C: PlanCatalog>(
         }),
     };
     condition.predicates.clear();
+    Ok(())
+}
+
+// A fixed key is still available as a dependent output of the group.
+// Keep at least one varying key so empty input never produces a row.
+pub(super) fn fixed_output(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<usize> {
+    let [Predicate::Compare {
+        left,
+        operator,
+        right: Expr::SignedInteger { .. },
+        ..
+    }] = spec.filter.as_slice()
+    else {
+        return None;
+    };
+    let Expr::Column(ColumnRef::Column(v)) = left else {
+        return None;
+    };
+    if !matches!(node,LogicalPlan::Join{kind:JoinKind::Inner,..}) || v.relation.0!=0
+        || access::key_comparison(*operator)!=Some(Comparison::Eq)
+        || !spec.group_keys.is_empty() || !spec.having.is_empty() || !spec.group_sets.is_empty()
+        || !spec.projection.iter().all(|t|matches!(&t.expression,Expr::Column(ColumnRef::Column(c)) if c.column_type.sql_type.is_signed_integer()))
+        || spec.projection.iter().all(|t|&t.expression==left){return None;}
+    spec.projection.iter().position(|t| &t.expression == left)
+}
+
+// A product with an independent input can use two covering lookups
+// if the first lookup supplies every output, and the trailing table
+// supplies only its join key.
+fn key_product(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<()> {
+    let LogicalPlan::Join {
+        left,
+        right,
+        conditions,
+        kind: JoinKind::Inner,
+        lock: None,
+        on_probes,
+    } = node
+    else {
+        return None;
+    };
+    let LogicalPlan::Join {
+        left: first,
+        right: middle,
+        conditions: cross,
+        kind: JoinKind::Inner,
+        lock: None,
+        on_probes: extra,
+    } = &**left
+    else {
+        return None;
+    };
+    let [condition] = conditions.as_slice() else {
+        return None;
+    };
+    let (key, _) = access::join_equality(condition, query::RelationIndex(2))?;
+    let [Predicate::Compare {
+        left: field,
+        operator,
+        right: Expr::SignedInteger { .. },
+        ..
+    }] = spec.filter.as_slice()
+    else {
+        return None;
+    };
+    if key.relation.0 != 1
+        || !cross.is_empty()
+        || !extra.is_empty()
+        || !on_probes.is_empty()
+        || !matches!(**first, LogicalPlan::Scan { lock: None, .. })
+        || !matches!(**middle, LogicalPlan::Inline { lateral: false, .. })
+        || !matches!(**right, LogicalPlan::Scan { lock: None, .. })
+        || !matches!(field,Expr::Column(ColumnRef::Column(v)) if v.relation.0==0 && v.column_type.sql_type.is_signed_integer())
+        || access::key_comparison(*operator) != Some(Comparison::Eq)
+        || !spec.order.is_empty()
+        || !spec.having.is_empty()
+        || !spec.group_keys.is_empty()
+        || !spec.group_sets.is_empty()
+        || spec.distinct
+        || !spec.projection.iter().all(|t| matches!((&t.expression,field),
+            (Expr::Column(ColumnRef::Column(a)),Expr::Column(ColumnRef::Column(b))) if a.identity==b.identity && a.relation==b.relation))
+    {
+        return None;
+    }
+    Some(())
+}
+
+pub(super) fn seek_covered<C: PlanCatalog>(
+    catalog: &C,
+    node: &mut Node<C::Table, C::Index>,
+    filter: &[Predicate],
+) -> Result<(), C::Error> {
+    let Node::Scan {
+        table,
+        access: path,
+    } = node
+    else {
+        return Ok(());
+    };
+    let [Predicate::Compare {
+        left: Expr::Column(ColumnRef::Column(v)),
+        ..
+    }] = filter
+    else {
+        return Ok(());
+    };
+    let Some(id) = v.catalog_id() else {
+        return Ok(());
+    };
+    let Some(IndexSearch::Point(value)) =
+        access::index_search_key(&access::search_keys(filter), id.0, false)
+    else {
+        return Ok(());
+    };
+    if let Some(index) = catalog
+        .strict_point_index(table,id.0)?
+        .filter(|p| !p.fetch_heap && p.positions == [0])
+    {
+        *path = ScanAccess::Secondary {
+            index: index.storage,
+            key: IndexSearch::Tuple(TupleSearch {
+                heap: Some(HeapFetch::Member {
+                    position: 0,
+                    covered: true,
+                }),
+                bound: vec![value],
+                comparison: Comparison::Eq,
+                bitmap: false,
+            }),
+        };
+    }
     Ok(())
 }

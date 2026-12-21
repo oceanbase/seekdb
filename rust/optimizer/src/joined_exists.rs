@@ -142,7 +142,7 @@ pub fn prove(q: &Query<'_>) -> Option<Path> {
         return None;
     };
     let mut projected = variable.clone();
-    projected.identity = ColumnIdentity::Output(query::OutputOrdinal(0));
+    projected.identity = ColumnIdentity::Output(query::OutputOrdinal(1));
     projected.relation = RelationIndex(1);
     projected.generated = false;
     let mut tail = probe.clone();
@@ -165,9 +165,17 @@ pub(super) fn pull_up(q: &mut Query<'_>) {
     let Some(mut sub) = q.subqueries.pop() else {
         return;
     };
+    let Predicate::Compare { ref left, .. } = path.anchor else {
+        unreachable!()
+    };
+    let mut fixed = sub.projection[0].clone();
+    fixed.sql_type = left.sql_type();
+    fixed.expression = left.clone();
     sub.filter = vec![path.anchor];
+    align_keys(&mut sub);
     sub.projection[0].sql_type = Some(path.key.column_type.sql_type.clone());
     sub.projection[0].expression = Expr::Column(ColumnRef::Column(path.key));
+    sub.projection.insert(0, fixed);
     sub.options.distinct = true;
     q.relations.insert(
         1,
@@ -199,4 +207,61 @@ pub(super) fn pull_up(q: &mut Query<'_>) {
         (SourceId(4), join(2, 3, vec![path.test])),
     ];
     q.sources.roots = vec![SourceId(4)];
+}
+
+// On a left-deep tree of strict integer equalities, keep using the
+// earliest representative of each key. A previous match proves the
+// equality and non-nullness for every row reaching the next join.
+fn align_keys(q: &mut Query<'_>) {
+    let mut cursor = q.sources.root_id();
+    let mut joins = Vec::new();
+    while let Some(id) = cursor {
+        let Some(Source::Join {
+            left,
+            right,
+            conditions,
+            ..
+        }) = q.sources.get(id)
+        else {
+            break;
+        };
+        let Some(Source::Table(r)) = q.sources.get(*right) else {
+            return;
+        };
+        if conditions.len() != 1 {
+            return;
+        }
+        joins.push((id, *r));
+        cursor = Some(*left);
+    }
+    let mut equivalent = Vec::<(Var, Var)>::new();
+    for (id, relation) in joins.into_iter().rev() {
+        let Some((_, Source::Join { conditions, .. })) =
+            q.sources.nodes.iter_mut().find(|(i, _)| *i == id)
+        else {
+            return;
+        };
+        let Predicate::Compare {
+            left: Expr::Column(ColumnRef::Column(mut_a)),
+            right: Expr::Column(ColumnRef::Column(mut_b)),
+            ..
+        } = &mut conditions[0]
+        else {
+            return;
+        };
+        let (earlier, new) = if mut_b.relation == relation {
+            (mut_a, mut_b)
+        } else if mut_a.relation == relation {
+            (mut_b, mut_a)
+        } else {
+            continue;
+        };
+        if earlier.relation == relation {
+            continue;
+        }
+        if let Some((_, old)) = equivalent.iter().find(|(a, _)| a == earlier) {
+            *earlier = old.clone();
+        }
+        equivalent.push((new.clone(), earlier.clone()));
+    }
 }

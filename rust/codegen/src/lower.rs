@@ -64,6 +64,8 @@ pub(super) struct ProjectionSpec<'sql> {
     pub order: Vec<SortKey>,
     pub distinct: bool,
     pub hash_distinct: bool,
+    /// A projected equality constrained to a single value by the input.
+    pub fixed_distinct: Option<usize>,
     pub hash_group: bool,
     pub set_member: bool,
     pub distinct_on: usize,
@@ -1474,13 +1476,16 @@ pub(super) fn project_with_probes<'sql, T, I>(
                     let original = &query.projection[i].expression;
                     let first = optimizer::key_output(&query.projection, original).unwrap_or(i);
                     let key = keys[first];
+                    if query.fixed_distinct == Some(first) {
+                        return AggregateExpr::Dependent(key.slot);
+                    }
                     if !groups.iter().any(|k: &PhysicalSortKey| k.slot == key.slot) { groups.push(key); }
                     AggregateExpr::GroupKey(key.slot)
                 }).collect();
                 root = PhysicalNode::Aggregate {
-                    hashed: query.hash_record,
+                    hashed: query.hash_record || query.fixed_distinct.is_some(),
                     input: Box::new(root), input_layout: input_layout.clone(), keys: groups.clone(),
-                    sets: if query.hash_record { Vec::new() } else {
+                    sets: if query.hash_record || query.fixed_distinct.is_some() { Vec::new() } else {
                         vec![executor::plan::GroupingSet { key_count: groups.len(), order: groups }]
                     },
                     expressions,

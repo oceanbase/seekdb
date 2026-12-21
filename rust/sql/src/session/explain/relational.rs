@@ -291,6 +291,7 @@ pub(super) enum Terms {
     Singleton(joins::singleton::Labels),
     GatedProduct(joins::preserved::Gate),
     Extension(joins::extension::Labels),
+    Factored(joins::factored::Labels),
     SkippedInput(joins::singleton::Skipped),
     PreservedInput(joins::preserved::Labels),
     Parameterized(joins::parameterized::Labels),
@@ -357,6 +358,9 @@ impl Terms {
         verbose: bool,
     ) -> Option<Self> {
         if verbose {
+            if let Some(labels)=joins::factored::Labels::capture(resolver,q) {
+                return Some(Self::Factored(labels));
+            }
             if let Some(labels)=joins::singleton::OuterValues::capture(resolver,q) {
                 return Some(Self::OuterValues(labels));
             }
@@ -1025,6 +1029,7 @@ impl Terms {
             Self::Singleton(labels) => return labels.render(access, root),
             Self::GatedProduct(labels) => return labels.render(access,node),
             Self::Extension(labels) => return labels.render(access,node),
+            Self::Factored(labels) => return labels.render(access,node),
             Self::SkippedInput(labels) => return labels.render(access,node),
             Self::PreservedInput(labels) => return labels.render(access, node),
             Self::Parameterized(labels) => return labels.render(access, root),

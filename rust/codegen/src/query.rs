@@ -652,6 +652,17 @@ fn join_tree<C: PlanCatalog>(
             matches!((catalog.estimated_rows(a)?,catalog.estimated_rows(b)?), (Some(l), Some(r)) if l * 4.0 < r),
         _ => false,
     };
+    // A fixed strict unique key drives at most one pass over the
+    // product. Buffering the grouped input cannot avoid any rescans.
+    let single_driver = match (&node, access_path, filters.as_slice()) {
+        (LogicalPlan::Scan { table, .. }, Some(point_join::Access::KeyProduct),
+            [query::Predicate::Compare { left: query::Expr::Column(query::ColumnRef::Column(v)), .. }]) =>
+            match v.catalog_id() {
+                Some(id) => catalog.strict_join_key(table, id.0)?,
+                None => false,
+            },
+        _ => false,
+    };
     let first_rows = match &node {
         LogicalPlan::Scan { table, .. } if repeated && base == 0 => catalog.estimated_rows(table)?,
         _ => None,
@@ -698,7 +709,9 @@ fn join_tree<C: PlanCatalog>(
             && catalog.index_scans_enabled() && catalog.join_methods().nested_loop => Some(req),
         _ => None,
     };
-    let point_access = matches!(access_path, Some(point_join::Access::Lookup))
+    let fixed_group = matches!(access_path, Some(point_join::Access::FixedGroup));
+    let key_product = matches!(access_path, Some(point_join::Access::KeyProduct));
+    let point_access = matches!(access_path, Some(point_join::Access::Lookup | point_join::Access::KeyProduct))
         && catalog.index_scans_enabled() && catalog.join_methods().nested_loop;
     let covered_driver = match access_path {
         Some(point_join::Access::Driver(key)) if repeated && base == 0 && slots[0].len() > 16
@@ -718,7 +731,9 @@ fn join_tree<C: PlanCatalog>(
         let early: Vec<_> = filters.extract_if(.., |p| !anti && !nullable_prefix && access::prefix_filter(p, slots.len())).collect();
         if !early.is_empty() {
             estimates.filter(&early);
-            if (point_access || derived.is_some() || movable.is_some() || inherited.is_some() || chain) && slots.len() == 1 {
+            if key_product && point_access && slots.len() == 1 {
+                point_join::seek_covered(catalog, &mut root, &early)?;
+            } else if (point_access || fixed_group && catalog.index_scans_enabled() || derived.is_some() || movable.is_some() || inherited.is_some() || chain) && slots.len() == 1 {
                 point_join::seek(catalog, &mut root, &early, inherited.is_some() || chain)?;
             }
             let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
@@ -1199,6 +1214,16 @@ fn join_tree<C: PlanCatalog>(
             }
         }
         let width = slots[..prefix].iter().map(Vec::len).sum();
+        if fixed_group && kind == query::JoinKind::Inner && !joined_input && !lateral && !anti {
+            if let Some(JoinMethod::Hash { outer, inner }) = &method {
+                if let [key] = outer.as_slice() {
+                    method = Some(JoinMethod::HashPairs {
+                        keys: vec![(*key, *inner)], build_left: true,
+                        widths: (width, slots[prefix].len()),
+                    });
+                }
+            }
+        }
         if methods.merge && !lateral && probes.is_empty() && method.is_none() && !first_row
             && parents.is_empty() && left_nulls.is_none() && !anti
         {
@@ -1302,6 +1327,8 @@ fn join_tree<C: PlanCatalog>(
             executor::plan::InnerReuse::Empty
         } else if local {
             executor::plan::InnerReuse::Filtered { outer_width: width }
+        } else if single_driver && prefix == 1 {
+            executor::plan::InnerReuse::Scan
         } else if reusable || method.is_none() && (pushed || (!on_probes.is_empty() && !lateral && left_nulls.is_none()
             && probe.is_none() && index_probe.is_none()) || (small && rescan) || (grouped && !lateral && !anti && !nullable_prefix
             && matches!(inner.source, Inner::Table(_)) && probe.is_none() && index_probe.is_none()
@@ -1910,6 +1937,10 @@ fn generate_input<'sql, C: PlanCatalog>(
     if let LogicalPlan::Filter { input, predicates } = node {
         spec.filter = predicates;
         node = *input;
+    }
+    if spec.distinct && spec.distinct_on == 0 && spec.order.is_empty() && catalog.hash_aggregation_enabled() {
+        spec.fixed_distinct = point_join::fixed_output(&spec, &node);
+        spec.hash_distinct |= spec.fixed_distinct.is_some();
     }
     if !catalog.hash_aggregation_enabled() && matches!(node, LogicalPlan::Scan { .. })
         && spec.group_keys.len() > 1 && spec.group_sets.is_empty() && !spec.order.is_empty()
