@@ -1,0 +1,24 @@
+QUERY PLAN
+GroupAggregate
+  Output: (ROW(c.k, 7)), count(*)
+  Group Key: (ROW(c.k, 7))
+  Group Key: ()
+  ->  Sort
+        Output: (ROW(c.k, 7))
+        Sort Key: (ROW(c.k, 7))
+        ->  Hash Left Join
+              Output: (ROW(c.k, 7))
+              Hash Cond: (p.id = c.k)
+              Filter: (((ROW(c.k, 7)))::text IS NOT NULL)
+              ->  Seq Scan on pg_temp.parent p
+                    Output: p.id
+              ->  Hash
+                    Output: c.k, (ROW(c.k, 7))
+                    ->  Seq Scan on pg_temp.child c
+                          Output: c.k, ROW(c.k, 7)
+r	count
+(1,7)	1
+(2,7)	2
+NULL	3
+r	count
+NULL	0

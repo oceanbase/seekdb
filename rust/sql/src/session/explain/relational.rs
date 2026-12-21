@@ -178,6 +178,7 @@ pub(super) enum Terms {
     Expanded(derived::Expanded),
     LateralJoin(lateral_join::Labels),
     WholeRow(whole_row::Labels),
+    RecordRollup(joins::rollup::Labels),
     LateralRecord(whole_row::lateral::Lateral),
     FunctionRecord(whole_row::functions::Joined),
     UniquePairs(unique_pairs::Labels),
@@ -541,6 +542,7 @@ impl Terms {
             if let Some(labels) = joins::parameterized::Labels::capture(resolver, q) { return Some(Self::Parameterized(labels)); }
             if let Some(labels) = joins::singleton::Labels::capture(resolver, q) { return Some(Self::Singleton(labels)); }
             if let Some(labels) = whole_row::functions::Joined::capture(resolver, q) { return Some(Self::FunctionRecord(labels)); }
+            if let Some(labels) = joins::rollup::Labels::capture(resolver,q) { return Some(Self::RecordRollup(labels)); }
             if let Some(labels) = whole_row::lateral::Lateral::capture(resolver, q) { return Some(Self::LateralRecord(labels)); }
             if let Some(labels) = whole_row::Labels::capture(resolver, q) { return Some(Self::WholeRow(labels)); }
         }
@@ -1071,6 +1073,7 @@ impl Terms {
             Self::LateralProduct(labels) => return labels.render(access, node),
             Self::Witness(labels) => return labels.render(access, node),
             Self::Guard(labels) => return labels.render(access, node),
+            Self::RecordRollup(labels) => return labels.render(access, node),
             Self::LateralRecord(labels) => return labels.render(access, root),
             Self::FunctionRecord(labels) => return labels.render(access, root),
             Self::Expanded(labels) => return labels.render(access, node),

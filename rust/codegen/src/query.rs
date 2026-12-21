@@ -2683,10 +2683,14 @@ fn generate_input<'sql, C: PlanCatalog>(
             if target.is_none() && catalog.join_methods().merge && catalog.sort_enabled() {
                 merge_group::ordered_sets(&mut root, &slots, &mut spec);
             }
+            let unlocked = target.is_none();
             bind_lock(&mut spec, target, &origins, &slots)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let mut plan = lower::project_query(spec, lowering, root, limit)?;
             dimensions::nullable::apply(&mut plan.plan.root,&slots,&lateral_columns);
+            if unlocked {
+                lateral_join::group_forward(&mut plan.plan.root, &slots, catalog.join_methods().hash);
+            }
             memoize::reject_missing(&mut plan.plan.root, &slots, catalog.memoize_enabled());
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))

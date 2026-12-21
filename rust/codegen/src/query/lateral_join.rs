@@ -608,3 +608,105 @@ pub(super) fn sample<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>], memoize: b
     }
     Some(())
 }
+
+/// A parameter-only one-row scan preserves the cardinality of its
+/// caller. A grouping projection can use its source slot directly and
+/// evaluate its strict null test on the original joined row.
+pub(super) fn group_forward<T, I>(
+    root: &mut Node<T, I>,
+    slots: &[Vec<u64>],
+    use_hash: bool,
+) -> Option<()> {
+    let [driver, child, tail] = slots else {
+        return None;
+    };
+    let width = driver.len() + child.len();
+    let Node::Aggregate { input, .. } = root else {
+        return None;
+    };
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = input.as_mut()
+    else {
+        return None;
+    };
+    let [Item::Forward(group)] = items.as_mut_slice() else {
+        return None;
+    };
+    if group.0 != width || tail.len() != 1 {
+        return None;
+    }
+    let Node::Filter { input, predicates } = input.as_mut() else {
+        return None;
+    };
+    let [test] = predicates.as_mut_slice() else {
+        return None;
+    };
+    let Kind::IsNotNull(cast) = test.kind() else {
+        return None;
+    };
+    let Kind::Convert { input: key } = cast.kind() else {
+        return None;
+    };
+    if key.input_slot() != Some(*group) || key.result_type().record_fields().is_none() {
+        return None;
+    }
+    let Node::Join {
+        outer,
+        inner: Inner::Query(plan),
+        condition,
+        method: JoinMethod::NestedLoop { probe: None },
+    } = input.as_mut()
+    else {
+        return None;
+    };
+    if !condition.lateral
+        || !condition.predicates.is_empty()
+        || !condition.on_probes.is_empty()
+        || condition.parent_width != 0
+        || condition.left_nulls.is_some()
+        || !matches!(condition.output, JoinOutput::Matches)
+        || !matches!(condition.reuse, InnerReuse::Scan)
+    {
+        return None;
+    }
+    let Node::Projection {
+        input: bound,
+        expressions: Projection::Expressions { items, .. },
+    } = &plan.root
+    else {
+        return None;
+    };
+    let [Item::Forward(slot)] = items.as_slice() else {
+        return None;
+    };
+    if slot.0 >= width
+        || !matches!(&**bound,Node::BindOuter{input} if matches!(**input,Node::OneRow))
+    {
+        return None;
+    }
+    let check = remap(test, &|i| (i == width).then_some(slot.0))?;
+    *test = check;
+    *group = *slot;
+    if use_hash {
+        if let Node::Join {
+            condition,
+            inner: Inner::Query(p),
+            method: JoinMethod::NestedLoop { probe: None },
+            ..
+        } = outer.as_ref()
+        {
+            if !condition.lateral
+                && matches!(condition.output, JoinOutput::PreserveLeft { .. })
+                && matches!(p.root, Node::Projection { .. })
+            {
+                if let Some(pair) = equality(condition, driver.len()) {
+                    hash(outer, pair);
+                }
+            }
+        }
+    }
+    **input = std::mem::replace(outer.as_mut(), Node::OneRow);
+    Some(())
+}

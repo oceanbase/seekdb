@@ -37,7 +37,7 @@ fn record_ref(e: &Expr) -> bool {
     )
 }
 
-fn fields(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>, child: &Query<'_>) -> Option<String> {
+pub(in super::super) fn fields(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>, child: &Query<'_>) -> Option<String> {
     let fields = child
         .projection
         .iter()
