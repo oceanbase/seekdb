@@ -121,7 +121,7 @@ impl<'a> Lowering<'a> {
                 SubqueryTest::Exists { negated: *negated, membership, local, outer_width }
             }
             optimizer::SubqueryTest::Quantified { operator, right: Expr::Row(fields), any, .. } => {
-                // The binder verifies a common comparison routine across fields.
+                // The binder verifies a common routine or native field comparisons.
                 // Combine nullable booleans before ANY/ALL examines each inner row.
                 if fields.len() != left.len() { return Err(LoweringError::Unsupported); }
                 use query::Comparison::{Eq, Ne, Lt, Le, Gt, Ge};

@@ -430,8 +430,9 @@ impl<'sql> PredicateInput<'sql> {
                         }
                         Some(catalog) if matches!(left, Expr::Row(_)) => {
                             // Keep a common catalog procedure when possible.
-                            // Different integer widths use different procedures
-                            // but have the same native signed comparison.
+                            // For mixed builtins the row executor compares each
+                            // field in its own domain. Ordered rows still require
+                            // signed keys for the lexicographic comparison.
                             let Expr::Row(fields) = &left else { unreachable!() };
                             let Expr::Subquery { index, .. } = &query else { return Ok(None) };
                             let Some(frame) = scope.query else { return Ok(None) };
@@ -439,19 +440,23 @@ impl<'sql> PredicateInput<'sql> {
                             let output = &children[*index].projection;
                             let mut common = None;
                             let mut uniform = true;
-                            let mut integers = true;
+                            let mut native = true;
                             for (field, target) in fields.iter().zip(output) {
                                 let pair = [field.sql_type(), target.sql_type.clone()].map(|t| t.map(|t| t.oid()));
                                 let selected = crate::overload::comparison_routine(catalog, *op, pair)?;
                                 let procedure = query::ProcedureRef::from(selected);
-                                integers &= pair.iter().all(|ty| matches!(ty, Some(sql_types::Oid::INT2 | sql_types::Oid::INT4 | sql_types::Oid::INT8)))
+                                let integers = pair.iter().all(|ty| matches!(ty,
+                                    Some(sql_types::Oid::INT2 | sql_types::Oid::INT4 | sql_types::Oid::INT8)));
+                                let booleans = matches!(op, Comparison::Eq | Comparison::Ne)
+                                    && pair == [Some(sql_types::Oid::BOOL); 2];
+                                native &= (integers || booleans)
                                     && procedure.operator.and_then(sql_types::postgres::builtins::operator)
                                         .is_some_and(|o| o.procedure.oid == procedure.oid && o.procedure.comparison == Some(*op));
                                 uniform &= common.replace(procedure).is_none_or(|prev| prev == procedure);
                             }
                             if uniform {
                                 query::ComparisonOperator::Catalog(common.ok_or_else(sql_error::unsupported)?)
-                            } else if integers {
+                            } else if native {
                                 query::ComparisonOperator::Native(*op)
                             } else {
                                 return Ok(None);
