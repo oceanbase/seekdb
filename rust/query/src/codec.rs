@@ -103,14 +103,10 @@ pub fn encode<C: Catalog>(query: Query<'_>, catalog: &C) -> Result<Vec<u8>, Erro
 }
 
 pub fn encode_definition<C: Catalog>(
-    mut query: Query<'_>,
+    query: Query<'_>,
     catalog: &C,
 ) -> Result<(Vec<u8>, References), Error<C::Error>> {
-    let mut context = Context::new(catalog, Direction::Store);
-    context.query(&mut query)?;
-    let mut bytes = FORMAT.to_vec();
-    format::write(&mut bytes, &query).map_err(Error::InvalidEncoding)?;
-    Ok((bytes, context.references))
+    encode_select(query, None, catalog)
 }
 
 pub fn decode<C: Catalog>(data: &[u8], catalog: &C) -> Result<Query<'static>, Error<C::Error>> {
@@ -121,33 +117,46 @@ pub fn decode_definition<C: Catalog>(
     data: &[u8],
     catalog: &C,
 ) -> Result<(Query<'static>, References), Error<C::Error>> {
-    let data = data.strip_prefix(FORMAT).ok_or(Error::UnknownFormat)?;
-    let mut query = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
-    let mut context = Context::new(catalog, Direction::Load);
-    context.query(&mut query)?;
-    Ok((query, context.references))
+    decode_select(data, None, catalog)
 }
 
 /// A standard SQL body uses the stored SELECT format, with typed parameters
 /// scoped to this routine. Views and other catalog expressions reject them.
 pub fn encode_routine_query<C: Catalog>(
-    mut query: Query<'_>, args: &[SqlType], catalog: &C,
+    query: Query<'_>, args: &[SqlType], catalog: &C,
 ) -> Result<String, Error<C::Error>> {
-    let mut context = Context::new(catalog, Direction::Store);
-    context.routine_args = Some(args);
-    context.query(&mut query)?;
-    let mut bytes = FORMAT.to_vec();
-    format::write(&mut bytes, &query).map_err(Error::InvalidEncoding)?;
+    let (bytes, _) = encode_select(query, Some(args), catalog)?;
     String::from_utf8(bytes).map_err(|_| Error::InvalidDefinition)
 }
 
 pub fn decode_routine_query<C: Catalog>(
     data: &str, args: &[SqlType], catalog: &C,
 ) -> Result<(Query<'static>, References), Error<C::Error>> {
-    let data = data.as_bytes().strip_prefix(FORMAT).ok_or(Error::UnknownFormat)?;
+    decode_select(data.as_bytes(), Some(args), catalog)
+}
+
+fn encode_select<C: Catalog>(
+    mut query: Query<'_>,
+    routine_args: Option<&[SqlType]>,
+    catalog: &C,
+) -> Result<(Vec<u8>, References), Error<C::Error>> {
+    let mut context = Context::new(catalog, Direction::Store);
+    context.routine_args = routine_args;
+    context.query(&mut query)?;
+    let mut bytes = FORMAT.to_vec();
+    format::write(&mut bytes, &query).map_err(Error::InvalidEncoding)?;
+    Ok((bytes, context.references))
+}
+
+fn decode_select<C: Catalog>(
+    data: &[u8],
+    routine_args: Option<&[SqlType]>,
+    catalog: &C,
+) -> Result<(Query<'static>, References), Error<C::Error>> {
+    let data = data.strip_prefix(FORMAT).ok_or(Error::UnknownFormat)?;
     let mut query = serde_json::from_slice(data).map_err(Error::InvalidEncoding)?;
     let mut context = Context::new(catalog, Direction::Load);
-    context.routine_args = Some(args);
+    context.routine_args = routine_args;
     context.query(&mut query)?;
     Ok((query, context.references))
 }
