@@ -482,9 +482,11 @@ fn join_tree<C: PlanCatalog>(
         }
         (LogicalPlan::Scan { table: left, .. },
          [(LogicalPlan::Scan { table: right, .. }, query::JoinKind::Left, _, _)])
-            if grouped && base == 0 && catalog.join_methods().hash => {
+            if (grouped && base == 0 || base > 0 && !first_row && parents.is_empty())
+                && catalog.join_methods().hash => {
             match (catalog.estimated_rows(left)?, catalog.estimated_rows(right)?) {
-                (Some(l), Some(r)) if l <= r && r > 16.0 => Some(true),
+                (Some(l), Some(r)) if base > 0 && l < r => Some(true),
+                (Some(l), Some(r)) if base == 0 && l <= r && r > 16.0 => Some(true),
                 _ => None,
             }
         }
@@ -506,6 +508,9 @@ fn join_tree<C: PlanCatalog>(
             product::smaller_left(left, right, catalog)?,
         _ => false,
     };
+    // A repeated probe into a small relation becomes costly when it
+    // sits below a further join. Build a reusable input for these paths.
+    let repeated = !first_row && parents.is_empty() && (base > 0 || inputs.len() > 1);
     let mut slots = vec![Vec::new(); base];
     let outer = input(node, &[], &slots, parents, catalog, parameters)?;
     if let Some(columns) = output_columns.as_deref_mut() { outer.append_columns(columns)?; }
@@ -663,12 +668,13 @@ fn join_tree<C: PlanCatalog>(
                 let (var, id) = access::join_equality(p, relation)?;
                 if var.column_type.sql_type.builtin() != Some(sql_types::Oid::INT4) { return None; }
                 let key = var.catalog_id()?.0;
-                let left = InputSlot(slots[0].iter().position(|n| *n == key)?);
+                if var.relation.0 != base { return None; }
+                let left = InputSlot(slots[base].iter().position(|n| *n == key)?);
                 let right = InputSlot(inner.slots.iter().position(|n| *n == id)?);
                 Some((left, right))
             }).collect::<Vec<_>>();
             if keys.is_empty() || (!preserve_left && keys.len() < 2) { return None; }
-            Some(JoinMethod::HashPairs { keys, build_left, widths: (slots[0].len(), inner.slots.len()) })
+            Some(JoinMethod::HashPairs { keys, build_left, widths: (slots[base].len(), inner.slots.len()) })
         });
         if let (Inner::Table(handle), Some((outer_keys, key))) = (&inner.source, keys.filter(|_| method.is_none())) {
             let outer_slots = outer_keys.iter().map(|outer_key| {
@@ -695,7 +701,7 @@ fn join_tree<C: PlanCatalog>(
                 index_probe = catalog.index(handle, primary, |_| true, |id, _| (id == key).then_some(*slot))?;
             }
             if index_probe.is_none() && probe.is_none()
-                && (!want_loop || !small || !filters.is_empty()) && ty.is_signed_integer()
+                && (!want_loop || !small || repeated || !filters.is_empty()) && ty.is_signed_integer()
             {
                 if let Some(i) = inner.slots.iter().position(|id| *id == key) {
                     let inner_width = inner.slots.len();
@@ -790,12 +796,16 @@ fn join_tree<C: PlanCatalog>(
             scopes.push(&slots);
             lower_probes(probes, &scopes, false, catalog, parameters)?
         };
+        let reusable = !lateral && left_nulls.is_none() && !anti && !first_row
+            && method.is_none() && probe.is_none() && index_probe.is_none() && parents.is_empty()
+            && (joined_input || repeated && (conditions.is_empty() || matches!(conditions.as_slice(),
+                [query::Predicate::Truth(query::Expr::Boolean(true))])));
         let reuse = if let Some(column) = cache_key.filter(|_| lateral) {
             let slot = InputSlot(slots[0].iter().position(|&id| id == column).ok_or(Unsupported)?);
             executor::plan::InnerReuse::Memoize { slot, column }
         } else if empty {
             executor::plan::InnerReuse::Empty
-        } else if method.is_none() && (pushed || (!on_probes.is_empty() && !lateral && left_nulls.is_none()
+        } else if reusable || method.is_none() && (pushed || (!on_probes.is_empty() && !lateral && left_nulls.is_none()
             && probe.is_none() && index_probe.is_none()) || small || (grouped && !lateral && !anti && !nullable_prefix
             && matches!(inner.source, Inner::Table(_)) && probe.is_none() && index_probe.is_none()
             && (conditions.is_empty() || matches!(conditions.as_slice(),

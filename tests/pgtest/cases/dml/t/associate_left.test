@@ -1,0 +1,17 @@
+--disable_query_log
+CREATE TEMP TABLE la (k integer);
+CREATE TEMP TABLE lb (k integer);
+CREATE TEMP TABLE lc (k integer);
+INSERT INTO la VALUES (1),(2),(NULL);
+INSERT INTO lb VALUES (1),(3),(NULL);
+INSERT INTO lc VALUES (1),(1),(2),(NULL);
+VACUUM la;
+VACUUM lb;
+VACUUM lc;
+EXPLAIN (COSTS OFF) SELECT * FROM la LEFT JOIN lb ON true LEFT JOIN lc ON lb.k=lc.k;
+SELECT * FROM la LEFT JOIN lb ON true LEFT JOIN lc ON lb.k=lc.k ORDER BY 1,2,3;
+SELECT * FROM la LEFT JOIN lb ON true LEFT JOIN lc ON la.k=lc.k ORDER BY 1,2,3;
+TRUNCATE lb;
+SELECT * FROM la LEFT JOIN lb ON true LEFT JOIN lc ON lb.k=lc.k ORDER BY 1,2,3;
+SELECT * FROM la LEFT JOIN lb ON true LEFT JOIN lc ON coalesce(lb.k,1)=lc.k ORDER BY 1,2,3;
+SELECT * FROM la LEFT JOIN lb ON true LEFT JOIN lc ON lb.k IS NULL ORDER BY 1,2,3;

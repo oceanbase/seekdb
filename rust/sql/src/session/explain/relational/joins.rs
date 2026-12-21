@@ -14,8 +14,7 @@
 
 //! Bind relation names before planning and match them to the actual join tree.
 use super::{
-    ordered, plan, Access, Expr, Inner, InnerReuse, Node, Query, Range, RangeTableEntry,
-    Source,
+    ordered, plan, Access, Expr, Inner, InnerReuse, Node, Query, Range, RangeTableEntry, Source,
 };
 use executor::plan::{JoinMethod, JoinOutput, Projection, ProjectionItem};
 use query::{ColumnIdentity, ColumnRef, JoinKind, SourceId};
@@ -35,6 +34,7 @@ enum Tree {
         left: Box<Tree>,
         right: Box<Tree>,
         on: Vec<String>,
+        equality: Option<[String; 2]>,
     },
 }
 
@@ -107,7 +107,22 @@ fn child(lines: &mut Vec<String>, subtree: Vec<String>) {
 impl Tree {
     fn capture(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>, id: SourceId) -> Option<Self> {
         let (left, right, kind, conditions) = match q.sources.get(id)? {
-            Source::Table(i) => return Some(Self::Scan(Range::new(q.relations.get(i.0)?)?)),
+            Source::Table(i) => {
+                let entry = q.relations.get(i.0)?;
+                if let RangeTableEntry::Derived {
+                    query,
+                    lateral: false,
+                    ..
+                } = entry
+                {
+                    if !query.filter.is_empty() || query.grouping.is_some() || query.limit.is_some()
+                    {
+                        return None;
+                    }
+                    return Self::capture(resolver, query, query.sources.root_id()?);
+                }
+                return Some(Self::Scan(Range::new(entry)?));
+            }
             Source::Join {
                 left,
                 right,
@@ -158,7 +173,28 @@ impl Tree {
                     .ok()
             })
             .collect::<Option<_>>()?;
+        let equality = match conditions.as_slice() {
+            [query::Predicate::Compare {
+                left: a @ Expr::Column(ColumnRef::Column(x)),
+                right: b @ Expr::Column(ColumnRef::Column(y)),
+                operator,
+                ..
+            }] if codegen::key_comparison(*operator) == Some(query::Comparison::Eq)
+                && x.relation != y.relation =>
+            {
+                let mut pair = [
+                    resolver.plan_term(None, q, a, true).ok()?,
+                    resolver.plan_term(None, q, b, true).ok()?,
+                ];
+                if x.relation.0 > y.relation.0 {
+                    pair.swap(0, 1);
+                }
+                Some(pair)
+            }
+            _ => None,
+        };
         Some(Self::Join {
+            equality,
             left: input,
             right: Box::new(Self::capture(resolver, q, right)?),
             on,
@@ -202,7 +238,12 @@ impl Tree {
                 Some(lines)
             }
             (
-                Self::Join { left, right, on },
+                Self::Join {
+                    left,
+                    right,
+                    on,
+                    equality,
+                },
                 Node::Join {
                     outer,
                     inner,
@@ -213,12 +254,12 @@ impl Tree {
                 && condition.on_probes.is_empty()
                 && on.len() == condition.predicates.len() =>
             {
-                let lhs = left.render(access, outer)?;
+                let mut lhs = left.render(access, outer)?;
                 let mut rhs = match (*right, inner) {
                     (Self::Scan(range), Inner::Table(table)) => {
                         vec![range.scan(access, table, false)?]
                     }
-                    (tree, Inner::Query(plan)) => tree.render(access, &plan.root)?,
+                    (tree, Inner::Query(plan)) => tree.render(access, project(&plan.root))?,
                     _ => return None,
                 };
                 let suffix = match (condition.output, condition.left_nulls.is_some()) {
@@ -229,13 +270,31 @@ impl Tree {
                     _ => return None,
                 };
                 let mut lines = match method {
-                    JoinMethod::Hash { outer, .. } if outer.len() == 1 && on.len() == 1 => {
+                    JoinMethod::Hash { .. } | JoinMethod::HashPairs { .. } if on.len() == 1 => {
+                        let mut terms = equality?;
+                        let suffix = if matches!(
+                            method,
+                            JoinMethod::HashPairs {
+                                build_left: true,
+                                ..
+                            }
+                        ) {
+                            terms.swap(0, 1);
+                            std::mem::swap(&mut lhs, &mut rhs);
+                            match suffix {
+                                " Left" => " Right",
+                                " Right" => " Left",
+                                other => other,
+                            }
+                        } else {
+                            suffix
+                        };
                         let mut hash = vec!["Hash".into()];
                         child(&mut hash, rhs);
                         rhs = hash;
                         vec![
                             format!("Hash{suffix} Join"),
-                            format!("  Hash Cond: {}", on[0]),
+                            format!("  Hash Cond: ({} = {})", terms[0], terms[1]),
                         ]
                     }
                     JoinMethod::NestedLoop { probe: None } => {

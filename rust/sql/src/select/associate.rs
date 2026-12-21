@@ -1,0 +1,157 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Associate left joins before a broad product multiplies their inputs.
+use query::{
+    ColumnRef, Comparison, Expr, JoinKind, Predicate, Query, RangeTableEntry, RelationIndex,
+    Source, SourceId, Sources,
+};
+
+/// (A LEFT B) LEFT C can use A LEFT (B LEFT C) when the upper
+/// qualification is local to B,C and rejects a null-extended B.
+/// Only reassociate across a product or an inequality preceding an
+/// equijoin. Keep leaf order so the range table and output slots agree.
+pub(super) fn left_inputs(q: &mut Query<'_>) {
+    if !(3..=64).contains(&q.relations.len())
+        || q.sources.roots.len() != 1
+        || q.relations
+            .iter()
+            .any(|r| !matches!(r, RangeTableEntry::Table(_)))
+        || !q.subqueries.is_empty()
+        || q.locks_rows()
+    {
+        return;
+    }
+    for upper in 0..q.sources.nodes.len() {
+        let Some(lower) = candidate(&q.sources, upper) else {
+            continue;
+        };
+        let (prior, tail) = q.sources.nodes.split_at_mut(upper);
+        let (
+            id,
+            Source::Join {
+                left: a,
+                right: b,
+                conditions: p,
+                ..
+            },
+        ) = &mut prior[lower]
+        else {
+            continue;
+        };
+        let (
+            _,
+            Source::Join {
+                left: ab,
+                right: c,
+                conditions: r,
+                ..
+            },
+        ) = &mut tail[0]
+        else {
+            continue;
+        };
+        let first = *a;
+        *a = *b;
+        *b = *c;
+        *ab = first;
+        *c = *id;
+        std::mem::swap(p, r);
+    }
+}
+
+fn candidate(tree: &Sources<Predicate>, upper: usize) -> Option<usize> {
+    let Source::Join {
+        kind: JoinKind::Left,
+        left,
+        right,
+        conditions,
+        keys,
+        ..
+    } = &tree.nodes[upper].1
+    else {
+        return None;
+    };
+    if !keys.is_empty() {
+        return None;
+    }
+    let lower = tree.nodes[..upper].iter().position(|(id, _)| id == left)?;
+    let Source::Join {
+        kind: JoinKind::Left,
+        right: b,
+        conditions: earlier,
+        keys,
+        ..
+    } = &tree.nodes[lower].1
+    else {
+        return None;
+    };
+    if !keys.is_empty() {
+        return None;
+    }
+    let [test @ Predicate::Compare {
+        left: x,
+        right: y,
+        operator,
+        ..
+    }] = conditions.as_slice()
+    else {
+        return None;
+    };
+    let op = codegen::key_comparison(*operator)?;
+    if op == Comparison::NullSafeEq || !test.is_immutable() {
+        return None;
+    }
+    match earlier.as_slice() {
+        [] | [Predicate::Truth(Expr::Boolean(true))] => (),
+        [p @ Predicate::Compare { operator, .. }]
+            if op == Comparison::Eq
+                && p.is_immutable()
+                && matches!(
+                    codegen::key_comparison(*operator)?,
+                    Comparison::Ne
+                        | Comparison::Lt
+                        | Comparison::Gt
+                        | Comparison::Le
+                        | Comparison::Ge
+                ) =>
+        {
+            ()
+        }
+        _ => return None,
+    }
+    let mut touches_b = false;
+    for e in [x, y] {
+        if let Expr::Column(ColumnRef::Column(v)) = e {
+            if contains(tree, *b, v.relation) {
+                touches_b = true;
+            } else if !contains(tree, *right, v.relation) {
+                return None;
+            }
+        } else if e.depends_on_row() || e.references_outer() || !e.is_immutable() {
+            return None;
+        }
+    }
+    touches_b.then_some(lower)
+}
+
+fn contains(tree: &Sources<Predicate>, id: SourceId, relation: RelationIndex) -> bool {
+    match tree.get(id) {
+        Some(Source::Table(i)) => *i == relation,
+        Some(Source::Join { left, right, .. }) => {
+            contains(tree, *left, relation) || contains(tree, *right, relation)
+        }
+        None => false,
+    }
+}

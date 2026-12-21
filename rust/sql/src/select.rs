@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod associate;
 mod catalog_paths;
 use catalog_types::Table;
 use executor::{ExecContext, StatementReader};
@@ -1022,6 +1023,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     set_inputs::plan(resolver, &mut bound)?;
     let mut discarded = Vec::new();
     let retained = optimizer::prune_scalar_outputs(&mut bound, &mut discarded);
+    associate::left_inputs(&mut bound);
     observe(&bound)?;
     if matches!(scans, ScanParameters::Execute(_)) {
         for item in &bound.projection {
