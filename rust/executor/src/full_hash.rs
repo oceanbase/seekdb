@@ -225,3 +225,80 @@ where
         Ok((!batch.is_empty()).then_some(batch))
     })
 }
+
+/// A cardinality-only hash join stores one integer counter per distinct
+/// non-null key. A probe can span batches without retaining either tuple.
+pub(super) struct Counts<'m> {
+    entries: std::collections::HashMap<i64, usize>,
+    _held: crate::memory::Reservation<'m>,
+}
+impl<'m> Counts<'m> {
+    pub(super) fn build<E>(
+        keys: &mut Pull<'_, E>,
+        control: ExecContext<'_>,
+        budget: &'m MemoryBudget,
+    ) -> Result<Self, E>
+    where
+        E: From<Error> + From<MemoryLimit> + From<ReadInterruption>,
+    {
+        let mut entries = std::collections::HashMap::new();
+        let mut held = budget.reserve();
+        while let Some(rows) = keys(NonZeroUsize::new(64).unwrap())? {
+            control.check()?;
+            for row in rows {
+                let [key] = row.as_slice() else {
+                    return Err(Error::InvalidProgram.into());
+                };
+                let Some(n) = key.as_i64().map_err(Error::from)? else {
+                    continue;
+                };
+                if !entries.contains_key(&n) && entries.len() == entries.capacity() {
+                    entries.try_reserve(1).map_err(|_| MemoryLimit)?;
+                    held.resize(entries.capacity() * 24)?;
+                }
+                *entries.entry(n).or_insert(0usize) += 1;
+            }
+        }
+        Ok(Self {
+            entries,
+            _held: held,
+        })
+    }
+
+    pub(super) fn probe<E>(
+        &self,
+        input: &mut Pull<'_, E>,
+        slot: InputSlot,
+        control: ExecContext<'_>,
+        run: &mut Run<'_, E>,
+    ) -> Result<(), E>
+    where
+        E: From<Error> + From<ReadInterruption>,
+    {
+        let mut remaining = 0;
+        run(&mut |max| {
+            let mut output = Vec::new();
+            while output.len() < max.get() {
+                control.check()?;
+                if remaining == 0 {
+                    let Some(rows) = input(NonZeroUsize::MIN)? else {
+                        break;
+                    };
+                    let [row] = rows.as_slice() else {
+                        return Err(Error::InvalidProgram.into());
+                    };
+                    let key = row
+                        .get(slot.0)
+                        .ok_or(Error::MissingInput)?
+                        .as_i64()
+                        .map_err(Error::from)?;
+                    remaining = key.and_then(|n| self.entries.get(&n)).copied().unwrap_or(0);
+                }
+                let take = remaining.min(max.get() - output.len());
+                output.resize_with(output.len() + take, Vec::new);
+                remaining -= take;
+            }
+            Ok((!output.is_empty()).then_some(output))
+        })
+    }
+}

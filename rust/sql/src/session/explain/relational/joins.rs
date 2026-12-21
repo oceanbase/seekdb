@@ -27,6 +27,12 @@ pub(in super::super) struct Labels {
 
 enum Tree {
     Scan(Range),
+    Counted {
+        left: Range,
+        right: Range,
+        key: String,
+        filters: Vec<String>,
+    },
     Ordered {
         range: Range,
         targets: Vec<String>,
@@ -63,6 +69,46 @@ impl Labels {
                 .map(|p| resolver.plan_term(None, q, &p.expression, true).ok())
                 .collect::<Option<_>>()?
         };
+        if let ([left, right], [_, _]) = (q.relations.as_slice(), q.sources.roots.as_slice()) {
+            let mut key = None;
+            let mut filters = Vec::new();
+            for p in &q.filter {
+                if let query::Predicate::Compare {
+                    left: a @ Expr::Column(ColumnRef::Column(x)),
+                    right: b @ Expr::Column(ColumnRef::Column(y)),
+                    operator,
+                    ..
+                } = p
+                {
+                    if x.relation != y.relation
+                        && codegen::key_comparison(*operator) == Some(query::Comparison::Eq)
+                    {
+                        let (l, r) = if x.relation.0 == 0 { (a, b) } else { (b, a) };
+                        key = Some(format!(
+                            "({} = {})",
+                            resolver.plan_term(None, q, l, true).ok()?,
+                            resolver.plan_term(None, q, r, true).ok()?
+                        ));
+                        continue;
+                    }
+                }
+                filters.push(
+                    resolver
+                        .plan_term(None, q, &Expr::Predicate(Box::new(p.clone())), false)
+                        .ok()?,
+                );
+            }
+            return Some(Self {
+                root: Tree::Counted {
+                    left: Range::new(left)?,
+                    right: Range::new(right)?,
+                    key: key?,
+                    filters,
+                },
+                targets,
+                filters: Vec::new(),
+            });
+        }
         Some(Self {
             root: Tree::capture(resolver, q, q.sources.root_id()?)?,
             filters: q
@@ -279,6 +325,41 @@ impl Tree {
             }
         }
         match (self, n) {
+            (
+                Self::Counted {
+                    left,
+                    right,
+                    key,
+                    filters,
+                },
+                Node::Join {
+                    outer,
+                    inner: Inner::Query(build),
+                    method: JoinMethod::CountedHash { .. },
+                    ..
+                },
+            ) => {
+                let mut scan = project(&build.root);
+                if let Node::Filter { input, predicates } = scan {
+                    if filters.len() != predicates.len() {
+                        return None;
+                    }
+                    scan = input;
+                } else if !filters.is_empty() {
+                    return None;
+                }
+                let mut lines = vec![
+                    "Hash Join".into(),
+                    format!("  Hash Cond: {key}"),
+                    format!("  ->  {}", left.path(access, outer, false)?),
+                    "  ->  Hash".into(),
+                    format!("        ->  {}", right.path(access, scan, false)?),
+                ];
+                if !filters.is_empty() {
+                    lines.push(format!("              Filter: {}", conjunction(&filters)));
+                }
+                Some(lines)
+            }
             (
                 Self::Scan(range),
                 Node::Sort {

@@ -328,6 +328,8 @@ pub enum JoinMethod {
     Merge { keys: Vec<(InputSlot, InputSlot)> },
     /// A nested FULL USING key takes the first non-NULL input on each side.
     MergeUsing { left: Vec<InputSlot>, right: Vec<InputSlot> },
+    /// The only output is the multiplicity of each probe key.
+    CountedHash { probe: InputSlot },
     /// Emit each build tuple once, on its first successful probe.
     HashRightSemi { keys: Vec<(InputSlot,InputSlot)>, widths:(usize,usize) },
     /// Stream exclusion keys on the left and return unmatched right rows.

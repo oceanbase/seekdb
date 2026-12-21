@@ -647,6 +647,13 @@ fn instantiate_node<R: StatementReader>(
                 })
             })
         }
+        PhysicalNode::Join { outer, inner:crate::plan::Inner::Query(build),
+            method:crate::plan::JoinMethod::CountedHash{probe}, .. } => {
+            instantiate(&build.root, inputs, reader, control, eval, memory, &mut |keys| {
+                let counts=crate::full_hash::Counts::build(keys,control,memory)?;
+                instantiate(outer,inputs,reader,control,eval,memory,&mut |rows|counts.probe(rows,*probe,control,run))
+            })
+        }
         PhysicalNode::Join { outer, inner, condition, .. } if condition.lateral => {
             let constants = join_constants(condition);
             let mut cache = memoize::Cache::new(condition.reuse, memory);
@@ -734,6 +741,7 @@ fn instantiate_node<R: StatementReader>(
                     }
                     JoinMethod::RecordHash { outer, inner } =>
                         (storage.with_record_lookup::<R>(outer, *inner, control)?, None),
+                    JoinMethod::CountedHash { .. } => return Err(Error::InvalidProgram.into()),
                     JoinMethod::MergeRightAnti { exclusion, candidate } => {
                         let layout = storage.layout::<R>();
                         let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;

@@ -15,6 +15,7 @@
 //! Lower a logical query block against the statement's authorized storage handles.
 
 mod product;
+mod multiplicity;
 mod reduce;
 mod set_cost;
 mod ordered_union;
@@ -1876,6 +1877,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                     lateral_join::reduce(&mut root, &slots)?;
                 }
                 values_join::filter_probe(&mut root, &slots, &mut spec.filter)?;
+                multiplicity::compact(catalog,&mut root,&slots,&mut spec)?;
             }
             bind_lock(&mut spec, target, &origins, &slots)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
