@@ -268,7 +268,10 @@ pub(super) fn smaller_left<C: PlanCatalog>(
     {
         return Ok(false);
     }
-    Ok(matches!((catalog.product_rows(left)?, catalog.product_rows(right)?), (Some(a),Some(b)) if a < b))
+    // A singleton driver opens its partner once, so reversing the
+    // product would pay for buffering without eliminating any rescans.
+    Ok(matches!((catalog.product_rows(left)?, catalog.product_rows(right)?),
+        (Some(a),Some(b)) if a > 1.0 && a < b))
 }
 
 /// Buffer the smaller scan for an unparameterized product, including

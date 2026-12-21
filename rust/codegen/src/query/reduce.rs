@@ -461,6 +461,7 @@ pub(super) fn prefer_left_build<C: PlanCatalog>(
     right: &LogicalPlan<'_>,
     kind: JoinKind,
     filters: &[Predicate],
+    conditions: &[Predicate],
 ) -> Result<bool, C::Error> {
     let LogicalPlan::Scan {
         table, lock: None, ..
@@ -532,6 +533,52 @@ pub(super) fn prefer_left_build<C: PlanCatalog>(
                     };
                 }
                 source = input;
+            }
+            if let LogicalPlan::Join {
+                left,
+                right,
+                kind: JoinKind::Inner,
+                conditions: on,
+                on_probes,
+                lock: None,
+            } = source
+            {
+                let (
+                    LogicalPlan::Scan { table: a, .. },
+                    LogicalPlan::Scan { table: b, .. },
+                    [test],
+                ) = (&**left, &**right, conditions)
+                else {
+                    return Ok(false);
+                };
+                if !on.is_empty() || !on_probes.is_empty() {
+                    return Ok(false);
+                }
+                let (Some(a), Some(b)) = (catalog.product_rows(a)?, catalog.product_rows(b)?)
+                else {
+                    return Ok(false);
+                };
+                let product = (a * b * scale).max(1.);
+                // When sizes are close, a unique build key avoids chains
+                // of duplicate matches from a projected cross product.
+                if outer < product {
+                    return Ok(true);
+                }
+                let Predicate::Compare {
+                    left: Expr::Column(query::ColumnRef::Column(x)),
+                    right: Expr::Column(query::ColumnRef::Column(y)),
+                    ..
+                } = test
+                else {
+                    return Ok(false);
+                };
+                let v = if x.relation.0 == 0 { x } else { y };
+                let Some(id) = v.catalog_id() else {
+                    return Ok(false);
+                };
+                return Ok(outer <= product * 2.
+                    && v.relation.0 == 0
+                    && catalog.grouping_key(table, &[id.0])?.is_some());
             }
             let LogicalPlan::Join {
                 left,

@@ -583,7 +583,7 @@ fn join_tree<C: PlanCatalog>(
     let filtered_build = match inputs.as_slice() {
         [(right,kind,conditions,probes)] if base==0 && parents.is_empty() && !first_row && !grouped
             && catalog.join_methods().hash && !conditions.is_empty() && probes.is_empty() =>
-            reduce::prefer_left_build(catalog,&node,right,*kind,filters)?,
+            reduce::prefer_left_build(catalog,&node,right,*kind,filters,conditions)?,
         _=>false,
     };
     let preserved_build = match inputs.as_slice() {

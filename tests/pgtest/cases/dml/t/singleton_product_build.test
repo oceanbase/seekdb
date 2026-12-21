@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TEMP TABLE singleton ();
+INSERT INTO singleton DEFAULT VALUES;
+ANALYZE singleton;
+CREATE TEMP TABLE items (k int PRIMARY KEY);
+CREATE TEMP TABLE links (i int, j int);
+INSERT INTO items VALUES (1),(2),(3);
+INSERT INTO links VALUES (1,2),(1,4),(2,1),(NULL,2);
+EXPLAIN (COSTS OFF) SELECT x.k, p.i FROM items x LEFT JOIN (SELECT l.i FROM singleton, links l LEFT JOIN items y ON l.j=y.k) p ON x.k=p.i;
+SELECT x.k, p.i FROM items x LEFT JOIN (SELECT l.i FROM singleton, links l LEFT JOIN items y ON l.j=y.k) p ON x.k=p.i ORDER BY 1,2;
+INSERT INTO singleton DEFAULT VALUES;
+SELECT x.k, p.i FROM items x LEFT JOIN (SELECT l.i FROM singleton, links l LEFT JOIN items y ON l.j=y.k) p ON x.k=p.i ORDER BY 1,2;
+DELETE FROM singleton;
+SELECT x.k, p.i FROM items x LEFT JOIN (SELECT l.i FROM singleton, links l LEFT JOIN items y ON l.j=y.k) p ON x.k=p.i ORDER BY 1,2;

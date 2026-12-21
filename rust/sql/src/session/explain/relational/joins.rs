@@ -310,7 +310,19 @@ impl Tree {
                             targets,
                         });
                     }
-                    return Self::capture(resolver, query, query.sources.root_id()?);
+                    let (first, rest) = query.sources.roots.split_first()?;
+                    let mut tree = Self::capture(resolver, query, *first)?;
+                    for &id in rest {
+                        tree = Self::Join {
+                            left: Box::new(tree),
+                            right: Box::new(Self::capture(resolver, query, id)?),
+                            on: Vec::new(),
+                            unqualified: None,
+                            equality: None,
+                            hash_clause: None,
+                        };
+                    }
+                    return Some(tree);
                 }
                 return Some(Self::Scan(Range::new(entry)?));
             }
