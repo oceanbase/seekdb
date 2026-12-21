@@ -1137,7 +1137,13 @@ fn checkpoint_before_create_commit_keeps_private_redo() {
     let payload = vec![7; 256 * 1024];
     let before = test_support::wal_position(&db);
     db.write(&tx, id, Mutation::put(b"k", &payload)).unwrap();
-    assert!(test_support::wal_position(&db).1 > before.1);
+    // Large writes can return at WAL admission. Require the spill to become
+    // checkpointable while the creating transaction is still uncommitted.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while test_support::wal_position(&db).1 <= before.1 {
+        assert!(Instant::now() < deadline, "private redo never reached the applied WAL prefix");
+        thread::sleep(Duration::from_millis(1));
+    }
     test_support::checkpoint_without_flush(&db);
     db.commit(&tx).unwrap();
     drop(db);
