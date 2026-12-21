@@ -205,6 +205,9 @@ pub trait PlanCatalog {
     }
     fn probe_partitions(&self, _: &Self::Table, _: &Self::Table)
         -> Result<Vec<(Self::Table, Self::Table, f32)>, Self::Error> { Ok(Vec::new()) }
+    /// Resolve a physical scan slot before a lateral projection.
+    fn stored_column(&self, _table: &Self::Table, _slot: usize)
+        -> Result<Option<u64>, Self::Error> { Ok(None) }
     /// Non-null distinct values and a point index of one selected leaf.
     fn leaf_key(&self, _table: &Self::Table, _column: u64)
         -> Result<(Option<f32>, Option<Self::Index>), Self::Error> { Ok((None, None)) }
@@ -3217,6 +3220,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 if slots.len() == 2 && parents.is_empty() {
                     single_row::discard_unit(&mut root, &spec.filter);
                 }
+            }
+            if methods.partitionwise && methods.nested_loop && target.is_none() && parents.is_empty() {
+                lateral_join::partitions::apply(catalog, &mut root, &slots)?;
             }
             if target.is_none() && catalog.join_methods().merge && catalog.sort_enabled() {
                 merge_group::ordered_sets(&mut root, &slots, &mut spec);

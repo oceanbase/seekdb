@@ -971,6 +971,11 @@ impl ReadCatalog for &Access<'_> {
         Ok(None)
     }
 
+    fn stored_column(&self, table: &BindingId, slot: usize) -> error::Result<Option<u64>> {
+        if table.is_virtual() { return Ok(None); }
+        Ok(self.resolve(table)?.codec().columns().get(slot).map(|column| column.id))
+    }
+
     fn leaf_key(&self, table: &BindingId, column: u64)
         -> error::Result<(Option<f32>, Option<Oid>)> {
         let binding = self.binding(table)?;

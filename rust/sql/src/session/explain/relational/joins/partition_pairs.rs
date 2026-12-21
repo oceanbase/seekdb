@@ -144,11 +144,7 @@ impl Labels {
             .iter()
             .chain(child)
             .map(|entry| match entry {
-                RangeTableEntry::Derived {
-                    query,
-                    lateral: false,
-                    ..
-                } => {
+                RangeTableEntry::Derived { query, .. } => {
                     let [source] = query.relations.as_slice() else {
                         return None;
                     };
@@ -280,6 +276,11 @@ fn subtree(
     if let Node::Join { condition, .. } = join {
         if matches!(condition.output, JoinOutput::Semi | JoinOutput::Anti) {
             return membership(access, ranges, number, join);
+        }
+    }
+    if let Some((outer, inner, c)) = singleton::nested(join) {
+        if c.lateral && c.predicates.is_empty() && c.output == JoinOutput::Matches {
+            return sample(access, ranges, number, outer, inner);
         }
     }
     if let Node::IndexNestedLoopJoin(j) = project(join) {
@@ -511,13 +512,7 @@ fn membership(
         return None;
     };
     let relation = access.resolve(table).ok()?;
-    // The correlation expression uses the complete outer row including
-    // tableoid, xmin, the optional ctid and temporary command IDs.
-    let tid = crate::rows::has_heap_locator(&relation);
-    let width = relation.codec().layout().len()
-        + 2
-        + usize::from(tid)
-        + 2 * usize::from(tid && relation.is_temporary());
+    let width = scan_width(&relation);
     let (l, r) = (x.min(y), x.max(y).checked_sub(width)?);
     let (left, probe) = leaf(access, a, number, outer, l)?;
     let (right, build) = leaf(access, b, number, &inner.root, r)?;
@@ -544,4 +539,85 @@ fn membership(
     child(&mut buffered, right);
     child(&mut lines, buffered);
     Some(lines)
+}
+
+fn sample(
+    access: &Access<'_>,
+    ranges: &[Range],
+    number: usize,
+    outer: &Node,
+    inner: &Node,
+) -> Option<Vec<String>> {
+    let [a, b] = ranges else { return None };
+    let Node::Filter { input, predicates } = project(inner) else {
+        return None;
+    };
+    let [test] = predicates.as_slice() else {
+        return None;
+    };
+    let Node::BindOuter { input } = input.as_ref() else {
+        return None;
+    };
+    let Node::Sample {
+        percent,
+        seed: Some(seed),
+        block,
+        input,
+        ..
+    } = input.as_ref()
+    else {
+        return None;
+    };
+    let Node::Scan { table, .. } = input.as_ref() else {
+        return None;
+    };
+    let Node::Scan { table: driver, .. } = outer else {
+        return None;
+    };
+    let relation = access.resolve(driver).ok()?;
+    let width = scan_width(&relation);
+    let field = |i| Some(leaf(access, a, number, outer, i)?.1);
+    let parameter = |e: &scalar::PhysicalExpr| {
+        let mut fields = Vec::new();
+        e.visit_inputs(&mut |slot| fields.push(slot.0));
+        let [i] = fields.as_slice() else { return None };
+        field(*i)
+    };
+    let method = if *block { "system" } else { "bernoulli" };
+    let range = Range {
+        schema: b.schema.clone(),
+        alias: format!("{}_{number}", b.alias),
+    };
+    let text = predicate(test, &|i| {
+        if i < width {
+            field(i)
+        } else {
+            ordered::input_name(access, input, i - width)
+        }
+    })?;
+    let scan = vec![
+        format!("Sample Scan on {}", range.relation(access, table, false)?),
+        format!(
+            "  Sampling: {method} ({}) REPEATABLE ({})",
+            parameter(percent)?,
+            parameter(seed)?
+        ),
+        format!("  Filter: {text}"),
+    ];
+    Some(scope::join(
+        "Nested Loop",
+        None,
+        leaf(access, a, number, outer, 0)?.0,
+        scan,
+    ))
+}
+
+fn scan_width(relation: &catalog::Relation) -> usize {
+    // The correlation expression uses the complete outer row including
+    // tableoid, xmin, the optional ctid and temporary command IDs.
+    let tid = crate::rows::has_heap_locator(relation);
+    relation.codec().layout().len()
+        + 2
+        + usize::from(tid)
+        + 2 * usize::from(tid && relation.is_temporary())
 }

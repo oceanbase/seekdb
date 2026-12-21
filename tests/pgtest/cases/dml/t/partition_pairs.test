@@ -46,6 +46,8 @@ select l.k,l.i from pl l where not exists (select 1 from pr r where l.k=r.v) ord
 select l.k,l.i from pl l where exists (select 1 from pr r where r.v=l.k) order by l.k,l.i;
 select count(*) from pl l where l.k not in (select r.j from pr r);
 select count(*) from pl l where l.k not in (select r.v from pr r);
+select l.k,r.v,r.j from pl l join lateral (select * from pr r tablesample system ((l.k % 2) * 100) repeatable (l.k)) r on l.k=r.v order by l.k,r.v,r.j;
+select l.k,r.v,r.j from pl l join lateral (select * from pr r tablesample system (100) repeatable (l.k)) r on l.k=r.v order by l.k,r.v,r.j;
 set enable_partitionwise_join = off;
 select l.k,l.i,r.v,r.j from pl l,pr r where l.k=r.v and l.i=0 order by l.k,r.v,r.j;
 set enable_partitionwise_join = on;
