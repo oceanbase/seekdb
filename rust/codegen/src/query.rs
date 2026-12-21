@@ -154,6 +154,9 @@ pub trait PlanCatalog {
     fn is_working_table(&self, _: &Self::Table) -> bool { false }
     fn join_methods(&self) -> JoinMethods { JoinMethods::default() }
     fn hashable_record(&self, _: sql_types::Oid) -> Result<bool, Self::Error> { Ok(false) }
+    fn strict_join_key(&self, _: &RelationRef<'_>, _: u64) -> Result<bool, Self::Error> {
+        Ok(false)
+    }
     fn grouping_key(&self, _: &RelationRef<'_>, _: &[u64]) -> Result<Option<Vec<u64>>, Self::Error> {
         Ok(None)
     }
@@ -175,6 +178,11 @@ pub trait PlanCatalog {
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
         -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
         self.distinct_index(table, keys, required)
+    }
+    /// Only for strict equality. A nullable unique index may omit NULLs.
+    fn strict_point_index(&self, table: &Self::Table, key: u64)
+        -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
+        self.covering_index(table, &[key], &[key])
     }
     fn probe_partitions(&self, _: &Self::Table, _: &Self::Table)
         -> Result<Vec<(Self::Table, Self::Table, f32)>, Self::Error> { Ok(Vec::new()) }

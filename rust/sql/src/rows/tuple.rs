@@ -44,11 +44,17 @@ fn fixed_char_bound(column: &Expr, value: &Expr) -> Option<(u64, ScalarValue)> {
     Some((var.catalog_id()?.0, bound))
 }
 
+pub(super) enum IndexUse {
+    Tuple,
+    Ordered,
+    StrictPoint,
+}
+
 /// Any permutation of all grouping columns gives adjacent equal rows.
 /// Keep the original projection slots so a requested final order can be
 /// applied after removing duplicates.
 pub(super) fn ordered_index(
-    access: &Access<'_>, table: &BindingId, keys: &[u64], required: &[u64], compact: bool,
+    access: &Access<'_>, table: &BindingId, keys: &[u64], required: &[u64], usage: IndexUse,
 ) -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
     if table.is_virtual() { return Ok(None); }
     let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
@@ -84,12 +90,14 @@ pub(super) fn ordered_index(
             });
         }
         if !enabled(variables::Key::EnableIndexonlyscan) { continue; }
-        if compact && target.encoding == row_store::IndexEncoding::Signed
+        if !matches!(usage, IndexUse::Tuple) && target.encoding == row_store::IndexEncoding::Signed
             && keys == [target.column] && !codec.has_virtual_columns()
             && required.iter().all(|id| *id == target.column || *id == codec.columns()[codec.primary_slot()].id)
         {
             // A nullable unique index omits NULL rows entirely.
-            if !target.unique || codec.columns().iter().any(|c| c.id == target.column && c.not_null_for_read) {
+            // Strict equality never needs a missing NULL entry.
+            if matches!(usage, IndexUse::StrictPoint) || !target.unique
+                || codec.columns().iter().any(|c| c.id == target.column && c.not_null_for_read) {
                 return Ok(Some(codegen::OrderedIndex {
                     storage: index.oid, positions: vec![0], fetch_heap: false,
                 }));

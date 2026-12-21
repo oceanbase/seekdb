@@ -872,7 +872,11 @@ impl ReadCatalog for &Access<'_> {
 
     fn covering_index(&self, table: &BindingId, keys: &[u64], required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
-        tuple::ordered_index(self, table, keys, required, true)
+        tuple::ordered_index(self, table, keys, required, tuple::IndexUse::Ordered)
+    }
+    fn strict_point_index(&self, table: &BindingId, key: u64)
+        -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
+        tuple::ordered_index(self, table, &[key], &[key], tuple::IndexUse::StrictPoint)
     }
     fn required_input(&self, table: &BindingId, slot: usize) -> error::Result<bool> {
         if table.is_virtual() { return Ok(false); }
@@ -1045,7 +1049,7 @@ impl ReadCatalog for &Access<'_> {
 
     fn distinct_index(&self, table: &BindingId, keys: &[u64], required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Oid>>> {
-        tuple::ordered_index(self, table, keys, required, false)
+        tuple::ordered_index(self, table, keys, required, tuple::IndexUse::Tuple)
     }
 
     fn parallel_aggregate_index(&self, table: &BindingId, slot: usize, scan: &mut codegen::ParallelScan)
@@ -1056,7 +1060,7 @@ impl ReadCatalog for &Access<'_> {
         let relation = self.resolve(table)?;
         let Some(column) = relation.codec().columns().get(slot) else { return Ok(None) };
         let keys = [column.id];
-        let Some(index) = tuple::ordered_index(self, table, &keys, &keys, true)? else { return Ok(None) };
+        let Some(index) = tuple::ordered_index(self, table, &keys, &keys, tuple::IndexUse::Ordered)? else { return Ok(None) };
         if index.fetch_heap || relation.index_target(index.storage)?.encoding != row_store::IndexEncoding::Signed {
             return Ok(None);
         }

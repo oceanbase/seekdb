@@ -157,6 +157,10 @@ pub(crate) trait ReadCatalog {
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
         self.distinct_index(table, keys, required)
     }
+    fn strict_point_index(&self, table: &Self::Table, key: u64)
+        -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
+        self.covering_index(table, &[key], &[key])
+    }
     fn required_input(&self, _table: &Self::Table, _slot: usize) -> error::Result<bool> {
         Ok(false)
     }
@@ -1205,6 +1209,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
             executor::plan::hashable_group_column(ty) && ty.oid().array_element().is_none()))
     }
 
+    fn strict_join_key(&self, source: &RelationRef<'_>, column: u64) -> error::Result<bool> {
+        Ok(self.resolver.strict_join_key(source.id, source.only, &[column])?)
+    }
+
     fn grouping_key(&self, source: &RelationRef<'_>, columns: &[u64]) -> error::Result<Option<Vec<u64>>> {
         Ok(self.resolver.grouping_key(source.id, source.only, columns)?)
     }
@@ -1255,6 +1263,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
         self.catalog.covering_index(table, keys, required)
+    }
+    fn strict_point_index(&self, table: &Self::Table, key: u64)
+        -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
+        self.catalog.strict_point_index(table, key)
     }
     fn required_input(&self, table: &Self::Table, slot: usize) -> error::Result<bool> {
         self.catalog.required_input(table, slot)

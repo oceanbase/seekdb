@@ -28,13 +28,23 @@ pub(super) fn cover_key<C: PlanCatalog>(
     columns: &[catalog_types::Column],
     slot: scalar::InputSlot,
 ) -> Result<bool, C::Error> {
-    use executor::plan::{Inner, PhysicalNode, PhysicalPlan};
+    use executor::plan::Inner;
     let Inner::Table(table) = &*source else { return Ok(false) };
     if !catalog.index_scans_enabled() { return Ok(false); }
     let key = *slots.get(slot.0).ok_or(super::Unsupported)?;
     let Some(index) = catalog.covering_index(table, &[key], &[key])?
         .filter(|p| !p.fetch_heap && p.positions == [0])
     else { return Ok(false) };
+    install_cover::<C>(source, slots, columns, index)
+}
+
+pub(super) fn install_cover<C: PlanCatalog>(
+    source: &mut executor::plan::Inner<C::Table, C::Index>,
+    slots: &[u64],
+    columns: &[catalog_types::Column],
+    index: super::OrderedIndex<C::Index>,
+) -> Result<bool, C::Error> {
+    use executor::plan::{Inner, PhysicalNode, PhysicalPlan};
     let columns = slots.iter().map(|id| {
         columns.iter().find(|c| c.id == *id).map(|c| c.column_type.clone()).ok_or(super::Unsupported)
     }).collect::<Result<_, _>>()?;
