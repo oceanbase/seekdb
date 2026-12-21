@@ -461,6 +461,25 @@ pub(crate) fn bind_outer_column(
         return Err(missing_from_entry(qualifier, scope, context));
     }
     let missing = missing.into();
+    if context.catalog_types && !qualified {
+        if let Some(name) = LookupError::missing(&missing) {
+            let mut matches = scope.tables.iter().filter(|t| t.columns.iter().any(|c|
+                t.requires_qualifier(c) && c.name == name));
+            if let Some(first) = matches.next() {
+                let mut report = crate::diagnostic::unknown_column(name);
+                let column = String::from_utf8_lossy(name);
+                if matches.next().is_some() {
+                    report.detail = Some(format!(r#"There are columns named "{column}", but they are in tables that cannot be referenced from this part of the query."#));
+                    report.hint = Some("Try using a table-qualified name.".into());
+                } else {
+                    let table = String::from_utf8_lossy(first.relation.visible_name());
+                    report.detail = Some(format!(r#"There is a column named "{column}" in table "{table}", but it cannot be referenced from this part of the query."#));
+                    report.hint = Some("To reference that column, you must use a table-qualified name.".into());
+                }
+                return Err(report.at_offset(path[0].span().start).into());
+            }
+        }
+    }
     if context.catalog_types && !context.view_definition && scope.query.is_some() && levels == 1 {
         if let Some(name) = LookupError::missing(&missing) {
             if let Some(hint) = crate::diagnostic::column_hint(name, scope.tables) {
@@ -583,7 +602,8 @@ fn bind_column_matching(
             .filter(|table| matches_qualifiers(qualifier, &table.relation, context))
             .flat_map(|table| {
                 table.columns.iter()
-                    .filter(move |column| names_equal(&column.name, name))
+                    .filter(move |column| names_equal(&column.name, name)
+                        && (!qualifier.is_empty() || !table.requires_qualifier(column)))
                     .take(if context.catalog_types && matches!(table.relation, crate::RangeTableEntry::Derived { .. }) {
                         2
                     } else { 1 })

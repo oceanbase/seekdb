@@ -1227,6 +1227,10 @@ impl<'sql> JoinInput<'sql> {
                     column.using_aliases.push(alias.to_vec());
                 }
             }
+            if context.catalog_types {
+                columns.retain(|c| !matches!(&c.value, ColumnRef::Column(v)
+                    if v.catalog_id().is_some_and(|id| (id.0 as i64)<0)));
+            }
             rows.rows[id.0] = Some(JoinRow {
                 columns,
                 full_keys,
@@ -1249,6 +1253,11 @@ impl<'sql> JoinInput<'sql> {
             };
             (conditions, Vec::new())
         };
+        if context.catalog_types {
+            for t in &mut scope[self.tables.clone()] {
+                t.joined = true;
+            }
+        }
         let nullable = match kind {
             JoinKind::Left => self.right_tables,
             JoinKind::Right => self.left_tables,

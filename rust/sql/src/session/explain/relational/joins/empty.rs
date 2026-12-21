@@ -93,7 +93,7 @@ impl Labels {
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
-        let conflict = q.filter.len() >= 2 && codegen::contradiction(&q.filter);
+        let conflict = codegen::contradiction(&q.filter);
         if !simple(q)
             || !conflict
                 && (q.relations.len() < 2 || !q.sources.roots.iter().any(|id| rejects(q, *id)))

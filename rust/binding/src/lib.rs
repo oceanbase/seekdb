@@ -978,7 +978,7 @@ impl<'sql> RangeTable<'sql> {
 
     fn register(&mut self, relation: RangeTableEntry<'sql>, columns: Vec<Column>) -> RelationIndex {
         let id = RelationIndex(self.0.len());
-        self.0.push(ScopedTable { id, relation, columns, qualified_only: false, null_extended: false });
+        self.0.push(ScopedTable { id, relation, columns, qualified_only: false, joined: false, null_extended: false });
         id
     }
 
@@ -1006,10 +1006,17 @@ struct ScopedTable<'sql> {
     relation: RangeTableEntry<'sql>,
     columns: Vec<Column>,
     qualified_only: bool,
+    // An explicit join exposes ordinary output fields, but its input
+    // system attributes remain accessible only by table qualification.
+    joined: bool,
     null_extended: bool,
 }
 
 impl ScopedTable<'_> {
+    fn requires_qualifier(&self, column: &Column) -> bool {
+        self.joined && matches!(self.relation, RangeTableEntry::Table(_)) && (column.id as i64) < 0
+    }
+
     fn column_ref(&self, column: &Column) -> Var {
         let mut column_type = column.column_type.clone();
         column_type.nullable |= self.null_extended;
