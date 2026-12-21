@@ -949,3 +949,35 @@ pub(super) fn impossible_branch(node: &LogicalPlan<'_>) -> bool {
     }
     empty(node) == Some(true)
 }
+
+/// The driver of a left-join subtree survives every match. A restriction
+/// referencing that driver alone may therefore run before any extension.
+pub(super) fn preserved_restriction(
+    mut node: &LogicalPlan<'_>,
+    on: &[Predicate],
+    relation: usize,
+) -> bool {
+    if on.is_empty()
+        || !on.iter().all(|p| {
+            super::product::local_filter(p) == Some(relation)
+                && access::prefix_filter(p, relation + 1)
+        })
+    {
+        return false;
+    }
+    while let LogicalPlan::Join {
+        left,
+        kind: JoinKind::Left,
+        conditions,
+        on_probes,
+        lock: None,
+        ..
+    } = node
+    {
+        if !on_probes.is_empty() || !conditions.iter().all(Predicate::is_immutable) {
+            return false;
+        }
+        node = left;
+    }
+    matches!(node, LogicalPlan::Scan{relation:i,lock:None,..} if i.0==relation)
+}

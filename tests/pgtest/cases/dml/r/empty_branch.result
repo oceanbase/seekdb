@@ -1,0 +1,33 @@
+QUERY PLAN
+Nested Loop Left Join
+  ->  Seq Scan on preserved_key a
+  ->  Materialize
+        ->  Nested Loop Left Join
+              Join Filter: (b.k = e.k)
+              ->  Nested Loop Left Join
+                    Join Filter: false
+                    ->  Seq Scan on preserved_key b
+                          Filter: (flag = 1)
+                    ->  Result
+                          Replaces: Join on c, d
+                          One-Time Filter: false
+              ->  Seq Scan on preserved_key e
+k	flag	k	flag	k	flag	k	flag	k	flag
+7	0	4	1	NULL	NULL	NULL	NULL	4	1
+7	0	4	1	NULL	NULL	NULL	NULL	4	2
+4	1	4	1	NULL	NULL	NULL	NULL	4	1
+4	1	4	1	NULL	NULL	NULL	NULL	4	2
+4	2	4	1	NULL	NULL	NULL	NULL	4	1
+4	2	4	1	NULL	NULL	NULL	NULL	4	2
+5	NULL	4	1	NULL	NULL	NULL	NULL	4	1
+5	NULL	4	1	NULL	NULL	NULL	NULL	4	2
+k	k	k	k	k
+4	NULL	NULL	NULL	NULL
+4	NULL	NULL	NULL	NULL
+5	NULL	NULL	NULL	NULL
+7	NULL	NULL	NULL	NULL
+k	k	k	k	k
+4	NULL	NULL	NULL	NULL
+4	NULL	NULL	NULL	NULL
+5	NULL	NULL	NULL	NULL
+7	NULL	NULL	NULL	NULL

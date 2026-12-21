@@ -962,7 +962,8 @@ fn join_tree<C: PlanCatalog>(
             let mut columns = Vec::new();
             let impossible = reduce::impossible_branch(&right);
             let mut right_filters = if kind == query::JoinKind::Left && parents.is_empty()
-                && on_probes.is_empty() && catalog.join_methods().hash && reduce::unused_extension(&right, &conditions) {
+                && on_probes.is_empty() && (catalog.join_methods().hash && reduce::unused_extension(&right, &conditions)
+                    || !lateral && reduce::preserved_restriction(&right, &conditions, relation.0)) {
                 std::mem::take(&mut conditions)
             } else { Vec::new() };
             let (root, child_slots, child_origins) = join_tree(
@@ -1285,6 +1286,14 @@ fn join_tree<C: PlanCatalog>(
                     }
                 }
             }
+        }
+        // With a filtered driver, a null-only extension adds no probes.
+        // A tiny next input can be scanned once per surviving row.
+        if base > 0 && small && methods.nested_loop && kind == query::JoinKind::Left
+            && matches!(method, Some(JoinMethod::Hash { .. })) && matches!(&root,
+                PhysicalNode::Join { outer, condition, .. } if condition.reuse == executor::plan::InnerReuse::Empty
+                    && matches!(outer.as_ref(), PhysicalNode::Filter { .. })) {
+            method = Some(JoinMethod::NestedLoop { probe: None });
         }
         let mut unmatched = None;
         if bitmap_anti {
@@ -1679,6 +1688,18 @@ fn join_tree<C: PlanCatalog>(
         {
             product::filter_buffer(&mut inner.source, width, predicates)
         } else { predicates };
+        if reuse == executor::plan::InnerReuse::Empty && joined_input {
+            if let Inner::Query(plan) = &mut inner.source {
+                // Keep the bound layout for null extension but discard both
+                // branches of a subtree that the loop cannot enter.
+                plan.root = PhysicalNode::Filter {
+                    input: Box::new(PhysicalNode::OneRow),
+                    predicates: vec![scalar::PhysicalExpr::constant(
+                        scalar::ScalarValue::boolean(false), sql_types::Oid::BOOL.sql_type(),
+                    )],
+                };
+            }
+        }
         let condition = executor::plan::JoinCondition {
             reuse,
             on_probes, predicates, output, left_nulls, lateral,

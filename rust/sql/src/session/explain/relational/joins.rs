@@ -279,6 +279,17 @@ impl Labels {
     }
 }
 
+fn restricted_driver(mut node: &Node, count: usize) -> bool {
+    while let Node::Join { outer, condition, .. } = node {
+        if condition.left_nulls.is_some() || !matches!(condition.output, JoinOutput::PreserveLeft { .. }) {
+            return false;
+        }
+        node = outer;
+    }
+    matches!(node, Node::Filter { predicates, input }
+        if predicates.len() == count && matches!(**input, Node::Scan { .. }))
+}
+
 fn project(mut n: &Node) -> &Node {
     while let Node::Projection { input, .. } = n {
         n = input;
@@ -776,10 +787,8 @@ impl Tree {
                         Node::Join { condition, .. } if condition.output == JoinOutput::Anti => {
                             right_filters = std::mem::take(&mut on);
                         }
-                        Node::Join { outer, condition: nested, .. }
-                            if matches!(nested.output, JoinOutput::PreserveLeft { .. })
-                            && matches!(&**outer, Node::Filter { predicates, input }
-                                if predicates.len() == on.len() && matches!(**input, Node::Scan { .. })) => {
+                        branch @ Node::Join { .. }
+                            if restricted_driver(branch, on.len()) => {
                             right_filters = unqualified.clone()?;
                             on.clear();
                         }
@@ -941,7 +950,7 @@ impl Tree {
                                 child(&mut mat, rhs);
                                 rhs = mat;
                             }
-                            InnerReuse::Scan => (),
+                            InnerReuse::Scan | InnerReuse::Empty => (),
                             _ => return None,
                         }
                         lines
