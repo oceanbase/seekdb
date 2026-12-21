@@ -174,3 +174,77 @@ pub(super) fn preserving_merge(
     }
     (!keys.is_empty()).then_some(JoinMethod::Merge { keys })
 }
+
+/// Replace a cross product with a constant, exactly-one-row input by a
+/// projection. Keep the literal slots below any null-extending parent.
+pub(super) fn append_constants<T, I>(
+    source: &executor::plan::Inner<T, I>,
+    width: usize,
+) -> Option<executor::plan::Projection> {
+    use executor::plan::{Inner, PhysicalNode, Projection, ProjectionItem};
+    let Inner::Query(plan) = source else {
+        return None;
+    };
+    let PhysicalNode::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = &plan.root
+    else {
+        return None;
+    };
+    if !matches!(input.as_ref(), PhysicalNode::OneRow)
+        || !items
+            .iter()
+            .all(|i| matches!(i, ProjectionItem::Constant(_)))
+    {
+        return None;
+    }
+    let items = (0..width)
+        .map(|i| ProjectionItem::Forward(scalar::InputSlot(i)))
+        .chain(items.iter().cloned())
+        .collect();
+    Some(Projection::Expressions {
+        items,
+        memo_slots: 0,
+    })
+}
+
+/// Materialized subtrees expose one row layout for all their relations.
+/// Resolve hash keys in the concatenated layout before making them local.
+pub(super) fn subtree_hash(
+    conditions: &[Predicate],
+    width: usize,
+    lower: &mut super::Lowering<'_>,
+) -> Option<executor::plan::JoinMethod> {
+    conditions.iter().find_map(|p| {
+        let Predicate::Compare {
+            left,
+            right,
+            operator,
+            ..
+        } = p
+        else {
+            return None;
+        };
+        if access::key_comparison(*operator) != Some(query::Comparison::Eq)
+            || !left.sql_type()?.is_signed_integer()
+            || !right.sql_type()?.is_signed_integer()
+            || !matches!((left, right), (Expr::Column(_), Expr::Column(_)))
+        {
+            return None;
+        }
+        let mut a = lower.expression(left).ok()?.input_slot()?;
+        let mut b = lower.expression(right).ok()?.input_slot()?;
+        if a.0 >= width {
+            std::mem::swap(&mut a, &mut b);
+        }
+        if a.0 >= width || b.0 < width {
+            return None;
+        }
+        b.0 -= width;
+        Some(executor::plan::JoinMethod::Hash {
+            outer: vec![a],
+            inner: b,
+        })
+    })
+}

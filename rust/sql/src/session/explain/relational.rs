@@ -141,6 +141,7 @@ impl Tree {
 mod functions;
 mod function_group;
 mod extrema;
+pub(super) mod joins;
 mod ordered;
 mod lateral_join;
 mod unique_pairs;

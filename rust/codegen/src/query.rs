@@ -751,6 +751,7 @@ fn join_tree<C: PlanCatalog>(
             }
         }
         let prefix = slots.len();
+        let joined_input = subtree.is_some();
         if let Some((child_slots, child_origins)) = subtree {
             slots.extend(child_slots);
             if !anti { origins.extend(child_origins); }
@@ -760,13 +761,28 @@ fn join_tree<C: PlanCatalog>(
         }
         let (ids, probes): (Vec<_>, Vec<_>) = on_probes.into_iter().unzip();
         let mut lowering = Lowering::correlated(parents, &slots).with_scalar_ids(ids);
-        let predicates = conditions.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
+        let predicates = conditions.iter().map(|p| lowering.predicate(p)).collect::<Result<Vec<_>, _>>()?;
         if let Some(width) = left_nulls.filter(|_| methods.merge && catalog.sort_enabled()
             && !first_row && parents.is_empty() && !lateral && probes.is_empty() && method.is_none())
         {
             method = reduce::preserving_merge(&conditions, width, &mut lowering);
         }
+        let width = slots[..prefix].iter().map(Vec::len).sum();
+        if joined_input && methods.hash && !first_row && !lateral && probes.is_empty()
+            && left_nulls.is_none() && method.is_none() && parents.is_empty()
+        {
+            method = reduce::subtree_hash(&conditions, width, &mut lowering);
+        }
         parameters.extend(lowering.parameter_types());
+        if kind == query::JoinKind::Inner && !lateral && probes.is_empty() {
+            if let Some(expressions) = reduce::append_constants(&inner.source, width) {
+                root = PhysicalNode::Projection { input: Box::new(root), expressions };
+                if !predicates.is_empty() {
+                    root = PhysicalNode::Filter { input: Box::new(root), predicates };
+                }
+                continue;
+            }
+        }
         let on_probes = if probes.is_empty() {
             Vec::new()
         } else {

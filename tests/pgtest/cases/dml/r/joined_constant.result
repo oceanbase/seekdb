@@ -1,0 +1,27 @@
+QUERY PLAN
+Sort
+  Sort Key: a.k, a.v
+  ->  Hash Left Join
+        Hash Cond: (a.v = b.v)
+        ->  Seq Scan on jc a
+        ->  Hash
+              ->  Seq Scan on jc b
+                    Filter: (k = 3)
+k	v	k	v	n
+3	10	3	10	3
+3	11	3	11	3
+4	10	3	10	3
+5	12	NULL	NULL	NULL
+8	NULL	NULL	NULL	NULL
+k	k	n	m
+3	4	4	5
+3	NULL	NULL	NULL
+4	4	4	5
+5	5	4	5
+8	NULL	NULL	NULL
+k	k	n
+3	NULL	NULL
+3	NULL	NULL
+4	NULL	NULL
+5	NULL	NULL
+8	NULL	NULL

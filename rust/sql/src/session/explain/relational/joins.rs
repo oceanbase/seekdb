@@ -1,0 +1,278 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Bind relation names before planning and match them to the actual join tree.
+use super::{
+    ordered, plan, Access, Expr, Inner, InnerReuse, Node, Query, Range, RangeTableEntry,
+    Source,
+};
+use executor::plan::{JoinMethod, JoinOutput, Projection, ProjectionItem};
+use query::{ColumnIdentity, ColumnRef, JoinKind, SourceId};
+
+pub(in super::super) struct Labels {
+    root: Tree,
+    targets: Vec<String>,
+}
+
+enum Tree {
+    Scan(Range),
+    Append {
+        input: Box<Tree>,
+        filters: Vec<String>,
+    },
+    Join {
+        left: Box<Tree>,
+        right: Box<Tree>,
+        on: Vec<String>,
+    },
+}
+
+impl Labels {
+    pub(in super::super) fn capture(
+        resolver: catalog::Resolver<'_, '_>,
+        q: &Query<'_>,
+    ) -> Option<Self> {
+        if !(2..=128).contains(&q.relations.len())
+            || !q.filter.is_empty()
+            || q.grouping.is_some()
+            || !q.subqueries.is_empty()
+        {
+            return None;
+        }
+        let targets = if q.order.is_empty() {
+            Vec::new()
+        } else {
+            q.projection
+                .iter()
+                .map(|p| resolver.plan_term(None, q, &p.expression, true).ok())
+                .collect::<Option<_>>()?
+        };
+        Some(Self {
+            root: Tree::capture(resolver, q, q.sources.root_id()?)?,
+            targets,
+        })
+    }
+
+    pub(in super::super) fn render(self, access: &Access<'_>, root: &Node) -> Option<Vec<String>> {
+        let mut node = project(root);
+        let mut lines = Vec::new();
+        if let Node::Sort {
+            input,
+            keys,
+            presorted: 0,
+            ..
+        } = node
+        {
+            lines.push("Sort".into());
+            lines.push(format!(
+                "  Sort Key: {}",
+                ordered::Labels::keys(&self.targets, keys)?
+            ));
+            node = project(input);
+        }
+        let rows = self.root.render(access, node)?;
+        if lines.is_empty() {
+            return Some(rows);
+        }
+        child(&mut lines, rows);
+        Some(lines)
+    }
+}
+
+fn project(mut n: &Node) -> &Node {
+    while let Node::Projection { input, .. } = n {
+        n = input;
+    }
+    n
+}
+
+fn child(lines: &mut Vec<String>, subtree: Vec<String>) {
+    for (i, line) in subtree.into_iter().enumerate() {
+        let prefix = if i == 0 { "  ->  " } else { "      " };
+        lines.push(format!("{prefix}{line}"));
+    }
+}
+
+impl Tree {
+    fn capture(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>, id: SourceId) -> Option<Self> {
+        let (left, right, kind, conditions) = match q.sources.get(id)? {
+            Source::Table(i) => return Some(Self::Scan(Range::new(q.relations.get(i.0)?)?)),
+            Source::Join {
+                left,
+                right,
+                kind,
+                conditions,
+                ..
+            } => (*left, *right, *kind, conditions),
+        };
+        let input = Box::new(Self::capture(resolver, q, left)?);
+        if let Source::Table(r) = q.sources.get(right)? {
+            if let RangeTableEntry::Derived {
+                query,
+                lateral: false,
+                ..
+            } = q.relations.get(r.0)?
+            {
+                if kind == JoinKind::Inner && query.relations.is_empty() && query.filter.is_empty()
+                {
+                    let filters = conditions
+                        .iter()
+                        .map(|p| {
+                            let mut p = p.clone();
+                            p.for_each_child_mut(|e| {
+                                if let Expr::Column(ColumnRef::Column(var)) = e {
+                                    if let ColumnIdentity::Output(i) = var.identity {
+                                        if var.relation == *r {
+                                            if let Some(t) = query.projection.get(i.0) {
+                                                *e = t.expression.clone();
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            resolver
+                                .plan_term(None, q, &Expr::Predicate(Box::new(p)), false)
+                                .ok()
+                        })
+                        .collect::<Option<_>>()?;
+                    return Some(Self::Append { input, filters });
+                }
+            }
+        }
+        let on = conditions
+            .iter()
+            .map(|p| {
+                resolver
+                    .plan_term(None, q, &Expr::Predicate(Box::new(p.clone())), true)
+                    .ok()
+            })
+            .collect::<Option<_>>()?;
+        Some(Self::Join {
+            left: input,
+            right: Box::new(Self::capture(resolver, q, right)?),
+            on,
+        })
+    }
+
+    fn render(self, access: &Access<'_>, n: &Node) -> Option<Vec<String>> {
+        match (self, n) {
+            (
+                Self::Scan(range),
+                Node::Scan {
+                    table,
+                    access:
+                        plan::ScanAccess::Table(plan::PrimaryScan::Serial(
+                            plan::PrimaryKeySelection::Full,
+                        )),
+                },
+            ) => Some(vec![range.scan(access, table, false)?]),
+            (
+                Self::Append { input, filters },
+                Node::Filter {
+                    input: projection,
+                    predicates,
+                },
+            ) if filters.len() == predicates.len() => {
+                let Node::Projection {
+                    input: base,
+                    expressions: Projection::Expressions { items, .. },
+                } = projection.as_ref()
+                else {
+                    return None;
+                };
+                if !items
+                    .iter()
+                    .any(|i| matches!(i, ProjectionItem::Constant(_)))
+                {
+                    return None;
+                }
+                let mut lines = input.render(access, base)?;
+                lines.insert(1, format!("  Filter: {}", conjunction(&filters)));
+                Some(lines)
+            }
+            (
+                Self::Join { left, right, on },
+                Node::Join {
+                    outer,
+                    inner,
+                    method,
+                    condition,
+                },
+            ) if !condition.lateral
+                && condition.on_probes.is_empty()
+                && on.len() == condition.predicates.len() =>
+            {
+                let lhs = left.render(access, outer)?;
+                let mut rhs = match (*right, inner) {
+                    (Self::Scan(range), Inner::Table(table)) => {
+                        vec![range.scan(access, table, false)?]
+                    }
+                    (tree, Inner::Query(plan)) => tree.render(access, &plan.root)?,
+                    _ => return None,
+                };
+                let suffix = match (condition.output, condition.left_nulls.is_some()) {
+                    (JoinOutput::Matches, false) => "",
+                    (JoinOutput::PreserveLeft { .. }, false) => " Left",
+                    (JoinOutput::Matches, true) => " Right",
+                    (JoinOutput::PreserveLeft { .. }, true) => " Full",
+                    _ => return None,
+                };
+                let mut lines = match method {
+                    JoinMethod::Hash { outer, .. } if outer.len() == 1 && on.len() == 1 => {
+                        let mut hash = vec!["Hash".into()];
+                        child(&mut hash, rhs);
+                        rhs = hash;
+                        vec![
+                            format!("Hash{suffix} Join"),
+                            format!("  Hash Cond: {}", on[0]),
+                        ]
+                    }
+                    JoinMethod::NestedLoop { probe: None } => {
+                        let mut lines = vec![if suffix.is_empty() {
+                            "Nested Loop".into()
+                        } else {
+                            format!("Nested Loop{suffix} Join")
+                        }];
+                        if !on.is_empty() && on != ["true"] {
+                            lines.push(format!("  Join Filter: {}", conjunction(&on)));
+                        }
+                        match condition.reuse {
+                            InnerReuse::Materialize => {
+                                let mut mat = vec!["Materialize".into()];
+                                child(&mut mat, rhs);
+                                rhs = mat;
+                            }
+                            InnerReuse::Scan => (),
+                            _ => return None,
+                        }
+                        lines
+                    }
+                    _ => return None,
+                };
+                child(&mut lines, lhs);
+                child(&mut lines, rhs);
+                Some(lines)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn conjunction(terms: &[String]) -> String {
+    if terms.len() == 1 {
+        terms[0].clone()
+    } else {
+        format!("({})", terms.join(" AND "))
+    }
+}
