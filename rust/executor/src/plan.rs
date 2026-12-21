@@ -769,6 +769,21 @@ pub enum PhysicalNode<T, I> {
 }
 
 impl<T, I> PhysicalNode<T, I> {
+    /// An outer tuple is fixed for the lifetime of the inner scan. Test
+    /// its nullable slots once, including values from null-extended rows.
+    pub fn outer_null_test(&self) -> Option<(InputSlot, bool)> {
+        use scalar::PhysicalExprKind::{IsNull, IsNotNull};
+        let Self::Filter { input, predicates } = self else { return None };
+        let Self::BindOuter { input } = input.as_ref() else { return None };
+        if !matches!(input.as_ref(), Self::Scan { .. }) { return None; }
+        let [test] = predicates.as_slice() else { return None };
+        match test.kind() {
+            IsNull(value) => Some((value.input_slot()?, false)),
+            IsNotNull(value) => Some((value.input_slot()?, true)),
+            _ => None,
+        }
+    }
+
     /// An Append arm can run directly on a worker snapshot if all of
     /// its outputs are unmodified slots of a full scan.
     pub fn forwarded_scan(&self) -> Option<(&T, Vec<usize>)> {

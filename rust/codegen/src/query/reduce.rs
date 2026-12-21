@@ -551,3 +551,16 @@ pub(super) fn prefer_left_build<C: PlanCatalog>(
         _ => Ok(false),
     }
 }
+
+/// A forwarded key remains hashable when the projection also supplies
+/// constants. Build from projected rows so null extension covers them too.
+pub(super) fn literal_projection<T, I>(node: &executor::plan::PhysicalNode<T, I>) -> bool {
+    use executor::plan::{PhysicalNode as Node, Projection, ProjectionItem};
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = node else { return false };
+    matches!(**input, Node::Scan { .. })
+        && items.iter().all(|item| matches!(item, ProjectionItem::Constant(_) | ProjectionItem::Forward(_)))
+        && items.iter().any(|item| matches!(item, ProjectionItem::Constant(_)))
+}

@@ -1,0 +1,21 @@
+QUERY PLAN
+Sort
+  Sort Key: (17), a.k
+  ->  Hash Left Join
+        Hash Cond: (a.k = b.k)
+        Filter: (9 = (SubPlan expr_1))
+        ->  Seq Scan on origin_keys a
+        ->  Hash
+              ->  Seq Scan on eligible_keys b
+        SubPlan expr_1
+          ->  Limit
+                ->  Result
+                      One-Time Filter: ((17) IS NOT NULL)
+                      ->  Seq Scan on origin_keys c
+k	tag
+3	17
+3	17
+5	17
+k	tag
+7	NULL
+NULL	NULL

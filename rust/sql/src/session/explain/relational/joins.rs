@@ -26,6 +26,7 @@ pub(in super::super) struct Labels {
 }
 
 mod points;
+pub(super) mod guard;
 
 enum Tree {
     Scan(Range),

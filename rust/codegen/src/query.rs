@@ -945,6 +945,14 @@ fn join_tree<C: PlanCatalog>(
         let (ids, probes): (Vec<_>, Vec<_>) = on_probes.into_iter().unzip();
         let mut lowering = Lowering::correlated(parents, &slots).with_scalar_ids(ids);
         let predicates = conditions.iter().map(|p| lowering.predicate(p)).collect::<Result<Vec<_>, _>>()?;
+        if kind == query::JoinKind::Left && methods.hash && !lateral && !first_row && !grouped
+            && method.is_none() && probes.is_empty() && parents.is_empty() && slots.len() == 2
+            && matches!(&inner.source, Inner::Query(p) if reduce::literal_projection(&p.root))
+        {
+            if let Some((probe, key)) = reduce::subtree_key(&conditions, slots[0].len(), &mut lowering) {
+                method = Some(JoinMethod::Hash { outer: vec![probe], inner: key });
+            }
+        }
         if kind == query::JoinKind::Full && !lateral && probes.is_empty() && method.is_none() {
             // Computed projections have no input ordering to exploit. Hash
             // the right keys instead of sorting both complete subqueries.
