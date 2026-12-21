@@ -995,3 +995,44 @@ fn freeze_with_an_apply_gap_keeps_earlier_redo_and_defers_only_uncovered_tablets
     let (_, mut rows) = engine.freeze_for_publication(later, 0).unwrap();
     assert_eq!(rows.next().unwrap().unwrap().version, FrozenRowVersion::Committed { version: last });
 }
+
+#[test]
+fn buffered_rows_share_the_effect_commit_application_boundary() {
+    let (_dir, wal) = new_wal();
+    let engine = Arc::new(recover(wal.clone()));
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let tablet = TabletId(70);
+    write(&engine, &tx, tablet, &[Mutation::put(b"key", b"value")]).unwrap();
+    engine.stage_storage_effect(&tx, StorageEffect {
+        kind: EffectKind::DdlSignal,
+        payload: &1u64.to_be_bytes(),
+    }).unwrap();
+    let before = wal.applied_tail().unwrap();
+    let CommitProgress::Install(receipt) = engine.commit_with_storage(&tx).unwrap() else {
+        panic!("expected an installation receipt");
+    };
+    assert_eq!(wal.applied_boundary().unwrap(), before);
+    assert_eq!(engine.transaction_outcome(&tx), Ok(Outcome::Active));
+    let version = receipt.publish().unwrap();
+    assert_eq!(wal.applied_tail().unwrap().prev_scn, version);
+    let view = engine.snapshot(None).unwrap();
+    assert_eq!(view.reader().read_batch(&view, tablet, &[b"key"]).unwrap(), [Some(b"value".to_vec())]);
+}
+
+#[test]
+fn large_effect_commit_can_still_follow_buffered_rows() {
+    let (_dir, engine) = new_engine();
+    let engine = Arc::new(engine);
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    write(&engine, &tx, TabletId(70), &[Mutation::put(b"k", b"v")]).unwrap();
+    let payload = vec![1u8; wal::MAX_APPEND_BATCH_BYTES];
+    engine.stage_storage_effect(&tx, StorageEffect {
+        kind: EffectKind::External(transaction::ExternalEffectId::new(8).unwrap()),
+        payload: &payload,
+    }).unwrap();
+    let CommitProgress::Install(receipt) = engine.commit_with_storage(&tx).unwrap() else {
+        panic!("expected an installation receipt");
+    };
+    assert_eq!(receipt.effects()[0].payload.as_ref(), payload);
+    receipt.publish().unwrap();
+}

@@ -5302,7 +5302,12 @@ impl Engine {
                 _ => unreachable!(),
             };
         };
-        self.flush_buffered_redo(tx.id)?;
+        // reserve_commit appends the buffered rows before the decision and pins
+        // their application until installation. A single large effect record
+        // can exceed the WAL batch limit even when legal on its own.
+        if payload.len() > wal::MAX_APPEND_BATCH_BYTES - log::RedoBuffer::BYTES {
+            self.flush_buffered_redo(tx.id)?;
+        }
         let apply = self.enqueue_commit(tx.id, payload)?;
         let (pending, state) = self.wait_for_commit(apply.decision.position().lsn)?;
         let effects = Arc::clone(state.transactions[&tx.id].workspace().effects.as_ref().unwrap());
