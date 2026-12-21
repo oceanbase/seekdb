@@ -1,0 +1,76 @@
+QUERY PLAN
+Nested Loop
+  Output: ((ROW(b.k, c.k)))
+  ->  Nested Loop Left Join
+        Output: (ROW(b.k, c.k))
+        ->  Seq Scan on pg_temp.t a
+              Output: a.k
+        ->  Materialize
+              Output: (ROW(b.k, c.k))
+              ->  Nested Loop
+                    Output: ROW(b.k, c.k)
+                    ->  Seq Scan on pg_temp.t b
+                          Output: b.k
+                    ->  Materialize
+                          Output: c.k
+                          ->  Seq Scan on pg_temp.t c
+                                Output: c.k
+  ->  Append
+        ->  Result
+              Output: (ROW(b.k, c.k))
+        ->  Result
+              Output: NULL::record
+QUERY PLAN
+Nested Loop
+  Output: ((ROW(b.k, c.k)))
+  ->  Nested Loop Left Join
+        Output: (ROW(b.k, c.k))
+        ->  Seq Scan on pg_temp.t a
+              Output: a.k
+        ->  Materialize
+              Output: (ROW(b.k, c.k))
+              ->  Nested Loop
+                    Output: ROW(b.k, c.k)
+                    ->  Seq Scan on pg_temp.t b
+                          Output: b.k
+                    ->  Materialize
+                          Output: c.k
+                          ->  Seq Scan on pg_temp.t c
+                                Output: c.k
+  ->  Append
+        ->  Result
+              Output: (ROW(b.k, c.k))
+        ->  Result
+              Output: NULL::record
+QUERY PLAN
+Nested Loop
+  Output: ((COALESCE((t.k + 2), b.n)))
+  ->  Nested Loop Left Join
+        Output: (COALESCE((t.k + 2), b.n))
+        ->  Seq Scan on pg_temp.t a
+              Output: a.k
+        ->  Materialize
+              Output: (COALESCE((t.k + 2), b.n))
+              ->  Hash Full Join
+                    Output: COALESCE((t.k + 2), b.n)
+                    Hash Cond: ((t.k + 2) = b.n)
+                    ->  Seq Scan on pg_temp.t
+                          Output: t.k
+                    ->  Hash
+                          Output: b.n
+                          ->  Seq Scan on pg_temp.t b
+                                Output: b.n
+  ->  Append
+        ->  Result
+              Output: (COALESCE((t.k + 2), b.n))
+        ->  Result
+              Output: '-1'::integer
+n	count
+-1	35
+1	5
+2	5
+3	5
+4	5
+5	5
+6	5
+7	5

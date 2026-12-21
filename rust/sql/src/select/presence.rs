@@ -22,6 +22,7 @@ use sql_types::{ColumnDesc, Oid};
 struct Witness {
     var: Var,
     used: bool,
+    project_row: bool,
 }
 type Scope = Vec<Option<Witness>>;
 
@@ -40,6 +41,12 @@ fn wrap(e: &mut Expr, scopes: &mut [Scope]) {
         else {
             return;
         };
+        // A join alias backed by direct columns can construct the entire
+        // record once, below null extension. A lateral reference can then
+        // share that slot across every arm without rebuilding the row.
+        if !witness.used && witness.project_row {
+            witness.var.column_type.sql_type = return_type.clone();
+        }
         witness.used = true;
         let value = ColumnRef::Column(witness.var.clone());
         let marker = if *levels == 0 {
@@ -50,6 +57,10 @@ fn wrap(e: &mut Expr, scopes: &mut [Scope]) {
                 value,
             }
         };
+        if witness.project_row {
+            *e = marker;
+            return;
+        }
         let ty = return_type.clone();
         let row = std::mem::replace(e, Expr::Null);
         *e = Expr::Call {
@@ -66,6 +77,10 @@ fn wrap(e: &mut Expr, scopes: &mut [Scope]) {
 
 fn block<T>(q: &mut Query<'_>, tables: &[ReadTable<T>], scopes: &mut Vec<Scope>) {
     let nullable = rewrite::nullable_inputs(q);
+    let has_lateral = q
+        .relations
+        .iter()
+        .any(|r| matches!(r, RangeTableEntry::Derived { lateral: true, .. }));
     let witnesses = q
         .relations
         .iter()
@@ -103,6 +118,9 @@ fn block<T>(q: &mut Query<'_>, tables: &[ReadTable<T>], scopes: &mut Vec<Scope>)
             };
             Some(Witness {
                 used: false,
+                project_row: has_lateral && matches!(entry, RangeTableEntry::Derived { joined:true, query, lateral:false, .. }
+                    if query.set.is_none() && !query.projection.is_empty()
+                    && query.projection.iter().all(|p|matches!(p.expression,Expr::Column(ColumnRef::Column(_))))),
                 var: Var {
                     relation: query::RelationIndex(i),
                     identity,
@@ -190,7 +208,36 @@ fn block<T>(q: &mut Query<'_>, tables: &[ReadTable<T>], scopes: &mut Vec<Scope>)
         let RangeTableEntry::Derived { query, .. } = entry else {
             continue;
         };
-        query.options.row_presence = witness.is_some_and(|w| w.used);
+        let Some(witness) = witness.filter(|w| w.used) else {
+            query.options.row_presence = false;
+            continue;
+        };
+        if !witness.project_row {
+            query.options.row_presence = true;
+            continue;
+        }
+        let ty = witness.var.column_type.sql_type;
+        let fields = query
+            .projection
+            .iter()
+            .map(|p| p.expression.clone())
+            .collect();
+        query.projection.push(query::TargetEntry {
+            sql_type: Some(ty.clone()),
+            expression: Expr::Call {
+                function: Function::Record,
+                nullable: false,
+                operands: fields,
+                return_type: ty,
+                sql: None,
+            },
+            source_name: Vec::new().into(),
+            display_name: Vec::new().into(),
+            original_name: None,
+            from_star: false,
+            explicit_alias: false,
+            parameter_template: None,
+        });
     }
 }
 

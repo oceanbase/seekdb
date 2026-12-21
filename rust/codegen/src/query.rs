@@ -1235,9 +1235,11 @@ fn join_tree<C: PlanCatalog>(
             // Computed projections have no input ordering to exploit. Hash
             // the right keys instead of sorting both complete subqueries.
             if methods.hash && !first_row && parents.is_empty() && slots.len() == 2
-                && matches!(&inner.source, Inner::Query(q)
-                    if coalesced::computed(&root) && coalesced::computed(&q.root)
-                    || full_keys::singleton(&root) && full_keys::singleton(&q.root))
+                && match &inner.source {
+                    Inner::Table(_) => coalesced::computed(&root),
+                    Inner::Query(q) => coalesced::computed(&root) && coalesced::computed(&q.root)
+                        || full_keys::singleton(&root) && full_keys::singleton(&q.root),
+                }
             {
                 if let Some(pair) = reduce::subtree_key(&conditions, slots[0].len(), &mut lowering) {
                     method = Some(JoinMethod::HashPairs {
@@ -1348,6 +1350,13 @@ fn join_tree<C: PlanCatalog>(
         let projected_join = preserve_left && matches!(&inner.source, Inner::Query(plan)
             if matches!(&plan.root, PhysicalNode::Projection { input, .. }
                 if matches!(input.as_ref(), PhysicalNode::Join { .. })));
+        // A projected join used as the independent inner relation is
+        // materialized once. Reuse its own cross input across the product.
+        if projected_join && !lateral && !first_row && rescan {
+            if let Inner::Query(plan) = &mut inner.source {
+                product::reuse_cross_input(&mut plan.root);
+            }
+        }
         let repeat_append = preserve_left && memoize::constant_append(&inner.source);
         let forwarded = if lateral && parents.is_empty() && prefix >= 2 && catalog.memoize_enabled()
             && method.is_none() && probe.is_none() && index_probe.is_none() && !empty {

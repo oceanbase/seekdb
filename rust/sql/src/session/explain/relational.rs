@@ -265,6 +265,7 @@ pub(super) enum Terms {
     Movable(joins::movable::Labels),
     Disjunction(joins::disjunction::Labels),
     ProjectedHash(joins::projected::Labels),
+    SharedAppend(joins::append::shared::Labels),
     JoinAliases(joins::aliases::Labels),
     NestedOuter(joins::nested::Labels),
     OuterValues(joins::singleton::OuterValues),
@@ -525,6 +526,9 @@ impl Terms {
             }
             if let Some(labels) = joins::nested::Labels::capture(resolver, q) {
                 return Some(Self::NestedOuter(labels));
+            }
+            if let Some(labels) = joins::append::shared::Labels::capture(resolver,q) {
+                return Some(Self::SharedAppend(labels));
             }
             if let Some(labels) = joins::aliases::Labels::capture(q) {
                 return Some(Self::JoinAliases(labels));
@@ -1025,6 +1029,7 @@ impl Terms {
             Self::Movable(labels) => return labels.render(access, node),
             Self::Disjunction(labels) => return labels.render(access, root),
             Self::ProjectedHash(labels) => return labels.render(access, node),
+            Self::SharedAppend(labels) => return labels.render(access, root),
             Self::JoinAliases(labels) => return labels.render(access, root),
             Self::NestedOuter(labels) => return labels.render(access, node),
             Self::EmptyJoin(labels) => return labels.render(node),

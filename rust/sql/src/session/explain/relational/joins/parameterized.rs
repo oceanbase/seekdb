@@ -29,6 +29,18 @@ pub(in crate::session::explain) struct Labels {
 
 pub(super) fn scan(range: &Range, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
     let id = base(node)?;
+    let fields = scan_fields(range, access, id)?;
+    Some(vec![
+        range.scan(access, id, true)?,
+        format!("  Output: {fields}"),
+    ])
+}
+
+pub(super) fn scan_fields(
+    range: &Range,
+    access: &Access<'_>,
+    id: &crate::rows::BindingId,
+) -> Option<String> {
     let binding = access.binding(id).ok()?;
     let fields = binding
         .table
@@ -44,10 +56,7 @@ pub(super) fn scan(range: &Range, access: &Access<'_>, node: &Node) -> Option<Ve
             ))
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(vec![
-        range.scan(access, id, true)?,
-        format!("  Output: {}", fields.join(", ")),
-    ])
+    Some(fields.join(", "))
 }
 
 pub(super) fn always_true(expr: &scalar::PhysicalExpr) -> bool {
