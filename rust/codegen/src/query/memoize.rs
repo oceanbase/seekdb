@@ -350,3 +350,28 @@ pub(super) fn reject_missing<T, I>(
     }
     None
 }
+
+/// A sampled scan may carry an additional rate parameter. If the
+/// equality key is already distinct, no pair of parameters can repeat.
+pub(super) fn sample_repeats<C: PlanCatalog>(
+    input: &LogicalPlan<'_>,
+    table: &RelationRef<'_>,
+    on: &[query::Predicate],
+    catalog: &C,
+) -> Result<bool, C::Error> {
+    if !matches!(input,LogicalPlan::Project{input,..} if matches!(**input,LogicalPlan::Sample{..}))
+    {
+        return Ok(false);
+    }
+    let [query::Predicate::Compare { left, right, .. }] = on else {
+        return Ok(false);
+    };
+    let key = [left, right].into_iter().find_map(|e| match e {
+        Expr::Column(ColumnRef::Column(v)) if v.relation.0 == 0 => v.catalog_id(),
+        _ => None,
+    });
+    let Some(column) = key else { return Ok(false) };
+    Ok(
+        matches!((catalog.estimated_rows(table)?,catalog.estimated_join_keys(table,column.0)?),(Some(rows),Some(n)) if n>0.0 && n<rows),
+    )
+}

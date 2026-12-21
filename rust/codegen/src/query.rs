@@ -162,6 +162,7 @@ pub trait PlanCatalog {
         Ok(None)
     }
     fn estimated_payload(&self, _: &RelationRef<'_>) -> Result<i64, Self::Error> { Ok(0) }
+    fn estimated_join_keys(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn estimated_groups(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn product_rows(&self, table: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> {
@@ -568,6 +569,12 @@ fn join_tree<C: PlanCatalog>(
             if base == 0 && parents.is_empty() && catalog.join_methods().hash && !first_row =>
                 correlated_semi::split(left, right, conditions, probes, filters, catalog)?,
         _ => None,
+    };
+    let sample_cache = match (&node, inputs.as_slice()) {
+        (LogicalPlan::Scan { table, .. }, [(LogicalPlan::Inline { lateral: true, input, .. }, query::JoinKind::Inner, on, _)])
+            if base == 0 && parents.is_empty() && catalog.memoize_enabled() && !first_row =>
+                memoize::sample_repeats(input, table, on, catalog)?,
+        _ => false,
     };
     let cache_key = match (&node, inputs.as_slice()) {
         (LogicalPlan::Scan { table, .. }, [(LogicalPlan::Inline { lateral: true, input, .. }, _, _, _)])
@@ -1407,6 +1414,9 @@ fn join_tree<C: PlanCatalog>(
         };
         if !parents.is_empty() {
             root = product::gate_parameter(root);
+        }
+        if binary && lateral && parents.is_empty() && kind == query::JoinKind::Inner {
+            lateral_join::sample(&mut root, &slots, sample_cache);
         }
         if binary && kind == query::JoinKind::Full && methods.hash && parents.is_empty() && !first_row
             && conditions.iter().all(query::Predicate::is_immutable)

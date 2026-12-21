@@ -58,13 +58,23 @@ impl Resolver<'_, '_> {
 
     /// Estimate groups for a simple column, including one group for NULLs.
     pub fn estimated_groups(self, relation: Oid, column: u64) -> Result<Option<f32>> {
+        self.estimate_distinct(relation, column, true)
+    }
+
+    /// A strict join never matches a NULL key. Use only the estimated
+    /// number of distinct non-null values when costing repeated lookups.
+    pub fn estimated_join_keys(self, relation: Oid, column: u64) -> Result<Option<f32>> {
+        self.estimate_distinct(relation, column, false)
+    }
+
+    fn estimate_distinct(self, relation: Oid, column: u64, count_null: bool) -> Result<Option<f32>> {
         let Some(attr) = self.reader.attributes(relation)?.into_iter()
             .find(|a| a._id as u64 == column && a.attisdropped == 0) else { return Ok(None) };
         let Some(stats) = self.reader.get::<Statistic>(attr._key)? else { return Ok(None) };
         let Some(rows) = self.estimated_rows(relation)? else { return Ok(None) };
         let distinct = stats.stadistinct.value();
         let groups = if distinct < 0.0 { -distinct * rows } else { distinct };
-        let null_group = if stats.stanullfrac.value() > 0.0 { 1.0 } else { 0.0 };
+        let null_group = if count_null && stats.stanullfrac.value() > 0.0 { 1.0 } else { 0.0 };
         Ok(Some((groups + null_group).min(rows).round()))
     }
 

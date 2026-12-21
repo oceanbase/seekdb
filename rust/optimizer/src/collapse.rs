@@ -197,7 +197,7 @@ fn pull_guard(q: &mut Query<'_>, limit: usize) -> Option<()> {
     if !super::simple_subquery(query)
         || query.options.distinct
         || !query.common_tables.is_empty()
-        || !matches!(query.relations.as_slice(), [Entry::Table(_)])
+        || !matches!(query.relations.as_slice(), [Entry::Table(t)] if t.sampling.is_none())
         || !matches!(query.sources.single_root(), Some(Source::Table(_)))
     {
         return None;

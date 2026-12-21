@@ -1,0 +1,29 @@
+QUERY PLAN
+Nested Loop
+  ->  Seq Scan on draws d
+  ->  Sample Scan on draws
+        Sampling: system (d.rate)
+        Filter: (d.k = k)
+k	rate	k	rate
+1	100	1	100
+3	100	3	100
+QUERY PLAN
+Nested Loop
+  ->  Seq Scan on controls c
+  ->  Memoize
+        Cache Key: c.k, c.rate
+        Cache Mode: binary
+        ->  Sample Scan on draws
+              Sampling: system (c.rate)
+              Filter: (c.k = k)
+k	rate	k	rate
+1	100	1	100
+2	100	2	0
+1	100	1	100
+k	rate	k	rate
+1	100	1	100
+2	100	2	0
+1	100	1	100
+k	rate	k	rate
+1	100	1	100
+3	100	3	100

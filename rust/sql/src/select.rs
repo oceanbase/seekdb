@@ -1223,6 +1223,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         Ok(self.resolver.estimated_payload(source.id)?)
     }
 
+    fn estimated_join_keys(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
+        Ok(self.resolver.estimated_join_keys(source.id, column)?)
+    }
+
     fn estimated_groups(&self, source: &RelationRef<'_>, column: u64) -> error::Result<Option<f32>> {
         Ok(self.resolver.estimated_groups(source.id, column)?)
     }

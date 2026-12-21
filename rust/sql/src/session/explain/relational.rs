@@ -282,6 +282,7 @@ pub(super) enum Terms {
     FixedExistsJoin(joins::fixed_exists::Labels),
     ProjectedKey(joins::projected_key::Labels),
     FilteredExtensionJoin(joins::filtered_extension::Labels),
+    SampledJoin(joins::sampled::Labels),
     ScopeJoin(joins::scope::Labels),
     MergeKeyJoin(joins::merge_key::Labels),
     RestrictedJoin(joins::restricted::Labels),
@@ -420,6 +421,9 @@ impl Terms {
             }
             if let Some(labels) = joins::filtered_extension::Labels::capture(resolver, q) {
                 return Some(Self::FilteredExtensionJoin(labels));
+            }
+            if let Some(labels) = joins::sampled::Labels::capture(resolver, q) {
+                return Some(Self::SampledJoin(labels));
             }
             if let Some(labels) = joins::scope::Labels::capture(resolver, q) {
                 return Some(Self::ScopeJoin(labels));
@@ -1028,6 +1032,7 @@ impl Terms {
             Self::FixedExistsJoin(labels) => return labels.render(access, node),
             Self::ProjectedKey(labels) => return labels.render(access,node),
             Self::FilteredExtensionJoin(labels) => return labels.render(access, node),
+            Self::SampledJoin(labels) => return labels.render(access, node),
             Self::ScopeJoin(labels) => return labels.render(access, node),
             Self::MergeKeyJoin(labels) => return labels.render(access, node),
             Self::RestrictedJoin(labels) => return labels.render(access, node),

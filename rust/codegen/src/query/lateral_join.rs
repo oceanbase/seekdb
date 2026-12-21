@@ -519,3 +519,92 @@ pub(super) fn function_filter<T, I>(
     filters.clear();
     Some(())
 }
+
+/// Push a strict key match through a forwarding projection, after the
+/// per-row sample. Reuse results only when both dependencies are known.
+pub(super) fn sample<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>], memoize: bool) -> Option<()> {
+    let [outer, _] = slots else { return None };
+    let Node::Join {
+        inner: Inner::Query(q),
+        method: JoinMethod::NestedLoop { probe: None },
+        condition,
+        ..
+    } = root
+    else {
+        return None;
+    };
+    if !condition.lateral
+        || !matches!(condition.reuse, InnerReuse::Scan)
+        || !matches!(condition.output, JoinOutput::Matches)
+    {
+        return None;
+    }
+    let width = outer.len();
+    let (key, _) = equality(condition, width)?;
+    let Node::Projection {
+        input,
+        expressions:
+            Projection::Expressions {
+                items,
+                memo_slots: 0,
+            },
+    } = &mut q.root
+    else {
+        return None;
+    };
+    if !items
+        .iter()
+        .all(|p| matches!(p,Item::Forward(s) if s.0>=width))
+    {
+        return None;
+    }
+    let Node::BindOuter { input: source } = &**input else {
+        return None;
+    };
+    let Node::Sample {
+        percent,
+        seed: None,
+        ..
+    } = &**source
+    else {
+        return None;
+    };
+    let arg = match percent.kind() {
+        Kind::Convert { input } | Kind::BinaryCast { input } => input,
+        Kind::Call {
+            arguments,
+            volatility: Volatility::Immutable,
+            ..
+        } if arguments.len() == 1 => &arguments[0],
+        _ => return None,
+    };
+    if !arg.result_type().is_signed_integer() {
+        return None;
+    }
+    let rate = arg.input_slot()?;
+    if rate.0 >= width {
+        return None;
+    }
+    let test = remap(condition.predicates.first()?, &|s| {
+        if s < width {
+            return Some(s);
+        }
+        let Item::Forward(local) = items.get(s - width)? else {
+            return None;
+        };
+        Some(local.0)
+    })?;
+    let child = std::mem::replace(&mut **input, Node::OneRow);
+    **input = Node::Filter {
+        input: Box::new(child),
+        predicates: vec![test],
+    };
+    condition.predicates.clear();
+    if memoize {
+        condition.reuse = InnerReuse::MemoizeBinary {
+            first: key,
+            second: (rate != key).then_some(rate),
+        };
+    }
+    Some(())
+}

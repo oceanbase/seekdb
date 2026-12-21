@@ -56,7 +56,9 @@ pub(super) fn pull_up(q: &mut Query<'_>) {
         || q.lock.is_some()
         || !q.subqueries.is_empty()
         || !q.common_tables.is_empty()
-        || !matches!(child.relations.as_slice(), [RangeTableEntry::Table(_)])
+        // The sampling expressions bind against the preceding row. An
+        // ordinary range scan has no such outer input after pull-up.
+        || !matches!(child.relations.as_slice(), [RangeTableEntry::Table(t)] if t.sampling.is_none())
         || child.options.distinct
         || !child.named_window_columns.is_empty()
         || child.lock.is_some()
