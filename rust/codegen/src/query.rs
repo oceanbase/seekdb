@@ -2398,6 +2398,10 @@ fn generate_input<'sql, C: PlanCatalog>(
                 node => (node, Vec::new()),
             };
             let mut parameters = Default::default();
+            let semi_build = if parents.is_empty() && !first_row && catalog.join_methods().hash
+                && probes.len() == 1 {
+                lateral_join::semi_filter::estimate(catalog, &outer)?
+            } else { None };
             let pair_probe = if parents.is_empty() {
                 unique_pairs::existence::choose(catalog, &outer, &filters, &probes, &spec)?
             } else { None };
@@ -2550,6 +2554,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             let mut plan = lower::project_with_probes(
                 spec, lower, root, limit, post_ids.into_iter().zip(post).collect(),
             )?;
+            if let Some(build_left) = semi_build.filter(|_| unlocked) {
+                lateral_join::semi_filter::apply(&mut plan.plan.root, &slots, build_left);
+            }
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }

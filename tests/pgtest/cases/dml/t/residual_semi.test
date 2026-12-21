@@ -1,0 +1,15 @@
+--disable_query_log
+create temp table semi_main(id int, k int, v int);
+insert into semi_main values (1,6,2),(2,7,3),(3,8,4),(4,null,5),(5,9,null),(6,10,12);
+create temp table semi_match(id int);
+insert into semi_match values (1),(1),(2),(3),(4),(5),(6);
+create temp table witnesses(k int, v int);
+insert into witnesses values (6,2),(6,null),(6,3),(6,4),(7,3),(8,null),(null,9),(9,0),(10,23);
+select a.id, b.v from semi_match a, semi_main b
+where exists(select * from witnesses c where b.k=c.k and b.v<>c.v)
+and a.id=b.id and a.id<6;
+select a.id,b.v from semi_match a join semi_main b on a.id=b.id
+where exists(select * from witnesses c where c.k=b.k and c.v>b.v) order by a.id;
+select a.id,b.v from semi_match a, semi_main b
+where (not exists(select 1 from witnesses c where b.k=c.k and b.v<>c.v) or a.id=6)
+and a.id=b.id order by a.id;

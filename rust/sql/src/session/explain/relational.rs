@@ -306,6 +306,7 @@ pub(super) enum Terms {
     ScalarGateJoin(joins::scalar_gate::Labels),
     IndexedBranchJoin(joins::indexed_branch::Labels),
     PairedJoin(joins::paired::Labels),
+    SemiFilterJoin(joins::semi_filter::Labels),
     ScopeJoin(joins::scope::Labels),
     MergeKeyJoin(joins::merge_key::Labels),
     RestrictedJoin(joins::restricted::Labels),
@@ -516,6 +517,9 @@ impl Terms {
             }
             if let Some(labels) = joins::paired::Labels::capture(resolver, q) {
                 return Some(Self::PairedJoin(labels));
+            }
+            if let Some(labels) = joins::semi_filter::Labels::capture(resolver, q) {
+                return Some(Self::SemiFilterJoin(labels));
             }
             if let Some(labels) = joins::scope::Labels::capture(resolver, q) {
                 return Some(Self::ScopeJoin(labels));
@@ -1211,6 +1215,7 @@ impl Terms {
             Self::ScalarGateJoin(labels) => return labels.render(access, node),
             Self::IndexedBranchJoin(labels) => return labels.render(access, node),
             Self::PairedJoin(labels) => return labels.render(access, node),
+            Self::SemiFilterJoin(labels) => return labels.render(access, node),
             Self::ScopeJoin(labels) => return labels.render(access, node),
             Self::MergeKeyJoin(labels) => return labels.render(access, node),
             Self::RestrictedJoin(labels) => return labels.render(access, node),
