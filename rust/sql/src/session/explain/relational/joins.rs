@@ -25,6 +25,8 @@ pub(in super::super) struct Labels {
     filters: Vec<String>,
 }
 
+mod points;
+
 enum Tree {
     Scan(Range),
     Derived(Box<Labels>),
@@ -151,6 +153,9 @@ impl Labels {
             }
             lines.push("Aggregate".into());
             node = project(input);
+        }
+        if let Some(lines) = points::render(access, &self.root, node) {
+            return Some(lines);
         }
         let mut filters = self.filters;
         let rows = self.root.render(access, node, &mut filters)?;

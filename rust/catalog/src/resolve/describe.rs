@@ -755,7 +755,7 @@ impl Resolver<'_, '_> {
         let mut best: Option<Vec<u64>> = None;
         'index: for index in self.reader.index_entries(table)? {
             let count = usize::try_from(index.indnkeyatts)?;
-            if count == 0 || count >= best.as_ref().map_or(available.len(), Vec::len)
+            if count == 0 || count > available.len() || best.as_ref().is_some_and(|key| count >= key.len())
                 || index.indisunique == 0 || index.indisvalid == 0 || index.indimmediate == 0
                 || index.indpred.is_some() || index.indexprs.is_some()
             {

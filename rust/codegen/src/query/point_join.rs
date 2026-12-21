@@ -1,0 +1,356 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Propagate a fixed integer along left joins of unique keys. A point
+//! bound is only a necessary condition on a nullable input. If its
+//! predecessor can be null-extended, keep the join equality as well.
+use super::{
+    access, input, outer_node, ColumnOrigin, LogicalPlan, PlanCatalog, ProjectionSpec, Unsupported,
+};
+use executor::plan::{
+    HeapFetch, IndexSearch, Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput,
+    PhysicalNode as Node, PhysicalPlan, ScanAccess, TupleSearch,
+};
+use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, RelationRef};
+use scalar::{InputSlot, PhysicalExpr, PhysicalExprKind, ScalarValue};
+use sql_types::{Oid, RowLayout, SqlType};
+use std::collections::BTreeMap;
+
+pub(super) struct Chain {
+    ids: Vec<u64>,
+    seed: usize,
+    value: i64,
+}
+
+fn key(expr: &Expr) -> Option<(usize, u64)> {
+    let Expr::Column(ColumnRef::Column(v)) = expr else {
+        return None;
+    };
+    if v.column_type.sql_type.builtin() != Some(Oid::INT4) {
+        return None;
+    }
+    Some((v.relation.0, v.catalog_id()?.0))
+}
+
+#[derive(Default)]
+struct Proof<'a, 'sql> {
+    scans: Vec<&'a RelationRef<'sql>>,
+    keys: BTreeMap<usize, u64>,
+    seed: Option<(usize, i64)>,
+}
+
+impl<'a, 'sql> Proof<'a, 'sql> {
+    fn bind(&mut self, expr: &Expr) -> Option<usize> {
+        let (i, id) = key(expr)?;
+        if *self.keys.entry(i).or_insert(id) != id {
+            return None;
+        }
+        Some(i)
+    }
+    fn constant(&mut self, p: &Predicate, side: usize) -> Option<()> {
+        let Predicate::Compare {
+            left,
+            right,
+            operator,
+            ..
+        } = p
+        else {
+            return None;
+        };
+        if self.seed.is_some() || access::key_comparison(*operator) != Some(Comparison::Eq) {
+            return None;
+        }
+        let (column, value) = match (left, right) {
+            (e, Expr::SignedInteger { value, .. }) | (Expr::SignedInteger { value, .. }, e) => {
+                (e, *value)
+            }
+            _ => return None,
+        };
+        if self.bind(column)? != side || i32::try_from(value).is_err() {
+            return None;
+        }
+        self.seed = Some((side, value));
+        Some(())
+    }
+    // In-order traversal is valid for strict, adjacent equalities. A
+    // missing predecessor cannot match any later point, even if present.
+    fn visit(&mut self, node: &'a LogicalPlan<'sql>) -> Option<()> {
+        match node {
+            LogicalPlan::Scan {
+                table,
+                relation,
+                lock: None,
+            } if relation.0 == self.scans.len()
+                && table.sampling.is_none()
+                && table.index_hints.is_none() =>
+            {
+                self.scans.push(table)
+            }
+            LogicalPlan::Join {
+                left,
+                right,
+                kind: JoinKind::Left,
+                conditions,
+                on_probes,
+                lock: None,
+            } if on_probes.is_empty() => {
+                self.visit(left)?;
+                let next = self.scans.len();
+                let mut linked = false;
+                for p in conditions {
+                    let Predicate::Compare {
+                        left,
+                        right,
+                        operator,
+                        ..
+                    } = p
+                    else {
+                        return None;
+                    };
+                    if access::key_comparison(*operator) != Some(Comparison::Eq) {
+                        return None;
+                    }
+                    if next == 1 && (key(left).is_none() || key(right).is_none()) {
+                        self.constant(p, 1)?;
+                        continue;
+                    }
+                    let a = self.bind(left)?;
+                    let b = self.bind(right)?;
+                    if linked || a.min(b) != next - 1 || a.max(b) != next {
+                        return None;
+                    }
+                    linked = true;
+                }
+                if !linked {
+                    return None;
+                }
+                self.visit(right)?;
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
+fn proof<'a, 'sql>(
+    plan: &'a LogicalPlan<'sql>,
+    spec: &ProjectionSpec<'_>,
+) -> Option<Proof<'a, 'sql>> {
+    if !spec.order.is_empty()
+        || !spec.group_keys.is_empty()
+        || !spec.having.is_empty()
+        || !spec.group_sets.is_empty()
+        || spec.distinct
+        || spec.filter.len() > 1
+    {
+        return None;
+    }
+    let mut proof = Proof::default();
+    proof.visit(plan)?;
+    if let [p] = spec.filter.as_slice() {
+        proof.constant(p, 0)?;
+    }
+    if proof.scans.len() < 2 || proof.scans.len() != proof.keys.len() || proof.seed.is_none() {
+        return None;
+    }
+    for item in &spec.projection {
+        proof.bind(&item.expression)?;
+    }
+    Some(proof)
+}
+
+fn comparison(
+    left: InputSlot,
+    right: std::sync::Arc<PhysicalExpr>,
+) -> Result<std::sync::Arc<PhysicalExpr>, Unsupported> {
+    PhysicalExpr::try_new(
+        PhysicalExprKind::NativeCompare(
+            Comparison::Eq,
+            None,
+            PhysicalExpr::input(left, Oid::INT4.sql_type()),
+            right,
+        ),
+        Oid::BOOL.sql_type(),
+    )
+    .map_err(|_| Unsupported)
+}
+
+impl Chain {
+    pub(super) fn choose<C: PlanCatalog>(
+        catalog: &C,
+        plan: &LogicalPlan<'_>,
+        spec: &ProjectionSpec<'_>,
+    ) -> Result<Option<Self>, C::Error> {
+        if !catalog.index_scans_enabled() || !catalog.join_methods().nested_loop {
+            return Ok(None);
+        }
+        let Some(proof) = proof(plan, spec) else {
+            return Ok(None);
+        };
+        let (seed, value) = proof.seed.ok_or(Unsupported)?;
+        if seed == 1 && !catalog.join_methods().hash {
+            return Ok(None);
+        }
+        let ids: Vec<_> = proof.keys.into_values().collect();
+        for (table, id) in proof.scans.into_iter().zip(&ids).skip(seed) {
+            if catalog.grouping_key(table, &[*id])?.is_none() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(Self { ids, seed, value }))
+    }
+
+    pub(super) fn build<C: PlanCatalog>(
+        self,
+        plan: LogicalPlan<'_>,
+        spec: &mut ProjectionSpec<'_>,
+        catalog: &mut C,
+        parameters: &mut BTreeMap<usize, SqlType>,
+    ) -> Result<(Node<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
+        let mut pending = vec![plan];
+        let mut slots = Vec::new();
+        let mut origins = Vec::new();
+        let mut prefix = None;
+        let mut chain = None;
+        let mut columns = Vec::new();
+        let mut previous = InputSlot(0);
+        let mut first = InputSlot(0);
+        while let Some(node) = pending.pop() {
+            if let LogicalPlan::Join { left, right, .. } = node {
+                pending.push(*right);
+                pending.push(*left);
+                continue;
+            }
+            let i = slots.len();
+            let scan = input(node, &[], &slots, &[], catalog, parameters)?;
+            let id = self.ids[i];
+            let key = InputSlot(
+                scan.slots
+                    .iter()
+                    .position(|n| *n == id)
+                    .ok_or(Unsupported)?,
+            );
+            let width = columns.len();
+            if i >= self.seed {
+                scan.append_columns(&mut columns)?;
+            }
+            slots.push(scan.slots);
+            origins.push(scan.origin);
+            if i < self.seed {
+                prefix = Some((outer_node(scan.source), key));
+                continue;
+            }
+            let Inner::Table(table) = scan.source else {
+                return Err(Unsupported.into());
+            };
+            let bound = ScalarValue::bigint(self.value);
+            let root = if let Some(index) = catalog
+                .covering_index(&table, &[id], &[id])?
+                .filter(|p| !p.fetch_heap && p.positions == [0])
+            {
+                Node::Scan {
+                    table,
+                    access: ScanAccess::Secondary {
+                        index: index.storage,
+                        key: IndexSearch::Tuple(TupleSearch {
+                            bound: vec![bound],
+                            comparison: Comparison::Eq,
+                            bitmap: false,
+                            heap: Some(HeapFetch::Member {
+                                position: 0,
+                                covered: true,
+                            }),
+                        }),
+                    },
+                }
+            } else {
+                Node::Filter {
+                    input: Box::new(outer_node(Inner::Table(table))),
+                    predicates: vec![comparison(
+                        key,
+                        PhysicalExpr::constant(bound, Oid::INT4.sql_type()),
+                    )?],
+                }
+            };
+            let current = InputSlot(width + key.0);
+            chain = Some(if let Some(outer) = chain {
+                let layout = RowLayout::new(columns[width..].to_vec());
+                for col in &mut columns[width..] {
+                    col.nullable = true;
+                }
+                let predicates = if i == 1 {
+                    Vec::new()
+                } else {
+                    vec![comparison(
+                        previous,
+                        PhysicalExpr::input(current, Oid::INT4.sql_type()),
+                    )?]
+                };
+                Node::Join {
+                    outer: Box::new(outer),
+                    inner: Inner::Query(Box::new(PhysicalPlan {
+                        root,
+                        output: layout,
+                    })),
+                    method: JoinMethod::NestedLoop { probe: None },
+                    condition: JoinCondition {
+                        predicates,
+                        output: JoinOutput::PreserveLeft {
+                            null_width: columns.len() - width,
+                        },
+                        reuse: InnerReuse::Scan,
+                        on_probes: vec![],
+                        lateral: false,
+                        left_nulls: None,
+                        parent_width: 0,
+                    },
+                }
+            } else {
+                first = key;
+                root
+            });
+            previous = current;
+        }
+        let mut root = chain.ok_or(Unsupported)?;
+        if let Some((outer, key)) = prefix {
+            let rhs = InputSlot(slots[0].len() + first.0);
+            let width = columns.len();
+            root = Node::Join {
+                outer: Box::new(outer),
+                inner: Inner::Query(Box::new(PhysicalPlan {
+                    root,
+                    output: RowLayout::new(columns),
+                })),
+                method: JoinMethod::Hash {
+                    outer: vec![key],
+                    inner: first,
+                },
+                condition: JoinCondition {
+                    predicates: vec![comparison(
+                        key,
+                        PhysicalExpr::input(rhs, Oid::INT4.sql_type()),
+                    )?],
+                    output: JoinOutput::PreserveLeft { null_width: width },
+                    reuse: InnerReuse::Scan,
+                    on_probes: vec![],
+                    lateral: false,
+                    left_nulls: None,
+                    parent_width: 0,
+                },
+            };
+        }
+        spec.filter.clear();
+        Ok((root, slots, origins))
+    }
+}
