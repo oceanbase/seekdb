@@ -1,5 +1,7 @@
 fall_quoted	fall_stored	fall_agg	fall_sub	fall_from
 15	15	7	73	737
+fall_pinned
+73
 fall_quoted	fall_stored
 9	9
 fall_sub	fall_from

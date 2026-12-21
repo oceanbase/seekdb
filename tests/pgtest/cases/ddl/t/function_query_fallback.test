@@ -8,10 +8,14 @@ CREATE FUNCTION fall_stored(int) RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT fa
 --delimiter ;
 CREATE FUNCTION fall_agg(int) RETURNS int LANGUAGE SQL AS $$SELECT max($1)$$;
 CREATE FUNCTION fall_sub(x int) RETURNS int LANGUAGE SQL AS $$SELECT (SELECT $1*10+x FROM fall_src)$$;
+--delimiter //
+CREATE FUNCTION fall_pinned(x int) RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT (SELECT $1*10+x FROM fall_src); END//
+--delimiter ;
 CREATE FUNCTION fall_from(x int) RETURNS int LANGUAGE SQL AS $$SELECT $1*100+x*10+fall_from.x FROM fall_src$$;
 --kill
 --start
 SELECT fall_quoted(7),fall_stored(7),fall_agg(7),fall_sub(7),fall_from(7);
+SELECT fall_pinned(7);
 CREATE OR REPLACE FUNCTION fall_add(int) RETURNS int LANGUAGE SQL AS $$SELECT $1+5$$;
 SELECT fall_quoted(2),fall_stored(2);
 --error 42P02
@@ -28,6 +32,9 @@ CREATE FUNCTION fail_set(int) RETURNS SETOF int LANGUAGE SQL AS $$ SELECT $1 + $
 CREATE VIEW fail_external AS SELECT $1::int AS n;
 --error 2BP01
 DROP FUNCTION fall_add(int);
+--error 2BP01
+DROP TABLE fall_src;
+DROP FUNCTION fall_pinned(int);
 DROP TABLE fall_src;
 CREATE TABLE fall_src(x int);
 INSERT INTO fall_src VALUES(9);
