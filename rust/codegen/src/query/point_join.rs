@@ -482,9 +482,13 @@ pub(super) enum Access {
     Derived(super::derived_probe::Request),
     Lookup,
     Driver(u64),
+    NestedKey { column: u64, value: i64 },
 }
 
 pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Access> {
+    if let Some(key) = nested_key(spec, node) {
+        return Some(key);
+    }
     if filtered_key(spec, node) {
         return Some(Access::Lookup);
     }
@@ -828,4 +832,153 @@ fn filtered_key(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> bool {
             .any(|p| p.any_child(|e| matches!(e, Expr::Case(_) | Expr::Coalesce { .. })))
         && spec.filter.iter().all(|p| !p.any_child(|e| !safe(e, key)))
         && spec.projection.iter().all(|p| safe(&p.expression, key))
+}
+
+// A LEFT (B LEFT C) ON B.k = constant may restrict the preserved
+// input B, but must retain every matching C and the lower ON predicate.
+fn nested_key(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Access> {
+    let LogicalPlan::Join {
+        left,
+        right,
+        kind: JoinKind::Left,
+        conditions,
+        on_probes,
+        lock: None,
+    } = node
+    else {
+        return None;
+    };
+    let LogicalPlan::Join {
+        left: b,
+        right: c,
+        kind: JoinKind::Left,
+        conditions: child,
+        on_probes: probes,
+        lock: None,
+    } = &**right
+    else {
+        return None;
+    };
+    let (
+        LogicalPlan::Scan { lock: None, .. },
+        LogicalPlan::Scan {
+            lock: None,
+            relation,
+            ..
+        },
+        LogicalPlan::Scan { lock: None, .. },
+        [test],
+    ) = (&**left, &**b, &**c, conditions.as_slice())
+    else {
+        return None;
+    };
+    if !on_probes.is_empty()
+        || !probes.is_empty()
+        || !test.is_immutable()
+        || !child.iter().all(Predicate::is_immutable)
+        || !spec.filter.is_empty()
+        || !spec.order.is_empty()
+        || !spec.group_keys.is_empty()
+        || !spec.group_sets.is_empty()
+        || !spec.having.is_empty()
+        || spec.lock.is_some()
+    {
+        return None;
+    }
+    let mut proof = Proof::default();
+    proof.constant(test, relation.0)?;
+    let column = proof.keys[&relation.0];
+    // Only use a covering path if all consumers can be supplied from
+    // the key. Reject opaque references such as whole-row arguments.
+    fn covered(e: &Expr, side: usize, id: u64) -> bool {
+        match e {
+            Expr::Column(ColumnRef::Column(v)) => {
+                v.relation.0 != side || v.catalog_id().is_some_and(|c| c.0 == id)
+            }
+            Expr::Column(_) | Expr::OuterColumn { .. } | Expr::Subquery { .. } => false,
+            _ => !e.any_child(|c| !covered(c, side, id)),
+        }
+    }
+    if !spec
+        .projection
+        .iter()
+        .all(|p| covered(&p.expression, relation.0, column))
+        || !child.iter().all(|p| {
+            let mut ok = true;
+            p.for_each_child(|e| ok &= covered(e, relation.0, column));
+            ok
+        })
+    {
+        return None;
+    }
+    Some(Access::NestedKey {
+        column,
+        value: proof.seed?.1,
+    })
+}
+
+pub(super) fn restrict_nested<C: PlanCatalog>(
+    catalog: &C,
+    root: &mut Node<C::Table, C::Index>,
+    column: u64,
+    value: i64,
+) -> Result<(), C::Error> {
+    let Node::Join {
+        inner: Inner::Query(plan),
+        method: JoinMethod::NestedLoop { probe: None },
+        condition,
+        ..
+    } = root
+    else {
+        return Ok(());
+    };
+    if condition.predicates.len() != 1
+        || condition.lateral
+        || condition.left_nulls.is_some()
+        || !matches!(condition.output, JoinOutput::PreserveLeft { .. })
+    {
+        return Ok(());
+    }
+    let Node::Join {
+        outer,
+        condition: child,
+        ..
+    } = &mut plan.root
+    else {
+        return Ok(());
+    };
+    if !matches!(child.output, JoinOutput::PreserveLeft { .. }) || child.left_nulls.is_some() {
+        return Ok(());
+    }
+    let Node::Scan { table, access } = &mut **outer else {
+        return Ok(());
+    };
+    if !matches!(
+        access,
+        ScanAccess::Table(executor::plan::PrimaryScan::Serial(
+            executor::plan::PrimaryKeySelection::Full
+        ))
+    ) {
+        return Ok(());
+    }
+    let Some(path) = catalog
+        .covering_index(table, &[column], &[column])?
+        .filter(|p| !p.fetch_heap && p.positions == [0])
+    else {
+        return Ok(());
+    };
+    *access = ScanAccess::Secondary {
+        index: path.storage,
+        key: IndexSearch::Tuple(TupleSearch {
+            heap: Some(HeapFetch::Member {
+                position: 0,
+                covered: true,
+            }),
+            bound: vec![ScalarValue::bigint(value)],
+            comparison: Comparison::Eq,
+            bitmap: false,
+        }),
+    };
+    condition.predicates.clear();
+    Ok(())
 }

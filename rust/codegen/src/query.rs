@@ -1312,6 +1312,11 @@ fn join_tree<C: PlanCatalog>(
         if let Some(request) = derived.filter(|_| binary) {
             request.apply(catalog, &mut root, &slots[0])?;
         }
+        if let Some(point_join::Access::NestedKey { column, value }) =
+            access_path.filter(|_| binary && parents.is_empty() && catalog.index_scans_enabled())
+        {
+            point_join::restrict_nested(catalog, &mut root, column, value)?;
+        }
         if let Some(request) = single.filter(|_| binary) {
             request.apply(catalog, &mut root, std::mem::take(&mut projected), filters)?;
         }

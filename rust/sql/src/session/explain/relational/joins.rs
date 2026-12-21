@@ -581,7 +581,8 @@ impl Tree {
             }
             (
                 Self::Scan(range), node @ Node::Scan { .. },
-            ) => Some(vec![range.path(access, node, false)?]),
+            ) => points::bound(access, &range, node)
+                .or_else(|| Some(vec![range.path(access, node, false)?])),
             (
                 Self::Append { input, filters },
                 Node::Filter {
@@ -627,11 +628,19 @@ impl Tree {
                 let mut right_filters = Vec::new();
                 if on.len() != condition.predicates.len() {
                     let Inner::Query(plan) = inner else { return None };
-                    if !condition.predicates.is_empty()
-                        || !matches!(project(&plan.root), Node::Join { condition, .. } if condition.output == JoinOutput::Anti) {
+                    if !condition.predicates.is_empty() {
                         return None;
                     }
-                    right_filters = std::mem::take(&mut on);
+                    match project(&plan.root) {
+                        Node::Join { condition, .. } if condition.output == JoinOutput::Anti => {
+                            right_filters = std::mem::take(&mut on);
+                        }
+                        Node::Join { outer, .. } if on.len() == 1 && matches!(&**outer,
+                            Node::Scan { access: executor::plan::ScanAccess::Secondary {
+                                key: executor::plan::IndexSearch::Tuple(search), ..
+                            }, .. } if search.bound.len() == 1) => on.clear(),
+                        _ => return None,
+                    }
                 }
                 if condition.output == JoinOutput::Anti {
                     filters.clear();

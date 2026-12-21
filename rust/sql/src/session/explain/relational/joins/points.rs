@@ -83,6 +83,10 @@ fn scan(access: &Access<'_>, range: &Range, node: &Node) -> Option<Path> {
     })
 }
 
+pub(super) fn bound(access: &Access<'_>, range: &Range, node: &Node) -> Option<Vec<String>> {
+    Some(scan(access, range, node)?.lines)
+}
+
 fn chain(
     access: &Access<'_>,
     ranges: &mut std::slice::Iter<'_, &Range>,
