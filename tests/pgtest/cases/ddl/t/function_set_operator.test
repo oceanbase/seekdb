@@ -1,0 +1,32 @@
+--disable_query_log
+CREATE TABLE bids(k int, price numeric, units bigint);
+INSERT INTO bids VALUES (2,1.1,2),(9,1.2,4999999999),(7,1.2,4999999999),(10,2.4,8),(4,NULL,NULL);
+CREATE FUNCTION common_bids() RETURNS SETOF int LANGUAGE sql AS $$SELECT price FROM bids INTERSECT SELECT price FROM bids WHERE k<>9 ORDER BY 1 NULLS LAST$$;
+SELECT * FROM common_bids();
+--delimiter //
+CREATE FUNCTION missing_bids() RETURNS TABLE(n int) LANGUAGE sql BEGIN ATOMIC SELECT price FROM bids EXCEPT SELECT price FROM bids WHERE k IN (2,4) ORDER BY 1; END//
+--delimiter ;
+SELECT * FROM missing_bids();
+CREATE FUNCTION separate() RETURNS SETOF int LANGUAGE sql AS $$SELECT 1.1::numeric INTERSECT SELECT 1.2::numeric$$;
+SELECT count(*) AS n FROM separate();
+CREATE FUNCTION excluded() RETURNS SETOF int LANGUAGE sql AS $$SELECT 1.1::numeric EXCEPT SELECT 1.2::numeric$$;
+SELECT count(*) AS n FROM excluded();
+--delimiter //
+CREATE FUNCTION safe_units() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT units FROM bids EXCEPT SELECT 4999999999::bigint ORDER BY 1 DESC NULLS LAST LIMIT 1; END//
+--delimiter ;
+SELECT safe_units();
+CREATE FUNCTION common_rows() RETURNS TABLE(num text,amount int) LANGUAGE sql AS $$SELECT k,price FROM bids INTERSECT SELECT k,price FROM bids WHERE k>5 ORDER BY 1 DESC LIMIT 2$$;
+SELECT * FROM common_rows();
+CREATE FUNCTION more_bids() RETURNS SETOF int LANGUAGE sql AS $$SELECT price FROM bids UNION ALL SELECT price FROM bids WHERE k=2 ORDER BY 1 NULLS LAST$$;
+SELECT * FROM more_bids();
+SELECT k FROM bids EXCEPT SELECT k FROM bids WHERE FALSE ORDER BY 1;
+SELECT k FROM bids INTERSECT SELECT k FROM bids WHERE FALSE ORDER BY 1;
+SELECT i FROM generate_series(1,150) t(i) INTERSECT SELECT j FROM generate_series(145,220) p(j) ORDER BY 1 DESC LIMIT 3;
+DROP FUNCTION more_bids();
+DROP FUNCTION common_rows();
+DROP FUNCTION safe_units();
+DROP FUNCTION excluded();
+DROP FUNCTION separate();
+DROP FUNCTION missing_bids();
+DROP FUNCTION common_bids();
+DROP TABLE bids;
