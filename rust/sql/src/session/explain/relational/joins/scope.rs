@@ -69,7 +69,7 @@ fn result(node: &Node) -> Option<Vec<String>> {
     Some(vec!["Result".into()])
 }
 
-fn join(name: &str, detail: Option<String>, left: Vec<String>, right: Vec<String>) -> Vec<String> {
+pub(super) fn join(name: &str, detail: Option<String>, left: Vec<String>, right: Vec<String>) -> Vec<String> {
     let mut lines = vec![name.to_owned()];
     lines.extend(detail);
     child(&mut lines, left);
@@ -77,7 +77,7 @@ fn join(name: &str, detail: Option<String>, left: Vec<String>, right: Vec<String
     lines
 }
 
-fn wrap(name: &str, branch: Vec<String>) -> Vec<String> {
+pub(super) fn wrap(name: &str, branch: Vec<String>) -> Vec<String> {
     let mut lines = vec![name.to_owned()];
     child(&mut lines, branch);
     lines

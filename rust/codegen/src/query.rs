@@ -2287,6 +2287,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             let dimensions = if target.is_none() && direct.is_none() && chain.is_none() {
                 dimensions::Path::choose(catalog, &node, &spec)?
             } else { None };
+            let repeated=target.is_none() && spec.filter.is_empty() && lateral_join::repeated(&node,catalog)?;
             let mut lateral_columns = vec![];
             let disjunction = if target.is_none() && parents.is_empty() && direct.is_none() {
                 or_join::Path::choose(catalog, &node, &spec)?
@@ -2345,7 +2346,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             } else { root };
             if target.is_none() && !spec.window_presorted {
                 if catalog.join_methods().hash && spec.filter.is_empty() {
-                    lateral_join::reduce(&mut root, &slots)?;
+                    lateral_join::reduce(&mut root, &slots, repeated)?;
                     if catalog.join_methods().nested_loop {
                         lateral_join::projected::reduce(catalog, &mut root, &slots)?;
                     }

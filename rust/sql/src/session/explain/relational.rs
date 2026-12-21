@@ -264,6 +264,7 @@ pub(super) enum Terms {
     NestedOuter(joins::nested::Labels),
     EmptyJoin(joins::empty::Labels),
     MarkerJoin(joins::scope::Marker),
+    DependentJoin(joins::dependent::Labels),
     ScopeJoin(joins::scope::Labels),
     RestrictedJoin(joins::restricted::Labels),
     LimitedJoin(joins::limited::Labels),
@@ -345,6 +346,9 @@ impl Terms {
         if !verbose {
             if let Some(labels) = joins::scope::Marker::capture(resolver, q) {
                 return Some(Self::MarkerJoin(labels));
+            }
+            if let Some(labels) = joins::dependent::Labels::capture(resolver, q) {
+                return Some(Self::DependentJoin(labels));
             }
             if let Some(labels) = joins::scope::Labels::capture(resolver, q) {
                 return Some(Self::ScopeJoin(labels));
@@ -914,6 +918,7 @@ impl Terms {
             Self::NestedOuter(labels) => return labels.render(access, node),
             Self::EmptyJoin(labels) => return labels.render(node),
             Self::MarkerJoin(labels) => return labels.render(access, node),
+            Self::DependentJoin(labels) => return labels.render(access, node),
             Self::ScopeJoin(labels) => return labels.render(access, node),
             Self::RestrictedJoin(labels) => return labels.render(access, node),
             Self::LimitedJoin(labels) => return labels.render(access, node),
