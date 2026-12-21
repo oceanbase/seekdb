@@ -164,3 +164,70 @@ pub(super) fn preserved(
     let labels = [c, a, b].map(|r| nested::numbered(r, number));
     Some(walk(access, &labels, join)?.lines)
 }
+
+pub(super) fn incremental(
+    access: &Access<'_>,
+    ranges: &[Range],
+    root: &Node,
+) -> Option<Vec<String>> {
+    let Node::Sort {
+        input,
+        keys,
+        presorted: 1,
+        ..
+    } = root
+    else {
+        return None;
+    };
+    let (join, items) = singleton::items(input)?;
+    let Node::Join {
+        outer,
+        inner: Inner::Query(inner),
+        method: JoinMethod::Merge { .. },
+        condition,
+        ..
+    } = join
+    else {
+        return None;
+    };
+    let Node::Sort {
+        input: left,
+        input_layout,
+        ..
+    } = outer.as_ref()
+    else {
+        return None;
+    };
+    let Node::Sort { input: right, .. } = &inner.root else {
+        return None;
+    };
+    let [a, b] = ranges else { return None };
+    if !matches!(condition.output, JoinOutput::PreserveLeft { .. })
+        || !matches!(left.as_ref(), Node::Append { .. })
+        || !matches!(right.as_ref(), Node::Append { .. })
+    {
+        return None;
+    }
+    let branch = walk(access, ranges, join)?;
+    let mut labels = Vec::new();
+    for item in items {
+        let ProjectionItem::Forward(slot) = item else {
+            return None;
+        };
+        labels.push(if slot.0 < input_layout.columns().len() {
+            leaf(access, a, 0, left, slot.0)?.1
+        } else {
+            leaf(access, b, 0, right, slot.0 - input_layout.columns().len())?.1
+        })
+    }
+    let mut lines = vec![
+        "Incremental Sort".into(),
+        format!("  Sort Key: {}", ordered::Labels::keys(&labels, keys)?),
+        format!(
+            "  Presorted Key: {}",
+            ordered::Labels::keys(&labels, keys.get(..1)?)?
+        ),
+    ];
+    child(&mut lines, branch.lines);
+    Some(lines)
+}

@@ -3108,7 +3108,8 @@ fn generate_input<'sql, C: PlanCatalog>(
                 && spec.filter.iter().all(query::Predicate::is_immutable)
                 && spec.projection.iter().all(|t| t.expression.is_immutable())
                 && partition_pairs::ordered_key::candidate(&node);
-            let partition_full = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty() {
+            let partition_full = if methods.partitionwise && target.is_none() && parents.is_empty()
+                && (methods.hash || methods.merge && !methods.nested_loop && catalog.sort_enabled()) {
                 partition_pairs::projected::Request::choose(&node, &spec)
             } else { None };
             let chain = if target.is_none() { point_join::Chain::choose(catalog,&node,&spec)? } else { None };

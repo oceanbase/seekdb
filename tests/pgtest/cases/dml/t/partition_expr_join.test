@@ -47,6 +47,8 @@ select d.* from expr_d d where d.k not in (select m.k from expr_v m where m.k in
 insert into expr_l values (2,6,0);
 set enable_hashjoin=off;
 set enable_nestloop=off;
+select d.k,m.k,m.v from (select * from expr_d where k<15) d left join (select * from expr_v where k>=10) m on d.k=m.k where d.i=0 order by d.k,m.k,m.v;
+select d.k,m.k from (select * from expr_d where k<10) d left join (select * from expr_v where k>=10) m on d.k=m.k where d.i=0 order by d.k,m.k;
 select d.k from expr_d d where d.k in (select m.k from expr_v m where m.k in (select e.x+e.y from expr_l e where e.label=0)) order by d.k;
 select d.k,d.i,m.v,e.x,e.y from (expr_d d left join expr_v m on d.k=m.k) right join expr_l e on d.k=e.x+e.y where e.label=0 order by 1,2,3,4,5;
 reset enable_nestloop;

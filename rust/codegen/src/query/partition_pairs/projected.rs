@@ -23,6 +23,7 @@ mod chain;
 
 struct Input {
     fields: Vec<Option<u64>>,
+    layout: Vec<ColumnDesc>,
     filters: Vec<Predicate>,
 }
 
@@ -83,7 +84,21 @@ fn columns(node: &LogicalPlan<'_>) -> Option<Input> {
             _ => None,
         })
         .collect::<Option<_>>()?;
-    Some(Input { fields, filters })
+    let layout = columns
+        .iter()
+        .map(|item| {
+            let ty = item
+                .sql_type
+                .clone()
+                .or_else(|| item.expression.sql_type())?;
+            Some(ColumnDesc::new(ty, item.expression.nullable()))
+        })
+        .collect::<Option<_>>()?;
+    Some(Input {
+        fields,
+        layout,
+        filters,
+    })
 }
 
 struct Scan<'a, T> {
@@ -235,6 +250,72 @@ impl Request {
     }
 
     pub(in super::super) fn apply<C: PlanCatalog>(
+        self,
+        catalog: &C,
+        root: &mut Node<C::Table, C::Index>,
+    ) -> Result<(), C::Error> {
+        if catalog.join_methods().hash {
+            return self.lower(catalog, root);
+        }
+        if self.continuation.is_some() {
+            return Ok(());
+        }
+        self.lower(catalog, root)?;
+        // A merge left join preserves the order of its left input only.
+        // Use that prefix when a subsequent sort includes nullable columns.
+        let Node::Sort {
+            input,
+            keys,
+            presorted,
+            window_order: false,
+            ..
+        } = root
+        else {
+            return Ok(());
+        };
+        let Some(first) = keys.first() else {
+            return Ok(());
+        };
+        if *presorted != 0
+            || keys.len() < 2
+            || first.descending
+            || first.nulls_first
+            || !matches!(first.comparison, sql_types::query::SortComparison::Default)
+        {
+            return Ok(());
+        }
+        let Node::Projection {
+            input,
+            expressions: Projection::Expressions { items, .. },
+        } = input.as_ref()
+        else {
+            return Ok(());
+        };
+        let Node::Join {
+            outer,
+            method: JoinMethod::Merge { keys },
+            condition,
+            ..
+        } = input.as_ref()
+        else {
+            return Ok(());
+        };
+        if matches!(condition.output, JoinOutput::PreserveLeft { .. })
+            && condition.left_nulls.is_none()
+            && matches!(outer.as_ref(), Node::Sort { .. })
+        {
+            if let ([(l, _)], Some(ProjectionItem::Forward(s))) =
+                (keys.as_slice(), items.get(first.slot.0))
+            {
+                if l == s {
+                    *presorted = 1
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn lower<C: PlanCatalog>(
         mut self,
         catalog: &C,
         mut root: &mut Node<C::Table, C::Index>,
@@ -281,6 +362,15 @@ impl Request {
             return Ok(());
         }
         let (lb, rb) = (l.bounds(*x), r.bounds(*y));
+        let merge = !catalog.join_methods().hash;
+        if merge
+            && (lb == rb
+                || condition.left_nulls.is_some()
+                || !post.is_empty()
+                || condition.parent_width != 0)
+        {
+            return Ok(());
+        }
         let scans =
             |bounds| catalog.aligned_partitions([left.table, right.table], [*x, *y], bounds);
         let pairs = scans(lb.clone())?;
@@ -327,6 +417,7 @@ impl Request {
             }
             let n = pairs.iter().map(|[(.., n), _]| *n).sum::<f32>();
             let m = other.iter().map(|[_, (.., m)]| *m).sum::<f32>();
+            let left_layout = &l.layout;
             let l = Node::Append {
                 children: pairs
                     .into_iter()
@@ -339,6 +430,18 @@ impl Request {
                     .map(|[_, (t, _)]| right.branch(t))
                     .collect(),
             };
+            if merge {
+                let lhs = computed::merge::sort(l, left_layout, a);
+                let rhs = computed::merge::sort(r, inner.output.columns(), b);
+                *root = computed::merge::join(
+                    lhs,
+                    rhs,
+                    inner.output.columns(),
+                    self.keys,
+                    condition.output,
+                );
+                return Ok(());
+            }
             let build_left = match left.above.len().cmp(&right.above.len()) {
                 std::cmp::Ordering::Equal => n < m,
                 ord => ord.is_gt(),

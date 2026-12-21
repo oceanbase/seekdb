@@ -207,6 +207,7 @@ impl Labels {
         access: &Access<'_>,
         root: &Node,
     ) -> Option<Vec<String>> {
+        if let Some(lines) = merge::incremental(access,&self.ranges,project(root)){return Some(lines)}
         if let Some(lines) = driver::render(access, &self.ranges, project(root)) {
             return Some(lines);
         }
