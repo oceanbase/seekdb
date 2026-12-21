@@ -1,0 +1,70 @@
+QUERY PLAN
+Nested Loop
+  Output: 9
+  ->  Nested Loop Left Join
+        Output: a.t, d.t
+        ->  Nested Loop
+              Output: a.t
+              ->  Seq Scan on pg_temp.tags a
+                    Output: a.t
+                    Filter: (a.t = 'A'::text)
+              ->  Seq Scan on pg_temp.tags b
+                    Output: b.t
+        ->  Materialize
+              Output: d.t
+              ->  Nested Loop Left Join
+                    Output: d.t
+                    Join Filter: (c.t = d.t)
+                    ->  Seq Scan on pg_temp.tags c
+                          Output: c.t
+                          Filter: (c.t = 'A'::text)
+                    ->  Seq Scan on pg_temp.tags d
+                          Output: d.t
+                          Filter: (d.t = 'A'::text)
+  ->  Memoize
+        Output: l.tag
+        Cache Key: d.t
+        Cache Mode: binary
+        ->  Subquery Scan on l
+              Output: l.tag
+              Filter: (l.tag = 'A'::text)
+              ->  Limit
+                    Output: (d.t)
+                    ->  Seq Scan on pg_temp.tags e
+                          Output: d.t
+count
+2
+?column?
+?column?
+count
+24
+?column?
+?column?
+count
+24
+tag
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+A
+tag

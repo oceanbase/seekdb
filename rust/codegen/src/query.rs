@@ -2263,6 +2263,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             let dimensions = if target.is_none() && direct.is_none() && chain.is_none() {
                 dimensions::Path::choose(catalog, &node, &spec)?
             } else { None };
+            let mut lateral_columns = vec![];
             let disjunction = if target.is_none() && parents.is_empty() && direct.is_none() {
                 or_join::Path::choose(catalog, &node, &spec)?
             } else { None };
@@ -2300,8 +2301,13 @@ fn generate_input<'sql, C: PlanCatalog>(
                 let mut lookups = if target.is_none() && !startup && window.is_none() && !ordered {
                     lookup_order::request(catalog, &node, &spec)?
                 } else { None };
+                let regroup = methods.nested_loop && target.is_none() && !startup && !ordered
+                    && window.is_none() && spec.filter.len()==1 && spec.group_keys.is_empty()
+                    && matches!(&node,LogicalPlan::Join {right,..}
+                        if matches!(&**right,LogicalPlan::Inline { lateral:true,.. }));
+                let columns=lookups.as_mut().map(|p| &mut p.columns).or_else(|| regroup.then_some(&mut lateral_columns));
                 let mut result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, 0,
-                    lookups.as_mut().map(|p| &mut p.columns), startup,
+                    columns, startup,
                     !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path), access_path)?;
                 if let Some(lookups) = lookups {
                     lookups.apply(catalog, &mut result.0, &result.1)?;
@@ -2327,6 +2333,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             bind_lock(&mut spec, target, &origins, &slots)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let mut plan = lower::project_query(spec, lowering, root, limit)?;
+            dimensions::nullable::apply(&mut plan.plan.root,&slots,&lateral_columns);
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }

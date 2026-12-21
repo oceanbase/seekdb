@@ -74,6 +74,10 @@ impl Hash for FunctionInfo {
 impl FunctionInfo {
     pub fn oid(&self) -> Oid { self.description.function_oid }
 
+    /// The resolved call collation can differ from the declared collation
+    /// of either argument, for example when comparing text to a literal.
+    pub fn input_collation(&self) -> Option<Oid> { self.description.input_collation }
+
     pub fn is_strict(&self) -> bool {
         self.description.null_behavior.is_strict()
     }
