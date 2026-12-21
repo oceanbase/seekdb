@@ -820,7 +820,7 @@ fn can_exchange(q: &Query<'_>) -> bool {
         })
 }
 
-fn exchange_ranges(q: &mut Query<'_>, i: usize, join: usize, new_kind: JoinKind) {
+pub(super) fn exchange_ranges(q: &mut Query<'_>, i: usize, join: usize, new_kind: JoinKind) {
     fn exchange(e: &mut Expr, i: usize) {
         if let Expr::Column(ColumnRef::Column(v)) = e {
             if v.relation.0 == i {

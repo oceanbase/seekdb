@@ -95,6 +95,7 @@ pub(super) mod qualification;
 pub(super) mod append;
 
 enum Tree {
+    Singleton,
     Scan(Range),
     Derived(Box<Labels>),
     Equality {
@@ -364,6 +365,12 @@ impl Tree {
         let (left, right, kind, conditions) = match q.sources.get(id)? {
             Source::Table(i) => {
                 let entry = q.relations.get(i.0)?;
+                if matches!(entry,RangeTableEntry::Values{..})
+                    || matches!(entry,RangeTableEntry::Derived{query,lateral:false,..}
+                        if query.relations.is_empty() && query.filter.is_empty() && query.grouping.is_none())
+                {
+                    return Some(Self::Singleton);
+                }
                 if let RangeTableEntry::Derived {
                     query,
                     lateral: false,
@@ -553,6 +560,9 @@ impl Tree {
         n: &Node,
         filters: &mut Vec<String>,
     ) -> Option<Vec<String>> {
+        if matches!(self, Self::Singleton) {
+            return matches!(project(n), Node::OneRow).then(||vec!["Result".into()]);
+        }
         if let Self::Derived(labels) = self {
             return labels.render(access, n);
         }

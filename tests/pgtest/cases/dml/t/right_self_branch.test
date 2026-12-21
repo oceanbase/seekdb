@@ -1,0 +1,26 @@
+--disable_query_log
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+create temp table points (id int unique, mark int);
+create temp table notes (code int);
+insert into points values (1,11),(null,13),(2,12);
+insert into notes values (3),(4);
+analyze points;
+analyze notes;
+explain (costs off)
+select * from (values (10)) x left join
+ (select coalesce(n.code, 5) from notes n right join points a join points b on a.id=b.id on true) d
+on true;
+select * from (values (10)) x left join
+ (select coalesce(n.code, 5) from notes n right join points a join points b on a.id=b.id on true) d
+on true;
+select n.code,a.mark,b.id from notes n right join points a join points b on a.id=b.id
+on n.code=a.id+2;
+delete from notes;
+select * from (values (10)) x left join
+ (select coalesce(n.code, 5) from notes n right join points a join points b on a.id=b.id on true) d
+on true;
+delete from points;
+select * from (values (10)) x left join
+ (select coalesce(n.code, 5) from notes n right join points a join points b on a.id=b.id on true) d
+on true;

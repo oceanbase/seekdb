@@ -842,9 +842,9 @@ fn expand(q: &Query<'_>, mut tests: Vec<Predicate>) -> Option<(Vec<Predicate>, V
     valid.then_some((restrictions, targets))
 }
 
-/// An inner pair on the optional side can be reduced locally. No
-/// restriction may escape to the parent, since that would reject a row
-/// produced by null-extension. Require an unconditional identity proof.
+/// Reducing the optional side requires unconditional identity: moving
+/// a residual above the join would reject null-extended rows. A preserved
+/// pair can keep local restrictions when oriented as the driving scan.
 fn reduce_inner_branch<'s>(
     r: catalog::Resolver<'_, '_>,
     q: &mut Query<'s>,
@@ -857,7 +857,8 @@ fn reduce_inner_branch<'s>(
         || q.sources.nodes.iter().any(|(_,s)|matches!(s,Source::Join{keys,using_alias,conditions,..}
             if !keys.is_empty() || using_alias.is_some() || conditions.iter().any(|p|p.any_child(|e|!safe(e))))) {return Ok(())}
     let Some(Source::Join {
-        kind: JoinKind::Left | JoinKind::Inner,
+        kind: kind @ (JoinKind::Left | JoinKind::Inner | JoinKind::Right),
+        left,
         right,
         ..
     }) = q.sources.single_root()
@@ -896,12 +897,20 @@ fn reduce_inner_branch<'s>(
     }) {
         return Ok(());
     }
-    let (ids, expressions) = keys_for_pair(conditions, i.0, j.0);
-    if ids.is_empty()
-        || !expressions.is_empty()
-        || !r.self_join_key(a.id, a.only, &ids, &[])?
-        || !residuals(&r.required_attributes(a.id)?, conditions.clone()).is_empty()
+    let preserved = *kind == JoinKind::Right;
+    if preserved
+        && (q.relations.len() != 3
+            || i.0 != 1
+            || !matches!(q.sources.get(*left), Some(Source::Table(RelationIndex(0)))))
     {
+        return Ok(());
+    }
+    let (ids, expressions) = keys_for_pair(conditions, i.0, j.0);
+    if ids.is_empty() || !expressions.is_empty() || !r.self_join_key(a.id, a.only, &ids, &[])? {
+        return Ok(());
+    }
+    let local = residuals(&r.required_attributes(a.id)?, conditions.clone());
+    if !local.is_empty() && !preserved {
         return Ok(());
     }
     let (pair, l, h, index) = (*right, *l, *h, i.0);
@@ -940,5 +949,16 @@ fn reduce_inner_branch<'s>(
         unreachable!()
     };
     discarded.push(t);
+    if preserved {
+        let root = q.sources.root_id().unwrap();
+        let join = q
+            .sources
+            .nodes
+            .iter()
+            .position(|(id, _)| *id == root)
+            .unwrap();
+        super::prune::exchange_ranges(q, 0, join, JoinKind::Left);
+        q.filter.extend(local);
+    }
     Ok(())
 }

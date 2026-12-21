@@ -913,7 +913,7 @@ fn join_tree<C: PlanCatalog>(
             LogicalPlan::Scan { table, .. } if restricted_driver && repeated => catalog.estimated_rows(table)?,
             _ => right_rows,
         };
-        let rescan = estimates.extend(probe_rows, &conditions);
+        let rescan = estimates.extend(probe_rows, &conditions) && !full_keys::singleton(&root);
         let single_pass_product = preserve_left && !first_row && !lateral && rescan
             && product::single_pass(&right, catalog)?;
         let small = small_self || right_rows.is_some_and(|n| n <= 16.0);
