@@ -2441,6 +2441,11 @@ fn scan<C: PlanCatalog>(
         return Err(Unsupported.into());
     }
     catalog.require_base(&input.handle)?;
+    if hint.is_none() && !parallel && spec.lock.is_none() && catalog.index_scans_enabled() {
+        if let Some(path) = point_join::covered_lookup(catalog, &input.handle, spec)? {
+            return Ok(path);
+        }
+    }
     // A set operator consumes every input tuple. A narrow covering
     // index can avoid reading a wider heap even without a final ORDER BY.
     if spec.set_member && hint.is_none() && !parallel && spec.lock.is_none()

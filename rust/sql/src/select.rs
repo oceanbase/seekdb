@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod associate;
+mod scalar_source;
 mod presence;
 mod catalog_paths;
 use catalog_types::Table;
@@ -726,6 +727,7 @@ pub(crate) fn analyze_select<'sql, C: ReadCatalog>(
     checks.enforce(&bound)?;
     if matches!(purpose, SelectPurpose::Execute(_)) {
         values_array::plan(&mut bound);
+        scalar_source::fold(&mut bound);
         if let [source] = &mut bound.relations[..] {
             if let Some(derived) = inline::expand(resolver, settings, source) {
                 *source = derived;

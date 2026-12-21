@@ -222,6 +222,16 @@ pub(super) fn describe(
         let name = sql_types::postgres::identifier::quote(String::from_utf8(index.name.clone())?);
         let terms = terms?;
         let (condition, residual) = match filters.as_slice() {
+            [Predicate::Compare { left: column @ Expr::Column(_), right: Expr::SignedInteger { .. }, .. }]
+            | [Predicate::Compare { right: column @ Expr::Column(_), left: Expr::SignedInteger { .. }, .. }]
+                if matches!(key.heap, Some(executor::plan::HeapFetch::Member { position: 0, covered: true }))
+                    && key.comparison == query::Comparison::Eq && key.bound.len() == 1 =>
+            {
+                let field = resolver.render_expressions(root.oid(), std::slice::from_ref(column))?
+                    .pop().ok_or_else(sql_error::invalid_row)?;
+                let value = key.bound[0].as_i64().ok().flatten().ok_or_else(sql_error::invalid_row)?;
+                (format!("({field} = {value})"), None)
+            }
             [Predicate::Compare {
                 left: Expr::Call { function: Function::Record, operands: fields, .. },
                 right: Expr::Call { function: Function::Record, operands: values, .. }, ..

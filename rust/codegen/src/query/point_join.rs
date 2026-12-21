@@ -518,3 +518,64 @@ pub(super) fn probe<C: PlanCatalog>(
     };
     Ok(true)
 }
+
+/// A single integer equality can read the bound prefix directly from
+/// the index if the consumer needs only that key and literal outputs.
+pub(super) fn covered_lookup<C: PlanCatalog>(
+    catalog: &C,
+    table: &C::Table,
+    spec: &ProjectionSpec<'_>,
+) -> Result<Option<super::AccessStrategy<C::Index>>, C::Error> {
+    if spec.distinct
+        || !spec.order.is_empty()
+        || !spec.group_keys.is_empty()
+        || !spec.group_sets.is_empty()
+        || !spec.having.is_empty()
+    {
+        return Ok(None);
+    }
+    let [Predicate::Compare { left, right, .. }] = spec.filter.as_slice() else {
+        return Ok(None);
+    };
+    let col = match (left, right) {
+        (Expr::Column(ColumnRef::Column(v)), Expr::SignedInteger { .. })
+        | (Expr::SignedInteger { .. }, Expr::Column(ColumnRef::Column(v))) => v,
+        _ => return Ok(None),
+    };
+    let Some(id) = col.catalog_id() else {
+        return Ok(None);
+    };
+    if !col.column_type.sql_type.is_signed_integer()
+        || !spec.projection.iter().all(|p| match &p.expression {
+            Expr::Column(ColumnRef::Column(v)) => v.catalog_id() == Some(id),
+            Expr::SignedInteger { .. } | Expr::Boolean(_) | Expr::Null => true,
+            _ => false,
+        })
+    {
+        return Ok(None);
+    }
+    let Some(IndexSearch::Point(value)) =
+        access::index_search_key(&access::search_keys(&spec.filter), id.0, false)
+    else {
+        return Ok(None);
+    };
+    let Some(path) = catalog
+        .covering_index(table, &[id.0], &[id.0])?
+        .filter(|p| !p.fetch_heap && p.positions == [0])
+    else {
+        return Ok(None);
+    };
+    let key = TupleSearch {
+        heap: Some(HeapFetch::Member {
+            position: 0,
+            covered: true,
+        }),
+        bound: vec![value],
+        comparison: query::Comparison::Eq,
+        bitmap: false,
+    };
+    Ok(Some(super::AccessStrategy::Index {
+        storage: path.storage,
+        value: IndexSearch::Tuple(key),
+    }))
+}
