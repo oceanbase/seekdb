@@ -185,3 +185,213 @@ impl Request {
         Ok(())
     }
 }
+
+/// A strict equality between a projected column and a projected constant
+/// rejects NULL extension. The filtered derived rows can then drive the
+/// loop, even though the original join preserved the other input.
+#[derive(Clone, Copy)]
+pub(super) struct Reverse {
+    lookup: u64,
+    probe: usize,
+}
+
+impl Reverse {
+    pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Self> {
+        let LogicalPlan::Join {
+            left,
+            right,
+            kind: JoinKind::Left,
+            conditions,
+            on_probes,
+            lock: None,
+        } = node
+        else {
+            return None;
+        };
+        if !scan(left)
+            || !on_probes.is_empty()
+            || spec.filter.len() != 2
+            || spec.lock.is_some()
+            || !spec.filter.iter().all(Predicate::is_immutable)
+        {
+            return None;
+        }
+        let LogicalPlan::Inline {
+            input,
+            lateral: false,
+            row_presence: false,
+            ..
+        } = &**right
+        else {
+            return None;
+        };
+        let LogicalPlan::Project { input, columns, .. } = &**input else {
+            return None;
+        };
+        if !scan(input)
+            || !columns.iter().all(|p| {
+                matches!(
+                    p.expression,
+                    Expr::Column(ColumnRef::Column(_)) | Expr::SignedInteger { .. }
+                )
+            })
+        {
+            return None;
+        }
+        let [Predicate::Compare {
+            left: Expr::Column(ColumnRef::Column(a)),
+            right: Expr::Column(ColumnRef::Column(b)),
+            operator,
+            ..
+        }] = conditions.as_slice()
+        else {
+            return None;
+        };
+        let (a, b) = if a.relation.0 == 0 { (a, b) } else { (b, a) };
+        let ColumnIdentity::Output(probe) = b.identity else {
+            return None;
+        };
+        if a.relation.0 != 0
+            || b.relation.0 != 1
+            || !a.column_type.sql_type.is_signed_integer()
+            || a.column_type.sql_type != b.column_type.sql_type
+            || access::key_comparison(*operator) != Some(Comparison::Eq)
+            || !matches!(columns.get(probe.0)?.expression, Expr::Column(_))
+        {
+            return None;
+        }
+        let field = |v: &query::Var| {
+            let ColumnIdentity::Output(i) = v.identity else {
+                return None;
+            };
+            if v.relation.0 != 1 {
+                return None;
+            }
+            Some(&columns.get(i.0)?.expression)
+        };
+        let selective = spec.filter.iter().any(|p| {
+            let Predicate::Compare {
+                left: Expr::Column(ColumnRef::Column(x)),
+                right: Expr::Column(ColumnRef::Column(y)),
+                operator,
+                ..
+            } = p
+            else {
+                return false;
+            };
+            access::key_comparison(*operator) == Some(Comparison::Eq)
+                && matches!(
+                    (field(x), field(y)),
+                    (Some(Expr::Column(_)), Some(Expr::SignedInteger { .. }))
+                        | (Some(Expr::SignedInteger { .. }), Some(Expr::Column(_)))
+                )
+        });
+        selective.then_some(Self {
+            lookup: a.catalog_id()?.0,
+            probe: probe.0,
+        })
+    }
+
+    pub(super) fn apply<C: PlanCatalog>(
+        self,
+        catalog: &C,
+        root: &mut Node<C::Table, C::Index>,
+        slots: &[Vec<u64>],
+        columns: Vec<sql_types::ColumnDesc>,
+        filters: &mut Vec<Predicate>,
+    ) -> Result<(), C::Error> {
+        use executor::plan::{
+            JoinCondition, JoinOutput, PhysicalPlan, Projection, ProjectionItem as Item,
+        };
+        let [test] = filters.as_slice() else {
+            return Ok(());
+        };
+        let Node::Join {
+            outer,
+            inner: Inner::Query(q),
+            condition,
+            ..
+        } = root
+        else {
+            return Ok(());
+        };
+        if condition.lateral
+            || !matches!(condition.output, JoinOutput::PreserveLeft { .. })
+            || !condition.on_probes.is_empty()
+            || condition.predicates.len() != 1
+            || condition.parent_width != 0
+            || condition.left_nulls.is_some()
+        {
+            return Ok(());
+        }
+        let Node::Filter { input, .. } = outer.as_mut() else {
+            return Ok(());
+        };
+        if !super::retained_group::full_scan(input) {
+            return Ok(());
+        }
+        let Node::Scan { table, access } = input.as_mut() else {
+            return Ok(());
+        };
+        let Node::Projection { input: driver, .. } = &q.root else {
+            return Ok(());
+        };
+        if !super::retained_group::full_scan(driver) {
+            return Ok(());
+        }
+        let Some(index) = catalog
+            .strict_point_index(table, self.lookup)?
+            .filter(|p| p.positions == [0])
+        else {
+            return Ok(());
+        };
+        let test = super::Lowering::join(vec![&[], &slots[1]]).predicate(test)?;
+        *access = ScanAccess::Secondary {
+            index: index.storage,
+            key: IndexSearch::Outer {
+                slot: InputSlot(self.probe),
+                position: 0,
+                covered: false,
+            },
+        };
+        let left = std::mem::replace(outer, Box::new(Node::OneRow));
+        let right = std::mem::replace(&mut q.root, Node::OneRow);
+        let inner = Inner::Query(Box::new(PhysicalPlan {
+            root: *left,
+            output: sql_types::RowLayout::new(columns),
+        }));
+        let outer = Box::new(Node::Filter {
+            input: Box::new(right),
+            predicates: vec![test],
+        });
+        let join = Node::Join {
+            outer,
+            inner,
+            method: JoinMethod::NestedLoop { probe: None },
+            condition: JoinCondition {
+                reuse: InnerReuse::Scan,
+                lateral: true,
+                parent_width: 0,
+                on_probes: vec![],
+                predicates: vec![],
+                output: JoinOutput::Matches,
+                left_nulls: None,
+            },
+        };
+        // Restore the original range order for all consumers.
+        let n = slots[1].len();
+        let items = (n..n + slots[0].len())
+            .chain(0..n)
+            .map(|i| Item::Forward(InputSlot(i)))
+            .collect();
+        *root = Node::Projection {
+            input: Box::new(join),
+            expressions: Projection::Expressions {
+                items,
+                memo_slots: 0,
+            },
+        };
+        filters.clear();
+        Ok(())
+    }
+}

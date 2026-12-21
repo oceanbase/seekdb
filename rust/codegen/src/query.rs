@@ -746,7 +746,13 @@ fn join_tree<C: PlanCatalog>(
     {
         product::startup(filters)
     } else { None };
-    if request.is_some() || merge_order.is_some() || ordered_full || function_right || single.is_some() || startup_product.is_some() {
+    let reverse = match access_path {
+        Some(point_join::Access::Reverse(path)) if base == 0 && parents.is_empty()
+            && catalog.join_methods().nested_loop && catalog.index_scans_enabled() => Some(path),
+        _ => None,
+    };
+    if request.is_some() || merge_order.is_some() || ordered_full || function_right || single.is_some()
+        || startup_product.is_some() || reverse.is_some() {
         outer.append_columns(&mut projected)?;
     }
     let driver = if base == 0 && parents.is_empty() && !first_row && !grouped && filters.is_empty()
@@ -1621,6 +1627,9 @@ fn join_tree<C: PlanCatalog>(
             access_path.filter(|_| binary && parents.is_empty() && catalog.index_scans_enabled())
         {
             point_join::restrict_nested(catalog, &mut root, column, value)?;
+        }
+        if let Some(path) = reverse.filter(|_| binary && early.len() == 1) {
+            path.apply(catalog, &mut root, &slots, std::mem::take(&mut projected), filters)?;
         }
         if let Some(request) = single.filter(|_| binary) {
             request.apply(catalog, &mut root, std::mem::take(&mut projected), filters)?;

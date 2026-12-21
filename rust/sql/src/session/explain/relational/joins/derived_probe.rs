@@ -208,3 +208,119 @@ impl Labels {
         Some(lines)
     }
 }
+
+/// Labels for an optional input made mandatory by a strict local filter.
+pub(in crate::session::explain) struct Reverse {
+    lookup: Range,
+    driver: Range,
+    source_filter: String,
+    lookup_filter: String,
+}
+impl Reverse {
+    pub(in super::super) fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let [left, RangeTableEntry::Derived {
+            query: sub,
+            lateral: false,
+            ..
+        }] = q.relations.as_slice()
+        else {
+            return None;
+        };
+        let [right] = sub.relations.as_slice() else {
+            return None;
+        };
+        if !matches!(
+            q.sources.single_root()?,
+            Source::Join {
+                kind: JoinKind::Left,
+                ..
+            }
+        ) {
+            return None;
+        }
+        let [a, b] = q.filter.as_slice() else {
+            return None;
+        };
+        let local = |p: &Predicate| {
+            matches!(p,Predicate::Compare{left:Expr::Column(ColumnRef::Column(v)),right:Expr::Column(ColumnRef::Column(w)),..}
+            if v.relation.0==1 && w.relation.0==1)
+        };
+        let (projected, base) = if local(a) {
+            (a, b)
+        } else if local(b) {
+            (b, a)
+        } else {
+            return None;
+        };
+        let names = sub
+            .projection
+            .iter()
+            .map(|p| r.plan_term(Some(q), sub, &p.expression, false).ok())
+            .collect::<Option<Vec<_>>>()?;
+        let pred = |p: &Predicate| Expr::Predicate(Box::new(p.clone()));
+        Some(Self {
+            lookup: Range::new(left)?,
+            driver: Range::new(right)?,
+            source_filter: r
+                .input_plan_term(q, &[vec![], names], &pred(projected))
+                .ok()?,
+            lookup_filter: r.local_plan_term(q, 0, &pred(base)).ok()?,
+        })
+    }
+
+    pub(in super::super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let (outer, inner, c) = singleton::nested(node)?;
+        if !c.lateral || !c.predicates.is_empty() || !matches!(c.output, JoinOutput::Matches) {
+            return None;
+        }
+        let Node::Filter {
+            input: source,
+            predicates: left,
+        } = outer
+        else {
+            return None;
+        };
+        let Node::Filter {
+            input: scan,
+            predicates: right,
+        } = inner
+        else {
+            return None;
+        };
+        if left.len() != 1 || right.len() != 1 {
+            return None;
+        }
+        let Node::Scan {
+            access:
+                ScanAccess::Secondary {
+                    key:
+                        IndexSearch::Outer {
+                            slot,
+                            position: 0,
+                            covered: false,
+                        },
+                    ..
+                },
+            ..
+        } = &**scan
+        else {
+            return None;
+        };
+        let key = ordered::input_name(access, source, slot.0)?;
+        let alias = sql_types::postgres::identifier::quote(self.driver.alias.clone());
+        let (name, field) = lookup(access, &self.lookup, scan)?;
+        Some(scope::join(
+            "Nested Loop",
+            None,
+            vec![
+                self.driver.path(access, project(source), false)?,
+                format!("  Filter: {}", self.source_filter),
+            ],
+            vec![
+                name,
+                format!("  Index Cond: ({field} = {alias}.{key})"),
+                format!("  Filter: {}", self.lookup_filter),
+            ],
+        ))
+    }
+}

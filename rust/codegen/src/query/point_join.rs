@@ -480,6 +480,7 @@ pub(super) enum Access {
     Record(super::record_join::Request),
     Single(super::single_row::Request),
     Derived(super::derived_probe::Request),
+    Reverse(super::derived_probe::Reverse),
     Lookup,
     KeyProduct,
     KeyAlternatives,
@@ -510,6 +511,9 @@ pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> 
     }
     if let Some(key) = driver_key(spec, node) {
         return Some(Access::Driver(key));
+    }
+    if let Some(path) = super::derived_probe::Reverse::request(spec, node) {
+        return Some(Access::Reverse(path));
     }
     if let Some(path) = super::derived_probe::request(spec, node) {
         return Some(Access::Derived(path));
