@@ -177,7 +177,18 @@ pub(super) fn required<C: PlanCatalog>(
     else {
         unreachable!()
     };
-    let Node::Scan { table, .. } = &**outer else {
+    // A restriction on the preserved input can already have moved
+    // below the join. It proves only that side's selected slot non-null,
+    // never the opposite key, which may still be null-extended.
+    let (scan, filtered) = match &**outer {
+        Node::Filter { input, predicates } => {
+            let filtered = predicates.iter().any(|test| matches!(test.kind(),
+                scalar::PhysicalExprKind::IsNotNull(value) if value.input_slot() == Some(lhs)));
+            (&**input, filtered)
+        }
+        other => (other, false),
+    };
+    let Node::Scan { table, .. } = scan else {
         return Ok(Proof::default());
     };
     let required = if rejected {
@@ -189,7 +200,7 @@ pub(super) fn required<C: PlanCatalog>(
         true
     } else {
         condition.output == JoinOutput::Matches
-            || (selected == lhs && catalog.required_input(table, lhs.0)?)
+            || (selected == lhs && (filtered || catalog.required_input(table, lhs.0)?))
     };
     if rejected {
         let Node::Filter { input, predicates } = std::mem::replace(&mut **node, Node::OneRow)
