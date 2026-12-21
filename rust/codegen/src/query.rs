@@ -15,6 +15,7 @@
 //! Lower a logical query block against the statement's authorized storage handles.
 
 mod product;
+mod dimensions;
 mod point_join;
 mod multiplicity;
 mod reduce;
@@ -2117,8 +2118,13 @@ fn generate_input<'sql, C: PlanCatalog>(
             let direct = values_join::Direct::candidate(catalog, &node, &spec.filter)?;
             let target = take_lock(&mut node);
             let chain = if target.is_none() { point_join::Chain::choose(catalog,&node,&spec)? } else { None };
+            let dimensions = if target.is_none() && direct.is_none() && chain.is_none() {
+                dimensions::Path::choose(catalog, &node, &spec)?
+            } else { None };
             let (root, slots, origins) = if let Some(chain) = chain {
                 chain.build(node, &mut spec, catalog, &mut parameters)?
+            } else if let Some(path) = dimensions {
+                path.build(node, &mut spec, catalog, &mut parameters)?
             } else if target.is_none() && product::prefer_left_buffer(&node, &spec.filter, catalog)? {
                 product::build_reversed(node, &mut spec, catalog, &mut parameters)?
             } else if target.is_none() && product::eligible(&node, &spec) {

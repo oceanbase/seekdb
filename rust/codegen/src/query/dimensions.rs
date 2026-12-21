@@ -1,0 +1,316 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Form a small independent product before a multi-relation qualification,
+//! or join a fact table to its most selective dimension first. Preserve
+//! logical column order with a final permutation, including hidden slots.
+use super::{
+    access, input, outer_node, product, ColumnOrigin, LogicalPlan, Lowering, PlanCatalog,
+    ProjectionSpec, Unsupported,
+};
+use executor::plan::{
+    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node, PhysicalPlan,
+    Projection, ProjectionItem,
+};
+use query::{ColumnRef, Comparison, Expr, JoinKind, Predicate, RelationIndex};
+use scalar::{InputSlot, PhysicalExpr};
+use sql_types::{RowLayout, SqlType};
+use std::{collections::BTreeMap, sync::Arc};
+
+pub(super) struct Path {
+    key: Predicate,
+    residual: Predicate,
+    filters: Vec<(usize, Predicate)>,
+    build: usize,
+}
+
+fn join_key(p: &Predicate, i: usize) -> Option<(u64, u64)> {
+    let (a, b) = access::hash_equality(p, RelationIndex(i))?;
+    if a.relation.0 != 0 || !a.column_type.sql_type.is_signed_integer() {
+        return None;
+    }
+    Some((a.catalog_id()?.0, b))
+}
+
+fn connects(p: &Predicate, sides: &[usize]) -> bool {
+    let mut found = vec![false; sides.len()];
+    let mut invalid = false;
+    p.clone().substitute_columns(&mut |v, level| {
+        if let Some(i) = sides
+            .iter()
+            .position(|side| *side == v.relation.0 && level == 0 && v.catalog_id().is_some())
+        {
+            found[i] = true;
+        } else {
+            invalid = true;
+        }
+        None
+    });
+    !invalid && found.into_iter().all(|f| f)
+}
+
+impl Path {
+    pub(super) fn choose<C: PlanCatalog>(
+        catalog: &C,
+        mut node: &LogicalPlan<'_>,
+        spec: &ProjectionSpec<'_>,
+    ) -> Result<Option<Self>, C::Error> {
+        let methods = catalog.join_methods();
+        if !methods.hash || !methods.nested_loop || !spec.group_keys.is_empty() || spec.distinct {
+            return Ok(None);
+        }
+        if !matches!(node, LogicalPlan::Join {left,..} if matches!(&**left, LogicalPlan::Join{..}))
+        {
+            return Ok(None);
+        }
+        let mut scans = Vec::new();
+        let mut tests = spec.filter.iter().collect::<Vec<_>>();
+        loop {
+            let (scan, prev) = match node {
+                LogicalPlan::Join {
+                    left,
+                    right,
+                    conditions,
+                    kind: JoinKind::Inner,
+                    lock: None,
+                    on_probes,
+                } if on_probes.is_empty() && scans.len() < 3 => {
+                    tests.extend(conditions);
+                    (&**right, Some(&**left))
+                }
+                LogicalPlan::Scan { .. } => (node, None),
+                _ => return Ok(None),
+            };
+            let LogicalPlan::Scan {
+                table,
+                relation,
+                lock: None,
+            } = scan
+            else {
+                return Ok(None);
+            };
+            if table.index_hints.is_some()
+                || table.sampling.is_some()
+                || table.snapshot.is_some()
+                || table.partitions.is_some()
+            {
+                return Ok(None);
+            }
+            scans.push((relation.0, table));
+            let Some(prev) = prev else { break };
+            node = prev;
+        }
+        scans.reverse();
+        if scans.len() < 3
+            || tests.len() < 2
+            || !scans.iter().enumerate().all(|(i, (n, _))| i == *n)
+            || !tests.iter().all(|p| p.is_immutable())
+        {
+            return Ok(None);
+        }
+        let mut filters = Vec::new();
+        tests.retain(|p| {
+            if let Some(i) = product::local_filter(p) {
+                filters.push((i, (*p).clone()));
+                false
+            } else {
+                true
+            }
+        });
+        let [mut x, mut y] = tests.as_slice() else {
+            return Ok(None);
+        };
+        if join_key(x, 1).is_none() {
+            std::mem::swap(&mut x, &mut y);
+        }
+        if join_key(x, 1).is_none() {
+            return Ok(None);
+        }
+        let build = if scans.len() == 4 {
+            // A ternary clause cannot be evaluated by either dimension
+            // alone. Drive the independent join once per estimated pair.
+            if !filters.is_empty() || !connects(y, &[0, 2, 3]) {
+                return Ok(None);
+            }
+            for (_, table) in &scans[2..] {
+                if catalog.product_rows(table)?.is_none_or(|n| n > 1.) {
+                    return Ok(None);
+                }
+            }
+            1
+        } else {
+            if join_key(y, 2).is_none() || filters.len() != 2 {
+                return Ok(None);
+            }
+            let mut estimates = [0.; 2];
+            for i in 1..=2 {
+                let restricted = filters.iter().any(|(side,p)| {
+                    *side==i && matches!(p,Predicate::Compare{operator,..} if operator.operation()==Some(Comparison::Eq))
+                });
+                if !restricted {
+                    return Ok(None);
+                }
+                let Some(rows) = catalog.product_rows(scans[i].1)? else {
+                    return Ok(None);
+                };
+                // Default equality selectivity without a histogram.
+                estimates[i - 1] = rows / 200.;
+            }
+            if estimates[0].max(estimates[1]).round() > 1.
+                || catalog.product_rows(scans[0].1)?.is_none_or(|n| n <= 1.)
+            {
+                return Ok(None);
+            }
+            if estimates[1] <= estimates[0] {
+                std::mem::swap(&mut x, &mut y);
+                2
+            } else {
+                1
+            }
+        };
+        Ok(Some(Self {
+            key: x.clone(),
+            residual: y.clone(),
+            filters,
+            build,
+        }))
+    }
+
+    pub(super) fn build<C: PlanCatalog>(
+        self,
+        mut node: LogicalPlan<'_>,
+        spec: &mut ProjectionSpec<'_>,
+        catalog: &mut C,
+        parameters: &mut BTreeMap<usize, SqlType>,
+    ) -> Result<(Node<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
+        let mut leaves = Vec::new();
+        while let LogicalPlan::Join { left, right, .. } = node {
+            leaves.push(*right);
+            node = *left;
+        }
+        leaves.push(node);
+        let mut origins = Vec::new();
+        let mut slots = Vec::new();
+        let mut sources = Vec::new();
+        let mut layouts = Vec::new();
+        for leaf in leaves.into_iter().rev() {
+            let scan = input(leaf, &[], &[], &[], catalog, parameters)?;
+            let mut columns = Vec::new();
+            scan.append_columns(&mut columns)?;
+            layouts.push(columns);
+            sources.push(Some(scan.source));
+            slots.push(scan.slots);
+            origins.push(scan.origin);
+        }
+        let mut lower = |mut predicate: Predicate, order: &[usize]| {
+            predicate.substitute_columns(&mut |mut v, _| {
+                v.relation = RelationIndex(order.iter().position(|&i| i == v.relation.0)?);
+                Some(Expr::Column(ColumnRef::Column(v)))
+            });
+            let mut l = Lowering::join(order.iter().map(|&i| slots[i].as_slice()).collect());
+            let result = l.predicate(&predicate)?;
+            parameters.extend(l.parameter_types());
+            Ok::<_, C::Error>(result)
+        };
+        for (i, p) in self.filters {
+            let scan = outer_node(sources[i].take().ok_or(Unsupported)?);
+            let filtered = Node::Filter {
+                input: Box::new(scan),
+                predicates: vec![lower(p, &[i])?],
+            };
+            sources[i] = Some(plan(filtered, layouts[i].clone()));
+        }
+        let mut take = |i: usize| sources[i].take().ok_or(Unsupported);
+        let b = self.build;
+        let (a_id, b_id) = join_key(&self.key, b).ok_or(Unsupported)?;
+        let slot = |i: usize, id: u64| {
+            slots[i]
+                .iter()
+                .position(|&n| n == id)
+                .map(InputSlot)
+                .ok_or(Unsupported)
+        };
+        let hash = Node::Join {
+            outer: Box::new(outer_node(take(0)?)),
+            inner: take(b)?,
+            method: JoinMethod::Hash {
+                outer: vec![slot(0, a_id)?],
+                inner: slot(b, b_id)?,
+            },
+            condition: condition(vec![lower(self.key, &[0, b])?]),
+        };
+        let (outer, inner, order) = if slots.len() == 4 {
+            let small = product(outer_node(take(2)?), take(3)?, vec![]);
+            let columns = layouts[0].iter().chain(&layouts[b]).cloned().collect();
+            (small, plan(hash, columns), vec![2, 3, 0, b])
+        } else {
+            (hash, take(3 - b)?, vec![0, b, 3 - b])
+        };
+        let root = product(outer, inner, vec![lower(self.residual, &order)?]);
+        let mut starts = vec![0; slots.len()];
+        let mut at = 0;
+        for i in order {
+            starts[i] = at;
+            at += slots[i].len();
+        }
+        let items = starts
+            .into_iter()
+            .zip(&slots)
+            .flat_map(|(i, s)| i..i + s.len())
+            .map(|n| ProjectionItem::Forward(InputSlot(n)))
+            .collect();
+        spec.filter.clear();
+        Ok((
+            Node::Projection {
+                input: Box::new(root),
+                expressions: Projection::Expressions {
+                    items,
+                    memo_slots: 0,
+                },
+            },
+            slots,
+            origins,
+        ))
+    }
+}
+
+fn plan<T, I>(root: Node<T, I>, columns: Vec<sql_types::ColumnDesc>) -> Inner<T, I> {
+    Inner::Query(Box::new(PhysicalPlan {
+        root,
+        output: RowLayout::new(columns),
+    }))
+}
+fn condition<T, I>(predicates: Vec<Arc<PhysicalExpr>>) -> JoinCondition<T, I> {
+    JoinCondition {
+        reuse: InnerReuse::Scan,
+        on_probes: vec![],
+        predicates,
+        output: JoinOutput::Matches,
+        left_nulls: None,
+        lateral: false,
+        parent_width: 0,
+    }
+}
+fn product<T, I>(
+    outer: Node<T, I>,
+    inner: Inner<T, I>,
+    predicates: Vec<Arc<PhysicalExpr>>,
+) -> Node<T, I> {
+    Node::Join {
+        outer: Box::new(outer),
+        inner,
+        method: JoinMethod::NestedLoop { probe: None },
+        condition: condition(predicates),
+    }
+}
