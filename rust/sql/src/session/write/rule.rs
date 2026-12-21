@@ -400,6 +400,27 @@ impl super::WritePlan {
 }
 
 impl Session {
+    // Run the entire product as a command so the rule's own WITH has
+    // separate bindings and all identity defaults belong to its targets.
+    pub(super) fn default_rule_action(
+        &self, writer: &Writer<'_>, control: executor::ExecContext<'_>, pending: &mut DeferredChecks,
+        source: catalog::Oid, sql: &str, plan: &super::WritePlan,
+    ) -> error::Result<super::WriteResult> {
+        if !plan.default_input { return Err(sql_error::unsupported()); }
+        let parsed = super::super::parse(sql.as_bytes(), self.compile_settings())?;
+        let crate::Statement::Write(write) = parsed.classify()? else { return Err(sql_error::invalid_row()) };
+        let nested = super::super::nested::NestedSql::new(self, writer.tx, control);
+        self.rewriting.borrow_mut().push((source, TriggerEvent::Insert));
+        let result = nested.write(pending, write, (binding::state::Parameters::Simple, &[]));
+        self.rewriting.borrow_mut().pop();
+        let (count, rows) = result?;
+        let returned = if let Some(output) = &plan.returning {
+            let (_, rows) = rows.ok_or_else(sql_error::invalid_row)?;
+            Some((output.columns.clone(), rows))
+        } else { None };
+        Ok(super::WriteResult { reply: super::Reply::Command("INSERT", Some(count)), returned, settings: None })
+    }
+
     // A SELECT action with no NEW references is a cross product with the
     // qualified INSERT input. The source can be a consumed DELETE RETURNING
     // stream, so read the independent side once using the same snapshot.
@@ -444,7 +465,7 @@ impl Session {
             for action in &rule.actions {
                 let (sql, repeats) = match action {
                     // RETURNING replacements must be expanded before binding the output.
-                    InsertReturning(..) | SelectColumn(..) => return Err(sql_error::invalid_row()),
+                    InsertReturning(..) | SelectColumn(..) | InsertDefaults { .. } => return Err(sql_error::invalid_row()),
                     Update(id, update) => (resolver.rule_update_sql(*id, update, false)?, 1),
                     DeleteAll(id) => (format!("DELETE FROM {}", relation(*id)?), 1),
                     InsertDefault(id) => (format!("INSERT INTO {} DEFAULT VALUES", relation(*id)?), matches),

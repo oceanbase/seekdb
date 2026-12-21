@@ -547,6 +547,11 @@ pub enum StatementAction<T> {
     DeleteAll(T),
     InsertDefault(T),
     SelectColumn(T, i64, String),
+    InsertDefaults {
+        definitions: Vec<(String, T, i64)>,
+        target: T,
+        output: i64,
+    },
     Notify(String),
 }
 
@@ -608,6 +613,19 @@ impl StoredStatementRule {
                         dependent, referenced: ObjectAddress::column(*oid, *num)?, kind: DependencyKind::Normal,
                     });
                     *oid
+                }
+                StatementAction::InsertDefaults { definitions, target, output } => {
+                    for (id, num) in definitions.iter().map(|(_, id, num)| (*id, *num))
+                        .chain(std::iter::once((*target, *output))) {
+                        if !matches!(reader.require::<Class>(id)?.relkind.as_str(), "r" | "v")
+                            || num <= 0 || !reader.attributes(id)?.iter().any(|a| a.attnum == num && a.attisdropped == 0)
+                        { return Err(Error::InvalidCatalog); }
+                        for referenced in [ObjectAddress::relation(id), ObjectAddress::column(id, num)?] {
+                            let edge = DependencyEdge { dependent, referenced, kind: DependencyKind::Normal };
+                            if !deps.contains(&edge) { deps.push(edge); }
+                        }
+                    }
+                    continue;
                 }
                 StatementAction::Notify(channel) => {
                     if channel.is_empty() || channel.len() > 63 { return Err(Error::InvalidCatalog); }

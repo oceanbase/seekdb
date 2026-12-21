@@ -144,6 +144,44 @@ impl Session {
                     format!("cannot refer to {} within WITH query", image.to_ascii_uppercase())).into());
             }
         }
+        if let Some((target, None)) = action.default_insert() {
+            if !owner.is_view() && !rule.table_update && rule.instead && rule.condition.is_none()
+                && !action.with_clause().is_recursive() {
+                let [output] = rule.output else { return Err(sql_error::unsupported()) };
+                let [name] = output.column_path().ok_or_else(sql_error::unsupported)? else {
+                    return Err(sql_error::unsupported());
+                };
+                let dest = self.lookup_name(tx, (&target).into())?;
+                let table = resolver.relation(dest)?.ok_or(catalog::Error::TableNotFound)?;
+                let columns = if table.is_view() { crate::rows::view_metadata(&table)? } else { table.open()?.metadata() };
+                let output = resolver.rule_column_number(dest, name.as_text())?;
+                let source = owner.open()?.metadata();
+                let [only] = source.columns.as_slice() else { return Err(sql_error::unsupported()) };
+                let field = columns.columns.iter().find(|c| c.name == name.as_text()).ok_or(catalog::Error::MissingColumn)?;
+                if only.column_type.sql_type.oid() != field.column_type.sql_type.oid() {
+                    return Err(sql_error::unsupported());
+                }
+                let mut definitions = Vec::new();
+                for cte in action.with_clause().definitions() {
+                    let Some((target, Some(expr))) = cte.query.default_insert() else {
+                        return Err(sql_error::unsupported());
+                    };
+                    if cte.query.has_command_with() || cte.search.is_some() || cte.cycle.is_some() {
+                        return Err(sql_error::unsupported());
+                    }
+                    let [col] = expr.column_path().ok_or_else(sql_error::unsupported)? else {
+                        return Err(sql_error::unsupported());
+                    };
+                    let name = self.lookup_name(tx, (&target).into())?;
+                    let num = resolver.rule_column_number(name, col.as_text())?;
+                    definitions.push((std::str::from_utf8(cte.name.as_text())?.to_owned(), name, num));
+                }
+                return ddl.create_statement_rule(view, std::str::from_utf8(rule.name)?, rule.replace, catalog::StatementRule {
+                    event: Event::Insert, condition: None, instead: true,
+                    actions: vec![catalog::StatementAction::InsertDefaults { definitions, target: dest, output }],
+                });
+            }
+        }
         if !action.write_sources().is_empty() { return self.create_join_rule(ddl, rule, view); }
         let target = binding::write_target(action).ok_or_else(sql_error::unsupported)?;
         let dest = self.lookup_name(tx, (&target.source).into())?;

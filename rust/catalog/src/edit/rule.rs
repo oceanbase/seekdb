@@ -51,6 +51,20 @@ impl CatalogEdit<'_> {
                 }
                 DeleteAll(table) => DeleteAll(target(table)?),
                 InsertDefault(table) => InsertDefault(target(table)?),
+                InsertDefaults { definitions, target: dest, output } => {
+                    let lock = |name| {
+                        let dest = self.lock_definition(name, &["r", "v"], catalog_storage::ObjectLockMode::RowExclusive)?;
+                        if dest.oid < Oid(crate::FIRST) || owner.relpersistence != "t" && dest.relpersistence == "t" {
+                            return Err(Error::UnsupportedView);
+                        }
+                        Ok(dest.oid)
+                    };
+                    let definitions = definitions.into_iter().map(|(label, table, num)| {
+                        check_name(&label)?;
+                        Ok((label, lock(table)?, num))
+                    }).collect::<Result<Vec<_>, Error>>()?;
+                    InsertDefaults { definitions, target: lock(dest)?, output }
+                }
                 SelectColumn(table, num, label) => SelectColumn(target(table)?, num, label),
                 Notify(channel) => { check_name(&channel)?; Notify(channel) }
             });

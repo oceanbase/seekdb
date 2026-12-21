@@ -118,6 +118,25 @@ impl<'s> Resolver<'s, '_> {
         Ok(format!("SELECT {}{alias} FROM {table}", quote(column.attname)))
     }
 
+    pub fn rule_defaults_sql(self, definitions: &[(String, Oid, i64)], target: Oid, output: i64) -> Result<String> {
+        use sql_types::postgres::identifier::quote;
+        let insert = |id, num| -> Result<String> {
+            let table = self.relation_label(id)?.ok_or(Error::TableNotFound)?;
+            let column = self.reader.attributes(id)?.into_iter()
+                .find(|a| a.attnum == num && a.attisdropped == 0).ok_or(Error::MissingColumn)?;
+            Ok(format!("INSERT INTO {table} DEFAULT VALUES RETURNING {}", quote(column.attname)))
+        };
+        let mut sql = String::new();
+        if !definitions.is_empty() {
+            let entries = definitions.iter().map(|(name, id, num)| {
+                Ok(format!("{} AS ({})", quote(name.clone()), insert(*id, *num)?))
+            }).collect::<Result<Vec<_>>>()?;
+            sql.push_str(&format!("WITH {} ", entries.join(", ")));
+        }
+        sql.push_str(&insert(target, output)?);
+        Ok(sql)
+    }
+
     pub fn rule_sql(self, oid: Oid, pretty: bool) -> Result<Option<String>> {
         use crate::records::{Namespace, Rewrite};
         use sql_types::postgres::identifier::quote;
@@ -164,6 +183,8 @@ impl<'s> Resolver<'s, '_> {
                     InsertReturning(oid, values) => sql.push_str(&format!(" {};", self.rule_insert_sql(*oid, values, pretty, true)?)),
                     Update(oid, update) => sql.push_str(&format!(" {};", self.rule_update_sql(*oid, update, pretty)?)),
                     DeleteAll(oid) => sql.push_str(&format!(" DELETE FROM {};", relation(*oid)?)),
+                    InsertDefaults { definitions, target, output } => sql.push_str(
+                        &format!(" {};", self.rule_defaults_sql(definitions, *target, *output)?)),
                     SelectColumn(oid, num, label) => sql.push_str(&format!(" {};", self.rule_select_sql(*oid, *num, label)?)),
                     InsertDefault(oid) => sql.push_str(&format!(" INSERT INTO {} DEFAULT VALUES;", relation(*oid)?)),
                     Notify(channel) => sql.push_str(&format!(" NOTIFY {};", quote(channel.clone()))),

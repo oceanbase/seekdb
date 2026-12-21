@@ -622,6 +622,25 @@ impl Node {
         table.alias.is_none().then(|| (table, insert_columns(self)))
     }
 
+    /// A single default row, optionally exposing one RETURNING expression.
+    pub fn default_insert(&self) -> Option<(NamedTable<'_>, Option<&Node>)> {
+        if self.kind != Kind::Insert || self.children.iter().any(|node| !matches!(node.kind,
+            Kind::InsertTarget | Kind::InsertRows | Kind::WithClause | Kind::Returning)) {
+            return None;
+        }
+        let mut rows = self.insert_value_rows()?;
+        if rows.len() != 1 || !rows.next()?.is_empty() { return None; }
+        let table = insert_target(self).as_named_query_table()?;
+        let output = match child(self, Kind::Returning) {
+            None => None,
+            Some(items) => {
+                let [item] = items.children.as_slice() else { return None };
+                Some(projection_expression(item))
+            }
+        };
+        Some((table, output))
+    }
+
     pub fn insert_value_rows(&self) -> Option<impl ExactSizeIterator<Item = &[Node]>> {
         let rows = child(self, Kind::InsertRows)?;
         Some(rows.children.iter().map(row_elements))

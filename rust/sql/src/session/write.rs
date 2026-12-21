@@ -43,6 +43,7 @@ use conflict::Conflict;
 /// feed separate internal slots of the target's assignment plan.
 pub(super) struct WritePlan {
     redirect_insert: bool,
+    default_input: bool,
     replaces_delete: bool,
     pub(super) join: Option<super::explain::mutation::Join>,
     pub(super) assignment: Option<Box<super::explain::mutation::Assignment>>,
@@ -734,7 +735,7 @@ impl WritePlan {
             // Bind against each physical layout before writing anything. Child
             // columns need not share the parent's IDs, order, or primary key.
             let children = Self::compile_children(access, &root, family, write, types, false)?;
-            return Ok(Self { replaces_delete: false, redirect_insert: false, join: None, assignment: None, startup: Vec::new(), target: root, conflict: None, returning: None, actions: Vec::new(), matched: None, pair: None, key_width: 0, source: None, children });
+            return Ok(Self { default_input: false, replaces_delete: false, redirect_insert: false, join: None, assignment: None, startup: Vec::new(), target: root, conflict: None, returning: None, actions: Vec::new(), matched: None, pair: None, key_width: 0, source: None, children });
         }
         Self::insert_query(access, write, types, None, capture)
     }
@@ -965,7 +966,7 @@ impl WritePlan {
             super::explain::mutation::Assignment::capture(resolver, &analyzed.query, &conditions)
         } else { None };
         let source = analyzed.plan(resolver)?;
-        Ok(Self {replaces_delete: false, redirect_insert: false, join, assignment, startup, target, conflict: None, returning, actions: Vec::new(), matched: None, pair: None, key_width, source: Some(source), children: Vec::new()})
+        Ok(Self {default_input: false, replaces_delete: false, redirect_insert: false, join, assignment, startup, target, conflict: None, returning, actions: Vec::new(), matched: None, pair: None, key_width, source: Some(source), children: Vec::new()})
     }
 
     pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {
@@ -1406,6 +1407,9 @@ impl Session {
             plan = replacement;
         }
         let scope = if write.node.has_command_with() { scope.with_clause() } else { scope };
+        plan.default_input = write.node.default_insert().is_some_and(|(_, field)| {
+            field.is_none_or(|expr| matches!(expr.column_path(), Some([_])) || matches!(expr.wildcard_path(), Some([])))
+        });
         plan.check_rule_scope(access, scope)?;
         if writer.tx.is_read_only() {
             let relation = match &plan.target.table {
@@ -1450,6 +1454,10 @@ impl Session {
                     if self.rewriting.borrow().contains(&(table.oid(), event)) {
                         return Err(sql_error::Diagnostic::error(sql_error::SqlState::INVALID_OBJECT_DEFINITION,
                             format!(r#"infinite recursion detected in rules for relation "{}""#, table.name)).into());
+                    }
+                    if let [catalog::StatementAction::InsertDefaults { definitions, target, output }] = rule.actions.as_slice() {
+                        let sql = access.resolver()?.rule_defaults_sql(definitions, *target, *output)?;
+                        return self.default_rule_action(writer, control, pending, source_oid, &sql, plan);
                     }
                     if rule.instead && plan.returning.is_some() { return Err(sql_error::unsupported()); }
                     // An independent UPDATE joins the source qualification.
