@@ -451,7 +451,10 @@ impl<'sql> SourceInput<'sql> {
                             let start = if product { visible } else { completed.len() };
                             pending.push(Visit::FinishJoin(id, join.kind, constraint, right_first));
                             pending.push(Visit::Enter(second, start));
-                            pending.push(Visit::Enter(first, start));
+                            // The first operand of a nested join inherits the
+                            // enclosing LATERAL prefix. Its own ON namespace
+                            // is still limited to the two joined operands.
+                            pending.push(Visit::Enter(first, if right_first { start } else { visible }));
                         }
                     }
                     Visit::FinishJoin(id, kind, constraint, right_first) => {

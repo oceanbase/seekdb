@@ -170,7 +170,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
         &mut filters,
         catalog,
         parameters,
-        0,
+        &[],
         Some(&mut columns),
         false,
         false,

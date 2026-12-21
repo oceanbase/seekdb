@@ -441,7 +441,7 @@ fn join_inputs<C: PlanCatalog>(
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
-    join_tree(node, parents, filters, catalog, parameters, 0, None, false, false, None, None, None)
+    join_tree(node, parents, filters, catalog, parameters, &[], None, false, false, None, None, None)
 }
 
 // A subtree keeps the range table's absolute relation indices. Empty
@@ -453,10 +453,11 @@ fn join_tree<C: PlanCatalog>(
     filters: &mut Vec<query::Predicate>,
     catalog: &mut C,
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
-    base: usize, mut output_columns: Option<&mut Vec<sql_types::ColumnDesc>>, first_row: bool, grouped:bool, mut window: Option<&mut window_join::Request>,
+    preceding: &[Vec<u64>], mut output_columns: Option<&mut Vec<sql_types::ColumnDesc>>, first_row: bool, grouped:bool, mut window: Option<&mut window_join::Request>,
     mut merge_order: Option<&mut Vec<(query::Expr, query::Expr)>>,
     access_path: Option<point_join::Access>,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
+    let base = preceding.len();
     let movable = (base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
         && catalog.index_scans_enabled()).then(|| movable::request(&node, filters)).flatten();
     if matches!(node, LogicalPlan::OneRow) {
@@ -639,7 +640,10 @@ fn join_tree<C: PlanCatalog>(
     };
     let mut estimates = reduce::ProbeEstimate::new(first_rows);
     let mut slots = vec![Vec::new(); base];
-    let outer = input(node, &[], &slots, parents, catalog, parameters)?;
+    // A LATERAL first operand binds the preceding row supplied by the
+    // caller. It is not a local input to the join, even on a FULL miss.
+    let parameterized = base > 0 && matches!(node, LogicalPlan::Inline { lateral:true, .. });
+    let outer = input(node, &[], if parameterized { preceding } else { &slots }, parents, catalog, parameters)?;
     if let Some(columns) = output_columns.as_deref_mut() { outer.append_columns(columns)?; }
     let mut gated_columns = Vec::new();
     if fixed_keys.as_ref().is_some_and(|steps| steps.iter().flatten().any(|s| s.gate.is_some())) {
@@ -699,7 +703,11 @@ fn join_tree<C: PlanCatalog>(
             root = PhysicalNode::Filter { input: Box::new(root), predicates };
         }
         let relation = RelationIndex(slots.len());
-        let mut lateral = matches!(right, LogicalPlan::Inline { lateral: true, .. })
+        let mut first = &right;
+        while let LogicalPlan::Join { left, .. } = first {
+            first = left;
+        }
+        let mut lateral = matches!(first, LogicalPlan::Inline { lateral: true, .. })
             || matches!(&right, LogicalPlan::FunctionScan { probes, .. } if !probes.is_empty());
         if left_nulls.is_some() && (lateral || matches!(right, LogicalPlan::FunctionScan { .. })) {
             return Err(Unsupported.into());
@@ -726,7 +734,7 @@ fn join_tree<C: PlanCatalog>(
                 std::mem::take(&mut conditions)
             } else { Vec::new() };
             let (root, child_slots, child_origins) = join_tree(
-                right, parents, &mut right_filters, catalog, parameters, slots.len(), Some(&mut columns), false, false, None, None, None,
+                right, parents, &mut right_filters, catalog, parameters, &slots, Some(&mut columns), false, false, None, None, None,
             )?;
             if !right_filters.is_empty() { return Err(Unsupported.into()); }
             subtree = Some((child_slots, child_origins));
@@ -1050,14 +1058,15 @@ fn join_tree<C: PlanCatalog>(
             }
         }
         if kind == query::JoinKind::Full && !lateral && probes.is_empty() && method.is_none() {
-            if methods.hash && !first_row && parents.is_empty() && base == 0
+            if methods.hash && !first_row && parents.is_empty() && (base == 0 || parameterized)
                 && matches!(inner.source, Inner::Table(_)) && slots.len() == prefix + 1
             {
                 if let Some((i, _, _)) = access::full_hash_clause(&conditions, prefix) {
                     let width = left_nulls.ok_or(Unsupported)?;
                     method = reduce::subtree_key(&conditions[i..=i], width, &mut lowering)
                         .map(|pair| JoinMethod::HashPairs {
-                            keys: vec![pair], build_left: false, widths: (width, slots[prefix].len()),
+                            keys: vec![pair], build_left: parameterized && prefix == base + 1,
+                            widths: (width, slots[prefix].len()),
                         });
                 }
             }
@@ -2013,7 +2022,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                 columns = scan.columns;
                 (outer_node(scan.source),vec![scan.slots],vec![scan.origin])
             } else if pairs {
-                join_tree(outer, &[], &mut spec.filter, catalog, &mut parameters, 0,
+                join_tree(outer, &[], &mut spec.filter, catalog, &mut parameters, &[],
                     Some(&mut pair_columns), false, false, None, None, None)?
             } else if target.is_none() && spec.filter.is_empty()
                 && product::prefer_left_buffer(&outer, &spec.filter, catalog)? {
@@ -2306,7 +2315,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                     && matches!(&node,LogicalPlan::Join {right,..}
                         if matches!(&**right,LogicalPlan::Inline { lateral:true,.. }));
                 let columns=lookups.as_mut().map(|p| &mut p.columns).or_else(|| regroup.then_some(&mut lateral_columns));
-                let mut result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, 0,
+                let mut result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, &[],
                     columns, startup,
                     !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path), access_path)?;
                 if let Some(lookups) = lookups {
