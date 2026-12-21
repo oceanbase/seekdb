@@ -1495,8 +1495,14 @@ peg::parser! {
                     // hides both inputs but introduces no new SELECT in SQL.
                     let mut query = Box::<Select>::default();
                     query.projection.push(Node::projection(Node::new(Kind::Star, vec![]), None));
+                    let lateral = value.has_lateral_source();
                     query.from.push(value);
                     value = Node::table(Node::select(query)?, Some(alias))?.value(1);
+                    if lateral {
+                        // A synthetic SELECT must carry the enclosing JOIN's
+                        // visible left inputs to nested LATERAL items.
+                        value.children.push(Node::new(Kind::Lateral, vec![]));
+                    }
                     if let Some(columns) = columns {
                         value.children.push(Node::new(Kind::DerivedColumns, columns.into_iter().map(Node::name).collect()));
                     }

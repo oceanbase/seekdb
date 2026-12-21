@@ -383,7 +383,9 @@ fn input<C: PlanCatalog>(
             })
         }
         LogicalPlan::Inline { input, schema, alias, name, lateral, row_presence } => {
-            let mut child = if lateral && !previous.is_empty() {
+            // Even an empty LATERAL prefix counts as a query level when
+            // resolving references to a more distant enclosing row.
+            let mut child = if lateral && (!previous.is_empty() || !parents.is_empty()) {
                 let mut scopes = parents.to_vec();
                 scopes.push(previous);
                 generate_block(*input, catalog, false, &scopes)?.0

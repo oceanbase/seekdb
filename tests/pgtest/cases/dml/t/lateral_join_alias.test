@@ -1,0 +1,11 @@
+--disable_query_log
+begin;
+create temp table alias_input (a int);
+insert into alias_input values (1),(2),(null);
+create temp table alias_values (b int);
+insert into alias_values values (3),(4);
+select i.a, j::text from alias_input i left join (alias_values v join lateral (select i.a+v.b) ss(x) on true) as j on j.b=4 order by 1;
+select i.a, j::text from alias_input i left join (lateral (values (i.a)) as v(x) cross join alias_values z) as j on j.b=3 and i.a=2 order by 1;
+select i.a, (select j::text) from alias_input i left join (lateral (select i.a) ss(x) cross join (select 1) s(y)) j on i.a=1 order by 1;
+select i.a, (j is null) from alias_input i left join (alias_values v join lateral (select i.a from (values (3)) w) s(x) on true) j on false order by 1;
+rollback;

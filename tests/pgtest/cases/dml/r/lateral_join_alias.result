@@ -1,0 +1,16 @@
+a	j
+1	(4,5)
+2	(4,6)
+NULL	(4,)
+a	j
+1	NULL
+2	(2,3)
+NULL	NULL
+a	j
+1	(1,1)
+2	NULL
+NULL	NULL
+a	?column?
+1	t
+2	t
+NULL	t
