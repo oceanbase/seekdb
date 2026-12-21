@@ -25,13 +25,17 @@ struct RightBatch<'a> {
 }
 
 impl RightBatch<'_> {
+    fn clear(&mut self) -> Result<(), MemoryLimit> {
+        self.rows = Vec::new().into_iter();
+        self.memory.resize(0)
+    }
+
     fn advance(&mut self) -> Result<(), MemoryLimit> {
         if let Some(row) = self.rows.next() {
             self.memory.release(row_bytes(&row));
         }
         if self.rows.len() == 0 {
-            self.rows = Vec::new().into_iter();
-            self.memory.resize(0)?;
+            self.clear()?;
         }
         Ok(())
     }
@@ -112,7 +116,10 @@ pub(crate) fn merge_set<E: From<Error> + From<MemoryLimit>>(
             return Ok(None);
         }
         check()?;
-        let Some(rows) = left(max)? else { return Ok(None) };
+        let Some(rows) = left(max)? else {
+            cursor.clear()?;
+            return Ok(None);
+        };
         let mut keep = Vec::new();
         for row in rows {
             if cursor.contains(&row, right, layout, check)? == intersect {
@@ -264,4 +271,30 @@ fn retained_batch_charges_capacity_and_payload_and_releases_on_exit() {
         }
         assert!(budget.reserve().grow(limit).is_ok());
     }
+}
+
+#[test]
+fn inner_set_releases_right_lookahead_before_its_consumer_finishes() {
+    use sql_types::{ColumnDesc, Oid};
+
+    let layout = RowLayout::new(vec![ColumnDesc::new(Oid::INT4.sql_type(), false)]);
+    let budget = MemoryBudget::new(4096, None);
+    let mut left = Some(vec![vec![ScalarValue::integer(1)]]);
+    let mut right = Some(vec![vec![ScalarValue::integer(2)], vec![ScalarValue::integer(3)]]);
+    merge_set::<error::Error>(
+        &mut |_| Ok(left.take()),
+        &mut |_| Ok(right.take()),
+        &layout,
+        false,
+        &|| Ok(()),
+        &budget,
+        &mut |fetch| {
+            assert_eq!(fetch(NonZeroUsize::MIN)?, Some(vec![vec![ScalarValue::integer(1)]]));
+            assert!(budget.reserve().grow(4096).is_err());
+            assert_eq!(fetch(NonZeroUsize::MIN)?, None);
+            assert!(budget.reserve().grow(4096).is_ok());
+            Ok(())
+        },
+    )
+    .unwrap();
 }
