@@ -530,11 +530,11 @@ def run_catalog_format(binary, work):
             client.execute("CREATE TABLE preserved(id BIGINT PRIMARY KEY)")
     marker = directory / "store" / "2" / "catalog.format"
     version = marker.read_bytes()
-    assert version == b"pg-catalog-v29"
-    marker.write_bytes(b"pg-catalog-v28")
+    assert version == b"pg-catalog-v30"
+    marker.write_bytes(b"pg-catalog-v29")
     result = subprocess.run([binary], cwd=directory, capture_output=True, text=True, timeout=10)
     assert result.returncode != 0 and "incompatible catalog format" in result.stderr, result
-    assert marker.read_bytes() == b"pg-catalog-v28"
+    assert marker.read_bytes() == b"pg-catalog-v29"
     marker.write_bytes(version)
     # An abrupt exit between block-file extension and header initialization
     # can leave a zero-filled staging file before the first catalog write.
