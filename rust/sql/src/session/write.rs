@@ -31,6 +31,7 @@ use rule::RuleScope;
 mod view;
 pub(super) use view::ViewRows;
 mod conflict;
+pub(super) mod partition_exists;
 pub(super) mod exists;
 pub(super) mod cte;
 pub(super) mod commands;
@@ -46,6 +47,7 @@ pub(super) struct WritePlan {
     default_input: bool,
     replaces_delete: bool,
     pub(super) join: Option<super::explain::mutation::Join>,
+    pub(super) semi: Option<Box<partition_exists::Names>>,
     pub(super) assignment: Option<Box<super::explain::mutation::Assignment>>,
     startup: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
     pub(super) target: crate::CompiledWrite<crate::rows::BindingId>,
@@ -740,7 +742,7 @@ impl WritePlan {
             // Bind against each physical layout before writing anything. Child
             // columns need not share the parent's IDs, order, or primary key.
             let children = Self::compile_children(access, &root, family, write, types, false)?;
-            return Ok(Self { default_input: false, replaces_delete: false, redirect_insert: false, join: None, assignment: None, startup: Vec::new(), target: root, conflict: None, returning: None, actions: Vec::new(), matched: None, pair: None, key_width: 0, source: None, children });
+            return Ok(Self { default_input: false, replaces_delete: false, redirect_insert: false, join: None, semi: None, assignment: None, startup: Vec::new(), target: root, conflict: None, returning: None, actions: Vec::new(), matched: None, pair: None, key_width: 0, source: None, children });
         }
         Self::insert_query(access, write, types, None, capture)
     }
@@ -973,8 +975,16 @@ impl WritePlan {
         let assignment = if input.settings.explain_write && key_width > 0 {
             super::explain::mutation::Assignment::capture(resolver, &analyzed.query, &conditions)
         } else { None };
-        let source = analyzed.plan(resolver)?;
-        Ok(Self {default_input: false, replaces_delete: false, redirect_insert: false, join, assignment, startup, target, conflict: None, returning, actions: Vec::new(), matched: None, pair: None, key_width, source: Some(source), children: Vec::new()})
+        let partition_probe = if key_width > 0 && matches!(target.kind, crate::WriteKind::Delete)
+            && target.views.is_empty() && input.settings.joins.nested_loop {
+            partition_exists::Request::choose(&analyzed.query, analyzed.range_slots(0))
+        } else { None };
+        let mut source = analyzed.plan(resolver)?;
+        let semi = match partition_probe {
+            Some(probe) => probe.apply(access, source.root_mut())?,
+            None => None,
+        };
+        Ok(Self {default_input: false, replaces_delete: false, redirect_insert: false, join, semi, assignment, startup, target, conflict: None, returning, actions: Vec::new(), matched: None, pair: None, key_width, source: Some(source), children: Vec::new()})
     }
 
     pub(super) fn parameter_types(&self, count: usize) -> Vec<Option<sql_types::SqlType>> {

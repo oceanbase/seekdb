@@ -200,6 +200,22 @@ impl Access<'_> {
         Ok(selected.into_iter().map(|i| [left[i], right[i]]).collect())
     }
 
+    pub(crate) fn null_scans(&self, table: &BindingId, column: &query::Expr) -> error::Result<Vec<BindingId>> {
+        if table.is_virtual() || self.binding(table)?.selected.is_some() { return Ok(vec![]) }
+        let relation = self.resolve(table)?;
+        if !relation.is_partitioned() || relation.has_row_security() || relation.codec().has_virtual_columns() {
+            return Ok(vec![]);
+        }
+        let Some(indices) = self.resolver()?.scan_subtrees(&relation, &[(column, catalog::partition::Datum::Null)])?
+            else { return Ok(vec![]) };
+        let mut bindings = self.bindings.borrow_mut();
+        Ok(indices.into_iter().map(|slot| {
+            let id = BindingId { version: table.version, source: ScanSource::Stored(bindings.len()) };
+            bindings.push(Binding { table: relation.clone(), selected: Some(vec![slot]) });
+            id
+        }).collect())
+    }
+
     fn leaf_scans(&self, table: &BindingId) -> error::Result<Vec<(BindingId, f32)>> {
         let relation = self.resolve(table)?;
         if !relation.is_partitioned() || relation.has_row_security() {

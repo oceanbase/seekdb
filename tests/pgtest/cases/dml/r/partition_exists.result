@@ -1,0 +1,37 @@
+a	k
+1	NULL
+2	x
+11	x
+12	NULL
+21	NULL
+22	y
+QUERY PLAN
+Delete on del_target t
+  Delete on del_lo t_1
+  Delete on del_null t_2
+  Delete on del_last t_3
+  ->  Nested Loop Semi Join
+        ->  Append
+              ->  Seq Scan on del_lo t_1
+                    Filter: (k IS NULL)
+              ->  Seq Scan on del_null t_2
+                    Filter: (k IS NULL)
+              ->  Seq Scan on del_last t_3
+                    Filter: (k IS NULL)
+        ->  Materialize
+              ->  Nested Loop
+                    ->  Seq Scan on del_probe p
+                    ->  Subquery Scan on s
+                          ->  Limit
+                                ->  Seq Scan on del_gate g
+a	k
+1	NULL
+2	x
+11	x
+12	NULL
+21	NULL
+22	y
+a	k
+2	x
+11	x
+22	y

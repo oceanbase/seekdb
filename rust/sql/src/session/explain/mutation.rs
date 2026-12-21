@@ -16,6 +16,7 @@
 //! target, its OLD scan and any rule actions distinct: they may name the
 //! same physical relation with different range aliases.
 mod membership;
+mod partition_exists;
 mod singleton;
 mod probes;
 mod pair;
@@ -719,6 +720,11 @@ fn render_write(
         && target.delete_key.is_some()
     {
         return super::describe_delete(access, query, types).map(Tree);
+    }
+    if let (false, Some(names), Some(input)) = (verbose, &plan.semi, &plan.source) {
+        if let Some(tree) = partition_exists::describe(access, &table, names, input.root()) {
+            return Ok(tree);
+        }
     }
     if let (Some(assignment), Some(input)) = (&plan.assignment, &plan.source) {
         if let Some(tree) = assignment.render(access, input.root(), command, verbose) {

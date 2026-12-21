@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE TABLE del_target(a int, k text) PARTITION BY RANGE(a);
+CREATE TABLE del_lo PARTITION OF del_target FOR VALUES FROM (0) TO (10);
+CREATE TABLE del_hi PARTITION OF del_target FOR VALUES FROM (10) TO (20) PARTITION BY LIST(k);
+CREATE TABLE del_text PARTITION OF del_hi FOR VALUES IN ('x', 'y');
+CREATE TABLE del_null PARTITION OF del_hi FOR VALUES IN (NULL);
+CREATE TABLE del_last PARTITION OF del_target FOR VALUES FROM (20) TO (30);
+CREATE TABLE del_probe(b int);
+CREATE TABLE del_gate(c int);
+INSERT INTO del_target VALUES (1,NULL),(2,'x'),(11,'x'),(12,NULL),(21,NULL),(22,'y');
+INSERT INTO del_probe VALUES (1),(2),(3),(4),(5);
+ANALYZE del_target;
+ANALYZE del_probe;
+DELETE FROM del_target t WHERE EXISTS (SELECT 1 FROM del_probe p, LATERAL (SELECT p.b FROM del_gate g LIMIT 2) s WHERE t.k IS NULL);
+SELECT a,k FROM del_target ORDER BY a;
+INSERT INTO del_gate VALUES (1),(2),(3),(4),(5);
+ANALYZE del_gate;
+EXPLAIN (COSTS OFF) DELETE FROM del_target t WHERE EXISTS (SELECT 1 FROM del_probe p, LATERAL (SELECT p.b FROM del_gate g LIMIT 2) s WHERE t.k IS NULL);
+DELETE FROM del_target t WHERE EXISTS (SELECT 1 FROM del_probe p, LATERAL (SELECT p.b FROM del_gate g LIMIT 0) s WHERE t.k IS NULL);
+SELECT a,k FROM del_target ORDER BY a;
+DELETE FROM del_target t WHERE EXISTS (SELECT 1 FROM del_probe p, LATERAL (SELECT p.b FROM del_gate g LIMIT 2) s WHERE t.k IS NULL);
+SELECT a,k FROM del_target ORDER BY a;
+DROP TABLE del_target,del_probe,del_gate;

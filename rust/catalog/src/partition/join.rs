@@ -104,6 +104,28 @@ impl Tree {
 }
 
 impl Reader<'_> {
+    pub(crate) fn scan_subtrees(
+        self,
+        table: &Relation,
+        filters: &[(&query::Expr, Datum)],
+    ) -> Result<Option<Vec<usize>>> {
+        let slots = table
+            .leaves()
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (t.oid(), i))
+            .collect();
+        Ok(Tree::load(
+            self,
+            table,
+            &self.require::<Class>(table.oid())?,
+            &slots,
+            filters,
+            0,
+        )?
+        .map(|t| t.leaves))
+    }
+
     pub(crate) fn join_subtrees(
         self,
         tables: [&Relation; 2],
