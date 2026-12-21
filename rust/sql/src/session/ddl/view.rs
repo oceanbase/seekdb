@@ -112,7 +112,7 @@ impl Session {
                 _ => StatementAction::Notify(std::str::from_utf8(action.as_text())?.to_owned()),
             });
         }
-        ddl.create_statement_rule(owner, std::str::from_utf8(rule.name)?, catalog::StatementRule {
+        ddl.create_statement_rule(owner, std::str::from_utf8(rule.name)?, rule.replace, catalog::StatementRule {
             event, condition, instead: rule.instead, actions,
         })
     }
@@ -215,7 +215,7 @@ impl Session {
             let update = super::rule::update_action(resolver, &columns, action, |expr, usage| {
                 self.bind_row_expression(dest, resolver, columns.clone(), expr, usage)
             })?;
-            return ddl.create_statement_rule(view, std::str::from_utf8(rule.name)?, catalog::StatementRule {
+            return ddl.create_statement_rule(view, std::str::from_utf8(rule.name)?, rule.replace, catalog::StatementRule {
                 event: Event::Delete, condition: None, instead: true,
                 actions: vec![catalog::StatementAction::Update(dest, update)],
             });

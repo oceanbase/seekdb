@@ -39,9 +39,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn create_statement_rule(
-        &self, source: TableName<'_>, name: &str, rule: catalog::StatementRule<TableName<'_>>,
+        &self, source: TableName<'_>, name: &str, replace: bool, rule: catalog::StatementRule<TableName<'_>>,
     ) -> error::Result<()> {
-        self.execute(|catalog| Ok(catalog.stage_statement_rule(source, name, rule)?))
+        self.execute(|catalog| Ok(catalog.stage_statement_rule(source, name, replace, rule)?))
     }
 
     pub fn create_view_rule(

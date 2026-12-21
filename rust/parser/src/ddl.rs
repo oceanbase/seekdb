@@ -2429,6 +2429,7 @@ impl Node {
         if self.kind != Kind::PgRule || self.value & 32 == 0 { return None; }
         let [target, filter, actions @ ..] = self.children.as_slice() else { return None };
         Some(StatementRuleSyntax {
+            replace: self.value & 2 != 0,
             name: self.as_text(),
             relation: TableNameSyntax::from_relation(&target.children[0]),
             event: target.kind,
@@ -3260,6 +3261,7 @@ pub enum RangeOption<'a> {
 }
 
 pub struct StatementRuleSyntax<'a> {
+    pub replace: bool,
     pub name: &'a [u8],
     pub relation: TableNameSyntax<'a>,
     pub event: Kind,

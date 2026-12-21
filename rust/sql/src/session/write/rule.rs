@@ -188,6 +188,24 @@ impl super::WritePlan {
                     crate::WriteKind::Delete => Delete,
                 };
                 let resolver = access.resolver()?;
+                if let Some(rule) = resolver.statement_rule(table.oid(), event)? {
+                    let multiple = !rule.instead || rule.condition.is_some() || rule.actions.len() > 1;
+                    if scope == RuleScope::Definition && !conflict {
+                        let kind = match rule.actions.as_slice() {
+                            _ if !rule.instead => Some("DO ALSO"),
+                            _ if rule.condition.is_some() => Some("conditional DO INSTEAD"),
+                            [] => Some("DO INSTEAD NOTHING"),
+                            [catalog::StatementAction::Notify(_)] => Some("DO INSTEAD NOTIFY"),
+                            [_] => None,
+                            _ => Some("multi-statement DO INSTEAD"),
+                        };
+                        if let Some(kind) = kind {
+                            return Err(Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED,
+                                format!("{kind} rules are not supported for data-modifying statements in WITH")).into());
+                        }
+                    }
+                    extra |= multiple || conflict;
+                }
                 extra |= resolver
                     .row_rules(table.oid(), event)?
                     .iter()
