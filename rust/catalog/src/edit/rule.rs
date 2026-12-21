@@ -36,6 +36,14 @@ impl CatalogEdit<'_> {
         let mut refs = query::codec::References::default();
         for item in action.actions {
             actions.push(match item {
+                InsertReturning(table, values) => {
+                    let oid = target(table)?;
+                    if oid != owner.oid || action.event != crate::TriggerEvent::Delete || !action.instead {
+                        return Err(Error::UnsupportedView);
+                    }
+                    refs.merge(values.references(w.read, oid)?);
+                    InsertReturning(oid, values)
+                }
                 Update(table, update) => {
                     let oid = target(table)?;
                     refs.merge(update.references(w.read, oid)?);

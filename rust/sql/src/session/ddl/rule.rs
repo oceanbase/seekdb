@@ -76,7 +76,7 @@ pub(super) fn insert_action(
                 types.push(column.column_type.sql_type.clone());
             }
         }
-        if rule.instead && (!fields.is_empty() || !row.iter().any(|expr|
+        if rule.instead && (!fields.is_empty() || !rule.table_update && !row.iter().any(|expr|
             expr.find_row_reference(b"new", |_| true).is_some())) {
             return Err(sql_error::unsupported());
         }

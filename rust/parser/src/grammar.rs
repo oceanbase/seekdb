@@ -4024,7 +4024,9 @@ peg::parser! {
                 / action:(update() / insert() / delete()) { (action, false) })
               output:(kw("returning") values:((star() / expr(0)) ++ ("," _)) {Node::new(Kind::ValueList, values)})? {?
                 let (action, select) = item;
-                let rewrite = instead && action.kind == Kind::Update
+                let returning_insert = instead && event == Kind::Delete && condition.is_none()
+                    && action.kind == Kind::Insert && !select && output.is_some();
+                let rewrite = returning_insert || instead && action.kind == Kind::Update
                     && ((event == Kind::Delete && condition.is_none())
                         || (event == Kind::Insert && output.is_none()
                             && condition.as_ref().is_some_and(|c| c.exists_query().is_some())));

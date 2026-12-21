@@ -854,6 +854,29 @@ impl Node {
         Self::select(read).ok()
     }
 
+    /// An independent INSERT replacement inherits the DELETE qualification.
+    /// The old range contributes rows only when the qualification needs it.
+    pub fn replace_delete_with_insert(&self, action: &Self) -> Option<Self> {
+        if self.kind != Kind::Delete || action.kind != Kind::Insert || !self.write_sources().is_empty() {
+            return None;
+        }
+        let mut insert = if let Some(predicate) = self.children.iter().find(|n| n.kind == Kind::Where) {
+            if predicate.contains_subquery() { return None; }
+            let mut insert = action.project_insert_row()?;
+            let query = insert.children.iter_mut().find(|n| n.kind == Kind::InsertQuery)?.children.first_mut()?;
+            if predicate.find_column_reference(|_| true).is_some() {
+                let from = self.children.iter().find(|n| n.kind == Kind::FromList)?;
+                query.children.push(from.copy_subtree());
+            }
+            query.children.push(predicate.copy_subtree());
+            insert
+        } else {
+            action.copy_subtree()
+        };
+        insert.children.extend(self.children.iter().filter(|n| n.kind == Kind::Returning).map(Self::copy_subtree));
+        Some(insert)
+    }
+
     pub fn returning_projection(&self) -> Option<(Self, Self)> {
         let items = self.children.iter().find(|n| n.kind == Kind::Returning)?;
         let target = self.children.iter().find(|n| matches!(n.kind, Kind::InsertTarget | Kind::FromList))?;

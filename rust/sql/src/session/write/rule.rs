@@ -158,6 +158,27 @@ impl RuleScope {
 }
 
 impl super::WritePlan {
+    pub(super) fn delete_replacement(
+        &self, access: &Access<'_>, write: crate::WriteSource<'_>, types: binding::state::Parameters<'_>,
+    ) -> error::Result<Option<Self>> {
+        if self.event() != TriggerEvent::Delete { return Ok(None); }
+        let super::ModifyTarget::Table(id) = &self.target.table else { return Ok(None) };
+        let relation = access.resolve(id)?;
+        if !relation.has_rules { return Ok(None); }
+        let resolver = access.resolver()?;
+        let Some(rule) = resolver.statement_rule(relation.oid(), TriggerEvent::Delete)? else { return Ok(None) };
+        let [catalog::StatementAction::InsertReturning(dest, values)] = rule.actions.as_slice() else {
+            return Ok(None);
+        };
+        let sql = resolver.rule_insert_sql(*dest, values, false, false)?;
+        let parsed = super::super::parse(sql.as_bytes(), write.settings)?;
+        let crate::Statement::Write(action) = parsed.classify()? else { return Err(sql_error::invalid_row()) };
+        let insert = write.node.replace_delete_with_insert(action.node).ok_or_else(sql_error::unsupported)?;
+        let mut plan = Self::compile(access, crate::WriteSource { node: &insert, ..write }, types)?;
+        plan.replaces_delete = true;
+        Ok(Some(plan))
+    }
+
     pub(super) fn check_rule_scope(
         &mut self,
         access: &crate::rows::Access<'_>,
@@ -394,6 +415,8 @@ impl Session {
             let mut affected = 0;
             for action in &rule.actions {
                 let (sql, repeats) = match action {
+                    // RETURNING replacements must be expanded before binding the output.
+                    InsertReturning(..) => return Err(sql_error::invalid_row()),
                     Update(id, update) => (resolver.rule_update_sql(*id, update, false)?, 1),
                     DeleteAll(id) => (format!("DELETE FROM {}", relation(*id)?), 1),
                     InsertDefault(id) => (format!("INSERT INTO {} DEFAULT VALUES", relation(*id)?), matches),

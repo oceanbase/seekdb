@@ -74,6 +74,34 @@ impl<'s> Resolver<'s, '_> {
         Ok(sql)
     }
 
+    pub fn rule_insert_sql(self, oid: Oid, insert: &crate::RuleUpdate, pretty: bool, returning: bool) -> Result<String> {
+        use sql_types::postgres::identifier::quote;
+        let relation = self.relation_label(oid)?.ok_or(Error::InvalidCatalog)?;
+        let attributes = self.reader.attributes(oid)?;
+        let (values, _) = crate::expression::load_expressions(&self, oid, &insert.expressions)?;
+        if values.len() != insert.columns.len() { return Err(Error::InvalidCatalog); }
+        let mut definition = Definition::new(self, None);
+        definition.pretty = pretty;
+        definition.show_operators = true;
+        let mut columns = Vec::new();
+        let mut expressions = Vec::new();
+        for ((id, path), value) in insert.columns.iter().zip(&values) {
+            let attr = attributes.iter().find(|a| a._id as u64 == *id && a.attisdropped == 0)
+                .ok_or(Error::InvalidCatalog)?;
+            let suffix = self.resolve_rule_path(attr.type_ref(self.reader)?, path)?.suffix;
+            columns.push(format!("{}{suffix}", quote(attr.attname.clone())));
+            expressions.push(Self::format_expression(value, definition.expr(value)?, pretty)?);
+        }
+        let mut sql = format!("INSERT INTO {relation} ({})\n  VALUES ({})", columns.join(", "), expressions.join(", "));
+        if returning {
+            let range = quote(self.reader.require::<Class>(oid)?.relname);
+            let fields = attributes.iter().filter(|a| a.attnum > 0 && a.attisdropped == 0)
+                .map(|a| format!("{range}.{}", quote(a.attname.clone()))).collect::<Vec<_>>();
+            sql.push_str(&format!("\n  RETURNING {}", fields.join(",\n    ")));
+        }
+        Ok(sql)
+    }
+
     pub fn rule_sql(self, oid: Oid, pretty: bool) -> Result<Option<String>> {
         use crate::records::{Namespace, Rewrite};
         use sql_types::postgres::identifier::quote;
@@ -110,13 +138,14 @@ impl<'s> Resolver<'s, '_> {
             sql.push_str(if action.instead { " DO INSTEAD" } else { " DO" });
             match action.actions.len() {
                 0 => sql.push_str(" NOTHING;"),
-                1 if matches!(action.actions[0], Update(..)) => sql.push(' '),
+                1 if matches!(action.actions[0], Update(..) | InsertReturning(..)) => sql.push(' '),
                 1 => sql.push('\n'),
                 _ => sql.push_str(" ("),
             }
             let relation = |oid| self.relation_label(oid)?.ok_or(Error::InvalidCatalog);
             for item in &action.actions {
                 match item {
+                    InsertReturning(oid, values) => sql.push_str(&format!(" {};", self.rule_insert_sql(*oid, values, pretty, true)?)),
                     Update(oid, update) => sql.push_str(&format!(" {};", self.rule_update_sql(*oid, update, pretty)?)),
                     DeleteAll(oid) => sql.push_str(&format!(" DELETE FROM {};", relation(*oid)?)),
                     InsertDefault(oid) => sql.push_str(&format!(" INSERT INTO {} DEFAULT VALUES;", relation(*oid)?)),

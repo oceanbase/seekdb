@@ -137,6 +137,22 @@ impl Session {
             Some(table) => table.metadata(),
             None => crate::rows::view_metadata(&table)?,
         };
+        if rule.table_update && matches!(target.kind, WriteKind::Insert) {
+            if owner.is_view() || owner.oid() != table.oid()
+                || !matches!(rule.output, [star] if matches!(star.wildcard_path(), Some([])))
+            {
+                return Err(sql_error::unsupported());
+            }
+            let (insert, fields) = super::rule::insert_action(resolver, &columns, &rule, |node, ty| {
+                if node.find_column_reference(|_| true).is_some() { return Err(sql_error::unsupported()); }
+                self.bind_row_expression(dest, resolver, columns.clone(), node, ::ddl::ExpressionUse::Assignment(ty))
+            })?;
+            let values = resolver.rule_update(table.oid(), insert.columns, fields.into_iter().map(|(_, value)| value).collect())?;
+            return ddl.create_statement_rule(view, std::str::from_utf8(rule.name)?, rule.replace, catalog::StatementRule {
+                event: Event::Delete, condition: None, instead: true,
+                actions: vec![catalog::StatementAction::InsertReturning(dest, values)],
+            });
+        }
         if !owner.is_view() && !rule.table_update && rule.condition.is_none()
             && rule.output.is_empty() && matches!(target.kind, WriteKind::Insert)
         {

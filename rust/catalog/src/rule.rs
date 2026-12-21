@@ -543,6 +543,7 @@ impl RuleUpdate {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum StatementAction<T> {
     Update(T, RuleUpdate),
+    InsertReturning(T, RuleUpdate),
     DeleteAll(T),
     InsertDefault(T),
     Notify(String),
@@ -593,7 +594,7 @@ impl StoredStatementRule {
         for action in &stored.actions {
             let target = match action {
                 StatementAction::DeleteAll(oid) | StatementAction::InsertDefault(oid) => *oid,
-                StatementAction::Update(oid, update) => {
+                StatementAction::Update(oid, update) | StatementAction::InsertReturning(oid, update) => {
                     let refs = update.references(reader, *oid)?;
                     deps.extend(DependencyEdge::references(dependent, &refs, None)?);
                     *oid
