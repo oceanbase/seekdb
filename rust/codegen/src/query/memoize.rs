@@ -98,3 +98,84 @@ pub(super) fn choose<C: PlanCatalog>(
         },
     )
 }
+
+/// A constant append contains a bounded set of keys that repeats for every
+/// row on its left. Only reuse a correlated scan when its entire result is
+/// one forwarded key per scanned row, with no other outer dependencies.
+pub(super) fn forwarded<T, I>(
+    outer: &PhysicalNode<T, I>,
+    inner: &executor::plan::Inner<T, I>,
+    width: usize,
+    previous: &[u64],
+) -> Option<executor::plan::InnerReuse> {
+    use executor::plan::{
+        Inner, InnerReuse, PhysicalNode as Node, PrimaryKeySelection, PrimaryScan, Projection,
+        ProjectionItem, ScanAccess,
+    };
+    let Node::Join {
+        inner: source,
+        condition,
+        ..
+    } = outer
+    else {
+        return None;
+    };
+    if !constant_append(source) || condition.lateral || condition.reuse != InnerReuse::Materialize {
+        return None;
+    }
+    let Inner::Query(plan) = inner else {
+        return None;
+    };
+    let [output] = plan.output.columns() else {
+        return None;
+    };
+    if !output.sql_type.is_signed_integer() {
+        return None;
+    }
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = &plan.root
+    else {
+        return None;
+    };
+    let [ProjectionItem::Forward(slot)] = items.as_slice() else {
+        return None;
+    };
+    let Node::BindOuter { input } = input.as_ref() else {
+        return None;
+    };
+    if !matches!(
+        &**input,
+        Node::Scan {
+            access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+            ..
+        }
+    ) {
+        return None;
+    }
+    let column = *previous.get(slot.0.checked_sub(width.checked_sub(previous.len())?)?)?;
+    Some(InnerReuse::Memoize {
+        slot: *slot,
+        column,
+    })
+}
+
+pub(super) fn constant_append<T, I>(input: &executor::plan::Inner<T, I>) -> bool {
+    use executor::plan::{Inner, PhysicalNode as Node, Projection, ProjectionItem};
+    use scalar::PhysicalExprKind as Kind;
+    let Inner::Query(plan) = input else {
+        return false;
+    };
+    let Node::Append { children } = &plan.root else {
+        return false;
+    };
+    children.iter().all(|arm| {
+        let Node::Projection { input, expressions:Projection::Expressions{items,..} } = arm else { return false; };
+        matches!(**input,Node::OneRow) && items.iter().all(|item|match item {
+            ProjectionItem::Constant(_) => true,
+            ProjectionItem::Compute{expr,..} => matches!(expr.kind(), Kind::Convert{input} if matches!(input.kind(),Kind::Constant(_))),
+            _ => false,
+        })
+    })
+}

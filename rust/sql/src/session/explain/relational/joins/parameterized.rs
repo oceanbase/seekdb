@@ -27,7 +27,7 @@ pub(in crate::session::explain) struct Labels {
     types: Vec<String>,
 }
 
-fn scan(range: &Range, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+pub(super) fn scan(range: &Range, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
     let id = base(node)?;
     let binding = access.binding(id).ok()?;
     let fields = binding
@@ -50,7 +50,7 @@ fn scan(range: &Range, access: &Access<'_>, node: &Node) -> Option<Vec<String>> 
     ])
 }
 
-fn always_true(expr: &scalar::PhysicalExpr) -> bool {
+pub(super) fn always_true(expr: &scalar::PhysicalExpr) -> bool {
     let inner = match expr.kind() {
         Kind::Truth(inner) => inner.as_ref(),
         _ => expr,

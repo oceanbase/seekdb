@@ -1050,9 +1050,14 @@ fn join_tree<C: PlanCatalog>(
         let projected_join = preserve_left && matches!(&inner.source, Inner::Query(plan)
             if matches!(&plan.root, PhysicalNode::Projection { input, .. }
                 if matches!(input.as_ref(), PhysicalNode::Join { .. })));
+        let repeat_append = preserve_left && memoize::constant_append(&inner.source);
+        let forwarded = if lateral && parents.is_empty() && prefix >= 2 && catalog.memoize_enabled()
+            && method.is_none() && probe.is_none() && index_probe.is_none() && !empty {
+            memoize::forwarded(&root, &inner.source, width, &slots[prefix - 1])
+        } else { None };
         let reusable = rescan && !lateral && left_nulls.is_none() && !anti && !first_row
             && method.is_none() && probe.is_none() && index_probe.is_none() && parents.is_empty()
-            && (joined_input || (repeated || projected_join) && (conditions.is_empty() || matches!(conditions.as_slice(),
+            && (joined_input || (repeated || projected_join || repeat_append) && (conditions.is_empty() || matches!(conditions.as_slice(),
                 [query::Predicate::Truth(query::Expr::Boolean(true))])));
         let local = rescan && repeated && small && method.is_none() && on_probes.is_empty() && !lateral
             && !conditions.is_empty() && matches!(inner.source, Inner::Table(_))
@@ -1063,6 +1068,8 @@ fn join_tree<C: PlanCatalog>(
         let reuse = if let Some(column) = cache_key.filter(|_| lateral) {
             let slot = InputSlot(slots[0].iter().position(|&id| id == column).ok_or(Unsupported)?);
             executor::plan::InnerReuse::Memoize { slot, column }
+        } else if let Some(strategy) = forwarded {
+            strategy
         } else if empty {
             executor::plan::InnerReuse::Empty
         } else if local {
