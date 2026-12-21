@@ -22,6 +22,7 @@ mod set_cost;
 mod ordered_union;
 mod window;
 mod record_join;
+mod coalesced;
 mod window_join;
 mod extrema;
 mod exists;
@@ -897,6 +898,13 @@ fn join_tree<C: PlanCatalog>(
                 .filter(|(_, rhs)| rhs.input.0 < inner.slots.len())
                 .map(|(outer, inner)| JoinMethod::RecordHash { outer, inner });
         }
+        if methods.nested_loop && catalog.index_scans_enabled() && parents.is_empty()
+            && kind == query::JoinKind::Inner && !lateral && on_probes.is_empty() && subtree.is_none()
+            && method.is_none() && index_probe.is_none() && probe.is_none()
+            && coalesced::probe(catalog, &slots, &mut inner, &conditions)? {
+            method = Some(JoinMethod::NestedLoop { probe: None });
+            lateral = true;
+        }
         if let Some(request) = record.filter(|_| binary && kind == query::JoinKind::Inner
             && conditions.is_empty() && on_probes.is_empty() && !lateral && subtree.is_none()) {
             if let Some((chosen, correlated)) = request.bind(catalog, &mut root, &slots[0], &mut inner)? {
@@ -935,6 +943,17 @@ fn join_tree<C: PlanCatalog>(
         let mut lowering = Lowering::correlated(parents, &slots).with_scalar_ids(ids);
         let predicates = conditions.iter().map(|p| lowering.predicate(p)).collect::<Result<Vec<_>, _>>()?;
         if kind == query::JoinKind::Full && !lateral && probes.is_empty() && method.is_none() {
+            // Computed projections have no input ordering to exploit. Hash
+            // the right keys instead of sorting both complete subqueries.
+            if methods.hash && !first_row && parents.is_empty() && slots.len() == 2
+                && coalesced::computed(&root) && matches!(&inner.source, Inner::Query(q) if coalesced::computed(&q.root))
+            {
+                if let Some(pair) = reduce::subtree_key(&conditions, slots[0].len(), &mut lowering) {
+                    method = Some(JoinMethod::HashPairs {
+                        keys: vec![pair], build_left: false, widths: (slots[0].len(), slots[1].len()),
+                    });
+                }
+            }
             if let [query::Predicate::Truth(query::Expr::Boolean(matches))] = conditions.as_slice() {
                 method = Some(JoinMethod::ConstantFull { matches: *matches });
             }

@@ -54,12 +54,12 @@ impl Range {
             ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)) => format!("Seq Scan on {relation}"),
             ScanAccess::Secondary { index, key }
                 if matches!(key, IndexSearch::Tuple(t) if t.bound.len() == usize::from(equality) && !t.bitmap)
-                    || matches!(key, IndexSearch::Outer { .. }) => {
+                    || matches!(key, IndexSearch::Outer { .. } | IndexSearch::OuterCoalesce(_)) => {
                 let binding = access.binding(table).ok()?;
                 let (_, leaf) = binding.leaves().next()?;
                 let index = leaf.indexes().iter().find(|i| i.oid == *index)?;
                 let name = quote(String::from_utf8(index.name.clone()).ok()?);
-                let method = if matches!(key, IndexSearch::Outer { covered: false, .. })
+                let method = if matches!(key, IndexSearch::Outer { covered: false, .. } | IndexSearch::OuterCoalesce(_))
                     || matches!(key,IndexSearch::Tuple(t) if t.heap.is_some()
                     && !matches!(t.heap, Some(executor::plan::HeapFetch::Member { covered: true, .. }))) { "Index Scan" } else { "Index Only Scan" };
                 format!("{method} using {name} on {relation}")

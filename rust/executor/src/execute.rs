@@ -1417,7 +1417,20 @@ fn scan<R: StatementReader>(
                 return send_rows(Scan(move || Ok(first.take().map(|n| vec![ScalarValue::bigint(n)]))), run);
             }
             let bound;
-            let key = if let IndexSearch::OuterBitmap(slot) = key {
+            let key = if let IndexSearch::OuterCoalesce(slots) = key {
+                let row = outer.ok_or(Error::MissingInput)?;
+                let mut value = None;
+                for slot in slots {
+                    let candidate = row.get(slot.0).ok_or(Error::MissingInput)?;
+                    if !candidate.is_null() {
+                        value = Some(candidate.clone());
+                        break;
+                    }
+                }
+                let Some(value) = value else { return run(&mut |_| Ok(None)) };
+                bound = IndexSearch::Point(value);
+                &bound
+            } else if let IndexSearch::OuterBitmap(slot) = key {
                 let value = outer.and_then(|row| row.get(slot.0)).ok_or(Error::MissingInput)?;
                 if value.is_null() {
                     return run(&mut |_| Ok(None));

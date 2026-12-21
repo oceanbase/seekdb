@@ -112,6 +112,8 @@ pub enum IndexSearch {
     Endpoint(IndexEndpoint),
     /// Equality parameter supplied by the current outer join row.
     Outer { slot: InputSlot, position: usize, covered: bool },
+    /// A FULL USING output probes with the first present input key.
+    OuterCoalesce(Vec<InputSlot>),
     /// Single leading equality with heap-order bitmap visits.
     OuterBitmap(InputSlot),
     Tuple(TupleSearch),

@@ -36,6 +36,11 @@ enum Tree {
         key: String,
         filters: Vec<String>,
     },
+    MergedProbe {
+        input: Box<Tree>,
+        range: Range,
+        comparison: String,
+    },
     Ordered {
         range: Range,
         targets: Vec<String>,
@@ -273,6 +278,29 @@ impl Tree {
             } => (*left, *right, *kind, conditions),
         };
         let input = Box::new(Self::capture(resolver, q, left)?);
+        if let (JoinKind::Inner, Source::Table(r), [query::Predicate::Compare { left: a, right: b, operator, .. }])
+            = (kind, q.sources.get(right)?, conditions.as_slice())
+        {
+            if let Some((index, field)) = match (a,b) {
+                (Expr::Column(ColumnRef::Coalesced { index,.. }), col @ Expr::Column(ColumnRef::Column(v))) |
+                (col @ Expr::Column(ColumnRef::Column(v)), Expr::Column(ColumnRef::Coalesced { index,.. }))
+                    if v.relation == *r && codegen::key_comparison(*operator) == Some(query::Comparison::Eq)
+                        => Some((*index, col)),
+                _ => None,
+            } {
+                if let Source::Join { kind: JoinKind::Full, keys, .. } = q.sources.get(left)? {
+                    let key = keys.iter().filter_map(|key| key.coalesced.as_ref()).find(|key| key.index == index)?;
+                    let first = resolver.expanded_plan_term(q, &Expr::Column(key.left.clone()), true).ok()?;
+                    let second = resolver.expanded_plan_term(q, &Expr::Column(key.right.clone()), true).ok()?;
+                    let column = resolver.plan_term(None, q, field, false).ok()?;
+                    return Some(Self::MergedProbe {
+                        input,
+                        range: Range::new(q.relations.get(r.0)?)?,
+                        comparison: format!("({column} = COALESCE({first}, {second}))"),
+                    });
+                }
+            }
+        }
         if let Source::Table(r) = q.sources.get(right)? {
             if let RangeTableEntry::Derived {
                 query,
@@ -314,6 +342,10 @@ impl Tree {
                     .ok()
             })
             .collect::<Option<_>>()?;
+        let computed_full = kind == JoinKind::Full && [left, right].iter().all(|id|
+            matches!(q.sources.get(*id),Some(Source::Table(i)) if matches!(q.relations.get(i.0),
+                Some(RangeTableEntry::Derived {query,..}) if query.order.is_empty() && query.limit.is_none()
+                    && query.projection.iter().any(|p| !matches!(p.expression, Expr::Column(_))))));
         let equality = conditions
             .iter()
             .map(|p| match p {
@@ -325,7 +357,11 @@ impl Tree {
                 } if codegen::key_comparison(*operator) == Some(query::Comparison::Eq)
                     && x.relation != y.relation =>
                 {
-                    let mut pair = [term(resolver, q, a, true)?, term(resolver, q, b, true)?];
+                    let mut pair = if computed_full {
+                        [resolver.expanded_plan_term(q, a, true).ok()?, resolver.expanded_plan_term(q, b, true).ok()?]
+                    } else {
+                        [term(resolver, q, a, true)?, term(resolver, q, b, true)?]
+                    };
                     if x.relation.0 > y.relation.0 {
                         pair.swap(0, 1);
                     }
@@ -375,6 +411,16 @@ impl Tree {
             }
         }
         match (self, n) {
+            (
+                Self::MergedProbe {input,range,comparison},
+                Node::Join { outer, inner:Inner::Query(plan), condition, method:JoinMethod::NestedLoop { probe: None } }
+            ) if condition.lateral && matches!(&plan.root,Node::Scan{access:plan::ScanAccess::Secondary{
+                key:plan::IndexSearch::OuterCoalesce(slots),..},..} if slots.len()==2) => {
+                let mut lines = vec!["Nested Loop".into()];
+                child(&mut lines,input.render(access,outer,filters)?);
+                child(&mut lines, vec![range.path(access,&plan.root,false)?,format!("  Index Cond: {comparison}")]);
+                Some(lines)
+            }
             (
                 Self::Equality { left, right, key, filters },
                 Node::Join { outer, inner: Inner::Query(rhs), condition, method },
@@ -537,7 +583,8 @@ impl Tree {
                 if condition.output == JoinOutput::Anti {
                     filters.clear();
                 }
-                let mut lhs = left.render(access, outer, filters)?;
+                let left_input = if matches!(*left,Self::Scan(_)) { project(outer) } else { outer };
+                let mut lhs = left.render(access, left_input, filters)?;
                 let mut rhs = match (*right, inner) {
                     (Self::Scan(range), Inner::Table(table)) => {
                         vec![range.scan(access, table, false)?]

@@ -2026,7 +2026,14 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                             }
                         }
                     }
-                    let text = self.expr(input)?;
+                    // Render a folded literal directly in its destination
+                    // type. A negative integer on its own already has a cast.
+                    let text = match input {
+                        Expr::SignedInteger { value, .. } if self.plan_aliases.is_some()
+                            && matches!(result.oid(), Oid::INT2 | Oid::INT8 | Oid::NUMERIC | Oid::OID | Oid::FLOAT8)
+                            => value.to_string(),
+                        _ => self.expr(input)?,
+                    };
                     if self.plan_aliases.is_some()
                         && matches!(result.oid(), Oid::INT2 | Oid::INT8 | Oid::NUMERIC | Oid::OID)
                         && matches!(input, Expr::SignedInteger { .. } | Expr::UnsignedInteger { .. })
