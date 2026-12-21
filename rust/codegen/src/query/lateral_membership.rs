@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Build an integer membership table once per LATERAL invocation when
-//! every VALUES branch reads only the enclosing row or a literal.
+//! Reuse an integer membership input for one LATERAL invocation when
+//! it reads only the enclosing row or literals.
 use executor::plan::{
-    Inner, PhysicalNode as Node, PhysicalPlan, ProbeKind, Projection, ProjectionItem, ScalarProbe,
-    SubqueryTest,
+    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node, PhysicalPlan,
+    ProbeKind, Projection, ProjectionItem, ScalarProbe, SubqueryTest,
 };
 use query::{Expr, Predicate};
 use scalar::{InputSlot, PhysicalExprKind};
@@ -41,16 +41,42 @@ fn fixed<T, I>(node: &Node<T, I>, prefix: usize) -> bool {
         }
 }
 
+pub(super) enum Membership<T, I> {
+    Values(Inner<T, I>, SubqueryTest),
+    Indexed(Inner<T, I>, JoinCondition<T, I>),
+}
+
+impl<T, I> Membership<T, I> {
+    pub(super) fn apply(self, outer: Node<T, I>) -> Node<T, I> {
+        let outer = Box::new(outer);
+        match self {
+            Self::Values(inner, test) => Node::SubqueryFilter {
+                outer,
+                inner,
+                test,
+                predicates: Vec::new(),
+            },
+            Self::Indexed(inner, condition) => Node::Join {
+                outer,
+                inner,
+                condition,
+                method: JoinMethod::NestedLoop { probe: None },
+            },
+        }
+    }
+}
+
 pub(super) fn take<T, I>(
     filters: &[Predicate],
     probes: &mut Vec<ScalarProbe<T, I>>,
     prefix: usize,
     width: usize,
-) -> Option<(Inner<T, I>, SubqueryTest)> {
+    methods: super::JoinMethods,
+) -> Option<Membership<T, I>> {
     let [Predicate::Truth(Expr::Subquery { .. })] = filters else {
         return None;
     };
-    let [probe] = probes.as_slice() else {
+    let [probe] = probes.as_mut_slice() else {
         return None;
     };
     let ProbeKind::RowTest {
@@ -61,12 +87,6 @@ pub(super) fn take<T, I>(
     else {
         return None;
     };
-    let Node::ValueRows { children } = &probe.input else {
-        return None;
-    };
-    if !children.iter().all(|node| fixed(node, prefix)) {
-        return None;
-    }
     let PhysicalExprKind::Call {
         function,
         arguments,
@@ -89,6 +109,28 @@ pub(super) fn take<T, I>(
         return None;
     }
     let output = RowLayout::new(vec![ColumnDesc::new(value.result_type().clone(), true)]);
+    if methods.nested_loop && indexed(&mut probe.input, prefix, width).is_some() {
+        let condition = JoinCondition {
+            reuse: InnerReuse::Materialize,
+            lateral: false,
+            parent_width: 0,
+            on_probes: Vec::new(),
+            predicates: vec![comparison.clone()],
+            output: JoinOutput::Semi,
+            left_nulls: None,
+        };
+        let root = probes.pop()?.input;
+        return Some(Membership::Indexed(
+            Inner::Query(Box::new(PhysicalPlan { root, output })),
+            condition,
+        ));
+    }
+    let Node::ValueRows { children } = &probe.input else {
+        return None;
+    };
+    if !methods.hash || !children.iter().all(|node| fixed(node, prefix)) {
+        return None;
+    }
     let test = SubqueryTest::Quantified {
         comparison: comparison.clone(),
         any: true,
@@ -98,7 +140,10 @@ pub(super) fn take<T, I>(
         membership: Some((slot, InputSlot(0))),
     };
     let root = probes.pop()?.input;
-    Some((Inner::Query(Box::new(PhysicalPlan { root, output })), test))
+    Some(Membership::Values(
+        Inner::Query(Box::new(PhysicalPlan { root, output })),
+        test,
+    ))
 }
 
 /// A hash membership test with a constant subject and an invocation-local
@@ -332,4 +377,79 @@ pub(super) fn build_right<C: super::PlanCatalog>(
         },
     };
     Ok((result, slots, vec![candidates.origin]))
+}
+
+/// An indexed ANY lookup that depends only on a more distant ancestor can
+/// be materialized once per lateral invocation. The semi join still tests
+/// each local row, and duplicate candidates cannot duplicate that row.
+fn indexed<T, I>(input: &mut Node<T, I>, prefix: usize, width: usize) -> Option<()> {
+    use executor::plan::{IndexSearch, ScanAccess};
+    let base = prefix + width;
+    let Node::Projection {
+        input,
+        expressions:
+            Projection::Expressions {
+                items,
+                memo_slots: 0,
+            },
+    } = input
+    else {
+        return None;
+    };
+    let [ProjectionItem::Forward(result)] = items.as_mut_slice() else {
+        return None;
+    };
+    if result.0 < base {
+        return None;
+    }
+    let Node::Filter { input, predicates } = input.as_mut() else {
+        return None;
+    };
+    let Node::BindOuter { input } = input.as_ref() else {
+        return None;
+    };
+    let Node::Scan {
+        access:
+            ScanAccess::Secondary {
+                key: IndexSearch::Outer { slot, .. },
+                ..
+            },
+        ..
+    } = input.as_ref()
+    else {
+        return None;
+    };
+    if slot.0 >= prefix {
+        return None;
+    }
+    let [test] = predicates.as_mut_slice() else {
+        return None;
+    };
+    let PhysicalExprKind::Call {
+        function,
+        arguments,
+        ..
+    } = test.kind()
+    else {
+        return None;
+    };
+    if !matches!(
+        function.oid(),
+        procedure::INT2EQ | procedure::INT4EQ | procedure::INT8EQ
+    ) || !arguments.iter().all(|arg| arg.input_slot().is_some())
+    {
+        return None;
+    }
+    let rebound = super::lateral_join::remap(test, &|i| {
+        if i < prefix {
+            Some(i)
+        } else if i >= base {
+            Some(i - width)
+        } else {
+            None
+        }
+    })?;
+    *test = rebound;
+    result.0 -= width;
+    Some(())
 }

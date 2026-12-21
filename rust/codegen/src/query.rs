@@ -2300,15 +2300,15 @@ fn generate_input<'sql, C: PlanCatalog>(
                     computed_semi::nested(&mut plans)
                 } else { None };
                 let membership = if !parents.is_empty() && unlocked && slots.len() == 1
-                    && matches!(root, PhysicalNode::BindOuter { .. }) && catalog.join_methods().hash
+                    && matches!(root, PhysicalNode::BindOuter { .. })
                     && spec.projection.iter().all(|t| matches!(t.expression, query::Expr::Column(_)))
                 {
                     let prefix = parents.iter().flat_map(|scope| scope.iter()).map(Vec::len).sum();
-                    lateral_membership::take(&filters, &mut plans, prefix, slots[0].len())
+                    lateral_membership::take(&filters, &mut plans, prefix, slots[0].len(), catalog.join_methods())
                 } else { None };
-                root = if let Some((inner, test)) = membership {
+                root = if let Some(path) = membership {
                     filters.clear();
-                    PhysicalNode::SubqueryFilter { outer: Box::new(root), inner, test, predicates: Vec::new() }
+                    path.apply(root)
                 } else if let Some((inner, condition)) = nested {
                     filters.clear();
                     PhysicalNode::Join {

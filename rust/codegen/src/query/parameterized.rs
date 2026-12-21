@@ -301,8 +301,8 @@ pub(super) fn lateral_key<C: PlanCatalog>(
         return Ok(None);
     }
     let (column, parameter) = match (left, right) {
-        (Expr::Column(ColumnRef::Column(v)), expr @ Expr::OuterColumn { levels: 1, .. })
-        | (expr @ Expr::OuterColumn { levels: 1, .. }, Expr::Column(ColumnRef::Column(v))) => {
+        (Expr::Column(ColumnRef::Column(v)), expr @ Expr::OuterColumn { .. })
+        | (expr @ Expr::OuterColumn { .. }, Expr::Column(ColumnRef::Column(v))) => {
             (v, expr)
         }
         _ => return Ok(None),

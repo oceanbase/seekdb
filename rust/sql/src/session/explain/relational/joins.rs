@@ -76,6 +76,7 @@ pub(super) mod full_constant;
 pub(in crate::session::explain) mod singleton;
 pub(super) mod grouped;
 pub(super) mod parameterized;
+pub(super) mod indexed_any;
 pub(super) mod qualification;
 pub(super) mod append;
 
