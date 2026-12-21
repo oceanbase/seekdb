@@ -211,11 +211,11 @@ pub(super) fn append_constants<T, I>(
 
 /// Materialized subtrees expose one row layout for all their relations.
 /// Resolve hash keys in the concatenated layout before making them local.
-pub(super) fn subtree_hash(
+pub(super) fn subtree_key(
     conditions: &[Predicate],
     width: usize,
     lower: &mut super::Lowering<'_>,
-) -> Option<executor::plan::JoinMethod> {
+) -> Option<(scalar::InputSlot, scalar::InputSlot)> {
     conditions.iter().find_map(|p| {
         let Predicate::Compare {
             left,
@@ -242,10 +242,7 @@ pub(super) fn subtree_hash(
             return None;
         }
         b.0 -= width;
-        Some(executor::plan::JoinMethod::Hash {
-            outer: vec![a],
-            inner: b,
-        })
+        Some((a, b))
     })
 }
 
@@ -323,5 +320,104 @@ impl ProbeEstimate {
         self.filter(conditions);
         self.rows = self.rows.zip(outer).map(|(n, a)| n.max(a));
         repeats
+    }
+}
+
+/// Cost a binary build after applying restrictions that run below the
+/// join. Do not let post-join tests on a nullable input shrink its build.
+pub(super) fn prefer_left_build<C: PlanCatalog>(
+    catalog: &C,
+    left: &LogicalPlan<'_>,
+    right: &LogicalPlan<'_>,
+    kind: JoinKind,
+    filters: &[Predicate],
+) -> Result<bool, C::Error> {
+    let LogicalPlan::Scan {
+        table, lock: None, ..
+    } = left
+    else {
+        return Ok(false);
+    };
+    let Some(mut outer) = catalog.estimated_rows(table)? else {
+        return Ok(false);
+    };
+    match right {
+        LogicalPlan::Scan {
+            table: rhs,
+            lock: None,
+            ..
+        } if kind == JoinKind::Inner => {
+            let mut restricted = false;
+            for p in filters {
+                if !access::prefix_filter(p, 1) {
+                    continue;
+                }
+                let Predicate::Compare {
+                    left: Expr::Column(query::ColumnRef::Column(v)),
+                    operator,
+                    right,
+                    ..
+                } = p
+                else {
+                    continue;
+                };
+                if right.depends_on_row() || !p.is_immutable() {
+                    continue;
+                }
+                if access::key_comparison(*operator) == Some(query::Comparison::Eq) {
+                    let Some(column) = v.catalog_id() else {
+                        continue;
+                    };
+                    let Some(groups) = catalog.estimated_groups(table, column.0)? else {
+                        continue;
+                    };
+                    outer = (outer / groups.max(1.)).max(1.);
+                    restricted = true;
+                }
+            }
+            Ok(restricted && catalog.estimated_rows(rhs)?.is_some_and(|r| outer < r))
+        }
+        LogicalPlan::Inline {
+            lateral: false,
+            input,
+            ..
+        } if kind == JoinKind::Left => {
+            // A projected left join has at least its preserved input's
+            // cardinality before local restrictions. Use a conservative
+            // estimate for expressions with no column statistics.
+            let LogicalPlan::Project { input, .. } = input.as_ref() else {
+                return Ok(false);
+            };
+            let mut source = input.as_ref();
+            let mut scale = 1.;
+            if let LogicalPlan::Filter { input, predicates } = source {
+                for p in predicates {
+                    let Predicate::Compare { operator, .. } = p else {
+                        return Ok(false);
+                    };
+                    scale *= match access::key_comparison(*operator) {
+                        Some(query::Comparison::Eq) => 1. / 200.,
+                        Some(query::Comparison::Ne) => 199. / 200.,
+                        _ => 1. / 3.,
+                    };
+                }
+                source = input;
+            }
+            let LogicalPlan::Join {
+                left,
+                kind: JoinKind::Left,
+                ..
+            } = source
+            else {
+                return Ok(false);
+            };
+            let LogicalPlan::Scan { table: rhs, .. } = left.as_ref() else {
+                return Ok(false);
+            };
+            Ok(catalog
+                .estimated_rows(rhs)?
+                .is_some_and(|r| outer < (r * scale).max(1.)))
+        }
+        _ => Ok(false),
     }
 }

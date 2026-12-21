@@ -27,6 +27,7 @@ pub(in super::super) struct Labels {
 
 enum Tree {
     Scan(Range),
+    Derived(Box<Labels>),
     Counted {
         left: Range,
         right: Range,
@@ -111,15 +112,12 @@ impl Labels {
         }
         Some(Self {
             root: Tree::capture(resolver, q, q.sources.root_id()?)?,
-            filters: q
-                .filter
-                .iter()
-                .map(|p| {
-                    resolver
-                        .plan_term(None, q, &Expr::Predicate(Box::new(p.clone())), true)
-                        .ok()
-                })
-                .collect::<Option<_>>()?,
+            filters:q.filter.iter().map(|p|{
+                let field=Expr::Predicate(Box::new(p.clone()));
+                let first_scan=matches!(p,query::Predicate::Compare{left:Expr::Column(ColumnRef::Column(v)),right,..} if v.relation.0==0 && !right.depends_on_row())
+                    && matches!(q.sources.single_root(),Some(Source::Join{kind:JoinKind::Inner,..}));
+                term(resolver,q,&field,!first_scan)
+            }).collect::<Option<_>>()?,
             targets,
         })
     }
@@ -192,9 +190,11 @@ impl Tree {
                     ..
                 } = entry
                 {
-                    if !query.filter.is_empty() || query.grouping.is_some() || query.limit.is_some()
-                    {
+                    if query.grouping.is_some() || query.limit.is_some() {
                         return None;
+                    }
+                    if !query.filter.is_empty() {
+                        return Some(Self::Derived(Box::new(Labels::capture(resolver, query)?)));
                     }
                     if !query.order.is_empty() {
                         let [entry] = query.relations.as_slice() else {
@@ -275,10 +275,7 @@ impl Tree {
                 } if codegen::key_comparison(*operator) == Some(query::Comparison::Eq)
                     && x.relation != y.relation =>
                 {
-                    let mut pair = [
-                        resolver.plan_term(None, q, a, true).ok()?,
-                        resolver.plan_term(None, q, b, true).ok()?,
-                    ];
+                    let mut pair = [term(resolver, q, a, true)?, term(resolver, q, b, true)?];
                     if x.relation.0 > y.relation.0 {
                         pair.swap(0, 1);
                     }
@@ -309,6 +306,9 @@ impl Tree {
         n: &Node,
         filters: &mut Vec<String>,
     ) -> Option<Vec<String>> {
+        if let Self::Derived(labels) = self {
+            return labels.render(access, n);
+        }
         if let Node::Filter { input, predicates } = n {
             if !matches!(self, Self::Append { .. }) {
                 if filters.is_empty() || filters.len() != predicates.len() {
@@ -573,4 +573,53 @@ fn conjunction(terms: &[String]) -> String {
     } else {
         format!("({})", terms.join(" AND "))
     }
+}
+
+// A pulled-up reference to a forwarded column uses the underlying range
+// name, even when a null test must stay above the derived join.
+fn term(
+    resolver: catalog::Resolver<'_, '_>,
+    q: &Query<'_>,
+    e: &Expr,
+    qualified: bool,
+) -> Option<String> {
+    let mut field = e.clone();
+    let mut source = None;
+    let mut valid = true;
+    field.substitute_columns(&mut |v, levels| {
+        if levels != 0 || source.is_some_and(|i| i != v.relation) {
+            valid = false;
+            return None;
+        }
+        source = Some(v.relation);
+        if let (
+            ColumnIdentity::Output(i),
+            Some(RangeTableEntry::Derived {
+                query,
+                lateral: false,
+                ..
+            }),
+        ) = (v.identity, q.relations.get(v.relation.0))
+        {
+            if query.relations.len() > 1
+                && query.order.is_empty()
+                && query.limit.is_none()
+                && query.grouping.is_none()
+            {
+                if let Some(item) = query.projection.get(i.0) {
+                    if matches!(item.expression, Expr::Column(_)) {
+                        return Some(item.expression.clone());
+                    }
+                }
+            }
+        }
+        valid = false;
+        None
+    });
+    if let Some(id) = source.filter(|_| valid) {
+        if let RangeTableEntry::Derived { query, .. } = q.relations.get(id.0)? {
+            return resolver.plan_term(None, query, &field, qualified).ok();
+        }
+    }
+    resolver.plan_term(None, q, e, qualified).ok()
 }

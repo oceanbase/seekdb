@@ -473,6 +473,12 @@ fn join_tree<C: PlanCatalog>(
     // The physical orientation never changes the SQL column layout.
     // For grouped output, a narrow preserved side can be the hash build
     // input too. Keep match bits and emit its unmatched rows on drain.
+    let filtered_build = match inputs.as_slice() {
+        [(right,kind,conditions,probes)] if base==0 && parents.is_empty() && !first_row && !grouped
+            && catalog.join_methods().hash && !conditions.is_empty() && probes.is_empty() =>
+            reduce::prefer_left_build(catalog,&node,right,*kind,filters)?,
+        _=>false,
+    };
     let hash_build = match (&node, inputs.as_slice()) {
         (LogicalPlan::Scan { table: left, .. },
          [(LogicalPlan::Scan { table: right, .. }, query::JoinKind::Inner, conditions, _)])
@@ -692,6 +698,18 @@ fn join_tree<C: PlanCatalog>(
             if keys.is_empty() || (!preserve_left && keys.len() < 2) { return None; }
             Some(JoinMethod::HashPairs { keys, build_left, widths: (slots[base].len(), inner.slots.len()) })
         });
+        if filtered_build && method.is_none() {
+            // Bind both base and projected keys in the final slot layout.
+            let mut inputs = slots.clone();
+            inputs.push(inner.slots.clone());
+            let mut lower = Lowering::correlated(parents, &inputs);
+            if let Some(pair) = reduce::subtree_key(&conditions, slots[0].len(), &mut lower) {
+                method = Some(JoinMethod::HashPairs {
+                    keys: vec![pair], build_left: true,
+                    widths: (slots[0].len(), inner.slots.len()),
+                });
+            }
+        }
         if let (Inner::Table(handle), Some((outer_keys, key))) = (&inner.source, keys.filter(|_| method.is_none())) {
             let outer_slots = outer_keys.iter().map(|outer_key| {
                 let pos = outer_key.relation.0;
@@ -751,7 +769,7 @@ fn join_tree<C: PlanCatalog>(
         } else {
             executor::plan::JoinOutput::Matches
         };
-        if subtree.is_none() && methods.hash && matches!(inner.source, Inner::Query(_)) && left_nulls.is_none() && !lateral {
+        if method.is_none() && subtree.is_none() && methods.hash && matches!(inner.source, Inner::Query(_)) && left_nulls.is_none() && !lateral {
             method = conditions.first().and_then(|p| access::record_keys(p, relation, &slots))
                 .filter(|(_, rhs)| rhs.input.0 < inner.slots.len())
                 .map(|(outer, inner)| JoinMethod::RecordHash { outer, inner });
@@ -806,7 +824,8 @@ fn join_tree<C: PlanCatalog>(
         if joined_input && methods.hash && !first_row && !lateral && probes.is_empty()
             && left_nulls.is_none() && method.is_none() && parents.is_empty()
         {
-            method = reduce::subtree_hash(&conditions, width, &mut lowering);
+            method = reduce::subtree_key(&conditions, width, &mut lowering)
+                .map(|(outer, inner)| JoinMethod::Hash { outer: vec![outer], inner });
         }
         parameters.extend(lowering.parameter_types());
         if kind == query::JoinKind::Inner && !lateral && probes.is_empty() {
