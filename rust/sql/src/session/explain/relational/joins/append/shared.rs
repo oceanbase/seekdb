@@ -23,8 +23,13 @@ pub(in crate::session::explain) struct Labels {
     left: Range,
     right: Range,
     value: Value,
-    literals: Vec<Option<String>>,
+    consumer: Consumer,
 }
+enum Consumer {
+    Append(Vec<Option<String>>),
+    Scan(Range),
+}
+
 enum Value {
     Row(Vec<String>),
     Merged { left: String, right: String },
@@ -35,6 +40,17 @@ impl Labels {
         r: catalog::Resolver<'_, '_>,
         q: &Query<'_>,
     ) -> Option<Self> {
+        let q = match q.relations.as_slice() {
+            [RangeTableEntry::Derived { query, .. }]
+                if q.filter.is_empty()
+                    && q.projection.len() == 1
+                    && q.grouping.is_none()
+                    && q.order.is_empty() =>
+            {
+                query.as_ref()
+            }
+            _ => q,
+        };
         let [driver, RangeTableEntry::Derived {
             query: pair,
             joined: true,
@@ -51,36 +67,46 @@ impl Labels {
             return None;
         };
         if !matches!(&t.expression,Expr::Column(ColumnRef::Column(v)) if v.relation.0==2)
-            || !q.filter.is_empty()
             || !q.order.is_empty()
             || q.grouping.is_some()
         {
             return None;
         }
-        let set = if let [RangeTableEntry::Derived { query, .. }] = child.relations.as_slice() {
-            query.set.as_ref()?
+        let consumer = if let [table @ RangeTableEntry::Table(_)] = child.relations.as_slice() {
+            if q.filter.len() != 1 || !child.filter.is_empty() {
+                return None;
+            }
+            Consumer::Scan(Range::new(table)?)
         } else {
-            child.set.as_ref()?
+            if !q.filter.is_empty() {
+                return None;
+            }
+            let set = if let [RangeTableEntry::Derived { query, .. }] = child.relations.as_slice() {
+                query.set.as_ref()?
+            } else {
+                child.set.as_ref()?
+            };
+            if set.operator != sql_types::query::SetOperator::UnionAll {
+                return None;
+            }
+            let query::SetInput::Compound(branches) = &set.input else {
+                return None;
+            };
+            let literals = branches
+                .iter()
+                .map(|arm| {
+                    let [target] = arm.query.projection.as_slice() else {
+                        return None;
+                    };
+                    if target.expression.depends_on_row() {
+                        return None;
+                    }
+                    r.plan_term(None, &arm.query, &target.expression, false)
+                        .ok()
+                })
+                .collect();
+            Consumer::Append(literals)
         };
-        if set.operator != sql_types::query::SetOperator::UnionAll {
-            return None;
-        }
-        let query::SetInput::Compound(branches) = &set.input else {
-            return None;
-        };
-        let literals = branches
-            .iter()
-            .map(|arm| {
-                let [target] = arm.query.projection.as_slice() else {
-                    return None;
-                };
-                if target.expression.depends_on_row() {
-                    return None;
-                }
-                r.plan_term(None, &arm.query, &target.expression, false)
-                    .ok()
-            })
-            .collect();
         let [a, b] = pair.relations.as_slice() else {
             return None;
         };
@@ -129,7 +155,7 @@ impl Labels {
         };
         Some(Self {
             driver: Range::new(driver)?,
-            literals,
+            consumer,
             left,
             right,
             value,
@@ -210,6 +236,13 @@ impl Labels {
         access: &Access<'_>,
         root: &Node,
     ) -> Option<Vec<String>> {
+        let root = match root {
+            Node::Projection {
+                input,
+                expressions: Projection::Prefix(1),
+            } => input,
+            _ => root,
+        };
         let (join, [Item::Forward(out)]) = items(root)? else {
             return None;
         };
@@ -233,6 +266,43 @@ impl Labels {
         let mut prefix = vec!["Nested Loop Left Join".into(), format!("  Output: {label}")];
         child(&mut prefix, scan(&self.driver, access, a)?);
         child(&mut prefix, buffered(&label, pair));
+        let mut lines = vec!["Nested Loop".into(), format!("  Output: ({label})")];
+        child(&mut lines, prefix);
+        let literals = match self.consumer {
+            Consumer::Scan(range) => {
+                let (Node::Filter { input, predicates }, [Item::Forward(f)]) = items(inner)? else {
+                    return None;
+                };
+                let Node::BindOuter { input } = input.as_ref() else {
+                    return None;
+                };
+                let [p] = predicates.as_slice() else {
+                    return None;
+                };
+                let Kind::IsNotNull(cast) = p.kind() else {
+                    return None;
+                };
+                let Kind::Convert { input: key } = cast.kind() else {
+                    return None;
+                };
+                if key.input_slot() != Some(*f)
+                    || f.0 + 1 != out.0
+                    || cast.result_type().oid() != sql_types::Oid::TEXT
+                {
+                    return None;
+                }
+                child(
+                    &mut lines,
+                    vec![
+                        range.path(access, input, true)?,
+                        format!("  Output: {label}"),
+                        format!("  Filter: (({label})::text IS NOT NULL)"),
+                    ],
+                );
+                return Some(lines);
+            }
+            Consumer::Append(literals) => literals,
+        };
         let inner = match items(inner) {
             Some((Node::BindOuter { input }, [Item::Forward(f)])) if f == out => input,
             _ => inner,
@@ -240,7 +310,7 @@ impl Labels {
         let Node::Append { children } = inner else {
             return None;
         };
-        if children.len() != self.literals.len() {
+        if children.len() != literals.len() {
             return None;
         }
         let mut append = vec!["Append".into()];
@@ -268,7 +338,7 @@ impl Labels {
                     }
                     _ => return None,
                 },
-                Item::Constant(_) if i > 0 => self.literals[i].clone()?,
+                Item::Constant(_) if i > 0 => literals[i].clone()?,
                 _ => return None,
             };
             child(
@@ -276,8 +346,6 @@ impl Labels {
                 vec!["Result".into(), format!("  Output: {field}")],
             );
         }
-        let mut lines = vec!["Nested Loop".into(), format!("  Output: ({label})")];
-        child(&mut lines, prefix);
         child(&mut lines, append);
         Some(lines)
     }

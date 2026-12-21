@@ -285,6 +285,69 @@ pub(super) fn reject_missing<T, I>(
     let Kind::IsNotNull(field) = test.kind() else {
         return None;
     };
+    if let Kind::Convert { input: record } = field.kind() {
+        // Casting a missing composite to text is strict. If the lateral
+        // scan only forwards a caller slot, its qualification can run
+        // directly on the bound input without reconstructing the record.
+        let slot = record.input_slot()?.0;
+        let width = slots.iter().map(Vec::len).sum::<usize>().checked_sub(1)?;
+        if field.result_type().oid() != sql_types::Oid::TEXT
+            || record.result_type().record_fields().is_none()
+            || slot != width
+            || slots.last()?.len() != 1
+        {
+            return None;
+        }
+        let Node::Join {
+            inner: Inner::Query(plan),
+            condition,
+            method: JoinMethod::NestedLoop { probe: None },
+            ..
+        } = input.as_mut()
+        else {
+            return None;
+        };
+        if !condition.lateral
+            || condition.left_nulls.is_some()
+            || condition.parent_width != 0
+            || !matches!(condition.output, JoinOutput::PreserveLeft { null_width: 1 })
+            || !condition.on_probes.is_empty()
+            || !matches!(condition.reuse, InnerReuse::Scan)
+            || !condition.predicates.iter().all(|p| {
+                let expr = match p.kind() {
+                    Kind::Truth(e) => e.kind(),
+                    other => other,
+                };
+                matches!(expr,Kind::Constant(v) if v.as_i64().ok()==Some(Some(1)))
+            })
+        {
+            return None;
+        }
+        let Node::Projection {
+            input: bound,
+            expressions: Projection::Expressions { items, .. },
+        } = &mut plan.root
+        else {
+            return None;
+        };
+        let [ProjectionItem::Forward(source)] = items.as_slice() else {
+            return None;
+        };
+        if source.0 >= width
+            || !matches!(&**bound,Node::BindOuter{input} if matches!(**input,Node::Scan{..}))
+        {
+            return None;
+        }
+        let check = super::lateral_join::remap(test, &|i| (i == slot).then_some(source.0))?;
+        **bound = Node::Filter {
+            input: Box::new(std::mem::replace(bound.as_mut(), Node::OneRow)),
+            predicates: vec![check],
+        };
+        condition.output = JoinOutput::Matches;
+        condition.predicates.clear();
+        *root = std::mem::replace(input.as_mut(), Node::OneRow);
+        return Some(());
+    }
     let slot = field.input_slot()?.0;
     let mut current = input.as_mut();
     let mut width = slots.iter().map(Vec::len).sum::<usize>();
