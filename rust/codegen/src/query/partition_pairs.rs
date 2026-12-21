@@ -22,6 +22,7 @@ use scalar::InputSlot;
 use sql_types::{ColumnDesc, RowLayout};
 
 pub(super) mod projected;
+pub(super) mod membership;
 
 fn whole_row(e: &Expr) -> bool {
     matches!(
@@ -220,13 +221,12 @@ impl Path {
     }
 
     fn filtered_rows<C: PlanCatalog>(
-        &self,
         catalog: &C,
         table: &C::Table,
-        side: usize,
+        tests: &[Predicate],
         mut rows: f32,
     ) -> Result<f32, C::Error> {
-        for p in &self.local[side] {
+        for p in tests {
             let divisor = match p {
                 Predicate::Compare {
                     operator,
@@ -382,8 +382,8 @@ impl Path {
         let mut sizes = [0.; 2];
         let mut children = Vec::new();
         for [(left, n), (right, m)] in leaves {
-            let n = self.filtered_rows(catalog, &left, 0, n)?;
-            let m = self.filtered_rows(catalog, &right, 1, m)?;
+            let n = Self::filtered_rows(catalog, &left, &self.local[0], n)?;
+            let m = Self::filtered_rows(catalog, &right, &self.local[1], m)?;
             let build_left = n < m;
             // A single expected preserved row can probe the other leaf
             // without first reading and hashing it in full.

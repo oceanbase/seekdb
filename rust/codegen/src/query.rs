@@ -2735,6 +2735,15 @@ fn generate_input<'sql, C: PlanCatalog>(
                     })
                 });
             }
+            if allow_semi && methods.partitionwise && parents.is_empty() && !first_row {
+                if let Some(root) = partition_pairs::membership::build(catalog, &outer, &slots[0],
+                    &inner, &predicates, &test, &spec.filter)? {
+                    spec.filter.clear();
+                    let mut plan = lower::project_query(spec, lowering, root, limit)?;
+                    plan.parameter_types.extend(parameters);
+                    return Ok((plan, ColumnOrigins::Relations(origins)));
+                }
+            }
             if let Some(rows)=semi_rows.filter(|_|allow_semi) {
                 if let Some((scan,probe,key))=exists::parallel_semi(catalog,&outer,&slots[0],&inner,&spec.filter,&predicates,rows)? {
                     use executor::plan::{Projection,JoinMethod,JoinOutput,InnerReuse,JoinCondition};

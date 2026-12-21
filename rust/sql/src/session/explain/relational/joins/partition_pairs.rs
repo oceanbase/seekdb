@@ -126,12 +126,23 @@ impl Labels {
         r: catalog::Resolver<'_, '_>,
         q: &Query<'_>,
     ) -> Option<Self> {
-        if q.relations.len() < 2 {
+        let child = if q.relations.len() == 1 {
+            let [query] = q.subqueries.as_slice() else {
+                return None;
+            };
+            let [child] = query.relations.as_slice() else {
+                return None;
+            };
+            Some(child)
+        } else if q.relations.len() > 1 {
+            None
+        } else {
             return None;
-        }
+        };
         let ranges = q
             .relations
             .iter()
+            .chain(child)
             .map(|entry| match entry {
                 RangeTableEntry::Derived {
                     query,
@@ -266,6 +277,11 @@ fn subtree(
     number: usize,
     join: &Node,
 ) -> Option<Vec<String>> {
+    if let Node::Join { condition, .. } = join {
+        if matches!(condition.output, JoinOutput::Semi | JoinOutput::Anti) {
+            return membership(access, ranges, number, join);
+        }
+    }
     if let Node::IndexNestedLoopJoin(j) = project(join) {
         let [left, right] = ranges else { return None };
         if !matches!(j.condition.output, JoinOutput::PreserveLeft { .. })
@@ -447,4 +463,85 @@ fn predicate(
         Kind::Constant(v) => Some(v.as_i64().ok()??.to_string()),
         _ => None,
     }
+}
+
+fn membership(
+    access: &Access<'_>,
+    ranges: &[Range],
+    number: usize,
+    node: &Node,
+) -> Option<Vec<String>> {
+    let [a, b] = ranges else { return None };
+    let Node::Join {
+        outer,
+        inner: Inner::Query(inner),
+        condition,
+        method,
+    } = node
+    else {
+        return None;
+    };
+    if condition.lateral || !condition.on_probes.is_empty() {
+        return None;
+    }
+    let [test] = condition.predicates.as_slice() else {
+        return None;
+    };
+    let (x, y) = match test.kind() {
+        Kind::Call {
+            function,
+            arguments,
+            ..
+        } if function.comparison() == Some(query::Comparison::Eq) => {
+            let [x, y] = arguments.as_ref() else {
+                return None;
+            };
+            (x.input_slot()?.0, y.input_slot()?.0)
+        }
+        Kind::NativeCompare(query::Comparison::Eq, _, x, y) => {
+            (x.input_slot()?.0, y.input_slot()?.0)
+        }
+        _ => return None,
+    };
+    let scan = match outer.as_ref() {
+        Node::Filter { input, .. } => input.as_ref(),
+        n => n,
+    };
+    let Node::Scan { table, .. } = scan else {
+        return None;
+    };
+    let relation = access.resolve(table).ok()?;
+    // The correlation expression uses the complete outer row including
+    // tableoid, xmin, the optional ctid and temporary command IDs.
+    let tid = crate::rows::has_heap_locator(&relation);
+    let width = relation.codec().layout().len()
+        + 2
+        + usize::from(tid)
+        + 2 * usize::from(tid && relation.is_temporary());
+    let (l, r) = (x.min(y), x.max(y).checked_sub(width)?);
+    let (left, probe) = leaf(access, a, number, outer, l)?;
+    let (right, build) = leaf(access, b, number, &inner.root, r)?;
+    let kind = if matches!(condition.output, JoinOutput::Semi) {
+        "Semi"
+    } else {
+        "Anti"
+    };
+    let (algorithm, qual, buffer) = match method {
+        JoinMethod::Hash { outer, inner } if matches!(outer.as_slice(),[key] if key.0==l && inner.0==r) => {
+            ("Hash", "Hash Cond", "Hash")
+        }
+        JoinMethod::NestedLoop { probe: None } if condition.reuse == InnerReuse::Materialize => {
+            ("Nested Loop", "Join Filter", "Materialize")
+        }
+        _ => return None,
+    };
+    let mut lines = vec![
+        format!("{algorithm} {kind} Join"),
+        format!("  {qual}: ({probe} = {build})"),
+    ];
+    child(&mut lines, left);
+    let mut buffered = vec![buffer.into()];
+    child(&mut buffered, right);
+    child(&mut lines, buffered);
+    Some(lines)
 }
