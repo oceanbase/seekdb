@@ -21,6 +21,8 @@ use query::{ColumnRef, Expr, JoinKind, Predicate, RelationIndex};
 use scalar::InputSlot;
 use sql_types::{ColumnDesc, RowLayout};
 
+pub(super) mod projected;
+
 fn whole_row(e: &Expr) -> bool {
     matches!(
         e,

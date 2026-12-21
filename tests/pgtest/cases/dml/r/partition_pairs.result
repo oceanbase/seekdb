@@ -97,6 +97,14 @@ l	r
 (10,1)	(8,10)
 (13,0)	(13,13)
 (29,)	NULL
+k	p	v	p
+NULL	NULL	16	16
+k	p	v	p
+2	2	2	16
+2	2	2	16
+NULL	NULL	16	16
+k	p	v	p
+10	10	NULL	NULL
 k	i	v	j
 2	0	2	2
 2	0	2	4

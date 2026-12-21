@@ -53,6 +53,12 @@ fn leaf(
     node: &Node,
     slot: usize,
 ) -> Option<(Vec<String>, String)> {
+    if let Some((input, items)) = singleton::items(node) {
+        let ProjectionItem::Forward(field) = items.get(slot)? else {
+            return None;
+        };
+        return leaf(access, range, number, input, field.0);
+    }
     if let Node::Append { children } = node {
         let mut lines = vec!["Append".into()];
         for (i, scan) in children.iter().enumerate() {
@@ -104,11 +110,27 @@ impl Labels {
         if q.relations.len() < 2 {
             return None;
         }
-        let ranges = q.relations.iter().map(Range::new).collect::<Option<_>>()?;
+        let ranges = q
+            .relations
+            .iter()
+            .map(|entry| match entry {
+                RangeTableEntry::Derived {
+                    query,
+                    lateral: false,
+                    ..
+                } => {
+                    let [source] = query.relations.as_slice() else {
+                        return None;
+                    };
+                    Range::new(source)
+                }
+                _ => Range::new(entry),
+            })
+            .collect::<Option<_>>()?;
         let targets = q
             .projection
             .iter()
-            .map(|t| r.plan_term(None, q, &t.expression, true).ok())
+            .map(|t| r.expanded_plan_term(q, &t.expression, true).ok())
             .collect::<Option<_>>()?;
         Some(Self { ranges, targets })
     }
@@ -268,24 +290,50 @@ fn subtree(
         );
         return Some(lines);
     }
+    let (join, post) = match join {
+        Node::Filter { input, predicates } => (input.as_ref(), predicates.as_slice()),
+        n => (n, &[][..]),
+    };
     let (last, ancestors) = ranges.split_last()?;
     let Node::Join {
         outer,
         inner: Inner::Query(inner),
-        method: JoinMethod::HashPairs {
-            keys, build_left, ..
-        },
+        method:
+            JoinMethod::HashPairs {
+                keys,
+                build_left,
+                widths,
+            },
         condition,
     } = join
     else {
         return None;
     };
-    if !condition.predicates.is_empty() || condition.lateral || !condition.on_probes.is_empty() {
+    if condition.lateral || !condition.on_probes.is_empty() {
         return None;
     }
     let [(l, r)] = keys.as_slice() else {
         return None;
     };
+    for test in &condition.predicates {
+        let Kind::Call {
+            function,
+            arguments,
+            ..
+        } = test.kind()
+        else {
+            return None;
+        };
+        let [a, b] = arguments.as_ref() else {
+            return None;
+        };
+        let pair = (a.input_slot()?.0, b.input_slot()?.0);
+        if function.comparison() != Some(query::Comparison::Eq)
+            || ![(l.0, widths.0 + r.0), (widths.0 + r.0, l.0)].contains(&pair)
+        {
+            return None;
+        }
+    }
     let left = if ancestors.len() == 1 {
         leaf(access, &ancestors[0], number, outer, l.0)?
     } else {
@@ -312,8 +360,69 @@ fn subtree(
     let mut hash = vec!["Hash".into()];
     child(&mut hash, build);
     let mut lines = vec![name.into(), format!("  Hash Cond: ({a} = {b})")];
+    if !post.is_empty() {
+        let [a, b] = ranges else { return None };
+        let term = |slot: usize| {
+            let (node, range, i) = if slot < widths.0 {
+                (outer.as_ref(), a, slot)
+            } else {
+                (&inner.root, b, slot - widths.0)
+            };
+            let (_, items) = singleton::items(node)?;
+            match items.get(i)? {
+                ProjectionItem::Constant(c) => Some(format!("({})", c.as_i64().ok()??)),
+                ProjectionItem::Forward(_) => Some(leaf(access, range, number, node, i)?.1),
+                _ => None,
+            }
+        };
+        let tests = post
+            .iter()
+            .map(|p| predicate(p, &term))
+            .collect::<Option<Vec<_>>>()?;
+        lines.push(format!("  Filter: {}", conjunction(&tests)));
+    }
     child(&mut lines, probe);
     child(&mut lines, hash);
 
     Some(lines)
+}
+
+fn predicate(
+    expr: &scalar::PhysicalExpr,
+    term: &impl Fn(usize) -> Option<String>,
+) -> Option<String> {
+    if let Some(slot) = expr.input_slot() {
+        return term(slot.0);
+    }
+    match expr.kind() {
+        Kind::Or(args) | Kind::And(args) => {
+            let op = if matches!(expr.kind(), Kind::Or(_)) {
+                " OR "
+            } else {
+                " AND "
+            };
+            let parts = args
+                .iter()
+                .map(|p| predicate(p, term))
+                .collect::<Option<Vec<_>>>()?;
+            Some(format!("({})", parts.join(op)))
+        }
+        Kind::Call {
+            function,
+            arguments,
+            ..
+        } => {
+            let [a, b] = arguments.as_ref() else {
+                return None;
+            };
+            Some(format!(
+                "({} {} {})",
+                predicate(a, term)?,
+                function.comparison()?.symbol(),
+                predicate(b, term)?
+            ))
+        }
+        Kind::Constant(v) => Some(v.as_i64().ok()??.to_string()),
+        _ => None,
+    }
 }

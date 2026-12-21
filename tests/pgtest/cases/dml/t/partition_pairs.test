@@ -21,6 +21,9 @@ select l.k,l.i,m.v,r.k,r.i from pl l left join pr m on l.k=m.v left join pl r on
 select l.k,l.i,m.v,r.k,r.i from pl l left join pr m on l.k=m.v left join pl r on l.k=r.k order by l.k,l.i,m.v,r.i;
 select l,r from pl l left join pr r on l.k=r.v where l.i=0 order by l.k,r.v,r.j;
 select l,r from pl l left join pr r on l.k=r.v order by l.k,l.i,r.v,r.j;
+select l.k,l.p,r.v,r.p from (select 29 p,k from pl where i>=0) l full join (select 16 p,v from pr where j>0) r on l.k=r.v where l.k=l.p or r.v=r.p order by l.k,r.v;
+select l.k,l.p,r.v,r.p from (select 2 p,k from pl where i=0) l full join (select 16 p,v from pr where j>0) r on l.k=r.v where l.k=l.p or r.v=r.p order by l.k,r.v;
+select l.k,l.p,r.v,r.p from (select 10 p,k from pl where i=1) l full join (select 8 p,v from pr where j=2) r on l.k=r.v where l.k=l.p or r.v=r.p order by l.k,r.v;
 reset enable_nestloop;
 reset enable_mergejoin;
 select l.k,l.i,r.v,r.j from pl l,pr r where l.k=r.v and l.i=0 order by l.k,r.v,r.j;

@@ -3026,6 +3026,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             } else { None };
             let direct = values_join::Direct::candidate(catalog, &node, &spec.filter)?;
             let target = take_lock(&mut node);
+            let partition_full = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty() {
+                partition_pairs::projected::Request::choose(&node, &spec)
+            } else { None };
             let chain = if target.is_none() { point_join::Chain::choose(catalog,&node,&spec)? } else { None };
             let propagated = if target.is_none() && parents.is_empty() && direct.is_none()
                 && methods.hash && methods.nested_loop && catalog.index_scans_enabled() {
@@ -3213,6 +3216,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             bind_lock(&mut spec, target, &origins, &slots)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let mut plan = lower::project_query(spec, lowering, root, limit)?;
+            if let Some(request) = partition_full {
+                request.apply(catalog, &mut plan.plan.root)?;
+            }
             if unlocked && parents.is_empty() && methods.merge && !methods.nested_loop && !methods.hash {
                 merge_group::count_runs(catalog, &mut plan.plan.root, &slots)?;
             }
