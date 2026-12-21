@@ -1,0 +1,50 @@
+shape	sides
+square	4
+shape
+square
+triangle
+label	n
+square	4
+with_sides
+(triangle,3)
+(square,4)
+none
+0
+one_shape	one_shape
+(triangle,3)	NULL
+shape	sides
+NULL	NULL
+shape	sides	ordinality
+triangle	3	1
+shape	sides
+square	4
+one_shape
+(triangle,3)
+shape	sides
+triangle	3
+shape	sides
+triangle	3
+a_figure
+(triangle,3)
+name	sides
+a,b	1
+a,b	2
+layers
+("a,b",1)
+("a,b",2)
+shape	sides
+10	3
+pair_vals
+(10,3)
+shape	sides
+triangle	3
+empty_fig	empty_fig
+NULL	NULL
+shape	sides
+NULL	NULL
+ids
+(1)
+(2)
+id	ordinality
+1	1
+2	2

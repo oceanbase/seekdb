@@ -1,0 +1,75 @@
+--disable_query_log
+CREATE TABLE shapes(shape text, sides int);
+INSERT INTO shapes VALUES ('triangle',3),('square',4);
+CREATE FUNCTION with_sides(n int) RETURNS SETOF shapes LANGUAGE sql AS $$SELECT * FROM shapes WHERE sides >= n ORDER BY sides$$;
+SELECT * FROM with_sides(4);
+SELECT s.shape FROM shapes s JOIN with_sides(3) w ON s.shape=w.shape ORDER BY s.shape;
+SELECT w.label, w.n FROM with_sides(3) AS w(label,n) WHERE w.n > 3;
+SELECT with_sides(3);
+SELECT count(*) AS none FROM with_sides(5);
+--delimiter //
+CREATE FUNCTION one_shape(n int) RETURNS shapes LANGUAGE sql BEGIN ATOMIC SELECT shape,sides FROM shapes WHERE sides >= n ORDER BY sides; END//
+--delimiter ;
+SELECT one_shape(3), one_shape(5);
+SELECT * FROM one_shape(5);
+SELECT * FROM one_shape(3) WITH ORDINALITY;
+CREATE ROLE shape_reader;
+GRANT SELECT(shape) ON shapes TO shape_reader;
+SET ROLE shape_reader;
+--error 42501
+SELECT * FROM with_sides(4);
+--error 42501
+SELECT one_shape(3);
+RESET ROLE;
+GRANT SELECT(sides) ON shapes TO shape_reader;
+SET ROLE shape_reader;
+SELECT * FROM with_sides(4);
+SELECT one_shape(3);
+RESET ROLE;
+REVOKE SELECT(shape,sides) ON shapes FROM shape_reader;
+DROP ROLE shape_reader;
+--error 2BP01
+DROP TABLE shapes;
+DROP FUNCTION one_shape(int);
+DROP FUNCTION with_sides(int);
+DROP TABLE shapes;
+CREATE TYPE figure AS (shape text, sides int);
+CREATE FUNCTION a_figure() RETURNS figure LANGUAGE sql AS $$SELECT ROW('triangle',3)::figure$$;
+SELECT * FROM a_figure();
+SELECT shape, sides FROM a_figure();
+SELECT a_figure();
+CREATE FUNCTION layers() RETURNS SETOF figure LANGUAGE sql AS $$SELECT ROW('a,b',k)::figure FROM generate_series(1,2) AS t(k)$$;
+SELECT f.name,f.sides FROM layers() AS f(name) ORDER BY 2;
+SELECT layers();
+--delimiter //
+CREATE FUNCTION pair_vals() RETURNS figure LANGUAGE sql BEGIN ATOMIC SELECT 10,3::bigint; END//
+--delimiter ;
+SELECT * FROM pair_vals();
+SELECT pair_vals();
+CREATE FUNCTION nested_fig() RETURNS figure LANGUAGE sql AS $$SELECT a_figure()$$;
+SELECT * FROM nested_fig();
+CREATE FUNCTION empty_fig(x int) RETURNS figure LANGUAGE sql STRICT AS $$SELECT 'none'::text,x WHERE FALSE$$;
+SELECT empty_fig(3), empty_fig(NULL);
+SELECT * FROM empty_fig(NULL);
+--error 42P13
+CREATE FUNCTION bad_shape() RETURNS figure LANGUAGE sql AS $$SELECT 'triangle'::text$$;
+--error 42P13
+--delimiter //
+CREATE FUNCTION bad_shape() RETURNS figure LANGUAGE sql BEGIN ATOMIC SELECT 'x'::text,'y'::text; END//
+--delimiter ;
+--error 42P13
+CREATE FUNCTION bad_shape() RETURNS SETOF figure LANGUAGE sql AS $$SELECT 'triangle'::text,3,4$$;
+--error 2BP01
+DROP TYPE figure;
+DROP FUNCTION empty_fig(int);
+DROP FUNCTION nested_fig();
+DROP FUNCTION a_figure();
+DROP FUNCTION pair_vals();
+DROP FUNCTION layers();
+DROP TYPE figure;
+CREATE TYPE point_id AS (id int);
+CREATE FUNCTION ids() RETURNS SETOF point_id LANGUAGE sql AS $$SELECT k FROM generate_series(1,2) AS t(k)$$;
+SELECT ids();
+SELECT * FROM ids() WITH ORDINALITY;
+DROP FUNCTION ids();
+DROP TYPE point_id;

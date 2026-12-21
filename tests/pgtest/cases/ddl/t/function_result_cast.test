@@ -1,0 +1,60 @@
+--disable_query_log
+CREATE TABLE ranges(k int, price numeric, long_key bigint);
+INSERT INTO ranges VALUES (2,1.1,2),(10,1.2,4999999999),(7,2.6,7);
+CREATE FUNCTION top_key() RETURNS text LANGUAGE sql AS $$SELECT k FROM ranges ORDER BY k DESC LIMIT 1$$;
+--delimiter //
+CREATE FUNCTION first_key() RETURNS text LANGUAGE sql BEGIN ATOMIC SELECT k FROM ranges ORDER BY 1; END//
+--delimiter ;
+CREATE FUNCTION lexical() RETURNS text LANGUAGE sql AS $$SELECT k::text FROM ranges ORDER BY 1 DESC LIMIT 1$$;
+CREATE FUNCTION top_number() RETURNS int LANGUAGE sql AS $$SELECT k FROM ranges ORDER BY 1 DESC LIMIT 1$$;
+SELECT top_key(), first_key(), lexical(), top_number();
+PREPARE sorted_values AS SELECT top_key(), first_key();
+EXECUTE sorted_values;
+DEALLOCATE sorted_values;
+CREATE VIEW sorted_view AS SELECT first_key() AS first_val, top_key() AS last_val;
+SELECT * FROM sorted_view;
+CREATE FUNCTION distinct_price() RETURNS SETOF int LANGUAGE sql AS $$SELECT DISTINCT price FROM ranges ORDER BY 1$$;
+CREATE FUNCTION rounded_price() RETURNS SETOF int LANGUAGE sql AS $$SELECT DISTINCT price::int FROM ranges ORDER BY 1$$;
+--delimiter //
+CREATE FUNCTION grouped_price() RETURNS SETOF int LANGUAGE sql BEGIN ATOMIC SELECT price FROM ranges GROUP BY price ORDER BY 1; END//
+--delimiter ;
+SELECT * FROM distinct_price();
+SELECT * FROM rounded_price();
+SELECT * FROM grouped_price();
+--delimiter //
+CREATE FUNCTION key_rows() RETURNS TABLE(num text, cost int) LANGUAGE sql BEGIN ATOMIC SELECT k,price FROM ranges ORDER BY k DESC LIMIT 2; END//
+--delimiter ;
+SELECT * FROM key_rows();
+CREATE FUNCTION two_prices() RETURNS SETOF int LANGUAGE sql AS $$SELECT 1.1::numeric UNION SELECT 1.2::numeric$$;
+SELECT count(*) AS n FROM two_prices();
+--delimiter //
+CREATE FUNCTION union_keys() RETURNS SETOF text LANGUAGE sql BEGIN ATOMIC SELECT k FROM ranges UNION SELECT 2 ORDER BY 1 DESC LIMIT 2; END//
+--delimiter ;
+SELECT * FROM union_keys();
+CREATE FUNCTION safe_key() RETURNS int LANGUAGE sql AS $$SELECT long_key FROM ranges ORDER BY long_key LIMIT 1$$;
+--delimiter //
+CREATE FUNCTION first_safe() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT long_key FROM ranges ORDER BY 1; END//
+--delimiter ;
+SELECT safe_key(), first_safe();
+CREATE FUNCTION explicit_key() RETURNS int LANGUAGE sql AS $$SELECT long_key::int FROM ranges ORDER BY 1 LIMIT 1$$;
+--error 22003
+SELECT explicit_key();
+CREATE FUNCTION high_key() RETURNS int LANGUAGE sql AS $$SELECT long_key FROM ranges ORDER BY 1 DESC LIMIT 1$$;
+--error 22003
+SELECT high_key();
+DROP VIEW sorted_view;
+DROP FUNCTION top_key();
+DROP FUNCTION first_key();
+DROP FUNCTION lexical();
+DROP FUNCTION top_number();
+DROP FUNCTION distinct_price();
+DROP FUNCTION rounded_price();
+DROP FUNCTION grouped_price();
+DROP FUNCTION key_rows();
+DROP FUNCTION two_prices();
+DROP FUNCTION union_keys();
+DROP FUNCTION safe_key();
+DROP FUNCTION first_safe();
+DROP FUNCTION explicit_key();
+DROP FUNCTION high_key();
+DROP TABLE ranges;
