@@ -30,6 +30,7 @@ pub(super) mod guard;
 pub(super) mod witness;
 pub(super) mod product;
 pub(super) mod dimensions;
+pub(super) mod constants;
 
 enum Tree {
     Scan(Range),

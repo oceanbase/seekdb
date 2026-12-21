@@ -314,3 +314,194 @@ fn product<T, I>(
         condition: condition(predicates),
     }
 }
+
+// After pulling up required projections, a product can have multiple
+// fixed integer keys. Apply these restrictions to the scans themselves
+// and test comparisons against earlier inputs at the first possible join.
+pub(super) fn fixed(mut node: &LogicalPlan<'_>, filters: &[Predicate]) -> bool {
+    if filters.len() < 3 {
+        return false;
+    }
+    let mut fixed = std::collections::BTreeSet::new();
+    for p in filters {
+        let Predicate::Compare {
+            left: Expr::Column(ColumnRef::Column(v)),
+            right,
+            operator,
+            ..
+        } = p
+        else {
+            return false;
+        };
+        if !operator.is_immutable() || v.catalog_id().is_none() {
+            return false;
+        }
+        match right {
+            Expr::SignedInteger { .. } if v.column_type.sql_type.is_signed_integer() => {
+                if operator.operation() == Some(Comparison::Eq) {
+                    fixed.insert(v.relation.0);
+                }
+            }
+            Expr::Column(ColumnRef::Column(w))
+                if w.catalog_id().is_some() && w.relation != v.relation => {}
+            _ => return false,
+        }
+    }
+    if fixed.len() < 2 {
+        return false;
+    }
+    let mut count = 0;
+    loop {
+        let (scan, prev) = match node {
+            LogicalPlan::Join {
+                left,
+                right,
+                kind: JoinKind::Inner,
+                conditions,
+                on_probes,
+                lock: None,
+            } if conditions.is_empty() && on_probes.is_empty() => (&**right, Some(&**left)),
+            LogicalPlan::Scan { .. } => (node, None),
+            _ => return false,
+        };
+        if !matches!(scan,LogicalPlan::Scan{table,lock:None,..} if table.index_hints.is_none() && table.sampling.is_none() && table.snapshot.is_none() && table.partitions.is_none())
+        {
+            return false;
+        }
+        count += 1;
+        let Some(prev) = prev else { break };
+        node = prev;
+    }
+    count >= 3
+}
+
+pub(super) fn build_fixed<C: PlanCatalog>(
+    mut node: LogicalPlan<'_>,
+    spec: &mut ProjectionSpec<'_>,
+    catalog: &mut C,
+    parameters: &mut BTreeMap<usize, SqlType>,
+) -> Result<(Node<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
+    let mut leaves = Vec::new();
+    while let LogicalPlan::Join { left, right, .. } = node {
+        leaves.push(*right);
+        node = *left;
+    }
+    leaves.push(node);
+    let mut origins = Vec::new();
+    let mut slots = Vec::new();
+    let mut root = None;
+    let mut drivers = Vec::new();
+    for (i, leaf) in leaves.into_iter().rev().enumerate() {
+        let local = spec
+            .filter
+            .extract_if(.., |p| product::local_filter(p) == Some(i))
+            .collect::<Vec<_>>();
+        let scan = input(leaf, &[], &[], &[], catalog, parameters)?;
+        let mut columns = Vec::new();
+        scan.append_columns(&mut columns)?;
+        let mut source = scan.source;
+        if !local.is_empty() {
+            let mut path = outer_node(source);
+            if let (true, Some(primary), Node::Scan { table, access }) = (
+                catalog.index_scans_enabled(),
+                scan.origin.primary_key,
+                &mut path,
+            ) {
+                let keys = access::search_keys(&local);
+                if let Some((index, key)) = catalog.index(
+                    table,
+                    primary,
+                    |_| true,
+                    |id, _| {
+                        if !consistent(&local, id) {
+                            return None;
+                        }
+                        access::index_search_key(&keys, id, false)
+                    },
+                )? {
+                    *access = executor::plan::ScanAccess::Secondary { index, key };
+                }
+            }
+            let mut scope = vec![&[][..]; i];
+            scope.push(scan.slots.as_slice());
+            let mut lower = Lowering::join(scope);
+            let predicates = local
+                .iter()
+                .map(|p| lower.predicate(p))
+                .collect::<Result<_, _>>()?;
+            parameters.extend(lower.parameter_types());
+            source = plan(
+                Node::Filter {
+                    input: Box::new(path),
+                    predicates,
+                },
+                columns.clone(),
+            );
+        }
+        origins.push(scan.origin);
+        slots.push(scan.slots);
+        // Group unrestricted leading scans around the first restricted
+        // scan. Their tuples still drive the nested loop individually.
+        if root.is_none()
+            && local.is_empty()
+            && !spec.filter.iter().any(|p| {
+                p.any_child(|e| matches!(e,Expr::Column(ColumnRef::Column(v)) if v.relation.0==i))
+            })
+        {
+            drivers.push((source, columns));
+            continue;
+        }
+        while let Some((driver, mut prefix)) = drivers.pop() {
+            prefix.append(&mut columns);
+            columns = prefix;
+            source = plan(product(outer_node(driver), source, vec![]), columns.clone());
+        }
+        root = Some(match root {
+            None => outer_node(source),
+            Some(outer) => {
+                let mut lower = Lowering::join(slots.iter().map(Vec::as_slice).collect());
+                let predicates = spec
+                    .filter
+                    .extract_if(.., |p| access::prefix_filter(p, i + 1))
+                    .map(|p| lower.predicate(&p))
+                    .collect::<Result<_, _>>()?;
+                parameters.extend(lower.parameter_types());
+                product(outer, source, predicates)
+            }
+        });
+    }
+    Ok((root.ok_or(Unsupported)?, slots, origins))
+}
+
+// Intersect the signed bounds before selecting a point. If no point
+// satisfies every bound on that key, leave evaluation to the scan.
+fn consistent(local: &[Predicate], key: u64) -> bool {
+    let mut low = i64::MIN;
+    let mut high = i64::MAX;
+    for p in local {
+        let Predicate::Compare {
+            left: Expr::Column(ColumnRef::Column(v)),
+            right: Expr::SignedInteger { value, .. },
+            operator,
+            ..
+        } = p
+        else {
+            return false;
+        };
+        if v.catalog_id() != Some(query::CatalogColumnId(key)) {
+            continue;
+        }
+        match operator.operation() {
+            Some(Comparison::Eq) => {
+                low = low.max(*value);
+                high = high.min(*value);
+            }
+            Some(Comparison::Lt) if *value > i64::MIN => high = high.min(value - 1),
+            Some(Comparison::Le) => high = high.min(*value),
+            Some(Comparison::Gt) if *value < i64::MAX => low = low.max(value + 1),
+            Some(Comparison::Ge) => low = low.max(*value),
+            _ => return false,
+        }
+    }
+    low == high
+}

@@ -249,6 +249,7 @@ pub(super) enum Terms {
     RowFilter(quantified::RowFilter),
     Exists(exists::Labels),
     Exclusion(joins::Exclusion),
+    ConstantKeys(joins::constants::Labels),
     Dimensions(joins::dimensions::Labels),
     LateralProduct(joins::product::Labels),
     Witness(joins::witness::Labels),
@@ -293,6 +294,7 @@ impl Terms {
         verbose: bool,
     ) -> Option<Self> {
         if !verbose {
+            if let Some(labels) = joins::constants::Labels::capture(resolver, q) { return Some(Self::ConstantKeys(labels)); }
             if let Some(labels) = joins::dimensions::Labels::capture(resolver, q) { return Some(Self::Dimensions(labels)); }
             if let Some(labels) = joins::product::Labels::capture(resolver, q) { return Some(Self::LateralProduct(labels)); }
             if let Some(labels) = joins::witness::Labels::capture(resolver, q) { return Some(Self::Witness(labels)); }
@@ -787,6 +789,7 @@ impl Terms {
             Self::UniquePairs(labels) => return labels.render(access, node),
             Self::LateralJoin(labels) => return labels.render(access, node),
             Self::WholeRow(labels) => return labels.render(access, root),
+            Self::ConstantKeys(labels) => return labels.render(access, node),
             Self::Dimensions(labels) => return labels.render(access, root),
             Self::LateralProduct(labels) => return labels.render(access, node),
             Self::Witness(labels) => return labels.render(access, node),
