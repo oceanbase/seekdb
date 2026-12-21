@@ -2682,6 +2682,12 @@ fn generate_input<'sql, C: PlanCatalog>(
             let pairs = !negated && predicates.is_empty()
                 && unique_pairs::candidate(catalog, &outer, &inner, &test, &spec)?;
             let mut pair_columns = Vec::new();
+            let methods = catalog.join_methods();
+            let mut partition_member = if !pairs && !negated && !first_row && methods.partitionwise
+                && methods.hash && parents.is_empty() && predicates.is_empty() && spec.filter.is_empty()
+                && matches!(test.as_ref(), optimizer::SubqueryTest::Quantified { any: true, .. }) {
+                partition_pairs::membership::joined(&outer, &inner, &spec)
+            } else { None };
             let hash_expansion = !negated && predicates.is_empty()
                 && joined_membership::hash_expansion(catalog, &outer, &inner)?;
             let merge = joined_membership::prefer_merge(catalog, &inner)?;
@@ -2698,6 +2704,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 let scan = input(outer, &[], &[], &[], catalog, &mut parameters)?;
                 columns = scan.columns;
                 (outer_node(scan.source),vec![scan.slots],vec![scan.origin])
+            } else if let Some(path) = partition_member.as_mut() {
+                join_tree(outer, &[], &mut spec.filter, catalog, &mut parameters, &[],
+                    Some(&mut path.columns), false, false, None, None, None)?
             } else if pairs {
                 join_tree(outer, &[], &mut spec.filter, catalog, &mut parameters, &[],
                     Some(&mut pair_columns), false, false, None, None, None)?
@@ -2746,6 +2755,14 @@ fn generate_input<'sql, C: PlanCatalog>(
                         c.not_null_for_read && v.catalog_id().is_some_and(|id| id.0 == c.id)
                     })
                 });
+            }
+            if let Some(path) = partition_member {
+                path.apply(catalog, &mut outer, &slots, &mut spec)?;
+                if partition_pairs::membership::extend(catalog, &mut outer, &slots, &inner, &test)? {
+                    let mut plan = lower::project_query(spec, lowering, outer, limit)?;
+                    plan.parameter_types.extend(parameters);
+                    return Ok((plan, ColumnOrigins::Relations(origins)));
+                }
             }
             if allow_semi && methods.partitionwise && parents.is_empty() && !first_row {
                 if let Some(root) = partition_pairs::membership::build(catalog, &outer, &slots[0],

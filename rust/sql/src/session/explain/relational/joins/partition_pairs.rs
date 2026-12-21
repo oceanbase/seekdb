@@ -132,7 +132,7 @@ impl Labels {
         r: catalog::Resolver<'_, '_>,
         q: &Query<'_>,
     ) -> Option<Self> {
-        let child = if q.relations.len() == 1 {
+        let child = if q.relations.len() == 1 || q.relations.len() == 2 && q.subqueries.len() == 1 {
             let [query] = q.subqueries.as_slice() else {
                 return None;
             };
@@ -520,7 +520,7 @@ fn membership(
     number: usize,
     node: &Node,
 ) -> Option<Vec<String>> {
-    let [a, b] = ranges else { return None };
+    let (b, prefix) = ranges.split_last()?;
     let Node::Join {
         outer,
         inner: Inner::Query(inner),
@@ -556,13 +556,17 @@ fn membership(
         Node::Filter { input, .. } => input.as_ref(),
         n => n,
     };
-    let Node::Scan { table, .. } = scan else {
-        return None;
+    let width = match scan {
+        Node::Scan { table, .. } => scan_width(&access.resolve(table).ok()?),
+        Node::Join { method: JoinMethod::HashPairs { widths: (a,b), .. }, .. } => a+b,
+        _ => return None,
     };
-    let relation = access.resolve(table).ok()?;
-    let width = scan_width(&relation);
     let (l, r) = (x.min(y), x.max(y).checked_sub(width)?);
-    let (left, probe) = leaf(access, a, number, outer, l)?;
+    let (left, probe) = if let [a] = prefix {
+        leaf(access, a, number, outer, l)?
+    } else {
+        (subtree(access, prefix, number, outer)?, prefix_key(access, prefix, number, outer, l)?)
+    };
     let (right, build) = leaf(access, b, number, &inner.root, r)?;
     let kind = if matches!(condition.output, JoinOutput::Semi) {
         "Semi"

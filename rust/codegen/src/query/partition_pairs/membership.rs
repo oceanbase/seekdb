@@ -160,3 +160,119 @@ pub(in super::super) fn build<C: PlanCatalog>(
     }
     Ok(Some(Node::Append { children }))
 }
+
+/// Partition a positive IN above a plain inner join. The member key
+/// can come from either input, with its offset in the joined row.
+pub(in super::super) fn joined(
+    outer: &LogicalPlan<'_>,
+    inner: &LogicalPlan<'_>,
+    spec: &ProjectionSpec<'_>,
+) -> Option<Path> {
+    let LogicalPlan::Join {
+        kind: JoinKind::Inner,
+        conditions,
+        ..
+    } = outer
+    else {
+        return None;
+    };
+    if conditions.len() != 1 || plain_scan(inner) != Some(0) {
+        return None;
+    }
+    Path::request(outer, spec)
+}
+
+pub(in super::super) fn extend<C: PlanCatalog>(
+    catalog: &C,
+    outer: &mut Node<C::Table, C::Index>,
+    slots: &[Vec<u64>],
+    inner: &Input<C::Table, C::Index>,
+    test: &optimizer::SubqueryTest,
+) -> Result<bool, C::Error> {
+    let [left, right] = slots else {
+        return Ok(false);
+    };
+    let Node::Append { children } = outer else {
+        return Ok(false);
+    };
+    let Inner::Table(member) = &inner.source else {
+        return Ok(false);
+    };
+    let mut lower = Lowering::join(vec![left, right]);
+    let (
+        _,
+        SubqueryTest::Quantified {
+            membership: Some((probe, build)),
+            comparison,
+            ..
+        },
+    ) = lower.subquery(&inner.slots, &[], test)?
+    else {
+        return Ok(false);
+    };
+    let first = probe.0 < left.len();
+    let id = if first {
+        left[probe.0]
+    } else {
+        right[probe.0 - left.len()]
+    };
+    let mut leaves = Vec::new();
+    for child in children.iter() {
+        let Node::Join {
+            outer,
+            inner: Inner::Query(input),
+            method: JoinMethod::HashPairs { widths, .. },
+            condition,
+        } = child
+        else {
+            return Ok(false);
+        };
+        if *widths != (left.len(), right.len()) || condition.output != JoinOutput::Matches {
+            return Ok(false);
+        }
+        let Some(table) = super::probe::scan(if first { outer.as_ref() } else { &input.root })
+        else {
+            return Ok(false);
+        };
+        leaves.push(table);
+    }
+    let Some(parent) = catalog.complete_parent(&leaves)? else {
+        return Ok(false);
+    };
+    let pairs = catalog.aligned_partitions(
+        [&parent, member],
+        [id, inner.slots[build.0]],
+        i64::MIN..=i64::MAX,
+    )?;
+    if pairs.is_empty() || pairs.len() != children.len() {
+        return Ok(false);
+    }
+    let mut columns = vec![];
+    inner.append_columns(&mut columns)?;
+    let output = RowLayout::new(columns);
+    *children = std::mem::take(children)
+        .into_iter()
+        .zip(pairs)
+        .map(|(outer, [_, (table, _)])| Node::Join {
+            outer: Box::new(outer),
+            inner: Inner::Query(Box::new(PhysicalPlan {
+                root: filtered(table, &[]),
+                output: output.clone(),
+            })),
+            method: JoinMethod::Hash {
+                outer: vec![probe],
+                inner: build,
+            },
+            condition: JoinCondition {
+                output: JoinOutput::Semi,
+                left_nulls: None,
+                predicates: vec![comparison.clone()],
+                lateral: false,
+                parent_width: 0,
+                on_probes: vec![],
+                reuse: InnerReuse::Scan,
+            },
+        })
+        .collect();
+    Ok(true)
+}
