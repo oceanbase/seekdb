@@ -1,0 +1,42 @@
+--disable_query_log
+create temp table words(w text);
+create temp table dim(p bigint,q bigint);
+create temp table keys(k int);
+insert into words values('match'),('miss');
+insert into dim values(1,5),(1,5),(2,7),(3,9);
+insert into keys values(5),(5),(7),(11);
+vacuum words;
+vacuum dim;
+vacuum keys;
+explain (verbose,costs off)
+select a.* from words a
+ left join (select *, 'match'::text as tag from dim b) b0
+   left join dim c
+     left join (select *, null::int as link from dim d) d0 on c.p=d0.p
+   on d0.link=b0.q
+ on a.w=b0.tag
+ left join keys e on c.q=e.k;
+select a.w, b0.p,c.q,d0.p, e.k from words a
+ left join (select *, 'match'::text as tag from dim b) b0
+   left join dim c
+     left join (select *, 5::int as link from dim d) d0 on c.p=d0.p
+   on d0.link=b0.q
+ on a.w=b0.tag
+ left join keys e on c.q=e.k
+ order by 1,2,3,4,5;
+select a.w, b0.p,c.q,d0.p, e.k from words a
+ left join (select *, 'match'::text as tag from dim b) b0
+   left join dim c
+     left join (select *, 5::int as link from dim d, keys f) d0 on c.p=d0.p
+   on d0.link=b0.q
+ on a.w=b0.tag
+ left join keys e on c.q=e.k
+ order by 1,2,3,4,5;
+select a.w, b0.p,c.q,d0.p, e.k from words a
+ left join (select *, 'match'::text as tag from dim b) b0
+   left join dim c
+     left join (select *, 5::int as link from dim d, keys f where d.q=f.k) d0 on c.p=d0.p
+   on d0.link=b0.q
+ on a.w=b0.tag
+ left join keys e on c.q=e.k
+ order by 1,2,3,4,5;
