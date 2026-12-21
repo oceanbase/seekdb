@@ -1680,3 +1680,40 @@ fn losing_a_published_root_must_not_turn_a_tablet_into_an_empty_one() {
     drop(kv);
     assert!(try_open(dir.path(), false).is_err());
 }
+
+#[test]
+fn row_wal_from_origin_recovers_metadata_with_an_independent_local_store() {
+    let source = tempdir().unwrap();
+    let dest = tempdir().unwrap();
+    let db = open(source.path(), true);
+    let tx = begin(&db);
+    let id = db.stage_create_tablet(&tx).unwrap().id();
+    db.write(&tx, id, Mutation::put(b"k", b"replicated")).unwrap();
+    db.commit(&tx).unwrap();
+    let tx = begin(&db);
+    let count = NonZeroU64::new(5).unwrap();
+    assert_eq!(db.reserve_row_ids(&tx, id, count, None).unwrap(), 1..6);
+    db.abort(&tx).unwrap();
+    flush(&db, id);
+    assert!(test_support::flush_coverage(&db, id).is_some());
+    let live = db.live_tablets().unwrap();
+    drop(db);
+
+    // Both stores bootstrap locally. Transfer only the complete Row WAL,
+    // before recycling. Neither the source KV nor its SSTables move.
+    drop(open(dest.path(), true));
+    fs::rename(dest.path().join("wal"), dest.path().join("pristine")).unwrap();
+    fs::rename(source.path().join("wal"), dest.path().join("wal")).unwrap();
+    let db = open(dest.path(), false);
+    assert_eq!(db.live_tablets().unwrap(), live);
+    assert_eq!(latest(&db, id).unwrap(), b"replicated");
+    assert!(test_support::flush_coverage(&db, id).is_none());
+    let tx = begin(&db);
+    assert_eq!(db.reserve_row_ids(&tx, id, count, None).unwrap(), 6..11);
+    db.abort(&tx).unwrap();
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dest.path(), false);
+    assert_eq!(latest(&db, id).unwrap(), b"replicated");
+    assert!(test_support::flush_coverage(&db, id).is_some());
+}
