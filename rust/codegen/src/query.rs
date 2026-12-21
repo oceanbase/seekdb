@@ -1839,6 +1839,22 @@ fn generate_input<'sql, C: PlanCatalog>(
                 anti::projected(catalog, &columns, &slots, &mut outer, &mut inner, &test, &mut lowering, merge)?
             } else { None };
             let (mut predicates, mut physical) = lowering.subquery(&inner.slots, &predicates, &test)?;
+            if unlocked && !negated && slots.len()==1 && !first_row && catalog.join_methods().merge
+                && catalog.sort_enabled() && matches!(inner.source,Inner::Query(_)) {
+                if let executor::plan::SubqueryTest::Exists { negated:true, membership:Some(keys),.. } = &physical {
+                    let root = PhysicalNode::Join {
+                        outer:Box::new(outer),inner:inner.source,
+                        method:executor::plan::JoinMethod::Merge{keys:vec![*keys]},
+                        condition:executor::plan::JoinCondition{
+                            predicates, output:executor::plan::JoinOutput::Anti, left_nulls:None,
+                            on_probes:Vec::new(),lateral:false,parent_width:0,reuse:executor::plan::InnerReuse::Scan,
+                        },
+                    };
+                    let mut plan=lower::project_query(spec,lowering,root,limit)?;
+                    plan.parameter_types.extend(parameters);
+                    return Ok((plan,ColumnOrigins::Relations(origins)));
+                }
+            }
             if pairs {
                 if let Some(path) = unique_pairs::choose(catalog, &outer, &slots, &inner, &physical, &spec)? {
                     let root = path.apply(outer, inner.source, &slots, pair_columns, &mut spec, &test)?;

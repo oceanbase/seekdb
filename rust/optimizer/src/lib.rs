@@ -17,6 +17,7 @@
 mod cte;
 pub use cte::prune_scalar_outputs;
 mod grouping;
+mod existence;
 mod scalar_projection;
 mod logical_plan;
 
@@ -194,7 +195,8 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
             && simple_subquery(&query.subqueries[0])
             && !matches!(&query.subqueries[0].relations[0], RangeTableEntry::Table(t) if t.sampling.is_some())
             && query.filter.iter().any(|p| matches!(p, Predicate::Exists { .. }));
-        if targets.iter().all(Option::is_some) && !simple_exists {
+        let correlation = if lateral { None } else { existence::pull_up(&mut query) };
+        if targets.iter().all(Option::is_some) && !simple_exists && correlation.is_none() {
             let mut outer = source(&mut query)?;
             let probes = plan_probes(&mut query, targets, row_tests)?;
             let probes = attach_source_probes(&mut outer, probes)?;
@@ -207,7 +209,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
                 LogicalPlan::ScalarApply { outer: Box::new(outer), probes }
             }
         } else {
-            subquery_filter(&mut query)?
+            subquery_filter(&mut query, correlation)?
         }
     } else if query.subqueries.is_empty() {
         source(&mut query)?
@@ -826,7 +828,7 @@ fn simple_subquery(child: &Query<'_>) -> bool {
 
 // A set predicate in WHERE only needs to know whether the outer row
 // survives. Keep both blocks' column identities intact until slot assignment.
-fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupported> {
+fn subquery_filter<'sql>(query: &mut Query<'sql>, correlation: Option<Predicate>) -> Result<LogicalPlan<'sql>, Unsupported> {
     use query::Predicate;
     let [mut child] = std::mem::take(&mut query.subqueries).try_into().map_err(|_| Unsupported)?;
     // A flat scan can apply correlated predicates to each outer row. A
@@ -842,7 +844,7 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
     // Keep set operations attached through the independence check. Their
     // ORDER BY and LIMIT apply to the set before probing its output slots.
     let projected = computed_key || child.relations.len() > 1 || !simple_subquery(&child);
-    if projected && !independent_probe(&child, 0) {
+    if projected && correlation.is_none() && !independent_probe(&child, 0) {
         return Err(Unsupported);
     }
     let mut test = None;
@@ -909,7 +911,7 @@ fn subquery_filter<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, U
         if test.replace(check).is_some() { return Err(Unsupported); }
     }
     query.filter = remaining;
-    let predicates = if projected { Vec::new() } else { std::mem::take(&mut child.filter) };
+    let predicates = if projected { correlation.into_iter().collect() } else { std::mem::take(&mut child.filter) };
     let inner = if projected {
         LogicalPlan::Inline {
             lateral: false,
