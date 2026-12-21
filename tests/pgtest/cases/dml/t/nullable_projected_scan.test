@@ -1,0 +1,9 @@
+--disable_query_log
+CREATE TEMP TABLE bucket (k int PRIMARY KEY);
+CREATE TEMP TABLE tags (id int PRIMARY KEY, k int);
+INSERT INTO bucket VALUES (1),(2);
+INSERT INTO tags VALUES (1,NULL),(2,7);
+EXPLAIN (COSTS OFF) SELECT s.v FROM bucket LEFT JOIN (SELECT (t.f IS NOT NULL) AS v FROM bucket LEFT JOIN (SELECT (a.k IS NOT NULL) AS f FROM tags a LEFT JOIN tags b USING (id)) t ON true) s ON true;
+SELECT s.v FROM bucket LEFT JOIN (SELECT (t.f IS NOT NULL) AS v FROM bucket LEFT JOIN (SELECT (a.k IS NOT NULL) AS f FROM tags a LEFT JOIN tags b USING (id)) t ON true) s ON true ORDER BY 1;
+DELETE FROM tags;
+SELECT s.v FROM bucket LEFT JOIN (SELECT (t.f IS NOT NULL) AS v FROM bucket LEFT JOIN (SELECT (a.k IS NOT NULL) AS f FROM tags a LEFT JOIN tags b USING (id)) t ON true) s ON true ORDER BY 1;

@@ -157,9 +157,13 @@ impl Labels {
                 filters: Vec::new(),
             });
         }
+        let mut root = Tree::capture(resolver, q, q.sources.root_id()?)?;
+        if q.filter.is_empty() && q.order.is_empty() && root.product() {
+            root.name_scans(&mut std::collections::HashSet::new());
+        }
         Some(Self {
             reverse_points: points::right_bound(q),
-            root: Tree::capture(resolver, q, q.sources.root_id()?)?,
+            root,
             filters:q.filter.iter().map(|p|{
                 let field=Expr::Predicate(Box::new(p.clone()));
                 let first_scan=matches!(p,query::Predicate::Compare{left:Expr::Column(ColumnRef::Column(v)),right,..} if v.relation.0==0 && !right.depends_on_row())
@@ -276,6 +280,35 @@ fn child(lines: &mut Vec<String>, subtree: Vec<String>) {
 }
 
 impl Tree {
+    // Pulled-up subqueries can bring duplicate range names into one
+    // product. With no displayed predicates these names are scan-local.
+    fn product(&self) -> bool {
+        match self {
+            Self::Scan(_) => true,
+            Self::Join { left, right, on, .. } =>
+                (on.is_empty() || on == &["true"]) && left.product() && right.product(),
+            _ => false,
+        }
+    }
+
+    fn name_scans(&mut self, used: &mut std::collections::HashSet<String>) {
+        match self {
+            Self::Join { left, right, .. } => {
+                left.name_scans(used);
+                right.name_scans(used);
+            }
+            Self::Scan(range) => {
+                let base = range.alias.clone();
+                let mut i = 0;
+                while !used.insert(range.alias.clone()) {
+                    i += 1;
+                    range.alias = format!("{base}_{i}");
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn capture(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>, id: SourceId) -> Option<Self> {
         Self::scoped(resolver, None, q, id)
     }

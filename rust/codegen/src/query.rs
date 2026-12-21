@@ -732,6 +732,13 @@ fn join_tree<C: PlanCatalog>(
             LogicalPlan::Scan { table, .. } if preserve_left && left_nulls.is_none() => catalog.estimated_rows(table)?,
             _ => None,
         };
+        // A simple immutable projection can share the same scan buffer
+        // as a base table. Keep volatile and parameterized inputs local.
+        let projected_scan = matches!(&right, LogicalPlan::Inline {input,lateral:false,..}
+            if matches!(&**input,LogicalPlan::Project{input,columns,..}
+                if matches!(&**input, LogicalPlan::Scan{lock:None,..})
+                    && columns.iter().all(|p|p.expression.is_immutable()
+                        && !p.expression.contains_set_returning_call())));
         let group_fields = retained_group::direct_columns(&right);
         let rescan = estimates.extend(right_rows, &conditions);
         let small = right_rows.is_some_and(|n| n <= 16.0);
@@ -1255,7 +1262,7 @@ fn join_tree<C: PlanCatalog>(
         let reusable = (rescan || covered_driver) && !lateral && left_nulls.is_none() && !anti && !first_row
             && method.is_none() && probe.is_none() && index_probe.is_none() && parents.is_empty()
             && (range_rescan || joined_input || repeat_append || (repeated || projected_join
-                || unconditional_left && matches!(inner.source, Inner::Table(_))) && (conditions.is_empty() || matches!(conditions.as_slice(),
+                || unconditional_left && (projected_scan || matches!(inner.source, Inner::Table(_)))) && (conditions.is_empty() || matches!(conditions.as_slice(),
                 [query::Predicate::Truth(query::Expr::Boolean(true))])));
         let local = rescan && repeated && small && method.is_none() && on_probes.is_empty() && !lateral
             && !conditions.is_empty() && matches!(inner.source, Inner::Table(_))
