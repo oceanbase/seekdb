@@ -164,6 +164,7 @@ fn decode_select<C: Catalog>(
 enum Slot {
     Arguments(Vec<SqlType>),
     Base(Oid),
+    Composite { relation: Oid, fields: Vec<(i16, SqlType)> },
     Output(usize),
 }
 
@@ -261,6 +262,27 @@ impl<'a, C: Catalog> Context<'a, C> {
                     Direction::Store => ColumnIdentity::Output(OutputOrdinal(slot)),
                     Direction::Load => ColumnIdentity::Catalog(CatalogColumnId(slot as u64 + 1)),
                 };
+                return Ok(());
+            }
+            Slot::Composite { relation, fields } => {
+                let index = match (self.direction, var.identity) {
+                    (Direction::Store, ColumnIdentity::Output(index)) => index.0,
+                    (Direction::Load, ColumnIdentity::Attribute(num)) =>
+                        fields.iter().position(|(n, _)| *n == num).ok_or(Error::InvalidDefinition)?,
+                    _ => return Err(Error::InvalidDefinition),
+                };
+                let (num, ty) = fields.get(index).ok_or(Error::InvalidDefinition)?;
+                if ty != &var.column_type.sql_type {
+                    return Err(Error::InvalidDefinition);
+                }
+                var.identity = match self.direction {
+                    Direction::Store => ColumnIdentity::Attribute(*num),
+                    Direction::Load => ColumnIdentity::Output(OutputOrdinal(index)),
+                };
+                let (relation, num) = (*relation, *num);
+                if num != 0 {
+                    self.references.relations.entry(relation).or_default().insert(num);
+                }
                 return Ok(());
             }
             Slot::Base(oid) => oid,

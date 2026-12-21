@@ -372,6 +372,11 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         sql
                     }
                     RangeTableEntry::Table(t) => format!("{}{}.{}", if t.only { "ONLY " } else { "" }, name(&t.schema)?, name(&t.name)?),
+                    RangeTableEntry::Generator { argument, ordinality, .. } => {
+                        let mut sql = self.expr(argument)?;
+                        if *ordinality { sql.push_str(" WITH ORDINALITY"); }
+                        sql
+                    }
                     RangeTableEntry::CommonTable { name: n, .. } => name(n)?,
                     RangeTableEntry::Derived { query, .. } => format!("({})", self.select(query, None)?),
                     RangeTableEntry::Values { column_types, cells, .. } => {
@@ -382,8 +387,14 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 if let Some(alias) = self.alias(0, index.0)? {
                     sql.push_str(&format!(" AS {alias}"));
                 }
-                if let RangeTableEntry::Derived { column_aliases, .. } = entry {
-                    sql.push_str(&names(column_aliases)?);
+                match entry {
+                    RangeTableEntry::Derived { column_aliases, .. } => sql.push_str(&names(column_aliases)?),
+                    RangeTableEntry::Generator { argument, ordinality, .. } => {
+                        let width = argument.table_fields().len().max(1) + usize::from(*ordinality);
+                        let aliases = (1..=width).map(|i| format!("column{i}")).collect::<Vec<_>>();
+                        sql.push_str(&names(&aliases)?);
+                    }
+                    _ => {}
                 }
                 Ok(sql)
             }
@@ -489,9 +500,9 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     .ok_or(Error::InvalidCatalog)?;
                 name(&cte.columns.get(i.0).ok_or(Error::InvalidCatalog)?.name)?
             }
-            (RangeTableEntry::Values { .. }, ColumnIdentity::Output(i)) => format!("column{}", i.0 + 1),
-            (RangeTableEntry::Generator { .. } | RangeTableEntry::JsonTable(_), _) =>
-                return Err(Error::UnsupportedView),
+            (RangeTableEntry::Values { .. } | RangeTableEntry::Generator { .. }, ColumnIdentity::Output(i)) =>
+                format!("column{}", i.0 + 1),
+            (RangeTableEntry::JsonTable(_), _) => return Err(Error::UnsupportedView),
             _ => return Err(Error::InvalidCatalog),
         };
         Ok(match self.alias(levels, index)? {

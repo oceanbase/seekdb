@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE TYPE layout_row AS (old_v int, kept int, note text);
+--delimiter //
+CREATE FUNCTION layout_data() RETURNS SETOF layout_row LANGUAGE sql BEGIN ATOMIC SELECT ROW(1,9,'first')::layout_row; END//
+--delimiter ;
+CREATE VIEW layout_v AS SELECT kept, pos FROM layout_data() WITH ORDINALITY AS f(old_v,kept,note,pos);
+SELECT * FROM layout_v;
+--error 2BP01
+ALTER TYPE layout_row DROP ATTRIBUTE kept;
+ALTER TYPE layout_row DROP ATTRIBUTE old_v;
+SELECT * FROM layout_v;
+SELECT * FROM layout_data();
+ALTER TYPE layout_row ADD ATTRIBUTE extra int;
+SELECT * FROM layout_v;
+SELECT * FROM layout_data();
+DROP VIEW layout_v;
+DROP FUNCTION layout_data();
+DROP TYPE layout_row;

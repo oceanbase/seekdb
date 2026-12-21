@@ -53,6 +53,9 @@ impl<C: Catalog> Context<'_, C> {
                     self.table(table)?;
                     Slot::Base(table.id)
                 }
+                RangeTableEntry::Generator {
+                    argument, function_source: true, ordinality, generated_id: None, ..
+                } => self.function_source(argument, *ordinality)?,
                 RangeTableEntry::Derived { query, .. } => Slot::Output(query.projection.len()),
                 RangeTableEntry::Values { column_types, .. } => Slot::Output(column_types.len()),
                 RangeTableEntry::CommonTable { reference, .. } => {
@@ -118,7 +121,8 @@ impl<C: Catalog> Context<'_, C> {
         }
         for entry in &mut q.relations {
             match entry {
-                RangeTableEntry::Table(_) | RangeTableEntry::CommonTable { .. } => {}
+                RangeTableEntry::Table(_) | RangeTableEntry::CommonTable { .. }
+                | RangeTableEntry::Generator { .. } => {}
                 RangeTableEntry::Derived {
                     query,
                     snapshot: None,
@@ -145,6 +149,30 @@ impl<C: Catalog> Context<'_, C> {
         }
         self.levels.pop();
         Ok(())
+    }
+
+    fn function_source(&mut self, argument: &mut Expr, ordinality: bool) -> Result<Slot, Error<C::Error>> {
+        self.expr(argument)?;
+        let ty = argument.sql_type().ok_or(Error::InvalidDefinition)?;
+        if ty.is_composite() {
+            let record = self.catalog.record_fields(ty.oid()).map_err(Error::Catalog)?;
+            let mut fields = Vec::new();
+            for (i, field) in record.slots.into_iter().enumerate() {
+                if let Some(ty) = field {
+                    fields.push((i16::try_from(i + 1).map_err(|_| Error::InvalidDefinition)?, ty));
+                }
+            }
+            // Ordinality belongs to the scan, never to a composite attribute.
+            if ordinality {
+                fields.push((0, Oid::INT8.sql_type()));
+            }
+            return Ok(Slot::Composite { relation: record.relation, fields });
+        }
+        let width = argument.output_fields().len();
+        if !argument.returns_set() && width == 0 {
+            return Err(Error::Unsupported);
+        }
+        Ok(Slot::Output(width.max(1) + usize::from(ordinality)))
     }
 
     fn call(
