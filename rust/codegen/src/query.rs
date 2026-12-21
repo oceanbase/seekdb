@@ -614,7 +614,10 @@ fn join_tree<C: PlanCatalog>(
     let ordered_full = base == 0 && matches!(inputs.as_slice(),
         [(LogicalPlan::Inline{lateral:false,..},query::JoinKind::Full,_,_)])
         && matches!(outer.source, Inner::Table(_));
-    if request.is_some() || merge_order.is_some() || ordered_full { outer.append_columns(&mut projected)?; }
+    let function_right = base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
+        && matches!(&outer.source, Inner::Query(q) if matches!(q.root, PhysicalNode::FunctionScan { .. }))
+        && matches!(inputs.last(), Some((LogicalPlan::Inline { lateral:false, .. }, query::JoinKind::Right, ..)));
+    if request.is_some() || merge_order.is_some() || ordered_full || function_right { outer.append_columns(&mut projected)?; }
     let mut root = outer_node(outer.source);
     slots.push(outer.slots);
     let mut origins = vec![outer.origin];
@@ -1045,6 +1048,9 @@ fn join_tree<C: PlanCatalog>(
                 method: method.unwrap_or(JoinMethod::NestedLoop { probe }),
             },
         };
+        if function_right && prefix == 1 {
+            root = values_join::preserve_constant(root, std::mem::take(&mut projected));
+        }
         if let Some(rhs) = unmatched {
             root = PhysicalNode::Projection {
                 input: Box::new(root), expressions: reduce::null_extend(width, rhs),

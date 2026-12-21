@@ -1,0 +1,13 @@
+--disable_query_log
+begin;
+create temp table members (m int);
+create temp table payloads (v int);
+insert into members values (1),(2);
+insert into payloads values (7),(9);
+analyze members;
+analyze payloads;
+explain (verbose,costs off)
+select 9 from (unnest(array[3,(select sum(m) from members)]) as x(k) right join (values(3)) as y(k) using(k) full join payloads z on true) j, length(j::text) n;
+select j::text, n from (unnest(array[3,(select sum(m) from members)]) as x(k) right join (values(3)) as y(k) using(k) full join payloads z on true) j, length(j::text) n order by 1;
+select x.k, y.k from unnest(array[1,2]) as x(k) right join (values(9)) as y(k) using(k);
+rollback;

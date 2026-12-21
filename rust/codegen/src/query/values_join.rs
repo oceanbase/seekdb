@@ -743,3 +743,65 @@ pub(super) fn cover_array<C: PlanCatalog>(
     }
     Ok(())
 }
+
+/// A single constant on the preserved side of a RIGHT JOIN can drive
+/// the scan. Apply the equality to the function output, then restore the
+/// original left-to-right slots before exposing the row to the parent.
+pub(super) fn preserve_constant<T, I>(
+    root: Node<T, I>,
+    columns: Vec<sql_types::ColumnDesc>,
+) -> Node<T, I> {
+    use executor::plan::{JoinMethod, PhysicalPlan};
+    fn restriction<T, I>(node: &Node<T, I>, width: usize) -> Option<Arc<PhysicalExpr>> {
+        let Node::Join { outer, inner: Inner::Query(rhs), condition, .. } = node else {
+            return None;
+        };
+        if !matches!(outer.as_ref(), Node::FunctionScan { .. }) || condition.left_nulls != Some(width)
+            || !matches!(condition.output, JoinOutput::Matches) || !condition.on_probes.is_empty()
+            || condition.lateral || condition.parent_width != 0 {
+            return None;
+        }
+        let Node::Projection { input, expressions: Projection::Expressions { items, .. } } = &rhs.root
+            else { return None };
+        let [ProjectionItem::Constant(value)] = items.as_slice() else { return None };
+        if !matches!(**input, Node::OneRow) { return None; }
+        let [test] = condition.predicates.as_slice() else { return None };
+        match test.kind() {
+            Kind::NativeCompare(query::Comparison::Eq, ..) => (),
+            Kind::Call { function, .. } if function.comparison() == Some(query::Comparison::Eq) => (),
+            _ => return None,
+        }
+        let mut seen = [false; 2];
+        let kind = test.kind().clone().try_map_children(|child| {
+            let i = child.input_slot().ok_or(())?.0;
+            if i > width || !child.result_type().is_signed_integer() { return Err(()); }
+            seen[usize::from(i == width)] = true;
+            Ok(if i == width {
+                PhysicalExpr::constant(value.clone(), child.result_type().clone())
+            } else { child })
+        }).ok()?;
+        if !seen.into_iter().all(|b| b) { return None; }
+        PhysicalExpr::try_new(kind, test.result_type().clone()).ok()
+    }
+    let width = columns.len();
+    let Some(test) = restriction(&root, width) else { return root };
+    let Node::Join { outer, inner: Inner::Query(rhs), mut condition, .. } = root else { unreachable!() };
+    condition.left_nulls = None;
+    condition.output = JoinOutput::PreserveLeft { null_width: width };
+    condition.reuse = InnerReuse::Scan;
+    condition.predicates.clear();
+    let join = Node::Join {
+        outer: Box::new(rhs.root),
+        inner: Inner::Query(Box::new(PhysicalPlan {
+            root: Node::Filter { input: outer, predicates: vec![test] },
+            output: sql_types::RowLayout::new(columns),
+        })),
+        method: JoinMethod::NestedLoop { probe: None },
+        condition,
+    };
+    let items = (1..=width).chain([0]).map(|i| ProjectionItem::Forward(InputSlot(i))).collect();
+    Node::Projection {
+        input: Box::new(join),
+        expressions: Projection::Expressions { items, memo_slots: 0 },
+    }
+}

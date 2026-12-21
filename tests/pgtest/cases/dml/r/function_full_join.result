@@ -1,0 +1,31 @@
+QUERY PLAN
+Nested Loop
+  Output: 9
+  InitPlan expr_1
+    ->  Aggregate
+          Output: sum(members.m)
+          ->  Seq Scan on pg_temp.members
+                Output: members.m
+  ->  Merge Full Join
+        Output: ('3'::bigint), z.v
+        ->  Nested Loop Left Join
+              Output: '3'::bigint
+              ->  Result
+              ->  Function Scan on pg_catalog.unnest x
+                    Output: x.k
+                    Function Call: unnest(ARRAY['3'::bigint, (InitPlan expr_1).col1])
+                    Filter: (x.k = 3)
+        ->  Materialize
+              Output: z.v
+              ->  Seq Scan on pg_temp.payloads z
+                    Output: z.v
+  ->  Function Scan on pg_catalog.length n
+        Output: n.n
+        Function Call: length((ROW(('3'::bigint), z.v))::text)
+j	n
+(3,7)	5
+(3,7)	5
+(3,9)	5
+(3,9)	5
+k	k
+NULL	9

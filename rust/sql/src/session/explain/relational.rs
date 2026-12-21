@@ -179,6 +179,7 @@ pub(super) enum Terms {
     LateralJoin(lateral_join::Labels),
     WholeRow(whole_row::Labels),
     LateralRecord(whole_row::lateral::Lateral),
+    FunctionRecord(whole_row::functions::Joined),
     UniquePairs(unique_pairs::Labels),
     Branches(lateral_result::Branches),
     RowCompare(row_compare::Labels),
@@ -305,6 +306,7 @@ impl Terms {
             return Some(Self::ValuesAggregate);
         }
         if verbose {
+            if let Some(labels) = whole_row::functions::Joined::capture(resolver, q) { return Some(Self::FunctionRecord(labels)); }
             if let Some(labels) = whole_row::lateral::Lateral::capture(resolver, q) { return Some(Self::LateralRecord(labels)); }
             if let Some(labels) = whole_row::Labels::capture(resolver, q) { return Some(Self::WholeRow(labels)); }
         }
@@ -778,6 +780,7 @@ impl Terms {
             Self::LateralJoin(labels) => return labels.render(access, node),
             Self::WholeRow(labels) => return labels.render(access, root),
             Self::LateralRecord(labels) => return labels.render(access, root),
+            Self::FunctionRecord(labels) => return labels.render(access, root),
             Self::Expanded(labels) => return labels.render(access, node),
             Self::AncestorMembership(labels) => return labels.render(access, node),
             Self::ExistsProbe(labels) => return labels.render(access, node),

@@ -16,6 +16,7 @@
 //! is an implementation detail, not a user column in the verbose output.
 use super::*;
 pub(super) mod lateral;
+pub(super) mod functions;
 use executor::plan::{JoinMethod, JoinOutput, ProbeKind};
 use query::{ColumnRef, JoinKind};
 use sql_types::postgres::identifier::unique;
