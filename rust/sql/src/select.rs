@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod associate;
+mod full;
 mod scalar_source;
 mod presence;
 mod catalog_paths;
@@ -1041,6 +1042,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
         associate::left_inputs(&mut bound);
     }
     associate::post_filter(&mut bound);
+    full::validate(&bound)?;
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
     if matches!(scans, ScanParameters::Execute(_)) {
