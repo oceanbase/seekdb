@@ -1,0 +1,44 @@
+--disable_query_log
+CREATE TABLE stock(i int, descr text);
+INSERT INTO stock VALUES (1,'A'), (2,'B');
+--delimiter //
+CREATE FUNCTION via_cols() RETURNS SETOF stock LANGUAGE sql BEGIN ATOMIC SELECT * FROM stock ORDER BY i; END//
+--delimiter ;
+CREATE FUNCTION via_whole() RETURNS SETOF stock LANGUAGE sql AS $$SELECT s FROM stock s ORDER BY i$$;
+SELECT via_whole();
+PREPARE read_stock AS SELECT * FROM via_cols();
+EXECUTE read_stock;
+DEALLOCATE read_stock;
+CREATE VIEW stock_rows AS SELECT n,d,pos FROM via_cols() WITH ORDINALITY v(n,d,pos);
+SELECT * FROM stock_rows ORDER BY pos;
+--error 2BP01
+DROP FUNCTION via_cols();
+--delimiter //
+CREATE FUNCTION largest() RETURNS text LANGUAGE sql BEGIN ATOMIC SELECT n FROM via_cols() s(n,d) ORDER BY 1 DESC LIMIT 1; END//
+--delimiter ;
+SELECT largest();
+--delimiter //
+CREATE FUNCTION numbered() RETURNS SETOF text LANGUAGE sql BEGIN ATOMIC SELECT x FROM generate_series(1,10) t(x) ORDER BY x DESC LIMIT 2; END//
+--delimiter ;
+SELECT * FROM numbered();
+CREATE VIEW numbers AS SELECT * FROM numbered();
+SELECT * FROM numbers;
+CREATE ROLE stock_reader;
+GRANT SELECT ON stock,stock_rows TO stock_reader;
+REVOKE EXECUTE ON FUNCTION via_cols() FROM PUBLIC;
+SET ROLE stock_reader;
+--error 42501
+SELECT * FROM stock_rows;
+--error 42501
+SELECT largest();
+RESET ROLE;
+GRANT EXECUTE ON FUNCTION via_cols() TO PUBLIC;
+REVOKE SELECT ON stock,stock_rows FROM stock_reader;
+DROP ROLE stock_reader;
+DROP VIEW numbers;
+DROP FUNCTION numbered();
+DROP FUNCTION largest();
+DROP VIEW stock_rows;
+DROP FUNCTION via_cols();
+DROP FUNCTION via_whole();
+DROP TABLE stock;
