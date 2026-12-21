@@ -18,6 +18,7 @@ mod product;
 mod dimensions;
 mod point_join;
 mod single_row;
+mod derived_probe;
 mod multiplicity;
 mod reduce;
 mod set_cost;
@@ -638,6 +639,11 @@ fn join_tree<C: PlanCatalog>(
     let mut origins = vec![outer.origin];
     let preserve_right = |kind| matches!(kind, query::JoinKind::Full | query::JoinKind::Right);
     let nullable_prefix = inputs.iter().any(|(_, kind, _, _)| preserve_right(*kind));
+    let derived = match access_path {
+        Some(point_join::Access::Derived(req)) if base == 0 && parents.is_empty()
+            && catalog.index_scans_enabled() && catalog.join_methods().nested_loop => Some(req),
+        _ => None,
+    };
     let point_access = matches!(access_path, Some(point_join::Access::Lookup))
         && catalog.index_scans_enabled() && catalog.join_methods().nested_loop;
     let binary = base == 0 && inputs.len() == 1;
@@ -650,7 +656,7 @@ fn join_tree<C: PlanCatalog>(
         let early: Vec<_> = filters.extract_if(.., |p| !anti && !nullable_prefix && access::prefix_filter(p, slots.len())).collect();
         if !early.is_empty() {
             estimates.filter(&early);
-            if point_access && slots.len() == 1 {
+            if (point_access || derived.is_some()) && slots.len() == 1 {
                 point_join::seek(catalog, &mut root, &early)?;
             }
             let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
@@ -1120,6 +1126,9 @@ fn join_tree<C: PlanCatalog>(
                 method: method.unwrap_or(JoinMethod::NestedLoop { probe }),
             },
         };
+        if let Some(request) = derived.filter(|_| binary) {
+            request.apply(catalog, &mut root, &slots[0])?;
+        }
         if let Some(request) = single.filter(|_| binary) {
             request.apply(catalog, &mut root, std::mem::take(&mut projected), filters)?;
         }

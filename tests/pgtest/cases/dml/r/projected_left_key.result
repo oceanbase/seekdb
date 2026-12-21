@@ -1,0 +1,22 @@
+QUERY PLAN
+Nested Loop Left Join
+  Filter: ((d.enabled OR ((7) = 7)))
+  ->  Index Scan using owners_pkey on owners o
+        Index Cond: (id = 10)
+  ->  Nested Loop Left Join
+        Join Filter: (7 = d.ref)
+        ->  Index Scan using details_pkey on details d
+              Index Cond: (id = o.detail)
+        ->  Result
+id
+10
+id
+id
+12
+id
+id
+id
+15
+id
+id	id	keep
+14	NULL	NULL

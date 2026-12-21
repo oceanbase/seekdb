@@ -360,10 +360,14 @@ impl Chain {
 pub(super) enum Access {
     Record(super::record_join::Request),
     Single(super::single_row::Request),
+    Derived(super::derived_probe::Request),
     Lookup,
 }
 
 pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Access> {
+    if let Some(path) = super::derived_probe::request(spec, node) {
+        return Some(Access::Derived(path));
+    }
     if let Some(single) = super::single_row::request(spec, node) {
         return Some(Access::Single(single));
     }
