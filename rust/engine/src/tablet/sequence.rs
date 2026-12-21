@@ -130,7 +130,7 @@ impl TabletStore {
                     if !old.called || !next.called || old.log_cnt <= next.log_cnt {
                         return Err(Error::Corrupt);
                     }
-                    engine.check_reservation_write(tx).map_err(Error::transaction)?;
+                    engine.check_reservation_write(tx, tablet).map_err(Error::transaction)?;
                     next.page_lsn = old.page_lsn;
                     self.install_position(tablet, next)?;
                     return Ok(true);
@@ -177,9 +177,30 @@ impl TabletStore {
         })
     }
 
-    pub fn sequence_upper_bound(&self, tablet: TabletId) -> Result<u64, Error> {
+    // The local image may supply an initial bound on import or fork. New
+    // reservations belong to the bootstrap tablet in an independent commit.
+    // Always use a fresh committed snapshot, never the allocating SQL view.
+    pub fn sequence_upper_bound(&self, engine: &Engine, tablet: TabletId) -> Result<u64, Error> {
         let snapshot = self.tables.registered_snapshot(tablet)?;
-        next_sequence(&snapshot, tablet)
+        let base = next_sequence(&snapshot, tablet)?;
+        let latest = engine.snapshot(None).map_err(Error::transaction)?;
+        self.row_id_bound(&latest, tablet, base)
+    }
+
+    pub(super) fn row_id_bound(
+        &self, snapshot: &transaction::Snapshot, tablet: TabletId, base: u64,
+    ) -> Result<u64, Error> {
+        let live = transaction::MetadataKey::Tablet(tablet).encode();
+        let bound = transaction::MetadataKey::RowIdBound(tablet).encode();
+        let view = self.pin_read(crate::METADATA_TABLET, snapshot)?;
+        let rows = view.get_many(&[&live, &bound])?;
+        if rows[0].is_none() {
+            return Err(Error::UnregisteredTablet(tablet));
+        }
+        match &rows[1] {
+            Some(row) => Ok(base.max(decode_sequence(&row.value)?)),
+            None => Ok(base),
+        }
     }
 
     /// Return consecutive catalog IDs, extending the durable reservation
@@ -193,11 +214,11 @@ impl TabletStore {
         exclusive_end: u64,
     ) -> Result<Option<Range<u64>>, Error> {
         let mut ranges = self.lock_sequence(tablet)?;
-        engine.check_reservation_write(tx).map_err(Error::transaction)?;
+        engine.check_reservation_write(tx, tablet).map_err(Error::transaction)?;
         let range = match ranges.entry(tablet) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let next = self.sequence_upper_bound(tablet)?;
+                let next = self.sequence_upper_bound(engine, tablet)?;
                 entry.insert(next..next)
             }
         };
@@ -235,7 +256,7 @@ impl TabletStore {
         deadline: Option<Instant>,
     ) -> Result<Option<Range<u64>>, Error> {
         let mut ranges = self.lock_sequence(tablet)?;
-        let start = self.sequence_upper_bound(tablet)?;
+        let start = self.sequence_upper_bound(engine, tablet)?;
         let Some(end) = start.checked_add(count.get()).filter(|end|*end<=exclusive_end) else {
             return Ok(None);
         };
@@ -253,7 +274,7 @@ impl TabletStore {
         deadline: Instant,
     ) -> Result<(), Error> {
         let mut ranges = self.lock_sequence(tablet)?;
-        if upper_bound.get() > self.sequence_upper_bound(tablet)? {
+        if upper_bound.get() > self.sequence_upper_bound(engine, tablet)? {
             self.commit_sequence_upper_bound(engine, tablet, upper_bound.get(), Some(deadline))?;
             ranges.remove(&tablet);
         }
@@ -274,25 +295,5 @@ impl TabletStore {
         payload[8..].copy_from_slice(&end.to_be_bytes());
         self.commit_storage_effect(engine, deadline,
             StorageEffect { kind: RESERVE_SEQUENCE, payload: &payload })
-    }
-
-    pub(super) fn apply_sequence_reservation(&self, payload: &[u8]) -> Result<(), Error> {
-        let payload: &[u8; 16] = payload.try_into().map_err(|_| Error::InvalidExport)?;
-        let tablet = TabletId(u64::from_be_bytes(payload[..8].try_into().unwrap()));
-        let reserved = decode_sequence(&payload[8..])?;
-        if tablet.0 == 0 || reserved == 1 {
-            return Err(Error::InvalidExport);
-        }
-
-        self.tables.update_metadata(|write| {
-            if self.tables.logical_only(tablet)? || write.get(&Key::Root.for_tablet(tablet))?.is_some() {
-                let key = Key::Sequence.for_tablet(tablet);
-                let current = write.get(&key)?.map_or(Ok(1), |bytes| decode_sequence(&bytes))?;
-                if reserved > current {
-                    write.put(&key, &reserved.to_be_bytes())?;
-                }
-            }
-            Ok(())
-        })
     }
 }

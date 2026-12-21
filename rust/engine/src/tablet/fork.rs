@@ -46,7 +46,12 @@ impl TabletStore {
             let pinned = self.pin(source)?;
             Ok((pinned.view, pinned.snapshot))
         })?;
-        let sequence = sequence::Counter::read(&metadata, source)?;
+        let sequence = match sequence::Counter::read(&metadata, source)? {
+            sequence::Counter::RowIds(base) => {
+                sequence::Counter::RowIds(self.row_id_bound(&committed, source, base)?)
+            }
+            position => position,
+        };
         let rows = read.scan(ScanRange {
             lower: Bound::Unbounded,
             upper: Bound::Unbounded,

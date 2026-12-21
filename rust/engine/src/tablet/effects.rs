@@ -21,10 +21,10 @@ use transaction::{
 
 use super::{Error, TabletStore};
 
-// Stable WAL tags owned by the engine’s tablet module.
+// Metadata key families owned by the storage installer.
 pub(super) const STAGE_BACKFILL: EffectKind = EffectKind::External(ExternalEffectId::new(8).unwrap());
 pub(super) const FINISH_BACKFILL: EffectKind = EffectKind::External(ExternalEffectId::new(9).unwrap());
-pub(crate) const RESERVE_SEQUENCE: EffectKind = EffectKind::External(ExternalEffectId::new(10).unwrap());
+pub(crate) const RESERVE_SEQUENCE: EffectKind = EffectKind::RowIdBound;
 
 pub(crate) const HEAP_LINK: EffectKind = EffectKind::External(ExternalEffectId::new(12).unwrap());
 pub(super) const SET_POSITION: EffectKind = EffectKind::External(ExternalEffectId::new(11).unwrap());
@@ -43,7 +43,6 @@ impl TabletStore {
             STAGE_BACKFILL => self.apply_backfill_record(payload, version),
             FINISH_BACKFILL => self.apply_backfill_finish(payload, version, lsn, source_rows),
             SET_POSITION => self.apply_position(payload, lsn),
-            RESERVE_SEQUENCE => self.apply_sequence_reservation(payload),
             _ => Err(Error::InvalidExport),
         }
     }
@@ -76,8 +75,10 @@ impl TabletStore {
             let _ = engine.abort(&tx);
             return Err(Error::transaction(error));
         }
-        let CommitProgress::Install(commit) = engine.commit_with_storage(&tx).map_err(Error::transaction)? else {
-            return Err(Error::Corrupt);
+        let commit = match engine.commit_with_storage(&tx).map_err(Error::transaction)? {
+            CommitProgress::Published(_) if effect.kind == RESERVE_SEQUENCE => return Ok(()),
+            CommitProgress::Published(_) => return Err(Error::Corrupt),
+            CommitProgress::Install(commit) => commit,
         };
         commit
             .install(install)

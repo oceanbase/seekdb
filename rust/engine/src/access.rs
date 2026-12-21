@@ -806,7 +806,7 @@ impl StorageEngine {
         tx: &Transaction,
         tablet: TabletId,
     ) -> Result<u64, TabletError> {
-        let bound = match self.tablets.sequence_upper_bound(tablet) {
+        let bound = match self.tablets.sequence_upper_bound(&self.engine, tablet) {
             Err(error @ TabletError::UnregisteredTablet(_)) => self.engine
                 .pending_sequence_bound(&tx.0, tablet, crate::tablet::effects::RESERVE_SEQUENCE)
                 .map_err(TabletError::transaction)?

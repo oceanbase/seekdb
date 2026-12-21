@@ -30,10 +30,12 @@ const CATALOG: u8 = 3;
 const SNAPSHOT: u8 = 4;
 const RESERVATION: u8 = 5;
 const LOCK: u8 = 6;
+const BOUND: u8 = 7;
 
 #[derive(Clone, Copy, Debug)]
 pub enum MetadataKey {
     Tablet(TabletId),
+    RowIdBound(TabletId),
     WriteSchema(TabletId),
     CatalogVersion,
     Snapshot(u64),
@@ -48,6 +50,7 @@ impl MetadataKey {
         key.extend_from_slice(PREFIX);
         let (kind, id) = match self {
             Self::Tablet(id) => (TABLET, id.0),
+            Self::RowIdBound(id) => (BOUND, id.0),
             Self::WriteSchema(id) => (SCHEMA, id.0),
             Self::CatalogVersion => (CATALOG, 0),
             Self::Snapshot(id) => (SNAPSHOT, id),
@@ -114,6 +117,7 @@ pub(crate) fn project(batch: &EffectBatch) -> Vec<MetadataRow> {
                 for id in effect.removed_tablets().unwrap() {
                     write(Tablet(id), None);
                     write(WriteSchema(id), None);
+                    write(RowIdBound(id), None);
                 }
             }
             EffectKind::WriteSchema => {
@@ -121,13 +125,14 @@ pub(crate) fn project(batch: &EffectBatch) -> Vec<MetadataRow> {
                     write(WriteSchema(id), Some(&bytes[..8]));
                 }
             }
+            EffectKind::RowIdBound => {
+                let id = TabletId(u64::from_be_bytes(bytes[..8].try_into().unwrap()));
+                write(RowIdBound(id), Some(&bytes[8..]));
+            }
             EffectKind::DdlSignal => write(CatalogVersion, Some(bytes)),
             EffectKind::SnapshotRetention => {
                 let id = u64::from_le_bytes(bytes[..8].try_into().unwrap());
-                write(
-                    Snapshot(id),
-                    (bytes[8..] != [1]).then_some(&bytes[8..]),
-                );
+                write(Snapshot(id), (bytes[8..] != [1]).then_some(&bytes[8..]));
             }
             EffectKind::WriteReservation => {
                 let (owner, hold) = effect.write_reservation().unwrap();
@@ -178,7 +183,9 @@ pub(crate) fn decode(row: &Mutation<'_>) -> Result<Option<Install>> {
         (SCHEMA, Some(bytes)) if bytes.len() == 8 => {
             (EffectKind::WriteSchema, [bytes, &le].concat())
         }
-        (SCHEMA, None) if id != 0 => return Ok(None), // DROP also clears its write fence.
+        // DROP clears the write fence and allocation bound together.
+        (SCHEMA | BOUND, None) if id != 0 => return Ok(None),
+        (BOUND, Some(bytes)) => (EffectKind::RowIdBound, [key, bytes].concat()),
         (CATALOG, Some(bytes)) if id == 0 => (EffectKind::DdlSignal, bytes.to_vec()),
         (SNAPSHOT, bytes) => (
             EffectKind::SnapshotRetention,

@@ -84,6 +84,8 @@ impl ExternalEffectId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectKind {
     CreateTablets,
+    /// Exclusive high water mark for non-rollback row and catalog IDs.
+    RowIdBound,
     /// Classifies a commit for Change Stream. It has no physical installation.
     DdlSignal,
     DropTablets,
@@ -100,6 +102,8 @@ impl EffectKind {
     pub(crate) fn accepts(self, payload: &[u8]) -> bool {
         match self {
             Self::External(_) => true,
+            Self::RowIdBound => payload.len() == 16 && payload[..8] != [0; 8]
+                && u64::from_be_bytes(payload[8..].try_into().unwrap()) > 1,
             Self::DdlSignal => decode_schema_version(payload).is_some(),
             Self::DropTablets | Self::CreateTablets => valid_tablet_ids(payload),
             Self::ObjectLocks => crate::txn::ObjectLockUpdate::decode(payload).is_some_and(|update| update.is_canonical()),
@@ -203,7 +207,7 @@ impl<T: AsRef<[u8]>> StorageEffect<T> {
     }
 
     pub(crate) fn installs_in_engine(&self) -> bool {
-        matches!(self.kind, EffectKind::SnapshotRetention | EffectKind::WriteReservation | EffectKind::ObjectLocks)
+        matches!(self.kind, EffectKind::RowIdBound | EffectKind::SnapshotRetention | EffectKind::WriteReservation | EffectKind::ObjectLocks)
     }
 
     pub fn created_tablets(&self) -> Option<impl Iterator<Item = TabletId> + '_> {

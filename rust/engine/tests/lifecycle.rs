@@ -1394,6 +1394,11 @@ fn private_tablet_reads_and_inserts_do_not_reopen_metadata() {
     let kv_before = begins.load(Ordering::Relaxed);
     db.commit(&tx).unwrap();
     assert_eq!(begins.load(Ordering::Relaxed), kv_before);
+    let reservation = begin(&db);
+    let ids = db.reserve_row_ids(&reservation, id, NonZeroU64::MIN, None).unwrap();
+    assert_eq!(ids, 1..2);
+    assert_eq!(begins.load(Ordering::Relaxed), kv_before);
+    db.abort(&reservation).unwrap();
     assert_eq!(latest(&db, id).unwrap(), b"private");
 
     // A warmed, published tablet also reuses its view across ordinary inserts.
@@ -1632,4 +1637,24 @@ fn lifecycle_and_schema_rows_follow_snapshot_commit_and_recovery() {
     let db = open(dir.path(), false);
     assert_eq!(lookup(&db, &db.snapshot(None).unwrap()), [None, None]);
     assert!(!db.live_tablets().unwrap().contains(&id));
+}
+
+#[test]
+fn reservation_is_independent_of_the_allocating_snapshot_and_survives_recycling() {
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let id = create(&db);
+    let tx = db.begin(Isolation::RepeatableRead, false).unwrap();
+    let snapshot = db.snapshot(Some(&tx)).unwrap();
+    let count = NonZeroU64::new(5).unwrap();
+    assert_eq!(db.reserve_row_ids(&tx, id, count, None).unwrap(), 1..6);
+    assert_eq!(db.reserve_row_ids(&tx, id, count, None).unwrap(), 6..11);
+    db.abort(&tx).unwrap();
+    drop(snapshot);
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    let tx = begin(&db);
+    assert_eq!(db.reserve_row_ids(&tx, id, count, None).unwrap(), 11..16);
+    db.abort(&tx).unwrap();
 }
