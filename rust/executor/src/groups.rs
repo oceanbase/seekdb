@@ -23,6 +23,9 @@ use values::{NullOrder, ScalarValue};
 use scalar::{Error, InputSlot};
 use std::cmp::Ordering;
 
+mod set;
+pub(super) use set::merge_set;
+
 fn same_group(
     previous: &[ScalarValue],
     row: &[ScalarValue],
