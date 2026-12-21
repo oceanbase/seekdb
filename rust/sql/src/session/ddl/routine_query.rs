@@ -124,32 +124,50 @@ impl RoutineQuery<'_> {
         Ok(Some(query::FunctionBody::Expression(Box::new(value))))
     }
 
-    fn check_result(&self, resolver: Resolver<'_, '_>, query: &mut query::Query<'_>) -> error::Result<()> {
+    fn check_result<'sql>(
+        &self,
+        resolver: Resolver<'_, '_>,
+        query: query::Query<'sql>,
+    ) -> error::Result<query::Query<'sql>> {
         if query.projection.len() != self.outputs.len().max(1) {
             return Err(self.mismatch());
         }
         let snapshot = Snapshot::new((), Parameters::Simple, resolver);
-        // Append consumes the branch projections directly. Coerce each one
-        // to the declared result, not just the synthetic set output.
-        if let Some(set) = &mut query.set {
-            if let query::SetInput::Compound(branches) = &mut set.input {
-                for branch in branches {
-                    self.check_result(resolver, &mut branch.query)?;
-                }
-            }
-        }
-        for (i, target) in query.projection.iter_mut().enumerate() {
+        let mut projection = Vec::with_capacity(query.projection.len());
+        let mut changed = false;
+        for (i, target) in query.projection.iter().enumerate() {
             let expected = self.outputs.get(i).map_or(self.result, |(_, ty)| *ty);
-            let actual = target.sql_type.clone().or_else(|| target.expression.sql_type());
-            if actual.as_ref().is_some_and(|ty| ty.oid() == expected) {
-                continue;
-            }
-            let ty = expected.as_builtin().ok_or_else(|| self.mismatch())?.sql_type();
-            let expr = std::mem::replace(&mut target.expression, query::Expr::Null);
-            target.expression = self.assign(&snapshot, expr, ty.clone())?;
-            target.sql_type = Some(ty);
+            let actual = target.sql_type.clone().or_else(|| target.expression.sql_type())
+                .unwrap_or_else(|| Oid::TEXT.sql_type());
+            let input = query::Expr::Column(query::ColumnRef::Column(query::Var {
+                relation: query::RelationIndex(0),
+                identity: query::ColumnIdentity::Output(query::OutputOrdinal(i)),
+                column_type: sql_types::ColumnDesc::new(actual.clone(), target.expression.nullable()),
+                width: target.expression.width(),
+                generated: false,
+            }));
+            let expression = if actual.oid() == expected {
+                input
+            } else {
+                changed = true;
+                let ty = expected.as_builtin().ok_or_else(|| self.mismatch())?.sql_type();
+                self.assign(&snapshot, input, ty)?
+            };
+            projection.push(query::TargetEntry {
+                sql_type: expression.sql_type(),
+                expression,
+                source_name: target.display_name.clone(),
+                original_name: None,
+                display_name: target.display_name.clone(),
+                from_star: false,
+                explicit_alias: false,
+                parameter_template: None,
+            });
         }
-        Ok(())
+        if !changed {
+            return Ok(query);
+        }
+        Ok(project_result(query, projection))
     }
 
     pub(super) fn definition(
@@ -176,10 +194,10 @@ impl RoutineQuery<'_> {
         let select = query.node.as_query().ok_or_else(sql_error::unsupported)?;
         let (parallel, _) = binding::native_read_options(select).ok_or_else(sql_error::unsupported)?;
         let context = query.settings.binding(b"", parallel);
-        let mut tree = binding::bind_native_read(query.node, query.source, context, &snapshot)
+        let tree = binding::bind_native_read(query.node, query.source, context, &snapshot)
             .map_err(|err| parsed.locate(err))?
             .ok_or_else(sql_error::unsupported)?;
-        self.check_result(resolver, &mut tree)?;
+        let tree = self.check_result(resolver, tree)?;
         let stored = if standard {
             Some(
                 query::codec::encode_routine_query(tree, self.types, &resolver)
@@ -192,6 +210,45 @@ impl RoutineQuery<'_> {
             result: self.result,
             stored,
         })
+    }
+}
+
+// Keep sort/group keys and set operands in the original SELECT's type.
+fn project_result<'sql>(
+    query: query::Query<'sql>,
+    projection: Vec<query::TargetEntry<'sql>>,
+) -> query::Query<'sql> {
+    use query::{RangeTableEntry, RelationIndex, Source, SourceId, Sources};
+    let input = RangeTableEntry::Derived {
+        query: Box::new(query),
+        alias: std::borrow::Cow::Borrowed(b""),
+        anonymous_id: None,
+        column_aliases: Vec::new(),
+        snapshot: None,
+        hybrid_search: false,
+        lateral: false,
+    };
+    query::Query {
+        projection,
+        relations: vec![input],
+        sources: Sources {
+            nodes: vec![(SourceId(0), Source::Table(RelationIndex(0)))],
+            roots: vec![SourceId(0)],
+        },
+        options: Default::default(),
+        hints: Default::default(),
+        lock: None,
+        output_target: None,
+        filter: Vec::new(),
+        named_window_columns: Vec::new(),
+        grouping: None,
+        having: Vec::new(),
+        warnings: Vec::new(),
+        order: Vec::new(),
+        limit: None,
+        subqueries: Vec::new(),
+        common_tables: Vec::new(),
+        set: None,
     }
 }
 
@@ -230,7 +287,7 @@ impl Session {
             || Ok(access),
         )
         .map_err(|err| parsed.locate(err))?;
-        signature.check_result(resolver, &mut analyzed.query)?;
+        analyzed.query = signature.check_result(resolver, analyzed.query)?;
         analyzed.plan(resolver)
     }
 }
