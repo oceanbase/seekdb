@@ -1,0 +1,14 @@
+--disable_query_log
+CREATE TEMP TABLE jobs(id int, tenant int, state text);
+CREATE TEMP TABLE payments(id int, tenant int, amount int);
+INSERT INTO jobs VALUES(3,8,'open'),(4,9,'open');
+INSERT INTO payments VALUES(3,8,13),(5,9,17);
+SELECT * FROM jobs RIGHT JOIN payments USING (tenant,id) ORDER BY id;
+SELECT ROW(keys.*) AS expanded, ROW(keys) AS nested FROM jobs JOIN payments USING(tenant,id) AS keys;
+SELECT keys.*, row_to_json(keys.*) FROM jobs JOIN payments USING(tenant,id) AS keys;
+SELECT j.id FROM jobs j LEFT JOIN (jobs JOIN payments USING(tenant,id) AS keys)
+  ON j.id=keys.id WHERE keys IS NULL;
+--error 42703
+SELECT keys.state FROM jobs JOIN payments USING(id) AS keys;
+--error 42712
+SELECT * FROM jobs x JOIN payments USING(id) AS x;

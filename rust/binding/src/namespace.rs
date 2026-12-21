@@ -362,7 +362,9 @@ pub(super) fn missing_from_entry(
                 matches(&table.name, name.as_text())
                     && schema.first().is_none_or(|s| matches(&table.schema, s.as_text()))
             });
-            if hidden.is_none() && !matches(relation.visible_name(), name.as_text()) {
+            let inside_join = matches!(relation, crate::RangeTableEntry::Derived { joined:true, query, .. }
+                if query.relations.iter().any(|input| matches(input.visible_name(), name.as_text())));
+            if hidden.is_none() && !inside_join && !matches(relation.visible_name(), name.as_text()) {
                 continue;
             }
             let mut report = Diagnostic::error(
@@ -416,6 +418,9 @@ pub(crate) fn bind_outer_column(
             Err(error) => return Err(error.into()),
         }
         if let (true, [name], Some(builtins)) = (context.catalog_types, path, catalog.builtins()) {
+            if let Some(row) = using_row(current.namespace, name.as_text(), levels, context)? {
+                return Ok(Some(row));
+            }
             if let Some(row) = whole_row_at(current.namespace.tables, name.as_text(), builtins, levels)? {
                 return Ok(Some(row));
             }
@@ -538,7 +543,10 @@ fn bind_column_matching(
         let mut columns = rows.into_iter().flatten().filter(matches).peekable();
         if columns.peek().is_some() {
             return unique(columns.filter(|c| names_equal(&c.name, name)).map(|c| c.value.clone()),
-                diagnostic, location, Some(path[0].span().start));
+                diagnostic, location, Some(path[0].span().start)).map_err(|error| match error {
+                    LookupError::UnknownColumn(name, _, _) => LookupError::MissingField(name, path[0].span().start),
+                    other => other,
+                });
         }
     }
     if context.catalog_types && !qualifier.is_empty() {
@@ -609,6 +617,27 @@ pub(crate) fn unique<T>(
 
 /// An explicit r.* in an expression selects the relation even if one of
 /// its columns has the same name. Preserve the level on each whole-row field.
+/// USING AS names the merged keys only. Keep their labels and bound
+/// expressions, including coalesced keys and nullable outer-join inputs.
+pub(crate) fn using_row(
+    scope: &Namespace<'_, '_>, name: &[u8], levels: usize, context: BindingContext<'_>,
+) -> error::Result<Option<Expr>> {
+    let Some(rows) = scope.rows else { return Ok(None) };
+    let mut fields = Vec::new();
+    let mut operands = Vec::new();
+    for col in rows.into_iter().flatten() {
+        if !col.using_aliases.iter().any(|a| crate::table_name_matches(a, name, context)) { continue; }
+        fields.push((String::from_utf8(col.name.clone())?, col.value.descriptor().sql_type.clone()));
+        operands.push(if levels == 0 { Expr::Column(col.value.clone()) }
+            else { Expr::OuterColumn { levels, value: col.value.clone() } });
+    }
+    if fields.is_empty() { return Ok(None); }
+    Ok(Some(Expr::Call {
+        function: query::Function::Record, operands: operands.into(), sql: None, nullable: false,
+        return_type: sql_types::SqlType::anonymous_record(fields).ok_or_else(sql_error::unsupported)?,
+    }))
+}
+
 pub(crate) fn whole_row_at(
     tables: &crate::Scope<'_>, name: &[u8], builtins: &dyn crate::catalog::Builtins, levels: usize,
 ) -> error::Result<Option<Expr>> {

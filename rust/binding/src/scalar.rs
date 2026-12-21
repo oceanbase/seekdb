@@ -453,6 +453,9 @@ impl<'sql> OperandInput<'sql> {
                 let mut current = scope;
                 let mut depth = 0;
                 loop {
+                    if let Some(row) = crate::namespace::using_row(current, path[0].as_text(), depth, context)? {
+                        return Ok(Some(row));
+                    }
                     if let Some(row) = crate::namespace::whole_row_at(current.tables, path[0].as_text(), catalog, depth)? {
                         return Ok(Some(row));
                     }
@@ -484,6 +487,9 @@ impl<'sql> OperandInput<'sql> {
                     Ok(column) => Expr::Column(column),
                     Err(error @ LookupError::UnknownColumn(..)) => {
                         if let (true, [name], Some(catalog)) = (context.catalog_types, *path, parameters.builtins()) {
+                            if let Some(row) = crate::namespace::using_row(scope, name.as_text(), 0, context)? {
+                                return Ok(Some(row));
+                            }
                             if let Some(row) = crate::overload::whole_row(scope.tables, name.as_text(), catalog)? {
                                 return Ok(Some(row));
                             }
@@ -672,6 +678,17 @@ impl<'sql> OperandInput<'sql> {
                     let Some(value) = item.bind(scope, context, location, parameters)? else {
                         return Ok(None);
                     };
+                    // Only an explicit range.* argument expands here.
+                    // ROW(range) retains the composite as one field.
+                    if matches!(item, Self::WholeRow(_)) {
+                        if let Expr::Call {
+                            function: query::Function::Record | query::Function::WholeRow(..),
+                            operands, ..
+                        } = value {
+                            fields.extend(operands.into_vec());
+                            continue;
+                        }
+                    }
                     fields.push(value);
                 }
                 return crate::overload::anonymous_record(fields).map(Some);

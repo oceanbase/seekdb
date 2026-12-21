@@ -277,7 +277,9 @@ fn bind_json_value(tables: &crate::Scope<'_>, value: &mut Expr) -> error::Result
             table.columns.iter().filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible)
                 .map(|c| c.name.clone()).collect::<Vec<_>>()
         }
-        Function::Record | Function::RecordLiteral => (1..=operands.len()).map(|i| format!("f{i}").into_bytes()).collect(),
+        Function::Record | Function::RecordLiteral => return_type.record_fields()
+            .map(|fields| fields.iter().map(|(name, _)| name.as_bytes().to_vec()).collect())
+            .unwrap_or_else(|| (1..=operands.len()).map(|i| format!("f{i}").into_bytes()).collect()),
         _ => return Ok(()),
     };
     if labels.len() != operands.len() { return Err(sql_error::unsupported()); }

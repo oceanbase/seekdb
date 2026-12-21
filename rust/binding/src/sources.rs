@@ -1145,6 +1145,13 @@ impl<'sql> JoinInput<'sql> {
         let (conditions, keys) = if let Some(rows) = rows {
             let mut left_row = rows.rows[left.0].take().expect("left output");
             let mut right_row = rows.rows[right.0].take().expect("right output");
+            if let Some(alias) = using_alias {
+                let conflict = scope[self.tables.clone()].iter()
+                    .any(|t| crate::table_name_matches(t.relation.visible_name(), alias, context))
+                    || left_row.columns.iter().chain(&right_row.columns).any(|c|
+                        c.using_aliases.iter().any(|a| crate::table_name_matches(a, alias, context)));
+                if conflict { return Err(crate::diagnostic::duplicate_table(alias)); }
+            }
             let mut full_keys = Vec::new();
             if kind == JoinKind::Full {
                 full_keys.append(&mut left_row.full_keys);
@@ -1193,7 +1200,7 @@ impl<'sql> JoinInput<'sql> {
                 left_row.columns
             } else {
                 merge_columns(left_row.columns, right_row.columns, kind, &keys,
-                    |left, right| parameters.identifier_names_equal(left, right))
+                    |left, right| parameters.identifier_names_equal(left, right)).ok_or_else(sql_error::unsupported)?
             };
             if let Some(alias) = using_alias {
                 for column in columns.iter_mut().take(keys.len()) {
@@ -1405,50 +1412,38 @@ fn merge_columns(
     kind: JoinKind,
     keys: &[JoinKey],
     names_equal: impl Fn(&[u8], &[u8]) -> bool,
-) -> Vec<RowColumn> {
+) -> Option<Vec<RowColumn>> {
     if keys.is_empty() {
         left.append(&mut right);
-        return left;
+        return Some(left);
     }
-    if kind == JoinKind::Right {
-        std::mem::swap(&mut left, &mut right);
-    }
-    let mut common = Vec::with_capacity(keys.len());
-    let mut rest = Vec::new();
-    for mut column in left {
-        let key = keys
-            .iter()
-            .find(|key| names_equal(&key.name, &column.name));
-        match key {
-            Some(key) => {
-                if let Some(merged) = &key.coalesced {
-                    column.value = merged.value();
-                    column.star_value = merged.value();
-                } else if kind == JoinKind::Inner {
-                    // Either equal input can supply the merged column.
-                    // Prefer the one already declared with the common type.
-                    if let Some(other) = right.iter().find(|c| names_equal(&key.name, &c.name)) {
-                        let lhs = &column.value.descriptor().sql_type;
-                        let rhs = &other.value.descriptor().sql_type;
-                        if lhs != rhs && lhs.is_numeric() && rhs.is_numeric()
-                            && query::common_result_type(Some(lhs.clone()), Some(rhs.clone())).as_ref() == Some(rhs)
-                        {
-                            column = other.clone();
-                        }
-                    }
-                }
-                common.push(column);
+    // The preserved input supplies a right join's key, but never
+    // changes the left-to-right order of the remaining output columns.
+    let mut common = Vec::with_capacity(keys.len() + left.len() + right.len());
+    for key in keys {
+        let take = |columns: &mut Vec<RowColumn>| {
+            let i = columns.iter().position(|column| names_equal(&key.name, &column.name))?;
+            Some(columns.remove(i))
+        };
+        let mut column = take(&mut left)?;
+        let other = take(&mut right)?;
+        if let Some(merged) = &key.coalesced {
+            column.value = merged.value();
+            column.star_value = merged.value();
+        } else {
+            let lhs = &column.value.descriptor().sql_type;
+            let rhs = &other.value.descriptor().sql_type;
+            if kind == JoinKind::Right || (kind == JoinKind::Inner && lhs != rhs
+                && lhs.is_numeric() && rhs.is_numeric()
+                && query::common_result_type(Some(lhs.clone()), Some(rhs.clone())).as_ref() == Some(rhs)) {
+                column = other;
             }
-            None => rest.push(column),
         }
+        common.push(column);
     }
-    common.append(&mut rest);
-    common.extend(right.into_iter().filter(|column| {
-        !keys
-            .iter()
-            .any(|key| names_equal(&key.name, &column.name))
-    }));
-    common
+    common.append(&mut left);
+    common.append(&mut right);
+    Some(common)
 }
 
 fn bind_function_columns(
