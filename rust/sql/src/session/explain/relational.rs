@@ -287,6 +287,7 @@ pub(super) enum Terms {
     SingleRow(joins::single_row::Labels),
     Singleton(joins::singleton::Labels),
     GatedProduct(joins::preserved::Gate),
+    Extension(joins::extension::Labels),
     SkippedInput(joins::singleton::Skipped),
     PreservedInput(joins::preserved::Labels),
     Parameterized(joins::parameterized::Labels),
@@ -361,6 +362,9 @@ impl Terms {
             g.keys.is_empty() && matches!(g.sets.as_slice(), [set] if set.is_empty()))
             && q.having.is_empty() && q.projection.iter().all(|p| !p.expression.contains_aggregate()) {
             return Some(Self::ConstantGroup);
+        }
+        if let Some(labels) = joins::extension::Labels::capture(resolver, q, verbose) {
+            return Some(Self::Extension(labels));
         }
         if let Some(labels) = joins::empty::Labels::capture(resolver, q, verbose) {
             return Some(Self::EmptyJoin(labels));
@@ -1005,6 +1009,7 @@ impl Terms {
             Self::SingleRow(labels) => return labels.render(access, root),
             Self::Singleton(labels) => return labels.render(access, root),
             Self::GatedProduct(labels) => return labels.render(access,node),
+            Self::Extension(labels) => return labels.render(access,node),
             Self::SkippedInput(labels) => return labels.render(access,node),
             Self::PreservedInput(labels) => return labels.render(access, node),
             Self::Parameterized(labels) => return labels.render(access, root),

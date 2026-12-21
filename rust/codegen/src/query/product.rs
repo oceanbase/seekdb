@@ -612,3 +612,28 @@ pub(super) fn first_match<T, I>(root: &mut PhysicalNode<T, I>) {
         condition.reuse = InnerReuse::Materialize;
     }
 }
+
+/// Move an immutable conjunction below the buffer only if every input
+/// slot belongs to that buffer. Keep the original predicates on failure.
+pub(super) fn filter_buffer<T, I>(
+    inner: &mut Inner<T, I>,
+    prefix: usize,
+    predicates: Vec<std::sync::Arc<scalar::PhysicalExpr>>,
+) -> Vec<std::sync::Arc<scalar::PhysicalExpr>> {
+    let Inner::Query(plan) = inner else {
+        return predicates;
+    };
+    let Some(local) = predicates
+        .iter()
+        .map(|p| super::lateral_join::remap(p, &|s| s.checked_sub(prefix)))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return predicates;
+    };
+    let input = std::mem::replace(&mut plan.root, PhysicalNode::OneRow);
+    plan.root = PhysicalNode::Filter {
+        input: Box::new(input),
+        predicates: local,
+    };
+    vec![]
+}

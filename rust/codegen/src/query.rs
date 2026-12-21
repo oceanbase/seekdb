@@ -1292,6 +1292,15 @@ fn join_tree<C: PlanCatalog>(
         let predicates = if unconditional_left && matches!(inner.source, Inner::Table(_)) {
             Vec::new()
         } else { predicates };
+        // A qualification local to a joined input must see the complete
+        // row, including its null extension. Apply it before buffering.
+        let predicates = if kind == query::JoinKind::Inner && joined_input
+            && method.is_none() && !lateral && on_probes.is_empty() && parents.is_empty()
+            && reuse == executor::plan::InnerReuse::Materialize
+            && !predicates.is_empty() && conditions.iter().all(query::Predicate::is_immutable)
+        {
+            product::filter_buffer(&mut inner.source, width, predicates)
+        } else { predicates };
         let condition = executor::plan::JoinCondition {
             reuse,
             on_probes, predicates, output, left_nulls, lateral,

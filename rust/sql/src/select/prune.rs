@@ -256,6 +256,7 @@ pub(super) fn suffix<'s>(
     {
         return Ok(());
     }
+    orient_empty_join(q);
     if q.relations.len() > 2 && q.relations.iter().all(plain_table) {
         interior(resolver, q, discarded)?;
     }
@@ -453,19 +454,6 @@ fn interior<'s>(
     q: &mut Query<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
 ) -> error::Result<()> {
-    fn independent(e: &Expr, index: usize) -> bool {
-        match e {
-            Expr::Column(ColumnRef::Column(v)) => v.relation.0 != index,
-            Expr::MatchAgainst { .. }
-            | Expr::ElasticMatch { .. }
-            | Expr::Column(_)
-            | Expr::OuterColumn { .. }
-            | Expr::Subquery { .. }
-            | Expr::Window(_)
-            | Expr::Aggregate(_) => false,
-            _ => !e.any_child(|child| !independent(child, index)),
-        }
-    }
     fn shift(e: &mut Expr, index: usize) {
         if let Expr::Column(ColumnRef::Column(v)) = e {
             if v.relation.0 > index {
@@ -670,4 +658,105 @@ fn fold_constant_range(q: &mut Query<'_>) {
         .retain(|(id, _)| *id != root && *id != right);
     q.relations.pop();
     q.common_tables.clear();
+}
+
+fn independent(e: &Expr, index: usize) -> bool {
+    match e {
+        Expr::Column(ColumnRef::Column(v)) => v.relation.0 != index,
+        Expr::Call {
+            function: query::Function::WholeRow(..),
+            ..
+        }
+        | Expr::MatchAgainst { .. }
+        | Expr::ElasticMatch { .. }
+        | Expr::Column(_)
+        | Expr::OuterColumn { .. }
+        | Expr::Subquery { .. }
+        | Expr::Window(_)
+        | Expr::Aggregate(_) => false,
+        _ => !e.any_child(|child| !independent(child, index)),
+    }
+}
+
+// Keep the preserved scan on the outside so an impossible match only
+// needs the projected child's layout. The leaf indices stay in source
+// order. Exchange the ranges and all consumers of their columns together.
+fn orient_empty_join(q: &mut Query<'_>) {
+    let [prefix @ .., RangeTableEntry::Derived { query: sub, .. }, RangeTableEntry::Table(_)] =
+        q.relations.as_slice()
+    else {
+        return;
+    };
+    let i = prefix.len();
+    if !prefix.iter().all(plain_table) || !sub.relations.iter().all(plain_table) || !can_exchange(q)
+    {
+        return;
+    }
+    let Some(join)=q.sources.nodes.iter().position(|(_,n)| {
+        let Source::Join{kind:JoinKind::Right,left,right,conditions,..}=n else{return false;};
+        let [Predicate::Truth(e)]=conditions.as_slice() else{return false;};
+        matches!(q.sources.get(*left),Some(Source::Table(j)) if j.0==i)
+        && matches!(q.sources.get(*right),Some(Source::Table(j)) if j.0==i+1)
+        && (e.is_null_literal() || matches!(e,Expr::Boolean(false))
+            || matches!(e,Expr::Call{function:query::Function::Cast,operands,..} if matches!(operands.as_ref(),[Expr::Null])))
+    }) else{return;};
+    exchange_ranges(q, i, join, JoinKind::Left);
+}
+
+// Only ordinary column references are renumbered. Reject row expressions,
+// merged columns and subqueries with independent scopes.
+fn can_exchange(q: &Query<'_>) -> bool {
+    let safe = |e: &Expr| independent(e, usize::MAX);
+    let valid = |p: &Predicate| !p.any_child(|e| !safe(e));
+    q.sources.roots.len() == 1
+        && q.limit.is_none()
+        && q.projection.iter().all(|t| safe(&t.expression))
+        && q.order.iter().all(|t| safe(&t.expression))
+        && q.filter.iter().all(valid)
+        && q.sources.nodes.iter().all(|(_, n)| match n {
+            Source::Join {
+                conditions,
+                keys,
+                using_alias,
+                ..
+            } => keys.is_empty() && using_alias.is_none() && conditions.iter().all(valid),
+            Source::Table(_) => true,
+        })
+}
+
+fn exchange_ranges(q: &mut Query<'_>, i: usize, join: usize, new_kind: JoinKind) {
+    fn exchange(e: &mut Expr, i: usize) {
+        if let Expr::Column(ColumnRef::Column(v)) = e {
+            if v.relation.0 == i {
+                v.relation.0 += 1;
+            } else if v.relation.0 == i + 1 {
+                v.relation.0 -= 1;
+            }
+        } else {
+            e.for_each_child_mut(|c| exchange(c, i));
+        }
+    }
+    q.relations.swap(i, i + 1);
+    for t in &mut q.projection {
+        exchange(&mut t.expression, i);
+    }
+    for t in &mut q.order {
+        exchange(&mut t.expression, i);
+    }
+    for p in &mut q.filter {
+        p.for_each_child_mut(|e| exchange(e, i));
+    }
+    for (pos, (_, node)) in q.sources.nodes.iter_mut().enumerate() {
+        if let Source::Join {
+            kind, conditions, ..
+        } = node
+        {
+            if pos == join {
+                *kind = new_kind;
+            }
+            for p in conditions {
+                p.for_each_child_mut(|e| exchange(e, i));
+            }
+        }
+    }
 }

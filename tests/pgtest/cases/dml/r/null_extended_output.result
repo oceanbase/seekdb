@@ -1,0 +1,23 @@
+QUERY PLAN
+Nested Loop Left Join
+  Output: vals.n
+  Join Filter: NULL::boolean
+  Filter: (('tag'::text) >= ('tag'::text))
+  ->  Seq Scan on pg_temp.preserved p
+        Output: p.k
+  ->  Result
+        Output: vals.n, 'tag'::text
+        Replaces: Scan on vals
+        One-Time Filter: false
+n
+n	label	k
+NULL	NULL	1
+NULL	NULL	2
+NULL	NULL	3
+num	k	n	label
+13	2	NULL	NULL
+21	2	NULL	NULL
+num	k	n	label
+21	1	NULL	NULL
+21	2	NULL	NULL
+21	3	NULL	NULL

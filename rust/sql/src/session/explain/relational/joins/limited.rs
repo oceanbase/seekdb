@@ -151,7 +151,7 @@ impl Labels {
             (&self.base[0], super::super::base(outer)?, (0, outer_width)),
             (&self.base[1], table, (outer_width, null_width)),
         ] {
-            let columns = scan_names(access, range, table)?;
+            let columns = scan_names(access, range, table, false)?;
             for (to, name) in names.iter_mut().skip(slots.0).take(slots.1).zip(columns) {
                 *to = Some(name);
             }
@@ -194,10 +194,11 @@ impl Labels {
     }
 }
 
-fn scan_names(
+pub(super) fn scan_names(
     access: &Access<'_>,
     range: &Range,
     table: &super::super::BindingId,
+    visible_only: bool,
 ) -> Option<Vec<String>> {
     use sql_types::postgres::identifier::quote;
     let alias = quote(range.alias.clone());
@@ -208,6 +209,7 @@ fn scan_names(
         .codec()
         .columns()
         .iter()
+        .filter(|c| !visible_only || c.visibility == catalog_types::ColumnVisibility::Visible)
         .map(|c| {
             Some(format!(
                 "{alias}.{}",
@@ -234,7 +236,7 @@ fn limited(
     let Node::BindOuter { input } = bound else {
         return None;
     };
-    let local = scan_names(access, range, super::super::base(input)?)?;
+    let local = scan_names(access, range, super::super::base(input)?, false)?;
     let mut scan = vec![];
     let mut targets = vec![];
     for item in items {
