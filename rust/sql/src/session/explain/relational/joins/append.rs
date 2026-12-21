@@ -15,6 +15,7 @@
 //! Describe an Append projection at each null-extension boundary. The
 //! parent's expression names the first arm, while every arm retains its
 //! own target list and the nullable value remains a physical slot.
+mod hash;
 use super::super::base;
 use super::parameterized::{always_true, scan};
 use super::singleton::{items, nested};
@@ -28,7 +29,7 @@ pub(in crate::session::explain) struct Labels {
     outer: Range,
     terms: Vec<String>,
     output: Vec<String>,
-    probes: Option<(Range, Range)>,
+    probes: Option<(Range, Vec<Range>)>,
 }
 
 fn unqualified_left(c: &Condition) -> bool {
@@ -98,13 +99,16 @@ impl Labels {
                 query,
                 lateral: true,
                 ..
-            }, c]
-                if q.filter.is_empty() =>
+            }, rest @ ..]
+                if !rest.is_empty() && q.filter.is_empty() =>
             {
                 let [b] = query.relations.as_slice() else {
                     return None;
                 };
-                Some((Range::new(b)?, Range::new(c)?))
+                Some((
+                    Range::new(b)?,
+                    rest.iter().map(Range::new).collect::<Option<_>>()?,
+                ))
             }
             _ => return None,
         };
@@ -140,11 +144,15 @@ impl Labels {
         node: &Node,
         output: &str,
         filter: bool,
+        join_filter: Option<String>,
     ) -> Option<Vec<String>> {
         let (left, Node::Append { children }, cond) = nested(node)? else {
             return None;
         };
-        if !unqualified_left(cond)
+        if !matches!(cond.output, JoinOutput::PreserveLeft { .. })
+            || cond.left_nulls.is_some()
+            || !cond.on_probes.is_empty()
+            || (join_filter.is_none() && !unqualified_left(cond))
             || cond.reuse != InnerReuse::Materialize
             || cond.lateral
             || children.len() != self.terms.len()
@@ -156,6 +164,9 @@ impl Labels {
             "Nested Loop Left Join".into(),
             format!("  Output: {output}"),
         ];
+        if let Some(qual) = join_filter {
+            lines.push(format!("  Join Filter: {qual}"));
+        }
         if filter {
             lines.push(format!("  Filter: ({key} IS NULL)"));
         }
@@ -177,13 +188,23 @@ impl Labels {
     pub(in super::super) fn render(self, access: &Access<'_>, root: &Node) -> Option<Vec<String>> {
         let node = project(root);
         let output = self.output.join(", ");
-        let Some((b, c)) = &self.probes else {
+        let Some((b, ranges)) = &self.probes else {
             let Node::Filter { input, predicates } = node else {
                 return None;
             };
             null_slot(predicates)?;
-            return self.append(access, input, &output, true);
+            return self.append(access, input, &output, true, None);
         };
+        if matches!(
+            node,
+            Node::Join {
+                method: JoinMethod::HashPairs { .. },
+                ..
+            }
+        ) {
+            return self.hash_chain(access, node, b, ranges, &output);
+        }
+        let [c] = ranges.as_slice() else { return None };
         let Node::Join {
             outer,
             inner: Inner::Table(t),
@@ -212,7 +233,7 @@ impl Labels {
             return None;
         };
         let key = format!("({})", self.terms.first()?);
-        let first = self.append(access, input, &key, false)?;
+        let first = self.append(access, input, &key, false, None)?;
         // Forwarded slots include system attributes and can be wider than
         // the stored row. The probe adds one result after its input key.
         let pos = slot.0;
