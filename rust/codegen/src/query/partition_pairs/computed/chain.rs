@@ -148,7 +148,8 @@ impl Request {
         // An equality from the second ON clause cannot move below a
         // null-extending join, even if it mentions only the first two inputs.
         if *kind != JoinKind::Inner
-            && (ab.len() != 1 || conditions.len() != 1
+            && (ab.len() != 1
+                || conditions.len() != 1
                 || access::join_equality(&ab[0], RelationIndex(1)).is_none())
         {
             return None;
@@ -255,6 +256,10 @@ impl Request {
             return Ok(());
         }
         let right = self.kind == JoinKind::Right;
+        let merging = !catalog.join_methods().hash;
+        if merging && !right {
+            return Ok(());
+        }
         let mut spaces = vec![&[][..]; 3];
         let selected = if right { 2 } else { 0 };
         spaces[selected] = &slots[selected];
@@ -271,6 +276,20 @@ impl Request {
         let probes = catalog.join_methods().nested_loop && catalog.index_scans_enabled();
         let mut children = Vec::new();
         for ([(left, n), (middle, m)], [_, (last, p)]) in pairs.into_iter().zip(extra) {
+            if merging {
+                children.push(merge::preserved(
+                    [left, middle, last],
+                    [
+                        &self.columns[..x],
+                        &self.columns[x..x + y],
+                        &computed_layout,
+                    ],
+                    [i, j, InputSlot(z)],
+                    &computed,
+                    &tests,
+                ));
+                continue;
+            }
             if right {
                 if !probes {
                     return Ok(());

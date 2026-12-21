@@ -2766,8 +2766,10 @@ fn generate_input<'sql, C: PlanCatalog>(
                     return Ok((plan, ColumnOrigins::Relations(origins)));
                 }
             }
-            if allow_semi && methods.partitionwise && parents.is_empty() && !first_row {
-                if methods.nested_loop && methods.merge && catalog.index_scans_enabled()
+            let merge_semi = !negated && unlocked && slots.len()==1 && !methods.hash
+                && !methods.nested_loop && methods.merge && catalog.sort_enabled();
+            if (allow_semi || merge_semi) && methods.partitionwise && parents.is_empty() && !first_row {
+                if (merge_semi || methods.nested_loop && methods.merge && catalog.index_scans_enabled())
                     && catalog.sort_enabled() && predicates.is_empty() {
                     if let Some(root) = partition_pairs::membership::driver::build(
                         catalog, &outer, &slots[0], &columns, &mut inner, &test, &spec,
@@ -2780,7 +2782,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                     }
                 }
                 if let Some(root) = partition_pairs::membership::build(catalog, &outer, &slots[0],
-                    &inner, &predicates, &test, &spec.filter)? {
+                    &columns, &inner, &predicates, &test, &spec.filter)? {
                     spec.filter.clear();
                     let mut plan = lower::project_query(spec, lowering, root, limit)?;
                     plan.parameter_types.extend(parameters);
@@ -3232,8 +3234,8 @@ fn generate_input<'sql, C: PlanCatalog>(
                     partition_pairs::computed::Request::choose(&node, &spec)
                 } else { None };
                 let mut expression_chain = if expression_pairs.is_none() && partitions.is_none()
-                    && methods.partitionwise && methods.hash && target.is_none() && parents.is_empty()
-                    && !startup && window.is_none() && !ordered {
+                    && methods.partitionwise && (methods.hash || methods.merge && !methods.nested_loop && catalog.sort_enabled())
+                    && target.is_none() && parents.is_empty() && !startup && window.is_none() && !ordered {
                     partition_pairs::computed::chain::Request::choose(&node, &spec)
                 } else { None };
                 let columns = lookups.as_mut().map(|p| &mut p.columns)

@@ -44,6 +44,13 @@ select d.* from expr_d d where d.k in (select m.k from expr_v m,expr_l e where m
 select d.* from expr_d d where d.k in (select m.k from expr_v m where m.k in (select e.x+e.y from expr_l e where e.label=0)) and d.i=0 order by d.k;
 select d.* from expr_d d where d.k in (select m.k from expr_v m where m.v in (select e.x+e.y from expr_l e where e.label=0)) and d.i=0 order by d.k;
 select d.* from expr_d d where d.k not in (select m.k from expr_v m where m.k in (select e.x+e.y from expr_l e where e.label=0)) and d.i=0 order by d.k;
+insert into expr_l values (2,6,0);
+set enable_hashjoin=off;
+set enable_nestloop=off;
+select d.k from expr_d d where d.k in (select m.k from expr_v m where m.k in (select e.x+e.y from expr_l e where e.label=0)) order by d.k;
+select d.k,d.i,m.v,e.x,e.y from (expr_d d left join expr_v m on d.k=m.k) right join expr_l e on d.k=e.x+e.y where e.label=0 order by 1,2,3,4,5;
+reset enable_nestloop;
+reset enable_hashjoin;
 drop table expr_d,expr_v;
 reset enable_partitionwise_join;
 select l.*,r.* from expr_l l join expr_r r on l.x+l.y=r.y-r.x order by l.y,l.x,r.y;

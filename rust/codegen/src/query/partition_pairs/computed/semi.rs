@@ -21,6 +21,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
     catalog: &C,
     left: &C::Table,
     slots: &[u64],
+    fields: &[catalog_types::Column],
     inner: &Input<C::Table, C::Index>,
     conditions: &[Predicate],
     [lhs, rhs]: [&Expr; 2],
@@ -58,6 +59,14 @@ pub(in super::super) fn build<C: PlanCatalog>(
         .iter()
         .map(|p| r.predicate(p))
         .collect::<Result<Vec<_>, _>>()?;
+    let merge_fields = if !catalog.join_methods().hash {
+        let Some(v) = merge::fields(slots, fields) else {
+            return Ok(None);
+        };
+        Some(v)
+    } else {
+        None
+    };
     let mut columns = vec![];
     inner.append_columns(&mut columns)?;
     let n = columns.len();
@@ -83,10 +92,20 @@ pub(in super::super) fn build<C: PlanCatalog>(
                     predicates: tests.clone(),
                 }
             }
+            let inner = keyed(b, n, &expr, &rhs_tests);
+            if let Some(fields) = merge_fields.as_ref() {
+                return merge::join(
+                    merge::sort(outer, fields, key),
+                    merge::sort(inner, &columns, InputSlot(n)),
+                    &columns,
+                    (key, InputSlot(n)),
+                    JoinOutput::Semi,
+                );
+            }
             Node::Join {
                 outer: Box::new(outer),
                 inner: Inner::Query(Box::new(PhysicalPlan {
-                    root: keyed(b, n, &expr, &rhs_tests),
+                    root: inner,
                     output: RowLayout::new(columns.clone()),
                 })),
                 method: JoinMethod::Hash {

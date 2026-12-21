@@ -20,6 +20,7 @@ mod chain;
 mod full_chain;
 mod external;
 mod driver;
+mod merge;
 mod grouped;
 mod independent;
 mod probe;
@@ -370,6 +371,7 @@ fn subtree(
         }
     }
     if ranges.len() == 3 {
+        if let Some(lines)=merge::preserved(access,ranges,number,join){return Some(lines)}
         let lines = match join {
             Node::Projection { .. } => nested::render(access, ranges, number, project(join)),
             Node::Filter { .. } => nested::associate::render(access, ranges, number, join),

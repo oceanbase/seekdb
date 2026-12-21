@@ -38,6 +38,7 @@ pub(in super::super) fn build<C: PlanCatalog>(
     catalog: &C,
     outer: &Node<C::Table, C::Index>,
     slots: &[u64],
+    columns:&[catalog_types::Column],
     inner: &Input<C::Table, C::Index>,
     conditions: &[Predicate],
     test: &optimizer::SubqueryTest,
@@ -55,9 +56,10 @@ pub(in super::super) fn build<C: PlanCatalog>(
     };
     if let optimizer::SubqueryTest::Quantified { left: lhs, right: rhs @ Expr::Call { .. }, operator, any:true } = test {
         if access::key_comparison(*operator) == Some(query::Comparison::Eq) {
-            return computed::semi::build(catalog, left, slots, inner, conditions, [lhs, rhs], filters);
+            return computed::semi::build(catalog, left, slots, columns, inner, conditions, [lhs, rhs], filters);
         }
     }
+    if !catalog.join_methods().hash { return Ok(None); }
     let local = |p: &Predicate| product::local_filter(p) == Some(0);
     if !filters.iter().all(local) {
         return Ok(None);

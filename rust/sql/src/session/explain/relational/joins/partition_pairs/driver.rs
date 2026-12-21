@@ -133,6 +133,24 @@ fn branch(
     order: usize,
 ) -> Option<(Vec<String>, String)> {
     let (target, inputs) = ranges.split_first()?;
+    if let Node::Join {
+        outer,
+        method: JoinMethod::Merge { .. },
+        condition,
+        ..
+    } = node
+    {
+        if condition.output != JoinOutput::Semi {
+            return None;
+        }
+        let Node::Sort { input, .. } = outer.as_ref() else {
+            return None;
+        };
+        return Some((
+            merge::semi(access, ranges, node, order)?,
+            ordered::input_name(access, input, order)?,
+        ));
+    }
     let Node::IndexNestedLoopJoin(j) = project(node) else {
         return None;
     };

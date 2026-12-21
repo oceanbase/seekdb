@@ -54,6 +54,25 @@ struct Driver<'a, T> {
 fn driver<T, I>(node: &Node<T, I>, slot: InputSlot) -> Option<Driver<'_, T>> {
     if let Node::Join {
         outer,
+        method: JoinMethod::Merge { keys },
+        condition,
+        ..
+    } = node
+    {
+        let Node::Sort { input, .. } = outer.as_ref() else {
+            return None;
+        };
+        if condition.output != JoinOutput::Semi || !matches!(keys.as_slice(),[(l,_)] if *l==slot) {
+            return None;
+        }
+        return Some(Driver {
+            table: scan(input)?,
+            column: slot,
+            equivalent: None,
+        });
+    }
+    if let Node::Join {
+        outer,
         method: JoinMethod::Hash { outer: keys, .. },
         condition,
         ..
@@ -263,6 +282,48 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
     if pairs.len() != children.len() {
         return Ok(None);
     }
+    let Some(output) = computed::merge::fields(slots, columns) else {
+        return Ok(None);
+    };
+    let [field] = plan.output.columns() else {
+        return Ok(None);
+    };
+    if !catalog.join_methods().hash {
+        if !spec.filter.is_empty()
+            || first.equivalent.is_some()
+            || !children.iter().all(|n| {
+                matches!(
+                    n,
+                    Node::Join {
+                        method: JoinMethod::Merge { .. },
+                        ..
+                    }
+                )
+            })
+        {
+            return Ok(None);
+        }
+        let parts = children
+            .drain(..)
+            .zip(pairs)
+            .map(|(branch, [(t, _), _])| {
+                let left = computed::merge::sort(outer_node(Inner::Table(t)), &output, a);
+                let right = project(branch, [*slot]);
+                computed::merge::join(
+                    left,
+                    right,
+                    std::slice::from_ref(field),
+                    (a, InputSlot(0)),
+                    JoinOutput::Semi,
+                )
+            })
+            .collect();
+        return Ok(Some(ordered_union::merge_keys(
+            parts,
+            &[key(a)],
+            &Arc::new(RowLayout::new(output)),
+        )));
+    }
     let mut probes = Vec::new();
     for [(table, _), _] in pairs {
         let Some(index) = catalog.leaf_key(&table, slots[a.0])?.1 else {
@@ -288,16 +349,6 @@ pub(in super::super::super) fn build<C: PlanCatalog>(
         };
         predicates.push(p);
     }
-    let Some(output) = slots
-        .iter()
-        .map(|id| Some(columns.iter().find(|c| c.id == *id)?.column_type.clone()))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Ok(None);
-    };
-    let [field] = plan.output.columns() else {
-        return Ok(None);
-    };
     let layout = Arc::new(RowLayout::new(vec![field.clone(); count]));
     let mut branches = vec![];
     for (source, probe) in children.drain(..).zip(probes) {

@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 pub(in super::super) mod chain;
 pub(super) mod semi;
+pub(super) mod merge;
 
 pub(in super::super) struct Request {
     keys: [Expr; 2],
