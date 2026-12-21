@@ -204,3 +204,82 @@ impl Labels {
         Some(rows)
     }
 }
+
+pub(in crate::session::explain) struct Gate {
+    left: Range,
+    right: Range,
+    filter: String,
+}
+
+impl Gate {
+    pub(in super::super) fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let [p] = q.filter.as_slice() else {
+            return None;
+        };
+        let [a, b] = q.relations.as_slice() else {
+            return None;
+        };
+        let Source::Join {
+            kind: JoinKind::Right,
+            conditions,
+            ..
+        } = q.sources.single_root()?
+        else {
+            return None;
+        };
+        if !matches!(
+            conditions.as_slice(),
+            [query::Predicate::Truth(Expr::Boolean(true))]
+        ) || !q.order.is_empty()
+            || p.any_child(Expr::depends_on_row)
+        {
+            return None;
+        }
+        let a = match a {
+            RangeTableEntry::Derived { query, .. } if query.relations.len() == 1 => {
+                &query.relations[0]
+            }
+            table => table,
+        };
+        let filter = r
+            .plan_term(None, q, &Expr::Predicate(Box::new(p.clone())), true)
+            .ok()?;
+        Some(Self {
+            left: Range::new(a)?,
+            right: Range::new(b)?,
+            filter,
+        })
+    }
+
+    pub(in super::super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let Node::Filter { input, predicates } = node else {
+            return None;
+        };
+        let [test] = predicates.as_slice() else {
+            return None;
+        };
+        let (outer, inner, c) = singleton::nested(input)?;
+        if !scalar::startup_test(test)
+            || !matches!(c.output, JoinOutput::PreserveLeft { .. })
+            || !c.predicates.is_empty()
+            || c.left_nulls.is_some()
+            || c.reuse != InnerReuse::Materialize
+        {
+            return None;
+        }
+        let mut rows = vec![
+            "Result".to_owned(),
+            format!("  One-Time Filter: {}", self.filter),
+        ];
+        let preserved = vec![self.right.path(access, outer, false)?];
+        let buffered = scope::wrap(
+            "Materialize",
+            vec![self.left.path(access, project(inner), false)?],
+        );
+        child(
+            &mut rows,
+            scope::join("Nested Loop Left Join", None, preserved, buffered),
+        );
+        Some(rows)
+    }
+}

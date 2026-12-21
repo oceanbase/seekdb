@@ -668,7 +668,13 @@ fn join_tree<C: PlanCatalog>(
         Some(point_join::Access::Single(request)) if base == 0 && parents.is_empty() => Some(request),
         _ => None,
     };
-    if request.is_some() || merge_order.is_some() || ordered_full || function_right || single.is_some() {
+    let mut startup_product = if base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
+        && matches!(inputs.as_slice(), [(LogicalPlan::Scan { .. }, query::JoinKind::Right, tests, probes)]
+            if probes.is_empty() && matches!(tests.as_slice(),[query::Predicate::Truth(query::Expr::Boolean(true))]))
+    {
+        product::startup(filters)
+    } else { None };
+    if request.is_some() || merge_order.is_some() || ordered_full || function_right || single.is_some() || startup_product.is_some() {
         outer.append_columns(&mut projected)?;
     }
     let mut root = outer_node(outer.source);
@@ -1267,6 +1273,9 @@ fn join_tree<C: PlanCatalog>(
             && conditions.iter().all(query::Predicate::is_immutable)
         {
             full_keys::merge_right(&mut root, width, &slots[prefix], &inner.columns);
+        }
+        if let Some(test) = startup_product.take() {
+            root = product::gate_right(root, &mut projected, slots[prefix].len(), test, filters);
         }
         if chain && prefix == input_count {
             probe_chain::bind(catalog, &mut root, &slots, prefix, &conditions, &inner.columns)?;

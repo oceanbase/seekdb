@@ -478,7 +478,8 @@ impl Labels {
 
 /// The empty-inner executor path only takes the child's layout. Preserve
 /// the aliases of the scans it replaced, including those below a join.
-pub(in super::super) struct Skipped {
+pub(in crate::session::explain) struct Skipped {
+    driver: Option<Range>,
     inputs: Vec<String>,
 }
 
@@ -501,6 +502,23 @@ impl Skipped {
         ) {
             return None;
         }
+        if let [first @ RangeTableEntry::Table(_), _, _, ..] = q.relations.as_slice() {
+            let Source::Join { left, right, .. } = q.sources.single_root()? else {
+                return None;
+            };
+            if !matches!(q.sources.get(*left)?,Source::Table(i) if i.0==0)
+                || !matches!(q.sources.get(*right)?, Source::Join { .. })
+            {
+                return None;
+            }
+            let mut inputs = vec![];
+            super::empty::relations(q, &mut inputs)?;
+            inputs.remove(0);
+            return Some(Self {
+                driver: Some(Range::new(first)?),
+                inputs,
+            });
+        }
         let [RangeTableEntry::Derived { query: left, .. }, RangeTableEntry::Derived {
             query: right,
             lateral: false,
@@ -522,13 +540,20 @@ impl Skipped {
             .iter()
             .map(|e| Some(super::super::quote(Range::new(e)?.alias)))
             .collect::<Option<_>>()?;
-        Some(Self { inputs })
+        Some(Self {
+            driver: None,
+            inputs,
+        })
     }
 
-    pub(in super::super) fn render(self, node: &Node) -> Option<Vec<String>> {
+    pub(in super::super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
         let (outer, inner, condition) = nested(node)?;
-        if !matches!(project(outer), Node::OneRow)
-            || condition.reuse != InnerReuse::Empty
+        let driver = match self.driver {
+            None if matches!(project(outer), Node::OneRow) => "Result".into(),
+            Some(r) => r.path(access, outer, false)?,
+            _ => return None,
+        };
+        if condition.reuse != InnerReuse::Empty
             || !matches!(condition.output, JoinOutput::PreserveLeft { .. })
             || condition.left_nulls.is_some()
         {
@@ -547,7 +572,7 @@ impl Skipped {
             "Nested Loop Left Join".into(),
             "  Join Filter: false".into(),
         ];
-        child(&mut rows, vec!["Result".into()]);
+        child(&mut rows, vec![driver]);
         child(
             &mut rows,
             vec![

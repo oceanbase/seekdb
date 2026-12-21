@@ -136,6 +136,9 @@ pub fn startup_test(test: &PhysicalExpr) -> bool {
     let fixed = |e: &PhysicalExpr| matches!(e.kind(),
         Kind::Constant(_) | Kind::StatementTimestamp { .. } | Kind::Parameter { .. });
     match test.kind() {
+        Kind::IsNull(e) | Kind::IsNotNull(e) => matches!(e.kind(),
+            Kind::Call { function, arguments, volatility: Volatility::Stable, .. }
+                if arguments.is_empty() && function.row_function().is_none()),
         Kind::NativeCompare(_, _, a, b) => fixed(a) && fixed(b),
         Kind::Call { arguments, function, volatility: Volatility::Immutable, .. } =>
             function.row_function().is_none() && arguments.len() == 2

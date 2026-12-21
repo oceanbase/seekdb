@@ -1,0 +1,26 @@
+QUERY PLAN
+Result
+  One-Time Filter: (CURRENT_USER IS NOT NULL)
+  ->  Nested Loop Left Join
+        ->  Seq Scan on ids i
+        ->  Materialize
+              ->  Seq Scan on samples s
+v	n
+2	2
+4	2
+2	3
+4	3
+v	n
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: false
+  ->  Seq Scan on ids i
+  ->  Result
+        Replaces: Join on p, s
+        One-Time Filter: false
+n	k
+2	NULL
+3	NULL
+v	n
+NULL	2
+NULL	3

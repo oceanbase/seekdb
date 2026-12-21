@@ -281,6 +281,7 @@ pub(super) enum Terms {
     DerivedProbe(joins::derived_probe::Labels),
     SingleRow(joins::single_row::Labels),
     Singleton(joins::singleton::Labels),
+    GatedProduct(joins::preserved::Gate),
     SkippedInput(joins::singleton::Skipped),
     PreservedInput(joins::preserved::Labels),
     Parameterized(joins::parameterized::Labels),
@@ -391,6 +392,9 @@ impl Terms {
             }
             if let Some(labels) = joins::preserved::Labels::capture(resolver, q) {
                 return Some(Self::PreservedInput(labels));
+            }
+            if let Some(labels) = joins::preserved::Gate::capture(resolver,q) {
+                return Some(Self::GatedProduct(labels));
             }
             if let Some(labels) = joins::singleton::Skipped::capture(q) {
                 return Some(Self::SkippedInput(labels));
@@ -971,7 +975,8 @@ impl Terms {
             Self::DerivedProbe(labels) => return labels.render(access, node),
             Self::SingleRow(labels) => return labels.render(access, root),
             Self::Singleton(labels) => return labels.render(access, root),
-            Self::SkippedInput(labels) => return labels.render(node),
+            Self::GatedProduct(labels) => return labels.render(access,node),
+            Self::SkippedInput(labels) => return labels.render(access,node),
             Self::PreservedInput(labels) => return labels.render(access, node),
             Self::Parameterized(labels) => return labels.render(access, root),
             Self::AppendJoin(labels) => return labels.render(access, root),

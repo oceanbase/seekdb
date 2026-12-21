@@ -63,7 +63,7 @@ fn rejects(q: &Query<'_>, id: SourceId) -> bool {
 
 // A pulled-up query contributes range table entries after the parent's
 // entries. A bounded subquery retains its own name at the join boundary.
-fn relations(q: &Query<'_>, names: &mut Vec<String>) -> Option<()> {
+pub(super) fn relations(q: &Query<'_>, names: &mut Vec<String>) -> Option<()> {
     let mut pulled = vec![];
     for e in &q.relations {
         match e {

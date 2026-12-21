@@ -451,3 +451,63 @@ pub(super) fn reuse_cross_input<T,I>(mut node: &mut PhysicalNode<T,I>) {
         }
     }
 }
+
+pub(super) fn startup(filters: &[Predicate]) -> Option<std::sync::Arc<scalar::PhysicalExpr>> {
+    let [p] = filters else { return None };
+    if p.any_child(|e| e.depends_on_row() || e.references_outer() || e.uses_parameter()) {
+        return None;
+    }
+    let expr = Lowering::join(vec![]).predicate(p).ok()?;
+    scalar::startup_test(&expr).then_some(expr)
+}
+
+// Evaluate the gate before opening either input. Drive the product from
+// the preserved table, replay the optional side and restore SQL order.
+pub(super) fn gate_right<T, I>(
+    root: PhysicalNode<T, I>,
+    columns: &mut Vec<sql_types::ColumnDesc>,
+    right_width: usize,
+    test: std::sync::Arc<scalar::PhysicalExpr>,
+    filters: &mut Vec<Predicate>,
+) -> PhysicalNode<T, I> {
+    use executor::plan::PhysicalNode as Node;
+    let Node::Join {
+        outer,
+        inner: Inner::Table(table),
+        method: JoinMethod::NestedLoop { probe: None },
+        mut condition,
+    } = root
+    else {
+        return root;
+    };
+    let width = columns.len();
+    condition.reuse = InnerReuse::Materialize;
+    condition.left_nulls = None;
+    condition.output = JoinOutput::PreserveLeft { null_width: width };
+    condition.predicates.clear();
+    let join = Node::Join {
+        outer: Box::new(super::outer_node(Inner::Table(table))),
+        inner: Inner::Query(Box::new(PhysicalPlan {
+            root: *outer,
+            output: sql_types::RowLayout::new(std::mem::take(columns)),
+        })),
+        condition,
+        method: JoinMethod::NestedLoop { probe: None },
+    };
+    filters.clear();
+    let input = Node::Filter {
+        input: Box::new(join),
+        predicates: vec![test],
+    };
+    let items = (right_width..right_width + width)
+        .chain(0..right_width)
+        .map(|i| ProjectionItem::Forward(scalar::InputSlot(i)))
+        .collect();
+    Node::Projection {
+        input: Box::new(input),
+        expressions: Projection::Expressions {
+            items,
+            memo_slots: 0,
+        },
+    }
+}
