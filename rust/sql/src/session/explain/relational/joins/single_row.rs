@@ -202,3 +202,141 @@ impl Labels {
         Some(lines)
     }
 }
+
+// Single-row inputs folded into either side of a full join keep their
+// output positions below null extension. Read the value from the projection.
+struct Restricted {
+    range: Range,
+    field: String,
+    leading: bool,
+    key: usize,
+    count: usize,
+}
+
+impl Restricted {
+    fn capture(r: catalog::Resolver<'_, '_>, entry: &RangeTableEntry<'_>) -> Option<Self> {
+        let RangeTableEntry::Derived { query: q, .. } = entry else {
+            return None;
+        };
+        let [a, b] = q.relations.as_slice() else {
+            return None;
+        };
+        let Source::Join {
+            kind: JoinKind::Inner,
+            conditions,
+            ..
+        } = q.sources.single_root()?
+        else {
+            return None;
+        };
+        let [query::Predicate::Compare {
+            left,
+            right,
+            operator,
+            ..
+        }] = conditions.as_slice()
+        else {
+            return None;
+        };
+        if codegen::key_comparison(*operator) != Some(query::Comparison::Eq) || !q.filter.is_empty()
+        {
+            return None;
+        }
+        let (table, row, leading) = match (a, b) {
+            (table, RangeTableEntry::Derived { query, .. }) => (table, query, false),
+            (RangeTableEntry::Derived { query, .. }, table) => (table, query, true),
+            _ => return None,
+        };
+        if !row.relations.is_empty() || !row.filter.is_empty() {
+            return None;
+        }
+        let (col, v) = match (left, right) {
+            (e, Expr::Column(ColumnRef::Column(v))) if v.relation.0 == usize::from(!leading) => {
+                (e, v)
+            }
+            (Expr::Column(ColumnRef::Column(v)), e) if v.relation.0 == usize::from(!leading) => {
+                (e, v)
+            }
+            _ => return None,
+        };
+        let ColumnIdentity::Output(i) = v.identity else {
+            return None;
+        };
+        if !matches!(col,Expr::Column(ColumnRef::Column(c)) if c.relation.0==usize::from(leading)) {
+            return None;
+        }
+        Some(Self {
+            range: Range::new(table)?,
+            field: r.plan_term(None, q, col, false).ok()?,
+            leading,
+            key: i.0,
+            count: row.projection.len(),
+        })
+    }
+    fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let Node::Filter { input, predicates } = project(node) else {
+            return None;
+        };
+        if predicates.len() != 1 {
+            return None;
+        }
+        let (scan, items) = singleton::items(input)?;
+        let offset = if self.leading {
+            0
+        } else {
+            items.len().checked_sub(self.count)?
+        };
+        let ProjectionItem::Constant(v) = items.get(offset + self.key)? else {
+            return None;
+        };
+        let bound = v.as_i64().ok()??;
+        Some(vec![
+            self.range.path(access, scan, false)?,
+            format!("  Filter: ({} = {bound})", self.field),
+        ])
+    }
+}
+
+pub(in crate::session::explain) struct Full(Restricted, Restricted);
+impl Full {
+    pub(in super::super) fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let [a, b] = q.relations.as_slice() else {
+            return None;
+        };
+        if !matches!(
+            q.sources.single_root()?,
+            Source::Join {
+                kind: JoinKind::Full,
+                ..
+            }
+        ) || !q.filter.is_empty()
+        {
+            return None;
+        }
+        Some(Self(Restricted::capture(r, a)?, Restricted::capture(r, b)?))
+    }
+    pub(in super::super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let Node::Join {
+            outer,
+            inner: Inner::Query(rhs),
+            method: JoinMethod::ConstantFull { matches: true },
+            condition,
+        } = node
+        else {
+            return None;
+        };
+        if condition.left_nulls.is_none()
+            || !matches!(condition.output, JoinOutput::PreserveLeft { .. })
+        {
+            return None;
+        }
+        let left = self.0.render(access, outer)?;
+        let right = self.1.render(access, &rhs.root)?;
+        Some(scope::join(
+            "Merge Full Join",
+            None,
+            left,
+            scope::wrap("Materialize", right),
+        ))
+    }
+}

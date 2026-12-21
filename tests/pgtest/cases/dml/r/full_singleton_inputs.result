@@ -1,0 +1,16 @@
+QUERY PLAN
+Merge Full Join
+  ->  Seq Scan on facts f
+        Filter: (n = 3)
+  ->  Materialize
+        ->  Seq Scan on facts g
+              Filter: (n = 4)
+k	n	id	tag	id	tag	k	n
+10	3	3	6	4	7	12	4
+11	3	3	6	4	7	12	4
+k	n	id	tag	id	tag	k	n
+NULL	NULL	NULL	NULL	4	7	12	4
+k	n	id	tag	id	tag	k	n
+10	3	3	6	NULL	NULL	NULL	NULL
+11	3	3	6	NULL	NULL	NULL	NULL
+k	n	id	tag	id	tag	k	n

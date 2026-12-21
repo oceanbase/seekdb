@@ -597,16 +597,6 @@ pub(super) fn singleton_prefix<T, I>(
     inner: &executor::plan::Inner<T, I>,
 ) -> Option<executor::plan::Projection> {
     use executor::plan::{Inner, PhysicalNode as Node, Projection, ProjectionItem as Item};
-    let Node::Projection {
-        input,
-        expressions: Projection::Expressions { items, .. },
-    } = outer
-    else {
-        return None;
-    };
-    if !matches!(&**input, Node::OneRow) || !items.iter().all(|i| matches!(i, Item::Constant(_))) {
-        return None;
-    }
     let Inner::Query(plan) = inner else {
         return None;
     };
@@ -620,10 +610,26 @@ pub(super) fn singleton_prefix<T, I>(
     if !matches!(&**input, Node::OneRow) || !right.iter().all(|i| matches!(i, Item::Constant(_))) {
         return None;
     }
+    prepend_constants(outer,right.len())
+}
+
+/// An inner join with a leading singleton can project that row onto
+/// each tuple of its other input, including an empty scan.
+pub(super) fn prepend_constants<T,I>(
+    outer:&executor::plan::PhysicalNode<T,I>,width:usize,
+)->Option<executor::plan::Projection>{
+    use executor::plan::{PhysicalNode as Node, Projection, ProjectionItem as Item};
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = outer else {return None};
+    if !matches!(&**input, Node::OneRow) || !items.iter().all(|i| matches!(i, Item::Constant(_))) {
+        return None;
+    }
     let items = items
         .iter()
         .cloned()
-        .chain((0..right.len()).map(|i| Item::Forward(scalar::InputSlot(i))))
+        .chain((0..width).map(|i| Item::Forward(scalar::InputSlot(i))))
         .collect();
     Some(Projection::Expressions {
         items,

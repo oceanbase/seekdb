@@ -1179,7 +1179,13 @@ fn join_tree<C: PlanCatalog>(
             }
         }
         if kind == query::JoinKind::Inner && !lateral && probes.is_empty() {
-            if let Some(expressions) = reduce::append_constants(&inner.source, width) {
+            let trailing = reduce::append_constants(&inner.source, width);
+            let leading = if binary && matches!(inner.source, Inner::Table(_))
+                && index_probe.is_none() && probe.is_none() {
+                reduce::prepend_constants(&root,slots[prefix].len())
+            } else {None};
+            if let Some(expressions) = trailing.or(leading) {
+                if matches!(inner.source, Inner::Table(_)) { root=outer_node(inner.source); }
                 root = PhysicalNode::Projection { input: Box::new(root), expressions };
                 if !predicates.is_empty() {
                     root = PhysicalNode::Filter { input: Box::new(root), predicates };
