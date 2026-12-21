@@ -1,0 +1,31 @@
+QUERY PLAN
+Nested Loop Anti Join
+  Filter: (a.k = 0)
+  ->  Seq Scan on candidates a
+  ->  Index Only Scan using excluded_x on excluded b
+        Index Cond: (x = a.k)
+id	c	k
+3	0	0
+3	0	0
+QUERY PLAN
+Nested Loop Anti Join
+  Filter: (a.k = 0)
+  ->  Seq Scan on candidates a
+  ->  Index Only Scan using excluded_x on excluded b
+        Index Cond: ((x = a.k) AND (x IS NOT NULL))
+c	k
+0	0
+0	0
+c	k
+id	c	k
+id	c	k
+3	NULL	NULL
+count
+4
+k
+0
+0
+NULL
+k
+0
+0

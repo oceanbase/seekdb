@@ -248,3 +248,88 @@ impl Request {
         Ok(())
     }
 }
+
+/// A strict comparison of two right columns rejects the null-extended
+/// row from a one-row LEFT JOIN. Keep the comparison above the whole
+/// right input, including any anti join that produced its rows.
+pub(super) fn discard_unit<T, I>(root: &mut Node<T, I>, filters: &[Predicate]) {
+    let [Predicate::Compare {
+        left: Expr::Column(ColumnRef::Column(a)),
+        right: Expr::Column(ColumnRef::Column(b)),
+        operator,
+        ..
+    }] = filters
+    else {
+        return;
+    };
+    if a.relation.0 != 1
+        || b.relation.0 != 1
+        || access::key_comparison(*operator) != Some(Comparison::Eq)
+        || !a.column_type.sql_type.is_signed_integer()
+        || !b.column_type.sql_type.is_signed_integer()
+    {
+        return;
+    }
+    let Node::Join {
+        outer,
+        inner: Inner::Query(branch),
+        condition,
+        method: JoinMethod::NestedLoop { probe: None },
+    } = root
+    else {
+        return;
+    };
+    use scalar::PhysicalExprKind as Kind;
+    if condition.lateral
+        || condition.parent_width != 0
+        || condition.left_nulls.is_some()
+        || !matches!(
+            condition.output,
+            JoinOutput::PreserveLeft { .. } | JoinOutput::Matches
+        )
+        || !condition.on_probes.is_empty()
+        || !condition.predicates.iter().all(|p| {
+            let test = match p.kind() {
+                Kind::Truth(e) => e.kind(),
+                other => other,
+            };
+            matches!(test,Kind::Constant(v) if v==&ScalarValue::boolean(true))
+        })
+    {
+        return;
+    }
+    let Node::Projection {
+        input,
+        expressions:
+            Projection::Expressions {
+                items: constants,
+                memo_slots: 0,
+            },
+    } = outer.as_mut()
+    else {
+        return;
+    };
+    if !matches!(**input, Node::OneRow) || !constants.iter().all(|p| matches!(p, Item::Constant(_)))
+    {
+        return;
+    }
+    let Node::Projection {
+        expressions:
+            Projection::Expressions {
+                items,
+                memo_slots: 0,
+            },
+        ..
+    } = &mut branch.root
+    else {
+        return;
+    };
+    if !items
+        .iter()
+        .all(|p| matches!(p, Item::Forward(_) | Item::Constant(_)))
+    {
+        return;
+    }
+    items.splice(0..0, constants.drain(..));
+    *root = std::mem::replace(&mut branch.root, Node::OneRow);
+}

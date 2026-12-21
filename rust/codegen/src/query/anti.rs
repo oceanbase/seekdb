@@ -411,3 +411,98 @@ pub(super) fn projected<C: super::PlanCatalog>(
         comparison,
     )))
 }
+
+/// A small set of candidates can check absence without building the
+/// complete exclusion set. Only use equality after the NOT IN null proof.
+pub(super) fn prefer_points<C: super::PlanCatalog>(
+    catalog: &C,
+    outer: &super::LogicalPlan<'_>,
+    inner: &super::LogicalPlan<'_>,
+    test: &SubqueryTest,
+) -> Result<bool, C::Error> {
+    use super::LogicalPlan::Scan;
+    if !catalog.join_methods().nested_loop
+        || !catalog.index_scans_enabled()
+        || !matches!(
+            test,
+            SubqueryTest::Exists { negated: true } | SubqueryTest::Quantified { any: false, .. }
+        )
+    {
+        return Ok(false);
+    }
+    let (
+        Scan {
+            table: left,
+            lock: None,
+            ..
+        },
+        Scan {
+            table: right,
+            lock: None,
+            ..
+        },
+    ) = (outer, inner)
+    else {
+        return Ok(false);
+    };
+    Ok(
+        matches!((catalog.estimated_rows(left)?,catalog.estimated_rows(right)?),
+        (Some(n),Some(m)) if n*3.0<m),
+    )
+}
+
+pub(super) fn point<C: super::PlanCatalog>(
+    catalog: &C,
+    source: &mut Inner<C::Table, C::Index>,
+    slots: &[u64],
+    columns: &[Column],
+    physical: &executor::plan::SubqueryTest,
+    method: Option<&JoinMethod>,
+    logical: &SubqueryTest,
+) -> Result<bool, C::Error> {
+    use executor::plan::{IndexSearch, SubqueryTest as Physical};
+    let Inner::Table(table) = &*source else {
+        return Ok(false);
+    };
+    let (slot, field) = match (physical, method, logical) {
+        (
+            Physical::Exists {
+                negated: true,
+                membership: Some(keys),
+                ..
+            },
+            _,
+            _,
+        ) => *keys,
+        (
+            Physical::Quantified { .. },
+            Some(JoinMethod::Hash { outer, inner }),
+            SubqueryTest::Quantified {
+                left: Expr::Column(_),
+                right: Expr::Column(_),
+                any: true,
+                ..
+            },
+        ) if outer.len() == 1 => (outer[0], *inner),
+        _ => return Ok(false),
+    };
+    let Some(&key) = slots.get(field.0) else {
+        return Ok(false);
+    };
+    let Some(path) = catalog
+        .strict_point_index(table, key)?
+        .filter(|p| !p.fetch_heap && p.positions == [0])
+    else {
+        return Ok(false);
+    };
+    let key = IndexSearch::Outer {
+        slot,
+        position: 0,
+        covered: true,
+    };
+    let access = executor::plan::ScanAccess::Secondary {
+        index: path.storage,
+        key,
+    };
+    super::reduce::install_scan::<C>(source, slots, columns, access)
+}

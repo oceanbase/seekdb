@@ -2449,6 +2449,8 @@ fn generate_input<'sql, C: PlanCatalog>(
             let hash_expansion = !negated && predicates.is_empty()
                 && joined_membership::hash_expansion(catalog, &outer, &inner)?;
             let merge = joined_membership::prefer_merge(catalog, &inner)?;
+            let point_anti = !negated && parents.is_empty() && spec.filter.is_empty()
+                && anti::prefer_points(catalog, &outer, &inner, &test)?;
             let merge_outer = !negated && predicates.is_empty()
                 && matches!(&*test, optimizer::SubqueryTest::Quantified { any: false, .. })
                 && joined_membership::prefer_merge(catalog, &outer)?;
@@ -2546,6 +2548,21 @@ fn generate_input<'sql, C: PlanCatalog>(
                 anti::projected(catalog, &columns, &slots, &mut outer, &mut inner, &test, &mut lowering, merge)?
             } else { None };
             let (mut predicates, mut physical) = lowering.subquery(&inner.slots, &predicates, &test)?;
+            if point_anti && anti::point(catalog, &mut inner.source, &inner.slots, &inner.columns,
+                &physical, anti.as_ref(), &test)? {
+                use executor::plan::{InnerReuse, JoinCondition, JoinMethod, JoinOutput};
+                let root = PhysicalNode::Join {
+                    outer: Box::new(outer), inner: inner.source,
+                    method: JoinMethod::NestedLoop { probe: None },
+                    condition: JoinCondition {
+                        reuse: InnerReuse::Scan, on_probes: Vec::new(), lateral: true,
+                        parent_width: 0, predicates, output: JoinOutput::Anti, left_nulls: None,
+                    },
+                };
+                let mut plan = lower::project_query(spec, lowering, root, limit)?;
+                plan.parameter_types.extend(parameters);
+                return Ok((plan, ColumnOrigins::Relations(origins)));
+            }
             if unlocked && !negated && slots.len()==1 && !first_row && catalog.join_methods().merge
                 && catalog.sort_enabled() && matches!(inner.source,Inner::Query(_)) {
                 if let executor::plan::SubqueryTest::Exists { negated:true, membership:Some(keys),.. } = &physical {
@@ -2835,6 +2852,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 multiplicity::compact(catalog,&mut root,&slots,&mut spec)?;
                 lateral_join::qualify::empty(&mut root);
                 reduce::discard_empty_join(&mut root);
+                if slots.len() == 2 && parents.is_empty() {
+                    single_row::discard_unit(&mut root, &spec.filter);
+                }
             }
             if target.is_none() && catalog.join_methods().merge && catalog.sort_enabled() {
                 merge_group::ordered_sets(&mut root, &slots, &mut spec);

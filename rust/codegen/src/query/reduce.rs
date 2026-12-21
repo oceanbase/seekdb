@@ -44,6 +44,15 @@ pub(super) fn install_cover<C: PlanCatalog>(
     columns: &[catalog_types::Column],
     index: super::OrderedIndex<C::Index>,
 ) -> Result<bool, C::Error> {
+    install_scan::<C>(source, slots, columns, super::merge_group::scan(index))
+}
+
+pub(super) fn install_scan<C: PlanCatalog>(
+    source: &mut executor::plan::Inner<C::Table, C::Index>,
+    slots: &[u64],
+    columns: &[catalog_types::Column],
+    access: executor::plan::ScanAccess<C::Index>,
+) -> Result<bool, C::Error> {
     use executor::plan::{Inner, PhysicalNode, PhysicalPlan};
     let columns = slots.iter().map(|id| {
         columns.iter().find(|c| c.id == *id).map(|c| c.column_type.clone()).ok_or(super::Unsupported)
@@ -52,7 +61,7 @@ pub(super) fn install_cover<C: PlanCatalog>(
     let Inner::Table(table) = std::mem::replace(source, Inner::Query(Box::new(plan)))
         else { unreachable!() };
     let Inner::Query(plan) = source else { unreachable!() };
-    plan.root = PhysicalNode::Scan { table, access: super::merge_group::scan(index) };
+    plan.root = PhysicalNode::Scan { table, access };
     Ok(true)
 }
 
