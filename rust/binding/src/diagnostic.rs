@@ -106,11 +106,17 @@ pub(crate) fn values_width() -> error::Error {
     .into()
 }
 
-pub(crate) fn alias_width(name: &[u8], available: usize, specified: usize) -> error::Error {
+pub(crate) fn alias_width(
+    name: &[u8],
+    available: usize,
+    specified: usize,
+    joined: bool,
+) -> error::Error {
+    let kind = if joined { "join expression" } else { "table" };
     Diagnostic::error(
         SqlState::INVALID_COLUMN_REFERENCE,
         format!(
-            r#"table "{}" has {available} columns available but {specified} columns specified"#,
+            r#"{kind} "{}" has {available} columns available but {specified} columns specified"#,
             String::from_utf8_lossy(name)
         ),
     )

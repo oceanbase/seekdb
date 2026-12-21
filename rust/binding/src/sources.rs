@@ -588,7 +588,7 @@ impl<'sql> SourceInput<'sql> {
                         for (index, alias) in aliases.iter().enumerate() {
                             let Some(column) = visible.next() else {
                                 return Err(crate::diagnostic::alias_width(
-                                    table.relation.visible_name(), index, aliases.len(),
+                                    table.relation.visible_name(), index, aliases.len(), false,
                                 ));
                             };
                             column.name = alias.as_text().to_vec();
@@ -881,7 +881,7 @@ fn append_derived_table<'sql>(
         }
         if aliases.len() > query.projection.len() {
             return Err(crate::diagnostic::alias_width(
-                alias.unwrap_or_default(), query.projection.len(), aliases.len(),
+                alias.unwrap_or_default(), query.projection.len(), aliases.len(), joined,
             ));
         }
     }
