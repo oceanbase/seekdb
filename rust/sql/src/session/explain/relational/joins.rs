@@ -175,6 +175,9 @@ impl Labels {
                 let field=Expr::Predicate(Box::new(p.clone()));
                 let first_scan=matches!(p,query::Predicate::Compare{left:Expr::Column(ColumnRef::Column(v)),right,..} if v.relation.0==0 && !right.depends_on_row())
                     && matches!(q.sources.single_root(),Some(Source::Join{kind:JoinKind::Inner,..}));
+                let first_scan = first_scan || matches!(p,query::Predicate::NullTest{
+                    operand:Expr::Column(ColumnRef::Column(v)),negated:true} if v.relation.0==0)
+                    && matches!(q.sources.single_root(),Some(Source::Join{kind:JoinKind::Left,..}));
                 if p.any_child(|e| matches!(e, Expr::Column(ColumnRef::Column(v))
                     if matches!((v.identity,q.relations.get(v.relation.0)),
                         (ColumnIdentity::Output(i),Some(RangeTableEntry::Derived{query,..}))

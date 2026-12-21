@@ -731,7 +731,10 @@ fn join_tree<C: PlanCatalog>(
         let left_nulls = preserve_right(kind).then(|| slots.iter().map(Vec::len).sum());
         // A comparison on the completed prefix can run before opening the
         // next probe. Never move WHERE into the nullable side's ON clause.
-        let early: Vec<_> = filters.extract_if(.., |p| !anti && !nullable_prefix && access::prefix_filter(p, slots.len())).collect();
+        let early: Vec<_> = filters.extract_if(.., |p| !anti && !nullable_prefix &&
+            (access::prefix_filter(p, slots.len()) || kind == query::JoinKind::Left
+                && matches!(p,query::Predicate::NullTest {operand:query::Expr::Column(query::ColumnRef::Column(v)),negated:true}
+                    if v.relation.0 < slots.len()))).collect();
         if !early.is_empty() {
             estimates.filter(&early);
             if key_product && point_access && slots.len() == 1 {
@@ -1340,7 +1343,11 @@ fn join_tree<C: PlanCatalog>(
         // index join costs more than buffering it once.
         let buffer_scan = buffer_scan && method.is_none() && probe.is_none()
             && index_probe.is_none() && matches!(inner.source, Inner::Table(_));
-        let reusable = buffer_scan || (rescan || covered_driver) && !lateral && left_nulls.is_none() && !anti && !first_row
+        let filtered_left = binary && kind == query::JoinKind::Left && !early.is_empty()
+            && !first_row && !lateral && parents.is_empty() && on_probes.is_empty()
+            && method.is_none() && probe.is_none() && index_probe.is_none()
+            && matches!(inner.source, Inner::Table(_)) && small;
+        let reusable = filtered_left || buffer_scan || (rescan || covered_driver) && !lateral && left_nulls.is_none() && !anti && !first_row
             && method.is_none() && probe.is_none() && index_probe.is_none() && parents.is_empty()
             && (range_rescan || joined_input || repeat_append || (repeated || projected_join
                 || unconditional_left && (projected_scan || matches!(inner.source, Inner::Table(_)))) && (conditions.is_empty() || matches!(conditions.as_slice(),

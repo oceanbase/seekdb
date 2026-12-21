@@ -180,7 +180,7 @@ fn key_expr(e: &Expr) -> Option<(usize, Expr)> {
     valid.then_some((side?, key))
 }
 
-fn keys(tests: &[Predicate], a: usize, b: usize) -> (Vec<u64>, Vec<Expr>) {
+fn keys_for_pair(tests: &[Predicate], a: usize, b: usize) -> (Vec<u64>, Vec<Expr>) {
     let mut shared = Vec::new();
     let mut fixed = Vec::new();
     for (x, y) in tests.iter().filter_map(equality) {
@@ -277,6 +277,15 @@ pub(super) fn merge<'s>(
     if !(2..=16).contains(&count) || !simple(q) {
         return Ok(());
     }
+    if matches!(
+        q.sources.single_root(),
+        Some(Source::Join {
+            kind: JoinKind::Left,
+            ..
+        })
+    ) {
+        return preserved(r, q, discarded);
+    }
     let Some(first) = q.relations.first().and_then(base) else {
         return Ok(());
     };
@@ -310,7 +319,7 @@ pub(super) fn merge<'s>(
         for i in 0..live.len() - 1 {
             let a = live[i];
             for &b in &live[i + 1..] {
-                let (ids, expressions) = keys(&proof, a, b);
+                let (ids, expressions) = keys_for_pair(&proof, a, b);
                 if (ids.is_empty() && expressions.is_empty())
                     || !r.self_join_key(first.id, first.only, &ids, &expressions)?
                 {
@@ -354,5 +363,102 @@ pub(super) fn merge<'s>(
     q.filter = residuals(tests);
     q.sources.nodes = vec![(SourceId(0), Source::Table(RelationIndex(0)))];
     q.sources.roots = vec![SourceId(0)];
+    Ok(())
+}
+
+// The preserved input of a left join can be reduced independently.
+// Its residual conditions must still run before null extension.
+fn preserved<'s>(
+    r: catalog::Resolver<'_, '_>,
+    q: &mut Query<'s>,
+    discarded: &mut Vec<RelationRef<'s>>,
+) -> error::Result<()> {
+    if !q.filter.is_empty()
+        || !q.subqueries.is_empty()
+        || q.grouping.is_some()
+        || !q.having.is_empty()
+    {
+        return Ok(());
+    }
+    let [a, b, c] = q.relations.as_slice() else {
+        return Ok(());
+    };
+    let (Some(a), Some(b), Some(_)) = (base(a), base(b), base(c)) else {
+        return Ok(());
+    };
+    if (a.id, a.version, a.only) != (b.id, b.version, b.only) {
+        return Ok(());
+    }
+    let Some(Source::Join {
+        kind: JoinKind::Left,
+        left,
+        right,
+        keys,
+        using_alias: None,
+        conditions: on,
+    }) = q.sources.single_root()
+    else {
+        return Ok(());
+    };
+    if !keys.is_empty()
+        || !matches!(q.sources.get(*right), Some(Source::Table(RelationIndex(2))))
+        || on.iter().any(|p| p.any_child(|e| !safe(e)))
+    {
+        return Ok(());
+    }
+    let Some(Source::Join {
+        kind: JoinKind::Inner,
+        left: l,
+        right: h,
+        keys,
+        using_alias: None,
+        conditions,
+    }) = q.sources.get(*left)
+    else {
+        return Ok(());
+    };
+    if !keys.is_empty()
+        || !matches!(q.sources.get(*l), Some(Source::Table(RelationIndex(0))))
+        || !matches!(q.sources.get(*h), Some(Source::Table(RelationIndex(1))))
+        || conditions
+            .iter()
+            .any(|p| !p.is_immutable() || p.any_child(|e| !safe(e)))
+    {
+        return Ok(());
+    }
+    let (ids, exprs) = keys_for_pair(conditions, 0, 1);
+    if (ids.is_empty() && exprs.is_empty()) || !r.self_join_key(a.id, a.only, &ids, &exprs)? {
+        return Ok(());
+    }
+    let (left, l, h) = (*left, *l, *h);
+    let remap = |e: &mut Expr| {
+        e.substitute_columns(&mut |mut v, _| {
+            v.relation.0 = v.relation.0.saturating_sub(1);
+            Some(Expr::Column(ColumnRef::Column(v)))
+        })
+    };
+    q.filter = residuals(conditions.clone());
+    q.sources.nodes.retain(|(id, _)| *id != l && *id != h);
+    for (id, source) in &mut q.sources.nodes {
+        if *id == left {
+            *source = Source::Table(RelationIndex(0))
+        } else {
+            match source {
+                Source::Table(i) => i.0 -= 1,
+                Source::Join { conditions, .. } => {
+                    for p in conditions {
+                        p.for_each_child_mut(remap)
+                    }
+                }
+            }
+        }
+    }
+    for t in &mut q.projection {
+        remap(&mut t.expression)
+    }
+    let RangeTableEntry::Table(t) = q.relations.remove(0) else {
+        unreachable!()
+    };
+    discarded.push(t);
     Ok(())
 }
