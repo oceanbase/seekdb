@@ -31,7 +31,7 @@ pub(super) struct RoutineQuery<'a> {
     pub name: &'a str,
     pub names: &'a [String],
     pub types: &'a [SqlType],
-    pub result: Oid,
+    pub result: &'a SqlType,
     pub outputs: &'a [(String, Oid)],
 }
 
@@ -41,15 +41,20 @@ impl RoutineQuery<'_> {
             name: self.name,
             names: self.names,
             types: self.types,
+            result: self.result,
         }
     }
 
-    fn mismatch(&self) -> error::Error {
+    fn mismatch(&self, catalog: &dyn binding::catalog::Builtins) -> error::Error {
+        let name = match catalog.type_label(self.result.oid()) {
+            Ok(name) => name,
+            Err(err) => return err,
+        };
         Diagnostic::error(
             SqlState::INVALID_FUNCTION_DEFINITION,
             format!(
                 "return type mismatch in function declared to return {}",
-                self.result.display_name()
+                name
             ),
         )
         .into()
@@ -68,14 +73,14 @@ impl RoutineQuery<'_> {
                 || matches!(&expr, query::Expr::Literal(l)
                 if l.form == query::LiteralForm::Text))
         {
-            return Err(self.mismatch());
+            return Err(self.mismatch(snapshot));
         }
-        binding::assignment_expression(snapshot, expr, target).map_err(|err| {
+        binding::coerce_assignment(snapshot, expr, target).map_err(|err| {
             if err
                 .downcast_ref::<Diagnostic>()
                 .is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH)
             {
-                self.mismatch()
+                self.mismatch(snapshot)
             } else {
                 err
             }
@@ -88,7 +93,6 @@ impl RoutineQuery<'_> {
         resolver: Resolver<'_, '_>,
         table: catalog_types::Table,
         expr: &parser::Node,
-        result: SqlType,
     ) -> error::Result<Option<query::FunctionBody>> {
         fn needs_query(expr: &query::Expr) -> bool {
             matches!(expr, query::Expr::Call { sql: Some(_), .. })
@@ -120,7 +124,19 @@ impl RoutineQuery<'_> {
         if needs_query(&value) {
             return Ok(None);
         }
-        let value = self.assign(&snapshot, value, result)?;
+        let value = if self.result.is_composite() {
+            match value {
+                query::Expr::Call { function: query::Function::Record, operands, return_type, .. }
+                    if !return_type.is_composite() =>
+                {
+                    binding::record_result(&snapshot, operands.into_vec(), self.result.oid())?
+                }
+                value if value.sql_type().as_ref() == Some(self.result) => value,
+                _ => return Ok(None),
+            }
+        } else {
+            self.assign(&snapshot, value, self.result.without_typmod())?
+        };
         Ok(Some(query::FunctionBody::Expression(Box::new(value))))
     }
 
@@ -129,44 +145,62 @@ impl RoutineQuery<'_> {
         resolver: Resolver<'_, '_>,
         query: query::Query<'sql>,
     ) -> error::Result<query::Query<'sql>> {
-        if query.projection.len() != self.outputs.len().max(1) {
-            return Err(self.mismatch());
-        }
+        let fields = if self.result.is_composite() {
+            if let [target] = query.projection.as_slice() {
+                if target.expression.sql_type().as_ref() == Some(self.result) {
+                    return Ok(query);
+                }
+            }
+            Some(resolver.composite_fields(self.result.oid())?)
+        } else {
+            None
+        };
         let snapshot = Snapshot::new((), Parameters::Simple, resolver);
-        let mut projection = Vec::with_capacity(query.projection.len());
+        let width = fields.as_ref().map_or(self.outputs.len().max(1), Vec::len);
+        if query.projection.len() != width {
+            return Err(self.mismatch(&snapshot));
+        }
+        let expected = |i: usize| match &fields {
+            Some(fields) => fields[i].1.clone(),
+            None => self.outputs.get(i).map_or_else(|| self.result.without_typmod(), |(_, ty)| ty.sql_type()),
+        };
+        let mut columns = Vec::with_capacity(width);
         let mut changed = false;
         for (i, target) in query.projection.iter().enumerate() {
-            let expected = self.outputs.get(i).map_or(self.result, |(_, ty)| *ty);
+            let ty = expected(i);
             let actual = target.sql_type.clone().or_else(|| target.expression.sql_type())
-                .unwrap_or_else(|| Oid::TEXT.sql_type());
+                .ok_or_else(|| self.mismatch(&snapshot))?;
+            let matches = actual.oid() == ty.oid() && (ty.typmod() == -1 || actual.typmod() == ty.typmod());
             let input = query::Expr::Column(query::ColumnRef::Column(query::Var {
                 relation: query::RelationIndex(0),
                 identity: query::ColumnIdentity::Output(query::OutputOrdinal(i)),
-                column_type: sql_types::ColumnDesc::new(actual.clone(), target.expression.nullable()),
+                column_type: sql_types::ColumnDesc::new(actual, target.expression.nullable()),
                 width: target.expression.width(),
                 generated: false,
             }));
-            let expression = if actual.oid() == expected {
+            columns.push(if matches {
                 input
             } else {
                 changed = true;
-                let ty = expected.as_builtin().ok_or_else(|| self.mismatch())?.sql_type();
                 self.assign(&snapshot, input, ty)?
-            };
-            projection.push(query::TargetEntry {
-                sql_type: expression.sql_type(),
-                expression,
-                source_name: target.display_name.clone(),
-                original_name: None,
-                display_name: target.display_name.clone(),
-                from_star: false,
-                explicit_alias: false,
-                parameter_template: None,
             });
         }
-        if !changed {
+        let projection = if fields.is_some() {
+            let record = query::Expr::Call {
+                function: query::Function::Record,
+                sql: None,
+                operands: columns.into(),
+                return_type: self.result.clone(),
+                nullable: false,
+            };
+            vec![result_target(record, Default::default())]
+        } else if changed {
+            columns.into_iter().zip(&query.projection)
+                .map(|(expr, target)| result_target(expr, target.display_name.clone()))
+                .collect()
+        } else {
             return Ok(query);
-        }
+        };
         Ok(project_result(query, projection))
     }
 
@@ -207,9 +241,22 @@ impl RoutineQuery<'_> {
             None
         };
         Ok(query::FunctionBody::Query {
-            result: self.result,
+            result: self.result.oid(),
             stored,
         })
+    }
+}
+
+fn result_target(expression: query::Expr, name: std::borrow::Cow<'_, [u8]>) -> query::TargetEntry<'_> {
+    query::TargetEntry {
+        sql_type: expression.sql_type(),
+        expression,
+        source_name: name.clone(),
+        original_name: None,
+        display_name: name,
+        from_star: false,
+        explicit_alias: false,
+        parameter_template: None,
     }
 }
 
@@ -263,7 +310,7 @@ impl Session {
             name: &def.name,
             names: &def.names,
             types: &def.args,
-            result: def.result.oid(),
+            result: &def.result,
             outputs: &def.outputs,
         };
         let resolver = access.resolver()?;

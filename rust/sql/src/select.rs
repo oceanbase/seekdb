@@ -293,7 +293,7 @@ fn describe_node<'a, T, I>(
         PhysicalNode::OneRow => write!(description, "One row"),
         PhysicalNode::Values { rows } => write!(description, "Values ({} rows)", rows.len()),
         PhysicalNode::BindOuter { .. } => write!(description, "Correlated input"),
-        PhysicalNode::FunctionScan { .. } => write!(description, "Function scan"),
+        PhysicalNode::FunctionScan(_) => write!(description, "Function scan"),
         PhysicalNode::ProjectSet { .. } => write!(description, "Project set"),
         PhysicalNode::Append { children } => {
             writeln!(description, "Append")?;

@@ -96,6 +96,32 @@ pub(super) fn array(
     })
 }
 
+pub fn record_result(catalog: &dyn Builtins, values: Vec<Expr>, oid: Oid) -> error::Result<Expr> {
+    coerce_fields(catalog, values, oid, catalog.composite_fields(oid)?, Coercion::Assignment)
+}
+
+fn coerce_fields(
+    catalog: &dyn Builtins,
+    values: Vec<Expr>,
+    oid: Oid,
+    fields: Vec<(String, SqlType)>,
+    context: Coercion,
+) -> error::Result<Expr> {
+    if values.len() != fields.len() {
+        return Err(Diagnostic::error(SqlState::CANNOT_COERCE, "record has wrong number of columns").into());
+    }
+    let values = values.into_iter().zip(fields).map(|(value, (_, ty))| {
+        coerce(catalog, value, ty, context).map_err(|err| {
+            if err.downcast_ref::<Diagnostic>().is_some_and(|d| d.state == SqlState::DATATYPE_MISMATCH) {
+                Diagnostic::error(SqlState::CANNOT_COERCE, "cannot cast record field to declared type").into()
+            } else {
+                err
+            }
+        })
+    }).collect::<error::Result<_>>()?;
+    construct(Function::Record, values, oid)
+}
+
 pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coercion) -> error::Result<Expr> {
     let fields = catalog.composite_fields(oid)?;
     if value.sql_type() == Some(named(oid)) {
@@ -107,22 +133,7 @@ pub(super) fn cast(catalog: &dyn Builtins, value: Expr, oid: Oid, context: Coerc
             function: Function::Record | Function::RecordLiteral,
             operands,
             ..
-        } => {
-            if operands.len() != fields.len() {
-                return Err(Diagnostic::error(
-                    SqlState::CANNOT_COERCE,
-                    "record has wrong number of columns",
-                )
-                .into());
-            }
-            let values = operands
-                .into_vec()
-                .into_iter()
-                .zip(fields)
-                .map(|(v, (_, ty))| coerce(catalog, v, ty, Coercion::Explicit))
-                .collect::<error::Result<_>>()?;
-            construct(Function::Record, values, oid)
-        }
+        } => coerce_fields(catalog, operands.into_vec(), oid, fields, Coercion::Explicit),
         Expr::Literal(ref lit) if lit.form == LiteralForm::Text => {
             let invalid = || {
                 Diagnostic::error(

@@ -15,7 +15,7 @@
 mod diagnostic;
 mod overload;
 mod function;
-pub use overload::{can_assign, column_type, procedure_input, type_input};
+pub use overload::{can_assign, column_type, procedure_input, record_result, type_input};
 mod case;
 pub mod catalog;
 mod comparison;
@@ -48,7 +48,7 @@ mod temporal;
 mod type_rules;
 pub use temporal::{TemporalConversionError, TemporalConverter, TemporalKind, TemporalValue};
 pub mod types;
-pub use type_rules::assignment_expression;
+pub use type_rules::{assignment_expression, coerce_assignment};
 mod subscript;
 mod update;
 mod values;
@@ -592,6 +592,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
         return Ok(None);
     };
     let namespace = Namespace { named_windows: &windows, ..namespace };
+    let single_target = depth == 0 && expressions.len() == 1;
     let mut projection = Vec::with_capacity(expressions.len());
     let mut has_bare_star = false;
     for (item, input) in query.projections().zip(expressions) {
@@ -707,9 +708,14 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
                 continue;
             }
         };
-        if matches!(expression, Expr::Row(_)) {
-            return Err(sql_error::unsupported());
-        }
+        let expression = if let Expr::Row(items) = expression {
+            let target = catalog.routine_result()
+                .filter(|ty| single_target && ty.is_composite())
+                .ok_or_else(sql_error::unsupported)?;
+            overload::record_result(catalog.builtins().ok_or_else(sql_error::unsupported)?, items, target.oid())?
+        } else {
+            expression
+        };
         let span = item.expression().span();
         let source = original_sql
             .get(span.start..span.end)

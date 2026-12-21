@@ -339,10 +339,16 @@ pub struct SetProjection {
     pub fields: Vec<SqlType>,
 }
 
+pub struct FunctionScan {
+    pub function: Arc<PhysicalExpr>,
+    pub ordinality: bool,
+    pub composite: Option<Box<[SqlType]>>,
+}
+
 pub enum PhysicalNode<T, I> {
     OneRow,
     BindOuter { input: Box<Self> },
-    FunctionScan { function: Arc<PhysicalExpr>, ordinality: bool },
+    FunctionScan(FunctionScan),
     Append { children: Vec<Self> },
     Values { rows: Vec<Vec<Arc<PhysicalExpr>>> },
     ScalarSubquery { input: Box<Self>, result_type: SqlType },
@@ -391,7 +397,7 @@ impl<T, I> PhysicalNode<T, I> {
             | Self::ScalarSubquery { input, .. }
             | Self::RowNumber { input, .. } => Some(input),
             Self::Append { .. }
-            | Self::FunctionScan { .. }
+            | Self::FunctionScan(_)
             | Self::ScalarApply { .. }
             | Self::OneRow
             | Self::Values { .. }

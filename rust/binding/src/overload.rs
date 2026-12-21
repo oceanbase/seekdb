@@ -18,6 +18,7 @@ mod identity;
 pub use identity::{procedure_input, type_input};
 
 mod record;
+pub use record::record_result;
 pub(crate) use record::whole_row;
 
 use query::{Candidate, Function, Expr, BoundParameter, LiteralForm};

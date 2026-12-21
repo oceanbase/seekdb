@@ -54,24 +54,30 @@ pub(super) fn field(value: ScalarValue, slot: usize, ty: SqlType) -> Result<Scal
     )
 }
 
-pub fn normalize(value: &ScalarValue, types: &[SqlType]) -> Result<ScalarValue, Error> {
+pub fn deconstruct(value: &ScalarValue, types: &[SqlType]) -> Result<Vec<ScalarValue>, Error> {
     if value.is_null() {
-        return Ok(ScalarValue::NULL);
+        return Ok(vec![ScalarValue::NULL; types.len()]);
     }
     let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
     if types.is_empty() && bytes == b"()" {
-        return Ok(value.clone());
+        return Ok(Vec::new());
     }
     let fields = parse(bytes)?;
     if fields.len() != types.len() {
         return Err(Error::InvalidText);
     }
-    let values = fields
+    fields
         .into_iter()
         .zip(types.iter().cloned())
         .map(|(field, ty)| decode(field, ty))
-        .collect::<Result<Vec<_>, _>>()?;
-    construct(values, types)
+        .collect()
+}
+
+pub fn normalize(value: &ScalarValue, types: &[SqlType]) -> Result<ScalarValue, Error> {
+    if value.is_null() {
+        return Ok(ScalarValue::NULL);
+    }
+    construct(deconstruct(value, types)?, types)
 }
 
 pub fn construct(values: Vec<ScalarValue>, types: &[SqlType]) -> Result<ScalarValue, Error> {

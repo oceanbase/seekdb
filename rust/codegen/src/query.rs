@@ -18,7 +18,7 @@ use query::{RelationRef, FulltextMatch, RelationIndex};
 use catalog_types::{FulltextIndex, name_matches};
 use optimizer::{LogicalPlan, Unsupported};
 use executor::plan::{
-    Inner, IndexNestedLoopJoin, IndexProbe, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
+    FunctionScan, Inner, IndexNestedLoopJoin, IndexProbe, PhysicalNode, PrimaryKeySelection, PrimaryScan, ScanAccess,
 };
 use scalar::InputSlot;
 
@@ -121,12 +121,14 @@ fn input<C: PlanCatalog>(
             );
             let function = lower.function_scan(&argument)?;
             parameters.extend(lower.parameter_types());
-            let fields = argument.output_fields();
+            let fields = argument.table_fields();
+            let composite = function.result_type().is_composite()
+                .then(|| fields.iter().map(|(_, ty)| ty.clone()).collect());
             let mut output = if fields.is_empty() {
                 vec![lower::output_column(&argument)?]
             } else {
                 fields.iter().map(|(_, ty)| sql_types::ColumnDesc {
-                    sql_type: ty.sql_type(), nullable: true,
+                    sql_type: ty.clone(), nullable: true,
                 }).collect()
             };
             if ordinality {
@@ -138,7 +140,7 @@ fn input<C: PlanCatalog>(
             Ok(Input {
                 slots: (0..output.len() as u64).collect(),
                 source: Inner::Query(Box::new(executor::plan::PhysicalPlan {
-                    root: PhysicalNode::FunctionScan { function, ordinality },
+                    root: PhysicalNode::FunctionScan(FunctionScan { function, ordinality, composite }),
                     output: sql_types::RowLayout::new(output),
                 })),
                 origin: ColumnOrigin::default(),
@@ -177,16 +179,10 @@ fn join_inputs<C: PlanCatalog>(
         inputs.push((*right, kind, conditions));
         node = *left;
     }
-    let (mut root, mut slots, mut origins) = if let LogicalPlan::FunctionScan { argument, ordinality } = node {
-        let mut lower = Lowering::correlated(outer_slots.iter().map(Vec::as_slice).collect(), outer_slots.len());
-        let function = lower.function_scan(&argument)?;
-        parameters.extend(lower.parameter_types());
-        let width = argument.output_fields().len().max(1) + usize::from(ordinality);
-        (PhysicalNode::FunctionScan { function, ordinality }, vec![(0..width as u64).collect()], vec![ColumnOrigin::default()])
-    } else {
-        let outer = input(node, &[], &[], catalog, parameters)?;
-        (outer_node(outer.source), vec![outer.slots], vec![outer.origin])
-    };
+    let outer = input(node, &[], outer_slots, catalog, parameters)?;
+    let mut root = outer_node(outer.source);
+    let mut slots = vec![outer.slots];
+    let mut origins = vec![outer.origin];
     let preserve_right = |kind| matches!(kind, query::JoinKind::Full | query::JoinKind::Right);
     let nullable_prefix = inputs.iter().any(|(_, kind, _)| preserve_right(*kind));
     for (right, kind, conditions) in inputs.into_iter().rev() {
@@ -500,7 +496,11 @@ fn generate_block<'sql, C: PlanCatalog>(
             let mut lowering = Lowering::new(&[]);
             let expr = &spec.projection[0].expression;
             let output = vec![lower::output_column(expr)?];
-            let root = PhysicalNode::FunctionScan { function: lowering.expression(expr)?, ordinality: false };
+            let root = PhysicalNode::FunctionScan(FunctionScan {
+                function: lowering.expression(expr)?,
+                ordinality: false,
+                composite: None,
+            });
             Ok((
                 lower::finish_set(spec, root, output, limit, lowering.parameter_types())?,
                 ColumnOrigins::Relations(Vec::new()),

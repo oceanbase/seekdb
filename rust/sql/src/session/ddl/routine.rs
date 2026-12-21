@@ -313,7 +313,7 @@ impl Session {
             None
         };
         let query = super::routine_query::RoutineQuery {
-            name: name.table, names: &names, types: &args, result: result.oid(), outputs: &outputs,
+            name: name.table, names: &names, types: &args, result: &result, outputs: &outputs,
         };
         let value = if !plpgsql && (body.returns_set || outputs.len() > 1) {
             let parsed = crate::session::parse(body.source, self.compile_settings())?;
@@ -369,7 +369,7 @@ impl Session {
                 self.compile_settings(),
             )
             .map_err(|_| sql_error::syntax())?;
-            let expression_only = plpgsql || result.builtin().is_none();
+            let expression_only = plpgsql || (result.builtin().is_none() && !result.is_composite());
             let rewritten;
             let expr = match parsed.sql_function_body() {
                 Some((expr, _)) if !expression_only && expr.contains_subquery() => None,
@@ -388,7 +388,7 @@ impl Session {
                 query::FunctionBody::Expression(Box::new(value))
             } else {
                 let expression = match expr {
-                    Some(expr) => query.try_expression(self, resolver, scope, expr, result.clone())?,
+                    Some(expr) => query.try_expression(self, resolver, scope, expr)?,
                     None => None,
                 };
                 match expression {

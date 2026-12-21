@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE TYPE pair_val AS (i int, s text);
+CREATE FUNCTION as_pair(i int) RETURNS pair_val LANGUAGE SQL AS $$SELECT ROW(i,'X')$$;
+SELECT as_pair(1);
+SELECT * FROM as_pair(2);
+CREATE FUNCTION paired() RETURNS SETOF pair_val LANGUAGE SQL AS $$SELECT ROW(i,'X'::text) FROM generate_series(1,2) t(i)$$;
+SELECT paired();
+SELECT * FROM paired();
+SELECT p.s,p.i FROM generate_series(1,2) g(i) CROSS JOIN LATERAL as_pair(g.i) p ORDER BY 2;
+--error 42846
+CREATE FUNCTION bad_pair() RETURNS pair_val LANGUAGE SQL AS $$SELECT ROW(1,2,3)$$;
+CREATE FUNCTION null_pair() RETURNS SETOF pair_val LANGUAGE SQL AS $$SELECT NULL::pair_val$$;
+SELECT null_pair();
+SELECT * FROM null_pair();
+DROP FUNCTION null_pair();
+DROP FUNCTION paired();
+DROP FUNCTION as_pair(int);
+DROP TYPE pair_val;
+CREATE TYPE formatted AS (label varchar(3), x numeric(4,1));
+CREATE FUNCTION as_label() RETURNS formatted LANGUAGE SQL AS $$SELECT 'abc'::text, 3.456::numeric$$;
+SELECT as_label();
+SELECT * FROM as_label();
+CREATE FUNCTION too_long() RETURNS formatted LANGUAGE SQL AS $$SELECT 'abcdef'::text, 3.456::numeric$$;
+--error 22001
+SELECT too_long();
+--error 22001
+SELECT * FROM too_long();
+DROP FUNCTION too_long();
+DROP FUNCTION as_label();
+DROP TYPE formatted;

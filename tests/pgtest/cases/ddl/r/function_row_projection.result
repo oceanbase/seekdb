@@ -1,0 +1,21 @@
+as_pair
+(1,X)
+i	s
+2	X
+paired
+(1,X)
+(2,X)
+i	s
+1	X
+2	X
+s	i
+X	1
+X	2
+null_pair
+NULL
+i	s
+NULL	NULL
+as_label
+(abc,3.5)
+label	x
+abc	3.5

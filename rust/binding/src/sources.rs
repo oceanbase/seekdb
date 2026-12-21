@@ -627,7 +627,7 @@ impl<'sql> SourceInput<'sql> {
                         }) else { return Ok(None) };
                         (Cow::Owned(name), Some(id))
                     };
-                    let fields = argument.output_fields();
+                    let fields = argument.table_fields();
                     let width = fields.len().max(1) + usize::from(table.ordinality);
                     if table.columns.len() > width { return Err(sql_error::unsupported()); }
                     let mut columns = Vec::with_capacity(width);
@@ -637,7 +637,7 @@ impl<'sql> SourceInput<'sql> {
                             (b"ordinality".as_slice(), sql_types::postgres::Oid::INT8.sql_type())
                         } else {
                             fields.get(i).map_or((default, sql_type.clone()),
-                                |(name, ty)| (name.as_bytes(), ty.sql_type()))
+                                |(name, ty)| (name.as_bytes(), ty.clone()))
                         };
                         columns.push(Column {
                             width:catalog_types::ColumnWidth::Default,

@@ -29,7 +29,7 @@ pub(super) enum Prepared<'a, S> {
         entries: Vec<Entry>,
         _memory: Reservation<'a>,
     },
-    Function(&'a RowLayout, &'a scalar::PhysicalExpr, bool),
+    Function(&'a RowLayout, &'a FunctionScan),
     Rows {
         layout: &'a RowLayout,
         values: Vec<Vec<ScalarValue>>,
@@ -48,11 +48,11 @@ pub(super) fn prepare<'a, R: StatementReader>(
     match inner {
         Inner::Table(table) => Ok(Prepared::Table(reader.prepare(table)?)),
         Inner::Query(plan) => {
-            if let PhysicalNode::FunctionScan { function, ordinality } = &plan.root {
+            if let PhysicalNode::FunctionScan(scan) = &plan.root {
                 let mut lateral = false;
-                function.visit_inputs(&mut |_| lateral = true);
+                scan.function.visit_inputs(&mut |_| lateral = true);
                 if lateral {
-                    return Ok(Prepared::Function(&plan.output, function, *ordinality));
+                    return Ok(Prepared::Function(&plan.output, scan));
                 }
             }
             let mut reservation = memory.reserve();
@@ -350,7 +350,7 @@ impl<'m, S> Prepared<'m, S> {
                 }
                 Ok(Rows::Union(layout, ranges))
             }
-            Self::Function(layout, function, ordinality) => {
+            Self::Function(layout, scan) => {
                 let (left, parameters, eval) = outer.ok_or_else(R::invalid_row)?;
                 // Bound slots start with the enclosing query, then preceding
                 // local FROM entries. Only correlated scans need both.
@@ -361,9 +361,7 @@ impl<'m, S> Prepared<'m, S> {
                 } else {
                     left
                 };
-                let rows = super::function_rows(
-                    function,
-                    *ordinality,
+                let rows = scan.rows(
                     parameters,
                     EvalContext {
                         outer: Some(left),
@@ -384,11 +382,14 @@ enum Rows<'a, C> {
     Scan(C),
     Matches(&'a RowLayout, std::slice::Iter<'a, Entry>),
     Union(&'a RowLayout, Vec<&'a [Entry]>),
-    Generated(&'a RowLayout, Box<dyn Iterator<Item = Vec<ScalarValue>>>, Option<Vec<ScalarValue>>),
+    Generated(&'a RowLayout, FunctionRows<'a>, Option<Vec<ScalarValue>>),
     Saved(&'a RowLayout, std::slice::Iter<'a, Vec<ScalarValue>>),
 }
 
-impl<C: Cursor> Cursor for Rows<'_, C> {
+impl<C: Cursor> Cursor for Rows<'_, C>
+where
+    C::Error: From<scalar::Error>,
+{
     type Error = C::Error;
 
     fn advance(&mut self) -> Result<Option<impl RowAccess + '_>, C::Error> {
@@ -407,7 +408,7 @@ impl<C: Cursor> Cursor for Rows<'_, C> {
             }
             Self::Scan(cursor) => Ok(cursor.advance()?.map(Item::Scan)),
             Self::Generated(layout, rows, current) => {
-                *current = rows.next();
+                *current = rows.next_row()?;
                 Ok(current.as_ref().map(|row| Item::Saved(layout, row)))
             }
             Self::Saved(layout, rows) => Ok(rows.next().map(|row| Item::Saved(layout, row))),

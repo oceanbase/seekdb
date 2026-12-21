@@ -53,8 +53,8 @@ SELECT empty_fig(3), empty_fig(NULL);
 SELECT * FROM empty_fig(NULL);
 --error 42P13
 CREATE FUNCTION bad_shape() RETURNS figure LANGUAGE sql AS $$SELECT 'triangle'::text$$;
---error 42P13
 --delimiter //
+--error 42P13
 CREATE FUNCTION bad_shape() RETURNS figure LANGUAGE sql BEGIN ATOMIC SELECT 'x'::text,'y'::text; END//
 --delimiter ;
 --error 42P13

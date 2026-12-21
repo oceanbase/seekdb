@@ -115,12 +115,16 @@ pub fn assignment_expression(
 ) -> error::Result<Expr> {
     // A domain stores its length on the base type. Leave that length
     // to the assignment step so the input cast cannot truncate it first.
-    crate::overload::coerce(
-        catalog,
-        value,
-        target.base_type().without_typmod(),
-        sql_types::postgres::routines::Coercion::Assignment,
-    )
+    coerce_assignment(catalog, value, target.base_type().without_typmod())
+}
+
+/// Function result fields need the complete assignment, including typmods.
+pub fn coerce_assignment(
+    catalog: &dyn crate::catalog::Builtins,
+    value: Expr,
+    target: SqlType,
+) -> error::Result<Expr> {
+    crate::overload::coerce(catalog, value, target, sql_types::postgres::routines::Coercion::Assignment)
 }
 
 pub(crate) fn bind_assignment(

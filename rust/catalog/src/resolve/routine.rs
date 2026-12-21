@@ -201,8 +201,9 @@ impl Resolver<'_, '_> {
             return Err(Error::InvalidCatalog);
         }
         let result = body.sql_type().ok_or(Error::InvalidCatalog)?;
+        let composite = result.is_composite().then(|| self.composite_fields(result.oid())).transpose()?;
         Ok((Arc::new(SqlFunction {
-            notices, defaults, atomic, names, outputs, variadic, name: p.proname.clone(), namespace: p.pronamespace,
+            composite, notices, defaults, atomic, names, outputs, variadic, name: p.proname.clone(), namespace: p.pronamespace,
             strict: p.proisstrict != 0,
             volatility: p.provolatile,
             oid: p.oid,

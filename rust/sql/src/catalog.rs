@@ -27,7 +27,7 @@ use sql_types::{SqlType, Oid};
 pub(crate) enum Parameters<'a> {
     Simple,
     Prepared(&'a [Option<SqlType>]),
-    Routine { name: &'a str, names: &'a [String], types: &'a [SqlType] },
+    Routine { name: &'a str, names: &'a [String], types: &'a [SqlType], result: &'a SqlType },
 }
 
 pub(crate) struct Snapshot<'a, F> {
@@ -178,8 +178,13 @@ where
 }
 
 impl<F> ParameterFacts for Snapshot<'_, F> {
+    fn routine_result(&self) -> Option<&SqlType> {
+        let Parameters::Routine { result, .. } = self.parameters else { return None };
+        Some(result)
+    }
+
     fn routine_argument(&self, path: &[Node]) -> Option<query::BoundParameter> {
-        let Parameters::Routine { name, names, types } = self.parameters else { return None };
+        let Parameters::Routine { name, names, types, .. } = self.parameters else { return None };
         let arg = match path {
             [arg] => arg,
             [qualifier, arg] if qualifier.as_text() == name.as_bytes() => arg,

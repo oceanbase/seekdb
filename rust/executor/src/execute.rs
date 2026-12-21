@@ -17,7 +17,7 @@
 use std::num::NonZeroUsize;
 use std::sync::atomic::Ordering;
 
-use crate::plan::{IndexNestedLoopJoin, PhysicalNode, PhysicalPlan, PrimaryScan, ScanAccess};
+use crate::plan::{FunctionScan, IndexNestedLoopJoin, PhysicalNode, PhysicalPlan, PrimaryScan, ScanAccess};
 use scalar::{Error, EvalContext};
 use sql_types::RowLayout;
 use values::{RowAccess, ScalarValue};
@@ -366,12 +366,12 @@ fn instantiate<R: StatementReader>(
                 })
             })
         }
-        PhysicalNode::FunctionScan { function, ordinality } => {
-            let mut rows = function_rows(function, *ordinality, params, eval)?;
+        PhysicalNode::FunctionScan(scan) => {
+            let mut rows = scan.rows(params, eval)?;
             send_rows(
                 Scan(|| {
                     check()?;
-                    Ok(rows.next())
+                    Ok(rows.next_row()?)
                 }),
                 run,
             )
@@ -682,7 +682,7 @@ fn validate_tables<R: StatementReader>(
                 validate_tables(child, reader)?;
             }
         }
-        PhysicalNode::FunctionScan { .. } => {}
+        PhysicalNode::FunctionScan(_) => {}
         PhysicalNode::Scan { access: ScanAccess::Ann(_) | ScanAccess::Fulltext(_), .. }
         | PhysicalNode::OneRow
         | PhysicalNode::Values { .. } => {}
@@ -958,18 +958,33 @@ fn project_sets<E: From<Error>>(
     }), run)
 }
 
-fn function_rows(
-    function: &scalar::PhysicalExpr,
-    ordinality: bool,
-    parameters: &[ScalarValue],
-    eval: EvalContext<'_>,
-) -> Result<Box<dyn Iterator<Item = Vec<ScalarValue>>>, scalar::Error> {
-    let rows = function.evaluate_set(parameters, eval)?;
-    if !ordinality {
-        return Ok(rows);
+struct FunctionRows<'a> {
+    rows: Box<dyn Iterator<Item = Vec<ScalarValue>>>,
+    composite: Option<&'a [sql_types::SqlType]>,
+    ordinal: Option<i64>,
+}
+
+impl FunctionScan {
+    fn rows(&self, parameters: &[ScalarValue], eval: EvalContext<'_>) -> Result<FunctionRows<'_>, Error> {
+        Ok(FunctionRows {
+            rows: self.function.evaluate_set(parameters, eval)?,
+            composite: self.composite.as_deref(),
+            ordinal: self.ordinality.then_some(0),
+        })
     }
-    Ok(Box::new((1_i64..).zip(rows).map(|(number, mut row)| {
-        row.push(ScalarValue::bigint(number));
-        row
-    })))
+}
+
+impl FunctionRows<'_> {
+    fn next_row(&mut self) -> Result<Option<Vec<ScalarValue>>, Error> {
+        let Some(mut row) = self.rows.next() else { return Ok(None) };
+        if let Some(fields) = self.composite {
+            let [record] = row.as_slice() else { return Err(Error::InvalidRow) };
+            row = scalar::record::deconstruct(record, fields)?;
+        }
+        if let Some(n) = &mut self.ordinal {
+            *n += 1;
+            row.push(ScalarValue::bigint(*n));
+        }
+        Ok(Some(row))
+    }
 }
