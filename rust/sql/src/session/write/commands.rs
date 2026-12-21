@@ -29,7 +29,13 @@ use std::mem;
 
 pub(super) fn has_commands(query: QuerySource<'_>) -> bool {
     let clause = query.node.materialized_with_clause();
-    !clause.is_recursive() && clause.definitions().any(|d| d.query.as_query().is_none())
+    // RECURSIVE permits forward references even without a working table.
+    // Only actual recursive reads need the recursive evaluation path.
+    clause.definitions().any(|d| d.query.as_query().is_none())
+        && !(clause.is_recursive() && clause.definitions().any(|d| {
+            d.query.as_query().is_some()
+                && d.query.free_relations().iter().any(|n| n.as_text() == d.name.as_text())
+        }))
 }
 
 enum Operation {
@@ -376,7 +382,10 @@ impl Results {
         params: (Parameters<'_>, &[ScalarValue]),
     ) -> error::Result<()> {
         let first = chain[0];
-        let producer = if chain.len() > 1 && after.has_batches() {
+        // A consuming INSERT can modify the same relation as its input.
+        // Preserve the order of their writes even without row triggers.
+        let writes = chain[1..].iter().any(|&i| matches!(commands[i].operation, Operation::Write { .. }));
+        let producer = if chain.len() > 1 && (writes || after.has_batches()) {
             let scope = access.with_common(&self.common[..first]);
             commands[first].producer(&scope, writer, control, pending, params)?
         } else {

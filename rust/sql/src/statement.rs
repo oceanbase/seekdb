@@ -155,6 +155,7 @@ fn parse_with_mode(sql: &[u8], bounds: StackBounds, settings: CompileSettings, m
                     "trailing junk after numeric literal" => "trailing junk after numeric literal",
                     "trailing junk after parameter" => "trailing junk after parameter",
                     "parameter number too large" => "parameter number too large",
+                    "WITH clause containing a data-modifying statement must be at the top level" => "WITH clause containing a data-modifying statement must be at the top level",
                     "views must not contain SELECT INTO" => "views must not contain SELECT INTO",
                     "SELECT ... INTO is not allowed here" => "SELECT ... INTO is not allowed here",
                     "duplicate trigger events specified" => "duplicate trigger events specified",

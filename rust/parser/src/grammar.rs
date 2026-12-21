@@ -1987,6 +1987,11 @@ peg::parser! {
             materialized:(enabled(mode.postgres)
                 flag:(kw("not") kw("materialized") { false } / kw("materialized") { true }) { flag })? "(" _
             body:(query:query_expression(level+1) { Ok(query) }
+                / enabled(mode.postgres && level > 0) depth(level) with_clause(level+1)?
+                  (kw("insert") / kw("update") / kw("delete") / kw("merge")) failure:position!() {?
+                    Err(diagnostics.record("WITH clause containing a data-modifying statement must be at the top level",
+                        crate::Span { start:name.start, end:name.end }, failure))
+                  }
                 / enabled(mode.postgres && level == 0)
                   prefix:with_clause(level+1)? &(kw("insert") / kw("update") / kw("delete") / kw("merge"))
                   write:write_statement() {
@@ -4619,7 +4624,7 @@ peg::parser! {
                 options:((value:table_option() ("," _)? { value })*) partition:(pg_partition_key() / partition_option())?
                 storage:pg_relation_options()?
                 action:on_commit()?
-                query:(modifier:(kw("ignore") { Kind::Ignore } / kw("replace") { Kind::Replace })? query:(kw("as") e:execute_named() { e } / (kw("as") / !(enabled(mode.postgres) kw("with"))) s:select(0) { s })
+                query:(modifier:(kw("ignore") { Kind::Ignore } / kw("replace") { Kind::Replace })? query:(kw("as") e:execute_named() { e } / (kw("as") / enabled(!mode.postgres)) s:select(0) { s })
                     data:(kw("with") no:kw("no")? kw("data") { no.is_none() })? { (modifier,query,data.unwrap_or(true)) })? {?
                 if aliases.is_some() && query.is_none() { return Err("AS SELECT"); }
                 if elements.is_none() && query.is_none() { return Err("table columns or SELECT"); }

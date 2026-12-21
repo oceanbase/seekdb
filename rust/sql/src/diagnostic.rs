@@ -32,6 +32,9 @@ impl From<crate::statement::SyntaxError> for error::Error {
                 report.hint = Some(r"Unicode escapes must be \uXXXX or \UXXXXXXXX.".into());
                 report
             }
+            parser::ParseErrorKind::Syntax if error.description == "WITH clause containing a data-modifying statement must be at the top level" => {
+                Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, error.description)
+            }
             parser::ParseErrorKind::Syntax if error.description == "views must not contain SELECT INTO" => {
                 return Diagnostic::error(SqlState::FEATURE_NOT_SUPPORTED, error.description).into();
             }

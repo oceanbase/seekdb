@@ -145,7 +145,7 @@ pub fn recursive_terms<'sql>(
             .at_offset(table.name.span().start).into()
     };
     let Some(syntax) = table.query.as_query() else {
-        if table.query.with_clause().definitions().any(|t| t.query.cte_inputs().contains(&name)) {
+        if table.query.free_relations().iter().any(|n| n.as_text() == name) {
             return Err(bad_form("must not contain data-modifying statements"));
         }
         return Ok(None);

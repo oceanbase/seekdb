@@ -397,7 +397,8 @@ impl Node {
     }
 
     fn any_cte_input<'a>(&'a self, mut visit: impl FnMut(&'a [u8], bool) -> bool) -> bool {
-        let mut pending: Vec<_> = self.children.iter().filter(|n| n.kind != Kind::WithClause)
+        // Consumers request inputs in query order, including across UNION arms.
+        let mut pending: Vec<_> = self.children.iter().rev().filter(|n| n.kind != Kind::WithClause)
             .map(|n| (n, false, 0)).collect();
         let mut shadowed = Vec::new();
         while let Some((node, lateral, depth)) = pending.pop() {
@@ -414,7 +415,7 @@ impl Node {
                 shadowed.extend(node.with_clause().definitions().map(|cte| cte.name.as_text()));
             }
             let lateral = lateral || table_lateral(node);
-            pending.extend(node.children.iter().map(|n| (n, lateral, shadowed.len())));
+            pending.extend(node.children.iter().rev().map(|n| (n, lateral, shadowed.len())));
         }
         false
     }
