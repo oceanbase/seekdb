@@ -1180,6 +1180,22 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
         Ok(self.resolver.estimated_groups(source.id, column)?)
     }
 
+    fn product_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
+        if let Some(rows) = self.estimated_rows(source)? { return Ok(Some(rows)); }
+        // A product needs a relative size even when a heap has variable
+        // length columns. Estimate 32 bytes per unmeasured varlena.
+        let Some(table) = self.tables.iter().find(|t| t.columns.id == source.id) else {
+            return Ok(None);
+        };
+        let mut bytes = 28;
+        for column in &table.columns.columns {
+            if column.visibility == catalog_types::ColumnVisibility::Hidden { continue; }
+            let width = column.column_type.sql_type.oid().len_bytes();
+            bytes += if width > 0 { i32::from(width) } else { 32 };
+        }
+        Ok(Some((10 * ((8192 - 24) / bytes).max(1)) as f32))
+    }
+
     fn estimated_rows(&self, source: &RelationRef<'_>) -> error::Result<Option<f32>> {
         if let Some(rows) = self.resolver.estimated_rows(source.id)? {
             return Ok(Some(rows));

@@ -260,6 +260,38 @@ pub(super) fn build<C: PlanCatalog>(
 
 // For an uncorrelated Cartesian join, cache the smaller relation. With
 // equal base cardinality a restriction on just the left side breaks ties.
+pub(super) fn smaller_left<C: PlanCatalog>(
+    left: &query::RelationRef<'_>, right: &query::RelationRef<'_>, catalog: &C,
+) -> Result<bool, C::Error> {
+    if left.only != right.only || [left, right].iter().any(|t|
+        t.sampling.is_some() || t.snapshot.is_some() || t.partitions.is_some() || t.index_hints.is_some())
+    {
+        return Ok(false);
+    }
+    Ok(matches!((catalog.product_rows(left)?, catalog.product_rows(right)?), (Some(a),Some(b)) if a < b))
+}
+
+/// Buffer the smaller scan for an unparameterized product, including
+/// the first pair of a longer join. Restore SQL slots before testing ON.
+pub(super) fn buffer_left<T,I>(root:PhysicalNode<T,I>, lhs:usize, rhs:usize) -> PhysicalNode<T,I> {
+    use executor::plan::{PhysicalNode as Node, ScanAccess, PrimaryScan, PrimaryKeySelection};
+    let Node::Join {outer, inner:Inner::Table(right), method:JoinMethod::NestedLoop{probe:None}, mut condition} = root
+        else {return root};
+    let Node::Scan{table:left,access:ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full))} = *outer else {
+        return Node::Join{outer,inner:Inner::Table(right),method:JoinMethod::NestedLoop{probe:None},condition};
+    };
+    let predicates = std::mem::take(&mut condition.predicates);
+    condition.reuse=InnerReuse::Materialize;
+    let join=Node::Join{
+        outer:Box::new(super::outer_node(Inner::Table(right))),inner:Inner::Table(left),
+        method:JoinMethod::NestedLoop{probe:None},condition,
+    };
+    let items = (rhs..rhs+lhs).chain(0..rhs)
+        .map(|slot| ProjectionItem::Forward(scalar::InputSlot(slot))).collect();
+    let projection=Node::Projection{input:Box::new(join),expressions:Projection::Expressions{items,memo_slots:0}};
+    if predicates.is_empty() {projection} else {Node::Filter{input:Box::new(projection), predicates}}
+}
+
 pub(super) fn prefer_left_buffer<C: PlanCatalog>(
     node: &LogicalPlan<'_>, filters: &[Predicate], catalog: &C,
 ) -> Result<bool, C::Error> {
@@ -302,10 +334,7 @@ pub(super) fn prefer_left_buffer<C: PlanCatalog>(
         return Ok(false);
     }
     if filters.is_empty() {
-        return Ok(match (catalog.estimated_rows(a)?, catalog.estimated_rows(b)?) {
-            (Some(left), Some(right)) => left < right,
-            _ => false,
-        });
+        return smaller_left(a,b,catalog);
     }
     if a.id != b.id || a.version != b.version {
         return Ok(false);

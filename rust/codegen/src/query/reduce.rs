@@ -35,6 +35,22 @@ pub(super) fn outer<C: PlanCatalog>(
     else {
         return Ok(false);
     };
+    if !first_row && catalog.join_methods().merge && catalog.sort_enabled()
+        && on_probes.is_empty() && matches!(kind, JoinKind::Inner | JoinKind::Left) {
+        if let (LogicalPlan::Scan { table:l, relation:RelationIndex(0), .. },
+                LogicalPlan::Scan { table:r, relation:RelationIndex(1), .. }) = (&**left, &**right) {
+            let predicate = match (conditions.as_slice(), filters.as_slice()) {
+                ([on], []) => Some(on),
+                ([], [filter]) if *kind == JoinKind::Inner => Some(filter),
+                _ => None,
+            };
+            if let Some((outer, inner)) = predicate.and_then(|p|access::join_equality(p,RelationIndex(1))) {
+                if let Some(key) = outer.catalog_id().filter(|_| outer.column_type.sql_type.is_signed_integer()) {
+                    return prefer_merge(catalog,l,key.0,r,inner);
+                }
+            }
+        }
+    }
     if *kind != JoinKind::Left
         || !on_probes.is_empty()
         || !matches!(

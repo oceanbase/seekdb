@@ -140,6 +140,9 @@ pub trait PlanCatalog {
     fn estimated_payload(&self, _: &RelationRef<'_>) -> Result<i64, Self::Error> { Ok(0) }
     fn estimated_groups(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn estimated_rows(&self, _: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> { Ok(None) }
+    fn product_rows(&self, table: &RelationRef<'_>) -> Result<Option<f32>, Self::Error> {
+        self.estimated_rows(table)
+    }
     fn required_input(&self, _table: &Self::Table, _slot: usize) -> Result<bool, Self::Error> {
         Ok(false)
     }
@@ -495,6 +498,14 @@ fn join_tree<C: PlanCatalog>(
         }
         _ => None,
     };
+    let reverse_first = match (&node, inputs.last()) {
+        (LogicalPlan::Scan { table: left, lock: None, .. },
+         Some((LogicalPlan::Scan { table: right, lock: None, .. }, query::JoinKind::Inner, on, probes)))
+            if base == 0 && parents.is_empty() && !first_row && probes.is_empty() && filters.is_empty()
+                && on.iter().all(|p| p.is_immutable() && access::join_keys(p, RelationIndex(1)).is_none()) =>
+            product::smaller_left(left, right, catalog)?,
+        _ => false,
+    };
     let mut slots = vec![Vec::new(); base];
     let outer = input(node, &[], &slots, parents, catalog, parameters)?;
     if let Some(columns) = output_columns.as_deref_mut() { outer.append_columns(columns)?; }
@@ -787,6 +798,9 @@ fn join_tree<C: PlanCatalog>(
                 method: method.unwrap_or(JoinMethod::NestedLoop { probe }),
             },
         };
+        if reverse_first && slots.len() == 2 {
+            root = product::buffer_left(root, slots[0].len(), slots[1].len());
+        }
         if anti {
             slots.truncate(prefix);
         }

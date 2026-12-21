@@ -1,0 +1,36 @@
+item	label	item	cost
+8	new	8	90
+1	old	8	90
+8	new	1	30
+1	old	1	30
+8	new	8	80
+1	old	8	80
+label	cost
+new	90
+old	90
+old	30
+new	80
+old	80
+label	cost	cost
+new	90	90
+new	90	30
+new	90	80
+old	90	90
+old	90	30
+old	90	80
+new	30	90
+new	30	30
+new	30	80
+old	30	90
+old	30	30
+old	30	80
+new	80	90
+new	80	30
+new	80	80
+old	80	90
+old	80	30
+old	80	80
+item	label	cost
+1	old	30
+8	new	90
+8	new	80
