@@ -107,3 +107,70 @@ pub(super) fn prefer_merge<C: PlanCatalog>(
     };
     Ok(duplicates(l, lhs)? > 4. && duplicates(r, rhs)? > 4.)
 }
+
+/// Find ordered keys without discarding residual ON qualifications.
+pub(super) fn preserving_merge(
+    conditions: &[Predicate],
+    width: usize,
+    lower: &mut super::Lowering<'_>,
+) -> Option<executor::plan::JoinMethod> {
+    use executor::plan::JoinMethod;
+    use scalar::InputSlot;
+    fn slots(expr: &Expr, lower: &mut super::Lowering<'_>, out: &mut Vec<InputSlot>) -> Option<()> {
+        match expr {
+            Expr::Coalesce { operands, .. } => {
+                for operand in operands {
+                    slots(operand, lower, out)?;
+                }
+            }
+            Expr::Column(_) => out.push(lower.expression(expr).ok()?.input_slot()?),
+            _ => return None,
+        }
+        Some(())
+    }
+    let mut keys = Vec::new();
+    for predicate in conditions {
+        let Predicate::Compare {
+            left,
+            right,
+            operator,
+            ..
+        } = predicate
+        else {
+            continue;
+        };
+        if access::key_comparison(*operator) != Some(query::Comparison::Eq) {
+            continue;
+        }
+        let a = left.sql_type()?;
+        let b = right.sql_type()?;
+        if !(a.is_signed_integer() && b.is_signed_integer()
+            || a == b && matches!(a.oid(), sql_types::Oid::TEXT | sql_types::Oid::VARCHAR))
+        {
+            continue;
+        }
+        let mut x = Vec::new();
+        let mut y = Vec::new();
+        if slots(left, lower, &mut x).is_none()
+            || slots(right, lower, &mut y).is_none()
+            || x.is_empty()
+            || y.is_empty()
+        {
+            continue;
+        }
+        if x[0].0 >= width {
+            std::mem::swap(&mut x, &mut y);
+        }
+        if x.iter().any(|i| i.0 >= width) || y.iter().any(|i| i.0 < width) {
+            continue;
+        }
+        for slot in &mut y {
+            slot.0 -= width;
+        }
+        if x.len() > 1 || y.len() > 1 {
+            return Some(JoinMethod::MergeUsing { left: x, right: y });
+        }
+        keys.push((x[0], y[0]));
+    }
+    (!keys.is_empty()).then_some(JoinMethod::Merge { keys })
+}

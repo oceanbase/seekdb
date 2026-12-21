@@ -981,6 +981,14 @@ fn source<'sql>(query: &mut Query<'sql>) -> Result<LogicalPlan<'sql>, Unsupporte
                             let expand = |value: &mut Expr, level| {
                                 expand_join_key(value, &key, kind, level);
                             };
+                            // The outer joins have already left the source tree.
+                            // Their pending ON predicates can consume this key
+                            // just like a projection or a WHERE qualification.
+                            for (_, tests) in stack.iter_mut().filter_map(|step| step.as_mut().err()) {
+                                for test in tests {
+                                    test.for_each_child_mut(|e| expand(e, 0));
+                                }
+                            }
                             for target in &mut query.projection { expand(&mut target.expression, 0); }
                             if let Some(group) = &mut query.grouping {
                                 for k in &mut group.keys { expand(&mut k.expression, 0); }

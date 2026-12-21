@@ -326,6 +326,8 @@ pub enum JoinMethod {
     RecordHash { outer: RecordKey, inner: RecordKey },
     HashPairs { keys: Vec<(InputSlot, InputSlot)>, build_left: bool, widths: (usize, usize) },
     Merge { keys: Vec<(InputSlot, InputSlot)> },
+    /// A nested FULL USING key takes the first non-NULL input on each side.
+    MergeUsing { left: Vec<InputSlot>, right: Vec<InputSlot> },
 }
 
 pub struct JoinCondition<T, I> {

@@ -1,0 +1,14 @@
+--disable_query_log
+SET enable_hashjoin = off;
+CREATE TEMP TABLE m1 (k integer, a integer);
+CREATE TEMP TABLE m2 (k integer, b integer);
+CREATE TEMP TABLE m3 (k integer, c integer);
+INSERT INTO m2 VALUES (1, 2), (1, 4), (3, 1), (4, 1), (NULL, 8);
+SELECT * FROM m1 FULL JOIN m2 USING (k) ORDER BY k,b;
+INSERT INTO m1 VALUES (1, 3), (1, 5), (2, 6), (3, 7), (NULL, 9);
+INSERT INTO m3 VALUES (4, 10), (2, 11), (5, 12), (NULL, 13);
+SELECT * FROM m1 RIGHT JOIN m2 ON m1.k=m2.k AND a<b ORDER BY b,m2.k,a;
+SELECT * FROM m1 FULL JOIN m2 USING (k) FULL JOIN m3 USING (k) ORDER BY k,a,b,c;
+INSERT INTO m2 SELECT 1, n FROM generate_series(1, 1300) n;
+SELECT count(*),count(a),count(b) FROM m1 FULL JOIN m2 ON m1.k=m2.k AND a<b;
+RESET enable_hashjoin;

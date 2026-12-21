@@ -14,7 +14,7 @@
 
 use crate::execute::{Pull, Run};
 use crate::memory::{row_bytes, MemoryBudget, Reservation};
-use crate::plan::JoinOutput;
+use crate::plan::{JoinMethod, JoinOutput};
 use crate::{ExecContext, MemoryLimit, ReadInterruption, Scan};
 use scalar::{Error, InputSlot};
 use std::num::NonZeroUsize;
@@ -40,15 +40,33 @@ fn key_bytes((first, rest): &Key) -> usize {
 type Entry = (Option<Key>, usize, Row);
 type Slots = (InputSlot, InputSlot);
 
-fn extract(row: &[ScalarValue], keys: &[Slots], left: bool) -> Result<Option<Key>, Error> {
-    let read = |(a, b): &Slots| {
-        let slot = if left { a } else { b };
+fn extract(row: &[ScalarValue], keys: &JoinMethod, left: bool) -> Result<Option<Key>, Error> {
+    let field = |slot: &InputSlot| {
         let value = row.get(slot.0).ok_or(Error::MissingInput)?;
         match value.as_i64() {
             Ok(n) => Ok(n.map(Component::Integer)),
-            Err(_) => value.as_bytes().map(|s| s.map(|v| Component::Text(v.into()))).map_err(Error::from),
+            Err(_) => value
+                .as_bytes()
+                .map(|s| s.map(|v| Component::Text(v.into())))
+                .map_err(Error::from),
         }
     };
+    if let JoinMethod::MergeUsing {
+        left: lhs,
+        right: rhs,
+    } = keys
+    {
+        for slot in if left { lhs } else { rhs } {
+            if let Some(value) = field(slot)? {
+                return Ok(Some((value, Box::new([]))));
+            }
+        }
+        return Ok(None);
+    }
+    let JoinMethod::Merge { keys } = keys else {
+        return Err(Error::InvalidRow);
+    };
+    let read = |(a, b): &Slots| field(if left { a } else { b });
     let (first, rest) = keys.split_first().ok_or(Error::MissingInput)?;
     let Some(head) = read(first)? else {
         return Ok(None);
@@ -63,7 +81,7 @@ fn extract(row: &[ScalarValue], keys: &[Slots], left: bool) -> Result<Option<Key
 
 fn push<E: From<Error> + From<MemoryLimit>>(
     rows: &mut Vec<Entry>,
-    keys: &[Slots],
+    keys: &JoinMethod,
     left: bool,
     row: Row,
     reservation: &mut Reservation<'_>,
@@ -86,11 +104,12 @@ fn push<E: From<Error> + From<MemoryLimit>>(
 pub(super) fn execute<E>(
     outer: &mut Pull<'_, E>,
     mut next_inner: impl FnMut() -> Result<Option<Row>, E>,
-    keys: &[Slots],
+    keys: &JoinMethod,
     control: ExecContext<'_>,
     budget: &MemoryBudget,
     run: &mut Run<'_, E>,
     output: JoinOutput,
+    left_nulls: Option<usize>,
     accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
 ) -> Result<(), E>
 where
@@ -104,7 +123,7 @@ where
             push::<E>(&mut lhs, keys, true, row, &mut reserved)?;
         }
     }
-    if lhs.is_empty() {
+    if lhs.is_empty() && left_nulls.is_none() {
         return run(&mut |_| Ok(None));
     }
     let mut rhs = Vec::new();
@@ -118,6 +137,10 @@ where
             rows.sort_unstable_by(|a, b| (a.0.is_none(), &a.0, a.1).cmp(&(b.0.is_none(), &b.0, b.1)));
         }
         control.check()?;
+    }
+    if let Some(width) = left_nulls {
+        reserved.grow(rhs.len())?;
+        return preserve_right(&lhs, &rhs, width, output, control, run, accept);
     }
     let mut sorted = lhs.into_iter();
     let mut group = 0..0;
@@ -163,4 +186,75 @@ where
         output,
         accept,
     )
+}
+
+// Keep a right group available until the last left peer has probed it.
+// ON can reject individual pairs, so track matches per right tuple, not
+// per key. Both cursors survive a batch boundary inside a duplicate run.
+fn preserve_right<E>(
+    left: &[Entry],
+    right: &[Entry],
+    left_width: usize,
+    output: JoinOutput,
+    control: ExecContext<'_>,
+    run: &mut Run<'_, E>,
+    mut accept: impl FnMut(&[ScalarValue]) -> Result<bool, E>,
+) -> Result<(), E>
+where
+    E: From<Error> + From<ReadInterruption>,
+{
+    use std::cmp::Ordering;
+    let right_width = match output {
+        JoinOutput::PreserveLeft { null_width } => Some(null_width),
+        JoinOutput::Matches => None,
+        _ => return Err(Error::InvalidRow.into()),
+    };
+    let mut seen = vec![false; right.len()];
+    let (mut i, mut j, mut probe) = (0, 0, 0);
+    let mut matched = false;
+    run(&mut |limit| {
+        let mut batch = Vec::new();
+        while batch.len() < limit.get() {
+            control.check()?;
+            let order = match (left.get(i), right.get(j)) {
+                (None, None) => break,
+                (None, _) => Ordering::Greater,
+                (_, None) => Ordering::Less,
+                (Some((Some(a), ..)), Some((Some(b), ..))) => a.cmp(b),
+                // NULLs sort last and never form an equality group.
+                (_, Some((None, ..))) => Ordering::Less,
+                _ => Ordering::Greater,
+            };
+            if order == Ordering::Greater {
+                if !seen[j] {
+                    let mut row = vec![ScalarValue::NULL; left_width];
+                    row.extend_from_slice(&right[j].2);
+                    batch.push(row);
+                }
+                j += 1;
+                probe = j;
+                continue;
+            }
+            if order == Ordering::Equal && right.get(probe).is_some_and(|r| r.0 == left[i].0) {
+                let mut row = left[i].2.clone();
+                row.extend_from_slice(&right[probe].2);
+                if accept(&row)? {
+                    matched = true;
+                    seen[probe] = true;
+                    batch.push(row);
+                }
+                probe += 1;
+                continue;
+            }
+            if let Some(width) = right_width.filter(|_| !matched) {
+                let mut row = left[i].2.clone();
+                row.resize(row.len() + width, ScalarValue::NULL);
+                batch.push(row);
+            }
+            i += 1;
+            matched = false;
+            probe = j;
+        }
+        Ok((!batch.is_empty()).then_some(batch))
+    })
 }

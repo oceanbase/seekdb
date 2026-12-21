@@ -732,14 +732,14 @@ fn instantiate_node<R: StatementReader>(
                     }
                     JoinMethod::RecordHash { outer, inner } =>
                         (storage.with_record_lookup::<R>(outer, *inner, control)?, None),
-                    JoinMethod::Merge { keys } => {
+                    JoinMethod::Merge { .. } | JoinMethod::MergeUsing { .. } => {
                         let layout = storage.layout::<R>();
                         let mut cursor = storage.scan(reader, ScanBounds::Full, None)?;
                         return crate::merge_join::execute(
                             child, || cursor.advance()?.map(|row| {
                                 row.into_row_values(layout).map_err(|e| R::Error::from(Error::from(e)))
                             }).transpose(),
-                            keys, control, memory, run, condition.output,
+                            method, control, memory, run, condition.output, condition.left_nulls,
                             |row| qualify(row, condition, params, eval, reader, control, memory, &constants),
                         );
                     }
