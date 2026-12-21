@@ -65,6 +65,66 @@ fn load(instance: &Instance, bytes: &[u8]) -> Result<Query<'static>, codec::Erro
 }
 
 #[test]
+fn stored_select_parameters_are_scoped_to_the_routine_signature() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap();
+    let mut session = Session::new(instance.main.clone(), Arc::new(config), || false, 1);
+    query(&mut session, "CREATE TABLE rf_codec(v int)").unwrap();
+    let bytes = store(&instance, b"SELECT v, 1 AS n FROM rf_codec").unwrap();
+    let db = database(instance.main.engine());
+    let snapshot = instance.main.engine().snapshot(None).unwrap();
+    let resolver = db.resolver(&snapshot);
+    let (tree, refs) = codec::decode_definition(&bytes, &resolver).unwrap();
+    let table = tree.relations[0].named_table().unwrap();
+    assert_eq!(refs.relations[&table.id], [1].into());
+    assert_eq!(
+        codec::encode_routine_query(tree, &[], &resolver)
+            .unwrap()
+            .as_bytes(),
+        bytes
+    );
+
+    let args = [Oid::INT4.sql_type()];
+    let mut tree = codec::decode(&bytes, &resolver).unwrap();
+    tree.projection[1].expression = Expr::Parameter(::query::BoundParameter::Prepare {
+        index: 0,
+        sql_type: Some(args[0].clone()),
+    });
+    let stored = codec::encode_routine_query(tree, &args, &resolver).unwrap();
+    assert!(stored.starts_with("Q8\n"));
+    let (tree, dependencies) = codec::decode_routine_query(&stored, &args, &resolver).unwrap();
+    assert_eq!(dependencies, refs);
+    assert!(matches!(
+        codec::encode_definition(tree, &resolver),
+        Err(codec::Error::Unsupported)
+    ));
+    assert!(matches!(
+        codec::decode_definition(stored.as_bytes(), &resolver),
+        Err(codec::Error::Unsupported)
+    ));
+    for wrong in [&[][..], &[Oid::INT8.sql_type()]] {
+        assert!(matches!(
+            codec::decode_routine_query(&stored, wrong, &resolver),
+            Err(codec::Error::Unsupported)
+        ));
+        let (tree, _) = codec::decode_routine_query(&stored, &args, &resolver).unwrap();
+        assert!(matches!(
+            codec::encode_routine_query(tree, wrong, &resolver),
+            Err(codec::Error::Unsupported)
+        ));
+    }
+    assert!(matches!(
+        codec::decode_routine_query("Q7\n{}", &args, &resolver),
+        Err(codec::Error::UnknownFormat)
+    ));
+    assert!(matches!(
+        codec::decode_routine_query("Q8\n{", &args, &resolver),
+        Err(codec::Error::InvalidEncoding(_))
+    ));
+}
+
+#[test]
 fn stored_columns_follow_identity_across_renames_but_never_rebind_by_name() {
     let dir = tempfile::tempdir().unwrap();
     let instance = Instance::open(dir.path()).unwrap();

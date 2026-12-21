@@ -1,0 +1,67 @@
+--disable_query_log
+CREATE TABLE source_src(x int, hidden int);
+INSERT INTO source_src VALUES(3,11);
+CREATE VIEW source_view AS SELECT x,hidden FROM source_src;
+CREATE SEQUENCE source_seq START 21;
+CREATE ROLE source_reader;
+GRANT CREATE ON SCHEMA public TO source_reader;
+SET ROLE source_reader;
+CREATE FUNCTION source_base(int) RETURNS int LANGUAGE SQL AS $$SELECT x+$1 FROM source_src$$;
+CREATE FUNCTION source_late(int) RETURNS int LANGUAGE SQL AS $$SELECT x+$1 FROM source_view$$;
+--delimiter //
+CREATE FUNCTION source_early(int) RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT x+$1 FROM source_view; END//
+--delimiter ;
+CREATE FUNCTION source_seq_late() RETURNS bigint LANGUAGE SQL AS $$SELECT last_value FROM source_seq$$;
+--delimiter //
+CREATE FUNCTION source_seq_early() RETURNS bigint LANGUAGE SQL BEGIN ATOMIC SELECT last_value FROM source_seq; END//
+--delimiter ;
+--delimiter //
+CREATE FUNCTION source_settings() RETURNS bigint LANGUAGE SQL BEGIN ATOMIC SELECT count(*) FROM pg_settings WHERE name='search_path'; END//
+--delimiter ;
+--error 42501
+SELECT source_base(4);
+--error 42501
+SELECT source_late(4);
+--error 42501
+SELECT source_early(4);
+--error 42501
+SELECT source_seq_late();
+--error 42501
+SELECT source_seq_early();
+SELECT source_settings();
+RESET ROLE;
+GRANT SELECT(x) ON source_view TO source_reader;
+GRANT SELECT ON SEQUENCE source_seq TO source_reader;
+SET ROLE source_reader;
+SELECT source_late(4),source_early(5),source_seq_late(),source_seq_early();
+--error 42501
+SELECT source_base(4);
+RESET ROLE;
+REVOKE SELECT(x) ON source_view FROM source_reader;
+REVOKE SELECT ON SEQUENCE source_seq FROM source_reader;
+SET ROLE source_reader;
+--error 42501
+SELECT source_late(4);
+--error 42501
+SELECT source_early(4);
+--error 42501
+SELECT source_seq_late();
+--error 42501
+SELECT source_seq_early();
+RESET ROLE;
+SELECT source_late(4),source_early(5),source_seq_late(),source_seq_early();
+--error 2BP01
+DROP VIEW source_view;
+--error 2BP01
+DROP SEQUENCE source_seq;
+DROP FUNCTION source_early(int);
+DROP FUNCTION source_seq_early();
+DROP VIEW source_view;
+DROP SEQUENCE source_seq;
+DROP FUNCTION source_late(int);
+DROP FUNCTION source_seq_late();
+DROP FUNCTION source_settings();
+DROP FUNCTION source_base(int);
+REVOKE CREATE ON SCHEMA public FROM source_reader;
+DROP ROLE source_reader;
+DROP TABLE source_src;

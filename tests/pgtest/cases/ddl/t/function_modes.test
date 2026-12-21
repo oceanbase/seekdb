@@ -91,3 +91,13 @@ CREATE FUNCTION mode_multi(a int, OUT x int, OUT y text) LANGUAGE sql STRICT AS 
 SELECT * FROM mode_multi(NULL);
 SELECT mode_multi(1);
 DROP FUNCTION mode_multi(int);
+CREATE FUNCTION mode_mix(INOUT a int, OUT b int, VARIADIC xs int[]) LANGUAGE sql AS $$SELECT $1+1, $2[1]$$;
+SELECT * FROM mode_mix(5,6,7);
+SELECT * FROM mode_mix(9,VARIADIC ARRAY[3,4]);
+CREATE FUNCTION mode_unnamed(IN int, OUT int, OUT text) LANGUAGE sql AS $$SELECT $1, 'label'::text$$;
+SELECT * FROM mode_unnamed(6);
+CREATE FUNCTION mode_one(IN int, OUT int) LANGUAGE sql AS $$SELECT $1+1$$;
+SELECT * FROM mode_one(3);
+DROP FUNCTION mode_mix(int,int[]);
+DROP FUNCTION mode_unnamed(int);
+DROP FUNCTION mode_one(int);

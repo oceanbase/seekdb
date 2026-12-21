@@ -37,3 +37,11 @@ x	y
 NULL	NULL
 mode_multi
 (1,"a,b")
+a	b
+6	6
+a	b
+10	3
+column1	column2
+6	label
+mode_one
+4

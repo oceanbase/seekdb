@@ -1,0 +1,43 @@
+--disable_query_log
+CREATE TABLE fall_src(x int);
+INSERT INTO fall_src VALUES(3);
+CREATE FUNCTION fall_add(int) RETURNS int LANGUAGE SQL AS $$SELECT $1+1$$;
+CREATE FUNCTION fall_quoted(int) RETURNS int LANGUAGE SQL AS $$SELECT fall_add($1)+$1$$;
+--delimiter //
+CREATE FUNCTION fall_stored(int) RETURNS int LANGUAGE SQL BEGIN ATOMIC SELECT fall_add($1)+$1; END//
+--delimiter ;
+CREATE FUNCTION fall_agg(int) RETURNS int LANGUAGE SQL AS $$SELECT max($1)$$;
+CREATE FUNCTION fall_sub(x int) RETURNS int LANGUAGE SQL AS $$SELECT (SELECT $1*10+x FROM fall_src)$$;
+CREATE FUNCTION fall_from(x int) RETURNS int LANGUAGE SQL AS $$SELECT $1*100+x*10+fall_from.x FROM fall_src$$;
+--kill
+--start
+SELECT fall_quoted(7),fall_stored(7),fall_agg(7),fall_sub(7),fall_from(7);
+CREATE OR REPLACE FUNCTION fall_add(int) RETURNS int LANGUAGE SQL AS $$SELECT $1+5$$;
+SELECT fall_quoted(2),fall_stored(2);
+--error 42P02
+CREATE FUNCTION fail_param(int) RETURNS int LANGUAGE SQL AS $$SELECT $1+$2$$;
+--error 42P13
+CREATE FUNCTION fail_cols(int) RETURNS int LANGUAGE SQL AS $$SELECT $1,$1$$;
+--error 42P02
+CREATE FUNCTION fail_sub(int) RETURNS int LANGUAGE SQL AS $$SELECT (SELECT $1+$2)$$;
+--error 42601
+CREATE FUNCTION fail_syntax(int) RETURNS int LANGUAGE SQL AS $$ SELECT $1 + $$;
+--error 42601
+CREATE FUNCTION fail_set(int) RETURNS SETOF int LANGUAGE SQL AS $$ SELECT $1 + $$;
+--error 42P02
+CREATE VIEW fail_external AS SELECT $1::int AS n;
+--error 2BP01
+DROP FUNCTION fall_add(int);
+DROP TABLE fall_src;
+CREATE TABLE fall_src(x int);
+INSERT INTO fall_src VALUES(9);
+SELECT fall_sub(7),fall_from(7);
+DROP FUNCTION fall_stored(int);
+DROP FUNCTION fall_add(int);
+--error 42883
+SELECT fall_quoted(2);
+DROP FUNCTION fall_quoted(int);
+DROP FUNCTION fall_agg(int);
+DROP FUNCTION fall_sub(int);
+DROP FUNCTION fall_from(int);
+DROP TABLE fall_src;
