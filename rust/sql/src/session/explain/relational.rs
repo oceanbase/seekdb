@@ -253,6 +253,7 @@ pub(super) enum Terms {
     GroupedProduct(joins::grouped::Labels),
     ArrayJoin(joins::array::Labels),
     InheritedLookup(joins::coalesced::Labels),
+    FullGroup(joins::full_values::Group),
     FullValues(joins::full_values::Labels),
     FixedProbe(joins::full_constant::Probe),
     FullConstant(joins::full_constant::Labels),
@@ -363,6 +364,9 @@ impl Terms {
             }
             if let Some(labels) = joins::scope::Labels::capture(resolver, q) {
                 return Some(Self::ScopeJoin(labels));
+            }
+            if let Some(labels) = joins::full_values::Group::capture(resolver, q) {
+                return Some(Self::FullGroup(labels));
             }
             if let Some(labels) = joins::full_values::Labels::capture(resolver, q) {
                 return Some(Self::FullValues(labels));
@@ -927,6 +931,7 @@ impl Terms {
             Self::GroupedProduct(labels) => return labels.render(access, node),
             Self::ArrayJoin(labels) => return labels.render(node),
             Self::InheritedLookup(labels) => return labels.render(access, node),
+            Self::FullGroup(labels) => return labels.render(access,node),
             Self::FullValues(labels) => return labels.render(node),
             Self::FixedProbe(labels) => return labels.render(access, node),
             Self::FullConstant(labels) => return labels.render(access, node),

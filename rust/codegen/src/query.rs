@@ -1095,6 +1095,15 @@ fn join_tree<C: PlanCatalog>(
                         });
                 }
             }
+            if methods.hash && !first_row && parents.is_empty() && base > 0 && prefix == base+1
+                && slots.len() == prefix+1 && matches!(&inner.source, Inner::Query(q) if full_keys::literal(&q.root).is_some())
+            {
+                if let Some(pair) = reduce::subtree_key(&conditions, slots[base].len(), &mut lowering) {
+                    method = Some(JoinMethod::HashPairs {
+                        keys: vec![pair], build_left: false, widths: (slots[base].len(), slots[prefix].len()),
+                    });
+                }
+            }
             // Computed projections have no input ordering to exploit. Hash
             // the right keys instead of sorting both complete subqueries.
             if methods.hash && !first_row && parents.is_empty() && slots.len() == 2
@@ -1242,6 +1251,11 @@ fn join_tree<C: PlanCatalog>(
             && conditions.iter().all(query::Predicate::is_immutable)
         {
             full_keys::merge_right(&mut root, width, &slots[prefix], &inner.columns);
+        }
+        if binary && joined_input && kind == query::JoinKind::Left && parents.is_empty()
+            && conditions.iter().all(query::Predicate::is_immutable)
+        {
+            full_keys::restrict_group(&mut root);
         }
         if let Some(request) = derived.filter(|_| binary) {
             request.apply(catalog, &mut root, &slots[0])?;

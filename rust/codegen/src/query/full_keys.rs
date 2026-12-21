@@ -214,3 +214,75 @@ pub(super) fn merge_right<T, I>(
             .collect(),
     );
 }
+
+pub(super) fn literal<T, I>(node: &Node<T, I>) -> Option<&scalar::ScalarValue> {
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = node
+    else {
+        return None;
+    };
+    let [Item::Constant(value)] = items.as_slice() else {
+        return None;
+    };
+    matches!(**input, Node::OneRow).then_some(value)
+}
+
+// Fold only the preserved singleton. The other constant is a field of
+// the full join result, so its NULL extension must precede this filter.
+pub(super) fn restrict_group<T, I>(root: &mut Node<T, I>) {
+    let Node::Join {
+        outer,
+        inner: Inner::Query(group),
+        method: JoinMethod::NestedLoop { probe: None },
+        condition,
+    } = root
+    else {
+        return;
+    };
+    let Some(value) = literal(outer) else { return };
+    let Node::Join {
+        inner: Inner::Query(rhs),
+        method: JoinMethod::HashPairs {
+            widths: (left, 1), ..
+        },
+        condition: full,
+        ..
+    } = &group.root
+    else {
+        return;
+    };
+    if full.left_nulls != Some(*left)
+        || literal(&rhs.root).is_none()
+        || !matches!(full.output, JoinOutput::PreserveLeft { .. })
+        || condition.lateral
+        || condition.left_nulls.is_some()
+        || !condition.on_probes.is_empty()
+        || !matches!(condition.output, JoinOutput::PreserveLeft { .. })
+        || !matches!(
+            condition.reuse,
+            executor::plan::InnerReuse::Scan | executor::plan::InnerReuse::Materialize
+        )
+    {
+        return;
+    }
+    let [test] = condition.predicates.as_slice() else {
+        return;
+    };
+    let Some(local) = super::lateral_join::projected::replace(
+        test,
+        InputSlot(0),
+        value,
+        *left + 1,
+        InputSlot(*left),
+    ) else {
+        return;
+    };
+    group.root = Node::Filter {
+        input: Box::new(std::mem::replace(&mut group.root, Node::OneRow)),
+        predicates: vec![local],
+    };
+    condition.reuse = executor::plan::InnerReuse::Scan;
+    condition.predicates.clear();
+}

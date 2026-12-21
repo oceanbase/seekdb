@@ -36,7 +36,7 @@ fn fields<T, I>(mut node: &Node<T, I>) -> Option<&[Item]> {
     matches!(**input, Node::Scan { .. }).then_some(items)
 }
 
-fn replace(
+pub(in super::super) fn replace(
     e: &Arc<PhysicalExpr>,
     col: InputSlot,
     value: &scalar::ScalarValue,

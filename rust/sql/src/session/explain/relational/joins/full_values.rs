@@ -163,3 +163,120 @@ impl Labels {
         })
     }
 }
+
+// Constants projected by the nullable FULL input remain separate output
+// slots. Parentheses in their deparsed labels distinguish them from literals.
+pub(in super::super) struct Group {
+    scan: Range,
+    hash: String,
+    filter: String,
+}
+
+impl Group {
+    pub(in super::super) fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let [a, b, c] = q.relations.as_slice() else {
+            return None;
+        };
+        let scalar = |entry: &RangeTableEntry<'_>| {
+            let RangeTableEntry::Derived { query: sub, .. } = entry else {
+                return None;
+            };
+            let [p] = sub.projection.as_slice() else {
+                return None;
+            };
+            if !sub.relations.is_empty() {
+                return None;
+            }
+            r.plan_term(None, sub, &p.expression, false).ok()
+        };
+        let Source::Join {
+            kind: JoinKind::Left,
+            right,
+            conditions,
+            ..
+        } = q.sources.single_root()?
+        else {
+            return None;
+        };
+        let [filter] = conditions.as_slice() else {
+            return None;
+        };
+        let Source::Join {
+            kind: JoinKind::Full,
+            conditions,
+            ..
+        } = q.sources.get(*right)?
+        else {
+            return None;
+        };
+        let [key] = conditions.as_slice() else {
+            return None;
+        };
+        if !q.filter.is_empty() || !q.order.is_empty() || q.grouping.is_some() {
+            return None;
+        }
+        let names = [vec![scalar(a)?], vec![], vec![format!("({})", scalar(c)?)]];
+        let term = |p: &Predicate| {
+            r.input_plan_term(q, &names, &Expr::Predicate(Box::new(p.clone())))
+                .ok()
+        };
+        Some(Self {
+            scan: Range::new(b)?,
+            hash: term(key)?,
+            filter: term(filter)?,
+        })
+    }
+
+    pub(in super::super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let (one, group, condition) = singleton::nested(node)?;
+        let Node::Filter { input, predicates } = group else {
+            return None;
+        };
+        let Node::Join {
+            outer,
+            inner: Inner::Query(inner),
+            condition: full,
+            method:
+                JoinMethod::HashPairs {
+                    build_left: false,
+                    keys,
+                    ..
+                },
+        } = input.as_ref()
+        else {
+            return None;
+        };
+        let result = |node: &Node| {
+            matches!(
+                singleton::items(node),
+                Some((Node::OneRow, [ProjectionItem::Constant(_)]))
+            )
+        };
+        if !result(one)
+            || !result(&inner.root)
+            || !condition.predicates.is_empty()
+            || condition.left_nulls.is_some()
+            || !matches!(condition.output, JoinOutput::PreserveLeft { .. })
+            || full.left_nulls.is_none()
+            || !matches!(full.output, JoinOutput::PreserveLeft { .. })
+            || predicates.len() != 1
+            || keys.len() != 1
+            || full.predicates.len() != 1
+        {
+            return None;
+        }
+        let mut rows = vec![
+            "Hash Full Join".into(),
+            format!("  Hash Cond: {}", self.hash),
+            format!("  Filter: {}", self.filter),
+        ];
+        child(&mut rows, vec![self.scan.path(access, outer, false)?]);
+        child(&mut rows, scope::wrap("Hash", vec!["Result".into()]));
+        Some(scope::join(
+            "Nested Loop Left Join",
+            None,
+            vec!["Result".into()],
+            rows,
+        ))
+    }
+}
