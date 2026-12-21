@@ -1,0 +1,21 @@
+--disable_query_log
+begin;
+create temp table seen_keys (k int);
+create temp table candidates (k int, v int);
+insert into seen_keys values (1),(2);
+insert into candidates values (2,4),(3,6);
+analyze seen_keys;
+analyze candidates;
+explain (verbose, costs off) select s.k, (select j::text)
+from seen_keys s left join ((select from candidates where k=3) x cross join (select from candidates where v=4) y) j
+on s.k=2 order by 1;
+select s.k, (select j::text)
+from seen_keys s left join ((select from candidates where k=3) x cross join (select from candidates where v=4) y) j
+on s.k=2 order by 1;
+explain (verbose, costs off) select s.k, z
+from seen_keys s left join ((select from candidates where v=6) x left join (select from candidates where k=5) y on true) j
+on s.k=1, length(j::text) z order by 1;
+select s.k, z
+from seen_keys s left join ((select from candidates where v=6) x left join (select from candidates where k=5) y on true) j
+on s.k=1, length(j::text) z order by 1;
+rollback;

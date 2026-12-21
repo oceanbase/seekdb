@@ -144,6 +144,7 @@ mod extrema;
 pub(super) mod joins;
 mod ordered;
 mod lateral_join;
+mod whole_row;
 mod unique_pairs;
 pub(super) mod partial;
 mod sets;
@@ -176,6 +177,7 @@ pub(super) enum Terms {
     AncestorMembership(ancestor_membership::Labels),
     Expanded(derived::Expanded),
     LateralJoin(lateral_join::Labels),
+    WholeRow(whole_row::Labels),
     UniquePairs(unique_pairs::Labels),
     Branches(lateral_result::Branches),
     RowCompare(row_compare::Labels),
@@ -300,6 +302,9 @@ impl Terms {
                 || matches!(&q.relations[..], [RangeTableEntry::Derived { query, .. }] if query.options.values_list))
         {
             return Some(Self::ValuesAggregate);
+        }
+        if verbose {
+            if let Some(labels) = whole_row::Labels::capture(resolver, q) { return Some(Self::WholeRow(labels)); }
         }
         if let Some(labels) = lateral_join::Labels::capture(resolver, q, verbose) {
             return Some(Self::LateralJoin(labels));
@@ -769,6 +774,7 @@ impl Terms {
             Self::Branches(labels) => return labels.render(access, node),
             Self::UniquePairs(labels) => return labels.render(access, node),
             Self::LateralJoin(labels) => return labels.render(access, node),
+            Self::WholeRow(labels) => return labels.render(access, root),
             Self::Expanded(labels) => return labels.render(access, node),
             Self::AncestorMembership(labels) => return labels.render(access, node),
             Self::ExistsProbe(labels) => return labels.render(access, node),

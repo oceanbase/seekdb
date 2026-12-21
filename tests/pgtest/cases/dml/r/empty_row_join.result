@@ -1,0 +1,52 @@
+QUERY PLAN
+Sort
+  Output: s.k, ((SubPlan expr_1))
+  Sort Key: s.k
+  ->  Nested Loop Left Join
+        Output: s.k, (SubPlan expr_1)
+        Join Filter: (s.k = 2)
+        ->  Seq Scan on pg_temp.seen_keys s
+              Output: s.k
+        ->  Materialize
+              Output: ('()'::record)
+              ->  Nested Loop
+                    Output: '()'::record
+                    ->  Seq Scan on pg_temp.candidates
+                          Output: candidates.k, candidates.v
+                          Filter: (candidates.k = 3)
+                    ->  Seq Scan on pg_temp.candidates candidates_1
+                          Output: candidates_1.k, candidates_1.v
+                          Filter: (candidates_1.v = 4)
+        SubPlan expr_1
+          ->  Result
+                Output: (('()'::record))::text
+k	j
+1	NULL
+2	()
+QUERY PLAN
+Sort
+  Output: s.k, z.z
+  Sort Key: s.k
+  ->  Nested Loop
+        Output: s.k, z.z
+        ->  Nested Loop Left Join
+              Output: s.k, ('()'::record)
+              Join Filter: (s.k = 1)
+              ->  Seq Scan on pg_temp.seen_keys s
+                    Output: s.k
+              ->  Materialize
+                    Output: ('()'::record)
+                    ->  Nested Loop Left Join
+                          Output: '()'::record
+                          ->  Seq Scan on pg_temp.candidates
+                                Output: candidates.k, candidates.v
+                                Filter: (candidates.v = 6)
+                          ->  Seq Scan on pg_temp.candidates candidates_1
+                                Output: candidates_1.k, candidates_1.v
+                                Filter: (candidates_1.k = 5)
+        ->  Function Scan on pg_catalog.length z
+              Output: z.z
+              Function Call: length((('()'::record))::text)
+k	z
+1	2
+2	NULL
