@@ -185,8 +185,10 @@ pub(super) fn choose<C: PlanCatalog>(
     // A unique build avoids chains of duplicate matches. Prefer it
     // when the two build costs are close, otherwise keep the smaller hash.
     let build_left = match kind {
-        JoinKind::Left => false,
-        JoinKind::Right => true,
+        // At equal cost probe the preserved side, avoiding a build-side
+        // match bitmap. Otherwise keep the smaller input in memory.
+        JoinKind::Left => l < r,
+        JoinKind::Right => l <= r,
         _ if l <= 2. * r && r <= 2. * l => {
             let unique = |t, cols: &[u64]| -> Result<bool, C::Error> {
                 if let [col] = cols {
