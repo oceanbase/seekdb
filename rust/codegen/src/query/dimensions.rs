@@ -621,18 +621,24 @@ impl LoopQuals {
         // point, keep the smaller restricted scan in the reusable buffer.
         let mut reverse = false;
         let mut materialize = false;
+        let point = |p: &Predicate| {
+            product::local_filter(p).is_some()
+                && matches!(p,Predicate::Compare{operator,..} if access::key_comparison(*operator)==Some(Comparison::Eq))
+        };
         if local.iter().any(Vec::is_empty) {
             if count != 2 || local.iter().flatten().any(|p| !p.is_immutable()) {
                 return None;
             }
-            let point = |p: &Predicate| {
-                product::local_filter(p).is_some()
-                    && matches!(p,Predicate::Compare{operator,..} if access::key_comparison(*operator)==Some(Comparison::Eq))
-            };
             let left = local[0].iter().any(point);
             let right = local[1].iter().any(point);
             materialize = !left && !right;
             reverse = right || (materialize && !local[0].is_empty());
+        } else if count == 2
+            && local[0].iter().all(|p| matches!(p, Predicate::NullTest { .. }))
+            && local[1].iter().any(point)
+            && local.iter().flatten().all(Predicate::is_immutable)
+        {
+            reverse = true;
         }
         // Use the same comparison direction for equal constant keys on
         // repeated scans. Keep volatile qualifications in their own order.

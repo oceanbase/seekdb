@@ -20,6 +20,7 @@ use query::{
 };
 use sql_types::postgres::routines::Volatility;
 
+mod derived;
 mod optional;
 mod partial;
 mod scalar;
@@ -363,6 +364,7 @@ pub(super) fn merge<'s>(
     }
     membership(r, q, discarded)?;
     scalar::reduce(r, q, discarded)?;
+    derived::reduce(r, q, discarded)?;
     optional::reduce(r, q, discarded)?;
     reduce_inner_branch(r, q, discarded)?;
     let count = q.relations.len() + q.subqueries.len();
