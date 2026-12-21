@@ -27,7 +27,22 @@ struct Input<'a> {
     conditions: &'a [String],
 }
 
-pub(super) fn pair_tree(pair: &PairJoin, verbose: bool, analyze: bool) -> Result<Tree> {
+fn cte_scan(name: &str, alias: &str) -> Tree {
+    let suffix = if name == alias {
+        String::new()
+    } else {
+        format!(" {alias}")
+    };
+    Tree::node(format!("CTE Scan on {name}{suffix}"))
+}
+
+pub(super) fn pair_tree(
+    pair: &PairJoin,
+    verbose: bool,
+    analyze: bool,
+    common: &[crate::rows::CommonRows],
+    definitions: &[Tree],
+) -> Result<Tree> {
     let stats = &pair.stats;
     let node = |label: String, rows: Option<u64>| {
         if !analyze {
@@ -48,17 +63,38 @@ pub(super) fn pair_tree(pair: &PairJoin, verbose: bool, analyze: bool) -> Result
             match &pair.source {
                 SourceInput::Scan(side) => side,
                 SourceInput::Query { plan, key } => {
-                    let fields = plan
+                    let mut fields = plan
                         .fields
                         .iter()
                         .map(|(_, _, name)| name.clone())
                         .collect::<Vec<_>>();
-                    if plan.lines.is_empty() {
+                    let read = if plan.count == 1 && !analyze {
+                        fields.push(format!("{}.*", plan.alias));
+                        let mut scan = if let Some(slot) = plan.cte_slot {
+                            let cte = common.get(slot).ok_or_else(sql_error::invalid_row)?;
+                            cte_scan(&ident(&cte.name)?, &plan.alias)
+                        } else {
+                            Tree::node(format!("Subquery Scan on {}", plan.alias))
+                        };
+                        if verbose {
+                            scan.detail(format!("Output: {}", fields.join(", ")));
+                        }
+                        if let Some(values) = &plan.constants {
+                            let mut result = Tree::node("Result");
+                            if verbose {
+                                result.detail(format!("Output: {}", values.join(", ")));
+                            }
+                            scan.child(result);
+                        }
+                        scan
+                    } else if !plan.lines.is_empty() {
+                        Tree(plan.lines.clone())
+                    } else {
                         return Err(sql_error::unsupported());
-                    }
+                    };
                     inputs.push(Input {
                         scans: Vec::new(),
-                        read: Some(Tree(plan.lines.clone())),
+                        read: Some(read),
                         range: String::new(),
                         key: fields[*key].clone(),
                         scan_fields: fields.clone(),
@@ -116,12 +152,18 @@ pub(super) fn pair_tree(pair: &PairJoin, verbose: bool, analyze: bool) -> Result
             .iter()
             .map(|&idx| column(idx))
             .collect::<Result<Vec<_>>>()?;
+        let derived = matches!(&pair.source, SourceInput::Query { plan, .. } if plan.count == 1);
+        if derived {
+            fields.extend(identity.iter().cloned());
+        }
         let mut scan_fields = fields.clone();
         if !side.required.contains(&side.key) {
             scan_fields.push(key.clone());
         }
-        fields.extend(identity.iter().cloned());
-        scan_fields.extend(identity);
+        if !derived {
+            fields.extend(identity.iter().cloned());
+            scan_fields.extend(identity);
+        }
         inputs.push(Input {
             read: None,
             scans,
@@ -247,6 +289,40 @@ pub(super) fn pair_tree(pair: &PairJoin, verbose: bool, analyze: bool) -> Result
             join.child(scan);
         }
     }
+    for (cte, tree) in common.iter().zip(definitions) {
+        root.subplan(&format!("CTE {}", ident(&cte.name)?), tree);
+    }
+    let mut correlated = Vec::new();
+    for (idx, probe) in pair.probes().enumerate() {
+        let mut read = cte_scan(&probe.name, &probe.alias);
+        if verbose {
+            read.detail(format!("Output: {}", probe.output));
+        }
+        if !probe.condition.is_empty() {
+            read.detail(format!("Filter: {}", probe.condition));
+        }
+        if probe.limit.is_some() {
+            let mut limit = Tree::node("Limit");
+            if verbose {
+                if probe.column_output {
+                    limit.detail(format!("Output: {}", probe.output));
+                } else {
+                    limit.detail(format!("Output: ({})", probe.output));
+                }
+            }
+            limit.child(read);
+            read = limit;
+        }
+        let id = idx + 1;
+        if probe.correlated {
+            correlated.push((id, read));
+        } else {
+            root.subplan(&format!("InitPlan expr_{id}"), &read);
+        }
+    }
     root.child(join);
+    for (id, read) in correlated {
+        root.subplan(&format!("SubPlan expr_{id}"), &read);
+    }
     Ok(root)
 }

@@ -1,0 +1,23 @@
+QUERY PLAN
+Merge on pg_temp.stock
+  CTE items
+    ->  Result
+          Output: 7, 'apple'::text
+  InitPlan expr_2
+    ->  CTE Scan on items items_2
+          Output: (items_2.*)::text
+  ->  Hash Right Join
+        Output: stock.ctid, items.n, items.descr, items.*
+        Hash Cond: (stock.id = items.n)
+        ->  Seq Scan on pg_temp.stock
+              Output: stock.ctid, stock.id
+        ->  Hash
+              Output: items.n, items.descr, items.*
+              ->  CTE Scan on items
+                    Output: items.n, items.descr, items.*
+  SubPlan expr_1
+    ->  Limit
+          Output: items_1.descr
+          ->  CTE Scan on items items_1
+                Output: items_1.descr
+                Filter: (items_1.n = stock.id)

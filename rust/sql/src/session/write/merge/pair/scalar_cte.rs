@@ -24,6 +24,7 @@ pub(in crate::session) struct Probe {
     pub condition: String,
     pub correlated: bool,
     pub limit: Option<usize>,
+    pub column_output: bool,
     predicates: Vec<Program>,
     value: Program,
 }
@@ -182,6 +183,7 @@ impl Probe {
             condition,
             correlated,
             limit,
+            column_output: matches!(item.expression, Expr::Column(_)),
             predicates,
             value,
         })

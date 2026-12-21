@@ -510,6 +510,15 @@ impl<'s> Resolver<'s, '_> {
         sql.expr(expr)
     }
 
+    /// A standalone Result has resolved unknown string literals to text.
+    pub fn result_term(self, query: &Query<'_>, expr: &Expr) -> Result<String> {
+        let mut term = self.plan_term(None, query, expr, true)?;
+        if matches!(expr, Expr::Literal(l) if l.form == LiteralForm::Text) {
+            term.push_str("::text");
+        }
+        Ok(term)
+    }
+
     /// Label an expression after a derived relation has been pulled into
     /// the parent plan. Preserve each output's scope while following Vars.
     pub fn expanded_plan_term(self, query: &Query<'_>, expr: &Expr, qualified: bool) -> Result<String> {
@@ -1894,6 +1903,14 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     format!("{}.*", self.write_range.unwrap()),
                 Function::WholeRow(..) if self.expand_rows => format!("ROW({})", self.args(operands)?),
                 Function::WholeRow(relation, levels) if result.record_fields().is_some() => {
+                    if self.columns.contains_key(&Oid::INVALID) && self.plan_aliases.is_some()
+                        && self.scope(*levels)?.relations.get(relation.0)
+                            .and_then(|r| r.named_table()).is_some_and(|t| t.id == Oid::INVALID)
+                    {
+                        if let Some(alias) = self.alias(*levels, relation.0)? {
+                            return Ok(format!("{alias}.*"));
+                        }
+                    }
                     format!("{}.*::record", self.visible_alias(*levels, relation.0)?)
                 }
                 Function::WholeRow(relation, levels) => {

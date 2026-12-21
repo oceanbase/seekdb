@@ -620,7 +620,7 @@ fn triggered(
 }
 
 pub(in crate::session) fn analyzed_merge(pair: &PairJoin) -> Result<QueryRows> {
-    Ok(pair_tree(pair, false, true)?.rows())
+    Ok(pair_tree(pair, false, true, &[], &[])?.rows())
 }
 
 pub(super) fn describe(
@@ -646,7 +646,25 @@ pub(super) fn describe(
     let mut ranges = Vec::new();
     let common = crate::session::write::cte::walk_definitions(
         access, query, types, Default::default(), &[], |scope, part| {
-            if part.node.as_query().is_some() { return Err(sql_error::unsupported()); }
+            if part.node.as_query().is_some() {
+                let resolver = scope.resolver()?;
+                let analyzed = crate::select::analyze_select(
+                    resolver, b"", part, crate::select::SelectPurpose::Execute(types), || Ok(scope),
+                )?;
+                let q = &analyzed.query;
+                let output = q.projection.iter()
+                    .map(|item| resolver.result_term(q, &item.expression))
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                let compiled = analyzed.plan(resolver)?;
+                let mut input = compiled.root();
+                use executor::plan::PhysicalNode;
+                while let PhysicalNode::Projection { input: child, .. } = input { input = child; }
+                if !matches!(input, PhysicalNode::OneRow) { return Err(sql_error::unsupported()); }
+                let mut tree = Tree::node("Result");
+                if verbose { tree.detail(format!("Output: {}", output.join(", "))); }
+                definitions.push(tree);
+                return Ok((compiled.columns().to_vec(), Vec::new()));
+            }
             let plan = compile(scope, part, &ranges)?;
             let tree = render_write(scope, part, types, verbose, &plan, true, &[])?;
             if let ModifyTarget::Table(id) = &plan.target.table {
@@ -705,7 +723,7 @@ fn render_write(
         }
     }
     if let Some(pair) = &plan.pair {
-        return pair_tree(pair, verbose, false);
+        return pair_tree(pair, verbose, false, access.common, definitions);
     }
     let mut label = relation(&table, verbose);
     if let Some(alias) = query.node.insert_target_alias().filter(|_| plan.conflict_terms().is_some()) {

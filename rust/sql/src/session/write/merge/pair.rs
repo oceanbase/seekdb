@@ -209,7 +209,7 @@ impl Arm {
             query::Source::Join { conditions, .. } => conditions.as_slice(),
             _ => &[],
         });
-        let (left, right) = joins.chain(&q.filter).find_map(|p| {
+        let (left, right, equality) = joins.chain(&q.filter).find_map(|p| {
             let Predicate::Compare {
                 left: Expr::Column(ColumnRef::Column(a)),
                 right: Expr::Column(ColumnRef::Column(b)),
@@ -229,7 +229,11 @@ impl Arm {
             {
                 return None;
             }
-            Some(if a.relation.0 == t { (a, b) } else { (b, a) })
+            Some(if a.relation.0 == t {
+                (a, b, p)
+            } else {
+                (b, a, p)
+            })
         })?;
         let slot = |r: &Relation, v: &query::Var| {
             let id = v.catalog_id()?.0;
@@ -377,6 +381,11 @@ impl Arm {
         let guards = q
             .filter
             .iter()
+            // The pair operator already tested this equality. Do not
+            // require the key above the join for a redundant guard.
+            .filter(|p| {
+                !joined.as_ref().is_some_and(|j| j.count == 1) || !std::ptr::eq(*p, equality)
+            })
             .map(|p| compile(Expr::Predicate(Box::new(p.clone()))))
             .collect::<Option<_>>()?;
         let fields = q
@@ -451,6 +460,10 @@ pub(in crate::session) struct PairJoin {
 }
 
 impl PairJoin {
+    pub(in crate::session) fn probes(&self) -> impl Iterator<Item = &scalar_cte::Probe> {
+        self.branches.iter().flat_map(|branch| &branch.probes)
+    }
+
     // The read binder already authorized both relations. Only single-input,
     // immutable ON terms can move below this inner join.
     pub(in crate::session::write) fn read_only(

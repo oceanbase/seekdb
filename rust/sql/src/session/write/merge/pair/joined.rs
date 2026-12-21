@@ -20,7 +20,7 @@ use std::num::NonZeroUsize;
 
 pub(in crate::session) struct Joined {
     read: ReadPlan,
-    pub(super) count: usize,
+    pub count: usize,
     pub(super) selective: bool,
     pub fields: Vec<(usize, query::ColumnIdentity, String)>,
     pub lines: Vec<String>,
@@ -100,7 +100,7 @@ impl Joined {
                                 {
                                     return None;
                                 }
-                                resolver.plan_term(None, child, &t.expression, true).ok()
+                                resolver.result_term(child, &t.expression).ok()
                             })
                             .collect::<Option<Vec<_>>>()?,
                     );
