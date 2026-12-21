@@ -27,6 +27,10 @@ pub(in super::super) struct Labels {
 
 enum Tree {
     Scan(Range),
+    Ordered {
+        range: Range,
+        targets: Vec<String>,
+    },
     Append {
         input: Box<Tree>,
         filters: Vec<String>,
@@ -91,6 +95,19 @@ impl Labels {
             ));
             node = project(input);
         }
+        if let Node::Aggregate {
+            input,
+            keys,
+            hashed: false,
+            ..
+        } = node
+        {
+            if !keys.is_empty() || !lines.is_empty() {
+                return None;
+            }
+            lines.push("Aggregate".into());
+            node = project(input);
+        }
         let mut filters = self.filters;
         let rows = self.root.render(access, node, &mut filters)?;
         if !filters.is_empty() {
@@ -132,6 +149,20 @@ impl Tree {
                     if !query.filter.is_empty() || query.grouping.is_some() || query.limit.is_some()
                     {
                         return None;
+                    }
+                    if !query.order.is_empty() {
+                        let [entry] = query.relations.as_slice() else {
+                            return None;
+                        };
+                        let targets = query
+                            .projection
+                            .iter()
+                            .map(|p| resolver.plan_term(None, query, &p.expression, true).ok())
+                            .collect::<Option<_>>()?;
+                        return Some(Self::Ordered {
+                            range: Range::new(entry)?,
+                            targets,
+                        });
                     }
                     return Self::capture(resolver, query, query.sources.root_id()?);
                 }
@@ -246,6 +277,25 @@ impl Tree {
         }
         match (self, n) {
             (
+                Self::Ordered { range, targets },
+                Node::Sort {
+                    keys,
+                    input,
+                    presorted: 0,
+                    ..
+                },
+            ) => {
+                let order = ordered::Labels::keys(&targets, keys)?;
+                Some(vec![
+                    "Sort".into(),
+                    format!("  Sort Key: {order}"),
+                    format!("  ->  {}", range.path(access, project(input), false)?),
+                ])
+            }
+            (Self::Ordered { range, .. }, node) => {
+                Some(vec![range.path(access, project(node), false)?])
+            }
+            (
                 Self::Scan(range),
                 Node::Scan {
                     table,
@@ -341,6 +391,31 @@ impl Tree {
                             format!("Hash{suffix} Join"),
                             format!("  Hash Cond: ({} = {})", terms[0], terms[1]),
                         ]
+                    }
+                    JoinMethod::Merge { keys }
+                        if !keys.is_empty()
+                            && matches!(outer.as_ref(), Node::Sort { .. })
+                            && matches!(inner, Inner::Query(_))
+                            && keys.len() <= on.len() =>
+                    {
+                        let mut lines = vec![
+                            format!("Merge{suffix} Join"),
+                            format!("  Merge Cond: {}", conjunction(&on[..keys.len()])),
+                        ];
+                        if keys.len() < on.len() {
+                            lines
+                                .push(format!("  Join Filter: {}", conjunction(&on[keys.len()..])));
+                        }
+                        if let Inner::Query(plan) = inner {
+                            if matches!(project(&plan.root), Node::Scan { .. }) {
+                                // The merge executor retains rows for mark/restore
+                                // when its input has no sort buffer of its own.
+                                let mut materialized = vec!["Materialize".into()];
+                                child(&mut materialized, rhs);
+                                rhs = materialized;
+                            }
+                        }
+                        lines
                     }
                     JoinMethod::NestedLoop { probe: None } => {
                         let mut lines = vec![if suffix.is_empty() {

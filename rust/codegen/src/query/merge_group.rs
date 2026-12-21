@@ -49,7 +49,7 @@ fn sort<T, I>(
     }
 }
 
-fn scan<I>(path: super::OrderedIndex<I>) -> ScanAccess<I> {
+pub(super) fn scan<I>(path: super::OrderedIndex<I>) -> ScanAccess<I> {
     ScanAccess::Secondary {
         index: path.storage,
         key: IndexSearch::Tuple(TupleSearch {

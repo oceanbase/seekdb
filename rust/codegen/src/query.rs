@@ -36,6 +36,7 @@ mod parallel;
 mod partition;
 mod grouping;
 mod merge_group;
+mod sorted_inputs;
 
 use query::{RelationRef, FulltextMatch, RelationIndex};
 use catalog_types::{FulltextIndex, name_matches};
@@ -557,6 +558,7 @@ fn join_tree<C: PlanCatalog>(
         let small = right_rows.is_some_and(|n| n <= 16.0);
         let empty = preserve_left && left_nulls.is_none() && !lateral
             && matches!(conditions.as_slice(), [query::Predicate::Truth(query::Expr::Boolean(false))]);
+        let order_column = sorted_inputs::order_column(&right);
         let mut subtree = None;
         let mut inner = if matches!(right, LogicalPlan::Join { .. }) {
             let mut columns = Vec::new();
@@ -783,6 +785,16 @@ fn join_tree<C: PlanCatalog>(
             method = reduce::preserving_merge(&conditions, width, &mut lowering);
         }
         let width = slots[..prefix].iter().map(Vec::len).sum();
+        if methods.merge && !lateral && probes.is_empty() && method.is_none() && !first_row
+            && parents.is_empty() && left_nulls.is_none() && !anti
+        {
+            method = sorted_inputs::common(&root, &inner.source, &conditions, width, &mut lowering);
+            if method.is_some() && catalog.index_scans_enabled() {
+                if let Some(expr) = &order_column {
+                    sorted_inputs::order_scan(catalog, &mut inner.source, expr)?;
+                }
+            }
+        }
         if joined_input && methods.hash && !first_row && !lateral && probes.is_empty()
             && left_nulls.is_none() && method.is_none() && parents.is_empty()
         {
