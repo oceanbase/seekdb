@@ -700,9 +700,9 @@ impl Terms {
                     right.alias.push_str("_1")
                 }
                 match q.filter.as_slice() {
-                    [Predicate::Exists { negated:true,.. }, Predicate::Compare{..}]
-                    | [Predicate::Compare{..}, Predicate::Exists { negated:true,.. }] =>
-                        exists::Labels::capture(resolver,q,child,true).map(Self::Exists),
+                    [Predicate::Exists { negated,.. }, Predicate::Compare{..}]
+                    | [Predicate::Compare{..}, Predicate::Exists { negated,.. }] =>
+                        exists::Labels::capture(resolver,q,child,*negated).map(Self::Exists),
                     [Predicate::Exists { negated, .. }] => {
                         if !negated {
                             if let Some(probe) = membership::OnProbe::capture(resolver, Some(q), child, &child.filter) {

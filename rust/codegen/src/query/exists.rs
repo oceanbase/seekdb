@@ -348,3 +348,82 @@ pub(super) fn partition<C: PlanCatalog>(
     *root = Node::Append { children };
     Ok(())
 }
+
+/// A selective EXISTS probe can share one set of build keys across the
+/// scan workers. Keep the candidate side as the probe: emitting a build
+/// tuple from multiple workers would require global duplicate suppression.
+pub(super) fn parallel_semi<C: PlanCatalog>(
+    catalog: &C,
+    outer: &Node<C::Table, C::Index>,
+    slots: &[u64],
+    inner: &super::Input<C::Table, C::Index>,
+    filters: &[Predicate],
+    conditions: &[Predicate],
+    rows: f32,
+) -> Result<Option<(super::ParallelScan, scalar::InputSlot, scalar::InputSlot)>, C::Error> {
+    let (Node::Scan { table, .. }, executor::plan::Inner::Table(build)) = (outer, &inner.source)
+    else {
+        return Ok(None);
+    };
+    let [Predicate::Compare {
+        left,
+        right,
+        operator,
+        ..
+    }] = conditions
+    else {
+        return Ok(None);
+    };
+    if super::access::key_comparison(*operator)!=Some(Comparison::Eq) || filters.is_empty() ||
+        !filters.iter().all(|p|matches!(p,Predicate::Compare{left:Expr::Column(_),right:Expr::SignedInteger{..},operator,..}
+            if super::access::key_comparison(*operator).is_some() && p.is_immutable())){
+        return Ok(None);
+    }
+    let (a, b) = match (left, right) {
+        (
+            Expr::OuterColumn {
+                levels: 1,
+                value: ColumnRef::Column(a),
+            },
+            Expr::Column(ColumnRef::Column(b)),
+        )
+        | (
+            Expr::Column(ColumnRef::Column(b)),
+            Expr::OuterColumn {
+                levels: 1,
+                value: ColumnRef::Column(a),
+            },
+        ) => (a, b),
+        _ => return Ok(None),
+    };
+    if !a.column_type.sql_type.is_signed_integer() || !b.column_type.sql_type.is_signed_integer() {
+        return Ok(None);
+    }
+    let (Some(x), Some(y)) = (a.catalog_id(), b.catalog_id()) else {
+        return Ok(None);
+    };
+    let (Some(probe), Some(key)) = (
+        slots.iter().position(|id| *id == x.0),
+        inner.slots.iter().position(|id| *id == y.0),
+    ) else {
+        return Ok(None);
+    };
+    // Grow fanout by one at each threefold increase in heap pages.
+    // The catalog also applies the session worker limit and scan costs.
+    let pages = (rows * (28 + 4 * slots.len()) as f32 / 8192.).ceil() as usize;
+    let fanout = 1 + pages.max(1).ilog(3) as usize;
+    let Some(scan) = catalog.parallel_scan(table, false, false, fanout)? else {
+        return Ok(None);
+    };
+    if catalog
+        .parallel_scan(build, false, false, fanout)?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    Ok(Some((
+        scan,
+        scalar::InputSlot(probe),
+        scalar::InputSlot(key),
+    )))
+}

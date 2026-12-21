@@ -20,7 +20,7 @@ pub(in crate::session::explain) struct Labels {
     outer: Range,
     inner: Range,
     hash: String,
-    right_anti: Option<(String, String, String)>,
+    restricted: Option<(String, String, String)>,
     local: String,
     negated: bool,
 }
@@ -77,7 +77,7 @@ impl Labels {
             outer,
             inner,
             hash: format!("({key} = {rhs})"),
-            right_anti: q
+            restricted: q
                 .filter
                 .iter()
                 .find(|p| matches!(p, Predicate::Compare { .. }))
@@ -93,6 +93,50 @@ impl Labels {
     }
 
     pub(super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        if let Node::Gather {
+            input,
+            splits,
+            keys,
+            ..
+        } = node
+        {
+            let Node::Join {
+                outer,
+                inner: Inner::Table(build),
+                method: plan::JoinMethod::Hash { .. },
+                condition,
+            } = input.as_ref()
+            else {
+                return None;
+            };
+            if !keys.is_empty() || condition.output != plan::JoinOutput::Semi {
+                return None;
+            }
+            let Node::Projection { input, .. } = outer.as_ref() else {
+                return None;
+            };
+            let Node::Filter { input, .. } = input.as_ref() else {
+                return None;
+            };
+            let table = super::base(input)?;
+            let (_, _, filter) = self.restricted?;
+            return Some(vec![
+                "Gather".into(),
+                format!("  Workers Planned: {}", splits.len() + 1),
+                "  ->  Parallel Hash Semi Join".into(),
+                format!("        Hash Cond: {}", self.hash),
+                format!(
+                    "        ->  Parallel {}",
+                    self.outer.scan(access, table, false)?
+                ),
+                format!("              Filter: {filter}"),
+                "        ->  Parallel Hash".into(),
+                format!(
+                    "              ->  Parallel {}",
+                    self.inner.scan(access, build, false)?
+                ),
+            ]);
+        }
         if let Node::Join {
             outer,
             inner: Inner::Query(candidates),
@@ -100,7 +144,7 @@ impl Labels {
             ..
         } = node
         {
-            let (join, key, filter) = self.right_anti?;
+            let (join, key, filter) = self.restricted?;
             let Node::Sort { input, .. } = &candidates.root else {
                 return None;
             };

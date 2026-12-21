@@ -1626,6 +1626,13 @@ fn generate_input<'sql, C: PlanCatalog>(
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
         LogicalPlan::SubqueryFilter { outer, inner, predicates, test, negated } => {
+            let semi_rows=match outer.as_ref() {
+                LogicalPlan::Scan{table,lock:None,..} if !negated && catalog.join_methods().hash
+                    && matches!(test.as_ref(),optimizer::SubqueryTest::Exists{negated:false})
+                    && !spec.filter.is_empty() && !first_row =>
+                    catalog.estimated_rows(table)?,
+                _=>None,
+            };
             let values = if !negated && predicates.is_empty() {
                 values_join::estimate(catalog, &outer, &inner, &test)?
             } else { None };
@@ -1673,6 +1680,24 @@ fn generate_input<'sql, C: PlanCatalog>(
                         c.not_null_for_read && v.catalog_id().is_some_and(|id| id.0 == c.id)
                     })
                 });
+            }
+            if let Some(rows)=semi_rows.filter(|_|allow_semi) {
+                if let Some((scan,probe,key))=exists::parallel_semi(catalog,&outer,&slots[0],&inner,&spec.filter,&predicates,rows)? {
+                    use executor::plan::{Projection,JoinMethod,JoinOutput,InnerReuse,JoinCondition};
+                    let predicates=spec.filter.drain(..).map(|p|lowering.predicate(&p)).collect::<Result<_,_>>()?;
+                    let filtered=PhysicalNode::Filter{input:Box::new(outer),predicates};
+                    let probe_input=PhysicalNode::Projection{input:Box::new(filtered),expressions:Projection::Prefix(slots[0].len())};
+                    let join=PhysicalNode::Join{
+                        outer:Box::new(probe_input),inner:inner.source,
+                        method:JoinMethod::Hash{outer:vec![probe],inner:key},
+                        condition:JoinCondition{reuse:InnerReuse::Scan,on_probes:Vec::new(),lateral:false,parent_width:0,
+                            predicates:Vec::new(),output:JoinOutput::Semi,left_nulls:None},
+                    };
+                    let root=PhysicalNode::Gather{input:Box::new(join),splits:scan.splits,leader_end:scan.leader_end,keys:Vec::new()};
+                    let mut plan=lower::project_query(spec,lowering,root,limit)?;
+                    plan.parameter_types.extend(parameters);
+                    return Ok((plan,ColumnOrigins::Relations(origins)));
+                }
             }
             if allow_semi && matches!(inner.source, Inner::Table(_)) && matches!(outer, PhysicalNode::Scan { .. }) {
                 if let Some(keys) = correlated_semi::Keys::filter(&test, &predicates) {

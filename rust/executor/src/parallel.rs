@@ -57,24 +57,94 @@ fn precedes(left: &Row, right: &Row, keys: &[SortKey]) -> Result<bool, Error> {
     Ok(false)
 }
 
+type KeySet = (usize, Vec<std::collections::HashSet<i64>>);
+
 fn partial<T, I, E: From<Error> + From<MemoryLimit> + From<ReadInterruption>>(
-    node: &Node<T, I>, source: &mut dyn FnMut() -> Result<Option<Row>, E>,
-    params: &[ScalarValue], eval: EvalContext<'_>, memory: &MemoryBudget,
-    control: ExecContext<'_>, run: &mut Run<'_, E>,
+    node: &Node<T, I>,
+    source: &mut dyn FnMut() -> Result<Option<Row>, E>,
+    params: &[ScalarValue],
+    eval: EvalContext<'_>,
+    memory: &MemoryBudget,
+    control: ExecContext<'_>,
+    semi: Option<&KeySet>,
+    run: &mut Run<'_, E>,
 ) -> Result<(), E> {
+    // Probe only rows that survived the worker's scan qualifications.
+    if let Some((slot, set)) = semi {
+        return partial(node, source, params, eval, memory, control, None, &mut |child| {
+            run(&mut |limit| loop {
+                control.check()?;
+                let Some(rows) = child(limit)? else { return Ok(None) };
+                let mut matches = Vec::new();
+                for row in rows {
+                    let value = row
+                        .get(*slot)
+                        .ok_or(Error::MissingInput)?
+                        .as_i64()
+                        .map_err(Error::from)?;
+                    if value.is_some_and(|n| set[shard(n)].contains(&n)) {
+                        matches.push(row);
+                    }
+                }
+                if !matches.is_empty() {
+                    return Ok(Some(matches));
+                }
+            })
+        });
+    }
     if matches!(node, Node::Scan { .. } | Node::Append { .. }) {
         return send_rows(Scan(source), run);
     }
     let input = node.unary_input().ok_or(Error::MissingInput)?;
-    unary(node, params, eval, memory, control, || Ok(control.check()?), |child| {
-        partial(input, source, params, eval, memory, control, child)
-    }, run)
+    unary(
+        node,
+        params,
+        eval,
+        memory,
+        control,
+        || Ok(control.check()?),
+        |child| partial(input, source, params, eval, memory, control, None, child),
+        run,
+    )
 }
 
 pub(super) fn gather<R: StatementReader>(
-    input: &Node<R::Table, R::Index>, splits: &[i64], leader_end: Option<i64>, keys: &[SortKey],
-    params: &[ScalarValue], reader: &R, control: ExecContext<'_>, run: &mut Run<'_, R::Error>,
+    input: &Node<R::Table, R::Index>,
+    splits: &[i64],
+    leader_end: Option<i64>,
+    keys: &[SortKey],
+    params: &[ScalarValue],
+    reader: &R,
+    control: ExecContext<'_>,
+    memory: &MemoryBudget,
+    run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
+    let mut budget = memory.reserve();
+    let (input, semi) = match input {
+        Node::Join {
+            outer,
+            inner: crate::plan::Inner::Table(table),
+            method:
+                crate::plan::JoinMethod::Hash {
+                    outer: probe,
+                    inner: key,
+                },
+            condition,
+        } if condition.output == crate::plan::JoinOutput::Semi
+            && condition.predicates.is_empty()
+            && !condition.lateral
+            && condition.on_probes.is_empty()
+            && keys.is_empty() =>
+        {
+            let [slot] = probe.as_slice() else {
+                return Err(Error::InvalidProgram.into());
+            };
+            let set = build_keys(reader, table, key.0, splits, leader_end, control)?;
+            budget.grow(set.iter().map(|s| s.capacity() * 16).sum())?;
+            (outer.as_ref(), Some((slot.0, set)))
+        }
+        _ => (input, None),
+    };
     let mut scan = input;
     while let Some(child) = scan.unary_input() { scan = child; }
     let slots = input.scan_slots().ok_or(Error::MissingInput)?;
@@ -124,6 +194,7 @@ pub(super) fn gather<R: StatementReader>(
     let stop = AtomicBool::new(false);
     // Each participant visits its slice of every branch using the
     // statement's pinned snapshots. Keep at most one heap cursor open.
+    let semi = semi.as_ref();
     let open = |range: std::ops::RangeInclusive<i64>| {
         let mut arms = branches.iter();
         let stop = &stop;
@@ -169,7 +240,7 @@ pub(super) fn gather<R: StatementReader>(
                         );
                         memory.sort_target = control.sort_target;
                         let mut source = open(range)?;
-                        partial(input, &mut source, params, eval, &memory, control, &mut |pull| {
+                        partial(input, &mut source, params, eval, &memory, control, semi, &mut |pull| {
                             while let Some(batch) = pull(NonZeroUsize::new(64).unwrap())? {
                                 if send.send(Ok(Some(batch))).is_err() { break; }
                             }
@@ -206,7 +277,7 @@ pub(super) fn gather<R: StatementReader>(
                     control.spill_limit().map(|n| n / (count as u64 + 1)),
                 );
                 memory.sort_target = control.sort_target;
-                partial(input, &mut source, params, eval, &memory, control, &mut |local| {
+                partial(input, &mut source, params, eval, &memory, control, semi, &mut |local| {
                     let mut done = false;
                     run(&mut |max| {
                         if !done {
@@ -228,4 +299,87 @@ pub(super) fn gather<R: StatementReader>(
         stop.store(true, Ordering::Release);
         result
     })
+}
+
+const SHARDS: usize = 32;
+fn shard(key: i64) -> usize {
+    let folded = (key as u64) ^ ((key as u64) >> 32);
+    sql_types::postgres::hash_int4(folded as i32) as usize % SHARDS
+}
+
+/// Build against the pinned statement snapshot. The join barrier ends the
+/// mutable phase before probe workers see the immutable key shards.
+fn build_keys<R: StatementReader>(
+    reader: &R,
+    table: &R::Table,
+    slot: usize,
+    splits: &[i64],
+    leader_end: Option<i64>,
+    control: ExecContext<'_>,
+) -> Result<Vec<std::collections::HashSet<i64>>, R::Error> {
+    use std::sync::{atomic::AtomicUsize, Mutex};
+    let storage = reader.prepare_selected(table, &[slot])?;
+    let snapshot = reader.snapshot(&storage, None)?;
+    let layout = R::layout(&storage);
+    let shards = (0..SHARDS)
+        .map(|_| Mutex::new(std::collections::HashSet::new()))
+        .collect::<Vec<_>>();
+    let bytes = AtomicUsize::new(0);
+    let build = |range| -> Result<(), R::Error> {
+        let mut cursor = snapshot.open(range)?;
+        while let Some(row) = cursor.advance()? {
+            control.check()?;
+            let values = row.into_row_values(layout).map_err(Error::from)?;
+            let Some(n) = values
+                .get(slot)
+                .ok_or(Error::MissingInput)?
+                .as_i64()
+                .map_err(Error::from)?
+            else {
+                continue;
+            };
+            let mut part = shards[shard(n)].lock().map_err(|_| Error::InvalidProgram)?;
+            if part.contains(&n) {
+                continue;
+            }
+            let before = part.capacity();
+            part.try_reserve(1).map_err(|_| MemoryLimit)?;
+            let extra = (part.capacity() - before) * 16;
+            if bytes.fetch_add(extra, Ordering::Relaxed) + extra > control.memory_budget_bytes() {
+                return Err(MemoryLimit.into());
+            }
+            part.insert(n);
+        }
+        Ok(())
+    };
+    std::thread::scope(|scope| -> Result<(), R::Error> {
+        let mut workers = Vec::new();
+        let build = &build;
+        let mut start = leader_end.map_or(i64::MIN, |end| end.saturating_add(1));
+        for &end in splits.iter().chain(std::iter::once(&i64::MAX)) {
+            if end < start {
+                return Err(Error::InvalidProgram.into());
+            }
+            let range = start..=end;
+            workers.push(
+                std::thread::Builder::new()
+                    .name("sql-parallel-hash".into())
+                    .stack_size(4 << 20)
+                    .spawn_scoped(scope, move || build(range))
+                    .map_err(|_| R::worker_unavailable())?,
+            );
+            start = end.saturating_add(1);
+        }
+        if let Some(end) = leader_end {
+            build(i64::MIN..=end)?;
+        }
+        for worker in workers {
+            worker.join().map_err(|_| R::worker_unavailable())??;
+        }
+        Ok(())
+    })?;
+    shards
+        .into_iter()
+        .map(|s| s.into_inner().map_err(|_| Error::InvalidProgram.into()))
+        .collect()
 }
