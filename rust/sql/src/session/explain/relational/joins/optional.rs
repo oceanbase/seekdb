@@ -30,7 +30,7 @@ pub(in super::super) struct Labels {
     b_filter: String,
 }
 
-fn split<'a>(
+pub(super) fn split<'a>(
     q: &'a Query<'_>,
     id: SourceId,
     expected: JoinKind,

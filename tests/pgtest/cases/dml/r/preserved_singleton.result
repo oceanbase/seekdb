@@ -1,0 +1,25 @@
+QUERY PLAN
+Nested Loop Left Join
+  ->  Result
+  ->  Nested Loop
+        ->  Seq Scan on left_keys d
+        ->  Materialize
+              ->  Nested Loop Left Join
+                    Join Filter: NULL::boolean
+                    Filter: (((8) IS NULL) OR (b.j <> b.k))
+                    ->  Nested Loop Left Join
+                          Join Filter: (a.i IS NOT NULL)
+                          ->  Seq Scan on left_keys a
+                                Filter: (1 < i)
+                          ->  Seq Scan on right_keys b
+                    ->  Result
+                          One-Time Filter: false
+i	j	k	x	i	y
+2	1	1	NULL	1	1
+2	1	1	NULL	2	1
+2	1	1	NULL	NULL	1
+2	2	1	NULL	1	1
+2	2	1	NULL	2	1
+2	2	1	NULL	NULL	1
+i	j	k	x	i	y
+NULL	NULL	NULL	NULL	NULL	3

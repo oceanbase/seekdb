@@ -713,7 +713,10 @@ fn join_tree<C: PlanCatalog>(
         let rescan = estimates.extend(right_rows, &conditions);
         let small = right_rows.is_some_and(|n| n <= 16.0);
         let empty = preserve_left && left_nulls.is_none() && on_probes.is_empty()
-            && matches!(conditions.as_slice(), [query::Predicate::Truth(query::Expr::Boolean(false))]);
+            && matches!(conditions.as_slice(), [query::Predicate::Truth(e)] if e.is_null_literal()
+                || matches!(e, query::Expr::Boolean(false))
+                || matches!(e, query::Expr::Call { function: query::Function::Cast, operands, .. }
+                    if matches!(operands.as_ref(), [query::Expr::Null])));
         let order_column = sorted_inputs::order_column(&right);
         let mut subtree = None;
         let mut inner = if matches!(right, LogicalPlan::Join { .. }) {
@@ -2262,8 +2265,12 @@ fn generate_input<'sql, C: PlanCatalog>(
             let disjunction = if target.is_none() && parents.is_empty() && direct.is_none() {
                 or_join::Path::choose(catalog, &node, &spec)?
             } else { None };
+            let preserved = if target.is_none() && parents.is_empty() && direct.is_none() && spec.filter.is_empty()
+                && catalog.join_methods().nested_loop { dimensions::preserved::request(&node) } else { None };
             let (root, slots, origins) = if let Some(path) = disjunction {
                 path.build(node, &mut spec, catalog, &mut parameters)?
+            } else if let Some(test) = preserved {
+                dimensions::preserved::build(node, test, catalog, &mut parameters)?
             } else if let Some(chain) = chain {
                 chain.build(node, &mut spec, catalog, &mut parameters)?
             } else if let Some(path) = dimensions {

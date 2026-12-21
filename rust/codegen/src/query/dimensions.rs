@@ -29,6 +29,7 @@ use sql_types::{RowLayout, SqlType};
 use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) mod optional;
+pub(super) mod preserved;
 
 pub(super) struct Path {
     key: Predicate,

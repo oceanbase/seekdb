@@ -267,6 +267,7 @@ pub(super) enum Terms {
     SingleRow(joins::single_row::Labels),
     Singleton(joins::singleton::Labels),
     SkippedInput(joins::singleton::Skipped),
+    PreservedInput(joins::preserved::Labels),
     Parameterized(joins::parameterized::Labels),
     AppendJoin(joins::append::Labels),
     ForwardAppend(joins::append::forward::Labels),
@@ -339,6 +340,9 @@ impl Terms {
             }
             if let Some(labels) = joins::full_constant::Labels::capture(resolver, q) {
                 return Some(Self::FullConstant(labels));
+            }
+            if let Some(labels) = joins::preserved::Labels::capture(resolver, q) {
+                return Some(Self::PreservedInput(labels));
             }
             if let Some(labels) = joins::singleton::Skipped::capture(q) {
                 return Some(Self::SkippedInput(labels));
@@ -893,6 +897,7 @@ impl Terms {
             Self::SingleRow(labels) => return labels.render(access, root),
             Self::Singleton(labels) => return labels.render(access, root),
             Self::SkippedInput(labels) => return labels.render(node),
+            Self::PreservedInput(labels) => return labels.render(access, node),
             Self::Parameterized(labels) => return labels.render(access, root),
             Self::AppendJoin(labels) => return labels.render(access, root),
             Self::ForwardAppend(labels) => return labels.render(access, root),

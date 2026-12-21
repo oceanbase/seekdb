@@ -37,6 +37,7 @@ pub(super) mod projected;
 pub(super) mod aliases;
 pub(super) mod nested;
 pub(super) mod optional;
+pub(super) mod preserved;
 pub(super) mod disjunction;
 pub(super) mod movable;
 pub(super) mod coalesced;
