@@ -308,7 +308,13 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
     {
         LogicalPlan::Window { input, final_outputs: final_outputs(&columns, &query.order, distinct), columns }
     } else {
-        LogicalPlan::Project { input, final_outputs: final_outputs(&columns, &query.order, distinct), columns }
+        // Ordinary DISTINCT compares every projected column. DISTINCT
+        // ON compares an ordering prefix, so non-key sets can expand
+        // after choosing the first ordered tuple of each group.
+        let after_selection = distinct && query.options.distinct_on > 0
+            && columns.iter().any(|p| p.expression.contains_set_returning_call());
+        let final_outputs = final_outputs(&columns, &query.order, distinct && !after_selection);
+        LogicalPlan::Project { input, final_outputs, columns }
     };
     if distinct {
         root = LogicalPlan::Distinct {

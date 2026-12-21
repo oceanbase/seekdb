@@ -1073,7 +1073,9 @@ fn join_tree<C: PlanCatalog>(
         let predicates = conditions.iter().map(|p| lowering.predicate(p)).collect::<Result<Vec<_>, _>>()?;
         if kind == query::JoinKind::Left && methods.hash && !lateral && !first_row && !grouped
             && method.is_none() && probes.is_empty() && parents.is_empty() && slots.len() == 2
-            && matches!(&inner.source, Inner::Query(p) if reduce::literal_projection(&p.root))
+            && matches!(&inner.source, Inner::Query(p) if reduce::literal_projection(&p.root)
+                || matches!(&p.root, PhysicalNode::ProjectSet { input, .. }
+                    if matches!(**input, PhysicalNode::Distinct { .. })))
         {
             if let Some((probe, key)) = reduce::subtree_key(&conditions, slots[0].len(), &mut lowering) {
                 method = Some(JoinMethod::Hash { outer: vec![probe], inner: key });
@@ -2470,6 +2472,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 multiplicity::compact(catalog,&mut root,&slots,&mut spec)?;
                 reduce::discard_empty_join(&mut root);
             }
+            if target.is_none() && catalog.join_methods().merge && catalog.sort_enabled() {
+                merge_group::ordered_sets(&mut root, &slots, &mut spec);
+            }
             bind_lock(&mut spec, target, &origins, &slots)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let mut plan = lower::project_query(spec, lowering, root, limit)?;
@@ -2823,11 +2828,13 @@ fn scan<C: PlanCatalog>(
             let Expr::Column(ColumnRef::Column(var)) = expr else { return None };
             Some(var.catalog_id()?.0)
         };
-        let projected = if spec.projection.iter().any(|item| matches!(item.expression, Expr::Window(_)))
-            && spec.projection.iter().all(|item| matches!(item.expression, Expr::Window(_) | Expr::Column(_)))
-        {
-            // A window also needs the argument and partition columns that
-            // do not appear as ordinary output columns.
+        let window = spec.projection.iter().any(|item| matches!(item.expression, Expr::Window(_)))
+            && spec.projection.iter().all(|item| matches!(item.expression, Expr::Window(_) | Expr::Column(_)));
+        let deferred_set = spec.distinct_on > 0 && spec.final_outputs.iter().any(|&i|
+            spec.projection[i].expression.contains_set_returning_call());
+        let projected = if window || deferred_set {
+            // A window or deferred set needs its argument columns even
+            // when they do not appear as ordinary output columns.
             let mut required = std::collections::BTreeSet::new();
             for item in &spec.projection {
                 item.expression.read_columns(&mut required);

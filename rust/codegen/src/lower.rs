@@ -1306,7 +1306,7 @@ pub(super) fn project_with_probes<'sql, T, I>(
     // Expand all set targets together. A set that provides a sort key
     // forces the expansion below Sort; otherwise sort the input rows first.
     let expand = slots.iter().any(|expr| expr.contains_set());
-    let late_set = expand && query.input_order.len() < query.order.len()
+    let late_set = expand && (query.distinct_on > 0 || query.input_order.len() < query.order.len())
         && window_plans.is_empty() && slots.iter().enumerate().all(|(i, expr)| {
             !expr.contains_set() || query.final_outputs.contains(&i)
         });

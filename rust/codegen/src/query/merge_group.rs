@@ -170,3 +170,79 @@ pub(super) fn bind<C: PlanCatalog>(
     *order = terms;
     Ok(Some(JoinMethod::Merge { keys }))
 }
+
+/// A DISTINCT ON input keeps its key order while a ProjectSet repeats
+/// each key. Merge on that order if it also satisfies the final ORDER BY.
+pub(super) fn ordered_sets<T, I>(
+    root: &mut Node<T, I>,
+    slots: &[Vec<u64>],
+    spec: &mut super::ProjectionSpec<'_>,
+) -> Option<()> {
+    let [order] = spec.order.as_slice() else {
+        return None;
+    };
+    if order.descending
+        || order.nulls_first
+        || order.comparison != sql_types::query::SortComparison::Default
+        || spec.distinct
+        || !spec.group_keys.is_empty()
+        || !spec.group_sets.is_empty()
+        || !spec.input_order.is_empty()
+        || spec
+            .projection
+            .iter()
+            .any(|p| p.expression.contains_window() || p.expression.contains_aggregate())
+    {
+        return None;
+    }
+    let expr = match &order.expression {
+        Expr::OutputRef { index, .. } => &spec.projection.get(index.0)?.expression,
+        e => e,
+    };
+    let Expr::Column(ColumnRef::Column(key)) = expr else {
+        return None;
+    };
+    let Node::Join {
+        method,
+        condition,
+        inner: Inner::Query(plan),
+        ..
+    } = root
+    else {
+        return None;
+    };
+    let JoinMethod::Hash { outer, inner } = method else {
+        return None;
+    };
+    let [left] = outer.as_slice() else {
+        return None;
+    };
+    if condition.left_nulls.is_some()
+        || !matches!(
+            condition.output,
+            executor::plan::JoinOutput::PreserveLeft { .. }
+        )
+        || condition.lateral
+        || condition.predicates.len() != 1
+        || !condition.on_probes.is_empty()
+        || key.relation.0 != 0
+        || *slots.first()?.get(left.0)? != key.catalog_id()?.0
+    {
+        return None;
+    }
+    let Node::ProjectSet { input, targets } = &plan.root else {
+        return None;
+    };
+    let Node::Distinct { keys, .. } = &**input else {
+        return None;
+    };
+    let first = keys.first()?;
+    if first.descending || first.nulls_first || targets.get(inner.0)?.input_slot()? != first.slot {
+        return None;
+    }
+    *method = JoinMethod::Merge {
+        keys: vec![(*left, *inner)],
+    };
+    spec.input_order.push(0);
+    Some(())
+}
