@@ -62,6 +62,12 @@ impl View for Snapshot {
     fn version(&self) -> u64 {
         self.version()
     }
+    fn updated_since(&self, tablet: TabletId, key: &[u8], observed: u64) -> error::Result<bool> {
+        let read = self.tablets.pin_read(tablet, &self.view)?;
+        let row = read.get_many(&[key])?.pop().flatten();
+        Ok(matches!(row.map(|r| r.version),
+            Some(transaction::VisibleVersion::Committed { version }) if version > observed))
+    }
     fn cache_generation(&self, slot: u16) -> Option<u64> {
         self.cache_generation(slot)
     }

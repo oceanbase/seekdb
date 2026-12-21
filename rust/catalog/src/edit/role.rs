@@ -83,7 +83,7 @@ impl ClusterEdit<'_> {
         w.initial_members(&role, &admins, &members, &parents)
     }
 
-    pub fn rename_role(&self, actor: Oid, session: Oid, name: &str, dest: &str) -> Result<(), Error> {
+    pub fn role_to_rename(&self, actor: Oid, session: Oid, name: &str, dest: &str) -> Result<Oid, Error> {
         if dest.contains(['\n', '\r']) {
             return Err(Error::RoleNameNewline(dest.into()));
         }
@@ -106,6 +106,22 @@ impl ClusterEdit<'_> {
         }
         if !writer.read.superuser(actor)? || before.oid == SUPERUSER {
             return Err(Error::PermissionDenied("rename role"));
+        }
+        Ok(before.oid)
+    }
+
+    /// The settings writer lock stabilizes the current row and the destination name.
+    pub fn rename_role(&self, oid: Oid, observed: u64, dest: &str) -> Result<(), Error> {
+        let writer = self.shared();
+        let before = writer.read.get::<Role>(oid)?.ok_or(Error::TupleDeleted)?;
+        if self.snapshot.version() != observed {
+            let key = row_store::key(i64::from(oid));
+            if self.snapshot.updated_since(Role::DEF.tablet(GLOBAL), &key, observed)? {
+                return Err(Error::TupleUpdated);
+            }
+            if writer.read.lookup::<Role>(Oid(2676), dest.as_bytes())?.is_some() {
+                return Err(Error::RoleExists(dest.into()));
+            }
         }
         let after = Role { rolname: dest.into(), ..before.clone() };
         writer.change(Some(&before), Some(&after))

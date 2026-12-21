@@ -119,8 +119,15 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn rename_role(&self, session: catalog::Oid, name: &str, dest: &str) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute_cluster(|catalog| Ok(catalog.rename_role(self.actor, session, name, dest)?))
+        self.storage.with_savepoint(|| {
+            let selected = self.storage.view()?;
+            let oid = catalog::ClusterCatalog.edit(&self.storage, selected.as_ref())
+                .role_to_rename(self.actor, session, name, dest)?;
+            self.catalog.lock_settings(&self.storage)?;
+            let current = self.storage.view()?;
+            Ok(catalog::ClusterCatalog.edit(&self.storage, current.as_ref())
+                .rename_role(oid, selected.version(), dest)?)
+        })
     }
 
     pub fn alter_role(&self, name: &str, options: catalog::RoleOptions) -> error::Result<()> {

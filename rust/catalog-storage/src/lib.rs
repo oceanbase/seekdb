@@ -101,6 +101,8 @@ pub trait View: Sync {
     fn lock_activity(&self) -> error::Result<LockSnapshot>;
     fn sstable_bytes(&self, tablet: TabletId) -> error::Result<u64>;
     fn version(&self) -> u64;
+    /// Whether the visible row was committed after the supplied catalog snapshot.
+    fn updated_since(&self, tablet: TabletId, key: &[u8], observed: u64) -> error::Result<bool>;
     fn cache_generation(&self, slot: u16) -> Option<u64>;
     fn has_transaction_writes(&self) -> bool;
     fn physical_layout(&self, tablet: TabletId) -> error::Result<Option<Layout>>;

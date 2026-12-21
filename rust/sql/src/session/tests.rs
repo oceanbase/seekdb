@@ -1131,3 +1131,60 @@ fn drop_role_distinguishes_current_and_session_identity() {
         assert_eq!(error.message, message);
     }
 }
+
+fn concurrent_role_rename(finish: &str, reuse: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    for sql in ["CREATE ROLE old_name", "CREATE TABLE payload(i int)", "ALTER TABLE payload OWNER TO old_name"] {
+        query(&mut holder, sql).unwrap();
+    }
+    let source = "SELECT oid FROM pg_roles WHERE rolname='old_name'";
+    let original = query(&mut holder, source).unwrap();
+    query(&mut holder, "BEGIN").unwrap();
+    query(&mut holder, "ALTER ROLE old_name RENAME TO held").unwrap();
+    let job = std::thread::spawn(move || {
+        query(&mut waiter, "SET lock_timeout='10s'").unwrap();
+        query(&mut waiter, "ALTER USER old_name RENAME TO wanted")
+    });
+    assert!(wait_for_conflict(&instance, &job));
+    let replacement = reuse.then(|| {
+        query(&mut holder, "CREATE ROLE old_name").unwrap();
+        let oid = query(&mut holder, source).unwrap();
+        assert_ne!(oid, original);
+        oid
+    });
+    query(&mut holder, finish).unwrap();
+    let result = job.join().unwrap();
+    if finish == "ROLLBACK" {
+        result.unwrap();
+        assert_eq!(query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='wanted'").unwrap(), original);
+    } else {
+        let diag = crate::into_diagnostic(result.unwrap_err()).unwrap();
+        assert_eq!(diag.state, sql_error::SqlState::INTERNAL_ERROR);
+        assert_eq!(diag.message, "tuple concurrently updated");
+        assert_eq!(query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='held'").unwrap(), original);
+        assert!(query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='wanted'").unwrap().is_empty());
+    }
+    assert_eq!(query(&mut holder, source).unwrap(), replacement.unwrap_or_default());
+    assert_eq!(query(&mut holder, "SELECT relowner FROM pg_class WHERE relname='payload'").unwrap(), original);
+    assert_eq!(query(&mut holder, "SELECT refobjid FROM pg_shdepend WHERE objid='payload'::regclass
+        AND classid=1259 AND refclassid=1260 AND deptype='o'").unwrap(), original);
+}
+
+#[test]
+fn waiting_role_rename_reports_committed_update() {
+    concurrent_role_rename("COMMIT", false);
+}
+
+#[test]
+fn waiting_role_rename_succeeds_after_rollback() {
+    concurrent_role_rename("ROLLBACK", false);
+}
+
+#[test]
+fn waiting_role_rename_leaves_same_name_replacement_alone() {
+    concurrent_role_rename("COMMIT", true);
+}

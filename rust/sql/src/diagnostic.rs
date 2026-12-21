@@ -279,6 +279,7 @@ pub fn into_diagnostic(error: error::Error) -> Result<Diagnostic, io::Error> {
             Catalog::CastOwnership(..) => Some(SqlState::INSUFFICIENT_PRIVILEGE),
             Catalog::SystemCast(_) => Some(SqlState::DEPENDENT_OBJECTS_STILL_EXIST),
             Catalog::InvalidCast(_) | Catalog::InvalidTriggerFunction(_) => Some(SqlState::INVALID_OBJECT_DEFINITION),
+            Catalog::TupleUpdated | Catalog::TupleDeleted => Some(SqlState::INTERNAL_ERROR),
             Catalog::CannotDropActiveRole(_) => Some(SqlState::OBJECT_IN_USE),
             Catalog::CannotRenameActiveRole(_) => Some(SqlState::FEATURE_NOT_SUPPORTED),
             Catalog::ReservedRoleName(_) => Some(SqlState::RESERVED_NAME),

@@ -337,6 +337,10 @@ pub enum Error {
     RoleNotFound,
     #[error("role \"{0}\" already exists")]
     RoleExists(String),
+    #[error("tuple concurrently updated")]
+    TupleUpdated,
+    #[error("tuple concurrently deleted")]
+    TupleDeleted,
     #[error("{0} user cannot be dropped")]
     CannotDropActiveRole(&'static str),
     #[error("{0} user cannot be renamed")]
