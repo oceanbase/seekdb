@@ -691,6 +691,16 @@ fn sort_releases_the_cursor_on_memory_limit_and_cancel() {
 }
 
 #[test]
+fn set_operations_describe_each_input_on_its_own_line() {
+    let plan = postgres_select(b"SELECT 2 UNION ALL SELECT 1 INTERSECT SELECT 1", 0);
+    let description = plan.explain_extended(|_| b"sample", |_| b"the_index");
+    let lines = description.lines().map(str::trim).collect::<Vec<_>>();
+    assert!(lines.contains(&"Intersect"), "{description}");
+    assert_eq!(lines.iter().filter(|line| line.starts_with("Sort ")).count(), 2, "{description}");
+    assert_eq!(lines.iter().filter(|&&line| line == "One row").count(), 3, "{description}");
+}
+
+#[test]
 fn set_operations_close_both_scans_on_budget_error_cancel_and_early_exit() {
     let plan = postgres_select(
         b"SELECT id FROM sample WHERE id BETWEEN 65 AND 67 \

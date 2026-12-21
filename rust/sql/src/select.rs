@@ -297,11 +297,13 @@ fn describe_node<'a, T, I>(
         PhysicalNode::MergeSet { left, right, intersect, .. } => {
             writeln!(description, "{}", if *intersect { "Intersect" } else { "Except" })?;
             describe_node(description, left, indent + 2, table_name, index_name)?;
+            writeln!(description)?;
             describe_node(description, right, indent + 2, table_name, index_name)
         }
         PhysicalNode::Append { children } => {
-            writeln!(description, "Append")?;
+            write!(description, "Append")?;
             for child in children {
+                writeln!(description)?;
                 describe_node(description, child, indent + 2, table_name, index_name)?;
             }
             Ok(())
