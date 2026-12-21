@@ -1,0 +1,22 @@
+QUERY PLAN
+Nested Loop
+  Join Filter: (a.link = y.link)
+  ->  Nested Loop
+        ->  Index Scan using keys_l_id_idx on keys_l a
+        ->  Index Only Scan using keys_l_id_idx on keys_l b
+              Index Cond: (id = a.id)
+  ->  Materialize
+        ->  Index Scan using keys_r_code_key on keys_r y
+              Index Cond: (code IS NOT NULL)
+link	id	code	link
+7	1	11	7
+7	1	11	7
+8	1	12	8
+8	1	12	8
+7	2	11	7
+link	id	code	link
+7	1	11	7
+7	1	11	7
+8	1	12	8
+8	1	12	8
+7	2	11	7

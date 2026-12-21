@@ -44,6 +44,7 @@ pub(super) mod pulled;
 pub(super) mod restricted;
 pub(super) mod merge_key;
 pub(super) mod scope;
+pub(super) mod indexed_branch;
 pub(super) mod scalar_gate;
 pub(super) mod foreign_join;
 pub(super) mod anti_probe;

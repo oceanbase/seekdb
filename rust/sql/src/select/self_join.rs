@@ -912,9 +912,19 @@ fn reduce_inner_branch<'s>(
     if ids.is_empty() || !expressions.is_empty() || !r.self_join_key(a.id, a.only, &ids, &[])? {
         return Ok(());
     }
-    let local = residuals(&r.required_attributes(a.id)?, conditions.clone());
-    if !local.is_empty() && !preserved {
+    let mut local = residuals(&r.required_attributes(a.id)?, conditions.clone());
+    // A surviving nullable key still rejects NULL at an inner join.
+    // It must not be lifted across a null-extending left join.
+    if !local.is_empty() && *kind == JoinKind::Left {
         return Ok(());
+    }
+    if !preserved {
+        for test in &mut local {
+            test.substitute_columns(&mut |mut v, _| {
+                v.relation = *i;
+                Some(Expr::Column(ColumnRef::Column(v)))
+            });
+        }
     }
     let (pair, l, h, index) = (*right, *l, *h, i.0);
     let shift = |id: usize| if id > index { id - 1 } else { id };
@@ -961,8 +971,8 @@ fn reduce_inner_branch<'s>(
             .position(|(id, _)| *id == root)
             .unwrap();
         super::prune::exchange_ranges(q, 0, join, JoinKind::Left);
-        q.filter.extend(local);
     }
+    q.filter.extend(local);
     Ok(())
 }
 

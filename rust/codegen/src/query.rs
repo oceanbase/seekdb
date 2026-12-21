@@ -25,6 +25,7 @@ mod or_join;
 mod movable;
 mod lookup_order;
 mod foreign_join;
+mod indexed_branch;
 mod multiplicity;
 mod reduce;
 pub use reduce::contradiction;
@@ -2979,12 +2980,18 @@ fn generate_input<'sql, C: PlanCatalog>(
                     && window.is_none() && !ordered && lookups.is_none() && methods.hash {
                     foreign_join::estimate(catalog, &node, &spec)?
                 } else { None };
+                let mut indexed = if target.is_none() && parents.is_empty() && !startup
+                    && window.is_none() && lookups.is_none() && methods.nested_loop
+                    && !catalog.seqscan_enabled() && catalog.index_scans_enabled() && !methods.hash && !methods.merge {
+                    indexed_branch::request(&node, &spec)
+                } else { None };
                 let mut computed_columns = Vec::new();
                 let computed = target.is_none() && parents.is_empty() && !startup && window.is_none()
                     && !ordered && !methods.hash && methods.merge && catalog.sort_enabled()
                     && lateral_join::computed::eligible(&spec);
                 let columns = lookups.as_mut().map(|p| &mut p.columns)
                     .or_else(|| foreign.as_mut().map(|p| &mut p.columns))
+                    .or_else(|| indexed.as_mut().map(|p| &mut p.columns))
                     .or_else(|| regroup.then_some(&mut lateral_columns))
                     .or_else(|| computed.then_some(&mut computed_columns));
                 let mut result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, &[],
@@ -2992,6 +2999,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                     !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path), access_path)?;
                 if let Some(lookups) = lookups {
                     lookups.apply(catalog, &mut result.0, &result.1)?;
+                }
+                if let Some(path) = indexed {
+                    path.apply(catalog, &mut result.0, &result.1, &mut spec.filter)?;
                 }
                 if let Some(path) = foreign {
                     path.apply(&mut result.0, &result.1);
