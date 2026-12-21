@@ -250,6 +250,7 @@ pub(super) enum Terms {
     Exists(exists::Labels),
     Exclusion(joins::Exclusion),
     GroupedProduct(joins::grouped::Labels),
+    SingleRow(joins::single_row::Labels),
     Singleton(joins::singleton::Labels),
     Parameterized(joins::parameterized::Labels),
     AppendJoin(joins::append::Labels),
@@ -298,6 +299,9 @@ impl Terms {
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
+        if let Some(labels) = joins::single_row::Labels::capture(resolver, q, verbose) {
+            return Some(Self::SingleRow(labels));
+        }
         if !verbose {
             if let Some(labels) = joins::grouped::Labels::capture(resolver, q) { return Some(Self::GroupedProduct(labels)); }
             if let Some(labels) = joins::constants::Labels::capture(resolver, q) { return Some(Self::ConstantKeys(labels)); }
@@ -800,6 +804,7 @@ impl Terms {
             Self::LateralJoin(labels) => return labels.render(access, node),
             Self::WholeRow(labels) => return labels.render(access, root),
             Self::GroupedProduct(labels) => return labels.render(access, node),
+            Self::SingleRow(labels) => return labels.render(access, root),
             Self::Singleton(labels) => return labels.render(access, root),
             Self::Parameterized(labels) => return labels.render(access, root),
             Self::AppendJoin(labels) => return labels.render(access, root),

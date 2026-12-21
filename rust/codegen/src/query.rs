@@ -17,6 +17,7 @@
 mod product;
 mod dimensions;
 mod point_join;
+mod single_row;
 mod multiplicity;
 mod reduce;
 mod set_cost;
@@ -625,7 +626,13 @@ fn join_tree<C: PlanCatalog>(
     let function_right = base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
         && matches!(&outer.source, Inner::Query(q) if matches!(q.root, PhysicalNode::FunctionScan { .. }))
         && matches!(inputs.last(), Some((LogicalPlan::Inline { lateral:false, .. }, query::JoinKind::Right, ..)));
-    if request.is_some() || merge_order.is_some() || ordered_full || function_right { outer.append_columns(&mut projected)?; }
+    let single = match access_path {
+        Some(point_join::Access::Single(request)) if base == 0 && parents.is_empty() => Some(request),
+        _ => None,
+    };
+    if request.is_some() || merge_order.is_some() || ordered_full || function_right || single.is_some() {
+        outer.append_columns(&mut projected)?;
+    }
     let mut root = outer_node(outer.source);
     slots.push(outer.slots);
     let mut origins = vec![outer.origin];
@@ -1113,6 +1120,9 @@ fn join_tree<C: PlanCatalog>(
                 method: method.unwrap_or(JoinMethod::NestedLoop { probe }),
             },
         };
+        if let Some(request) = single.filter(|_| binary) {
+            request.apply(catalog, &mut root, std::mem::take(&mut projected), filters)?;
+        }
         if function_right && prefix == 1 {
             root = values_join::preserve_constant(root, std::mem::take(&mut projected));
         }

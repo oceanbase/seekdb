@@ -31,6 +31,7 @@ pub(super) mod witness;
 pub(super) mod product;
 pub(super) mod dimensions;
 pub(super) mod constants;
+pub(super) mod single_row;
 pub(in crate::session::explain) mod singleton;
 pub(super) mod grouped;
 pub(super) mod parameterized;

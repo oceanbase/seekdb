@@ -1,0 +1,250 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Choose an index path for equality against a single projected row.
+//! When the scan must preserve unmatched keys it needs the entire index.
+//! Otherwise the constant key supplies an exact index bound.
+use super::{access, LogicalPlan, PlanCatalog, ProjectionSpec};
+use executor::plan::{
+    HeapFetch, IndexSearch, Inner, InnerReuse, JoinMethod, JoinOutput, PhysicalNode as Node,
+    PhysicalPlan, Projection, ProjectionItem as Item, ScanAccess, TupleSearch,
+};
+use query::{ColumnIdentity, ColumnRef, Comparison, Expr, JoinKind, Predicate};
+use scalar::{InputSlot, ScalarValue};
+
+#[derive(Clone, Copy)]
+pub(super) struct Request {
+    key: u64,
+    field: usize,
+    kind: JoinKind,
+}
+
+pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Request> {
+    let LogicalPlan::Join {
+        kind,
+        left,
+        right,
+        conditions,
+        on_probes,
+        lock: None,
+    } = node
+    else {
+        return None;
+    };
+    let LogicalPlan::Scan {
+        table, lock: None, ..
+    } = &**left
+    else {
+        return None;
+    };
+    let LogicalPlan::Inline {
+        input,
+        lateral: false,
+        row_presence: false,
+        ..
+    } = &**right
+    else {
+        return None;
+    };
+    if table.sampling.is_some()
+        || table.index_hints.is_some()
+        || !matches!(input.as_ref(),LogicalPlan::Project {input,..} if matches!(**input, LogicalPlan::OneRow))
+        || !on_probes.is_empty()
+        || !spec.order.is_empty()
+        || !spec.group_keys.is_empty()
+        || !spec.group_sets.is_empty()
+        || !spec.having.is_empty()
+        || spec.distinct
+    {
+        return None;
+    }
+    let predicate = match (kind, conditions.as_slice(), spec.filter.as_slice()) {
+        (JoinKind::Inner, [], [p]) => p,
+        (JoinKind::Left | JoinKind::Right | JoinKind::Full | JoinKind::Inner, [p], []) => p,
+        _ => return None,
+    };
+    let Predicate::Compare {
+        left: Expr::Column(ColumnRef::Column(a)),
+        right: Expr::Column(ColumnRef::Column(b)),
+        operator,
+        ..
+    } = predicate
+    else {
+        return None;
+    };
+    if access::key_comparison(*operator) != Some(Comparison::Eq) {
+        return None;
+    }
+    let (base, derived) = if a.relation.0 == 0 { (a, b) } else { (b, a) };
+    if base.relation.0 != 0
+        || derived.relation.0 != 1
+        || !base.column_type.sql_type.is_signed_integer()
+        || base.column_type.sql_type != derived.column_type.sql_type
+    {
+        return None;
+    }
+    let ColumnIdentity::Output(field) = derived.identity else {
+        return None;
+    };
+    let key = base.catalog_id()?.0;
+    if !spec.projection.iter().all(|p| {
+        matches!(&p.expression,Expr::Column(ColumnRef::Column(v))
+        if v.relation.0==1 || v.catalog_id().is_some_and(|id|id.0==key))
+    }) {
+        return None;
+    }
+    Some(Request {
+        key,
+        field: field.0,
+        kind: *kind,
+    })
+}
+
+impl Request {
+    pub(super) fn apply<C: PlanCatalog>(
+        self,
+        catalog: &C,
+        root: &mut Node<C::Table, C::Index>,
+        columns: Vec<sql_types::ColumnDesc>,
+        filters: &mut Vec<Predicate>,
+    ) -> Result<(), C::Error> {
+        let Node::Join {
+            outer,
+            inner: Inner::Query(row),
+            condition,
+            method,
+        } = root
+        else {
+            return Ok(());
+        };
+        if !catalog.index_scans_enabled()
+            || condition.lateral
+            || !condition.on_probes.is_empty()
+            || condition.parent_width != 0
+        {
+            return Ok(());
+        }
+        let Node::Scan {
+            table,
+            access: path,
+        } = outer.as_mut()
+        else {
+            return Ok(());
+        };
+        let Node::Projection {
+            input,
+            expressions: Projection::Expressions { items, .. },
+        } = &row.root
+        else {
+            return Ok(());
+        };
+        if !matches!(**input, Node::OneRow) {
+            return Ok(());
+        }
+        let Some(Item::Constant(v)) = items.get(self.field) else {
+            return Ok(());
+        };
+        let Some(value) = v.as_i64().ok().flatten() else {
+            return Ok(());
+        };
+        let Some(index) = catalog
+            .covering_index(table, &[self.key], &[self.key])?
+            .filter(|p| !p.fetch_heap && p.positions == [0])
+        else {
+            return Ok(());
+        };
+        if matches!(self.kind, JoinKind::Full | JoinKind::Left) {
+            // A full pass over a secondary index only pays for itself on
+            // wide rows. Estimate unmeasured variable-length fields at 32 bytes.
+            let payload: i32 = columns
+                .iter()
+                .map(|c| match c.sql_type.oid().len_bytes() {
+                    n if n > 0 => i32::from(n),
+                    _ => 32,
+                })
+                .sum();
+            if items.len() != 1 || payload <= 64 {
+                return Ok(());
+            }
+            match (self.kind, &*method) {
+                (JoinKind::Full, JoinMethod::Merge { .. }) => {}
+                (JoinKind::Left, JoinMethod::NestedLoop { probe: None }) => {
+                    condition.reuse = InnerReuse::Materialize
+                }
+                _ => return Ok(()),
+            }
+            *path = super::merge_group::scan(index);
+            return Ok(());
+        }
+        if !catalog.join_methods().nested_loop {
+            return Ok(());
+        }
+        *path = ScanAccess::Secondary {
+            index: index.storage,
+            key: IndexSearch::Tuple(TupleSearch {
+                heap: Some(HeapFetch::Member {
+                    position: 0,
+                    covered: true,
+                }),
+                bound: vec![ScalarValue::bigint(value)],
+                comparison: Comparison::Eq,
+                bitmap: false,
+            }),
+        };
+        let count = items.len();
+        let width = columns.len();
+        let Node::Join {
+            outer,
+            inner: Inner::Query(row),
+            mut condition,
+            ..
+        } = std::mem::replace(root, Node::OneRow)
+        else {
+            unreachable!()
+        };
+        condition.left_nulls = None;
+        condition.output = if self.kind == JoinKind::Right {
+            JoinOutput::PreserveLeft { null_width: width }
+        } else {
+            JoinOutput::Matches
+        };
+        condition.reuse = InnerReuse::Scan;
+        // The only ON predicate is enforced by the exact equality bound.
+        condition.predicates.clear();
+        // request() only accepts an empty WHERE or this same single
+        // equality for an implicit inner join.
+        filters.clear();
+        let join = Node::Join {
+            outer: Box::new(row.root),
+            inner: Inner::Query(Box::new(PhysicalPlan {
+                root: *outer,
+                output: sql_types::RowLayout::new(columns),
+            })),
+            condition,
+            method: JoinMethod::NestedLoop { probe: None },
+        };
+        let items = (count..count + width)
+            .chain(0..count)
+            .map(|slot| Item::Forward(InputSlot(slot)))
+            .collect();
+        *root = Node::Projection {
+            input: Box::new(join),
+            expressions: Projection::Expressions {
+                items,
+                memo_slots: 0,
+            },
+        };
+        Ok(())
+    }
+}

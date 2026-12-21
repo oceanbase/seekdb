@@ -1,0 +1,37 @@
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: (7 = items.k)
+  ->  Index Only Scan using item_key on items
+  ->  Materialize
+        ->  Result
+QUERY PLAN
+Nested Loop Left Join
+  ->  Result
+  ->  Index Only Scan using item_key on items
+        Index Cond: (k = 8)
+QUERY PLAN
+Merge Full Join
+  Merge Cond: (items.k = (9))
+  ->  Index Only Scan using item_key on items
+  ->  Sort
+        Sort Key: (9)
+        ->  Result
+QUERY PLAN
+Nested Loop
+  Output: items.k, (13), (random())
+  ->  Result
+        Output: 13, random()
+  ->  Index Only Scan using item_key on pg_temp.items
+        Output: items.k
+        Index Cond: (items.k = (13))
+k	x
+7	7
+7	7
+count	count	count
+10003	2	10002
+count	count	count
+10003	2	10002
+count	count	count
+10004	1	10002
+count	count
+2	1
