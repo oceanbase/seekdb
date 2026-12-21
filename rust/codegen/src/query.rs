@@ -639,6 +639,14 @@ fn join_tree<C: PlanCatalog>(
             reduce::prefer_left_build(catalog,&node,right,*kind,filters,conditions)?,
         _=>false,
     };
+    let fanout_build = match (&node, inputs.last()) {
+        (LogicalPlan::Scan {table, lock: None, ..}, Some((right, query::JoinKind::Left, on, probes)))
+            if base == 0 && !first_row && !grouped && parents.is_empty() && filters.is_empty()
+            && on.len() == 1 && probes.is_empty() && catalog.join_methods().hash =>
+            reduce::filtered_fanout(catalog, right)?.zip(catalog.estimated_rows(table)?)
+                .is_some_and(|(inner, outer)| outer < inner),
+        _ => false,
+    };
     let preserved_build = match inputs.as_slice() {
         [(right, query::JoinKind::Left, conditions, probes)] if base == 0 && !first_row
             && parents.is_empty() && probes.is_empty() && catalog.join_methods().hash
@@ -768,6 +776,7 @@ fn join_tree<C: PlanCatalog>(
         LogicalPlan::Scan { table, .. } if (repeated || restricted_driver)
             && (base == 0 || !filters.is_empty()) =>
             catalog.estimated_rows(table)?,
+        LogicalPlan::Inline { .. } if repeated => reduce::filtered_fanout(catalog, &node)?,
         _ => None,
     };
     // An unrestricted chain of left joins cannot emit fewer rows than
@@ -1201,7 +1210,8 @@ fn join_tree<C: PlanCatalog>(
             inputs.push(inner.slots.as_slice());
             method = reduce::hash_right_prefix(&conditions, widths, &mut Lowering::join(inputs));
         }
-        if preserved_build || unmatched_key.is_some() && subtree.is_some() {
+        let build_driver = preserved_build || fanout_build && slots.len() == 1;
+        if build_driver || unmatched_key.is_some() && subtree.is_some() {
             let mut inputs = slots.clone();
             if let Some((child, _)) = &subtree {
                 inputs.extend_from_slice(child);
@@ -1211,7 +1221,7 @@ fn join_tree<C: PlanCatalog>(
             let mut lower = Lowering::correlated(parents, &inputs);
             let width = slots[0].len();
             if let Some((probe, key)) = reduce::subtree_key(&conditions, width, &mut lower) {
-                method = Some(if preserved_build {
+                method = Some(if build_driver {
                     JoinMethod::HashPairs {
                         keys: vec![(probe, key)], build_left: true,
                         widths: (width, inputs[1..].iter().map(Vec::len).sum()),
@@ -1618,7 +1628,7 @@ fn join_tree<C: PlanCatalog>(
         // A non-indexed range comparison must revisit the whole inner
         // scan for each surviving prefix. Cache its rows, not the matches.
         let range_rescan = repeated && rescan && preserve_left && on_probes.is_empty()
-            && matches!(inner.source, Inner::Table(_)) && right_rows.is_some_and(|n| n <= 4096.0)
+            && matches!(inner.source, Inner::Table(_)) && (fanout_build || right_rows.is_some_and(|n| n <= 4096.0))
             && matches!(conditions.as_slice(), [test @ query::Predicate::Compare {
                 operator, left, right, ..
             }] if test.is_immutable() && left.sql_type().is_some_and(|t| t.is_signed_integer())

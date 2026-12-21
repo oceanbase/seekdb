@@ -517,7 +517,9 @@ impl Tree {
             .map(|p| {
                 let test = Expr::Predicate(Box::new(p.clone()));
                 if parent.is_none() && q.relations.iter().any(|e| matches!(e,
-                    RangeTableEntry::Derived{query,lateral:false,..} if query.relations.len()==1
+                    RangeTableEntry::Derived{query,lateral:false,..} if (query.relations.len()==1
+                        || query.relations.len()==2 && matches!(query.sources.single_root(),
+                            Some(Source::Join {kind: JoinKind::Left, ..})))
                     && !query.filter.is_empty() && query.grouping.is_none() && query.limit.is_none()
                     && query.projection.iter().all(|t|matches!(t.expression,Expr::Column(_))))) {
                     return resolver.expanded_plan_term(q,&test,true).ok()

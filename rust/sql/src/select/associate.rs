@@ -24,9 +24,10 @@ use query::{
 /// Keep leaf order aligned with the range table after any rotation.
 pub(super) fn left_inputs(q: &mut Query<'_>) {
     let delayed = defer_product(q);
+    let broad = broad_filtered_input(q);
     if !(3..=64).contains(&q.relations.len())
         || q.sources.roots.len() != 1
-        || !local_lateral(q) && q.relations
+        || !broad && !local_lateral(q) && q.relations
             .iter()
             .any(|r| !matches!(r, RangeTableEntry::Table(_)))
         || !q.subqueries.is_empty()
@@ -35,7 +36,7 @@ pub(super) fn left_inputs(q: &mut Query<'_>) {
         return;
     }
     for upper in 0..q.sources.nodes.len() {
-        let first = expose_input(&q.sources, upper, !q.filter.is_empty());
+        let first = expose_input(&q.sources, upper, !q.filter.is_empty(), broad);
         let inverse = first.is_some();
         let lower = first.or_else(|| {
             if q.filter.is_empty() || delayed {
@@ -87,6 +88,41 @@ pub(super) fn left_inputs(q: &mut Query<'_>) {
         }
         std::mem::swap(p, r);
     }
+}
+
+fn broad_filtered_input(q: &Query<'_>) -> bool {
+    let [RangeTableEntry::Table(_), RangeTableEntry::Derived {
+        query: sub,
+        lateral: false,
+        snapshot: None,
+        ..
+    }, RangeTableEntry::Table(_)] = q.relations.as_slice()
+    else {
+        return false;
+    };
+    q.filter.is_empty()
+        && sub.relations.len() == 2
+        && !sub.locks_rows()
+        && sub.subqueries.is_empty()
+        && sub.grouping.is_none()
+        && sub.limit.is_none()
+        && sub
+            .relations
+            .iter()
+            .all(|r| matches!(r, RangeTableEntry::Table(_)))
+        && sub
+            .projection
+            .iter()
+            .all(|t| matches!(t.expression, Expr::Column(_)))
+        && matches!(
+            sub.sources.single_root(),
+            Some(Source::Join {
+                kind: JoinKind::Left,
+                ..
+            })
+        )
+        && matches!(sub.filter.as_slice(), [p @ Predicate::Compare {operator,..}]
+            if p.is_immutable() && codegen::key_comparison(*operator)==Some(Comparison::Ne))
 }
 
 fn candidate(tree: &Sources<Predicate>, upper: usize, delayed: bool) -> Option<usize> {
@@ -189,7 +225,7 @@ fn contains(tree: &Sources<Predicate>, id: SourceId, relation: RelationIndex) ->
 
 // Expose B below A LEFT (B LEFT C) when a selective equality or
 // a WHERE comparison on A and B can run before expanding B with C.
-fn expose_input(tree: &Sources<Predicate>, upper: usize, filtered: bool) -> Option<usize> {
+fn expose_input(tree: &Sources<Predicate>, upper: usize, filtered: bool, broad: bool) -> Option<usize> {
     let Source::Join {
         kind: JoinKind::Left,
         left: a,
@@ -263,6 +299,18 @@ fn expose_input(tree: &Sources<Predicate>, upper: usize, filtered: bool) -> Opti
             None
         }
     };
+    // A local comparison on B also rejects the null extension. Keep
+    // highly selective branches together, but join a broad B to A
+    // before a gated scan can multiply its rows.
+    if broad && connects(conditions, *a) == Some(Comparison::Eq)
+        && matches!(child.as_slice(), [p @ Predicate::Compare {
+            left: Expr::Column(ColumnRef::Column(v)), operator, right, ..
+        }] if v.relation == *b && p.is_immutable() && !right.depends_on_row()
+            && !right.references_outer() && codegen::key_comparison(*operator)
+                .is_some_and(|op| op != Comparison::NullSafeEq))
+    {
+        return Some(i);
+    }
     let prefer = match connects(child, *c) {
         Some(Comparison::Eq) => matches!(tree.get(*left)?, Source::Join { .. }),
         Some(

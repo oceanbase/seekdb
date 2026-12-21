@@ -1,0 +1,15 @@
+--disable_query_log
+create temp table driver(k int);
+create temp table tail(x int);
+insert into driver values (-1),(0),(2),(2),(null);
+insert into tail select generate_series(1,20);
+vacuum driver;
+vacuum tail;
+explain (costs off)
+select * from driver a left join ((select b.k from driver b left join driver c on b.k>0 where c.k is null) s left join tail d on s.k>1) on a.k=s.k;
+explain (costs off)
+select * from driver a left join ((select b.k from driver b left join driver c on b.k>0 where b.k<>coalesce(c.k,-1)) s left join tail d on s.k>1) on a.k=s.k;
+delete from tail where x>2;
+select * from driver a left join ((select b.k from driver b left join driver c on b.k>0 where c.k is null) s left join tail d on s.k>1) on a.k=s.k order by 1,2,3;
+select * from driver a left join ((select b.k from driver b left join driver c on b.k>0 where b.k<>coalesce(c.k,-1)) s left join tail d on s.k>1) on a.k=s.k order by 1,2,3;
+select * from driver a left join ((select b.k from driver b left join driver c on b.k>0 where b.k<>coalesce(c.k,-1)) s left join tail d on coalesce(s.k,2)>1) on a.k=s.k order by 1,2,3;

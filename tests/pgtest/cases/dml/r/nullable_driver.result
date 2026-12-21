@@ -1,0 +1,97 @@
+QUERY PLAN
+Hash Right Join
+  Hash Cond: (b.k = a.k)
+  ->  Nested Loop Left Join
+        Join Filter: (b.k > 1)
+        ->  Nested Loop Left Join
+              Join Filter: (b.k > 0)
+              Filter: (c.k IS NULL)
+              ->  Seq Scan on driver b
+              ->  Materialize
+                    ->  Seq Scan on driver c
+        ->  Seq Scan on tail d
+  ->  Hash
+        ->  Seq Scan on driver a
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: (b.k > 1)
+  ->  Hash Right Join
+        Hash Cond: (b.k = a.k)
+        ->  Nested Loop Left Join
+              Join Filter: (b.k > 0)
+              Filter: (b.k <> COALESCE(c.k, '-1'::integer))
+              ->  Seq Scan on driver b
+              ->  Materialize
+                    ->  Seq Scan on driver c
+        ->  Hash
+              ->  Seq Scan on driver a
+  ->  Materialize
+        ->  Seq Scan on tail d
+k	k	x
+-1	-1	NULL
+0	0	NULL
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+NULL	NULL	NULL
+k	k	x
+-1	NULL	NULL
+0	0	NULL
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+NULL	NULL	NULL
+k	k	x
+-1	NULL	NULL
+0	0	NULL
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	1
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+2	2	2
+NULL	NULL	NULL

@@ -498,6 +498,83 @@ impl ProbeEstimate {
     }
 }
 
+/// Estimate a projected left join with an outer-only range gate. Each
+/// successful gate contributes the full inner scan. Apply the post-join
+/// restriction before costing any additional gated scan.
+pub(super) fn filtered_fanout<C: PlanCatalog>(
+    catalog: &C,
+    right: &LogicalPlan<'_>,
+) -> Result<Option<f32>, C::Error> {
+    let (branch, fanout) = match right {
+        LogicalPlan::Join {
+            left,
+            right,
+            kind: JoinKind::Left,
+            conditions,
+            on_probes,
+            lock: None,
+        } if on_probes.is_empty()
+            && matches!(conditions.as_slice(),[p] if super::product::local_filter(p).is_some()) =>
+        {
+            let LogicalPlan::Scan { table, .. } = &**right else {
+                return Ok(None);
+            };
+            let Some(rows) = catalog.estimated_rows(table)? else {
+                return Ok(None);
+            };
+            (&**left, (rows / 3.).max(1.))
+        }
+        _ => (right, 1.),
+    };
+    let LogicalPlan::Inline {
+        input,
+        lateral: false,
+        ..
+    } = branch
+    else {
+        return Ok(None);
+    };
+    let LogicalPlan::Project { input, .. } = &**input else {
+        return Ok(None);
+    };
+    let LogicalPlan::Filter { input, predicates } = &**input else {
+        return Ok(None);
+    };
+    let LogicalPlan::Join {
+        left,
+        right,
+        kind: JoinKind::Left,
+        conditions,
+        on_probes,
+        lock: None,
+    } = &**input
+    else {
+        return Ok(None);
+    };
+    let (LogicalPlan::Scan { table: a, .. }, LogicalPlan::Scan { table: b, .. }, [on]) =
+        (&**left, &**right, conditions.as_slice())
+    else {
+        return Ok(None);
+    };
+    if !on_probes.is_empty() || super::product::local_filter(on) != Some(0) {
+        return Ok(None);
+    }
+    let fraction = match predicates.as_slice() {
+        [Predicate::NullTest { negated: false, .. }] => 1. / 200.,
+        [Predicate::Compare { operator, .. }]
+            if access::key_comparison(*operator) == Some(query::Comparison::Ne) =>
+        {
+            199. / 200.
+        }
+        _ => return Ok(None),
+    };
+    let (Some(a), Some(b)) = (catalog.estimated_rows(a)?, catalog.estimated_rows(b)?) else {
+        return Ok(None);
+    };
+    let rows = (a * (b / 3.).max(1.) * fraction).max(1.);
+    Ok(Some(rows * fanout))
+}
+
 /// Cost a binary build after applying restrictions that run below the
 /// join. Do not let post-join tests on a nullable input shrink its build.
 pub(super) fn prefer_left_build<C: PlanCatalog>(
