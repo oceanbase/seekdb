@@ -362,3 +362,177 @@ pub(in super::super) fn empty<T, I>(root: &mut Node<T, I>) -> Option<()> {
     };
     Some(())
 }
+
+/// Retain the physical widths of both local inputs before binding the
+/// parameterized projection. Hidden columns count toward these offsets.
+pub(in super::super) fn partition_widths<C: super::super::PlanCatalog>(
+    right: &LogicalPlan<'_>,
+    catalog: &C,
+) -> Option<(usize, usize)> {
+    let LogicalPlan::Inline {
+        input,
+        lateral: true,
+        ..
+    } = right
+    else {
+        return None;
+    };
+    let LogicalPlan::Project { input, columns, .. } = &**input else {
+        return None;
+    };
+    let LogicalPlan::Join {
+        left,
+        right,
+        kind: query::JoinKind::Inner,
+        conditions,
+        on_probes,
+        lock: None,
+    } = &**input
+    else {
+        return None;
+    };
+    if !on_probes.is_empty()
+        || conditions.len() != 1
+        || columns
+            .iter()
+            .any(|p| p.expression.is_volatile() || p.expression.contains_set_returning_call())
+    {
+        return None;
+    }
+    let (
+        LogicalPlan::Scan {
+            table: l,
+            lock: None,
+            ..
+        },
+        LogicalPlan::Scan {
+            table: r,
+            lock: None,
+            ..
+        },
+    ) = (&**left, &**right)
+    else {
+        return None;
+    };
+    Some((catalog.scan_width(l)?, catalog.scan_width(r)?))
+}
+
+/// A strict equality against a forwarded partition column can run at
+/// each leaf. Build the local hash from the restricted rows and leave
+/// the lateral result expressions below the enclosing LEFT JOIN.
+pub(in super::super) fn partition_filter<C: super::super::PlanCatalog>(
+    catalog: &C,
+    root: &mut Node<C::Table, C::Index>,
+    width: usize,
+    widths: (usize, usize),
+) -> Result<(), C::Error> {
+    use executor::plan::{PrimaryKeySelection, PrimaryScan, ScanAccess};
+    let Node::Join {
+        inner: Inner::Query(q),
+        condition: c,
+        method: JoinMethod::NestedLoop { probe: None },
+        ..
+    } = root
+    else {
+        return Ok(());
+    };
+    if !left(c) {
+        return Ok(());
+    }
+    let Some((_, key)) = equality(c, width) else {
+        return Ok(());
+    };
+    let Node::Projection {
+        input,
+        expressions:
+            Projection::Expressions {
+                items,
+                memo_slots: 0,
+            },
+    } = &mut q.root
+    else {
+        return Ok(());
+    };
+    let Some(Item::Forward(field)) = items.get(key.0) else {
+        return Ok(());
+    };
+    let Some(i) = field.0.checked_sub(width).filter(|i| *i < widths.0) else {
+        return Ok(());
+    };
+    let Node::BindOuter { input } = input.as_mut() else {
+        return Ok(());
+    };
+    let Node::Join {
+        outer,
+        inner: Inner::Table(r),
+        method,
+        condition,
+        ..
+    } = input.as_mut()
+    else {
+        return Ok(());
+    };
+    if !matches!(condition.output, JoinOutput::Matches)
+        || condition.lateral
+        || condition.left_nulls.is_some()
+        || !condition.on_probes.is_empty()
+        || condition.predicates.len() != 1
+    {
+        return Ok(());
+    }
+    let keys = match method {
+        JoinMethod::Hash { outer, inner } if outer.len() == 1 => vec![(outer[0], *inner)],
+        JoinMethod::HashPairs { keys, .. } if keys.len() == 1 => keys.clone(),
+        _ => return Ok(()),
+    };
+    let Node::Scan {
+        table,
+        access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+    } = &**outer
+    else {
+        return Ok(());
+    };
+    let Some(test) = remap(&c.predicates[0], &|slot| {
+        Some(if slot < width { slot } else { width + i })
+    }) else {
+        return Ok(());
+    };
+    let leaves = catalog.probe_partitions(table, r)?;
+    if leaves.len() < 2 {
+        return Ok(());
+    }
+    let children = leaves
+        .into_iter()
+        .map(|(leaf, _, _)| {
+            let scan = Node::Scan {
+                table: leaf,
+                access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
+            };
+            let bound = Node::BindOuter {
+                input: Box::new(scan),
+            };
+            let filtered = Node::Filter {
+                input: Box::new(bound),
+                predicates: vec![test.clone()],
+            };
+            let items = (width..width + widths.0)
+                .map(|i| Item::Forward(InputSlot(i)))
+                .collect();
+            Node::Projection {
+                input: Box::new(filtered),
+                expressions: Projection::Expressions {
+                    items,
+                    memo_slots: 0,
+                },
+            }
+        })
+        .collect();
+    **outer = Node::Append { children };
+    *method = JoinMethod::HashPairs {
+        keys,
+        build_left: true,
+        widths,
+    };
+    c.predicates.clear();
+    Ok(())
+}

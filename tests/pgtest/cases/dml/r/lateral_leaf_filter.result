@@ -1,0 +1,35 @@
+QUERY PLAN
+Sort
+  Output: a.ref, (LEAST(a.k, b.k, c.k)), a.k
+  Sort Key: a.k
+  ->  Nested Loop Left Join
+        Output: a.ref, (LEAST(a.k, b.k, c.k)), a.k
+        ->  Seq Scan on public.matches_by_key a
+              Output: a.k, a.ref
+        ->  Hash Join
+              Output: b.k, LEAST(a.k, b.k, c.k)
+              Hash Cond: (c.ref = b.k)
+              ->  Seq Scan on public.matches_by_key c
+                    Output: c.k, c.ref
+              ->  Hash
+                    Output: b.k
+                    ->  Append
+                          ->  Seq Scan on public.morning b_1
+                                Output: b_1.k
+                                Filter: (a.k = b_1.k)
+                          ->  Seq Scan on public.evening b_2
+                                Output: b_2.k
+                                Filter: (a.k = b_2.k)
+                          ->  Seq Scan on public.earlier b_3
+                                Output: b_3.k
+                                Filter: (a.k = b_3.k)
+k	ref	m
+2	5	NULL
+5	5	2
+5	5	2
+5	5	5
+5	5	5
+9	NULL	NULL
+36	36	36
+38	99	38
+NULL	38	NULL

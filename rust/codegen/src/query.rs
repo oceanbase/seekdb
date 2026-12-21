@@ -863,6 +863,10 @@ fn join_tree<C: PlanCatalog>(
         let group_scan = if single_group_driver && projected_scan {
             grouping::scan_width(&right, catalog)
         } else { None };
+        let partition_widths = if binary && kind == query::JoinKind::Left && lateral
+            && parents.is_empty() && catalog.join_methods().hash {
+            lateral_join::qualify::partition_widths(&right, catalog)
+        } else { None };
         let driver_keys = if binary && kind == query::JoinKind::Left && lateral && parents.is_empty() {
             lateral_join::qualify::driver_keys(&right)
         } else { None };
@@ -1594,6 +1598,9 @@ fn join_tree<C: PlanCatalog>(
             }
             root = product::gate_parameter(root);
         } else if binary && lateral && kind == query::JoinKind::Left && !first_row {
+            if let Some(widths) = partition_widths {
+                lateral_join::qualify::partition_filter(catalog, &mut root, width, widths)?;
+            }
             if let Some(keys) = driver_keys {
                 lateral_join::qualify::driver_filter(&mut root,width,&keys);
             } else if methods.hash {

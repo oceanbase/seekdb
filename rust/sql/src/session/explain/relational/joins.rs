@@ -79,6 +79,7 @@ pub(super) mod full_constant;
 pub(in crate::session::explain) mod singleton;
 pub(super) mod grouped;
 pub(super) mod parameterized;
+pub(super) mod partitioned;
 pub(super) mod binary;
 pub(super) mod row_any;
 pub(super) mod indexed_any;
