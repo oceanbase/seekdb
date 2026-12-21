@@ -34,12 +34,15 @@ pub(super) fn left_inputs(q: &mut Query<'_>) {
         return;
     }
     for upper in 0..q.sources.nodes.len() {
-        let inverse = !q.filter.is_empty();
-        let lower = if inverse {
-            expose_filter(&q.sources, upper)
-        } else {
-            candidate(&q.sources, upper)
-        };
+        let first = expose_input(&q.sources, upper, !q.filter.is_empty());
+        let inverse = first.is_some();
+        let lower = first.or_else(|| {
+            if q.filter.is_empty() {
+                candidate(&q.sources, upper)
+            } else {
+                None
+            }
+        });
         let Some(lower) = lower else {
             continue;
         };
@@ -170,11 +173,12 @@ fn contains(tree: &Sources<Predicate>, id: SourceId, relation: RelationIndex) ->
     }
 }
 
-// Expose a restriction on B below A LEFT (B LEFT C), so a WHERE
-// comparison on A and B can run before extending the result with C.
-fn expose_filter(tree: &Sources<Predicate>, upper: usize) -> Option<usize> {
+// Expose B below A LEFT (B LEFT C) when a selective equality or
+// a WHERE comparison on A and B can run before expanding B with C.
+fn expose_input(tree: &Sources<Predicate>, upper: usize, filtered: bool) -> Option<usize> {
     let Source::Join {
         kind: JoinKind::Left,
+        left: a,
         right,
         conditions,
         keys,
@@ -190,6 +194,7 @@ fn expose_filter(tree: &Sources<Predicate>, upper: usize) -> Option<usize> {
     let Source::Join {
         kind: JoinKind::Left,
         left,
+        right: c,
         conditions: child,
         keys,
         ..
@@ -203,6 +208,35 @@ fn expose_filter(tree: &Sources<Predicate>, upper: usize) -> Option<usize> {
     let Source::Table(b) = tree.get(*left)? else {
         return None;
     };
+    // The second comparison must reject a null-extended B. A strict
+    // operator alone does not suffice when its argument is an expression.
+    let connects = |tests: &[Predicate], other| {
+        let [test @ Predicate::Compare {
+            operator,
+            left: Expr::Column(ColumnRef::Column(x)),
+            right: Expr::Column(ColumnRef::Column(y)),
+            ..
+        }] = tests else {
+            return None;
+        };
+        if test.is_immutable()
+            && ((x.relation == *b && contains(tree, other, y.relation))
+                || (y.relation == *b && contains(tree, other, x.relation)))
+        {
+            codegen::key_comparison(*operator)
+        } else {
+            None
+        }
+    };
+    if connects(conditions, *a) == Some(Comparison::Eq)
+        && matches!(connects(child, *c), Some(Comparison::Lt | Comparison::Gt
+            | Comparison::Le | Comparison::Ge | Comparison::Ne))
+    {
+        return Some(i);
+    }
+    if !filtered {
+        return None;
+    }
     for tests in [conditions, child] {
         let [p @ Predicate::Compare {
             operator,

@@ -1,0 +1,31 @@
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: (xb.k < xc.z)
+  ->  Nested Loop Left Join
+        Join Filter: (xb.v > xc.v)
+        ->  Hash Left Join
+              Hash Cond: (xa.k = xb.k)
+              ->  Seq Scan on xa
+              ->  Hash
+                    ->  Seq Scan on xb
+        ->  Materialize
+              ->  Seq Scan on xc
+  ->  Materialize
+        ->  Seq Scan on xd
+k	k	v	v	z	d
+1	1	2	1	3	7
+1	1	2	1	3	8
+1	1	5	1	3	7
+1	1	5	1	3	8
+1	1	5	3	1	NULL
+2	2	NULL	NULL	NULL	NULL
+3	NULL	NULL	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	NULL	NULL
+k	k	v	v	z
+1	1	2	1	3
+1	1	5	1	3
+1	1	5	3	1
+2	2	NULL	1	3
+2	2	NULL	3	1
+3	NULL	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	NULL

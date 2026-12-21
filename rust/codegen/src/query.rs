@@ -1217,9 +1217,19 @@ fn join_tree<C: PlanCatalog>(
             memoize::forwarded(&root, &inner.source, width, &slots[prefix - 1])
                 .or_else(|| if rescan { memoize::limited(&inner.source, width) } else { None })
         } else { None };
+        // A non-indexed range comparison must revisit the whole inner
+        // scan for each surviving prefix. Cache its rows, not the matches.
+        let range_rescan = repeated && rescan && preserve_left && on_probes.is_empty()
+            && matches!(inner.source, Inner::Table(_)) && right_rows.is_some_and(|n| n <= 4096.0)
+            && matches!(conditions.as_slice(), [test @ query::Predicate::Compare {
+                operator, left, right, ..
+            }] if test.is_immutable() && left.sql_type().is_some_and(|t| t.is_signed_integer())
+                && right.sql_type().is_some_and(|t| t.is_signed_integer())
+                && matches!(access::key_comparison(*operator), Some(query::Comparison::Lt
+                    | query::Comparison::Gt | query::Comparison::Le | query::Comparison::Ge)));
         let reusable = (rescan || covered_driver) && !lateral && left_nulls.is_none() && !anti && !first_row
             && method.is_none() && probe.is_none() && index_probe.is_none() && parents.is_empty()
-            && (joined_input || repeat_append || (repeated || projected_join
+            && (range_rescan || joined_input || repeat_append || (repeated || projected_join
                 || unconditional_left && matches!(inner.source, Inner::Table(_))) && (conditions.is_empty() || matches!(conditions.as_slice(),
                 [query::Predicate::Truth(query::Expr::Boolean(true))])));
         let local = rescan && repeated && small && method.is_none() && on_probes.is_empty() && !lateral
