@@ -113,7 +113,10 @@ impl<'a> Tokens<'a> {
                     && (self.mode.postgres
                         || self.sql.get(self.pos + 2).is_none_or(|byte| space(*byte))))
             {
-                while self.pos < self.sql.len() && !matches!(self.sql[self.pos], b'\n' | b'\r') {
+                while self.pos < self.sql.len()
+                    && self.sql[self.pos] != b'\n'
+                    && !(self.mode.postgres && self.sql[self.pos] == b'\r')
+                {
                     self.pos += 1;
                 }
             } else if self.sql.get(self.pos..self.pos + 2) == Some(b"/*") {
@@ -197,9 +200,6 @@ impl<'a> Tokens<'a> {
 
 pub fn normalized_sql_length(sql: &[u8]) -> usize {
     let mut end = sql.len();
-    while end > 0 && space(sql[end - 1]) {
-        end -= 1;
-    }
     if end > 0 && sql[end - 1] == 0 {
         end -= 1;
     }
@@ -533,14 +533,17 @@ pub fn split_sql(input: &[u8], mode: SqlMode, first_only: bool, bounds: StackBou
         failed: false,
         error_kind: ParseErrorKind::Syntax,
     };
-    let mut end = normalized_sql_length(input);
-    if mode.postgres && crate::lex::postgres_utf8_error_offset(&input[..end]).is_some() {
-        return StatementSplits {
-            ends: vec![input.len()],
-            failed: true,
-            error_kind: ParseErrorKind::InvalidEncoding,
-        };
+    if mode.postgres {
+        let raw = input.strip_suffix(&[0]).unwrap_or(input);
+        if crate::lex::postgres_utf8_error_offset(raw).is_some() {
+            return StatementSplits {
+                ends: vec![input.len()],
+                failed: true,
+                error_kind: ParseErrorKind::InvalidEncoding,
+            };
+        }
     }
+    let mut end = normalized_sql_length(input);
     if is_single_statement(input) {
         result.ends.push(input.len());
         return result;

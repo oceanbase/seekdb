@@ -469,11 +469,28 @@ mod tests {
             (b"SELECT 1 /* \xff */ + 2", ParseErrorKind::InvalidEncoding),
             (b"SELECT \"\xff\"", ParseErrorKind::InvalidEncoding),
             (b"SELECT 1\0 + 2", ParseErrorKind::InvalidEncoding),
+            (b"SELECT 1\0 ", ParseErrorKind::InvalidEncoding),
+            (b"SELECT 1\0\0", ParseErrorKind::InvalidEncoding),
         ] {
             let err = parse(bad, pg, ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).err().unwrap();
             assert_eq!(err.kind, expected, "{}", String::from_utf8_lossy(bad));
         }
+        assert!(parse(b"SELECT 1\0", pg, ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).is_ok());
+        assert_eq!(crate::postgres_object_name("2"), Some((None, "2".into())));
+        assert_eq!(crate::postgres_object_name("ns.2"), Some((Some("ns".into()), "2".into())));
+        assert_eq!(crate::postgres_object_name("\"\""), None);
         assert!(parse(b"SELECT 'a' 'b', upper('a' 'b'), DATE \"2026-03-15\", `a`, 123abc, _utf8'x'", SqlMode::default(), ParseMode::Sql, StackBounds { low: 0, high: usize::MAX }).is_ok());
+        assert_eq!(classify_statement(b"-- x\rSELECT 1", SqlMode::default()).kind, crate::StatementClass::Other);
+        assert_eq!(classify_statement(b"-- x\rSELECT 1", pg).kind, crate::StatementClass::Select);
+        let non_pg_eof_dash = crate::scan_sql(b"SELECT 1--", crate::ScanOptions {
+            mode: SqlMode::default(),
+            parameterize: true,
+            filter_hints: false,
+            format: false,
+            batch_statement: false,
+            preserve_case: true,
+        });
+        assert_eq!(non_pg_eof_dash.sql, b"SELECT ?--");
 
         let prefix = b"--nospace\n/* a /* b ; */ c */ SELECT 1";
         assert_eq!(classify_statement(prefix, pg).kind, crate::StatementClass::Select);
@@ -507,6 +524,45 @@ mod tests {
         });
         assert!(!bad_utf8_scan.error.is_empty());
 
+        for nul_input in [&b"SELECT 1\0 "[..], b"SELECT 1\0\0"] {
+            let s = crate::split_sql(nul_input, pg, false, StackBounds { low: 0, high: usize::MAX });
+            assert!(s.failed);
+            assert_eq!(s.error_kind, ParseErrorKind::InvalidEncoding);
+            let sc = crate::scan_sql(nul_input, crate::ScanOptions {
+                mode: pg,
+                parameterize: true,
+                filter_hints: false,
+                format: false,
+                batch_statement: false,
+                preserve_case: true,
+            });
+            assert!(!sc.error.is_empty());
+        }
+        assert!(!crate::split_sql(b"SELECT 1\0", pg, false, StackBounds { low: 0, high: usize::MAX }).failed);
+        let cstr_scan = crate::scan_sql(b"SELECT 1\0", crate::ScanOptions {
+            mode: pg,
+            parameterize: true,
+            filter_hints: false,
+            format: false,
+            batch_statement: false,
+            preserve_case: true,
+        });
+        assert!(cstr_scan.error.is_empty());
+        assert_eq!(cstr_scan.sql, b"SELECT ?");
+
+        let qual_uident = b"SELECT t.U&\"!0061\" UESCAPE '!', s.t.U&\"!0062\" UESCAPE '!', U&\"!0073\" UESCAPE '!'.U&\"!0074\" UESCAPE '!'.U&\"!0063\" UESCAPE '!' FROM t";
+        let qual_scan = crate::scan_sql(qual_uident, crate::ScanOptions {
+            mode: pg,
+            parameterize: true,
+            filter_hints: false,
+            format: false,
+            batch_statement: false,
+            preserve_case: true,
+        });
+        assert!(qual_scan.error.is_empty(), "{}", qual_scan.error);
+        assert!(qual_scan.literals.is_empty());
+        assert_eq!(qual_scan.sql, qual_uident);
+
         let date_ident_scan = crate::scan_sql(b"SELECT DATE \"2026-03-15\"", crate::ScanOptions {
             mode: pg,
             parameterize: true,
@@ -527,9 +583,9 @@ fn stack_failure(offset: usize) -> ParseFailure {
 pub fn parse(sql: &[u8], mode: SqlMode, parse_mode: ParseMode, bounds: StackBounds) -> Result<Parsed, ParseFailure> {
     let budget = &Budget::new(bounds);
     budget.checkpoint(0).map_err(|_| stack_failure(0))?;
-    let sql = &sql[..normalized_sql_length(sql)];
     if mode.postgres {
-        if let Some(offset) = crate::lex::postgres_utf8_error_offset(sql) {
+        let raw = sql.strip_suffix(&[0]).unwrap_or(sql);
+        if let Some(offset) = crate::lex::postgres_utf8_error_offset(raw) {
             return Err(ParseFailure::at(
                 ParseErrorKind::InvalidEncoding,
                 "invalid byte sequence for encoding UTF8",
@@ -537,6 +593,7 @@ pub fn parse(sql: &[u8], mode: SqlMode, parse_mode: ParseMode, bounds: StackBoun
             ));
         }
     }
+    let sql = &sql[..normalized_sql_length(sql)];
     let source = if parse_mode == ParseMode::RoutineDefinition {
         let mut source = Vec::with_capacity(b"CREATE\n".len() + sql.len());
         source.extend_from_slice(b"CREATE\n");

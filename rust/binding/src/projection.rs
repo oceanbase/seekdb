@@ -117,6 +117,9 @@ fn implicit_name(mut expr: &query::Expr) -> &'static str {
         } => "nullif",
         Expr::Case(_) => "case",
         Expr::Coalesce { .. } => "coalesce",
+        Expr::Literal(literal) if literal.form == query::LiteralForm::Temporal => {
+            literal.return_type.builtin().map_or("?column?", |ty| ty.name())
+        }
         _ => "?column?",
     }
 }

@@ -242,6 +242,8 @@ fn escape_literals_are_validated_before_case_binding() {
         b"SELECT \"\xff\"",
         b"SELECT '\xff'",
         b"SELECT $$\xff$$",
+        b"SELECT 1\0 ",
+        b"SELECT 1\0\0",
     ] {
         let err = session.describe_prepared(bad_utf8, &[]).err().unwrap();
         assert_eq!(
@@ -249,6 +251,38 @@ fn escape_literals_are_validated_before_case_binding() {
             SqlState::CHARACTER_NOT_IN_REPERTOIRE
         );
     }
+    let date_meta = session.describe_prepared(b"SELECT DATE E'2026-03-15'", &[]).unwrap();
+    assert_eq!(date_meta.columns[0].name, b"date");
+    query(&mut session, "SET DateStyle = 'SQL', 'DMY'").unwrap();
+    query(&mut session, "SET DateStyle TO ISO").unwrap();
+    assert_eq!(
+        query(&mut session, "SELECT (DATE '06/05/2024')::text, (DATE E'06/05/2024')::text").unwrap(),
+        [vec![text("2024-05-06"), text("2024-05-06")]]
+    );
+    query(&mut session, "RESET DateStyle").unwrap();
+    assert_eq!(
+        query(&mut session, "SELECT (DATE '06/05/2024')::text").unwrap(),
+        [vec![text("2024-06-05")]]
+    );
+    for invalid_date in ["SELECT DATE '2024-02-30'", "SELECT DATE '13/05/2024'"] {
+        let err = query(&mut session, invalid_date).err().unwrap();
+        assert_eq!(
+            crate::into_diagnostic(err).unwrap().state,
+            SqlState::DATETIME_FIELD_OVERFLOW,
+            "{invalid_date}"
+        );
+    }
+    let regclass_missing = query(&mut session, "SELECT '2'::text::regclass").err().unwrap();
+    assert_eq!(
+        crate::into_diagnostic(regclass_missing).unwrap().state,
+        SqlState::UNDEFINED_TABLE
+    );
+    query(&mut session, "CREATE TABLE \"2\"(a int)").unwrap();
+    assert_eq!(
+        query(&mut session, "SELECT ('2'::text::regclass)::text").unwrap(),
+        [vec![text("\"2\"")]]
+    );
+    query(&mut session, "DROP TABLE \"2\"").unwrap();
     for (escape, state) in [
         (r"\xFF", SqlState::CHARACTER_NOT_IN_REPERTOIRE),
         (r"\000", SqlState::CHARACTER_NOT_IN_REPERTOIRE),

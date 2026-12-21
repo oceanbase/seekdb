@@ -27,14 +27,15 @@ pub fn scan_sql(input: &[u8], options: ScanOptions) -> ScanResult {
         error: String::new(),
         error_offset: 0,
     };
-    let sql = &input[..crate::prefix::normalized_sql_length(input)];
     if options.mode.postgres {
-        if let Some(offset) = crate::lex::postgres_utf8_error_offset(sql) {
+        let raw = input.strip_suffix(&[0]).unwrap_or(input);
+        if let Some(offset) = crate::lex::postgres_utf8_error_offset(raw) {
             result.error = "invalid UTF-8 byte sequence".into();
             result.error_offset = offset;
             return result;
         }
     }
+    let sql = &input[..crate::prefix::normalized_sql_length(input)];
     let mut scanner = Scanner {
         sql,
         pos: 0,
@@ -271,6 +272,61 @@ impl<'a> Scanner<'a> {
         }
     }
 
+    fn scan_postgres_uident(&mut self, start: usize, at: usize) -> Result<(), usize> {
+        let end = quoted_end(self.sql, at + 2, false).ok_or(start)?;
+        self.pos = end;
+        let uescape = self.postgres_uescape_value(start)?;
+        let decoded = crate::lex::decode_unicode_escape_strings(
+            &[&self.sql[at + 2..end]],
+            uescape.as_deref(),
+        )
+        .map_err(|_| start)?;
+        if decoded.is_empty() {
+            return Err(start);
+        }
+        Ok(())
+    }
+
+    fn postgres_qualified_tail(&mut self, start: usize) -> Result<(bool, bool), usize> {
+        let mut qualified = false;
+        let mut preserve_case = false;
+        while self.byte(self.pos) == b'.' {
+            qualified = true;
+            let next = self.pos + 1;
+            if matches!(self.byte(next), b'u' | b'U')
+                && self.byte(next + 1) == b'&'
+                && self.byte(next + 2) == b'"'
+            {
+                self.scan_postgres_uident(start, next)?;
+                preserve_case = true;
+            } else if self.byte(next) == b'"' {
+                let end = quoted_end(self.sql, next, false).ok_or(start)?;
+                if end == next + 2 {
+                    return Err(start);
+                }
+                self.pos = end;
+                preserve_case = true;
+            } else if matches!(self.byte(next), b'e' | b'E') && self.byte(next + 1) == b'\''
+                || matches!(self.byte(next), b'n' | b'N') && self.byte(next + 1) == b'\''
+                || matches!(self.byte(next), b'u' | b'U')
+                    && self.byte(next + 1) == b'&'
+                    && self.byte(next + 2) == b'\''
+            {
+                self.pos = next;
+                break;
+            } else if identifier(self.byte(next))
+                && !self.byte(next).is_ascii_digit()
+                && self.byte(next) != b'$'
+            {
+                self.pos = self.word_end(next);
+            } else {
+                self.pos = next;
+                break;
+            }
+        }
+        Ok((qualified, preserve_case))
+    }
+
     fn string(&mut self, start: usize, kind: Kind, backslash_escapes: bool) -> Result<(), usize> {
         let quote = self.byte(self.pos);
         if quote == b'"' && (self.options.mode.postgres || self.options.mode.ansi_quotes) {
@@ -279,7 +335,12 @@ impl<'a> Scanner<'a> {
                 return Err(start);
             }
             self.pos = end;
-            self.normal(start, false);
+            if self.options.mode.postgres {
+                let (_, preserve) = self.postgres_qualified_tail(start)?;
+                self.normal(start, preserve);
+            } else {
+                self.normal(start, false);
+            }
             return Ok(());
         }
         let content_start = self.result.literal_text.len();
@@ -580,7 +641,13 @@ impl<'a> Scanner<'a> {
 
     fn word(&mut self, start: usize) -> Result<(), usize> {
         self.pos = self.word_end(self.pos);
-        if self.byte(self.pos) == b'.' {
+        if self.options.mode.postgres {
+            let (qualified, preserve) = self.postgres_qualified_tail(start)?;
+            if qualified {
+                self.normal(start, preserve);
+                return Ok(());
+            }
+        } else if self.byte(self.pos) == b'.' {
             self.pos = self.qualified_end(self.pos + 1);
             self.normal(start, false);
             return Ok(());
@@ -716,17 +783,8 @@ impl<'a> Scanner<'a> {
                     && self.byte(start + 1) == b'&'
                     && self.byte(start + 2) == b'"' =>
             {
-                let end = quoted_end(self.sql, start + 2, false).ok_or(start)?;
-                self.pos = end;
-                let uescape = self.postgres_uescape_value(start)?;
-                let decoded = crate::lex::decode_unicode_escape_strings(
-                    &[&self.sql[start + 2..end]],
-                    uescape.as_deref(),
-                )
-                .map_err(|_| start)?;
-                if decoded.is_empty() {
-                    return Err(start);
-                }
+                self.scan_postgres_uident(start, start)?;
+                self.postgres_qualified_tail(start)?;
                 self.normal(start, true);
             }
             b'$' if self.options.mode.postgres => {
@@ -783,7 +841,6 @@ impl<'a> Scanner<'a> {
             }
             b'-' if self.byte(start + 1) == b'-'
                 && (self.options.mode.postgres
-                    || start + 2 >= self.sql.len()
                     || matches!(self.byte(start + 2), b' ' | b'\t' | b'\n' | b'\r')) =>
             {
                 self.pos += 2;
