@@ -355,7 +355,9 @@ impl<'s> Resolver<'s, '_> {
         // retaining redundant predicate parentheses in the default mode.
         let plain = matches!(query.relations.as_slice(), [RangeTableEntry::Table(_)])
             && query.projection.iter().all(|t| matches!(t.expression, Expr::Column(_)));
-        if !pretty && (plain || query.grouping.is_some() || query.projection.iter().any(|t|
+        let recursive = query.common_tables.iter().any(|c| c.query.set.as_ref()
+            .is_some_and(|s| matches!(s.input, SetInput::Recursive(_))));
+        if !pretty && (plain || recursive || query.grouping.is_some() || query.projection.iter().any(|t|
             t.expression.contains_window() || t.expression.contains_aggregate()))
         {
             let mut out = Definition::new(self, None);
@@ -695,8 +697,21 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         self.windows.push(Vec::new());
         let mut sql = String::new();
         if !q.common_tables.is_empty() {
+            let recursive = |cte: &query::CommonTableExpr<'_>| cte.query.set.as_ref()
+                .is_some_and(|set| matches!(set.input, SetInput::Recursive(_)));
+            let keyword = if q.common_tables.iter().any(recursive) { "WITH RECURSIVE" } else { "WITH" };
             let mut definitions = Vec::new();
             for cte in &q.common_tables {
+                if self.pretty && recursive(cte) {
+                    let mut label = display_name(&cte.name, true)?;
+                    if !cte.column_aliases.is_empty() {
+                        let names = cte.column_aliases.iter().map(|c| display_name(c, true)).collect::<Result<Vec<_>>>()?;
+                        label.push_str(&format!("({})", names.join(", ")));
+                    }
+                    let body = self.select(&cte.query, None)?.replace('\n', "\n        ");
+                    definitions.push(format!("{label} AS (\n         {body}\n        )"));
+                    continue;
+                }
                 if self.pretty && cte.materialized {
                     let sql = self.select(&cte.query, None)?.replace('\n', "\n        ");
                     definitions.push(format!("{}{} AS MATERIALIZED (\n         {sql}\n        )",
@@ -710,8 +725,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     self.select(&cte.query, None)?
                 ));
             }
-            let sep = if self.pretty && q.common_tables.iter().any(|c| c.materialized) { "\n " } else { " " };
-            sql.push_str(&format!("WITH {}{sep}", definitions.join(", ")));
+            let sep = if self.pretty && q.common_tables.iter().any(|c| c.materialized || recursive(c)) { "\n " } else { " " };
+            sql.push_str(&format!("{keyword} {}{sep}", definitions.join(", ")));
         }
         if let Some(set) = &q.set {
             let op = match set.operator {
@@ -724,6 +739,13 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 _ => return Err(Error::UnsupportedView),
             };
             match &set.input {
+                SetInput::Recursive(branches) => {
+                    let [anchor, step] = branches.as_ref();
+                    sql.push_str(&self.select(anchor, None)?);
+                    if self.pretty { sql.push_str(&format!("\n{}\n ", op.trim())); }
+                    else { sql.push_str(op); }
+                    sql.push_str(&self.select(step, None)?);
+                }
                 SetInput::Compound(branches) => {
                     let mut parts = Vec::new();
                     for (i, branch) in branches.iter().enumerate() {
@@ -760,7 +782,6 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     }
                     sql.push_str(&parts.join(op));
                 }
-                _ => return Err(Error::UnsupportedView),
             }
         } else if self.pretty && q.options.values_list {
             let cells = q.projection.iter().map(|t| self.values_field(&t.expression, true)).collect::<Result<Vec<_>>>()?;
@@ -796,7 +817,10 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 }
                 let label = labels.and_then(|list| list.get(i)).unwrap_or(target);
                 let alias = display_name(&label.display_name, self.pretty)?;
-                if label.explicit_alias || (self.pretty && matches!(target.expression, Expr::Call { function: Function::Field(_), .. }))
+                let repeated = self.pretty && matches!(target.expression, Expr::Column(_))
+                    && matches!(q.relations.as_slice(), [RangeTableEntry::CommonTable { .. }])
+                    && text == alias;
+                if label.explicit_alias && !repeated || (self.pretty && matches!(target.expression, Expr::Call { function: Function::Field(_), .. }))
                     || (text.rsplit('.').next() != Some(alias.as_str())
                     && !(self.pretty && alias == "\"?column?\"")) {
                     text.push_str(&format!(" AS {alias}"));
@@ -979,6 +1003,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                         sql
                     }
                     RangeTableEntry::Table(t) => format!("{}{}.{}", if t.only { "ONLY " } else { "" }, name(&t.schema)?, name(&t.name)?),
+                    RangeTableEntry::WorkingTable { name: n, .. } => display_name(n, self.pretty)?,
                     RangeTableEntry::CommonTable { name: n, .. } if self.pretty => display_name(n, true)?,
                     RangeTableEntry::CommonTable { name: n, .. } => name(n)?,
                     RangeTableEntry::Derived { query, joined: true, column_aliases, .. } if self.pretty => {
@@ -1216,14 +1241,21 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                     .ok_or(Error::InvalidCatalog)?;
                 display_name(label, quote_minimally)?
             }
-            (RangeTableEntry::WorkingTable { .. }, identity) => {
+            (RangeTableEntry::WorkingTable { name, .. }, identity) => {
                 let id = match identity {
                     ColumnIdentity::Output(i) => i.0 as u64 + 1,
                     ColumnIdentity::Catalog(id) => id.0,
                     _ => return Err(Error::InvalidCatalog),
                 };
-                self.columns.get(&Oid::INVALID).and_then(|columns| columns.get(&id))
-                    .ok_or(Error::InvalidCatalog)?.clone()
+                if let Some(cte) = self.scopes.iter().rev().flat_map(|q| &q.common_tables)
+                    .find(|c| &*c.name == name.as_slice() && c.query.set.as_ref()
+                        .is_some_and(|set| matches!(set.input, SetInput::Recursive(_)))) {
+                    let index = usize::try_from(id)?.checked_sub(1).ok_or(Error::InvalidCatalog)?;
+                    display_name(&cte.columns.get(index).ok_or(Error::InvalidCatalog)?.name, quote_minimally)?
+                } else {
+                    self.columns.get(&Oid::INVALID).and_then(|columns| columns.get(&id))
+                        .ok_or(Error::InvalidCatalog)?.clone()
+                }
             }
             (RangeTableEntry::CommonTable { reference, .. }, ColumnIdentity::Output(i)) => {
                 let cte = self

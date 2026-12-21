@@ -1045,6 +1045,7 @@ pub enum NodeKind {
     PartitionExpression,
     PartitionCount,
     ViewCheckOption,
+    RecursiveView,
     Definer,
     WeightStringType,
     WeightStringLevels,

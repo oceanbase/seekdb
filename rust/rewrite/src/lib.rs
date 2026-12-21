@@ -250,10 +250,20 @@ fn expand_block<E>(
         expand_block(&mut cte.query, resolve, path)?;
     }
     if let Some(set) = &mut block.set {
-        if let SetInput::Compound(branches) = &mut set.input {
-            for branch in branches {
-                expand_block(&mut branch.query, resolve, path)?;
+        match &mut set.input {
+            SetInput::Compound(branches) => {
+                for branch in branches {
+                    expand_block(&mut branch.query, resolve, path)?;
+                }
             }
+            SetInput::Recursive(branches) => {
+                // The working relation has no storage of its own. Resolve
+                // and authorize the real inputs of both arms as usual.
+                for branch in branches.iter_mut() {
+                    expand_block(branch, resolve, path)?;
+                }
+            }
+            SetInput::Values { .. } => {}
         }
     }
     Ok(())

@@ -66,6 +66,10 @@ impl<C: Catalog> Context<'_, C> {
     }
 
     pub(super) fn query(&mut self, q: &mut Query<'_>) -> Result<(), Error<C::Error>> {
+        self.query_block(q, None)
+    }
+
+    fn query_block(&mut self, q: &mut Query<'_>, working: Option<usize>) -> Result<(), Error<C::Error>> {
         // Store row marks by range-table index, never by a displayed
         // alias which can change during view expansion or deparsing.
         if q.lock.is_none() && !q.lock_targets.is_empty()
@@ -105,8 +109,11 @@ impl<C: Catalog> Context<'_, C> {
             }
             self.levels.last_mut().unwrap().cte_widths.push(width);
         }
+        let mut working = working;
         for entry in &mut q.relations {
             let slot = match entry {
+                RangeTableEntry::WorkingTable { .. } =>
+                    Slot::Output(working.take().ok_or(Error::InvalidDefinition)?),
                 RangeTableEntry::Table(table) => {
                     self.table(table)?;
                     Slot::Base(table.id)
@@ -131,6 +138,7 @@ impl<C: Catalog> Context<'_, C> {
             };
             self.levels.last_mut().unwrap().slots.push(slot);
         }
+        if working.is_some() { return Err(Error::InvalidDefinition); }
         for t in &mut q.projection {
             if t.parameter_template.is_some() {
                 return Err(Error::Unsupported);
@@ -179,7 +187,7 @@ impl<C: Catalog> Context<'_, C> {
         }
         for entry in &mut q.relations {
             match entry {
-                RangeTableEntry::Table(_) | RangeTableEntry::CommonTable { .. } => {}
+                RangeTableEntry::Table(_) | RangeTableEntry::CommonTable { .. } | RangeTableEntry::WorkingTable { .. } => {}
                 RangeTableEntry::Derived {
                     query,
                     snapshot: None,
@@ -202,7 +210,15 @@ impl<C: Catalog> Context<'_, C> {
                     }
                 }
                 SetInput::Values { rows, .. } => self.expressions(rows)?,
-                SetInput::Recursive(_) => return Err(Error::Unsupported),
+                SetInput::Recursive(branches) => {
+                    let [anchor, step] = branches.as_mut();
+                    let width = anchor.projection.len();
+                    if width != q.projection.len() || step.projection.len() != width {
+                        return Err(Error::InvalidDefinition);
+                    }
+                    self.query(anchor)?;
+                    self.query_block(step, Some(width))?;
+                }
             }
         }
         if self.direction == Direction::Store {

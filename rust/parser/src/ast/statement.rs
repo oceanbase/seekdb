@@ -323,6 +323,7 @@ pub enum ViewCheck {
 }
 
 pub struct ViewDefinition<'a> {
+    pub recursive: bool,
     pub temporary: bool,
     pub options: &'a [Node],
     pub relation: &'a Node,

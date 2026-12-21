@@ -3451,15 +3451,22 @@ peg::parser! {
             (kw("algorithm") "=" _ (kw("undefined") / kw("merge") / kw("temptable")))?
             definer:(kw("definer") "=" _ value:(kw("current_user") ("(" _ ")" _)? { Node::new(Kind::CurrentUser,vec![]) }
                 / account()) { Node::new(Kind::Definer,vec![value]) })? (kw("sql") kw("security") kw("definer"))?
-            temp:(enabled(mode.postgres) temporary())? kw("view") name:relation_name()
+            temp:(enabled(mode.postgres) temporary())?
+            recursive:(enabled(mode.postgres && !view_mode.0) kw("recursive"))? kw("view") name:relation_name()
             columns:("(" _ names:(ident() ++ ("," _)) ")" _ { names })?
             options:(enabled(mode.postgres) kw("with") "(" _ items:(pg_relation_option() ++ ("," _)) ")" _ {
                 Node::new(Kind::PgRelationOptions, items)
             })? kw("as")
-            start:position!() query:select(0) end:position!()
+            start:position!() query:query_expression(0) end:position!()
             check:(kw("with") local:(kw("local") { true } / kw("cascaded") { false })? kw("check") kw("option") { if local==Some(true) { 1 } else { 2 } })? {?
+                let columns = columns.unwrap_or_default();
+                let query = if recursive.is_some() {
+                    query.recursive_view(name.last().ok_or("view name")?, &columns)?
+                } else { query };
+                let query = Node::select(query)?;
                 Ok(ddl::View {
-                    relation:Node::relation(name)?, columns:columns.unwrap_or_default().into_iter().map(Node::name).collect(),
+                    recursive:recursive.is_some(),
+                    relation:Node::relation(name)?, columns:columns.into_iter().map(Node::name).collect(),
                     temporary:temp.is_some(), options, query:query.at(start,end), definer, replace:view_mode.1, alter:view_mode.0, check:check.unwrap_or(0),
                 }.into_node())
             }

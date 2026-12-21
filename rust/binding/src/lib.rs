@@ -320,7 +320,7 @@ pub fn bind_write_source<'sql, C: CatalogSnapshot + ParameterFacts>(
     else {
         return Ok(None);
     };
-    if node.with_clause().is_recursive()
+    if !context.view_definition && node.with_clause().is_recursive()
         && matches!(bound.relations.as_slice(), [RangeTableEntry::CommonTable { .. }])
     {
         return Ok(None);

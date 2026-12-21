@@ -82,6 +82,7 @@ pub(crate) enum Operator {
 
 pub(crate) const MAX_DEPTH: usize = 1024;
 
+#[derive(Clone)]
 pub(crate) struct Name {
     pub text: String,
     pub quoted: bool,
@@ -113,6 +114,27 @@ pub(crate) struct Select {
 }
 
 impl Select {
+    /// The view name inside its body refers to a local recursive CTE,
+    /// including on CREATE OR REPLACE of an existing view.
+    pub fn recursive_view(
+        self: Box<Self>,
+        name: &Name,
+        columns: &[Name],
+    ) -> Result<Box<Self>, &'static str> {
+        if columns.is_empty() {
+            return Err("recursive view column list");
+        }
+        let cte = self.into_cte(name.clone(), columns.to_vec(), true)?;
+        let mut outer = Box::<Self>::default();
+        outer.with = Some(Node::new(Kind::WithClause, vec![cte]).value(1));
+        outer.from.push(Node::table(Node::relation(vec![name.clone()])?, None)?);
+        for col in columns {
+            let reference = Node::column(vec![col.clone()], false, col.start, col.end)?;
+            outer.projection.push(Node::projection(reference, None));
+        }
+        Ok(outer)
+    }
+
     pub fn into_cte(
         mut self: Box<Self>,
         name: Name,

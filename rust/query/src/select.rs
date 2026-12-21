@@ -83,7 +83,6 @@ pub enum RangeTableEntry<'sql> {
         name: Cow<'sql, [u8]>,
         alias: Option<Cow<'sql, [u8]>>,
     },
-    #[serde(skip)]
     WorkingTable {
         schema: Vec<u8>,
         name: Vec<u8>,

@@ -18,6 +18,7 @@ use crate::{
 };
 
 pub(crate) struct View {
+    pub recursive: bool,
     pub temporary: bool,
     pub options: Option<Node>,
     pub relation: Node,
@@ -32,6 +33,7 @@ pub(crate) struct View {
 impl View {
     pub fn into_node(self) -> Node {
         let mut children = vec![self.relation, self.query];
+        if self.recursive { children.push(Node::new(Kind::RecursiveView, vec![])); }
         if self.temporary { children.push(Node::new(Kind::Temporary, vec![])); }
         children.extend(self.options);
         children.extend(self.definer);
@@ -49,6 +51,7 @@ impl View {
 
 pub(crate) fn view_definition(node: &Node) -> ViewDefinition<'_> {
     ViewDefinition {
+        recursive: child(node, Kind::RecursiveView).is_some(),
         temporary: child(node, Kind::Temporary).is_some(),
         options: list(node, Kind::PgRelationOptions),
         relation: child(node, Kind::Relation).unwrap(),
