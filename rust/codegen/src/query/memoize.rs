@@ -375,3 +375,53 @@ pub(super) fn sample_repeats<C: PlanCatalog>(
         matches!((catalog.estimated_rows(table)?,catalog.estimated_join_keys(table,column.0)?),(Some(rows),Some(n)) if n>0.0 && n<rows),
     )
 }
+
+/// Binary caching needs a complete key. Accept a single repeated signed
+/// column with only constant arguments around it in an integer series.
+pub(super) fn series_key<C: PlanCatalog>(
+    expr: &Expr,
+    table: &RelationRef<'_>,
+    catalog: &C,
+) -> Result<Option<u64>, C::Error> {
+    use sql_types::postgres::builtins::procedure::*;
+    let Expr::Call {
+        function: query::Function::Procedure(p),
+        operands,
+        ..
+    } = expr
+    else {
+        return Ok(None);
+    };
+    if !matches!(
+        p.oid,
+        GENERATE_SERIES
+            | GENERATE_SERIES_STEP
+            | GENERATE_SERIES_BIGINT
+            | GENERATE_SERIES_BIGINT_STEP
+    ) {
+        return Ok(None);
+    }
+    let mut column = None;
+    for arg in operands {
+        match arg {
+            Expr::Column(ColumnRef::Column(v))
+                if v.relation.0 == 0 && v.column_type.sql_type.is_signed_integer() =>
+            {
+                let Some(id) = v.catalog_id() else {
+                    return Ok(None);
+                };
+                if *column.get_or_insert(id.0) != id.0 {
+                    return Ok(None);
+                }
+            }
+            Expr::SignedInteger { .. } | Expr::Literal(_) => {}
+            _ => return Ok(None),
+        }
+    }
+    let Some(id) = column else { return Ok(None) };
+    Ok(
+        matches!((catalog.estimated_rows(table)?,catalog.estimated_join_keys(table,id)?),
+        (Some(rows),Some(keys)) if keys>0.0 && keys<rows)
+        .then_some(id),
+    )
+}

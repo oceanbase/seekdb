@@ -675,8 +675,9 @@ fn instantiate_node<R: StatementReader>(
                         };
                         let context = EvalContext { outer: Some(outer), ..eval };
                         let mut rows = cache.rows(left, || {
+                            let crate::plan::Inner::Query(plan) = inner else { return Err(R::invalid_row()) };
                             let inner::Prepared::Rows { values, _memory, .. } =
-                                inner::prepare(inner, params, reader, control, context, memory)?
+                                inner::materialize(plan, params, reader, control, context, memory)?
                             else { return Err(R::invalid_row()) };
                             Ok::<_, R::Error>((values, _memory))
                         })?;

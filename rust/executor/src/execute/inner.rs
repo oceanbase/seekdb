@@ -66,33 +66,46 @@ pub(super) fn prepare<'a, R: StatementReader>(
                     return Ok(Prepared::Function(&plan.output, function, *ordinality));
                 }
             }
-            let mut reservation = memory.reserve();
-            let mut values = Vec::new();
-            instantiate(
-                &plan.root,
-                Inputs::new(parameters),
-                reader,
-                control,
-                eval,
-                memory,
-                &mut |input| {
-                    while let Some(batch) = input(NonZeroUsize::new(64).unwrap())? {
-                        control.check()?;
-                        for row in batch {
-                            reservation.grow(row_bytes(&row))?;
-                            values.push(row);
-                        }
-                    }
-                    Ok(())
-                },
-            )?;
-            Ok(Prepared::Rows {
-                layout: &plan.output,
-                values,
-                _memory: reservation,
-            })
+            materialize(plan, parameters, reader, control, eval, memory)
         }
     }
+}
+
+// A lateral cache miss has already bound its outer tuple. Evaluate a
+// function scan here as well, instead of returning a deferred generator.
+pub(super) fn materialize<'a, R: StatementReader>(
+    plan: &'a PhysicalPlan<R::Table, R::Index>,
+    parameters: &[ScalarValue],
+    reader: &R,
+    control: ExecContext<'_>,
+    eval: EvalContext<'_>,
+    memory: &'a MemoryBudget,
+) -> Result<Prepared<'a, R::Storage>, R::Error> {
+    let mut reservation = memory.reserve();
+    let mut values = Vec::new();
+    instantiate(
+        &plan.root,
+        Inputs::new(parameters),
+        reader,
+        control,
+        eval,
+        memory,
+        &mut |input| {
+            while let Some(batch) = input(NonZeroUsize::new(64).unwrap())? {
+                control.check()?;
+                for row in batch {
+                    reservation.grow(row_bytes(&row))?;
+                    values.push(row);
+                }
+            }
+            Ok(())
+        },
+    )?;
+    Ok(Prepared::Rows {
+        layout: &plan.output,
+        values,
+        _memory: reservation,
+    })
 }
 
 /// Hash a small, restricted outer input and probe it in inner scan order.

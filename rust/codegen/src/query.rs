@@ -580,6 +580,14 @@ fn join_tree<C: PlanCatalog>(
                 correlated_semi::split(left, right, conditions, probes, filters, catalog)?,
         _ => None,
     };
+    let series_key = match (&node, inputs.as_slice()) {
+        (LogicalPlan::Scan { table, .. }, [(LogicalPlan::FunctionScan { argument, probes, .. },
+            query::JoinKind::Inner, on, tests)])
+            if base == 0 && parents.is_empty() && filters.is_empty() && catalog.memoize_enabled()
+                && !first_row && probes.is_empty() && tests.is_empty() && on.is_empty() =>
+                memoize::series_key(argument, table, catalog)?,
+        _ => None,
+    };
     let sample_cache = match (&node, inputs.as_slice()) {
         (LogicalPlan::Scan { table, .. }, [(LogicalPlan::Inline { lateral: true, input, .. }, query::JoinKind::Inner, on, _)])
             if base == 0 && parents.is_empty() && catalog.memoize_enabled() && !first_row =>
@@ -1375,7 +1383,11 @@ fn join_tree<C: PlanCatalog>(
         // A false ON clause produces only the null extension. Avoid
         // instantiating a correlated right plan for every outer tuple.
         if empty && matches!(inner.source, Inner::Query(_)) { lateral = false; }
-        let reuse = if let Some(column) = cache_key.filter(|_| lateral) {
+        let reuse = if let Some(column) = series_key {
+            let slot = InputSlot(slots[0].iter().position(|&id| id == column).ok_or(Unsupported)?);
+            lateral = true;
+            executor::plan::InnerReuse::MemoizeBinary { first: slot, second: None }
+        } else if let Some(column) = cache_key.filter(|_| lateral) {
             let slot = InputSlot(slots[0].iter().position(|&id| id == column).ok_or(Unsupported)?);
             executor::plan::InnerReuse::Memoize { slot, column }
         } else if let Some(strategy) = forwarded {

@@ -1,0 +1,19 @@
+QUERY PLAN
+Aggregate
+  ->  Nested Loop
+        ->  Seq Scan on limits l
+        ->  Memoize
+              Cache Key: l.n
+              Cache Mode: binary
+              ->  Function Scan on generate_series s
+count	sum
+1800	3000
+count	sum
+1800	3000
+QUERY PLAN
+Aggregate
+  ->  Nested Loop
+        ->  Seq Scan on limits l
+        ->  Function Scan on generate_series s
+count	sum
+1800	3000

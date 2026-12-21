@@ -278,6 +278,7 @@ pub(super) enum Terms {
     NullableAnyJoin(joins::nullable_any::Labels),
     DerivedSetJoin(joins::derived_set::Labels),
     LateralFunction(joins::series_filter::Lateral),
+    SeriesGroup(joins::series_filter::Group),
     SeriesFilterJoin(joins::series_filter::Labels),
     FilteredProbeJoin(joins::filtered_probe::Labels),
     FixedExistsJoin(joins::fixed_exists::Labels),
@@ -410,6 +411,9 @@ impl Terms {
             }
             if let Some(labels) = joins::derived_set::Labels::capture(resolver, q) {
                 return Some(Self::DerivedSetJoin(labels));
+            }
+            if let Some(labels) = joins::series_filter::Group::capture(resolver, q) {
+                return Some(Self::SeriesGroup(labels));
             }
             if let Some(labels) = joins::series_filter::Labels::capture(resolver, q) {
                 return Some(Self::SeriesFilterJoin(labels));
@@ -1028,6 +1032,7 @@ impl Terms {
             Self::NullableAnyJoin(labels) => return labels.render(access, node),
             Self::DerivedSetJoin(labels) => return labels.render(access, node),
             Self::LateralFunction(labels) => return labels.render(access, node),
+            Self::SeriesGroup(labels) => return labels.render(access, node),
             Self::SeriesFilterJoin(labels) => return labels.render(access, node),
             Self::FilteredProbeJoin(labels) => return labels.render(access, node),
             Self::FixedExistsJoin(labels) => return labels.render(access, node),

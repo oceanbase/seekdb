@@ -251,3 +251,88 @@ impl Lateral {
         ))
     }
 }
+
+/// Label an aggregate over a correlated function, including the cache only
+/// when the executor will retain rows for the indicated driving slot.
+pub(in crate::session::explain) struct Group {
+    table: Range,
+    function: String,
+}
+
+impl Group {
+    pub(in super::super) fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let [t @ RangeTableEntry::Table(_), RangeTableEntry::Generator {
+            argument:
+                Expr::Call {
+                    function: Function::Procedure(p),
+                    ..
+                },
+            alias,
+            ..
+        }] = q.relations.as_slice()
+        else {
+            return None;
+        };
+        if !q.filter.is_empty()
+            || !q.order.is_empty()
+            || !q.having.is_empty()
+            || q.options.distinct
+            || !q
+                .projection
+                .iter()
+                .any(|t| t.expression.contains_aggregate())
+        {
+            return None;
+        }
+        let name = r.function_label(p.oid).ok()?;
+        let alias = quote(String::from_utf8(alias.to_vec()).ok()?);
+        let function = if name == alias {
+            name
+        } else {
+            format!("{name} {alias}")
+        };
+        Some(Self {
+            table: Range::new(t)?,
+            function,
+        })
+    }
+    pub(in super::super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let Node::Aggregate { input, keys, .. } = node else {
+            return None;
+        };
+        if !keys.is_empty() {
+            return None;
+        }
+        let (outer, Node::FunctionScan { input: None, .. }, condition) =
+            singleton::nested(project(input))?
+        else {
+            return None;
+        };
+        if !matches!(condition.output, JoinOutput::Matches) || !condition.predicates.is_empty() {
+            return None;
+        }
+        let driver = self.table.path(access, outer, false)?;
+        let mut scan = vec![format!("Function Scan on {}", self.function)];
+        match condition.reuse {
+            InnerReuse::MemoizeBinary {
+                first,
+                second: None,
+            } if condition.lateral => {
+                let key = ordered::input_name(access, outer, first.0)?;
+                let mut memo = vec![
+                    "Memoize".into(),
+                    format!("  Cache Key: {}.{key}", quote(self.table.alias)),
+                    "  Cache Mode: binary".into(),
+                ];
+                child(&mut memo, scan);
+                scan = memo;
+            }
+            InnerReuse::Scan => {}
+            _ => return None,
+        }
+        Some(scope::wrap(
+            "Aggregate",
+            scope::join("Nested Loop", None, vec![driver], scan),
+        ))
+    }
+}
