@@ -265,6 +265,7 @@ pub(super) enum Terms {
     EmptyJoin(joins::empty::Labels),
     MarkerJoin(joins::scope::Marker),
     DependentJoin(joins::dependent::Labels),
+    BranchJoin(joins::branch::Labels),
     ScopeJoin(joins::scope::Labels),
     RestrictedJoin(joins::restricted::Labels),
     PulledJoin(joins::pulled::Labels),
@@ -350,6 +351,9 @@ impl Terms {
             }
             if let Some(labels) = joins::dependent::Labels::capture(resolver, q) {
                 return Some(Self::DependentJoin(labels));
+            }
+            if let Some(labels) = joins::branch::Labels::capture(resolver, q) {
+                return Some(Self::BranchJoin(labels));
             }
             if let Some(labels) = joins::scope::Labels::capture(resolver, q) {
                 return Some(Self::ScopeJoin(labels));
@@ -923,6 +927,7 @@ impl Terms {
             Self::EmptyJoin(labels) => return labels.render(node),
             Self::MarkerJoin(labels) => return labels.render(access, node),
             Self::DependentJoin(labels) => return labels.render(access, node),
+            Self::BranchJoin(labels) => return labels.render(access, node),
             Self::ScopeJoin(labels) => return labels.render(access, node),
             Self::RestrictedJoin(labels) => return labels.render(access, node),
             Self::PulledJoin(labels) => return labels.render(access, node),

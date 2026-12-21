@@ -37,6 +37,7 @@ mod exists;
 mod anti;
 mod right_anti;
 mod joined_membership;
+mod branch_membership;
 mod lateral_join;
 mod unique_pairs;
 mod values_join;
@@ -2049,7 +2050,14 @@ fn generate_input<'sql, C: PlanCatalog>(
             let allow_semi = !negated && target.is_none() && slots.len() == 1 && catalog.join_methods().hash;
             bind_lock(&mut spec, target, &origins, &slots)?;
             let mut outer = outer;
-            let mut inner = input(*inner, &[], &[], &[], catalog, &mut parameters)?;
+            let branch=if allow_semi && predicates.is_empty() && spec.filter.is_empty() && !first_row
+                && catalog.index_scans_enabled() && matches!(outer,PhysicalNode::Scan{..}) {
+                branch_membership::choose(&inner,&test)
+            } else {None};
+            let streaming=branch.is_some();
+            let mut inner = if let Some(path)=branch {
+                branch_membership::build(path,*inner,catalog,&mut parameters)?
+            } else {input(*inner, &[], &[], &[], catalog, &mut parameters)?};
             let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let mut test = *test;
             let mut predicates = predicates;
@@ -2233,6 +2241,21 @@ fn generate_input<'sql, C: PlanCatalog>(
                     }
                     SubqueryTest::Quantified { membership: Some((probe, key)), comparison, any, .. }
                         if anti.is_none() && predicates.is_empty() => {
+                        if streaming && *any && !negated && key.0==0 {
+                            let layout=slots[0].iter().map(|id|columns.iter().find(|c|c.id==*id)
+                                .map(|c|c.column_type.clone()).ok_or(Unsupported)).collect::<Result<Vec<_>,_>>()?;
+                            if spec.order.is_empty() && spec.group_keys.is_empty() && spec.having.is_empty()
+                                && spec.projection.iter().all(|p|matches!(p.expression,query::Expr::SignedInteger{..})) {
+                                let PhysicalNode::Scan{table,..}=outer else{return Err(Unsupported.into())};
+                                let mut source=Inner::Table(table);
+                                reduce::cover_key(catalog,&mut source,&slots[0],&columns,*probe)?;
+                                outer=outer_node(source);
+                            }
+                            let root=branch_membership::semi(inner.source,outer,*probe,layout)?;
+                            let mut plan=lower::project_query(spec,lowering,root,limit)?;
+                            plan.parameter_types.extend(parameters);
+                            return Ok((plan,ColumnOrigins::Relations(origins)));
+                        }
                         if reduce::cover_key(catalog, &mut inner.source, &inner.slots, &inner.columns, *key)? && *any && !negated {
                             let root = PhysicalNode::Join {
                                 outer: Box::new(outer), inner: inner.source,
