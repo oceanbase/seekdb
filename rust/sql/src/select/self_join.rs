@@ -117,6 +117,16 @@ fn clauses(q: &Query<'_>) -> Option<Vec<Predicate>> {
     if !q.subqueries.is_empty() {
         return None;
     }
+    // A strict restriction on the null-extended range eliminates every
+    // unmatched row. Only the top-level binary join can use this proof.
+    let null_rejected = q.relations.len() == 2
+        && matches!(q.sources.single_root(),
+        Some(Source::Join {kind:JoinKind::Left,right,..})
+            if matches!(q.sources.get(*right),Some(Source::Table(RelationIndex(1)))))
+        && q.filter.iter().any(|p| {
+            matches!(p,Predicate::NullTest{operand:Expr::Column(ColumnRef::Column(v)),negated:true}
+            if v.relation.0==1 && v.catalog_id().is_some())
+        });
     let mut tests = vec![];
     for (_, source) in &q.sources.nodes {
         if let Source::Join {
@@ -127,7 +137,10 @@ fn clauses(q: &Query<'_>) -> Option<Vec<Predicate>> {
             ..
         } = source
         {
-            if *kind != JoinKind::Inner || !keys.is_empty() || using_alias.is_some() {
+            if (*kind != JoinKind::Inner && !null_rejected)
+                || !keys.is_empty()
+                || using_alias.is_some()
+            {
                 return None;
             }
             tests.extend_from_slice(conditions);
@@ -240,13 +253,17 @@ fn collapse(e: &mut Expr) {
     });
 }
 
-fn residuals(tests: Vec<Predicate>) -> Vec<Predicate> {
+fn residuals(required: &[u64], tests: Vec<Predicate>) -> Vec<Predicate> {
     let mut keep = vec![];
     for mut p in tests {
         p.for_each_child_mut(collapse);
         if let Some((left, right)) = equality(&p) {
-            if left == right {
-                if field(left).is_some_and(|v| !v.column_type.nullable) {
+            if left == right
+                || matches!((field(left),field(right)),(Some(a),Some(b)) if a.identity==b.identity)
+            {
+                if field(left).is_some_and(|v| !v.column_type.nullable)
+                    || field(right).is_some_and(|v| !v.column_type.nullable)
+                {
                     continue;
                 }
                 p = Predicate::NullTest {
@@ -258,6 +275,17 @@ fn residuals(tests: Vec<Predicate>) -> Vec<Predicate> {
                     if left.sql_type() == right.sql_type() {
                         std::mem::swap(left, right);
                     }
+                }
+            }
+        }
+        if let Predicate::NullTest {
+            operand: Expr::Column(ColumnRef::Column(v)),
+            negated: true,
+        } = &p
+        {
+            if let Some(id) = v.catalog_id() {
+                if !v.column_type.nullable || required.contains(&id.0) {
+                    continue;
                 }
             }
         }
@@ -273,6 +301,16 @@ pub(super) fn merge<'s>(
     q: &mut Query<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
 ) -> error::Result<()> {
+    if let Some(query::SetInput::Compound(branches)) =
+        q.set.as_deref_mut().map(|set| &mut set.input)
+    {
+        for branch in branches {
+            if branch.execution == query::SetBranchExecution::Read {
+                merge(r, &mut branch.query, discarded)?;
+            }
+        }
+        return Ok(());
+    }
     let count = q.relations.len() + q.subqueries.len();
     if !(2..=16).contains(&count) || !simple(q) {
         return Ok(());
@@ -284,7 +322,9 @@ pub(super) fn merge<'s>(
             ..
         })
     ) {
-        return preserved(r, q, discarded);
+        if count > 2 {
+            return preserved(r, q, discarded);
+        }
     }
     let Some(first) = q.relations.first().and_then(base) else {
         return Ok(());
@@ -340,6 +380,7 @@ pub(super) fn merge<'s>(
         }
         return Ok(());
     }
+    let filters = residuals(&r.required_attributes(first.id)?, tests);
     if let Some(child) = q.subqueries.pop() {
         q.relations.extend(child.relations);
     }
@@ -360,7 +401,7 @@ pub(super) fn merge<'s>(
     for p in &mut q.having {
         p.for_each_child_mut(collapse)
     }
-    q.filter = residuals(tests);
+    q.filter = filters;
     q.sources.nodes = vec![(SourceId(0), Source::Table(RelationIndex(0)))];
     q.sources.roots = vec![SourceId(0)];
     Ok(())
@@ -437,7 +478,7 @@ fn preserved<'s>(
             Some(Expr::Column(ColumnRef::Column(v)))
         })
     };
-    q.filter = residuals(conditions.clone());
+    q.filter = residuals(&r.required_attributes(a.id)?, conditions.clone());
     q.sources.nodes.retain(|(id, _)| *id != l && *id != h);
     for (id, source) in &mut q.sources.nodes {
         if *id == left {

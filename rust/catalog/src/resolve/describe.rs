@@ -754,6 +754,14 @@ impl Resolver<'_, '_> {
         Ok(self.unique_key(table, only, available, false)?.is_some())
     }
 
+    /// Read the base constraint after an outer join that previously
+    /// made its output nullable has been reduced.
+    pub fn required_attributes(self, table: Oid) -> Result<Vec<u64>> {
+        self.reader.attributes(table)?.iter()
+            .filter(|a| a.attnum > 0 && a.attisdropped == 0 && a.attnotnull != 0)
+            .map(|a| Ok(u64::try_from(a._id)?)).collect()
+    }
+
     /// Row security can make the visible set differ between scans even
     /// for identical relation IDs. Never merge such scans.
     pub fn self_join_key(
