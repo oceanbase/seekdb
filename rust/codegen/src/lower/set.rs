@@ -17,6 +17,7 @@ use std::sync::Arc;
 use executor::plan::{PhysicalNode, PhysicalPlan, SortKey};
 use query::Expr;
 use scalar::InputSlot;
+use sql_types::query::SetOperator;
 use sql_types::{ColumnDesc, RowLayout, SqlType};
 
 use super::{LoweredQuery, Lowering, LoweringError, ProjectionSpec, target_column};
@@ -54,6 +55,31 @@ pub(crate) fn generate_set_values<T, I>(
         }).collect::<Result<_, _>>()
     }).collect::<Result<_, _>>()?;
     finish_set(query, PhysicalNode::Values { rows }, output, limit, lowering.parameter_types())
+}
+
+pub(crate) fn combine_branches<T, I>(
+    operator: SetOperator,
+    children: Vec<PhysicalNode<T, I>>,
+    output: &[ColumnDesc],
+) -> Result<PhysicalNode<T, I>, LoweringError> {
+    let intersect = match operator {
+        SetOperator::Union | SetOperator::UnionAll => return Ok(PhysicalNode::Append { children }),
+        SetOperator::Intersect => true,
+        SetOperator::Except => false,
+        _ => return Err(LoweringError::Unsupported),
+    };
+    let [left, right] = children.try_into().map_err(|_| LoweringError::Unsupported)?;
+    let layout = Arc::new(RowLayout::new(output.to_vec()));
+    let keys: Vec<_> = (0..output.len()).map(|slot| SortKey {
+        slot: InputSlot(slot), descending: false, nulls_first: true,
+    }).collect();
+    let sort = |input| Box::new(PhysicalNode::Sort {
+        input: Box::new(input), input_layout: layout.clone(), keys: keys.clone(),
+    });
+    let left = Box::new(PhysicalNode::Distinct {
+        input: sort(left), input_layout: layout.clone(), keys: keys.clone(),
+    });
+    Ok(PhysicalNode::MergeSet { left, right: sort(right), layout, intersect })
 }
 
 pub(crate) fn finish_set<T, I>(

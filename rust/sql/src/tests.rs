@@ -691,6 +691,41 @@ fn sort_releases_the_cursor_on_memory_limit_and_cancel() {
 }
 
 #[test]
+fn set_operations_close_both_scans_on_budget_error_cancel_and_early_exit() {
+    let plan = postgres_select(
+        b"SELECT id FROM sample WHERE id BETWEEN 65 AND 67 \
+          INTERSECT SELECT id FROM sample WHERE id BETWEEN 65 AND 257", 0,
+    );
+    // Scans open on first pull. Fail during the left sort, then during the right.
+    for (limit, opened) in [(1, 1), (4096, 2)] {
+        let reader = PointReader::default();
+        let tiny = ExecContext::default().with_memory_budget_bytes(limit);
+        let result = plan.execute_test(&[], &reader, tiny, None, |mut batches| {
+            batches.next_batch(NonZeroUsize::MIN).map(|_| ())
+        });
+        assert_eq!(result, Err(StorageError::MemoryLimit));
+        assert_eq!(reader.closed.load(Ordering::Relaxed), opened);
+    }
+
+    for cancel in [false, true] {
+        let cancelled = AtomicBool::new(false);
+        let control = ExecContext::new(Instant::now() + Duration::from_secs(10), Some(&cancelled))
+            .with_memory_budget_bytes(64 * 1024);
+        let reader = PointReader::default();
+        let result = plan.execute_test(&[], &reader, control, None, |mut batches| {
+            assert_eq!(batches.next_batch(NonZeroUsize::MIN)?.unwrap(), [vec![ScalarValue::integer(65)]]);
+            if cancel {
+                cancelled.store(true, Ordering::Release);
+                batches.next_batch(NonZeroUsize::MIN)?;
+            }
+            Ok(())
+        });
+        assert_eq!(result, if cancel { Err(StorageError::Interrupted(ReadInterruption::Cancelled)) } else { Ok(()) });
+        assert_eq!(reader.closed.load(Ordering::Relaxed), 2);
+    }
+}
+
+#[test]
 fn row_number_uses_window_order_and_retains_partition_state() {
     let sql = b"SELECT id, ROW_NUMBER() OVER (PARTITION BY id % 2 ORDER BY id DESC) AS n \
         FROM sample WHERE id BETWEEN 1 AND 4 ORDER BY id";

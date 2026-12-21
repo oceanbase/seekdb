@@ -18,7 +18,7 @@ mod expression;
 pub(crate) use expression::Lowering;
 pub use expression::LoweringError;
 mod set;
-pub(super) use set::{generate_set_values,finish_set};
+pub(super) use set::{combine_branches, finish_set, generate_set_values};
 
 use executor::plan::{
     AggregateCall, AggregateExpr, FulltextSearch, PhysicalNode, PhysicalPlan, Projection, SortKey as PhysicalSortKey, PrimaryScan,

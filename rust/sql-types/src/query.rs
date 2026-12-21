@@ -94,4 +94,6 @@ pub enum SetOperator {
     UnionAll,
     Intersect,
     Except,
+    IntersectAll,
+    ExceptAll,
 }

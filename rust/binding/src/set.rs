@@ -37,6 +37,12 @@ pub(crate) fn bind_set<'sql, C: BindingCatalog>(
     context: BindingContext<'_>,
     catalog: &C,
 ) -> error::Result<Option<Query<'sql>>> {
+    if matches!(set.operator, SetOperator::IntersectAll | SetOperator::ExceptAll) {
+        let name = if set.operator == SetOperator::IntersectAll { "INTERSECT" } else { "EXCEPT" };
+        return Err(sql_error::Diagnostic::error(
+            sql_error::SqlState::FEATURE_NOT_SUPPORTED, format!("{name} ALL is not supported"),
+        ).into());
+    }
     let union = matches!(set.operator, SetOperator::Union | SetOperator::UnionAll);
     let values = union
         && context.allow_union_values

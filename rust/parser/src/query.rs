@@ -581,7 +581,9 @@ impl<'a> Query<'a> {
                     | Kind::Union
                     | Kind::UnionAll
                     | Kind::Intersect
+                    | Kind::IntersectAll
                     | Kind::Except
+                    | Kind::ExceptAll
             ) || (allow_into && matches!(node.kind,
                 Kind::IntoVariables | Kind::TrailingIntoVariables | Kind::IntoOutfile
                     | Kind::TrailingIntoOutfile | Kind::IntoDumpfile | Kind::TrailingIntoDumpfile))
@@ -887,7 +889,7 @@ fn set(query: &Node) -> Option<&Node> {
     query.children.iter().find(|child| {
         matches!(
             child.kind,
-            Kind::Union | Kind::UnionAll | Kind::Intersect | Kind::Except
+            Kind::Union | Kind::UnionAll | Kind::Intersect | Kind::IntersectAll | Kind::Except | Kind::ExceptAll
         )
     })
 }
@@ -897,7 +899,9 @@ pub(crate) fn query_set_operator(query: &Node) -> SetOperator {
         Some(Kind::Union) => SetOperator::Union,
         Some(Kind::UnionAll) => SetOperator::UnionAll,
         Some(Kind::Intersect) => SetOperator::Intersect,
+        Some(Kind::IntersectAll) => SetOperator::IntersectAll,
         Some(Kind::Except) => SetOperator::Except,
+        Some(Kind::ExceptAll) => SetOperator::ExceptAll,
         _ => unreachable!(),
     }
 }
