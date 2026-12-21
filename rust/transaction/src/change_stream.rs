@@ -333,7 +333,10 @@ impl ChangeStream {
         })
     }
 
-    /// Start catalog delivery at a retained entry boundary.
+    /// Start at a retained entry boundary that includes the metadata redo of
+    /// every DDL commit to deliver. On restart use the catalog cursor's
+    /// checkpoint replay_lsn. A scanned or delivered position can fall
+    /// between a schema row and its commit, losing the schema notification.
     pub fn open_catalog(wal: Stream, start_lsn: u64) -> Result<Self> {
         let checkpoint = ChangeCheckpoint {
             replay_lsn: start_lsn,
