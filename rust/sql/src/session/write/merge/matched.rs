@@ -45,6 +45,7 @@ impl WritePlan {
                 super::pair::Joined::bind(access, QuerySource { node: &node, ..write.into() }, types)
             })
         } else { None };
+        let mut aliases = std::collections::BTreeMap::new();
         let mut arms = Vec::new();
         let mut inputs = Vec::new();
         let mut compile = |node: &parser::Node| {
@@ -52,7 +53,7 @@ impl WritePlan {
                 node.kind(),
                 parser::NodeKind::Update | parser::NodeKind::Delete
             ) && !node.missing_merge_source();
-            let mut capture = super::Capture { fields: Vec::new(), pair, arm: None, joined: joined.clone(), on_terms: write.node.merge_on_terms(), single: rest.is_empty() };
+            let mut capture = super::Capture { aliases: std::mem::take(&mut aliases), fields: Vec::new(), pair, arm: None, joined: joined.clone(), on_terms: write.node.merge_on_terms(), single: rest.is_empty() };
             let action = Self::compile_action(
                 access,
                 WriteSource { node, ..write },
@@ -60,6 +61,7 @@ impl WritePlan {
                 (pair || ((selection.is_some() || rest.is_empty() || write.settings.explain_write) && matched)).then_some(&mut capture),
                 &[],
             )?;
+            aliases = capture.aliases;
             arms.push(capture.arm);
             inputs.push(matched.then_some(capture.fields));
             Ok::<_, error::Error>(action)

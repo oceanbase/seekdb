@@ -27,6 +27,7 @@ pub(in crate::session) use pair::PairJoin;
 pub(super) use pair::Arm;
 pub(in crate::session) use pair::SourceInput;
 pub(super) struct Capture {
+    pub aliases: std::collections::BTreeMap<usize, usize>,
     pub fields: Vec<query::Expr>,
     pub pair: bool,
     pub on_terms: usize,

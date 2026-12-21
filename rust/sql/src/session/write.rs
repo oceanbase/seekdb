@@ -931,7 +931,7 @@ impl WritePlan {
             // Heap locators and logical OLD images come from WriteInput.
             capture.fields.extend(output.iter().skip(key_width).map(|entry| entry.expression.clone()));
             if capture.pair {
-                capture.arm = merge::Arm::bind(access, &analyzed.query, &target, missing_source, key_width, capture.joined.take());
+                capture.arm = merge::Arm::bind(access, &analyzed.query, &target, missing_source, key_width, capture.joined.take(), &mut capture.aliases);
             }
         }
         let mut join = if input.settings.explain_write {

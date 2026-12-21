@@ -61,7 +61,7 @@ impl Node {
         } else {
             action.write_sources().first()?
         };
-        if source.kind != Kind::JoinedTable {
+        if source.kind != Kind::JoinedTable && source.as_derived_table().is_none() {
             return None;
         }
         let mut read = Box::<Select>::default();

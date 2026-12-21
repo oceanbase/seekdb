@@ -70,6 +70,7 @@ impl Side {
 }
 
 mod joined;
+mod scalar_cte;
 pub(in crate::session) use joined::Joined;
 
 pub(in crate::session) enum SourceInput {
@@ -90,6 +91,7 @@ struct Branch {
     category: Category,
     guards: Vec<Program>,
     fields: Vec<Program>,
+    probes: Vec<scalar_cte::Probe>,
     locator: bool,
 }
 
@@ -107,6 +109,7 @@ impl Arm {
         missing_source: bool,
         key_width: usize,
         joined: Option<Arc<Joined>>,
+        aliases: &mut std::collections::BTreeMap<usize, usize>,
     ) -> Option<Self> {
         if !target.views.is_empty() {
             return None;
@@ -123,6 +126,7 @@ impl Arm {
             missing_source,
             key_width,
             joined,
+            aliases,
         )
     }
 
@@ -134,8 +138,9 @@ impl Arm {
         missing_source: bool,
         key_width: usize,
         joined: Option<Arc<Joined>>,
+        aliases: &mut std::collections::BTreeMap<usize, usize>,
     ) -> Option<Self> {
-        if !q.subqueries.is_empty()
+        if (!q.subqueries.is_empty() && joined.is_none())
             || !q.common_tables.is_empty()
             || q.relations.len() != 1 + joined.as_ref().map_or(1, |j| j.count)
             || q.grouping.is_some()
@@ -302,11 +307,25 @@ impl Arm {
             (_, Some(sub)) => sub.projection.len(),
             _ => other.as_ref()?.codec().columns().len(),
         };
-        let layout = vec![0; width + source_width];
+        let base = width + source_width;
+        let layout = vec![0; base + q.subqueries.len()];
+        let mut probes = Vec::new();
+        for sub in &q.subqueries {
+            let source_slot = joined.as_ref().and_then(|p| p.cte_slot);
+            probes.push(scalar_cte::Probe::bind(
+                access,
+                q,
+                sub,
+                t,
+                &table,
+                source_slot,
+                aliases,
+            )?);
+        }
         let mut target_fields = std::collections::BTreeSet::new();
         let mut source_fields = std::collections::BTreeSet::new();
         let mut compile = |mut expr: Expr| {
-            if !expr.is_immutable() || expr.references_outer() {
+            if expr.references_outer() {
                 return None;
             }
             let mut valid = true;
@@ -332,6 +351,12 @@ impl Arm {
             if !valid {
                 return None;
             }
+            if !probes.is_empty() {
+                scalar_cte::project(&mut expr, base, probes.len())?;
+            }
+            if !expr.is_immutable() {
+                return None;
+            }
             codegen::row_expression(&expr, &layout).ok()
         };
         let category = if insert {
@@ -342,6 +367,13 @@ impl Arm {
             Category::Matched
         };
         let locator = key_width == 1 && crate::rows::heap_locator(&table).is_some();
+        if !probes.is_empty()
+            && q.filter
+                .iter()
+                .any(|p| p.any_child(scalar_cte::has_subquery))
+        {
+            return None;
+        }
         let guards = q
             .filter
             .iter()
@@ -387,6 +419,7 @@ impl Arm {
                 category,
                 guards,
                 fields,
+                probes,
                 locator,
             },
         })
@@ -437,7 +470,16 @@ impl PairJoin {
             .ok()?
             .open_for_scan()
             .ok()?;
-        let mut arm = Arm::from_query(access, q, table, false, false, 0, None)?;
+        let mut arm = Arm::from_query(
+            access,
+            q,
+            table,
+            false,
+            false,
+            0,
+            None,
+            &mut Default::default(),
+        )?;
         let mut found_key = false;
         for predicate in &q.filter {
             if let Predicate::Compare {
@@ -550,7 +592,11 @@ impl PairJoin {
                 // A selective source join probes a hash of matching target
                 // rows. Otherwise order both streams by the MERGE key.
                 let hash = hash && (!merge || plan.selective || target.unique);
-                (hash, hash || (keep_source && !keep_target))
+                if plan.count == 1 {
+                    (hash, false)
+                } else {
+                    (hash, hash || (keep_source && !keep_target))
+                }
             }
             SourceInput::Scan(source) => {
                 let target_rows = resolver.estimated_rows(target.table.oid())?;
@@ -702,6 +748,11 @@ impl PairJoin {
             )?;
         }
         let mut joined = 0;
+        let mut cached = self
+            .branches
+            .iter()
+            .map(|b| vec![None; b.probes.len()])
+            .collect::<Vec<_>>();
         let mut emit = |outer: Option<&Keyed>, inner: Option<&Keyed>| -> Result<()> {
             control.check()?;
             joined += 1;
@@ -728,8 +779,19 @@ impl PairJoin {
                 if branch.locator {
                     fields.push(t[0].clone());
                 }
+                let augmented;
+                let input = if branch.probes.is_empty() {
+                    &row
+                } else {
+                    let mut values = row.values().to_vec();
+                    for (probe, cache) in branch.probes.iter().zip(&mut cached[action]) {
+                        values.push(probe.evaluate(access, t, params, eval, control, cache)?);
+                    }
+                    augmented = values::Row::from_values(values);
+                    &augmented
+                };
                 for expr in &branch.fields {
-                    fields.push(expr.evaluate_row_with_parameters(&row, params, eval)?);
+                    fields.push(expr.evaluate_row_with_parameters(input, params, eval)?);
                 }
                 if self.discard {
                     break;

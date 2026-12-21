@@ -24,6 +24,9 @@ pub(in crate::session) struct Joined {
     pub(super) selective: bool,
     pub fields: Vec<(usize, query::ColumnIdentity, String)>,
     pub lines: Vec<String>,
+    pub cte_slot: Option<usize>,
+    pub constants: Option<Vec<String>>,
+    pub alias: String,
 }
 
 impl Joined {
@@ -43,8 +46,81 @@ impl Joined {
         .ok()?;
         let q = &analyzed.query;
         let count = q.relations.len();
-        if count < 2 || !q.subqueries.is_empty() || !q.common_tables.is_empty() {
+        if count == 0 || !q.subqueries.is_empty() || !q.common_tables.is_empty() {
             return None;
+        }
+        let mut cte_slot = None;
+        let mut constants = None;
+        let mut alias = String::new();
+        if count == 1 {
+            let entry = &q.relations[0];
+            let query::RangeTableEntry::Derived {
+                query: child,
+                lateral: false,
+                ..
+            } = entry
+            else {
+                return None;
+            };
+            if !child.order.is_empty()
+                || !child.filter.is_empty()
+                || child.grouping.is_some()
+                || child.options.distinct
+                || !child.having.is_empty()
+                || child.set.is_some()
+                || !child.subqueries.is_empty()
+                || !child.common_tables.is_empty()
+            {
+                return None;
+            }
+            let ident = |bytes: &[u8]| {
+                Some(sql_types::postgres::identifier::quote(
+                    std::str::from_utf8(bytes).ok()?.to_owned(),
+                ))
+            };
+            match child.relations.as_slice() {
+                [] if child.limit.is_some() => {
+                    let limit = child.limit.as_ref()?;
+                    if limit.count.is_some()
+                        || crate::select::constant_value(&limit.offset.as_ref()?.expression)?
+                            .as_i64()
+                            .ok()??
+                            != 0
+                    {
+                        return None;
+                    }
+                    alias = ident(entry.visible_name())?;
+                    constants = Some(
+                        child
+                            .projection
+                            .iter()
+                            .map(|t| {
+                                if !t.expression.is_immutable()
+                                    || t.expression.contains_set_returning_call()
+                                {
+                                    return None;
+                                }
+                                resolver.plan_term(None, child, &t.expression, true).ok()
+                            })
+                            .collect::<Option<Vec<_>>>()?,
+                    );
+                }
+                [source] if child.limit.is_none() => {
+                    let table = source.named_table()?;
+                    if table.id != catalog::Oid::INVALID {
+                        return None;
+                    }
+                    let slot = usize::try_from(table.version.get() - 1).ok()?;
+                    let common = access.common.get(slot)?;
+                    if table.name != common.name || common.columns.len() != child.projection.len() ||
+                        !child.projection.iter().enumerate().all(|(i,t)| matches!(&t.expression,
+                            Expr::Column(ColumnRef::Column(v)) if v.catalog_id().is_some_and(|id| id.0 == i as u64 + 1)))
+                    { return None; }
+                    alias = ident(source.visible_name())?;
+                    cte_slot = Some(slot);
+                }
+                _ => return None,
+            }
         }
         let mut selective = false;
         for (_, node) in &q.sources.nodes {
@@ -78,14 +154,31 @@ impl Joined {
                 };
                 let name = format!(
                     "{}.{}",
-                    ident(q.relations[v.relation.0].visible_name())?,
+                    if count == 1 {
+                        alias.clone()
+                    } else {
+                        ident(q.relations[v.relation.0].visible_name())?
+                    },
                     ident(&entry.display_name)?
                 );
                 Some((v.relation.0, v.identity, name))
             })
             .collect::<Option<Vec<_>>>()?;
         let read = analyzed.plan(resolver).ok()?;
-        let lines = if input.settings.explain_write {
+        if count == 1 {
+            use executor::plan::PhysicalNode;
+            let mut root = read.root();
+            while let PhysicalNode::Projection { input, .. } = root {
+                root = input;
+            }
+            match (root, cte_slot) {
+                (PhysicalNode::OneRow, None) => {}
+                (PhysicalNode::Scan { table, .. }, Some(slot))
+                    if table.common_slot() == Some(slot) => {}
+                _ => return None,
+            }
+        }
+        let lines = if count > 1 && input.settings.explain_write {
             crate::session::explain::physical_lines(access, &read, None).ok()?
         } else {
             Vec::new()
@@ -94,6 +187,9 @@ impl Joined {
             read,
             count,
             selective,
+            cte_slot,
+            constants,
+            alias,
             fields,
             lines,
         }))
