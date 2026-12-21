@@ -86,8 +86,8 @@ impl IntChains {
     }
 }
 
-// The original predicates recheck equality, including hash collisions.
-// A null in any strictly compared field cannot produce a match.
+// A chain entry holds only a bucket fingerprint. The join keys can
+// have more bits than the fingerprint, even for one integer column.
 fn key(row: &[ScalarValue], slots: &[(InputSlot, InputSlot)], left: bool) -> Result<Option<i32>, Error> {
     let mut hash = 0i32;
     for &(l, r) in slots {
@@ -95,10 +95,21 @@ fn key(row: &[ScalarValue], slots: &[(InputSlot, InputSlot)], left: bool) -> Res
         let Some(n) = row.get(slot.0).ok_or(Error::MissingInput)?.as_i64()? else {
             return Ok(None);
         };
-        if slots.len() == 1 { return Ok(Some(n as i32)); }
-        hash = hash.rotate_left(1) ^ sql_types::postgres::hash_int4(n as i32);
+        let high = (n >> 32) as i32;
+        let folded = (n as i32) ^ if n >= 0 { high } else { !high };
+        if slots.len() == 1 { return Ok(Some(folded)); }
+        hash = hash.rotate_left(1) ^ sql_types::postgres::hash_int4(folded);
     }
     Ok(Some(hash))
+}
+
+fn equal_keys(left: &Row, right: &Row, slots: &[(InputSlot, InputSlot)]) -> Result<bool, Error> {
+    for &(l, r) in slots {
+        let a = left.get(l.0).ok_or(Error::MissingInput)?.as_i64()?;
+        let b = right.get(r.0).ok_or(Error::MissingInput)?.as_i64()?;
+        if a.is_none() || a != b { return Ok(false); }
+    }
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -192,6 +203,10 @@ where
                 if candidate != k {
                     continue;
                 }
+                // Derived equality paths need not retain a redundant ON
+                // expression. Verify every key before accepting a match.
+                let (left, right) = if build_left { (&*build, probe) } else { (probe, &*build) };
+                if !equal_keys(left, right, slots)? { continue; }
                 let row = combine(Some(build), Some(probe));
                 if accept(&row)? {
                     *seen = true;
