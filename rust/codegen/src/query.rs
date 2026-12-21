@@ -752,6 +752,9 @@ fn join_tree<C: PlanCatalog>(
     let inject = base==0 && parents.is_empty() && filters.is_empty() && !first_row && catalog.join_methods().hash
         && matches!(inputs.as_slice(),[(LogicalPlan::Inline{lateral:true,..},query::JoinKind::Left,..),
             (LogicalPlan::Scan{lock:None,..},query::JoinKind::Inner,..)]);
+    let buffered = base == 0 && parents.is_empty() && !first_row && filters.is_empty()
+        && matches!(inputs.as_slice(),[(LogicalPlan::Join{..},query::JoinKind::Left,..),
+            (LogicalPlan::Scan{lock:None,..},query::JoinKind::Left,..)]);
     let mut middle_columns=Vec::new();
     let binary = base == 0 && inputs.len() == 1;
     for (right, kind, mut conditions, mut on_probes) in inputs.into_iter().rev() {
@@ -879,7 +882,7 @@ fn join_tree<C: PlanCatalog>(
                 input(right, &restrictions, &slots, parents, catalog, parameters)?
             }
         };
-        if inject && slots.len()==1 {
+        if (inject || buffered) && slots.len()==1 {
             inner.append_columns(&mut middle_columns)?;
         }
         // Test right-only restrictions after the lateral projection (and
@@ -1541,6 +1544,10 @@ fn join_tree<C: PlanCatalog>(
     }
     if inject {
         lateral_join::inject(&mut root, &slots, middle_columns);
+    } else if buffered {
+        lateral_join::append::buffer(&mut root, &slots, middle_columns);
+    } else if base > 0 && !first_row {
+        lateral_join::append::nested(&mut root, &slots[base..]);
     }
     if let Some(request) = movable {
         request.apply(catalog, &mut root, &slots)?;
@@ -2736,6 +2743,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             let mut plan = lower::project_query(spec, lowering, root, limit)?;
             dimensions::nullable::apply(&mut plan.plan.root,&slots,&lateral_columns);
             if unlocked {
+                lateral_join::append::filter(&mut plan.plan.root, &slots);
                 lateral_join::value_probe::apply(&mut plan.plan.root, &slots, catalog)?;
                 lateral_join::group_forward(&mut plan.plan.root, &slots, catalog.join_methods().hash);
             }

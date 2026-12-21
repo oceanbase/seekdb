@@ -29,6 +29,7 @@ pub(super) mod value_probe;
 pub(super) mod seek;
 mod nested;
 mod dependent;
+pub(super) mod append;
 pub(super) use dependent::{inject,repeated};
 pub(super) mod projected;
 mod array;

@@ -17,7 +17,7 @@
 //! Rebind C to B alone and leave the match test above C's local joins.
 use super::*;
 
-fn simple(e: &PhysicalExpr) -> bool {
+pub(super) fn simple(e: &PhysicalExpr) -> bool {
     match e.kind() {
         Kind::Input(_) | Kind::Constant(_) => true,
         Kind::Call {
@@ -30,7 +30,7 @@ fn simple(e: &PhysicalExpr) -> bool {
     }
 }
 
-fn strict(test: &PhysicalExpr, range: std::ops::Range<usize>) -> bool {
+pub(super) fn strict(test: &PhysicalExpr, range: std::ops::Range<usize>) -> bool {
     if !simple(test) {
         return false;
     }
@@ -46,7 +46,7 @@ fn strict(test: &PhysicalExpr, range: std::ops::Range<usize>) -> bool {
     }
 }
 
-fn unrestricted<T, I>(c: &JoinCondition<T, I>) -> bool {
+pub(super) fn unrestricted<T, I>(c: &JoinCondition<T, I>) -> bool {
     !c.lateral
         && c.parent_width == 0
         && c.left_nulls.is_none()
