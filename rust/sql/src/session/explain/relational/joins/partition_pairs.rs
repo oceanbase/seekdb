@@ -17,6 +17,7 @@ use super::super::quote;
 use super::*;
 use scalar::PhysicalExprKind as Kind;
 mod chain;
+mod full_chain;
 mod external;
 mod grouped;
 mod independent;
@@ -177,7 +178,13 @@ impl Labels {
             .collect::<Option<_>>()?;
         let independent = independent::Terms::capture(r, q);
         let using = match q.sources.single_root() {
-            Some(query::Source::Join { kind: JoinKind::Full, keys, .. }) =>
+            Some(query::Source::Join { kind: JoinKind::Full, keys, .. })
+                if q.sources.nodes.iter().all(|(_, src)| match src {
+                    query::Source::Table(_) => true,
+                    query::Source::Join { kind: JoinKind::Full, keys: other, .. } =>
+                        keys.iter().map(|k| &k.name).eq(other.iter().map(|k| &k.name)),
+                    _ => false,
+                }) =>
                 keys.iter().map(|k| std::str::from_utf8(&k.name).ok().map(|s| quote(s.to_owned())))
                     .collect::<Option<_>>()?,
             _ => vec![],
@@ -259,6 +266,7 @@ impl Labels {
                 .independent
                 .as_ref()
                 .and_then(|terms| terms.render(access, &self.ranges, join))
+                .or_else(|| full_chain::render(access, &self.ranges, &self.using, i + first, join))
                 .or_else(|| subtree(access, &self.ranges, i + first, join))?;
             if first == 0 {
                 append = lines;
