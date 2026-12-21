@@ -196,7 +196,7 @@ pub trait PlanCatalog {
         -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
         self.distinct_index(table, keys, required)
     }
-    /// Only for strict equality. A nullable unique index may omit NULLs.
+    /// Only for strict comparisons. A nullable unique index may omit NULLs.
     fn strict_point_index(&self, table: &Self::Table, key: u64)
         -> Result<Option<OrderedIndex<Self::Index>>, Self::Error> {
         self.covering_index(table, &[key], &[key])
@@ -3014,6 +3014,10 @@ fn generate_input<'sql, C: PlanCatalog>(
                     && !methods.hash && !methods.merge {
                     unique_pairs::paired::request(catalog, &node, &spec)
                 } else { None };
+                let mut range = if target.is_none() && parents.is_empty() && !startup && methods.nested_loop
+                    && catalog.index_scans_enabled() && window.is_none() && !ordered {
+                    derived_probe::RangeProbe::request(&spec, &node)
+                } else { None };
                 let mut computed_columns = Vec::new();
                 let computed = target.is_none() && parents.is_empty() && !startup && window.is_none()
                     && !ordered && !methods.hash && methods.merge && catalog.sort_enabled()
@@ -3023,10 +3027,14 @@ fn generate_input<'sql, C: PlanCatalog>(
                     .or_else(|| indexed.as_mut().map(|p| &mut p.columns))
                     .or_else(|| paired.as_mut().map(|p| &mut p.columns))
                     .or_else(|| regroup.then_some(&mut lateral_columns))
-                    .or_else(|| computed.then_some(&mut computed_columns));
+                    .or_else(|| computed.then_some(&mut computed_columns))
+                    .or_else(|| range.as_mut().map(|p| &mut p.columns));
                 let mut result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, &[],
                     columns, startup,
                     !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path), access_path)?;
+                if let Some(range) = range {
+                    range.apply(catalog, &mut result.0, &result.1)?;
+                }
                 if let Some(lookups) = lookups {
                     lookups.apply(catalog, &mut result.0, &result.1)?;
                 }

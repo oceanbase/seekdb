@@ -395,3 +395,202 @@ impl Reverse {
         Ok(())
     }
 }
+
+/// A literal projected below a left join has at most two values after
+/// null extension. Drive a covering range scan with the projected slot,
+/// never the original literal, so a missing row cannot open the range.
+pub(super) struct RangeProbe {
+    key: u64,
+    parameter: (usize, usize),
+    comparison: Comparison,
+    pub(super) columns: Vec<sql_types::ColumnDesc>,
+}
+
+impl RangeProbe {
+    pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Self> {
+        let LogicalPlan::Join {
+            right,
+            kind: JoinKind::Left,
+            conditions,
+            on_probes,
+            lock: None,
+            ..
+        } = node
+        else {
+            return None;
+        };
+        let LogicalPlan::Scan { relation, .. } = &**right else {
+            return None;
+        };
+        if !scan(right)
+            || !on_probes.is_empty()
+            || !spec.filter.is_empty()
+            || !spec.group_keys.is_empty()
+        {
+            return None;
+        }
+        let [test @ Predicate::Compare {
+            left: Expr::Column(ColumnRef::Column(a)),
+            right: Expr::Column(ColumnRef::Column(b)),
+            operator,
+            ..
+        }] = conditions.as_slice()
+        else {
+            return None;
+        };
+        if !test.is_immutable()
+            || !a.column_type.sql_type.is_signed_integer()
+            || !b.column_type.sql_type.is_signed_integer()
+        {
+            return None;
+        }
+        use Comparison::*;
+        let op = access::key_comparison(*operator)?;
+        let (inner, outer, comparison) = if a.relation == *relation {
+            (a, b, op)
+        } else {
+            (
+                b,
+                a,
+                match op {
+                    Lt => Gt,
+                    Le => Ge,
+                    Gt => Lt,
+                    Ge => Le,
+                    _ => return None,
+                },
+            )
+        };
+        let ColumnIdentity::Output(field) = outer.identity else {
+            return None;
+        };
+        if !matches!(comparison, Lt | Le | Gt | Ge)
+            || inner.relation != *relation
+            || outer.relation.0 >= relation.0
+        {
+            return None;
+        }
+        let key = inner.catalog_id()?.0;
+        // Only the indexed column can be reconstructed without a heap visit.
+        if !spec.projection.iter().all(|p| {
+            matches!(&p.expression, Expr::Column(ColumnRef::Column(v))
+                if v.relation.0 < relation.0
+                    || v.relation == *relation && v.catalog_id() == inner.catalog_id())
+        }) {
+            return None;
+        }
+        Some(Self {
+            key,
+            parameter: (outer.relation.0, field.0),
+            comparison,
+            columns: vec![],
+        })
+    }
+
+    pub(super) fn apply<C: PlanCatalog>(
+        self,
+        catalog: &C,
+        root: &mut Node<C::Table, C::Index>,
+        slots: &[Vec<u64>],
+    ) -> Result<(), C::Error> {
+        use executor::plan::{JoinOutput, PhysicalPlan, Projection, ProjectionItem};
+        let Node::Join {
+            outer,
+            inner,
+            condition,
+            method: JoinMethod::NestedLoop { probe: None },
+        } = root
+        else {
+            return Ok(());
+        };
+        let Inner::Table(table) = inner else {
+            return Ok(());
+        };
+        let (pos, field) = self.parameter;
+        let Some((keys, prefix)) = slots.split_last() else {
+            return Ok(());
+        };
+        if pos >= prefix.len()
+            || field >= slots[pos].len()
+            || !keys.contains(&self.key)
+            || condition.lateral
+            || condition.parent_width != 0
+            || condition.left_nulls.is_some()
+            || condition.predicates.len() != 1
+            || !condition.on_probes.is_empty()
+            || !matches!(condition.output, JoinOutput::PreserveLeft { .. })
+        {
+            return Ok(());
+        }
+        let mut source = outer.as_ref();
+        for _ in pos + 1..prefix.len() {
+            let Node::Join { outer, .. } = source else {
+                return Ok(());
+            };
+            source = outer;
+        }
+        let Node::Join {
+            inner: Inner::Query(plan),
+            ..
+        } = source
+        else {
+            return Ok(());
+        };
+        let Node::Projection {
+            expressions: Projection::Expressions { items, .. },
+            ..
+        } = &plan.root
+        else {
+            return Ok(());
+        };
+        if !matches!(items.get(field), Some(ProjectionItem::Constant(_))) {
+            return Ok(());
+        }
+        let width: usize = prefix.iter().map(Vec::len).sum();
+        if self.columns.len() != width + keys.len() {
+            return Ok(());
+        }
+        // A strict inequality needs no omitted NULL key. Require the
+        // first ordered member and a covering decoder for the projected key.
+        let Some(index) = catalog
+            .strict_point_index(table, self.key)?
+            .filter(|path| path.positions == [0] && !path.fetch_heap)
+        else {
+            return Ok(());
+        };
+        let slot = InputSlot(prefix[..pos].iter().map(Vec::len).sum::<usize>() + field);
+        let key = IndexSearch::OuterRange {
+            slot,
+            comparison: self.comparison,
+        };
+        let Inner::Table(table) = std::mem::replace(
+            inner,
+            Inner::Query(Box::new(PhysicalPlan {
+                root: Node::OneRow,
+                output: sql_types::RowLayout::new(self.columns[width..].to_vec()),
+            })),
+        ) else {
+            unreachable!()
+        };
+        let Inner::Query(plan) = inner else {
+            unreachable!()
+        };
+        plan.root = Node::Scan {
+            table,
+            access: ScanAccess::Secondary {
+                index: index.storage,
+                key,
+            },
+        };
+        condition.lateral = true;
+        condition.reuse = if catalog.memoize_enabled() {
+            InnerReuse::MemoizeBinary {
+                first: slot,
+                second: None,
+            }
+        } else {
+            InnerReuse::Scan
+        };
+        Ok(())
+    }
+}

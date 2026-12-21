@@ -1,0 +1,75 @@
+k	lim	v
+1	0	2
+1	0	2
+1	0	9223372036854775807
+2	NULL	NULL
+3	0	2
+3	0	2
+3	0	9223372036854775807
+4	NULL	NULL
+k	lim	v
+1	0	-9223372036854775808
+1	0	-1
+1	0	0
+2	NULL	NULL
+3	0	-9223372036854775808
+3	0	-1
+3	0	0
+4	NULL	NULL
+k	v
+1	NULL
+2	NULL
+3	NULL
+4	NULL
+k	v
+1	-9223372036854775808
+1	-1
+2	NULL
+3	-9223372036854775808
+3	-1
+4	NULL
+k	lim	v
+1	0	0
+1	0	2
+1	0	2
+1	0	9223372036854775807
+2	NULL	NULL
+3	0	0
+3	0	2
+3	0	2
+3	0	9223372036854775807
+4	NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Output: a.k, (0), b.k, c.k, t.v
+  ->  Nested Loop Left Join
+        Output: a.k, b.k, (0), c.k
+        Join Filter: false
+        ->  Hash Left Join
+              Output: a.k, b.k, (0)
+              Inner Unique: true
+              Hash Cond: (a.k = b.k)
+              ->  Seq Scan on pg_temp.driver a
+                    Output: a.k
+              ->  Hash
+                    Output: b.k, (0)
+                    ->  Seq Scan on pg_temp.bounds b
+                          Output: b.k, 0
+        ->  Result
+              Output: c.k
+              Replaces: Scan on c
+              One-Time Filter: false
+  ->  Memoize
+        Output: t.v
+        Cache Key: (0)
+        Cache Mode: binary
+        ->  Index Only Scan using keyed_pkey on pg_temp.keyed t
+              Output: t.v
+              Index Cond: (t.v > (0))
+k	lim	k	k	v
+1	0	1	NULL	2
+1	0	1	NULL	3
+2	NULL	NULL	NULL	NULL
+3	0	3	NULL	2
+3	0	3	NULL	3
+4	NULL	NULL	NULL	NULL

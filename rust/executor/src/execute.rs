@@ -1539,6 +1539,26 @@ fn scan<R: StatementReader>(
                     bound: vec![value.clone()], comparison: scalar::Comparison::Eq, bitmap: true,
                 });
                 &bound
+            } else if let IndexSearch::OuterRange { slot, comparison } = key {
+                let value = outer.and_then(|row| row.get(slot.0)).ok_or(Error::MissingInput)?;
+                if value.is_null() {
+                    return run(&mut |_| Ok(None));
+                }
+                // Tuple lower bounds are inclusive. Advance a strict
+                // integer bound by one, with an empty range at MAX.
+                let (comparison, value) = if *comparison == scalar::Comparison::Gt {
+                    let Some(next) = value.as_i64().map_err(Error::from)?.and_then(|n| n.checked_add(1)) else {
+                        return run(&mut |_| Ok(None));
+                    };
+                    (scalar::Comparison::Ge, ScalarValue::bigint(next))
+                } else {
+                    (*comparison, value.clone())
+                };
+                bound = IndexSearch::Tuple(crate::plan::TupleSearch {
+                    heap: Some(crate::plan::HeapFetch::CoveredPrefix),
+                    bound: vec![value], comparison, bitmap: false,
+                });
+                &bound
             } else if let IndexSearch::Outer { slot, position, covered } = key {
                 let value = outer.and_then(|row| row.get(slot.0)).ok_or(Error::MissingInput)?;
                 if value.is_null() {

@@ -95,7 +95,7 @@ pub(super) fn ordered_index(
             && required.iter().all(|id| *id == target.column || *id == codec.columns()[codec.primary_slot()].id)
         {
             // A nullable unique index omits NULL rows entirely.
-            // Strict equality never needs a missing NULL entry.
+            // A strict comparison never needs a missing NULL entry.
             if matches!(usage, IndexUse::StrictPoint) || !target.unique
                 || codec.columns().iter().any(|c| c.id == target.column && c.not_null_for_read) {
                 return Ok(Some(codegen::OrderedIndex {

@@ -112,6 +112,8 @@ impl IndexEndpoint {
 
 pub enum IndexSearch {
     Endpoint(IndexEndpoint),
+    /// A strict signed range bound from the current outer row.
+    OuterRange { slot: InputSlot, comparison: scalar::Comparison },
     /// Equality parameter supplied by the current outer join row.
     Outer { slot: InputSlot, position: usize, covered: bool },
     /// A FULL USING output probes with the first present input key.

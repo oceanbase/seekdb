@@ -83,6 +83,7 @@ pub(super) mod full_constant;
 pub(in crate::session::explain) mod singleton;
 pub(super) mod grouped;
 pub(super) mod parameterized;
+pub(super) mod projected_range;
 pub(super) mod forward;
 pub(super) mod driver_chain;
 pub(super) mod filtered_semi;
