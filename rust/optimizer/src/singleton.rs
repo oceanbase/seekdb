@@ -158,7 +158,94 @@ fn local(p: &Predicate, index: RelationIndex, q: &Query<'_>) -> Option<Predicate
     referenced.then_some(test)
 }
 
+pub(super) fn literal_source(entry: &Entry<'_>) -> bool {
+    matches!(entry, Entry::Derived {
+        query, hybrid_search: false, snapshot: None, lateral: false, ..
+    } if singleton(query) && query.projection.iter().all(|p|
+        !matches!(p.expression, Expr::OuterColumn { .. })))
+}
+
+// A join of two single rows on TRUE yields exactly one row, even
+// for FULL JOIN. ANY and ALL over that row both reduce to one comparison.
+// Keep the bound comparison operator and null semantics intact.
+fn fold_membership(q: &mut Query<'_>) -> Option<()> {
+    let [rhs] = q.subqueries.as_slice() else {
+        return None;
+    };
+    let [Predicate::Compare {
+        left,
+        right: Expr::Quantified { query, .. },
+        ..
+    }] = q.filter.as_slice()
+    else {
+        return None;
+    };
+    let [target] = rhs.projection.as_slice() else {
+        return None;
+    };
+    if !matches!(
+        **query,
+        Expr::Subquery {
+            index: 0,
+            width: 1,
+            ..
+        }
+    ) || !matches!(q.sources.single_root()?, Source::Table(_))
+        || q.relations.len() != 1
+        || !literal_source(&q.relations[0])
+        || q.set.is_some()
+        || q.grouping.is_some()
+        || !q.having.is_empty()
+        || q.lock.is_some()
+        || !q.order.is_empty()
+        || !q.named_window_columns.is_empty()
+        || !q.common_tables.is_empty()
+        || !plain(rhs)
+        || rhs.relations.len() != 2
+        || !rhs.relations.iter().all(literal_source)
+    {
+        return None;
+    }
+    let Source::Join {
+        kind: JoinKind::Inner | JoinKind::Left | JoinKind::Right | JoinKind::Full,
+        conditions,
+        keys,
+        ..
+    } = rhs.sources.single_root()?
+    else {
+        return None;
+    };
+    if !keys.is_empty()
+        || !conditions
+            .iter()
+            .all(|p| matches!(p, Predicate::Truth(Expr::Boolean(true))))
+    {
+        return None;
+    }
+    let a = expand(q, left)?;
+    let b = expand(rhs, &target.expression)?;
+    let outputs = q
+        .projection
+        .iter()
+        .map(|p| expand(q, &p.expression))
+        .collect::<Option<Vec<_>>>()?;
+    let Predicate::Compare { left, right, .. } = &mut q.filter[0] else {
+        return None;
+    };
+    *left = a;
+    *right = b;
+    for (out, value) in q.projection.iter_mut().zip(outputs) {
+        out.expression = value;
+    }
+    q.relations.clear();
+    q.sources.nodes.clear();
+    q.sources.roots.clear();
+    q.subqueries.clear();
+    Some(())
+}
+
 pub(super) fn pull_up(q: &mut Query<'_>) {
+    fold_membership(q);
     fold_grouped_scan(q);
     prune_forwarded_tail(q);
     let mut reduced = Vec::new();

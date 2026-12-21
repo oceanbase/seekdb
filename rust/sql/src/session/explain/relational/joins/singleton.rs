@@ -43,6 +43,48 @@ fn literal(item: &Item) -> Option<String> {
     Some(v.as_i64().ok()??.to_string())
 }
 
+// The comparison executes once because its entire input is OneRow.
+pub(in crate::session::explain) fn comparison(node: &Node, verbose: bool) -> Option<Vec<String>> {
+    let (Node::Filter { input, predicates }, targets) = items(node)? else {
+        return None;
+    };
+    if !matches!(**input, Node::OneRow) {
+        return None;
+    }
+    let [predicate] = predicates.as_slice() else {
+        return None;
+    };
+    let Kind::Call {
+        function,
+        arguments,
+        ..
+    } = predicate.kind()
+    else {
+        return None;
+    };
+    let [a, b] = arguments.as_ref() else {
+        return None;
+    };
+    let number = |expr: &scalar::PhysicalExpr| {
+        let Kind::Constant(value) = expr.kind() else {
+            return None;
+        };
+        value.as_i64().ok()?
+    };
+    let mut lines = if verbose {
+        result(&targets.iter().map(literal).collect::<Option<Vec<_>>>()?)
+    } else {
+        result(&[])
+    };
+    lines.push(format!(
+        "  One-Time Filter: ({} {} {})",
+        number(a)?,
+        function.comparison()?.symbol(),
+        number(b)?
+    ));
+    Some(lines)
+}
+
 fn pair(node: &Node) -> Option<(Vec<String>, Vec<String>)> {
     let (input, projection) = items(node)?;
     let (Node::OneRow, base) = items(input)? else {

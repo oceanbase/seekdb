@@ -31,7 +31,7 @@ pub(super) mod witness;
 pub(super) mod product;
 pub(super) mod dimensions;
 pub(super) mod constants;
-pub(super) mod singleton;
+pub(in crate::session::explain) mod singleton;
 pub(super) mod grouped;
 
 enum Tree {

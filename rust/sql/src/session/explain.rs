@@ -62,6 +62,9 @@ pub(super) fn describe(
         }
     }
     if !query.node.with_clause().is_recursive() && query.node.with_clause().definitions().len() > 0 {
+        if let Some(node) = query.node.inline_shared_literals() {
+            return describe(access, crate::QuerySource { node: &node, ..query }, types, verbose);
+        }
         if let Some(rows) = recursive::ordinary::describe(access, query, types, verbose)? {
             return Ok(rows);
         }
@@ -116,6 +119,9 @@ pub(super) fn describe(
         }
         Ok(())
     })?;
+    if let Some(lines) = relational::joins::singleton::comparison(plan.root(), verbose) {
+        return Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()));
+    }
     if let Some(lines) = pruned.and_then(|p| p.render(access, &plan, verbose)) {
         return Ok((columns(), lines.into_iter().map(|s| vec![system_view::text(s)]).collect()));
     }

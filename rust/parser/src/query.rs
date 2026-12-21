@@ -508,6 +508,20 @@ impl Node {
         Some(node)
     }
 
+    // A SELECT of literals has no free identifiers that could be captured
+    // at a deeper query level, and no effects that require materialization.
+    fn literal_definition(&self) -> bool {
+        let Some(cte) = self.with_clause().definitions().next() else { return false };
+        cte.query.kind == Kind::Select && cte.query.children.len() == 1
+            && !query_projection(cte.query).is_empty()
+            && query_projection(cte.query).iter().all(|item|
+                crate::expression::is_literal(projection_expression(item).unparenthesized()))
+    }
+
+    pub fn inline_shared_literals(&self) -> Option<Self> {
+        self.literal_definition().then(|| self.inline_shared_definition())?
+    }
+
     /// Copy a safe NOT MATERIALIZED input at each direct reference. Binding
     /// each copy independently gives self joins separate scan handles. Never
     /// move a definition into a scope where its table names could be captured.
@@ -520,9 +534,24 @@ impl Node {
         let mut remaining = self.cte_inputs().into_iter().filter(|n| *n == name).count();
         if remaining < 2 { return None; }
         let mut node = self.without_with_clause();
-        let from = node.children.iter_mut().find(|n| n.kind == Kind::FromList)?;
-        for table in &mut from.children {
-            let Some(relation) = table.table_relation() else { continue };
+        let nested = self.literal_definition();
+        let mut pending = if nested {
+            vec![&mut node]
+        } else {
+            node.children.iter_mut().find(|n| n.kind == Kind::FromList)?
+                .children.iter_mut().collect()
+        };
+        while let Some(table) = pending.pop() {
+            let Some(relation) = table.table_relation() else {
+                if nested {
+                    // Leave nested WITH visibility and row locks to the binder.
+                    if table.kind == Kind::WithClause || table.as_query().is_some_and(|q| q.lock().is_some()) {
+                        return None;
+                    }
+                    pending.extend(&mut table.children);
+                }
+                continue;
+            };
             if relation.schema.is_some() || relation.name.as_text() != name { continue; }
             if table.children[1..].iter().any(|n| n.kind != Kind::TableAlias) { return None; }
             table.children[0] = cte.query.copy_subtree();

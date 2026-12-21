@@ -701,7 +701,9 @@ fn independent_probe(query: &Query<'_>, depth: usize) -> bool {
             RangeTableEntry::Generator { argument, .. } => !outside(argument),
             RangeTableEntry::Derived { query, lateral: false, snapshot: None, .. }
                 if query.options.values_list => independent_probe(query, depth),
-            _ => false,
+            // Inlining a constant WITH input introduces a derived relation
+            // even when a filter or an outer join prevents singleton folding.
+            other => singleton::literal_source(other),
         })
         && query.subqueries.iter().all(|child| independent_probe(child, depth + 1))
 }
