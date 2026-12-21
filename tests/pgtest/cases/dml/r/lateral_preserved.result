@@ -1,0 +1,17 @@
+k	k
+NULL	9
+k	k	k
+1	1	1
+2	2	2
+k	k
+1	NULL
+2	NULL
+NULL	9
+k	k	k
+1	NULL	4
+2	NULL	5
+k	k	k
+1	1	1
+1	2	NULL
+2	1	NULL
+2	2	2

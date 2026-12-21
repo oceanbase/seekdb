@@ -795,8 +795,13 @@ fn join_tree<C: PlanCatalog>(
         while let LogicalPlan::Join { left, .. } = first {
             first = left;
         }
-        let external = base>0 && lateral_join::reads_prefix(&right,base);
-        let mut lateral = matches!(first, LogicalPlan::Inline { lateral: true, .. })
+        // A preserved LATERAL input cannot depend on this join's left
+        // side. Its parameters belong to the enclosing join, so open it
+        // once per enclosing row, even when the local left side is empty.
+        let preserved_inline = preserve_right(kind)
+            && matches!(right, LogicalPlan::Inline { lateral: true, .. });
+        let external = !preserved_inline && base > 0 && lateral_join::reads_prefix(&right, base);
+        let mut lateral = !preserved_inline && matches!(first, LogicalPlan::Inline { lateral: true, .. })
             || matches!(&right, LogicalPlan::FunctionScan { probes, .. } if !probes.is_empty())
             || matches!(&right,LogicalPlan::Join{..}) && lateral_join::reads_prefix(&right,slots.len());
         if left_nulls.is_some() && (lateral || matches!(right, LogicalPlan::FunctionScan { .. })) {
@@ -886,7 +891,9 @@ fn join_tree<C: PlanCatalog>(
                     }
                 }
             }
-            if external {
+            if preserved_inline {
+                input(right, &restrictions, preceding, parents, catalog, parameters)?
+            } else if external {
                 // The sibling rows are in the same SQL scope, even when
                 // a binary join lives inside another join's right subtree.
                 let mut visible=slots.clone();
