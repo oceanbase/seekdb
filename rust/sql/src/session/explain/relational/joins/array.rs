@@ -32,6 +32,9 @@ fn column(e: &PhysicalExpr) -> Option<String> {
 
 impl Labels {
     pub(in super::super) fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        if q.grouping.is_some() {
+            return None;
+        }
         let [_, _, RangeTableEntry::Generator {
             argument:
                 Expr::Call {
