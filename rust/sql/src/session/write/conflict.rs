@@ -63,18 +63,24 @@ impl ConflictProjection {
     fn project(
         &self, before: &values::Row, values: &[ScalarValue], access: &Access<'_>,
         eval: scalar::EvalContext<'_>, control: ExecContext<'_>,
+        common: Option<Vec<crate::rows::CommonRows>>,
     ) -> error::Result<Option<Vec<ScalarValue>>> {
+        let scoped = common.as_deref().map(|rows| access.with_common(rows));
+        let scope = scoped.as_ref().unwrap_or(access);
+        if scoped.is_some() { scope.bindings.swap(&access.bindings); }
         let mut args = values.to_vec();
         args.extend(self.slots.iter().map(|&slot| before.values()[slot].clone()));
         let mut projected = None;
-        self.read.execute(&args, access, control, eval, |mut batches| {
+        let result = self.read.execute(&args, scope, control, eval, |mut batches| {
             while let Some(batch) = batches.next_batch(std::num::NonZeroUsize::new(2).unwrap())? {
                 for row in batch {
                     if projected.replace(row).is_some() { return Err(sql_error::invalid_row()); }
                 }
             }
             Ok(())
-        })?;
+        });
+        if scoped.is_some() { scope.bindings.swap(&access.bindings); }
+        result?;
         Ok(projected)
     }
 }
@@ -95,6 +101,10 @@ pub(super) struct Conflict {
 }
 
 impl Conflict {
+    pub(super) fn has_projections(&self) -> bool {
+        self.exists.is_none() && (self.assignment_query.is_some() || self.guard_query.is_some())
+    }
+
     pub(super) fn compile(
         access: &Access<'_>,
         write: crate::WriteSource<'_>,
@@ -499,6 +509,7 @@ impl Conflict {
         external: &[ScalarValue],
         eval: scalar::EvalContext<'_>,
         control: ExecContext<'_>,
+        mut demand: impl FnMut(super::commands::Demand) -> error::Result<Option<Vec<crate::rows::CommonRows>>>,
     ) -> error::Result<bool> {
         let Some(candidate) = writer.writer.before_insert(table, row)? else { return Ok(false) };
         let (inserted, excluded) = writer.insert_with_arbiters(table, &candidate, Some(&self.arbiters))?;
@@ -584,7 +595,7 @@ impl Conflict {
                     return exists.matches(access, values, eval, control);
                 }
                 if let Some(query) = &self.guard_query {
-                    return Ok(query.project(before, values, access, eval, control)?.is_some());
+                    return Ok(query.project(before, values, access, eval, control, demand(super::commands::Demand::Guard)?)?.is_some());
                 }
                 Ok(scalar::matches_filter(&self.guard, before, values, eval)?)
             };
@@ -626,7 +637,7 @@ impl Conflict {
                 };
                 if !check(writer, before)? { return Ok(false); }
                 let mut args = values.to_vec();
-                args.extend(query.project(before, values, access, eval, control)?.ok_or_else(sql_error::invalid_row)?);
+                args.extend(query.project(before, values, access, eval, control, demand(super::commands::Demand::Assignment)?)?.ok_or_else(sql_error::invalid_row)?);
                 executor::execute_write_batch(&update.operation, &args, writer, table, eval, control,
                     executor::WriteBatch::Image(0, before), |_, _| Ok(true))
             } else {

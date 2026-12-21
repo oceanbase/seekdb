@@ -87,6 +87,7 @@ struct MutationInput<'a> {
     parameters: &'a [ScalarValue],
     batch: WriteBatch<'a>,
     source: Option<&'a [ScalarValue]>,
+    demand: Option<&'a commands::Request<'a>>,
 }
 
 use super::explain::mutation::ReturningSubplan;
@@ -1023,6 +1024,8 @@ impl WritePlan {
         eval: scalar::EvalContext<'_>,
         control: ExecContext<'_>,
         merge: Option<&mut MergeRows>,
+        pending: &mut crate::rows::DeferredChecks,
+        after: &mut AfterQueue,
     ) -> error::Result<u64> {
         let external = input.parameters;
         self.for_inputs(access, target, input, eval, control, merge, |parameters| {
@@ -1037,7 +1040,8 @@ impl WritePlan {
                     return Err(sql_error::unsupported());
                 };
                 return executor::execute_insert(rows, parameters, &mut writer.statement(&self.target.checks, eval), table, eval, control,
-                    |writer, row| conflict.apply(access, writer, table, row, external, eval, control));
+                    |writer, row| conflict.apply(access, writer, table, row, external, eval, control,
+                        |phase| input.demand.map(|f| f(phase, pending, after)).transpose()));
             }
             let width = self.returning.as_ref().map_or(0, |output| output.source_width);
             if width == 0 && !(self.key_width > 0 && table.is_partitioned()) {
@@ -1603,7 +1607,7 @@ impl Session {
                     };
                     let changed = MergeRows::apply(Some(modified), oid, key, || {
                         let input = MutationInput { source: Some(&row.fields), ..input };
-                        plan.execute(access, writer, destination, input, eval, control, None).map_err(|err| {
+                        plan.execute(access, writer, destination, input, eval, control, None, pending, after).map_err(|err| {
                             match destination {
                                 Target::Table(table) => crate::diagnostic::with_assignment_target(err, table),
                                 Target::View(_) => err,
@@ -1647,7 +1651,7 @@ impl Session {
                         }
                         Ok(count)
                     } else if index == 0 {
-                        plan.execute(access, writer, destination, input, eval, control, merge.as_deref_mut())
+                        plan.execute(access, writer, destination, input, eval, control, merge.as_deref_mut(), pending, after)
                     } else {
                         target.execute(writer, relation, parameters, eval, control)
                             .map(|counts| target.affected(counts))
@@ -1661,7 +1665,7 @@ impl Session {
             }
             if !routed.is_empty() { return Err(TxFailure::StaleSchema.into()); }
         } else {
-            changed = functions.evaluate(|eval| plan.execute(access, writer, destination, input, eval, control, None))?;
+            changed = functions.evaluate(|eval| plan.execute(access, writer, destination, input, eval, control, None, pending, after))?;
             pending.append(std::mem::take(&mut writer.trigger_checks));
         }
         let returned = if let Some(output) = plan.returning.as_mut() {

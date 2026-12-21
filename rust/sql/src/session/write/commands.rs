@@ -38,6 +38,12 @@ pub(super) fn has_commands(query: QuerySource<'_>) -> bool {
         }))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Demand { Guard, Assignment }
+
+pub(super) type Request<'a> = dyn Fn(Demand, &mut DeferredChecks, &mut AfterQueue)
+    -> error::Result<Vec<CommonRows>> + 'a;
+
 enum Operation {
     Read(Box<ReadPlan>),
     MergeRead(Box<ReadPlan>),
@@ -370,6 +376,63 @@ struct Results {
 }
 
 impl Results {
+    /// Request a command and its dependencies once. The same worklist is
+    /// used by the root, by conflict expressions and by the final drain.
+    fn request(
+        &mut self, start: usize, commands: &mut [Command], done: &mut [bool],
+        access: &Access<'_>, writer: &Writer<'_>, control: ExecContext<'_>,
+        pending: &mut DeferredChecks, after: &mut AfterQueue,
+        params: (Parameters<'_>, &[ScalarValue]),
+    ) -> error::Result<()> {
+        let mut stack = vec![(start, false)];
+        while let Some((index, ready)) = stack.pop() {
+            if done[index] {
+                continue;
+            }
+            control.check()?;
+            if !ready {
+                let command = &mut commands[index];
+                let scope = access.with_common(&self.common[..index]);
+                command.begin(&scope, writer, pending, after)?;
+                stack.push((index, true));
+                stack.extend(command.inputs.iter().rev().map(|&input| (input, false)));
+                continue;
+            }
+            let mut chain = vec![index];
+            let mut current = index;
+            while let Some(&(next, true)) = stack.last() {
+                if done[next] || !commands[next].consumes_row(current) {
+                    break;
+                }
+                stack.pop();
+                chain.push(next);
+                current = next;
+            }
+            let mut execute = |after: &mut AfterQueue| {
+                self.execute(
+                    commands,
+                    &chain,
+                    access,
+                    writer,
+                    control,
+                    pending,
+                    after,
+                    params,
+                )
+            };
+            if chain.len() > 1 {
+                after.streaming(execute)?;
+            } else {
+                execute(after)?;
+            }
+            for slot in chain {
+                done[slot] = true;
+            }
+        }
+        Ok(())
+    }
+
+
     /// For a streaming chain expose just the current tuple to its next
     /// consumer, then retain all tuples once for any other references.
     fn execute(
@@ -476,59 +539,50 @@ impl Session {
             main: None,
         };
         let mut done = vec![false; commands.len()];
-        // Only earlier definitions are visible, so the dependency walk is
-        // acyclic. Use a worklist to avoid recursion proportional to WITH size.
+        // An action-only dependency must not change the conflict victim
+        // before arbitration. Request it once the locked image exists.
+        if let Some((_, plain)) = body.conflict_target() {
+            let earlier = plain.cte_inputs();
+            let guard = body.conflict_filter().map(|n| n.cte_inputs()).unwrap_or_default();
+            let inputs = &commands[root].inputs;
+            let (early, late): (Vec<_>, Vec<_>) = inputs.iter().copied().partition(|&id|
+                earlier.contains(&results.common[id].name.as_slice()));
+            let projected = matches!(&commands[root].operation, Operation::Write { plan, .. }
+                if plan.conflict.as_ref().is_some_and(|c| c.has_projections()));
+            if projected && !late.is_empty() {
+                let (prior, rest) = commands.split_at_mut(root);
+                let main = &mut rest[0];
+                main.begin(&access.with_common(&results.common), writer, pending, after)?;
+                for id in early {
+                    results.request(id, prior, &mut done, access, writer, control, pending, after, params)?;
+                }
+                let visible = results.common.clone();
+                let request = |phase: Demand, checks: &mut DeferredChecks, queue: &mut AfterQueue| {
+                    for &id in &late {
+                        if phase == Demand::Guard && !guard.contains(&results.common[id].name.as_slice()) {
+                            continue;
+                        }
+                        results.request(id, prior, &mut done, access, writer, control, checks, queue, params)?;
+                    }
+                    Ok(results.common.clone())
+                };
+                let request = std::cell::RefCell::new(request);
+                let delayed = |phase, checks: &mut DeferredChecks, queue: &mut AfterQueue| {
+                    request.borrow_mut()(phase, checks, queue)
+                };
+                let output = main.run(&access.with_common(&visible), &mut writer.nested(), control,
+                    pending, after, params, MutationInput { demand: Some(&delayed), ..Default::default() })?;
+                results.main = Some(output);
+                done[root] = true;
+            }
+        }
         for start in std::iter::once(root).chain(0..root) {
             if done[start]
                 || (start != root && matches!(commands[start].operation, Operation::Read(_)))
             {
                 continue;
             }
-            let mut stack = vec![(start, false)];
-            while let Some((index, ready)) = stack.pop() {
-                if done[index] {
-                    continue;
-                }
-                control.check()?;
-                if !ready {
-                    let command = &mut commands[index];
-                    let scope = access.with_common(&results.common[..index]);
-                    command.begin(&scope, writer, pending, after)?;
-                    stack.push((index, true));
-                    stack.extend(command.inputs.iter().rev().map(|&input| (input, false)));
-                    continue;
-                }
-                let mut chain = vec![index];
-                let mut current = index;
-                while let Some(&(next, true)) = stack.last() {
-                    if done[next] || !commands[next].consumes_row(current) {
-                        break;
-                    }
-                    stack.pop();
-                    chain.push(next);
-                    current = next;
-                }
-                let mut execute = |after: &mut AfterQueue| {
-                    results.execute(
-                        &mut commands,
-                        &chain,
-                        access,
-                        writer,
-                        control,
-                        pending,
-                        after,
-                        params,
-                    )
-                };
-                if chain.len() > 1 {
-                    after.streaming(execute)?;
-                } else {
-                    execute(after)?;
-                }
-                for slot in chain {
-                    done[slot] = true;
-                }
-            }
+            results.request(start, &mut commands, &mut done, access, writer, control, pending, after, params)?;
         }
         results.main.ok_or_else(sql_error::invalid_row)
     }
