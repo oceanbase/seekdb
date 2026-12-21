@@ -305,6 +305,7 @@ pub(super) enum Terms {
     Factored(joins::factored::Labels),
     SkippedInput(joins::singleton::Skipped),
     PreservedInput(joins::preserved::Labels),
+    Qualification(joins::qualification::Labels),
     Parameterized(joins::parameterized::Labels),
     AppendJoin(joins::append::Labels),
     ForwardAppend(joins::append::forward::Labels),
@@ -551,6 +552,9 @@ impl Terms {
             }
             if let Some(labels) = joins::append::forward::Labels::capture(resolver, q) { return Some(Self::ForwardAppend(labels)); }
             if let Some(labels) = joins::append::Labels::capture(resolver, q) { return Some(Self::AppendJoin(labels)); }
+            if let Some(labels) = joins::qualification::Labels::capture(resolver, q) {
+                return Some(Self::Qualification(labels));
+            }
             if let Some(labels) = joins::parameterized::Labels::capture(resolver, q) { return Some(Self::Parameterized(labels)); }
             if let Some(labels) = joins::singleton::Labels::capture(resolver, q) { return Some(Self::Singleton(labels)); }
             if let Some(labels) = whole_row::functions::Joined::capture(resolver, q) { return Some(Self::FunctionRecord(labels)); }
@@ -1080,6 +1084,7 @@ impl Terms {
             Self::Factored(labels) => return labels.render(access,node),
             Self::SkippedInput(labels) => return labels.render(access,node),
             Self::PreservedInput(labels) => return labels.render(access, node),
+            Self::Qualification(labels) => return labels.render(access, node),
             Self::Parameterized(labels) => return labels.render(access, root),
             Self::AppendJoin(labels) => return labels.render(access, root),
             Self::ForwardAppend(labels) => return labels.render(access, root),

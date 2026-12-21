@@ -1,0 +1,45 @@
+QUERY PLAN
+Hash Left Join
+  Output: x.k, y.a, y.b
+  Hash Cond: (x.k = y.a)
+  ->  Seq Scan on pg_temp.l x
+        Output: x.k
+  ->  Hash
+        Output: y.a, y.b
+        ->  Seq Scan on pg_temp.r y
+              Output: y.a, y.b
+QUERY PLAN
+Nested Loop Left Join
+  Output: x.k, (COALESCE(x.*, x.*))
+  ->  Seq Scan on pg_temp.l x
+        Output: x.k, x.*
+  ->  Seq Scan on pg_temp.r y
+        Output: y.a, COALESCE(x.*, x.*)
+        Filter: (x.k = y.a)
+QUERY PLAN
+Nested Loop
+  Output: x.k, y.k, z.a, z.b
+  ->  Seq Scan on pg_temp.l x
+        Output: x.k
+  ->  Hash Left Join
+        Output: y.k, z.a, z.b
+        Hash Cond: (y.k = z.a)
+        ->  Seq Scan on pg_temp.l y
+              Output: y.k
+        ->  Hash
+              Output: z.a, z.b
+              ->  Seq Scan on pg_temp.r z
+                    Output: z.a, z.b
+                    Filter: (x.k = z.b)
+QUERY PLAN
+Nested Loop Left Join
+  Output: x.a, x.b, y.a, z.a, (GREATEST(x.a, y.a, z.a))
+  ->  Seq Scan on pg_temp.r x
+        Output: x.a, x.b
+  ->  Nested Loop
+        Output: y.a, z.a, GREATEST(x.a, y.a, z.a)
+        ->  Seq Scan on pg_temp.r y
+              Output: y.a, y.b
+              Filter: (x.b = y.a)
+        ->  Seq Scan on pg_temp.r z
+              Output: z.a, z.b
