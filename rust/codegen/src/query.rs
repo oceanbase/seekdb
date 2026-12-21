@@ -648,7 +648,7 @@ fn join_tree<C: PlanCatalog>(
         };
         let rescan = estimates.extend(right_rows, &conditions);
         let small = right_rows.is_some_and(|n| n <= 16.0);
-        let empty = preserve_left && left_nulls.is_none() && !lateral
+        let empty = preserve_left && left_nulls.is_none() && on_probes.is_empty()
             && matches!(conditions.as_slice(), [query::Predicate::Truth(query::Expr::Boolean(false))]);
         let order_column = sorted_inputs::order_column(&right);
         let mut subtree = None;
@@ -987,6 +987,9 @@ fn join_tree<C: PlanCatalog>(
         let local = rescan && repeated && small && method.is_none() && on_probes.is_empty() && !lateral
             && !conditions.is_empty() && matches!(inner.source, Inner::Table(_))
             && conditions.iter().all(|p| product::local_filter(p) == Some(relation.0));
+        // A false ON clause produces only the null extension. Avoid
+        // instantiating a correlated right plan for every outer tuple.
+        if empty && matches!(inner.source, Inner::Query(_)) { lateral = false; }
         let reuse = if let Some(column) = cache_key.filter(|_| lateral) {
             let slot = InputSlot(slots[0].iter().position(|&id| id == column).ok_or(Unsupported)?);
             executor::plan::InnerReuse::Memoize { slot, column }

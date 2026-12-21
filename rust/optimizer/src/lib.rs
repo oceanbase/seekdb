@@ -19,6 +19,7 @@ pub use cte::prune_scalar_outputs;
 mod grouping;
 mod existence;
 mod scalar_projection;
+mod singleton;
 mod logical_plan;
 
 pub use logical_plan::{LogicalPlan, RowLimit, RowProbe, ScalarProbe, SubqueryTest, Unsupported};
@@ -49,6 +50,7 @@ fn optimize_block(mut query: Query<'_>, lateral: bool) -> Result<LogicalPlan<'_>
         return Err(Unsupported);
     }
     query.inline_window_subqueries();
+    singleton::pull_up(&mut query);
     grouping::add_dependent_keys(&mut query);
     let single_group = query.options.distinct && query.set.is_none() && fixed_distinct_keys(&query);
     let mut distinct = query.options.distinct;

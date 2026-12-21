@@ -14,3 +14,7 @@ a	?column?
 1	t
 2	t
 NULL	t
+a	x
+1	NULL
+2	NULL
+NULL	NULL
