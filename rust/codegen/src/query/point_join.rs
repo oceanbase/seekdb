@@ -354,3 +354,167 @@ impl Chain {
         Ok((root, slots, origins))
     }
 }
+
+/// Projection requirements that are not available inside join_tree.
+#[derive(Clone, Copy)]
+pub(super) enum Access {
+    Record(super::record_join::Request),
+    Lookup,
+}
+
+pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Access> {
+    if let Some(record) = super::record_join::request(spec) {
+        return Some(Access::Record(record));
+    }
+    if !spec.order.is_empty()
+        || !spec.having.is_empty()
+        || !spec.group_keys.is_empty()
+        || !spec.group_sets.is_empty()
+        || spec.distinct
+        || spec.filter.len() != 1
+        || !spec
+            .projection
+            .iter()
+            .all(|p| matches!(&p.expression,Expr::Column(ColumnRef::Column(v)) if v.relation.0==0))
+    {
+        return None;
+    }
+    let Predicate::Compare {
+        left: Expr::Column(ColumnRef::Column(v)),
+        operator,
+        right: Expr::SignedInteger { .. },
+        ..
+    } = &spec.filter[0]
+    else {
+        return None;
+    };
+    if v.relation.0 != 0
+        || !v.column_type.sql_type.is_signed_integer()
+        || access::key_comparison(*operator) != Some(Comparison::Eq)
+    {
+        return None;
+    }
+    let mut n = node;
+    while let LogicalPlan::Join {
+        left,
+        right,
+        kind: JoinKind::Inner,
+        conditions,
+        on_probes,
+        lock: None,
+    } = n
+    {
+        let LogicalPlan::Scan {
+            relation,
+            table,
+            lock: None,
+        } = right.as_ref()
+        else {
+            return None;
+        };
+        if table.index_hints.is_some() || !on_probes.is_empty() {
+            return None;
+        }
+        let (eq, rest) = conditions.split_first()?;
+        let (from, _) = access::join_equality(eq, *relation)?;
+        if !from.column_type.sql_type.is_signed_integer() {
+            return None;
+        }
+        for p in rest {
+            let Predicate::Logical {
+                operator: query::LogicalOperator::And,
+                operands,
+            } = p
+            else {
+                return None;
+            };
+            if !operands.iter().all(|e| {
+                matches!(e, Expr::Boolean(_))
+                    || matches!(e,Expr::Column(ColumnRef::Column(v)) if v.relation.0<relation.0)
+            }) {
+                return None;
+            }
+        }
+        n = left;
+    }
+    matches!(n,LogicalPlan::Scan{table,lock:None,..} if table.index_hints.is_none())
+        .then_some(Access::Lookup)
+}
+
+pub(super) fn seek<C: PlanCatalog>(
+    catalog: &C,
+    node: &mut Node<C::Table, C::Index>,
+    filter: &[Predicate],
+) -> Result<(), C::Error> {
+    let Node::Scan {
+        table,
+        access: path,
+    } = node
+    else {
+        return Ok(());
+    };
+    let [Predicate::Compare {
+        left: Expr::Column(ColumnRef::Column(v)),
+        ..
+    }] = filter
+    else {
+        return Ok(());
+    };
+    let Some(id) = v.catalog_id() else {
+        return Ok(());
+    };
+    let keys = access::search_keys(filter);
+    let Some(key) = access::index_search_key(&keys, id.0, false) else {
+        return Ok(());
+    };
+    if let Some(index) = catalog
+        .covering_index(table, &[id.0], &[id.0])?
+        .filter(|p| p.positions == [0])
+    {
+        *path = ScanAccess::Secondary {
+            index: index.storage,
+            key,
+        };
+    }
+    Ok(())
+}
+
+pub(super) fn probe<C: PlanCatalog>(
+    catalog: &C,
+    inner: &mut super::Input<C::Table, C::Index>,
+    slot: InputSlot,
+    conditions: &[Predicate],
+    relation: query::RelationIndex,
+) -> Result<bool, C::Error> {
+    let (_, key) = access::join_equality(&conditions[0], relation).ok_or(Unsupported)?;
+    let i = inner
+        .slots
+        .iter()
+        .position(|n| *n == key)
+        .ok_or(Unsupported)?;
+    if !super::reduce::cover_key(
+        catalog,
+        &mut inner.source,
+        &inner.slots,
+        &inner.columns,
+        InputSlot(i),
+    )? {
+        return Ok(false);
+    }
+    let Inner::Query(plan) = &mut inner.source else {
+        unreachable!()
+    };
+    let Node::Scan {
+        access: ScanAccess::Secondary { key, .. },
+        ..
+    } = &mut plan.root
+    else {
+        unreachable!()
+    };
+    *key = IndexSearch::Outer {
+        slot,
+        position: 0,
+        covered: true,
+    };
+    Ok(true)
+}

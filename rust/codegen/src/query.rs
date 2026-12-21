@@ -447,7 +447,7 @@ fn join_tree<C: PlanCatalog>(
     parameters: &mut std::collections::BTreeMap<usize, sql_types::SqlType>,
     base: usize, mut output_columns: Option<&mut Vec<sql_types::ColumnDesc>>, first_row: bool, grouped:bool, mut window: Option<&mut window_join::Request>,
     mut merge_order: Option<&mut Vec<(query::Expr, query::Expr)>>,
-    record: Option<record_join::Request>,
+    access_path: Option<point_join::Access>,
 ) -> Result<(PhysicalNode<C::Table, C::Index>, Vec<Vec<u64>>, Vec<ColumnOrigin>), C::Error> {
     if matches!(node, LogicalPlan::OneRow) {
         return Ok((PhysicalNode::OneRow, Vec::new(), Vec::new()));
@@ -623,6 +623,8 @@ fn join_tree<C: PlanCatalog>(
     let mut origins = vec![outer.origin];
     let preserve_right = |kind| matches!(kind, query::JoinKind::Full | query::JoinKind::Right);
     let nullable_prefix = inputs.iter().any(|(_, kind, _, _)| preserve_right(*kind));
+    let point_access = matches!(access_path, Some(point_join::Access::Lookup))
+        && catalog.index_scans_enabled() && catalog.join_methods().nested_loop;
     let binary = base == 0 && inputs.len() == 1;
     for (right, kind, mut conditions, mut on_probes) in inputs.into_iter().rev() {
         let anti = kind == query::JoinKind::Anti;
@@ -633,6 +635,9 @@ fn join_tree<C: PlanCatalog>(
         let early: Vec<_> = filters.extract_if(.., |p| !anti && !nullable_prefix && access::prefix_filter(p, slots.len())).collect();
         if !early.is_empty() {
             estimates.filter(&early);
+            if point_access && slots.len() == 1 {
+                point_join::seek(catalog, &mut root, &early)?;
+            }
             let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let predicates = early.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
             parameters.extend(lowering.parameter_types());
@@ -908,7 +913,16 @@ fn join_tree<C: PlanCatalog>(
             method = Some(JoinMethod::NestedLoop { probe: None });
             lateral = true;
         }
-        if let Some(request) = record.filter(|_| binary && kind == query::JoinKind::Inner
+        if point_access && slots.len() == input_count {
+            if let Some((_, slot)) = &index_probe {
+                if point_join::probe(catalog, &mut inner, *slot, &conditions, relation)? {
+                    index_probe = None;
+                    method = Some(JoinMethod::NestedLoop { probe: None });
+                    lateral = true;
+                }
+            }
+        }
+        if let Some(point_join::Access::Record(request)) = access_path.filter(|_| binary && kind == query::JoinKind::Inner
             && conditions.is_empty() && on_probes.is_empty() && !lateral && subtree.is_none()) {
             if let Some((chosen, correlated)) = request.bind(catalog, &mut root, &slots[0], &mut inner)? {
                 conditions.append(filters);
@@ -2120,9 +2134,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 let mut path = Vec::new();
                 let ordered = !spec.group_keys.is_empty() && spec.group_sets.is_empty() && !spec.hash_group
                     && methods.merge && !methods.hash && !methods.nested_loop && window.is_none();
-                let record = target.is_none().then(|| record_join::request(&spec)).flatten();
+                let access_path = target.is_none().then(|| point_join::access_path(&spec, &node)).flatten();
                 let result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, 0, None, startup,
-                    !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path), record)?;
+                    !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path), access_path)?;
                 if !path.is_empty() { grouping::merge_order(&mut spec, path); }
                 spec.window_presorted = window.is_some_and(|request| request.ordered);
                 result

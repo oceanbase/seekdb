@@ -249,6 +249,7 @@ pub(super) enum Terms {
     RowFilter(quantified::RowFilter),
     Exists(exists::Labels),
     Exclusion(joins::Exclusion),
+    Witness(joins::witness::Labels),
     Guard(joins::guard::Guard),
     NestedExists([Range; 2], membership::OnProbe),
     PairMembership(pair_membership::Labels),
@@ -290,6 +291,7 @@ impl Terms {
         verbose: bool,
     ) -> Option<Self> {
         if !verbose {
+            if let Some(labels) = joins::witness::Labels::capture(resolver, q) { return Some(Self::Witness(labels)); }
             if let Some(labels) = joins::guard::Guard::capture(resolver, q) { return Some(Self::Guard(labels)); }
             if let Some(labels) = joins::Exclusion::capture(resolver, q) {
                 return Some(Self::Exclusion(labels));
@@ -781,6 +783,7 @@ impl Terms {
             Self::UniquePairs(labels) => return labels.render(access, node),
             Self::LateralJoin(labels) => return labels.render(access, node),
             Self::WholeRow(labels) => return labels.render(access, root),
+            Self::Witness(labels) => return labels.render(access, node),
             Self::Guard(labels) => return labels.render(access, node),
             Self::LateralRecord(labels) => return labels.render(access, root),
             Self::FunctionRecord(labels) => return labels.render(access, root),
