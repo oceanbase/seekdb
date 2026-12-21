@@ -46,6 +46,7 @@ mod branch_membership;
 mod lateral_join;
 mod unique_pairs;
 mod bounded_join;
+mod bitmap_join;
 mod values_join;
 mod lateral_membership;
 mod computed_semi;
@@ -213,6 +214,7 @@ pub trait PlanCatalog {
     fn memoize_enabled(&self) -> bool { true }
     fn presorted_aggregate_enabled(&self) -> bool { true }
     fn hash_aggregation_enabled(&self) -> bool { true }
+    fn full_bitmap_index(&self, _: &Self::Table) -> Result<Option<Self::Index>, Self::Error> { Ok(None) }
     fn bitmap_key(&self, _: &Self::Table, _: u64, _range: bool) -> Result<Option<Self::Index>, Self::Error> { Ok(None) }
     fn index_scans_enabled(&self) -> bool { true }
     type Table;
@@ -974,6 +976,15 @@ fn join_tree<C: PlanCatalog>(
             origins.push(inner.origin);
             return Ok((root, slots, origins));
         }
+        let scan_bitmap = binary && !catalog.seqscan_enabled() && parents.is_empty() && !lateral
+            && subtree.is_none() && kind == query::JoinKind::Left && catalog.join_methods().nested_loop;
+        let bitmap_anti = scan_bitmap && on_probes.is_empty()
+            && bitmap_join::exclusion(catalog, &mut inner, relation, &conditions, filters, right_rows)?;
+        let bitmap_probes = scan_bitmap && !catalog.index_scans_enabled() && !on_probes.is_empty();
+        if bitmap_probes {
+            bitmap_join::full(catalog, &mut root)?;
+            bitmap_join::full_inner(catalog, &mut inner)?;
+        }
         let mut pushed = false;
         if kind == query::JoinKind::Left && !lateral && subtree.is_none() {
             if catalog.join_methods().hash {
@@ -1155,6 +1166,10 @@ fn join_tree<C: PlanCatalog>(
             }
         }
         let mut unmatched = None;
+        if bitmap_anti {
+            filters.clear();
+            unmatched = Some(inner.slots.len());
+        }
         if matches!(method, Some(JoinMethod::Hash { .. } | JoinMethod::HashPairs { build_left: true, .. })) {
             if let Some(key) = unmatched_key {
                 if subtree.is_none() {
@@ -1433,13 +1448,18 @@ fn join_tree<C: PlanCatalog>(
                 continue;
             }
         }
-        let on_probes = if probes.is_empty() {
+        let mut on_probes = if probes.is_empty() {
             Vec::new()
         } else {
             let mut scopes = parents.to_vec();
             scopes.push(qualification);
             lower_probes(probes, &scopes, false, catalog, parameters)?
         };
+        if bitmap_probes {
+            for probe in &mut on_probes {
+                bitmap_join::full(catalog, &mut probe.input)?;
+            }
+        }
         // A non-correlated derived join can require a complete product
         // for every outer row. Reuse its result across unconditional probes.
         let projected_join = preserve_left && matches!(&inner.source, Inner::Query(plan)
@@ -1504,7 +1524,7 @@ fn join_tree<C: PlanCatalog>(
             executor::plan::InnerReuse::Filtered { outer_width: width }
         } else if filtered_scan || single_driver && prefix == 1 {
             executor::plan::InnerReuse::Scan
-        } else if reusable || method.is_none() && (pushed || (!on_probes.is_empty() && !lateral && left_nulls.is_none()
+        } else if bitmap_anti || reusable || method.is_none() && (pushed || (!on_probes.is_empty() && !lateral && left_nulls.is_none()
             && probe.is_none() && index_probe.is_none()) || (small && rescan) || (grouped && !lateral && !anti && !nullable_prefix
             && matches!(inner.source, Inner::Table(_)) && probe.is_none() && index_probe.is_none()
             && (conditions.is_empty() || matches!(conditions.as_slice(),

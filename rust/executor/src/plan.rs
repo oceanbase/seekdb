@@ -777,6 +777,29 @@ pub enum PhysicalNode<T, I> {
 }
 
 impl<T, I> PhysicalNode<T, I> {
+    /// A comparison with a literal can be tested before opening a
+    /// correlated scan if its input slot belongs to the outer row.
+    pub fn comparison_slot(&self) -> Option<InputSlot> {
+        use scalar::PhysicalExprKind as Kind;
+        use sql_types::postgres::routines::Volatility;
+        let Self::Filter { input, predicates } = self else { return None };
+        let Self::BindOuter { input } = input.as_ref() else { return None };
+        if !matches!(input.as_ref(), Self::Scan { .. }) { return None; }
+        let [test] = predicates.as_slice() else { return None };
+        let (a,b) = match test.kind() {
+            Kind::Call { arguments, function, volatility: Volatility::Immutable, .. }
+                if function.row_function().is_none() && function.is_comparison() && arguments.len() == 2 =>
+                (&arguments[0], &arguments[1]),
+            Kind::NativeCompare(_, _, a, b) => (a,b),
+            _ => return None,
+        };
+        match (a.kind(), b.kind()) {
+            (Kind::Constant(_), _) => b.input_slot(),
+            (_, Kind::Constant(_)) => a.input_slot(),
+            _ => None,
+        }
+    }
+
     /// An outer tuple is fixed for the lifetime of the inner scan. Test
     /// its nullable slots once, including values from null-extended rows.
     pub fn outer_null_test(&self) -> Option<(InputSlot, bool)> {

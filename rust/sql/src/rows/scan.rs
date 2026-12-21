@@ -482,7 +482,7 @@ impl<'tx> IndexReader for Access<'tx> {
         }
         let Probe::Secondary(index, encoding, id) = probe else { return Err(sql_error::invalid_row()) };
         let points = matches!(key.heap, Some(executor::plan::HeapFetch::BitmapPoints));
-        if key.bitmap && (*encoding == IndexEncoding::Signed || points || searches.len() > 1) {
+        if key.bitmap && (*encoding == IndexEncoding::Signed && !key.bound.is_empty() || points || searches.len() > 1) {
             let mut bitmap = row_store::LocatorBitmap::default();
             for &(probe, key) in searches {
                 let Probe::Secondary(index, encoding, _) = probe else { return Err(sql_error::invalid_row()) };

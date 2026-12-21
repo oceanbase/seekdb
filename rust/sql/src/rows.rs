@@ -852,6 +852,30 @@ impl ReadCatalog for &Access<'_> {
     fn fulltext_indexes(&mut self, _: &BindingId) -> error::Result<Vec<FulltextIndex>> {
         Ok(Vec::new())
     }
+    fn full_bitmap_index(&self, table: &BindingId) -> error::Result<Option<Oid>> {
+        // A path without index restrictions can enter the bitmap path
+        // set through an index-only candidate, even if plain index scans
+        // are disabled. It must be able to supply the full base row.
+        if table.is_virtual() || self.settings.is_some_and(|(_,s)|
+            !s.boolean(variables::Key::EnableBitmapscan) || !s.boolean(variables::Key::EnableIndexonlyscan)) {
+            return Ok(None);
+        }
+        let relation = self.resolve(table)?;
+        if relation.has_descendants() || relation.is_partitioned() || relation.has_row_security() {
+            return Ok(None);
+        }
+        for index in relation.indexes().iter().filter(|i| !i.partial) {
+            let target = relation.index_target(index.oid)?;
+            if !target.unique && matches!(target.encoding, row_store::IndexEncoding::Signed | row_store::IndexEncoding::Tuple)
+                && relation.codec().columns().iter()
+                    .filter(|c| c.visibility == catalog_types::ColumnVisibility::Visible)
+                    .all(|c| c.id == target.column) {
+                return Ok(Some(index.oid));
+            }
+        }
+        Ok(None)
+    }
+
     fn bitmap_key(&self, table: &BindingId, key: u64, range: bool) -> error::Result<Option<Oid>> {
         if table.is_virtual() || self.settings.is_some_and(|(_, s)| !s.boolean(variables::Key::EnableBitmapscan)) {
             return Ok(None);

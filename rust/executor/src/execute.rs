@@ -1152,6 +1152,17 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::MemoryLimit>>(
 ) -> Result<(), E> {
     match node {
         PhysicalNode::Filter { predicates, input } => {
+            if let (Some(slot), Some(row)) = (node.comparison_slot(), eval.outer) {
+                if slot.0 < row.len() {
+                    check()?;
+                    let value = predicates[0].evaluate_with_values(row, params, eval)?;
+                    return if value.truth().map_err(scalar::Error::from)? == scalar::Truth::True {
+                        open(run)
+                    } else {
+                        run(&mut |_| Ok(None))
+                    };
+                }
+            }
             if let Some((slot, negated)) = node.outer_null_test() {
                 if let Some(value) = eval.outer.and_then(|row| row.get(slot.0)) {
                     check()?;

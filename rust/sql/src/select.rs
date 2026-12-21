@@ -153,6 +153,7 @@ pub(crate) trait ReadCatalog {
         filters: &[query::Predicate], virtuals: query::VirtualColumns, parameters: ScanParameters<'_>) -> error::Result<Self::Table>;
     fn require_base_storage(&mut self, table: &Self::Table) -> error::Result<()>;
     fn fulltext_indexes(&mut self, table: &Self::Table) -> error::Result<Vec<FulltextIndex>>;
+    fn full_bitmap_index(&self, _: &Self::Table) -> error::Result<Option<Self::Index>> { Ok(None) }
     fn bitmap_key(&self, _: &Self::Table, _: u64, _range: bool) -> error::Result<Option<Self::Index>> { Ok(None) }
     fn covering_index(&self, table: &Self::Table, keys: &[u64], required: &[u64])
         -> error::Result<Option<codegen::OrderedIndex<Self::Index>>> {
@@ -1369,6 +1370,10 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     }
     fn hash_aggregation_enabled(&self) -> bool {
         self.catalog.hash_aggregation_enabled()
+    }
+
+    fn full_bitmap_index(&self, table: &Self::Table) -> error::Result<Option<Self::Index>> {
+        self.catalog.full_bitmap_index(table)
     }
 
     fn bitmap_key(&self, table: &Self::Table, key: u64, range: bool) -> error::Result<Option<Self::Index>> {
