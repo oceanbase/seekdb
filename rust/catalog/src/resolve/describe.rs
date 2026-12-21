@@ -745,6 +745,18 @@ impl Resolver<'_, '_> {
     pub fn grouping_key(
         self, table: Oid, only: bool, available: &[u64],
     ) -> Result<Option<Vec<u64>>> {
+        self.unique_key(table, only, available, true)
+    }
+
+    /// A strict equality never matches a NULL key. Multiple NULLs in a
+    /// unique index therefore cannot multiply the outer tuple.
+    pub fn strict_join_key(self, table: Oid, only: bool, available: &[u64]) -> Result<bool> {
+        Ok(self.unique_key(table, only, available, false)?.is_some())
+    }
+
+    fn unique_key(
+        self, table: Oid, only: bool, available: &[u64], nulls_match: bool,
+    ) -> Result<Option<Vec<u64>>> {
         let Some(class) = self.reader.get::<Class>(table)? else { return Ok(None) };
         if !matches!(class.relkind.as_str(), "r" | "p")
             || (!only && class.relkind == "r" && class.relhassubclass != 0
@@ -770,7 +782,7 @@ impl Resolver<'_, '_> {
                 let field = self.reader.require::<Attribute>((i64::from(table) << 16) | i64::from(number))?;
                 let id = u64::try_from(field._id)?;
                 if !available.contains(&id) || field.attisdropped != 0
-                    || (field.attnotnull == 0 && index.indnullsnotdistinct == 0)
+                    || (nulls_match && field.attnotnull == 0 && index.indnullsnotdistinct == 0)
                     || collation.parse::<u32>().ok() != Some(field.attcollation.0)
                 {
                     continue 'index;
