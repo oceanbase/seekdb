@@ -20,6 +20,12 @@ pub(super) fn calculation(
     e: &scalar::PhysicalExpr,
     term: &impl Fn(usize) -> Option<String>,
 ) -> Option<String> {
+    if let Kind::Constant(v) = e.kind() {
+        if e.result_type().oid() == sql_types::Oid::TEXT {
+            let value = std::str::from_utf8(v.as_bytes().ok()??).ok()?;
+            return Some(format!("'{}'::text", value.replace('\'', "''")));
+        }
+    }
     let Kind::Call {
         function,
         arguments,
@@ -28,14 +34,36 @@ pub(super) fn calculation(
     else {
         return predicate(e, term);
     };
+    let Some(op) = sql_types::postgres::builtins::OPERATORS
+        .iter()
+        .find(|op| op.procedure.oid == function.oid())
+    else {
+        let proc = sql_types::postgres::builtins::procedure::signature(function.oid())?;
+        let args = arguments
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                if let Kind::Constant(value) = v.kind() {
+                    if v.result_type().oid() == sql_types::Oid::VARCHAR
+                        && proc.args.get(i) == Some(&sql_types::Oid::TEXT)
+                    {
+                        let s = std::str::from_utf8(value.as_bytes().ok()??).ok()?;
+                        return Some(format!("'{}'::text", s.replace('\'', "''")));
+                    }
+                }
+                calculation(v, term)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        return Some(format!(
+            "{}({})",
+            quote(proc.name.to_owned()),
+            args.join(", ")
+        ));
+    };
     let [a, b] = arguments.as_ref() else {
         return None;
     };
-    let op = sql_types::postgres::builtins::OPERATORS
-        .iter()
-        .find(|op| op.procedure.oid == function.oid())?
-        .name
-        .symbol();
+    let op = op.name.symbol();
     Some(format!(
         "({} {op} {})",
         calculation(a, term)?,

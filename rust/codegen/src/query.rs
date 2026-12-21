@@ -3134,6 +3134,10 @@ fn generate_input<'sql, C: PlanCatalog>(
             } else { None };
             let mut lateral_columns = vec![];
             let mut group_columns = Vec::new();
+            let mut group_join = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty()
+                && !spec.group_keys.is_empty() && spec.group_sets.is_empty() {
+                partition_pairs::computed::chain::group::Request::choose(&node,&spec)
+            } else { None };
             let record_merge = methods.partitionwise && methods.merge && !methods.hash && !methods.nested_loop
                 && catalog.sort_enabled() && target.is_none() && parents.is_empty() && spec.group_keys.is_empty()
                 && partition_pairs::record::candidate(&node,&spec);
@@ -3257,6 +3261,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                     .or_else(|| partitions.as_mut().map(|p| &mut p.columns))
                     .or_else(|| expression_pairs.as_mut().map(|p| &mut p.columns))
                     .or_else(|| expression_chain.as_mut().map(|p| &mut p.columns))
+                    .or_else(|| group_join.as_mut().map(|p| &mut p.columns))
                     .or_else(|| full_chain.then_some(&mut full_columns))
                     .or_else(|| (record_merge || partition_group).then_some(&mut group_columns))
                     .or_else(|| (external.is_some() || ordered_key || matches!(partition_probe,Some(partition_pairs::probe::Input::Pair(..))))
@@ -3351,6 +3356,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 Some(partition_pairs::probe::Input::Pair(x,y)) =>
                     partition_pairs::nested::apply(catalog, &mut plan.plan.root, &slots, &probe_columns, (x,y))?,
                 None => {}
+            }
+            if let Some(request)=group_join {
+                request.apply(catalog,&mut plan.plan.root,&slots)?;
             }
             if !full_columns.is_empty() {
                 partition_pairs::full_chain::apply(catalog, &mut plan.plan.root, &slots, &full_columns)?;

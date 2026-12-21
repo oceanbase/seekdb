@@ -191,3 +191,56 @@ pub(super) fn render(
     }
     group(keys, &terms, merge)
 }
+
+/// Resolve the surviving grouping slots against parent ranges. The
+/// children carry numbered aliases but the final sort is above Append.
+pub(super) fn joined(access: &Access<'_>, ranges: &[Range], root: &Node) -> Option<Vec<String>> {
+    let Node::Aggregate {
+        input,
+        keys,
+        hashed: false,
+        sets,
+        ..
+    } = root
+    else {
+        return None;
+    };
+    let Node::Sort {
+        input,
+        keys: order,
+        presorted: 0,
+        ..
+    } = input.as_ref()
+    else {
+        return None;
+    };
+    let (Node::Append { children }, items) = singleton::items(input)? else {
+        return None;
+    };
+    if keys.is_empty() || !sets.is_empty() || ranges.len() < 2 {
+        return None;
+    }
+    let first = project(children.first()?);
+    let mut names = vec![String::new(); items.len()];
+    for key in keys.iter().chain(order) {
+        let ProjectionItem::Forward(i) = items.get(key.slot.0)? else {
+            return None;
+        };
+        names[key.slot.0] = prefix_key(access, ranges, 0, first, i.0)?;
+    }
+    let mut lines = vec![
+        "GroupAggregate".into(),
+        format!("  Group Key: {}", ordered::Labels::keys(&names, keys)?),
+    ];
+    let mut sort = vec![
+        "Sort".into(),
+        format!("  Sort Key: {}", ordered::Labels::keys(&names, order)?),
+    ];
+    let mut append = vec!["Append".into()];
+    for (i, node) in children.iter().enumerate() {
+        child(&mut append, subtree(access, ranges, i + 1, node)?)
+    }
+    child(&mut sort, append);
+    child(&mut lines, sort);
+    Some(lines)
+}

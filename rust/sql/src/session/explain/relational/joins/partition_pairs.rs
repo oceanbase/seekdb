@@ -182,7 +182,9 @@ impl Labels {
                     _ => text,
                 })
             })
-            .collect::<Option<_>>()?;
+            // Aggregate sort keys come from the input projection, even
+            // when an aggregate target cannot be formatted as a scalar.
+            .collect::<Option<_>>().unwrap_or_default();
         let independent = independent::Terms::capture(r, q);
         let using = match q.sources.single_root() {
             Some(query::Source::Join { kind: JoinKind::Full, keys, .. })
@@ -208,6 +210,7 @@ impl Labels {
         access: &Access<'_>,
         root: &Node,
     ) -> Option<Vec<String>> {
+        if let Some(lines)=grouped::joined(access,&self.ranges,project(root)){return Some(lines)}
         if let Some(lines) = record::render(access,&self.ranges,project(root)){return Some(lines)}
         if let Some(lines) = merge::incremental(access,&self.ranges,project(root)){return Some(lines)}
         if let Some(lines) = driver::render(access, &self.ranges, project(root)) {
@@ -469,8 +472,12 @@ fn subtree(
     if condition.lateral || !condition.on_probes.is_empty() {
         return None;
     }
-    if keys.len() > 1 && ancestors.len()==1 && post.is_empty() && condition.predicates.is_empty()
-        && condition.left_nulls.is_some() && matches!(condition.output,JoinOutput::PreserveLeft{..}) {
+    if keys.len() > 1 && ancestors.len()==1 && post.is_empty() && condition.predicates.is_empty() {
+        let name=match (condition.output,condition.left_nulls) {
+            (JoinOutput::Matches,None)=>"Hash Join",
+            (JoinOutput::PreserveLeft{..},Some(_))=>"Hash Full Join",
+            _=>return None
+        };
         let mut clauses=vec![];
         let mut scans=None;
         for (x,y) in keys {
@@ -481,7 +488,7 @@ fn subtree(
             scans=Some((probe,build));
         }
         let (probe,build)=scans?;
-        let mut lines=vec!["Hash Full Join".into(),format!("  Hash Cond: {}",conjunction(&clauses))];
+        let mut lines=vec![name.into(),format!("  Hash Cond: {}",conjunction(&clauses))];
         child(&mut lines,probe);
         let mut hash=vec!["Hash".into()];
         child(&mut hash,build);

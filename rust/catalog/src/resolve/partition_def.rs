@@ -15,7 +15,7 @@
 //! Render the same typed bounds used for routing. Attribute numbers belong to
 //! the parent, even when an attached table has a different physical layout.
 use super::*;
-use crate::partition::{Bound, Datum, KeyDefinition, RangeKey, Strategy};
+use crate::partition::{Bound, Datum, KeyDefinition, PartitionJoinKey, Strategy};
 use values::Temporal;
 
 struct Key {
@@ -150,24 +150,33 @@ impl Resolver<'_, '_> {
 
     /// Pair scans only if every key is routed to the same position on
     /// both sides. Matching leaf counts or creation order is insufficient.
-    pub fn aligned_ranges(
+    pub fn aligned_leaf_slots(
         self,
-        sides: [(Oid, &[RangeKey<'_>], &[Oid]); 2],
+        sides: [(Oid, &[PartitionJoinKey<'_>], &[Oid]); 2],
         keys: std::ops::RangeInclusive<i64>,
     ) -> Result<Vec<usize>> {
         let [left, right] = sides;
-        let layout = |(oid, key, leaves): (Oid, &[RangeKey<'_>], &[Oid])| -> Result<_> {
+        let layout = |(oid, key, leaves): (Oid, &[PartitionJoinKey<'_>], &[Oid])| -> Result<_> {
             let class = self.reader.require::<Class>(oid)?;
             let schema = self.reader.column_schema(&class)?;
             let map = self.reader.partition_map(&class, &schema)?;
-            Ok((map.ordered_keys(key)
+            Ok((map.native_keys(key)
                 && map.items.iter().map(|(id, _)| id).eq(leaves))
                 .then_some(map))
         };
         let (Some(a), Some(b)) = (layout(left)?, layout(right)?) else {
             return Ok(Vec::new());
         };
-        if a.types != b.types || !a.items.iter().map(|p| &p.1).eq(b.items.iter().map(|p| &p.1)) {
+        if a.strategy != b.strategy || a.types != b.types
+            || !a.items.iter().map(|p| &p.1).eq(b.items.iter().map(|p| &p.1)) {
+            return Ok(Vec::new());
+        }
+        // Identical routing maps include matching default partitions.
+        // Only ordinary ranges support pruning by an integer interval.
+        if keys == (i64::MIN..=i64::MAX) {
+            return Ok((0..a.items.len()).collect());
+        }
+        if a.strategy != Strategy::Range || a.default.is_some() || a.types.len() != 1 {
             return Ok(Vec::new());
         }
         // The catalog range excludes its upper endpoint. The search range

@@ -295,7 +295,7 @@ fn hash_key(values: &[Datum], orders: &[KeyOrder]) -> Result<u64> {
 
 /// A bound query key in a single input relation's column namespace.
 #[derive(Clone, Copy)]
-pub enum RangeKey<'a> {
+pub enum PartitionJoinKey<'a> {
     Slot(usize),
     Expression(&'a query::Expr),
 }

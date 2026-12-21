@@ -173,7 +173,7 @@ impl catalog::ILiteralOutput for Access<'_> {
 
 impl Access<'_> {
     fn aligned_scans<'a>(&self, tables: [&BindingId; 2], keys: std::ops::RangeInclusive<i64>,
-        key: impl Fn(usize, &Relation) -> Option<Vec<catalog::partition::RangeKey<'a>>>)
+        key: impl Fn(usize, &Relation) -> Option<Vec<catalog::partition::PartitionJoinKey<'a>>>)
         -> error::Result<Vec<[(BindingId, f32); 2]>> {
         let mut layouts = std::array::from_fn::<_,2,_>(|_| (Oid::INVALID, Vec::new(), Vec::new()));
         for (i, table) in tables.iter().enumerate() {
@@ -191,7 +191,7 @@ impl Access<'_> {
             layouts[i] = (relation.oid(), slot, relation.leaves().iter().map(|l| l.oid()).collect());
         }
         let sides = layouts.each_ref().map(|(oid, slot, leaves)| (*oid, slot.as_slice(), leaves.as_slice()));
-        let selected = self.resolver()?.aligned_ranges(sides, keys)?;
+        let selected = self.resolver()?.aligned_leaf_slots(sides, keys)?;
         if selected.is_empty() {
             return Ok(Vec::new());
         }
@@ -1053,20 +1053,20 @@ impl ReadCatalog for &Access<'_> {
         -> error::Result<Vec<[(BindingId, f32); 2]>> {
         self.aligned_scans(tables, keys, |i, relation| {
             relation.codec().columns().iter().position(|c| c.id == columns[i])
-                .map(|s| vec![catalog::partition::RangeKey::Slot(s)])
+                .map(|s| vec![catalog::partition::PartitionJoinKey::Slot(s)])
         })
     }
 
     fn expression_partitions(&self, tables: [&BindingId; 2], expressions: &[[&query::Expr; 2]])
         -> error::Result<Vec<[(BindingId, f32); 2]>> {
-        use catalog::partition::RangeKey;
+        use catalog::partition::PartitionJoinKey;
         self.aligned_scans(tables, i64::MIN..=i64::MAX, |i, relation| {
             expressions.iter().map(|pair| match pair[i] {
                 query::Expr::Column(query::ColumnRef::Column(var)) => {
                     let id = var.catalog_id()?.0;
-                    relation.codec().columns().iter().position(|c| c.id == id).map(RangeKey::Slot)
+                    relation.codec().columns().iter().position(|c| c.id == id).map(PartitionJoinKey::Slot)
                 }
-                expr => Some(RangeKey::Expression(expr)),
+                expr => Some(PartitionJoinKey::Expression(expr)),
             }).collect()
         })
     }

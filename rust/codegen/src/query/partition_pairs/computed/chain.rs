@@ -18,6 +18,8 @@
 use super::*;
 use executor::plan::{IndexNestedLoopJoin, IndexProbe};
 
+pub(in super::super::super) mod group;
+
 pub(in super::super::super) struct Request {
     kind: JoinKind,
     ids: [u64; 2],
