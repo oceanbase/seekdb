@@ -24,6 +24,7 @@ mod extrema;
 mod exists;
 mod anti;
 mod joined_membership;
+mod lateral_join;
 mod unique_pairs;
 mod values_join;
 mod lateral_membership;
@@ -1668,6 +1669,9 @@ fn generate_input<'sql, C: PlanCatalog>(
                 path.apply(catalog, root, &slots)?
             } else { root };
             if target.is_none() && !spec.window_presorted {
+                if catalog.join_methods().hash && spec.filter.is_empty() {
+                    lateral_join::reduce(&mut root, &slots)?;
+                }
                 values_join::filter_probe(&mut root, &slots, &mut spec.filter)?;
             }
             bind_lock(&mut spec, target, &origins, &slots)?;

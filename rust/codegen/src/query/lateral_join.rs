@@ -1,0 +1,427 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A lateral projection may escape its join only if the projection
+//! produces NULL for any null-extended input it crosses. Keep an outer-only
+//! value inside a nullable child, where a miss must mask it.
+use super::Unsupported;
+use executor::plan::{
+    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node, PhysicalPlan,
+    Projection, ProjectionItem as Item,
+};
+use scalar::{InputSlot, PhysicalExpr, PhysicalExprKind as Kind};
+use sql_types::{postgres::routines::Volatility, RowLayout};
+use std::sync::Arc;
+
+type Keys = (InputSlot, InputSlot);
+
+fn equality<T, I>(condition: &JoinCondition<T, I>, width: usize) -> Option<Keys> {
+    if !condition.on_probes.is_empty()
+        || condition.left_nulls.is_some()
+        || condition.parent_width != 0
+    {
+        return None;
+    }
+    let [test] = condition.predicates.as_slice() else {
+        return None;
+    };
+    let (a, b) = match test.kind() {
+        Kind::Call {
+            function,
+            arguments,
+            ..
+        } => {
+            if function.comparison() != Some(query::Comparison::Eq) {
+                return None;
+            }
+            let [a, b] = arguments.as_ref() else {
+                return None;
+            };
+            (a, b)
+        }
+        Kind::NativeCompare(query::Comparison::Eq, _, a, b) => (a, b),
+        _ => return None,
+    };
+    if !a.result_type().is_signed_integer() || !b.result_type().is_signed_integer() {
+        return None;
+    }
+    let (a, b) = (a.input_slot()?, b.input_slot()?);
+    let (l, r) = if a.0 < width { (a, b) } else { (b, a) };
+    (l.0 < width).then_some((l, InputSlot(r.0.checked_sub(width)?)))
+}
+
+fn remap(
+    e: &Arc<PhysicalExpr>,
+    map: &impl Fn(usize) -> Option<usize>,
+) -> Option<Arc<PhysicalExpr>> {
+    let ty = e.result_type().clone();
+    if let Some(slot) = e.input_slot() {
+        return Some(PhysicalExpr::input(InputSlot(map(slot.0)?), ty));
+    }
+    let kind = e
+        .kind()
+        .clone()
+        .try_map_children(|child| remap(&child, map).ok_or(()))
+        .ok()?;
+    PhysicalExpr::try_new(kind, ty).ok()
+}
+
+struct Shape {
+    parent: Keys,
+    child: Keys,
+    prefix: usize,
+    first: usize,
+    nested: Option<Keys>,
+    local_key: usize,
+    strict_local: bool,
+    nullable: bool,
+}
+
+impl Shape {
+    fn inspect<T, I>(root: &Node<T, I>, slots: &[Vec<u64>]) -> Option<Self> {
+        if !(3..=4).contains(&slots.len()) {
+            return None;
+        }
+        let Node::Join {
+            outer,
+            inner: Inner::Query(branch),
+            condition,
+            ..
+        } = root
+        else {
+            return None;
+        };
+        if !matches!(**outer, Node::Scan { .. })
+            || !matches!(condition.output, JoinOutput::PreserveLeft { .. })
+            || condition.lateral
+        {
+            return None;
+        }
+        let first = slots[0].len();
+        let parent = equality(condition, first)?;
+        let Node::Join {
+            outer,
+            inner: Inner::Query(derived),
+            condition,
+            ..
+        } = &branch.root
+        else {
+            return None;
+        };
+        if !condition.lateral
+            || !matches!(
+                condition.output,
+                JoinOutput::Matches | JoinOutput::PreserveLeft { .. }
+            )
+        {
+            return None;
+        }
+        let prefix = branch.output.len().checked_sub(derived.output.len())?;
+        let child = equality(condition, prefix)?;
+        let nested = match &**outer {
+            Node::Scan { .. } if slots.len() == 3 => None,
+            Node::Join {
+                condition,
+                inner: Inner::Query(p),
+                ..
+            } if slots.len() == 4
+                && !condition.lateral
+                && matches!(condition.output, JoinOutput::PreserveLeft { .. })
+                && matches!(p.root, Node::Projection { .. }) =>
+            {
+                Some(equality(condition, slots[1].len())?)
+            }
+            _ => return None,
+        };
+        let Node::Projection {
+            input,
+            expressions:
+                Projection::Expressions {
+                    items,
+                    memo_slots: 0,
+                },
+        } = &derived.root
+        else {
+            return None;
+        };
+        if !matches!(&**input,Node::BindOuter{input} if matches!(&**input,Node::Scan{..})) {
+            return None;
+        }
+        let (head, local) = items.split_first()?;
+        if !local
+            .iter()
+            .all(|i| matches!(i,Item::Forward(s) if s.0>=prefix))
+        {
+            return None;
+        }
+        let Item::Forward(slot) = items.get(child.1 .0)? else {
+            return None;
+        };
+        let local_key = slot.0.checked_sub(prefix)?;
+        if child.1 .0 == 0 || parent.1 .0 == prefix {
+            return None;
+        }
+        let strict_local = match head {
+            Item::Forward(s) if s.0 < prefix => false,
+            Item::Compute { expr, .. } => {
+                let Kind::Call {
+                    function,
+                    arguments,
+                    volatility: Volatility::Immutable,
+                    ..
+                } = expr.kind()
+                else {
+                    return None;
+                };
+                if !function.is_strict()
+                    || !arguments
+                        .iter()
+                        .all(|e| matches!(e.kind(), Kind::Input(_) | Kind::Constant(_)))
+                    || !arguments
+                        .iter()
+                        .any(|e| e.input_slot().is_some_and(|s| s.0 < prefix))
+                {
+                    return None;
+                }
+                arguments
+                    .iter()
+                    .any(|e| e.input_slot().is_some_and(|s| s.0 >= prefix))
+            }
+            _ => return None,
+        };
+        Some(Self {
+            parent,
+            child,
+            prefix,
+            first,
+            nested,
+            local_key,
+            strict_local,
+            nullable: matches!(condition.output, JoinOutput::PreserveLeft { .. }),
+        })
+    }
+}
+
+fn hash<T, I>(node: &mut Node<T, I>, (outer, inner): Keys) {
+    if let Node::Join {
+        condition, method, ..
+    } = node
+    {
+        condition.reuse = InnerReuse::Scan;
+        *method = JoinMethod::Hash {
+            outer: vec![outer],
+            inner,
+        };
+    }
+}
+
+pub(super) fn reduce<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) -> Result<(), Unsupported> {
+    let Some(s) = Shape::inspect(root, slots) else {
+        return Ok(());
+    };
+    let Node::Join {
+        inner: Inner::Query(branch),
+        condition: top,
+        method,
+        ..
+    } = root
+    else {
+        return Err(Unsupported);
+    };
+    let Node::Join {
+        outer,
+        inner: Inner::Query(derived),
+        condition,
+        ..
+    } = &mut branch.root
+    else {
+        return Err(Unsupported);
+    };
+    if let Some(keys) = s.nested {
+        hash(outer, keys)
+    }
+    top.reuse = InnerReuse::Scan;
+    *method = JoinMethod::HashPairs {
+        keys: vec![s.parent],
+        build_left: true,
+        widths: (s.first, branch.output.len()),
+    };
+    if s.nullable && !s.strict_local {
+        if s.parent.1 .0 > s.prefix {
+            // The upper equality rejects every null-extended row of
+            // this lower join. Retain the parameterized projection.
+            condition.output = JoinOutput::Matches;
+        } else {
+            // Filter *before* computing an outer-only expression, but
+            // keep it within the null-producing side of the left join.
+            let Node::Projection { input, .. } = &mut derived.root else {
+                return Err(Unsupported);
+            };
+            let check = remap(&condition.predicates[0], &|i| {
+                Some(if i < s.prefix {
+                    i
+                } else {
+                    s.prefix + s.local_key
+                })
+            })
+            .ok_or(Unsupported)?;
+            **input = Node::Filter {
+                input: Box::new(std::mem::replace(input.as_mut(), Node::OneRow)),
+                predicates: vec![check],
+            };
+            condition.predicates.clear();
+        }
+        return Ok(());
+    }
+    // A star projection already carries all local fields used by the
+    // lifted expression. Other projections stay parameterized.
+    let Node::Projection {
+        expressions: Projection::Expressions { items, .. },
+        ..
+    } = &derived.root
+    else {
+        return Err(Unsupported);
+    };
+    let forward = |i: usize| {
+        if i < s.prefix {
+            return Some(i);
+        }
+        items[1..]
+            .iter()
+            .position(|item| matches!(item,Item::Forward(slot) if slot.0==i))
+            .map(|n| s.prefix + n)
+    };
+    let head = match &items[0] {
+        Item::Forward(slot) => Item::Forward(InputSlot(s.first + slot.0)),
+        Item::Compute { expr, result_type } => {
+            let Some(expr) = remap(expr, &|i| Some(s.first + forward(i)?)) else {
+                return Ok(());
+            };
+            Item::Compute {
+                expr,
+                result_type: result_type.clone(),
+            }
+        }
+        _ => return Err(Unsupported),
+    };
+    let local = items[1..]
+        .iter()
+        .map(|item| match item {
+            Item::Forward(slot) => Ok(Item::Forward(InputSlot(slot.0 - s.prefix))),
+            _ => Err(Unsupported),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = &mut derived.root
+    else {
+        return Err(Unsupported);
+    };
+    let Node::BindOuter { input: scan } = input.as_mut() else {
+        return Err(Unsupported);
+    };
+    *input = std::mem::replace(scan, Box::new(Node::OneRow));
+    *items = local;
+    let width = items.len();
+    derived.output = RowLayout::new(derived.output.columns()[1..].to_vec());
+    let mut cols = branch.output.columns().to_vec();
+    cols.remove(s.prefix);
+    branch.output = RowLayout::new(cols);
+    condition.lateral = false;
+    condition.reuse = InnerReuse::Scan;
+    let drop = |i: usize, offset: usize| Some(if i > offset { i - 1 } else { i });
+    let shift = s.first + s.prefix;
+    top.predicates[0] = remap(&top.predicates[0], &|i| drop(i, shift)).ok_or(Unsupported)?;
+    let parent = (
+        s.parent.0,
+        InputSlot(drop(s.parent.1 .0, s.prefix).ok_or(Unsupported)?),
+    );
+    let child = (s.child.0, InputSlot(s.child.1 .0 - 1));
+    let associate = s.nullable && s.parent.1 .0 < s.prefix;
+    let offset = if associate { s.first } else { 0 };
+    condition.predicates[0] = remap(&condition.predicates[0], &|i| {
+        Some(offset + drop(i, s.prefix)?)
+    })
+    .ok_or(Unsupported)?;
+    if s.nullable {
+        condition.output = JoinOutput::PreserveLeft { null_width: width };
+    }
+    top.output = JoinOutput::PreserveLeft {
+        null_width: branch.output.len(),
+    };
+    *method = JoinMethod::HashPairs {
+        keys: vec![parent],
+        build_left: true,
+        widths: (s.first, branch.output.len()),
+    };
+    hash(&mut branch.root, child);
+    if associate {
+        // (A LEFT B) LEFT C is equivalent when B=C is strict and
+        // the upper condition does not depend on C.
+        let Node::Join {
+            outer: a,
+            inner: Inner::Query(branch),
+            mut condition,
+            ..
+        } = std::mem::replace(root, Node::OneRow)
+        else {
+            return Err(Unsupported);
+        };
+        let Node::Join {
+            outer: b,
+            inner: c,
+            condition: lower,
+            ..
+        } = branch.root
+        else {
+            return Err(Unsupported);
+        };
+        condition.output = JoinOutput::PreserveLeft {
+            null_width: s.prefix,
+        };
+        let mut left = Node::Join {
+            outer: a,
+            inner: Inner::Query(Box::new(PhysicalPlan {
+                root: *b,
+                output: RowLayout::new(branch.output.columns()[..s.prefix].to_vec()),
+            })),
+            condition,
+            method: JoinMethod::NestedLoop { probe: None },
+        };
+        hash(&mut left, parent);
+        *root = Node::Join {
+            outer: Box::new(left),
+            inner: c,
+            condition: lower,
+            method: JoinMethod::Hash {
+                outer: vec![InputSlot(s.first + child.0 .0)],
+                inner: child.1,
+            },
+        };
+    }
+    let mut items = (0..shift)
+        .map(|i| Item::Forward(InputSlot(i)))
+        .collect::<Vec<_>>();
+    items.push(head);
+    items.extend((shift..shift + width).map(|i| Item::Forward(InputSlot(i))));
+    *root = Node::Projection {
+        input: Box::new(std::mem::replace(root, Node::OneRow)),
+        expressions: Projection::Expressions {
+            items,
+            memo_slots: 0,
+        },
+    };
+    Ok(())
+}
