@@ -92,11 +92,20 @@ fn key(row: &[ScalarValue], slots: &[(InputSlot, InputSlot)], left: bool) -> Res
     let mut hash = 0i32;
     for &(l, r) in slots {
         let slot = if left { l } else { r };
-        let Some(n) = row.get(slot.0).ok_or(Error::MissingInput)?.as_i64()? else {
-            return Ok(None);
+        let value = row.get(slot.0).ok_or(Error::MissingInput)?;
+        let folded = match value.as_i64() {
+            Ok(None) => return Ok(None),
+            Ok(Some(n)) => {
+                let high = (n >> 32) as i32;
+                (n as i32) ^ if n >= 0 { high } else { !high }
+            }
+            // Code generation permits byte equality only for binary
+            // collations. The fingerprint never substitutes for equality.
+            Err(_) => {
+                let Some(bytes) = value.as_bytes()? else { return Ok(None) };
+                sql_types::postgres::hash_bytes_extended(bytes, 0) as i32
+            }
         };
-        let high = (n >> 32) as i32;
-        let folded = (n as i32) ^ if n >= 0 { high } else { !high };
         if slots.len() == 1 { return Ok(Some(folded)); }
         hash = hash.rotate_left(1) ^ sql_types::postgres::hash_int4(folded);
     }
@@ -105,9 +114,14 @@ fn key(row: &[ScalarValue], slots: &[(InputSlot, InputSlot)], left: bool) -> Res
 
 fn equal_keys(left: &Row, right: &Row, slots: &[(InputSlot, InputSlot)]) -> Result<bool, Error> {
     for &(l, r) in slots {
-        let a = left.get(l.0).ok_or(Error::MissingInput)?.as_i64()?;
-        let b = right.get(r.0).ok_or(Error::MissingInput)?.as_i64()?;
-        if a.is_none() || a != b { return Ok(false); }
+        let a = left.get(l.0).ok_or(Error::MissingInput)?;
+        let b = right.get(r.0).ok_or(Error::MissingInput)?;
+        let same = match a.as_i64() {
+            Ok(None) => false,
+            Ok(Some(n)) => b.as_i64()? == Some(n),
+            Err(_) => a.as_bytes()? == b.as_bytes()?,
+        };
+        if !same { return Ok(false); }
     }
     Ok(true)
 }

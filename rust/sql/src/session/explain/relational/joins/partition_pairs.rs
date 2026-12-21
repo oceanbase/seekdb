@@ -16,10 +16,12 @@
 use super::super::quote;
 use super::*;
 use scalar::PhysicalExprKind as Kind;
+mod independent;
 
 pub(in crate::session::explain) struct Labels {
     ranges: Vec<Range>,
     targets: Vec<String>,
+    independent: Option<independent::Terms>,
 }
 
 fn restriction(access: &Access<'_>, scan: &Node, expr: &scalar::PhysicalExpr) -> Option<String> {
@@ -154,7 +156,12 @@ impl Labels {
             .iter()
             .map(|t| r.expanded_plan_term(q, &t.expression, true).ok())
             .collect::<Option<_>>()?;
-        Some(Self { ranges, targets })
+        let independent = independent::Terms::capture(r, q);
+        Some(Self {
+            ranges,
+            targets,
+            independent,
+        })
     }
     pub(in crate::session::explain) fn render(
         self,
@@ -214,7 +221,11 @@ impl Labels {
         };
         let mut append = vec!["Append".to_string()];
         for (i, join) in children.iter().enumerate() {
-            let lines = subtree(access, &self.ranges, i + first, join)?;
+            let lines = self
+                .independent
+                .as_ref()
+                .and_then(|terms| terms.render(access, &self.ranges, join))
+                .or_else(|| subtree(access, &self.ranges, i + first, join))?;
             if first == 0 {
                 append = lines;
             } else {

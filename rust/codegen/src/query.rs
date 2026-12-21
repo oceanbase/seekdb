@@ -3042,6 +3042,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             } else { None };
             let direct = values_join::Direct::candidate(catalog, &node, &spec.filter)?;
             let target = take_lock(&mut node);
+            let local_widths = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty() {
+                lateral_join::independent::widths(catalog, &node)
+            } else { None };
             let partition_full = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty() {
                 partition_pairs::projected::Request::choose(&node, &spec)
             } else { None };
@@ -3238,6 +3241,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             if unlocked && parents.is_empty() && methods.partitionwise && methods.nested_loop
                 && catalog.index_scans_enabled() {
                 lateral_join::partitions::count(catalog, &mut plan.plan.root, &slots)?;
+            }
+            if let Some(widths) = local_widths {
+                lateral_join::independent::apply(catalog, &mut plan.plan.root, &slots, widths)?;
             }
             if let Some(request) = partition_full {
                 request.apply(catalog, &mut plan.plan.root)?;
