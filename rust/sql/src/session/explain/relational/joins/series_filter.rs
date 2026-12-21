@@ -336,3 +336,179 @@ impl Group {
         ))
     }
 }
+
+/// One side supplies a generator, the other a base scan. Parameters
+/// projected by the nullable child belong to its output, even when they
+/// name a column also emitted by the driver.
+pub(in crate::session::explain) struct ParameterScan {
+    table: Range,
+    function: String,
+    call: String,
+    inner_function: bool,
+    output: Vec<String>,
+    driver: Vec<String>,
+    inner: Vec<String>,
+}
+
+impl ParameterScan {
+    pub(in super::super) fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let [first, RangeTableEntry::Derived {
+            query: sub,
+            lateral: true,
+            ..
+        }] = q.relations.as_slice()
+        else {
+            return None;
+        };
+        let [second] = sub.relations.as_slice() else {
+            return None;
+        };
+        if !q.filter.is_empty()
+            || !sub.filter.is_empty()
+            || !q.order.is_empty()
+            || !sub.order.is_empty()
+            || q.grouping.is_some()
+            || sub.grouping.is_some()
+            || sub.limit.is_some()
+            || q.options.distinct
+            || sub.options.distinct
+        {
+            return None;
+        }
+        let Source::Join {
+            kind: JoinKind::Left,
+            conditions,
+            ..
+        } = q.sources.single_root()?
+        else {
+            return None;
+        };
+        if !conditions
+            .iter()
+            .all(|p| matches!(p, Predicate::Truth(Expr::Boolean(true))))
+        {
+            return None;
+        }
+        let inner_function = matches!(second, RangeTableEntry::Generator { .. });
+        let (table, function, owner) = if inner_function {
+            (first, second, sub.as_ref())
+        } else {
+            (second, first, q)
+        };
+        let RangeTableEntry::Generator {
+            argument:
+                call @ Expr::Call {
+                    function: Function::Procedure(proc),
+                    ..
+                },
+            alias,
+            columns,
+            ordinality: false,
+            ..
+        } = function
+        else {
+            return None;
+        };
+        let [column] = columns.as_slice() else {
+            return None;
+        };
+        if call.references_outer() {
+            return None;
+        }
+        let alias = quote(String::from_utf8(alias.to_vec()).ok()?);
+        let name = r.qualified_function_label(proc.oid).ok()?;
+        let function = if r.function_label(proc.oid).ok()? == alias {
+            name
+        } else {
+            format!("{name} {alias}")
+        };
+        let call = r.plan_term(None, owner, call, true).ok()?;
+        let field = format!("{alias}.{}", quote(String::from_utf8(column.clone()).ok()?));
+        let mut names = [vec![], vec![]];
+        if !inner_function {
+            names[0].push(field.clone())
+        }
+        let mut inner = vec![];
+        let mut args = vec![];
+        for p in &sub.projection {
+            match &p.expression {
+                Expr::OuterColumn { levels: 1, .. } => {
+                    let e = r.scoped_input_term(&[q, sub], &names, &p.expression).ok()?;
+                    names[1].push(format!("({e})"));
+                    args.push(e);
+                }
+                Expr::Column(_) => {
+                    let e = if inner_function {
+                        field.clone()
+                    } else {
+                        r.plan_term(None, sub, &p.expression, true).ok()?
+                    };
+                    names[1].push(e.clone());
+                    inner.push(e);
+                }
+                _ => return None,
+            }
+        }
+        if args.is_empty() {
+            return None;
+        }
+        inner.extend(args);
+        let mut driver = vec![];
+        let mut output = vec![];
+        for t in &q.projection {
+            let Expr::Column(ColumnRef::Column(v)) = &t.expression else {
+                return None;
+            };
+            let name = r.input_plan_term(q, &names, &t.expression).ok()?;
+            if v.relation.0 == 0 && !driver.contains(&name) {
+                driver.push(name.clone())
+            }
+            output.push(name);
+        }
+        Some(Self {
+            table: Range::new(table)?,
+            function,
+            call,
+            inner_function,
+            output,
+            driver,
+            inner,
+        })
+    }
+
+    pub(in super::super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let (outer, body, c) = singleton::nested(node)?;
+        if !c.lateral
+            || !matches!(c.output, JoinOutput::PreserveLeft { .. })
+            || !c.on_probes.is_empty()
+            || c.reuse != InnerReuse::Scan
+        {
+            return None;
+        }
+        let Node::BindOuter { input } = project(body) else {
+            return None;
+        };
+        let scan = |node: &Node, function: bool, fields: &[String]| {
+            let name = if function {
+                if !matches!(node, Node::FunctionScan { .. }) {
+                    return None;
+                }
+                format!("Function Scan on {}", self.function)
+            } else {
+                self.table.path(access, node, true)?
+            };
+            let mut rows = vec![name, format!("  Output: {}", fields.join(", "))];
+            if function {
+                rows.push(format!("  Function Call: {}", self.call))
+            }
+            Some(rows)
+        };
+        let mut rows = vec![
+            "Nested Loop Left Join".into(),
+            format!("  Output: {}", self.output.join(", ")),
+        ];
+        child(&mut rows, scan(outer, !self.inner_function, &self.driver)?);
+        child(&mut rows, scan(input, self.inner_function, &self.inner)?);
+        Some(rows)
+    }
+}

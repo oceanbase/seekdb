@@ -1,0 +1,12 @@
+--disable_query_log
+set enable_hashjoin=off;
+set enable_mergejoin=off;
+create temp table lookup(k int primary key, v int);
+insert into lookup values (1,9),(3,null);
+explain(verbose,costs off) select * from lookup a join lookup b on a.k=b.k left join lateral(select a.v as p,* from generate_series(2,3) seq) l on true;
+select * from lookup a join lookup b on a.k=b.k left join lateral(select a.v as p,* from generate_series(2,3) seq) l on true;
+select * from lookup a join lookup b on a.k=b.k left join lateral(select b.v as p,* from generate_series(1,0) seq) l on true;
+explain(verbose,costs off) select * from generate_series(1,2) g(x) left join lateral(select g.x as y,a.k from lookup a join lookup b on a.k=b.k) s on true;
+select * from generate_series(1,2) g(x) left join lateral(select g.x as y,a.k from lookup a join lookup b on a.k=b.k) s on true;
+truncate lookup;
+select * from generate_series(1,2) g(x) left join lateral(select g.x as y,b.k from lookup a join lookup b on a.k=b.k) s on true;

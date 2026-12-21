@@ -66,7 +66,8 @@ fn output(e: &Expr) -> bool {
         Expr::Aggregate(a) => a.order.is_empty() && a.arguments.iter().all(safe),
         _ => matches!(
             e,
-            Expr::Column(ColumnRef::Column(_)) | Expr::SignedInteger { .. } | Expr::Literal(_)
+            Expr::Column(ColumnRef::Column(_)) | Expr::OuterColumn { value: ColumnRef::Column(_), .. }
+                | Expr::SignedInteger { .. } | Expr::Literal(_)
         ),
     }
 }
@@ -263,7 +264,8 @@ fn keys_for_pair(tests: &[Predicate], a: usize, b: usize) -> (Vec<u64>, Vec<Expr
 }
 
 fn collapse(e: &mut Expr) {
-    e.substitute_columns(&mut |mut v, _| {
+    e.substitute_columns(&mut |mut v, level| {
+        if level != 0 {return None}
         v.relation = RelationIndex(0);
         Some(Expr::Column(ColumnRef::Column(v)))
     });
@@ -464,6 +466,27 @@ pub(super) fn merge<'s>(
     Ok(())
 }
 
+fn direct_parameters(q: &Query<'_>) -> bool {
+    if !simple(q)
+        || !q.subqueries.is_empty()
+        || !q.filter.is_empty()
+        || !q.having.is_empty()
+        || q.grouping.is_some()
+        || q.locks_rows()
+        || !q
+            .projection
+            .iter()
+            .all(|p| matches!(p.expression, Expr::Column(_) | Expr::OuterColumn { .. }))
+    {
+        return false;
+    }
+    match q.relations.as_slice() {
+        [RangeTableEntry::Generator { argument, .. }] => !argument.references_outer(),
+        [table] => base(table).is_some(),
+        _ => false,
+    }
+}
+
 // The preserved input of a left join can be reduced independently.
 // Its residual conditions must still run before null extension.
 fn preserved<'s>(
@@ -481,9 +504,15 @@ fn preserved<'s>(
     let [a, b, c] = q.relations.as_slice() else {
         return Ok(());
     };
-    let (Some(a), Some(b), Some(_)) = (base(a), base(b), base(c)) else {
+    let (Some(a), Some(b)) = (base(a), base(b)) else {
         return Ok(());
     };
+    // A lateral projection can still refer to either alias after the
+    // join has been reduced. Keep all other parameter sources intact.
+    if base(c).is_none() && !matches!(c, RangeTableEntry::Derived { query, lateral:true, .. }
+        if direct_parameters(query)) {
+        return Ok(());
+    }
     if (a.id, a.version, a.only) != (b.id, b.version, b.only) {
         return Ok(());
     }
@@ -530,7 +559,8 @@ fn preserved<'s>(
     }
     let (left, l, h) = (*left, *l, *h);
     let remap = |e: &mut Expr| {
-        e.substitute_columns(&mut |mut v, _| {
+        e.substitute_columns(&mut |mut v, level| {
+            if level != 0 {return None}
             v.relation.0 = v.relation.0.saturating_sub(1);
             Some(Expr::Column(ColumnRef::Column(v)))
         })
@@ -553,6 +583,15 @@ fn preserved<'s>(
     }
     for t in &mut q.projection {
         remap(&mut t.expression)
+    }
+    if let RangeTableEntry::Derived {query, ..}=&mut q.relations[2] {
+        for item in &mut query.projection {
+            item.expression.substitute_columns(&mut |mut v,levels|{
+                if levels!=1{return None}
+                v.relation.0=v.relation.0.saturating_sub(1);
+                Some(Expr::OuterColumn{value:ColumnRef::Column(v),levels})
+            });
+        }
     }
     let RangeTableEntry::Table(t) = q.relations.remove(0) else {
         unreachable!()

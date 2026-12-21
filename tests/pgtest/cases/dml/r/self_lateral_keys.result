@@ -1,0 +1,32 @@
+QUERY PLAN
+Nested Loop Left Join
+  Output: b.k, b.v, b.k, b.v, (b.v), seq.seq
+  ->  Seq Scan on pg_temp.lookup b
+        Output: b.k, b.v
+  ->  Function Scan on pg_catalog.generate_series seq
+        Output: seq.seq, b.v
+        Function Call: generate_series(2, 3)
+k	v	k	v	p	seq
+1	9	1	9	9	2
+1	9	1	9	9	3
+3	NULL	3	NULL	NULL	2
+3	NULL	3	NULL	NULL	3
+k	v	k	v	p	seq
+1	9	1	9	NULL	NULL
+3	NULL	3	NULL	NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Output: g.x, (g.x), b.k
+  ->  Function Scan on pg_catalog.generate_series g
+        Output: g.x
+        Function Call: generate_series(1, 2)
+  ->  Seq Scan on pg_temp.lookup b
+        Output: b.k, g.x
+x	y	k
+1	1	1
+1	1	3
+2	2	1
+2	2	3
+x	y	k
+1	NULL	NULL
+2	NULL	NULL
