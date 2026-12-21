@@ -219,19 +219,24 @@ impl Session {
                                             "column must be added to child tables too").into());
                                     }
                                     let parents = added.entry(name).or_default();
-                                    if !root && !locked.follows_add(parents)? { continue; }
-                                    if let Some(prior) = plan.column(name) {
-                                        if !root {
+                                    let incoming = if root { 0 } else { locked.adding_parents(parents)? };
+                                    if !root && incoming == 0 { continue; }
+                                    let prior = plan.column(name);
+                                    if !root {
+                                        if let Some(column) = prior {
                                             let col = definition.as_column_definition().ok_or_else(sql_error::unsupported)?;
-                                            check_merge(resolver, prior, col.data_type, col.attributes)?;
+                                            check_merge(resolver, column, col.data_type, col.attributes)?;
+                                        }
+                                        // The lock walk visits a diamond child once. Its first
+                                        // incoming edge creates a missing column, the rest merge.
+                                        for _ in usize::from(prior.is_none())..incoming {
                                             notices.push((sql_error::SqlState::SUCCESSFUL_COMPLETION,
                                                 format!(r#"merging definition of column "{}" for child "{}""#,
                                                     std::str::from_utf8(name)?, locked.target.name())));
-                                            continue;
                                         }
-                                    } else {
-                                        parents.insert(locked.target.oid());
+                                        if prior.is_some() { continue; }
                                     }
+                                    if prior.is_none() { parents.insert(locked.target.oid()); }
                                 }
                                 ColumnChange::Drop { name, .. } => {
                                     if actions.only {

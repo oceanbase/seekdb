@@ -461,8 +461,8 @@ impl LockedTable<'_> {
         Ok(self.catalog.local_requirement(self.target, column)? == Some(false))
     }
 
-    pub fn follows_add(&self, added: &BTreeSet<catalog::Oid>) -> error::Result<bool> {
-        Ok(self.catalog.follows_add(self.target, added)?)
+    pub fn adding_parents(&self, added: &BTreeSet<catalog::Oid>) -> error::Result<usize> {
+        Ok(self.catalog.adding_parents(self.target, added)?)
     }
 
     pub fn follows_drop(&self, name: &[u8], dropped: &BTreeSet<catalog::Oid>) -> error::Result<bool> {
