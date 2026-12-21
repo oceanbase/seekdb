@@ -39,7 +39,8 @@ impl Labels {
                 lateral: false,
                 ..
             }] if child.filter.is_empty()
-                && child.projection.iter().any(|p| computed(&p.expression)) =>
+                && (child.projection.iter().any(|p| computed(&p.expression))
+                    || q.filter.iter().any(|p| p.any_child(computed))) =>
             {
                 child.as_ref()
             }

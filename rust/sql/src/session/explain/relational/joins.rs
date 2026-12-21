@@ -168,7 +168,15 @@ impl Labels {
                 let field=Expr::Predicate(Box::new(p.clone()));
                 let first_scan=matches!(p,query::Predicate::Compare{left:Expr::Column(ColumnRef::Column(v)),right,..} if v.relation.0==0 && !right.depends_on_row())
                     && matches!(q.sources.single_root(),Some(Source::Join{kind:JoinKind::Inner,..}));
-                term(resolver,q,&field,!first_scan)
+                if p.any_child(|e| matches!(e, Expr::Column(ColumnRef::Column(v))
+                    if matches!((v.identity,q.relations.get(v.relation.0)),
+                        (ColumnIdentity::Output(i),Some(RangeTableEntry::Derived{query,..}))
+                            if query.relations.len()==1 && query.grouping.is_none()
+                                && query.set.is_none() && query.limit.is_none()
+                                && matches!(query.projection.get(i.0).map(|p|&p.expression),
+                                    Some(Expr::SignedInteger{..}))))) {
+                    resolver.expanded_plan_term(q, &field, true).ok()
+                } else {term(resolver,q,&field,!first_scan)}
             }).collect::<Option<_>>()?,
             targets,
         })

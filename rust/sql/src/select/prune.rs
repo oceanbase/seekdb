@@ -14,7 +14,7 @@
 
 //! Drop unused, at-most-one LEFT JOIN inputs before join reassociation.
 //! Work from the root down so the removed ON clause no longer makes a
-//! column of its predecessor live. Only remove suffixes of the range table.
+//! column of its predecessor live. Renumber remaining variables after interior removal.
 use query::{
     ColumnIdentity, ColumnRef, Expr, JoinKind, Predicate, Query, RangeTableEntry, RelationRef,
     Source, SourceId,
@@ -23,7 +23,11 @@ use query::{
 fn require(e: &Expr, needed: &mut usize) {
     match e {
         Expr::Column(ColumnRef::Column(v)) => *needed = (*needed).max(v.relation.0 + 1),
-        Expr::Column(_) | Expr::OuterColumn { .. } | Expr::Subquery { .. } => *needed = usize::MAX,
+        Expr::Column(_)
+        | Expr::OuterColumn { .. }
+        | Expr::Subquery { .. }
+        | Expr::MatchAgainst { .. }
+        | Expr::ElasticMatch { .. } => *needed = usize::MAX,
         _ => e.for_each_child(|c| require(c, needed)),
     }
 }
@@ -148,21 +152,35 @@ fn unique(
                 .filter_map(|p| {
                     let Predicate::Compare {
                         operator,
-                        left: Expr::Column(ColumnRef::Column(a)),
-                        right: Expr::Column(ColumnRef::Column(b)),
-                        ..
+                        left,
+                        right,
+                        comparison_type,
                     } = p
                     else {
                         return None;
                     };
-                    if codegen::key_comparison(*operator) != Some(query::Comparison::Eq)
-                        || !a.column_type.sql_type.is_signed_integer()
-                        || !b.column_type.sql_type.is_signed_integer()
-                    {
+                    if codegen::key_comparison(*operator) != Some(query::Comparison::Eq) {
                         return None;
                     }
-                    let (v, other) = if a.relation == *i { (a, b) } else { (b, a) };
-                    if v.relation != *i || other.relation.0 >= i.0 {
+                    let (v, other) = match (left, right) {
+                        (Expr::Column(ColumnRef::Column(v)), e) if v.relation == *i => (v, e),
+                        (e, Expr::Column(ColumnRef::Column(v))) if v.relation == *i => (v, e),
+                        _ => return None,
+                    };
+                    match other {
+                        Expr::Column(ColumnRef::Column(o)) if o.relation.0 < i.0 => (),
+                        e if !e.depends_on_row() && !e.references_outer() && e.is_immutable() => (),
+                        _ => return None,
+                    }
+                    let a = &v.column_type.sql_type;
+                    let b = other.sql_type()?;
+                    let same_text = a.oid() == sql_types::Oid::TEXT
+                        && b.oid() == a.oid()
+                        && a.collation() == b.collation()
+                        && comparison_type
+                            .collation()
+                            .is_none_or(|c| Some(c) == a.collation());
+                    if !same_text && !(a.is_signed_integer() && b.is_signed_integer()) {
                         return None;
                     }
                     Some(v.identity)
@@ -218,6 +236,7 @@ pub(super) fn suffix<'s>(
         }
     }
     forward_alias(resolver, q, discarded)?;
+    fold_constant_range(q);
     let plain = |e: &RangeTableEntry<'_>| {
         plain_table(e)
             || matches!(e,
@@ -547,4 +566,108 @@ fn interior<'s>(
         }
     }
     Ok(())
+}
+
+// A non-materialized constant SELECT at the end of a join list
+// contributes exactly one row. Substitute its attributes before
+// proving keys so the resulting restrictions belong to the base scan.
+fn fold_constant_range(q: &mut Query<'_>) {
+    let [definition] = q.common_tables.as_slice() else {
+        return;
+    };
+    let sub = &definition.query;
+    if definition.materialized
+        || !simple(sub)
+        || q.limit.is_some()
+        || !sub.relations.is_empty()
+        || sub.set.is_some()
+        || !sub.filter.is_empty()
+        || sub.grouping.is_some()
+        || !sub.order.is_empty()
+        || sub.projection.is_empty()
+        || !sub.projection.iter().all(|p| {
+            matches!(
+                p.expression,
+                Expr::Literal(_)
+                    | Expr::SignedInteger { .. }
+                    | Expr::Boolean(_)
+                    | Expr::Call {
+                        function: query::Function::Cast,
+                        ..
+                    }
+            ) && !p.expression.depends_on_row()
+                && !p.expression.references_outer()
+                && !p.expression.contains_aggregate()
+        })
+        || q.locks_rows()
+        || q.set.is_some()
+        || q.grouping.is_some()
+        || !q.having.is_empty()
+        || !q.order.is_empty()
+        || !q.subqueries.is_empty()
+        || !q.named_window_columns.is_empty()
+    {
+        return;
+    }
+    let Some((RangeTableEntry::CommonTable { reference, .. }, others)) = q.relations.split_last()
+    else {
+        return;
+    };
+    let index = others.len();
+    if !others.iter().all(plain_table) || reference.index != 0 || reference.levels != 0 {
+        return;
+    }
+    let Some(Source::Join {
+        kind: JoinKind::Left | JoinKind::Inner,
+        left,
+        right,
+        conditions,
+        keys,
+        ..
+    }) = q.sources.single_root()
+    else {
+        return;
+    };
+    if !keys.is_empty()
+        || !matches!(q.sources.get(*right),Some(Source::Table(i)) if i.0==index)
+        || !matches!(
+            conditions.as_slice(),
+            [] | [Predicate::Truth(Expr::Boolean(true))]
+        )
+    {
+        return;
+    }
+    let mut needed = 0;
+    for p in &q.projection {
+        require(&p.expression, &mut needed);
+    }
+    if needed > index {
+        return;
+    }
+    let mut filters = q.filter.clone();
+    for p in &mut filters {
+        p.for_each_child_mut(|e| {
+            e.substitute_columns(&mut |v, level| {
+                if v.relation.0 != index || level != 0 {
+                    return None;
+                }
+                let ColumnIdentity::Output(i) = v.identity else {
+                    return None;
+                };
+                Some(sub.projection.get(i.0)?.expression.clone())
+            })
+        });
+        p.for_each_child(|e| require(e, &mut needed));
+    }
+    if needed > index {
+        return;
+    }
+    let (left, right, root) = (*left, *right, q.sources.roots[0]);
+    q.filter = filters;
+    q.sources.roots[0] = left;
+    q.sources
+        .nodes
+        .retain(|(id, _)| *id != root && *id != right);
+    q.relations.pop();
+    q.common_tables.clear();
 }
