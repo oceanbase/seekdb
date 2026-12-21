@@ -1,0 +1,61 @@
+--disable_query_log
+create temp table people(a int,b int);
+create temp table flags(k int);
+insert into people values(3,2),(4,2),(5,null),(6,9);
+insert into flags values(1),(1),(0),(null);
+vacuum people;
+vacuum flags;
+explain (verbose,costs off)
+select *
+from people p inner join
+  (select (select true) as ok
+     from flags f, lateral (select f.k as n limit 1) step
+     where f.k=1) matching on true
+  right join (select false as other) z on true,
+  lateral (select p.a as n where ok limit 1) val
+where p.b=2;
+select *
+from people p inner join
+  (select (select true) as ok
+     from flags f, lateral (select f.k as n limit 1) step
+     where f.k=1) matching on true
+  right join (select false as other) z on true,
+  lateral (select p.a as n where ok limit 1) val
+where p.b=2;
+select *
+from people p inner join
+  (select (select true) as ok
+     from flags f, lateral (select 11 as n limit 1) step
+     where f.k=1) matching on true
+  right join (select false as other) z on true,
+  lateral (select p.a as n where ok limit 1) val
+where p.b=2;
+select *
+from people p inner join
+  (select (select false) as ok
+     from flags f, lateral (select f.k as n limit 1) step
+     where f.k=1) matching on true
+  right join (select false as other) z on true,
+  lateral (select p.a as n where ok limit 1) val
+where p.b=2;
+select *
+from people p inner join
+  (select (select true) as ok
+     from flags f, lateral (select f.k as n limit 1) step
+     where f.k=11) matching on true
+  right join (select false as other) z on true,
+  lateral (select p.a as n where ok limit 1) val
+where p.b=2;
+select *
+from people p inner join
+  (select (select true) as ok
+     from flags f, lateral (select f.k as n limit 1) step
+     where f.k=1) matching on true
+  right join (select false as other) z on true,
+  lateral (select p.a as n where ok limit 1) val
+where p.b=77;
+select (select true),(select true),(select false),(select 1),(select 2),(select null::int);
+select (select false) is true,(select true) is true,(select true) is null;
+select (select k from flags where k=0),(select k from flags where k=42);
+--error 21000
+select (select k from flags where k=1);

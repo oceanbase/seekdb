@@ -3108,6 +3108,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                 }
                 lateral_join::unit::filter_driver(&mut plan.plan.root, &slots);
                 lateral_join::unit::reuse(&mut plan.plan.root, &slots, &lateral_columns);
+                lateral_join::parameter_gate::apply(&mut plan.plan.root, &slots, &lateral_columns);
                 lateral_join::append::filter(&mut plan.plan.root, &slots);
                 if let Some(keys) = filtered {
                     lateral_join::filtered::apply(&mut plan.plan.root, &slots, &keys, catalog)?;

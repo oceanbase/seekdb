@@ -586,6 +586,45 @@ pub struct ScalarProbe<T, I> {
     pub independent: bool,
 }
 
+impl<T, I> ScalarProbe<T, I> {
+    /// Only a single literal over one row is independent of evaluation
+    /// order, errors and side effects. Never merge a general expression.
+    pub fn literal(&self) -> Option<&ScalarValue> {
+        if !self.independent || !matches!(self.kind, ProbeKind::Scalar) {
+            return None;
+        }
+        let PhysicalNode::Projection {
+            input,
+            expressions: Projection::Expressions { items, memo_slots: 0 },
+        } = &self.input else { return None };
+        let [ProjectionItem::Constant(value)] = items.as_slice() else { return None };
+        let row = match input.as_ref() {
+            PhysicalNode::BindOuter { input } => input.as_ref(),
+            node => node,
+        };
+        matches!(row, PhysicalNode::OneRow).then_some(value)
+    }
+
+    /// Resolve independent bindings to lazy slots once per invocation.
+    /// Boolean and signed integer literals use the same signed physical
+    /// representation. NULL and all other representations stay separate.
+    pub fn shared_slots(probes: &[Self]) -> Option<Vec<usize>> {
+        if probes.len() < 2 { return None; }
+        let mut seen = std::collections::BTreeMap::new();
+        let mut slots = None;
+        for (index, probe) in probes.iter().enumerate() {
+            let Some(value) = probe.literal().and_then(|v| v.as_i64().ok().flatten()) else {
+                continue;
+            };
+            let original = *seen.entry(value).or_insert(index);
+            if original != index {
+                slots.get_or_insert_with(|| (0..probes.len()).collect::<Vec<_>>())[index] = original;
+            }
+        }
+        slots
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LockPolicy {
     KeyShare,

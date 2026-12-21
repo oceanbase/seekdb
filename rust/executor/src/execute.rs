@@ -299,6 +299,7 @@ fn instantiate_node<R: StatementReader>(
         let filters = scalar::bind_filter_constants(filters, params, eval)?;
         // Each invocation owns its snapshot and its optional key sets.
         // Keep the first scan lazy even for an unused CASE branch.
+        let shared = crate::plan::ScalarProbe::shared_slots(probes);
         let memberships: Vec<_> = probes.iter().map(|_| std::cell::OnceCell::new()).collect();
         let lookups: Vec<_> = probes.iter().map(|_| std::cell::OnceCell::new()).collect();
         let buffered_tests: Vec<std::cell::OnceCell<Option<(Vec<Vec<ScalarValue>>, _)>>> =
@@ -350,6 +351,7 @@ fn instantiate_node<R: StatementReader>(
                                 return Ok(value);
                             }
                             let index = slot - left.len();
+                            let index = shared.as_ref().and_then(|map| map.get(index)).copied().unwrap_or(index);
                             let cell = slots.get(index).ok_or(scalar::Error::MissingInput)?;
                             if let Some((value, _)) = constants[index].get() {
                                 return Ok(value);

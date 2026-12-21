@@ -27,6 +27,7 @@ use std::sync::Arc;
 mod product;
 pub(super) mod unit;
 pub(super) mod restrict;
+pub(super) mod parameter_gate;
 pub(super) mod computed;
 pub(super) mod gates;
 pub(super) mod driver;

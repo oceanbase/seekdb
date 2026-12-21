@@ -127,7 +127,7 @@ fn plain<T, I>(c: &JoinCondition<T, I>) -> bool {
         && matches!(c.reuse, InnerReuse::Scan | InnerReuse::Materialize)
         && qualify::unconditional(c)
 }
-fn full_scan<T, I>(n: &Node<T, I>) -> bool {
+pub(super) fn full_scan<T, I>(n: &Node<T, I>) -> bool {
     matches!(
         n,
         Node::Scan {
@@ -148,7 +148,7 @@ fn parts<T, I>(n: &Node<T, I>) -> Option<(&Node<T, I>, &PhysicalPlan<T, I>, &Joi
     };
     plain(condition).then_some((outer, plan, condition))
 }
-fn projection<T, I>(n: &Node<T, I>) -> Option<(&Node<T, I>, &[Item])> {
+pub(super) fn projection<T, I>(n: &Node<T, I>) -> Option<(&Node<T, I>, &[Item])> {
     let Node::Projection {
         input,
         expressions:
