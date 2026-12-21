@@ -1,0 +1,34 @@
+QUERY PLAN
+Nested Loop
+  Join Filter: (marks.id = seeds.id)
+  ->  Nested Loop
+        Join Filter: (candidates.id = marks.id)
+        ->  Nested Loop Semi Join
+              ->  Nested Loop
+                    ->  HashAggregate
+                          Group Key: marks.id
+                          ->  Nested Loop
+                                ->  Seq Scan on extras
+                                ->  Materialize
+                                      ->  Bitmap Heap Scan on marks
+                                            Recheck Cond: (flag = 1)
+                                            ->  Bitmap Index Scan on marks_flag_id_idx
+                                                  Index Cond: (flag = 1)
+                    ->  Index Only Scan using candidates_id_idx on candidates candidates_1
+                          Index Cond: (id = marks.id)
+              ->  Nested Loop
+                    ->  Index Only Scan using marks_flag_id_idx on marks marks_1
+                          Index Cond: ((flag = 2) AND (id = marks.id))
+                    ->  Seq Scan on extras extras_1
+        ->  Index Only Scan using candidates_id_idx on candidates
+              Index Cond: (id = candidates_1.id)
+  ->  Seq Scan on seeds
+id	payload	id	id
+5	55	5	5
+5	66	5	5
+id	payload	id	id
+id	payload	id	id
+id	payload	id	id
+id	payload	id	id
+5	55	5	5
+5	66	5	5

@@ -26,6 +26,7 @@ use sql_types::{ColumnDesc, RowLayout};
 use std::sync::Arc;
 
 pub(super) mod existence;
+pub(super) mod paired;
 
 pub(super) fn candidate<C: PlanCatalog>(
     catalog: &C,

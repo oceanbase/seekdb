@@ -28,7 +28,7 @@ pub(in super::super) struct Choice {
     unique: bool,
 }
 
-fn equality(p: &Predicate) -> Option<(&Var, &Var)> {
+pub(super) fn equality(p: &Predicate) -> Option<(&Var, &Var)> {
     let Predicate::Compare {
         left,
         right,
