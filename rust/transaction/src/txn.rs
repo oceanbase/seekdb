@@ -19,6 +19,8 @@ mod reclamation;
 use error::transaction::Failure as TxFailure;
 use reclamation::{DeferredEviction, PendingPublication, PhysicalReadPins};
 
+mod redo;
+use redo::{RedoAppend, RedoSpill};
 mod parallel;
 mod statement;
 mod serializable;
@@ -1687,6 +1689,9 @@ struct ActiveWriter {
     tablets: BTreeMap<TabletId, ActiveTabletWrite>,
     first_lsn: Option<u64>,
     buffered_redo: Option<Arc<Mutex<log::RedoBuffer>>>,
+    // Reserved parts count for encoding the next record, never for checkpointing.
+    queued_parts: u64,
+    redo_completion: Option<Receiver<()>>,
     dml_stats: Vec<DmlDelta>,
     heap_updates: Vec<HeapUpdate>,
 }
@@ -1791,7 +1796,7 @@ impl State {
     fn last_part(&self, id: TxId) -> u64 {
         let writer = self.transactions[&id].workspace().writer.lock().unwrap();
         let buffered = writer.buffered_redo.as_ref();
-        self.transactions[&id].part + buffered.map_or(0, |redo| redo.lock().unwrap().records as u64)
+        self.transactions[&id].part + writer.queued_parts + buffered.map_or(0, |redo| redo.lock().unwrap().records as u64)
     }
 
     fn buffered_records(&self, id: TxId) -> Vec<Vec<u8>> {
@@ -1800,22 +1805,32 @@ impl State {
     }
 
     fn confirm_buffered_redo(&mut self, id: TxId, applied: &[DurableApply]) {
-        self.include_wal_change(applied.last().unwrap().position().scn);
-        self.transactions.records.mark(id);
-        let writer = self.transactions.get_mut(&id).unwrap().workspace_mut().writer.get_mut().unwrap();
+        let entry = self.transactions.get_mut(&id).unwrap();
+        let through = entry.current_sequence();
+        let writer = entry.workspace_mut().writer.get_mut().unwrap();
+        debug_assert_eq!(writer.queued_parts, 0);
         let buffer = writer.buffered_redo.take().unwrap();
         let redo = buffer.lock().unwrap();
         debug_assert_eq!(applied.len(), redo.records);
         self.live.buffered_redo_bytes.fetch_sub(redo.capacity(), Ordering::Relaxed);
+        self.confirm_redo(id, through, redo.iter().map(|(tablet, _)| tablet), applied);
+    }
+
+    fn confirm_redo(&mut self, id: TxId, through: u64, tablets: impl Iterator<Item = TabletId>, applied: &[DurableApply]) {
+        self.include_wal_change(applied.last().unwrap().position().scn);
+        self.transactions.records.mark(id);
+        let entry = self.transactions.get_mut(&id).unwrap();
+        let writer = entry.workspace_mut().writer.get_mut().unwrap();
         writer.first_lsn.get_or_insert(applied[0].position().lsn);
-        for ((tablet, _), receipt) in redo.iter().zip(applied) {
+        for (tablet, receipt) in tablets.zip(applied) {
             let head = receipt.position();
             self.redo.record(tablet, head.lsn, head.scn, head.scn);
-            writer.tablets.get_mut(&tablet).unwrap().first_version.get_or_insert(receipt.position().scn);
+            writer.tablets.get_mut(&tablet).unwrap().first_version.get_or_insert(head.scn);
         }
-        let entry = self.transactions.get_mut(&id).unwrap();
-        entry.part += redo.records as u64;
-        entry.sequence += entry.visibility.buffered_rows.swap(0, Ordering::AcqRel);
+        entry.part += applied.len() as u64;
+        // A later spill or the private tail may already contain more rows.
+        entry.visibility.buffered_rows.fetch_sub(through - entry.sequence, Ordering::AcqRel);
+        entry.sequence = through;
     }
 
     fn running(&self) -> Result<()> {
@@ -3159,6 +3174,7 @@ impl CommitPublisher {
 
     fn await_rows(&self, rows: RowPublication) -> Result<(TxId, u64, DurableCommit)> {
         let (redo, decision) = rows.ticket.wait().map_err(|_| TxFailure::CommitUnknown)?;
+        self.reader.wait_for_redo(rows.id).map_err(|_| TxFailure::CommitUnknown)?;
         Ok((rows.id, rows.part, DurableCommit { decision, redo }))
     }
 }
@@ -3176,6 +3192,7 @@ pub struct Engine {
     // Reservation and queue registration share one order, independent of publication.
     commit_admission: Arc<Mutex<()>>,
     publisher: Arc<CommitPublisher>,
+    spills: SyncSender<RedoSpill>,
     deferred: SyncSender<DeferredCommit>,
     deferred_count: Arc<AtomicUsize>,
 }
@@ -3763,6 +3780,7 @@ impl Engine {
 
     pub(crate) fn start(wal: Stream, reader: Arc<Reader>) -> Result<Self> {
         let (deferred, receiver) = mpsc::sync_channel(1024);
+        let (spills, spill_rx) = mpsc::sync_channel(128);
         let deadlines = Arc::new(DeadlineQueue::default());
         let resident_bytes = reader.state.read().unwrap().rows.retained_bytes.clone();
         let engine = Self {
@@ -3784,6 +3802,7 @@ impl Engine {
             checkpoint_generation: AtomicU64::new(0),
             deadlines,
             commit_admission: Arc::default(),
+            spills,
             deferred,
             deferred_count: Arc::default(),
         };
@@ -3795,6 +3814,11 @@ impl Engine {
         std::thread::Builder::new()
             .name("txn-publisher".into())
             .spawn(move || publisher.run())
+            .map_err(|_| Error::Exhausted)?;
+        let publisher = Arc::clone(&engine.publisher);
+        std::thread::Builder::new()
+            .name("txn-redo".into())
+            .spawn(move || publisher.apply_spills(spill_rx))
             .map_err(|_| Error::Exhausted)?;
         let publisher = Arc::clone(&engine.publisher);
         let admission = Arc::clone(&engine.commit_admission);
@@ -4540,9 +4564,11 @@ impl Engine {
             }
             self.validate_statement(&state, tx.id, statement)?;
             let statement_version = matches!(mode, WriteMode::Write).then(|| statement.snapshot.version());
-            let buffered = entry.workspace().writer.lock().unwrap().buffered_redo.clone();
+            let writer = entry.workspace().writer.lock().unwrap();
+            let buffered = writer.buffered_redo.clone();
             let records = buffered.as_ref().map_or(0, |redo| redo.lock().unwrap().records as u64);
-            let part = entry.part.checked_add(records).and_then(|part| part.checked_add(1)).ok_or(Error::Exhausted)?;
+            let part = entry.part.checked_add(writer.queued_parts)
+                .and_then(|p| p.checked_add(records)).and_then(|p| p.checked_add(1)).ok_or(Error::Exhausted)?;
             let sequence = entry.current_sequence();
             let first = sequence.checked_add(1).ok_or(Error::Exhausted)?;
             let through = sequence.checked_add(mutations.len() as u64).ok_or(Error::Exhausted)?;
@@ -4558,17 +4584,27 @@ impl Engine {
             },
         )?;
         let can_buffer = parallel.is_none() && log::RedoBuffer::fits_empty(&payload);
+        // Parallel undo and multi-fragment records require a complete prefix.
+        // WASI has no background worker. Zero budget forces synchronous writes.
+        let async_redo = !cfg!(target_os = "wasi") && parallel.is_none()
+            && self.redo_buffer_budget.load(Ordering::Relaxed) != 0
+            && payload.len() <= self.wal.max_log_body_size();
         let reuse_buffer = match buffered {
             Some(redo) if can_buffer && {
                 let state = self.reader.state.read().unwrap();
                 let budget = self.redo_buffer_budget.load(Ordering::Relaxed);
                 redo.lock().unwrap().reserve(&payload, &state.live.buffered_redo_bytes, budget)
             } => true,
-            Some(_) => {
-                self.flush_buffered_redo(tx.id)?;
+            Some(_) if async_redo => {
+                self.spill_buffered_redo(tx.id)?;
                 false
             }
-            None => false,
+            _ => {
+                if !async_redo {
+                    self.flush_buffered_redo(tx.id)?;
+                }
+                false
+            }
         };
         let records = if payload.len() <= self.wal.max_log_body_size() {
             1
@@ -4765,7 +4801,7 @@ impl Engine {
             drop(state);
             break;
         }
-        let (apply, earlier) = match self.append_redo(tx.id, tablet, part, first, payload) {
+        let receipt = match self.append_redo(tx.id, tablet, part, first, payload, async_redo) {
             Err(error @ Error::Wal(wal::Error::LocalAppendDisabled)) => {
                 let mut state = self.reader.state.write().unwrap();
                 state.rows.remove_staged(tablet, tx.id, first, mutations);
@@ -4782,6 +4818,19 @@ impl Engine {
         if dml_counts != DmlCounts::default() {
             writer.dml_stats.push(DmlDelta { tablet, first, counts: dml_counts });
         }
+        let (apply, earlier) = match receipt {
+            RedoAppend::Durable(apply, earlier) => (apply, earlier),
+            RedoAppend::Queued(ticket) => {
+                let entry = &state.transactions[&tx.id];
+                entry.visibility.resident_rows.fetch_add(mutations.len(), Ordering::Relaxed);
+                entry.visibility.buffered_rows.fetch_add(mutations.len() as u64, Ordering::Release);
+                let spill = RedoSpill::prepare(&mut state, tx.id, vec![tablet], ticket.into());
+                drop(state);
+                drop(write_pin);
+                self.queue_spill(spill)?;
+                return Ok(log::UndoRange { after: first - 1, through });
+            }
+        };
         let head = earlier.first().unwrap_or(&apply).position();
         if part == 1 {
             writer.first_lsn = Some(head.lsn);
@@ -4812,10 +4861,13 @@ impl Engine {
     }
 
     fn append_redo(
-        &self, id: TxId, tablet: TabletId, first_part: u64, first: u64, payload: Vec<u8>,
-    ) -> Result<(DurableApply, Vec<DurableApply>)> {
+        &self, id: TxId, tablet: TabletId, first_part: u64, first: u64, payload: Vec<u8>, async_redo: bool,
+    ) -> Result<RedoAppend> {
+        if async_redo {
+            return self.enqueue(payload, 0, |error| self.handle_append_error(error)).map(RedoAppend::Queued);
+        }
         if payload.len() <= self.wal.max_log_body_size() {
-            return self.append(payload).map(|record| (record, Vec::new()));
+            return self.append(payload).map(|record| RedoAppend::Durable(record, Vec::new()));
         }
 
         let mut earlier = Vec::new();
@@ -4827,7 +4879,7 @@ impl Engine {
             let record = self.encode_log(id, first_part + index as u64, Event::RedoChunk(chunk))
                 .and_then(|record| self.append(record));
             match record {
-                Ok(apply) if chunk.is_last() => return Ok((apply, earlier)),
+                Ok(apply) if chunk.is_last() => return Ok(RedoAppend::Durable(apply, earlier)),
                 Ok(apply) => earlier.push(apply),
                 Err(error) if earlier.is_empty() => return Err(error),
                 // A durable prefix cannot be retried with the same part numbers.
@@ -4842,6 +4894,7 @@ impl Engine {
     }
 
     fn flush_buffered_redo(&self, id: TxId) -> Result<()> {
+        self.reader.wait_for_redo(id)?;
         let records = {
             let state = self.reader.state.read().unwrap();
             state.running()?;
@@ -5561,6 +5614,7 @@ impl Engine {
     fn enqueue_commit(&self, id: TxId, payload: Vec<u8>) -> Result<DurableCommit> {
         let ticket = self.reserve_commit(id, payload, |ticket| (PendingCommit::default(), ticket))?;
         let (redo, decision) = self.check_append(ticket.wait()).map_err(|_| TxFailure::CommitUnknown)?;
+        self.reader.wait_for_redo(id).map_err(|_| TxFailure::CommitUnknown)?;
         Ok(DurableCommit { decision, redo })
     }
 

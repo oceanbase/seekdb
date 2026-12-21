@@ -427,7 +427,9 @@ pub(crate) struct RedoBuffer {
 }
 
 impl RedoBuffer {
-    pub const BYTES: usize = 16 * 1024;
+    // The two-byte prefix keeps even a single full-buffer record within u16.
+    // Capacity is still charged on demand against the shared instance budget.
+    pub const BYTES: usize = 64 * 1024;
     const PREFIX: usize = size_of::<u16>();
 
     pub fn fits_empty(record: &[u8]) -> bool {

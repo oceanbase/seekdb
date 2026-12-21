@@ -34,8 +34,12 @@ fn new_wal() -> (TempDir, Stream) {
 }
 
 fn recover(wal: Stream) -> Engine {
+    recover_from(wal, None)
+}
+
+fn recover_from(wal: Stream, checkpoint: Option<&[u8]>) -> Engine {
     let log = RecoveryLog::open(&wal).unwrap();
-    let mut recovery = Recovery::open(wal.clone(), None).unwrap();
+    let mut recovery = Recovery::open(wal.clone(), checkpoint).unwrap();
     recovery.validate_physical_coverage(&[]).unwrap();
     let end = log
         .replay_from(recovery.required_wal_lsn(), |entry| {
@@ -1035,4 +1039,111 @@ fn large_effect_commit_can_still_follow_buffered_rows() {
     };
     assert_eq!(receipt.effects()[0].payload.as_ref(), payload);
     receipt.publish().unwrap();
+}
+
+#[test]
+fn serial_redo_spills_do_not_wait_for_wal_but_commit_does() {
+    use std::sync::{mpsc, Mutex};
+    let (_dir, wal) = new_wal();
+    let engine = Arc::new(recover(wal.clone()));
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let blocker = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let tablet = TabletId(80);
+    write(&engine, &blocker, tablet, &[Mutation::put(b"x", b"seed")]).unwrap();
+    let (entered, ready) = mpsc::channel();
+    let (release, stop) = mpsc::channel();
+    let gate = Mutex::new(Some(stop));
+    wal.set_flush_callback(move |_, _| {
+        if let Some(stop) = gate.lock().unwrap().take() {
+            entered.send(()).unwrap();
+            let _ = stop.recv_timeout(Duration::from_secs(10));
+        }
+    }).unwrap();
+    engine.commit(&blocker).unwrap();
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    let before = wal.applied_tail().unwrap();
+    thread::scope(|scope| {
+        let (sent, progress) = mpsc::channel();
+        let writer = Arc::clone(&engine);
+        let worker = scope.spawn(move || {
+            let data = vec![42; 40_000];
+            for key in [b"a", b"b", b"c"] {
+                write(&writer, &tx, tablet, &[Mutation::put(key, &data)]).unwrap();
+            }
+            write(&writer, &tx, tablet, &[Mutation::put(b"d", &vec![7; 96_000])]).unwrap();
+            write(&writer, &tx, tablet, &[Mutation::put(b"e", b"tail")]).unwrap();
+            sent.send(()).unwrap();
+            writer.commit(&tx).unwrap()
+        });
+        let staged = progress.recv_timeout(Duration::from_secs(3));
+        assert_eq!(wal.applied_boundary().unwrap(), before);
+        assert!(wal.apply_progress().unwrap().has_pending);
+        assert!(matches!(engine.checkpoint(), Err(Error::Wal(wal::Error::ApplyPending))));
+        assert!(!worker.is_finished());
+        release.send(()).unwrap();
+        staged.expect("WAL writer was blocked, statements must still finish");
+        let version = worker.join().unwrap();
+        assert_eq!(wal.applied_tail().unwrap().prev_scn, version);
+    });
+}
+
+#[test]
+fn spill_checkpoint_replays_private_tail_and_savepoint_undo() {
+    let (dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let tablet = TabletId(81);
+    let data = vec![3; 40_000];
+    write(&engine, &tx, tablet, &[Mutation::put(b"a", &data)]).unwrap();
+    write(&engine, &tx, tablet, &[Mutation::put(b"b", &data)]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while wal.apply_progress().unwrap().has_pending {
+        assert!(Instant::now() < deadline, "idle writer pinned WAL application");
+        thread::yield_now();
+    }
+    let checkpoint = engine.checkpoint().unwrap();
+    let keep = engine.savepoint(&tx).unwrap();
+    for key in [b"c", b"d", b"e"] {
+        write(&engine, &tx, tablet, &[Mutation::put(key, &data)]).unwrap();
+    }
+    engine.rollback_to(&tx, &keep).unwrap();
+    write(&engine, &tx, tablet, &[Mutation::put(b"f", &vec![9; 80_000])]).unwrap();
+    write(&engine, &tx, tablet, &[Mutation::put(b"g", b"tail")]).unwrap();
+    let (send, recv) = std::sync::mpsc::channel();
+    assert!(engine.submit_row_commit(&tx, move |r| send.send(r).unwrap()).unwrap());
+    assert!(matches!(recv.recv_timeout(Duration::from_secs(5)), Ok(Ok(Outcome::Committed { .. }))));
+    drop((tx, engine, wal));
+
+    let engine = recover_from(Stream::open(dir.path()).unwrap(), Some(checkpoint.bytes()));
+    let view = engine.snapshot(None).unwrap();
+    let keys: &[&[u8]] = &[b"a", b"b", b"c", b"d", b"e", b"f", b"g"];
+    let rows = view.reader().read_batch(&view, tablet, keys).unwrap();
+    assert_eq!(rows[0].as_ref(), Some(&data));
+    assert_eq!(rows[1].as_ref(), Some(&data));
+    assert_eq!(&rows[2..5], &[None, None, None]);
+    assert_eq!(rows[5], Some(vec![9; 80_000]));
+    assert_eq!(rows[6], Some(b"tail".to_vec()));
+}
+
+#[test]
+fn failed_spill_admission_preserves_the_private_tail_for_retry() {
+    let (dir, wal) = new_wal();
+    let engine = recover(wal.clone());
+    let tx = engine.begin(Isolation::ReadCommitted, false).unwrap();
+    let tablet = TabletId(82);
+    let data = vec![3; 40_000];
+    write(&engine, &tx, tablet, &[Mutation::put(b"a", &data)]).unwrap();
+    wal.set_local_append_enabled(false).unwrap();
+    assert_eq!(write(&engine, &tx, tablet, &[Mutation::put(b"b", &data)]),
+        Err(Error::Wal(wal::Error::LocalAppendDisabled)));
+    wal.set_local_append_enabled(true).unwrap();
+    write(&engine, &tx, tablet, &[Mutation::put(b"b", &data)]).unwrap();
+    engine.commit(&tx).unwrap();
+    drop((tx, engine, wal));
+
+    let engine = recover(Stream::open(dir.path()).unwrap());
+    let view = engine.snapshot(None).unwrap();
+    let rows = view.reader().read_batch(&view, tablet, &[b"a", b"b"]).unwrap();
+    assert_eq!(rows[0].as_ref(), Some(&data));
+    assert_eq!(rows[1].as_ref(), Some(&data));
 }
