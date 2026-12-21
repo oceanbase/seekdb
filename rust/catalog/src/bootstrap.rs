@@ -135,7 +135,7 @@ impl ClusterCatalog {
             storage_row::catalog_step("shared");
             shared.create_database(TEST_DB, DEFAULT_DATABASE)?;
             storage_row::catalog_step("local");
-            marker.change(tx, MARKER, None, Some(FORMAT))?;
+            marker.change(tx, None, MARKER, None, Some(FORMAT))?;
             storage_row::catalog_step("marker");
             Ok(())
         })
@@ -770,7 +770,7 @@ fn rejects_mistyped_index_keys_and_unowned_storage() {
                     tablet: roots[1].tablet(),
                     snapshot: &view,
                 }
-                .change(&engine.catalog_transaction(&tx), &[0; 16], None, Some(&[0; 8]))
+                .change(&engine.catalog_transaction(&tx), None, &[0; 16], None, Some(&[0; 8]))
                 .unwrap();
                 engine.commit(&tx).unwrap();
                 assert!(matches!(

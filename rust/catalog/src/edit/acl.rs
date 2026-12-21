@@ -562,6 +562,7 @@ impl Writer<'_> {
             ..self
         };
         for role in roles {
+            self.pin_role(role)?;
             self.insert(&SharedDependency {
                 _key: (i64::from(db.0) << 32) | i64::from(allocator.oid()?),
                 dbid: Oid(db.0),

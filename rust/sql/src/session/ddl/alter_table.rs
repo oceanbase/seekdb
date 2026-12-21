@@ -31,6 +31,7 @@ impl Session {
         // enclosing statement rather than the session's active slot.
         let tx = ddl.storage().transaction();
         let access = crate::rows::Access {
+            role_catalog: Default::default(),
             path: self.search_path(),
             settings: Some((self.config.as_ref(), &self.settings)),
             bindings: Default::default(),

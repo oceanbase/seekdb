@@ -237,6 +237,7 @@ mod tests {
             .unwrap();
         let names = vec!["public".to_string()];
         let access = || Access {
+            role_catalog: Default::default(),
             settings: None,
             path: catalog::SearchPath::new(&names, "root"),
             bindings: Default::default(),

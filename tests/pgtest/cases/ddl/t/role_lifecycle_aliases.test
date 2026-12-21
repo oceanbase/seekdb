@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE ROLE lifecycle_role;
+CREATE USER lifecycle_user;
+SELECT rolname, rolcanlogin, rolinherit, rolsuper FROM pg_roles WHERE rolname IN ('lifecycle_role','lifecycle_user') ORDER BY rolname;
+--error 42710
+CREATE ROLE lifecycle_user;
+--error 42710
+CREATE USER lifecycle_role;
+ALTER USER lifecycle_role WITH LOGIN NOINHERIT;
+ALTER ROLE lifecycle_user NOLOGIN;
+SELECT rolname, rolcanlogin, rolinherit FROM pg_roles WHERE rolname IN ('lifecycle_role','lifecycle_user') ORDER BY rolname;
+DROP USER lifecycle_role;
+DROP ROLE lifecycle_user;
+--error 42704
+ALTER USER lifecycle_user LOGIN;
+--error 42704
+DROP ROLE lifecycle_role;
+SELECT count(*) AS remaining FROM pg_roles WHERE rolname IN ('lifecycle_role','lifecycle_user');

@@ -195,9 +195,10 @@ pub(crate) enum DdlStatement<'sql> {
     ReassignOwned(Vec<parser::RoleSpec<'sql>>, parser::RoleSpec<'sql>),
     RoleMembership(parser::RoleMembership<'sql>),
     CreateRole(catalog::RoleDefinition<'sql>),
+    RenameRole { name: &'sql str, dest: &'sql str },
     AlterRole { name: &'sql str, options: catalog::RoleOptions },
     DropRole {
-        names: Vec<&'sql str>,
+        names: Vec<Option<&'sql str>>,
         if_exists: bool,
     },
     CreateDatabase {
@@ -270,6 +271,10 @@ pub(crate) fn prepare_ddl<'a>(
             DdlStatement::Privileges(node.relation_privileges().ok_or_else(sql_error::syntax)?),
         NodeKind::PgGrantMembers | NodeKind::PgRevokeMembers =>
             DdlStatement::RoleMembership(node.pg_role_membership().ok_or_else(sql_error::syntax)?),
+        NodeKind::PgRenameRole => {
+            let (name, dest) = node.role_rename().ok_or_else(sql_error::syntax)?;
+            DdlStatement::RenameRole { name, dest }
+        }
         NodeKind::PgCreateRole | NodeKind::PgCreateUser | NodeKind::PgAlterRole => {
             let name = std::str::from_utf8(node.as_text())?;
             let syntax = node.role_definition().ok_or_else(sql_error::syntax)?;
@@ -291,10 +296,14 @@ pub(crate) fn prepare_ddl<'a>(
                 None => DdlStatement::DropOwned(roles, drop_behavior(node)),
             }
         }
-        NodeKind::PgDropRole | NodeKind::PgDropRoleIfExists => DdlStatement::DropRole {
-            names: node.role_names(),
-            if_exists: node.kind() == NodeKind::PgDropRoleIfExists,
-        },
+        NodeKind::PgDropRole | NodeKind::PgDropRoleIfExists => {
+            let names = node.drop_role_targets();
+            // PostgreSQL rejects NONE in the grammar, before checking role management privileges.
+            if names.contains(&Some("none")) {
+                return Err(catalog::Error::ReservedRoleName("none".into()).into());
+            }
+            DdlStatement::DropRole { names, if_exists: node.kind() == NodeKind::PgDropRoleIfExists }
+        }
         NodeKind::AlterPersistence => {
             let (name, unlogged) = node.sequence_persistence().ok_or_else(sql_error::syntax)?;
             let target = TableReference {

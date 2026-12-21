@@ -73,6 +73,8 @@ struct Overrides {
 /// RESET removes an override, so it restores the login value and its source.
 #[derive(Clone)]
 pub struct SessionSettings {
+    // SQL identities follow catalog OIDs; SHOW ROLE keeps its assigned GUC spelling.
+    catalog_names: Vec<(u32, String)>,
     inherited: Arc<Snapshot>,
     defaults: BTreeMap<Key, (Source, Value)>,
     values: Arc<Overrides>,
@@ -86,6 +88,7 @@ pub struct SessionSettings {
 impl SessionSettings {
     pub fn inherit(global: Arc<Snapshot>) -> Self {
         Self {
+            catalog_names: Vec::new(),
             inherited: global,
             defaults: BTreeMap::new(),
             values: Arc::default(),
@@ -257,7 +260,18 @@ impl SessionSettings {
         self.values.authorization.get().is_none_or(|(_, _, flag)| *flag)
     }
 
+    pub fn set_catalog_names(&mut self, names: Vec<(u32, String)>) {
+        self.catalog_names = names;
+    }
+
+    fn catalog_name(&self, role: u32) -> Option<&str> {
+        self.catalog_names.iter().find(|(oid, _)| *oid == role).map(|(_, name)| name.as_str())
+    }
+
     pub fn session_user(&self) -> &str {
+        if let Some(name) = self.catalog_name(self.session_role()) {
+            return name;
+        }
         match self.get(Key::SessionAuthorization) {
             Some(Value::Text(name)) => name,
             _ => "root",
@@ -265,6 +279,9 @@ impl SessionSettings {
     }
 
     pub fn current_user(&self) -> &str {
+        if let Some(name) = self.catalog_name(self.current_role()) {
+            return name;
+        }
         match self.get(Key::Role) {
             Some(Value::Text(name)) => name,
             _ => self.session_user(),

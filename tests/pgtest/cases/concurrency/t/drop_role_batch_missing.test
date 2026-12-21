@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE ROLE first_drop;
+CREATE ROLE later_drop;
+CREATE TABLE dep(i int);
+--let $old = `SELECT oid FROM pg_roles WHERE rolname='later_drop'`
+--source include/ddl_sessions.inc
+BEGIN;
+ALTER TABLE dep OWNER TO first_drop;
+ALTER TABLE dep OWNER TO root;
+--switch waiter
+--send
+DROP ROLE first_drop,later_drop;
+--source include/wait_for_ddl_lock.inc
+ALTER ROLE later_drop RENAME TO retained;
+COMMIT;
+--switch waiter
+--error 42704
+--reap
+--switch default
+--eval SELECT rolname,oid=$old AS original FROM pg_roles WHERE rolname IN ('first_drop','later_drop','retained') ORDER BY rolname
+DROP TABLE dep;
+DROP ROLE first_drop,retained;

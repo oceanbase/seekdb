@@ -1,0 +1,8 @@
+rolname	rolcanlogin	rolinherit	rolsuper
+lifecycle_role	f	t	f
+lifecycle_user	t	t	f
+rolname	rolcanlogin	rolinherit
+lifecycle_role	t	f
+lifecycle_user	f	t
+remaining
+0

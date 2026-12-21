@@ -1,0 +1,19 @@
+--disable_query_log
+CREATE USER lifecycle_keep;
+CREATE ROLE lifecycle_restore;
+BEGIN;
+CREATE ROLE lifecycle_transient;
+ALTER ROLE lifecycle_keep NOLOGIN;
+DROP USER lifecycle_restore;
+SELECT rolname, rolcanlogin FROM pg_roles WHERE rolname IN ('lifecycle_keep','lifecycle_restore','lifecycle_transient') ORDER BY rolname;
+ROLLBACK;
+SELECT rolname, rolcanlogin FROM pg_roles WHERE rolname IN ('lifecycle_keep','lifecycle_restore','lifecycle_transient') ORDER BY rolname;
+BEGIN;
+ALTER USER lifecycle_keep NOLOGIN NOINHERIT;
+DROP ROLE lifecycle_restore;
+CREATE USER lifecycle_committed;
+COMMIT;
+--kill
+--start
+SELECT rolname, rolcanlogin, rolinherit FROM pg_roles WHERE rolname IN ('lifecycle_keep','lifecycle_restore','lifecycle_transient','lifecycle_committed') ORDER BY rolname;
+DROP USER lifecycle_committed, lifecycle_keep;

@@ -261,8 +261,9 @@ impl<'a> Calls<'a> {
         use sql_types::postgres::Oid;
         use system_view::text;
         match (function, arguments) {
-            (ObjectName(kind), [id]) =>{let id=id.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
+            (ObjectName(kind), [id]) => {
+                let resolver = if kind == Oid::REGROLE { self.access.role_resolver()? } else { self.access.resolver()? };
+                Ok(text(resolver.object_name(kind, oid_arg(id)?)?))
             }
             (ObjectId(_) | ToRegclass | ToRegnamespace | ToRegrole, [raw]) =>{let raw=raw.as_bytes().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
@@ -285,7 +286,7 @@ Ok(text(self.access.resolver()?.object_name(kind, Oid(id as u32))?))
                     };
                 }
                 if matches!(function, ObjectId(Oid::REGROLE) | ToRegrole) {
-                    let id = if schema.is_some() { None } else { resolver.role_oid(&name)? };
+                    let id = if schema.is_some() { None } else { self.access.role_resolver()?.role_oid(&name)? };
                     if id.is_none() && matches!(function, ObjectId(_)) {
                         return Err(catalog::Error::MissingMember("role", name).into());
                     }
@@ -344,9 +345,7 @@ Ok(self.access.resolver()?.publishable(Oid(id as u32))?
                 .ok_or_else(sql_error::invalid_row)?.name())),
             (User, []) => Ok(text(self.session.settings.current_user())),
             (SessionUser, []) => Ok(text(self.session.settings.session_user())),
-            (UserById, [oid]) =>{let oid=oid.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
-Ok(text(self.access.resolver()?.user_name(Oid(oid as u32))?))
-            }
+            (UserById, [oid]) => Ok(text(self.access.role_resolver()?.user_name(oid_arg(oid)?)?)),
             (CurrentSchemas, [implicit]) =>{let implicit=implicit.as_i64().ok().flatten().ok_or_else(||sql_error::invalid_row())?;
 
                 let names = self.access.resolver()?.current_schemas(implicit != 0)?;
@@ -536,7 +535,7 @@ Ok(self.access.resolver()?.constraint_definition(
                 self.namespace_loads.set(self.namespace_loads.get() + 1);
                 let pending = self.pending.borrow();
                 let settings = pending.as_deref().unwrap_or(&self.session.settings);
-                let path = catalog::SearchPath::new(settings.search_path(), settings.current_user()).with_temporary(self.session.temporary.get());
+                let path = catalog::SearchPath::new(settings.search_path(), settings.current_user()).with_role(catalog::Oid(settings.current_role())).with_temporary(self.session.temporary.get());
                 let schema = self
                     .access
                     .resolver()?

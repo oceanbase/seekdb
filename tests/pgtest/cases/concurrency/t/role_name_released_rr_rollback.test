@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE ROLE first_role;
+CREATE ROLE second_role;
+--let $id = `SELECT oid FROM pg_roles WHERE rolname='second_role'`
+--source include/ddl_sessions.inc
+BEGIN;
+ALTER ROLE first_role RENAME TO transient;
+ALTER ROLE transient RENAME TO first_role;
+--switch waiter
+SET default_transaction_isolation='repeatable read';
+BEGIN;
+--let $seen = `SELECT oid FROM pg_roles WHERE rolname='second_role'`
+--send
+ALTER ROLE second_role RENAME TO transient;
+--source include/wait_for_ddl_lock.inc
+ROLLBACK;
+--switch waiter
+--reap
+COMMIT;
+--eval SELECT rolname,oid=$id AS same_oid FROM pg_roles WHERE rolname IN ('first_role','second_role','transient') ORDER BY rolname
+DROP ROLE first_role,transient;
