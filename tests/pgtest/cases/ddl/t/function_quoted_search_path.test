@@ -1,4 +1,6 @@
 --disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
 CREATE TYPE coffee AS ENUM ('light');
 CREATE FUNCTION label() RETURNS text LANGUAGE sql AS $$SELECT 'light'::coffee::text$$;
 CREATE FUNCTION otherlabel() RETURNS text LANGUAGE sql AS $$SELECT 'light'::coffee::text WHERE true$$;
@@ -46,3 +48,15 @@ CREATE FUNCTION fn(x int DEFAULT 1) RETURNS int LANGUAGE sql AS $$SELECT x$$;
 CREATE OR REPLACE FUNCTION fn(x int DEFAULT fn(10)) RETURNS int LANGUAGE sql AS $$SELECT x$$;
 SELECT fn();
 SELECT 1;
+DROP FUNCTION fn(int);
+DROP VIEW getlabel;
+DROP VIEW getother;
+DROP FUNCTION label();
+DROP FUNCTION otherlabel();
+DROP TYPE coffee;
+DROP TYPE alt.coffee;
+DROP SCHEMA alt;
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die Quoted SQL function cleanup left catalog changes
+}

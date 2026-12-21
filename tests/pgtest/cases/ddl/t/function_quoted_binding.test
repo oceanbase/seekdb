@@ -1,4 +1,6 @@
 --disable_query_log
+--source include/all_catalog_state.inc
+--let $initial = $all_catalog_state
 CREATE TYPE coffee_size AS ENUM ('large');
 CREATE FUNCTION label_a() RETURNS text LANGUAGE sql AS $$ SELECT 'large'::coffee_size::text $$;
 CREATE FUNCTION label_b() RETURNS text LANGUAGE sql AS $$ SELECT 'large'::coffee_size::text WHERE true $$;
@@ -57,3 +59,15 @@ DROP FUNCTION inc(int);
 SELECT caller(2);
 CREATE FUNCTION inc(n int) RETURNS int LANGUAGE sql AS $$ SELECT n+4 $$;
 SELECT caller(2);
+DROP FUNCTION inc(int);
+DROP FUNCTION caller(int);
+DROP FUNCTION alternate.inc(int);
+DROP SCHEMA alternate;
+DROP ROLE limited_user;
+DROP VIEW size_labels;
+DROP FUNCTION label_a();
+DROP FUNCTION label_b();
+--source include/all_catalog_state.inc
+if ($initial != $all_catalog_state) {
+  --die Quoted SQL function cleanup left catalog changes
+}
