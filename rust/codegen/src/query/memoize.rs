@@ -198,20 +198,32 @@ pub(super) fn limited<T, I>(
     inner: &executor::plan::Inner<T, I>,
     width: usize,
 ) -> Option<executor::plan::InnerReuse> {
+    let executor::plan::Inner::Query(plan) = inner else {
+        return None;
+    };
+    let PhysicalNode::Limit {
+        input, count: 1, ..
+    } = &plan.root
+    else {
+        return None;
+    };
+    scan_key(input, plan.output.columns(), width)
+}
+
+fn scan_key<T, I>(
+    node: &PhysicalNode<T, I>,
+    columns: &[sql_types::ColumnDesc],
+    width: usize,
+) -> Option<executor::plan::InnerReuse> {
     use executor::plan::{
-        Inner, InnerReuse, PhysicalNode as Node, PrimaryKeySelection, PrimaryScan, Projection,
+        InnerReuse, PhysicalNode as Node, PrimaryKeySelection, PrimaryScan, Projection,
         ProjectionItem, ScanAccess,
-    };
-    let Inner::Query(plan) = inner else {
-        return None;
-    };
-    let Node::Limit { input, count: 1, .. } = &plan.root else {
-        return None;
     };
     let Node::Projection {
         input,
         expressions: Projection::Expressions { items, .. },
-    } = input.as_ref() else {
+    } = node
+    else {
         return None;
     };
     let Node::BindOuter { input } = input.as_ref() else {
@@ -223,12 +235,17 @@ pub(super) fn limited<T, I>(
             access: ScanAccess::Table(PrimaryScan::Serial(PrimaryKeySelection::Full)),
             ..
         }
-    ) || items.len() != plan.output.columns().len() {
+    ) || items.len() != columns.len()
+    {
         return None;
     }
     let mut keys = [None; 2];
-    for (item, column) in items.iter().zip(plan.output.columns()) {
-        let ProjectionItem::Forward(slot) = item else { return None };
+    for (item, column) in items.iter().zip(columns) {
+        let slot = match item {
+            ProjectionItem::Forward(slot) => slot,
+            ProjectionItem::Constant(_) => continue,
+            ProjectionItem::Compute { .. } => return None,
+        };
         if slot.0 >= width || keys.contains(&Some(*slot)) {
             continue;
         }
@@ -238,5 +255,98 @@ pub(super) fn limited<T, I>(
         }
         *keys.iter_mut().find(|key| key.is_none())? = Some(*slot);
     }
-    Some(InnerReuse::MemoizeBinary { first: keys[0]?, second: keys[1] })
+    Some(InnerReuse::MemoizeBinary {
+        first: keys[0]?,
+        second: keys[1],
+    })
+}
+
+/// A null test on an actual projected literal still rejects the synthetic
+/// row of a LEFT JOIN. Move it inside only when converting to an inner join.
+/// Walk the preserved spine, never across a right or full null extension.
+pub(super) fn reject_missing<T, I>(
+    mut root: &mut PhysicalNode<T, I>,
+    slots: &[Vec<u64>],
+    enabled: bool,
+) -> Option<()> {
+    use executor::plan::{
+        Inner, InnerReuse, JoinMethod, JoinOutput, PhysicalNode as Node, Projection, ProjectionItem,
+    };
+    use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
+    while let Node::Projection { input, .. } = root {
+        root = input
+    }
+    let Node::Filter { input, predicates } = root else {
+        return None;
+    };
+    let [test] = predicates.as_slice() else {
+        return None;
+    };
+    let Kind::IsNotNull(field) = test.kind() else {
+        return None;
+    };
+    let slot = field.input_slot()?.0;
+    let mut current = input.as_mut();
+    let mut width = slots.iter().map(Vec::len).sum::<usize>();
+    for fields in slots.iter().rev() {
+        width -= fields.len();
+        let Node::Join {
+            outer,
+            inner,
+            condition,
+            method,
+        } = current
+        else {
+            return None;
+        };
+        if condition.left_nulls.is_some()
+            || condition.parent_width != 0
+            || !condition.on_probes.is_empty()
+            || !matches!(
+                condition.output,
+                JoinOutput::PreserveLeft { .. } | JoinOutput::Matches
+            )
+        {
+            return None;
+        }
+        if slot < width {
+            if !matches!(inner, Inner::Table(_)) || condition.lateral {
+                return None;
+            }
+            current = outer;
+            continue;
+        }
+        if !condition.lateral
+            || !matches!(condition.output,JoinOutput::PreserveLeft{null_width} if null_width==fields.len())
+            || !matches!(method, JoinMethod::NestedLoop { probe: None })
+        {
+            return None;
+        }
+        let Inner::Query(plan) = inner else {
+            return None;
+        };
+        let key = scan_key(&plan.root, plan.output.columns(), width)?;
+        let Node::Projection {
+            input: bound,
+            expressions: Projection::Expressions { items, .. },
+        } = &mut plan.root
+        else {
+            return None;
+        };
+        let ProjectionItem::Constant(value) = items.get(slot - width)? else {
+            return None;
+        };
+        let marker = PhysicalExpr::constant(value.clone(), field.result_type().clone());
+        let check =
+            PhysicalExpr::try_new(Kind::IsNotNull(marker), test.result_type().clone()).ok()?;
+        **bound = Node::Filter {
+            input: Box::new(std::mem::replace(bound.as_mut(), Node::OneRow)),
+            predicates: vec![check],
+        };
+        condition.output = JoinOutput::Matches;
+        condition.reuse = if enabled { key } else { InnerReuse::Scan };
+        *root = std::mem::replace(input.as_mut(), Node::OneRow);
+        return Some(());
+    }
+    None
 }

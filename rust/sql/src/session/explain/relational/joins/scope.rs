@@ -166,7 +166,13 @@ impl Labels {
         ))
     }
 
-    fn hash(&self, access: &Access<'_>, node: &Node, grouped: bool) -> Option<Vec<String>> {
+    fn hash(
+        &self,
+        access: &Access<'_>,
+        node: &Node,
+        grouped: bool,
+        marker: Option<&Marker>,
+    ) -> Option<Vec<String>> {
         let Node::Join {
             outer,
             inner: Inner::Table(table),
@@ -194,15 +200,18 @@ impl Labels {
             result(outer)?
         } else {
             let (prefix, one, c) = singleton::nested(outer)?;
-            if !c.lateral || c.output != JoinOutput::Matches || !c.predicates.is_empty() {
+            if !c.lateral
+                || c.output != JoinOutput::Matches
+                || (marker.is_none() && !c.predicates.is_empty())
+            {
                 return None;
             }
-            join(
-                "Nested Loop",
-                None,
-                self.prefix(access, prefix)?,
-                result(one)?,
-            )
+            let probe = if let Some(m) = marker {
+                m.scan(access, one, c.reuse)?
+            } else {
+                result(one)?
+            };
+            join("Nested Loop", None, self.prefix(access, prefix)?, probe)
         };
         let right = vec![self.probe.scan(access, table, false)?];
         let (a, b, probe, build) = if reversed {
@@ -242,10 +251,10 @@ impl Labels {
                 "Nested Loop",
                 None,
                 self.prefix(access, prefix)?,
-                self.hash(access, group, true)?,
+                self.hash(access, group, true, None)?,
             )
         } else {
-            self.hash(access, base, false)?
+            self.hash(access, base, false, None)?
         };
         let lines = join(
             "Nested Loop",
@@ -258,5 +267,161 @@ impl Labels {
         } else {
             lines
         })
+    }
+}
+
+pub(in super::super) struct Marker {
+    labels: Labels,
+    source: Range,
+    tail: Range,
+    field: usize,
+    key: String,
+}
+
+impl Marker {
+    pub(in super::super) fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let [a, b, sub, c, d] = q.relations.as_slice() else {
+            return None;
+        };
+        let RangeTableEntry::Derived {
+            query,
+            lateral: true,
+            ..
+        } = sub
+        else {
+            return None;
+        };
+        let [table] = query.relations.as_slice() else {
+            return None;
+        };
+        let [Predicate::NullTest {
+            operand: Expr::Column(ColumnRef::Column(v)),
+            negated: true,
+        }] = q.filter.as_slice()
+        else {
+            return None;
+        };
+        if v.relation.0 != 2 || !q.order.is_empty() || q.grouping.is_some() {
+            return None;
+        }
+        let ColumnIdentity::Output(marker) = v.identity else {
+            return None;
+        };
+        let (hash, 4, Predicate::Truth(Expr::Boolean(true))) =
+            optional::split(q, q.sources.root_id()?, JoinKind::Inner)?
+        else {
+            return None;
+        };
+        let (dependent, 3, Predicate::Compare { left, right, .. }) =
+            optional::split(q, hash, JoinKind::Left)?
+        else {
+            return None;
+        };
+        let (pair, 2, Predicate::Truth(Expr::Boolean(true))) =
+            optional::split(q, dependent, JoinKind::Left)?
+        else {
+            return None;
+        };
+        optional::split(q, pair, JoinKind::Left)?;
+        let (param, probe) = if matches!(left,Expr::Column(ColumnRef::Column(v)) if v.relation.0==2)
+        {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        let Expr::Column(ColumnRef::Column(p)) = param else {
+            return None;
+        };
+        let ColumnIdentity::Output(field) = p.identity else {
+            return None;
+        };
+        let Expr::OuterColumn { levels: 1, value } = &query.projection.get(field.0)?.expression
+        else {
+            return None;
+        };
+        let key = r
+            .plan_term(None, q, &Expr::Column(value.clone()), true)
+            .ok()?;
+        let marker = &query.projection.get(marker.0)?.expression;
+        let literal = r.plan_term(None, query, marker, false).ok()?;
+        let labels = Labels {
+            driver: Range::new(a)?,
+            optional: Range::new(b)?,
+            probe: Range::new(c)?,
+            key: r.plan_term(None, q, probe, true).ok()?,
+            parameter: format!("({key})"),
+            filter: format!("({literal} IS NOT NULL)"),
+        };
+        Some(Self {
+            labels,
+            source: Range::new(table)?,
+            tail: Range::new(d)?,
+            key,
+            field: field.0,
+        })
+    }
+
+    fn scan(&self, access: &Access<'_>, node: &Node, reuse: InnerReuse) -> Option<Vec<String>> {
+        use scalar::PhysicalExprKind as Kind;
+        let (guard, items) = singleton::items(node)?;
+        let Node::Filter { input, predicates } = guard else {
+            return None;
+        };
+        let [test] = predicates.as_slice() else {
+            return None;
+        };
+        if !matches!(test.kind(), Kind::IsNotNull(e) if matches!(e.kind(),Kind::Constant(_))) {
+            return None;
+        }
+        let Node::BindOuter { input } = input.as_ref() else {
+            return None;
+        };
+        let scan = vec![
+            self.source.path(access, input, false)?,
+            format!("  Filter: {}", self.labels.filter),
+        ];
+        match reuse {
+            InnerReuse::Scan => Some(scan),
+            InnerReuse::MemoizeBinary {
+                first,
+                second: None,
+            } if matches!(items.get(self.field),Some(ProjectionItem::Forward(k)) if *k==first) => {
+                let mut lines = vec![
+                    "Memoize".into(),
+                    format!("  Cache Key: {}", self.key),
+                    "  Cache Mode: binary".into(),
+                ];
+                child(&mut lines, scan);
+                Some(lines)
+            }
+            _ => None,
+        }
+    }
+
+    pub(in super::super) fn render(&self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
+        let Node::Join {
+            outer,
+            inner: Inner::Table(table),
+            condition,
+            method: JoinMethod::NestedLoop { probe: None },
+        } = node
+        else {
+            return None;
+        };
+        if condition.output != JoinOutput::Matches || condition.lateral {
+            return None;
+        }
+        let mut tail = vec![self.tail.scan(access, table, false)?];
+        match condition.reuse {
+            InnerReuse::Scan => {}
+            InnerReuse::Materialize => tail = wrap("Materialize", tail),
+            _ => return None,
+        }
+        Some(join(
+            "Nested Loop",
+            None,
+            self.labels.hash(access, outer, false, Some(self))?,
+            tail,
+        ))
     }
 }

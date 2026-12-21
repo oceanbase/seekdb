@@ -2358,6 +2358,7 @@ fn generate_input<'sql, C: PlanCatalog>(
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let mut plan = lower::project_query(spec, lowering, root, limit)?;
             dimensions::nullable::apply(&mut plan.plan.root,&slots,&lateral_columns);
+            memoize::reject_missing(&mut plan.plan.root, &slots, catalog.memoize_enabled());
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
