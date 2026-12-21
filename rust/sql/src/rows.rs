@@ -212,13 +212,10 @@ impl Access<'_> {
         -> error::Result<catalog_types::RelationLookup>
     {
         let table = self.locked_relation(table_name(source)?, engine::ObjectLockMode::AccessShare, false, |r| {
-            if let Some(view) = VirtualSource::resolve(&r) {
-                Ok(virtual_table(&r, view)?.columns)
-            } else if r.is_view() {
-                view_metadata(&r)
-            } else {
-                Ok(base_table(r.open_for_scan()?)?.columns)
-            }
+            Ok(match read_source(&r, view_metadata)? {
+                ReadSource::Base(table) => table.columns,
+                ReadSource::View(columns) => columns,
+            })
         })?;
         Ok(table.map_or(catalog_types::RelationLookup::Missing, catalog_types::RelationLookup::Table))
     }
@@ -479,6 +476,19 @@ pub(crate) enum Source {
     Virtual(catalog::RelationVersion, VirtualSource),
 }
 
+fn read_source<V>(
+    relation: &catalog::ResolvedRelation<'_, '_>,
+    view: impl FnOnce(&catalog::ResolvedRelation<'_, '_>) -> error::Result<V>,
+) -> error::Result<ReadSource<Source, V>> {
+    if let Some(source) = VirtualSource::resolve(relation) {
+        virtual_table(relation, source).map(ReadSource::Base)
+    } else if relation.is_view() {
+        view(relation).map(ReadSource::View)
+    } else {
+        base_table(relation.open_for_scan()?).map(ReadSource::Base)
+    }
+}
+
 impl ReadCatalog for &Access<'_> {
     type Metadata = Source;
     type Table = BindingId;
@@ -492,13 +502,7 @@ impl ReadCatalog for &Access<'_> {
         let name = table_name(source)?;
         self.locked_relation(name, engine::ObjectLockMode::AccessShare, false, |r| {
             checks.add(&r, self.actor()?, None)?;
-            if let Some(view) = VirtualSource::resolve(&r) {
-                return Ok(ReadSource::Base(virtual_table(&r, view)?));
-            }
-            if !r.is_view() {
-                return Ok(ReadSource::Base(base_table(r.open_for_scan()?)?));
-            }
-            Ok(ReadSource::View(view_metadata(&r)?))
+            read_source(&r, view_metadata)
         })
     }
 
@@ -520,18 +524,14 @@ impl ReadCatalog for &Access<'_> {
                     .into(),
                 );
             }
-            if let Some(view) = VirtualSource::resolve(&r) {
-                Ok(ReadSource::Base(virtual_table(&r, view)?))
-            } else if r.is_view() {
+            read_source(&r, |r| {
                 let query = r.view_query()?;
                 let resolver = self.resolver()?;
                 for oid in query.called_functions() {
                     resolver.require_execute(oid)?;
                 }
-                Ok(ReadSource::View(Box::new(query)))
-            } else {
-                Ok(ReadSource::Base(base_table(r.open_for_scan()?)?))
-            }
+                Ok(Box::new(query))
+            })
         })
     }
 
