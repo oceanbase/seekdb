@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Show the point at which a distinct input expands set-returning targets.
+//! Explain retained derived groups, including sets that expand after DISTINCT ON.
 use super::*;
 use query::{Comparison, Predicate};
 
@@ -24,6 +24,7 @@ pub(in crate::session::explain) struct Labels {
     underlying: String,
     alias: String,
     targets: Vec<String>,
+    fields: Vec<String>,
 }
 
 impl Labels {
@@ -39,11 +40,19 @@ impl Labels {
         let [base] = query.relations.as_slice() else {
             return None;
         };
-        if query.options.distinct_on == 0
-            || !query
+        let expands = query.options.distinct_on > 0
+            && query
                 .projection
                 .iter()
-                .any(|p| p.expression.contains_set_returning_call())
+                .any(|p| p.expression.contains_set_returning_call());
+        let grouped = query
+            .grouping
+            .as_ref()
+            .is_some_and(|g| !g.sets.is_empty() || g.keys.len() > 1)
+            || query.options.distinct
+                && query.options.distinct_on == 0
+                && query.projection.len() > 1;
+        if !(expands || grouped)
             || !q.filter.is_empty()
             || q.grouping.is_some()
             || q.options.distinct
@@ -87,6 +96,11 @@ impl Labels {
         let name = std::str::from_utf8(entry.visible_name()).ok()?;
         let text = |e: &Expr| r.plan_term(None, q, e, true).ok();
         Some(Self {
+            fields: query
+                .projection
+                .iter()
+                .map(|p| r.plan_term(None, query, &p.expression, true).ok())
+                .collect::<Option<_>>()?,
             left: Range::new(table)?,
             right: Range::new(base)?,
             key: text(a)?,
@@ -106,6 +120,109 @@ impl Labels {
                 .map(|p| text(&p.expression))
                 .collect::<Option<_>>()?,
         })
+    }
+
+    fn groups(
+        &self,
+        access: &Access<'_>,
+        outer: &Node,
+        inner: &Node,
+        method: &JoinMethod,
+    ) -> Option<Vec<String>> {
+        let left = vec![self.left.path(access, outer, false)?];
+        let scan = |n: &Node| Some(vec![self.right.path(access, project(n), false)?]);
+        let right = match inner {
+            Node::Append { children } if children.len() > 1 => {
+                let mut lines = vec!["Append".to_owned()];
+                for child_node in children {
+                    let (Node::OneRow, items) = singleton::items(child_node)? else {
+                        return None;
+                    };
+                    if !items
+                        .iter()
+                        .all(|p| matches!(p, ProjectionItem::Constant(_)))
+                    {
+                        return None;
+                    }
+                    child(
+                        &mut lines,
+                        vec!["Result".into(), "  Replaces: Aggregate".into()],
+                    );
+                }
+                lines
+            }
+            Node::Aggregate {
+                input,
+                sets,
+                input_layout,
+                expressions,
+                hashed: false,
+                keys,
+            } if !sets.is_empty() => {
+                if !plan::hash_group_keys(sets, input_layout, expressions) || keys.len() != 1 {
+                    return None;
+                }
+                let mut lines = vec!["MixedAggregate".to_owned()];
+                for set in sets {
+                    lines.push(if set.key_count == 0 {
+                        "  Group Key: ()".to_owned()
+                    } else {
+                        format!("  Hash Key: {}", self.underlying)
+                    });
+                }
+                child(&mut lines, scan(input)?);
+                lines
+            }
+            Node::Aggregate {
+                input,
+                sets,
+                hashed: false,
+                keys,
+                ..
+            } if sets.is_empty() && keys.len() == 1 => {
+                let mut lines = vec![
+                    "Group".to_owned(),
+                    format!("  Group Key: {}", self.underlying),
+                ];
+                child(&mut lines, scan(input)?);
+                lines
+            }
+            Node::Distinct { input, .. } => {
+                let Node::Sort {
+                    input,
+                    keys,
+                    presorted: 0,
+                    ..
+                } = &**input
+                else {
+                    return None;
+                };
+                let keys = ordered::Labels::keys(&self.fields, keys)?;
+                scope::wrap("Unique", sorted(scan(input)?, &keys))
+            }
+            _ => return None,
+        };
+        match method {
+            JoinMethod::MergeFromRight { .. } => Some(scope::join(
+                "Merge Right Join",
+                Some(format!(
+                    "  Merge Cond: ({} = {})",
+                    self.underlying, self.key
+                )),
+                right,
+                sorted(left, &self.key),
+            )),
+            JoinMethod::Hash { .. } => Some(scope::join(
+                "Hash Left Join",
+                Some(format!(
+                    "  Hash Cond: ({} = ({}))",
+                    self.key, self.underlying
+                )),
+                left,
+                scope::wrap("Hash", right),
+            )),
+            _ => None,
+        }
     }
 
     pub(in super::super) fn render(self, access: &Access<'_>, node: &Node) -> Option<Vec<String>> {
@@ -138,6 +255,14 @@ impl Labels {
             || condition.lateral
         {
             return None;
+        }
+        if !matches!(plan.root, Node::ProjectSet { .. }) {
+            let lines = self.groups(access, outer, &plan.root, method)?;
+            return Some(if let Some(key) = order {
+                sorted(lines, &key)
+            } else {
+                lines
+            });
         }
         let Node::ProjectSet { input, .. } = &plan.root else {
             return None;

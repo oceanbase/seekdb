@@ -25,6 +25,7 @@ mod movable;
 mod lookup_order;
 mod multiplicity;
 mod reduce;
+mod retained_group;
 mod set_cost;
 mod ordered_union;
 mod window;
@@ -731,6 +732,7 @@ fn join_tree<C: PlanCatalog>(
             LogicalPlan::Scan { table, .. } if preserve_left && left_nulls.is_none() => catalog.estimated_rows(table)?,
             _ => None,
         };
+        let group_fields = retained_group::direct_columns(&right);
         let rescan = estimates.extend(right_rows, &conditions);
         let small = right_rows.is_some_and(|n| n <= 16.0);
         let empty = preserve_left && left_nulls.is_none() && on_probes.is_empty()
@@ -1079,6 +1081,14 @@ fn join_tree<C: PlanCatalog>(
         {
             if let Some((probe, key)) = reduce::subtree_key(&conditions, slots[0].len(), &mut lowering) {
                 method = Some(JoinMethod::Hash { outer: vec![probe], inner: key });
+            }
+        }
+        if kind == query::JoinKind::Left && !lateral && !first_row && !grouped
+            && method.is_none() && probes.is_empty() && parents.is_empty() && slots.len() == 2
+            && conditions.len() == 1 && matches!(&inner.source, Inner::Query(_))
+        {
+            if let Some(pair) = reduce::subtree_key(&conditions, slots[0].len(), &mut lowering) {
+                method = retained_group::choose(catalog, &mut inner.source, group_fields.as_deref(), pair)?;
             }
         }
         // A projected outer parameter over OneRow has exactly one
