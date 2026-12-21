@@ -350,7 +350,6 @@ pub enum PhysicalNode<T, I> {
     BindOuter { input: Box<Self> },
     FunctionScan(FunctionScan),
     Append { children: Vec<Self> },
-    MergeSet { left: Box<Self>, right: Box<Self>, layout: Arc<RowLayout>, intersect: bool },
     Values { rows: Vec<Vec<Arc<PhysicalExpr>>> },
     ScalarSubquery { input: Box<Self>, result_type: SqlType },
     ScalarApply { outer: Box<Self>, probes: Vec<ScalarProbe<T, I>> },
@@ -398,7 +397,6 @@ impl<T, I> PhysicalNode<T, I> {
             | Self::ScalarSubquery { input, .. }
             | Self::RowNumber { input, .. } => Some(input),
             Self::Append { .. }
-            | Self::MergeSet { .. }
             | Self::FunctionScan(_)
             | Self::ScalarApply { .. }
             | Self::OneRow

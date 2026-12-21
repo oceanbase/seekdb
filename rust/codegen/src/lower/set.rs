@@ -56,32 +56,6 @@ pub(crate) fn generate_set_values<T, I>(
     finish_set(query, PhysicalNode::Values { rows }, output, limit, lowering.parameter_types())
 }
 
-pub(crate) fn combine_branches<T, I>(
-    operator: sql_types::query::SetOperator,
-    children: Vec<PhysicalNode<T, I>>,
-    output: &[ColumnDesc],
-) -> Result<PhysicalNode<T, I>, LoweringError> {
-    use sql_types::query::SetOperator;
-    let intersect = match operator {
-        SetOperator::Union | SetOperator::UnionAll => return Ok(PhysicalNode::Append { children }),
-        SetOperator::Intersect => true,
-        SetOperator::Except => false,
-        SetOperator::None => return Err(LoweringError::Unsupported),
-    };
-    let [left, right] = children.try_into().map_err(|_| LoweringError::Unsupported)?;
-    let layout = Arc::new(RowLayout::new(output.to_vec()));
-    let keys: Vec<_> = (0..output.len()).map(|slot| SortKey {
-        slot: InputSlot(slot), descending: false, nulls_first: true,
-    }).collect();
-    let sorted = |input| Box::new(PhysicalNode::Sort {
-        input: Box::new(input), input_layout: layout.clone(), keys: keys.clone(),
-    });
-    let left = Box::new(PhysicalNode::Distinct {
-        input: sorted(left), input_layout: layout.clone(), keys: keys.clone(),
-    });
-    Ok(PhysicalNode::MergeSet { left, right: sorted(right), layout, intersect })
-}
-
 pub(crate) fn finish_set<T, I>(
     query: ProjectionSpec<'_>,
     mut root: PhysicalNode<T, I>,

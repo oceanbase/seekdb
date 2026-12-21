@@ -41,13 +41,12 @@ pub fn optimize(mut query: Query<'_>) -> Result<LogicalPlan<'_>, Unsupported> {
     let mut root = if let Some(set) = query.set.take() {
         distinct = match set.operator {
             SetOperator::Union => true,
-            SetOperator::UnionAll | SetOperator::Intersect | SetOperator::Except => false,
+            SetOperator::UnionAll => false,
             _ => return Err(Unsupported),
         };
         match set.input {
             SetInput::Values { rows, .. } => LogicalPlan::Values { cells: rows },
-            SetInput::Compound(branches) => LogicalPlan::SetOperation {
-                operator: set.operator,
+            SetInput::Compound(branches) => LogicalPlan::Append {
                 branches: branches.into_iter().map(|b| optimize(b.query)).collect::<Result<_, _>>()?,
             },
             _ => return Err(Unsupported),

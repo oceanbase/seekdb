@@ -463,7 +463,7 @@ fn generate_block<'sql, C: PlanCatalog>(
             plan.parameter_types.extend(parameters);
             Ok((plan, ColumnOrigins::Relations(origins)))
         }
-        LogicalPlan::SetOperation { operator, branches } => {
+        LogicalPlan::Append { branches } => {
             let mut parameters = std::collections::BTreeMap::new();
             let mut children = Vec::new();
             let output =
@@ -482,9 +482,8 @@ fn generate_block<'sql, C: PlanCatalog>(
                 parameters.extend(child.parameter_types);
                 children.push(child.plan.root);
             }
-            let root = lower::combine_branches(operator, children, &output)?;
             Ok((
-                lower::finish_set(spec, root, output, limit, parameters)?,
+                lower::finish_set(spec, PhysicalNode::Append { children }, output, limit, parameters)?,
                 ColumnOrigins::Relations(Vec::new()),
             ))
         }

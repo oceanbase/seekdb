@@ -377,13 +377,6 @@ fn instantiate<R: StatementReader>(
             )
         }
         PhysicalNode::Append { .. } => unreachable!(),
-        PhysicalNode::MergeSet { left, right, layout, intersect } => {
-            instantiate(left, inputs, reader, control, eval, memory, &mut |left| {
-                instantiate(right, inputs, reader, control, eval, memory, &mut |right| {
-                    crate::groups::merge_set(left, right, layout, *intersect, memory, run)
-                })
-            })
-        }
         PhysicalNode::Filter { input, predicates } => {
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 run(&mut |max| {
@@ -688,10 +681,6 @@ fn validate_tables<R: StatementReader>(
             for child in children {
                 validate_tables(child, reader)?;
             }
-        }
-        PhysicalNode::MergeSet { left, right, .. } => {
-            validate_tables(left, reader)?;
-            validate_tables(right, reader)?;
         }
         PhysicalNode::FunctionScan(_) => {}
         PhysicalNode::Scan { access: ScanAccess::Ann(_) | ScanAccess::Fulltext(_), .. }

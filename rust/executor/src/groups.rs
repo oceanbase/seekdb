@@ -76,54 +76,6 @@ pub(super) fn distinct<E: From<Error> + From<MemoryLimit>>(
     })
 }
 
-/// Both inputs are ordered by the full row, NULLs first. Only the left
-/// needs to be distinct because the right side supplies a membership test.
-pub(super) fn merge_set<E: From<Error> + From<MemoryLimit>>(
-    left: &mut Pull<'_, E>,
-    right: &mut Pull<'_, E>,
-    layout: &RowLayout,
-    intersect: bool,
-    budget: &MemoryBudget,
-    run: &mut Run<'_, E>,
-) -> Result<(), E> {
-    let compare = |a: &[ScalarValue], b: &[ScalarValue]| -> Result<Ordering, Error> {
-        if a.len() != layout.len() || b.len() != layout.len() {
-            return Err(Error::InvalidRow);
-        }
-        for ((a, b), col) in a.iter().zip(b).zip(layout.columns()) {
-            let a = a.view(&col.sql_type)?;
-            let b = b.view(&col.sql_type)?;
-            let order = a.compare_for_ordering(b, NullOrder::First)?;
-            if order != Ordering::Equal { return Ok(order); }
-        }
-        Ok(Ordering::Equal)
-    };
-    let mut next = None;
-    let mut exhausted = false;
-    let mut memory = budget.reserve();
-    run(&mut |max| loop {
-        let Some(rows) = left(max)? else { return Ok(None) };
-        let mut keep = Vec::new();
-        for row in rows {
-            let found = loop {
-                if next.is_none() && !exhausted {
-                    next = right(std::num::NonZeroUsize::MIN)?.and_then(|mut batch| batch.pop());
-                    memory.resize(next.as_ref().map_or(0, row_bytes))?;
-                    exhausted = next.is_none();
-                }
-                let Some(candidate) = &next else { break false };
-                match compare(&row, candidate)? {
-                    Ordering::Less => break false,
-                    Ordering::Equal => break true,
-                    Ordering::Greater => next = None,
-                }
-            };
-            if found == intersect { keep.push(row); }
-        }
-        if !keep.is_empty() { return Ok(Some(keep)); }
-    })
-}
-
 pub(super) fn row_number<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
     keys: &[SortKey],
