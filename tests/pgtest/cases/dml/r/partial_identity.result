@@ -1,0 +1,31 @@
+QUERY PLAN
+Nested Loop
+  Output: b.id
+  Join Filter: (p.ref = b.id)
+  ->  Seq Scan on pg_temp.paths b
+        Output: b.id, b.ref, b.label
+        Filter: ((b.id IS NOT NULL) AND (b.ref IS NOT NULL))
+  ->  Seq Scan on pg_temp.paths p
+        Output: p.id, p.ref, p.label
+id	label	label
+2	30	20
+p	q	a	b
+10	20	30	30
+20	20	30	30
+30	20	30	30
+p	a	b
+QUERY PLAN
+Nested Loop
+  Output: b.id
+  Inner Unique: true
+  Join Filter: (p.ref = b.id)
+  ->  Seq Scan on pg_temp.paths p
+        Output: p.id, p.ref, p.label
+  ->  Materialize
+        Output: b.id
+        ->  Seq Scan on pg_temp.paths b
+              Output: b.id
+              Filter: ((b.id IS NOT NULL) AND (b.ref IS NOT NULL))
+id	label	label
+2	30	20
+2	30	40

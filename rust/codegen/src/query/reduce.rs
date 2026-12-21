@@ -401,6 +401,7 @@ pub(super) fn subtree_key(
 pub(super) struct ProbeEstimate {
     rows: Option<f32>,
     distinct: Vec<Option<f32>>,
+    nonnull: Vec<(u64, f32)>,
 }
 
 impl ProbeEstimate {
@@ -408,11 +409,33 @@ impl ProbeEstimate {
         Self {
             rows,
             distinct: vec![rows],
+            nonnull: Vec::new(),
         }
+    }
+
+    // Keep the unfiltered distinct counts for join selectivity. A
+    // restricted driver may only produce one row, so its inner scan
+    // doesn't necessarily benefit from a reusable buffer.
+    pub(super) fn driver_statistics<C: PlanCatalog>(
+        &mut self, catalog: &C, table: &query::RelationRef<'_>, filters: &[Predicate],
+    ) -> Result<(), C::Error> {
+        for p in filters {
+            let Predicate::NullTest { operand: Expr::Column(query::ColumnRef::Column(v)), negated: true } = p else { continue };
+            if let Some(id) = v.catalog_id() {
+                if let Some(fraction) = catalog.nonnull_fraction(table, id.0)? {
+                    self.nonnull.push((id.0, fraction));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn selectivity(&self, p: &Predicate) -> Option<f32> {
         use query::Comparison;
+        if let Predicate::NullTest { operand: Expr::Column(query::ColumnRef::Column(v)), negated: true } = p {
+            let id = v.catalog_id()?.0;
+            return self.nonnull.iter().find(|(key, _)| *key == id && v.relation.0 == 0).map(|(_, s)| *s);
+        }
         let Predicate::Compare {
             left,
             operator,

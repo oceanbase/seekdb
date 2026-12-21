@@ -201,3 +201,91 @@ pub(in super::super) fn apply<C: PlanCatalog>(
     c.lateral = true;
     Ok(())
 }
+
+/// When the left input supplies only a filtered key, buffering it avoids
+/// retaining all columns of the other scan. Swap the slots of both the
+/// comparison and the parent projection. Keep single-pass joins as they are.
+pub(in super::super) fn buffer_key<T, I>(
+    plan: &mut PhysicalPlan<T, I>,
+    slots: &[Vec<u64>],
+) -> Option<()> {
+    let [left, right] = slots else { return None };
+    let Node::Projection {
+        input,
+        expressions: Projection::Expressions { items, .. },
+    } = &mut plan.root
+    else {
+        return None;
+    };
+    let [Item::Forward(key)] = items.as_mut_slice() else {
+        return None;
+    };
+    let Node::Join {
+        outer,
+        inner: Inner::Table(_),
+        condition: c,
+        method: JoinMethod::NestedLoop { probe: None },
+    } = &**input
+    else {
+        return None;
+    };
+    if key.0 >= left.len()
+        || c.lateral
+        || c.left_nulls.is_some()
+        || c.parent_width != 0
+        || !c.on_probes.is_empty()
+        || c.output != JoinOutput::Matches
+        || c.reuse != InnerReuse::Materialize
+    {
+        return None;
+    }
+    let Node::Filter {
+        input: scan,
+        predicates,
+    } = &**outer
+    else {
+        return None;
+    };
+    if !full_scan(scan) || predicates.is_empty() || !predicates.iter().all(|p|matches!(p.kind(),Kind::IsNotNull(v) if v.input_slot().is_some_and(|i|i.0<left.len()))) {return None}
+    let [test] = c.predicates.as_slice() else {
+        return None;
+    };
+    let (query::Comparison::Eq, a, b) = product::operands(test)? else {
+        return None;
+    };
+    let (a, b) = (a.input_slot()?, b.input_slot()?);
+    if !((a == *key && b.0 >= left.len()) || (b == *key && a.0 >= left.len())) {
+        return None;
+    }
+    let test = remap(test, &|i| {
+        if i == key.0 {
+            Some(right.len())
+        } else {
+            i.checked_sub(left.len())
+        }
+    })?;
+    let Node::Join {
+        outer,
+        inner,
+        condition: c,
+        ..
+    } = &mut **input
+    else {
+        unreachable!()
+    };
+    let root = Node::Projection {
+        input: std::mem::replace(outer, Box::new(Node::OneRow)),
+        expressions: Projection::Expressions {
+            items: vec![Item::Forward(*key)],
+            memo_slots: 0,
+        },
+    };
+    let build = Inner::Query(Box::new(PhysicalPlan {
+        root,
+        output: plan.output.clone(),
+    }));
+    **outer = super::super::outer_node(std::mem::replace(inner, build));
+    c.predicates = vec![test];
+    *key = InputSlot(right.len());
+    Some(())
+}

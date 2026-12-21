@@ -21,6 +21,7 @@ use query::{
 use sql_types::postgres::routines::Volatility;
 
 mod optional;
+mod partial;
 
 fn base<'a, 's>(e: &'a RangeTableEntry<'s>) -> Option<&'a RelationRef<'s>> {
     let RangeTableEntry::Table(t) = e else {
@@ -407,7 +408,8 @@ pub(super) fn merge<'s>(
     }
     // Merging two ranges can turn a mixed expression into an index
     // expression on one scan. Revisit the remaining pairs after each
-    // proof. Only mutate the query once every range has been proved.
+    // proof. Keep partial proofs separate from the single-scan path.
+    let mut pair = None;
     let mut proof = tests.clone();
     let mut live: Vec<_> = (0..count).collect();
     'reduce: while live.len() > 1 {
@@ -429,8 +431,15 @@ pub(super) fn merge<'s>(
                         Some(Expr::Column(ColumnRef::Column(v)))
                     });
                 }
+                pair = Some((a, b));
                 live.remove(i);
                 continue 'reduce;
+            }
+        }
+        if live.len() + 1 == count {
+            if let Some(pair) = pair {
+                let required = r.required_attributes(first.id)?;
+                partial::finish(q, discarded, pair, &required, proof);
             }
         }
         return Ok(());

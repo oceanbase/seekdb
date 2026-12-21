@@ -80,6 +80,7 @@ pub(super) mod full_constant;
 pub(in crate::session::explain) mod singleton;
 pub(super) mod grouped;
 pub(super) mod parameterized;
+pub(super) mod driver_chain;
 pub(super) mod filtered_semi;
 pub(super) mod forwarded;
 pub(super) mod constant_scan;

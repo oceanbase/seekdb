@@ -172,6 +172,7 @@ pub trait PlanCatalog {
     }
     fn estimated_payload(&self, _: &RelationRef<'_>) -> Result<i64, Self::Error> { Ok(0) }
     fn estimated_join_keys(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> { Ok(None) }
+    fn nonnull_fraction(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> { Ok(None) }
     fn estimated_groups(&self, _: &RelationRef<'_>, _: u64) -> Result<Option<f32>, Self::Error> { Ok(None) }
     /// Input slots before projection, including hidden attributes.
     fn scan_width(&self, _: &RelationRef<'_>) -> Option<usize> { None }
@@ -738,11 +739,21 @@ fn join_tree<C: PlanCatalog>(
                 && catalog.join_methods().nested_loop => catalog.strict_join_key(table, key)?,
         _ => false,
     };
+    let restricted_driver = base == 0 && parents.is_empty() && !grouped && !filters.is_empty()
+        && filters.iter().all(|p| matches!(p, query::Predicate::NullTest {
+            negated: true, operand: query::Expr::Column(query::ColumnRef::Column(v))
+        } if v.relation.0 == 0))
+        && inputs.iter().all(|(input,kind,_,probes)| *kind == query::JoinKind::Inner
+            && probes.is_empty() && matches!(input, LogicalPlan::Scan { lock: None, .. }));
     let first_rows = match &node {
-        LogicalPlan::Scan { table, .. } if repeated && base == 0 => catalog.estimated_rows(table)?,
+        LogicalPlan::Scan { table, .. } if (repeated || restricted_driver) && base == 0 =>
+            catalog.estimated_rows(table)?,
         _ => None,
     };
     let mut estimates = reduce::ProbeEstimate::new(first_rows);
+    if let (true, LogicalPlan::Scan { table, .. }) = (restricted_driver, &node) {
+        estimates.driver_statistics(catalog, table, filters)?;
+    }
     let mut slots = vec![Vec::new(); base];
     // A LATERAL first operand binds the preceding row supplied by the
     // caller. It is not a local input to the join, even on a FULL miss.
@@ -833,7 +844,7 @@ fn join_tree<C: PlanCatalog>(
         // A comparison on the completed prefix can run before opening the
         // next probe. Never move WHERE into the nullable side's ON clause.
         let early: Vec<_> = filters.extract_if(.., |p| !anti && !nullable_prefix &&
-            (access::prefix_filter(p, slots.len()) || kind == query::JoinKind::Left
+            (access::prefix_filter(p, slots.len()) || (kind == query::JoinKind::Left || restricted_driver)
                 && matches!(p,query::Predicate::NullTest {operand:query::Expr::Column(query::ColumnRef::Column(v)),negated:true}
                     if v.relation.0 < slots.len()))).collect();
         if !early.is_empty() {
@@ -898,7 +909,11 @@ fn join_tree<C: PlanCatalog>(
             lateral_join::qualify::driver_keys(&right)
         } else { None };
         let group_fields = retained_group::direct_columns(&right);
-        let rescan = estimates.extend(right_rows, &conditions);
+        let probe_rows = match &right {
+            LogicalPlan::Scan { table, .. } if restricted_driver && repeated => catalog.estimated_rows(table)?,
+            _ => right_rows,
+        };
+        let rescan = estimates.extend(probe_rows, &conditions);
         let single_pass_product = preserve_left && !first_row && !lateral && rescan
             && product::single_pass(&right, catalog)?;
         let small = small_self || right_rows.is_some_and(|n| n <= 16.0);
@@ -1551,7 +1566,7 @@ fn join_tree<C: PlanCatalog>(
                     | query::Comparison::Gt | query::Comparison::Le | query::Comparison::Ge)));
         // Reopening a small table for every result of a projected
         // index join costs more than buffering it once.
-        let buffer_scan = (buffer_scan || small_self) && method.is_none() && probe.is_none()
+        let buffer_scan = (buffer_scan || small_self && rescan) && method.is_none() && probe.is_none()
             && index_probe.is_none() && matches!(inner.source, Inner::Table(_));
         let filtered_left = binary && kind == query::JoinKind::Left && !early.is_empty()
             && !first_row && !lateral && parents.is_empty() && on_probes.is_empty()
@@ -3010,6 +3025,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             let mut plan = lower::project_query(spec, lowering, root, limit)?;
             dimensions::nullable::apply(&mut plan.plan.root,&slots,&lateral_columns);
             if unlocked {
+                if parents.is_empty() && methods.nested_loop && !methods.hash && !methods.merge {
+                    lateral_join::filtered::buffer_key(&mut plan.plan, &slots);
+                }
                 lateral_join::unit::filter_driver(&mut plan.plan.root, &slots);
                 lateral_join::unit::reuse(&mut plan.plan.root, &slots, &lateral_columns);
                 lateral_join::append::filter(&mut plan.plan.root, &slots);

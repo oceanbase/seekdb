@@ -78,6 +78,13 @@ impl Resolver<'_, '_> {
         Ok(Some((groups + null_group).min(rows).round()))
     }
 
+    /// Selectivity of IS NOT NULL on an analyzed base column.
+    pub fn nonnull_fraction(self, relation: Oid, column: u64) -> Result<Option<f32>> {
+        let Some(attr) = self.reader.attributes(relation)?.into_iter()
+            .find(|a| a._id as u64 == column && a.attisdropped == 0) else { return Ok(None) };
+        Ok(self.reader.get::<Statistic>(attr._key)?.map(|s| 1.0 - s.stanullfrac.value()))
+    }
+
     /// Estimated payload in bytes per heap row, excluding the row header.
     pub fn estimated_payload(self, relation: Oid) -> Result<i64> {
         let mut width = 0;
