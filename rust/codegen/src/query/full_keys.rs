@@ -294,3 +294,68 @@ pub(super) fn restrict_group<T, I>(root: &mut Node<T, I>) {
     condition.reuse = executor::plan::InnerReuse::Scan;
     condition.predicates.clear();
 }
+
+/// Qualifiers on the preserved scan of an optional join group can
+/// restrict that scan before the group generates any matching rows.
+pub(super) fn restrict_preserved<T, I>(root: &mut Node<T, I>, slots: &[Vec<u64>]) {
+    let [left, middle, _] = slots else { return };
+    let Node::Join {
+        inner: Inner::Query(group),
+        condition,
+        method: JoinMethod::NestedLoop { probe: None },
+        ..
+    } = root
+    else {
+        return;
+    };
+    let Node::Join {
+        outer,
+        condition: nested,
+        method: JoinMethod::NestedLoop { probe: None },
+        inner: Inner::Table(_),
+    } = &mut group.root
+    else {
+        return;
+    };
+    let truth = |p: &Arc<PhysicalExpr>| match p.kind() {
+        Kind::Truth(field) => field.input_slot(),
+        _ => None,
+    };
+    if !matches!(**outer, Node::Scan { .. })
+        || ![&*condition, &*nested].iter().all(|c| {
+            matches!(c.output, JoinOutput::PreserveLeft { .. })
+                && c.on_probes.is_empty()
+                && c.left_nulls.is_none()
+                && !c.lateral
+                && c.parent_width == 0
+        })
+        || !matches!(nested.predicates.as_slice(),[test] if truth(test).is_some_and(|slot|slot.0<middle.len()))
+        || !condition.predicates.iter().all(|p| {
+            truth(p).is_some()
+                || matches!(p.kind(),Kind::IsNotNull(v) if v.input_slot().is_some())
+        })
+    {
+        return;
+    }
+    let Some(predicates) = condition
+        .predicates
+        .iter()
+        .map(|p| local(p, left.len(), middle.len()))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+    if !predicates
+        .iter()
+        .any(|v| truth(v) == truth(&nested.predicates[0]))
+    {
+        return;
+    }
+    **outer = Node::Filter {
+        input: std::mem::replace(outer, Box::new(Node::OneRow)),
+        predicates,
+    };
+    condition.predicates.clear();
+    condition.reuse = executor::plan::InnerReuse::Scan;
+    nested.reuse = executor::plan::InnerReuse::Scan;
+}

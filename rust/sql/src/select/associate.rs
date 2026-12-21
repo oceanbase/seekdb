@@ -117,6 +117,17 @@ fn candidate(tree: &Sources<Predicate>, upper: usize) -> Option<usize> {
     if !keys.is_empty() {
         return None;
     }
+    // A bare Boolean column is strict on the nullable input. When
+    // both joins require it, the second join cannot match a NULL row.
+    if let [Predicate::Truth(Expr::Column(ColumnRef::Column(v)))] = conditions.as_slice() {
+        if contains(tree, *b, v.relation)
+            && earlier.contains(&conditions[0])
+            && earlier.iter().all(|p| p.is_immutable() && (p == &conditions[0]
+                || matches!(p, Predicate::NullTest {operand: Expr::Column(ColumnRef::Column(x)), ..}
+                    if contains(tree, *b, x.relation)))) {
+            return Some(lower);
+        }
+    }
     let [test @ Predicate::Compare {
         left: x,
         right: y,

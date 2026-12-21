@@ -766,6 +766,13 @@ impl Tree {
                         Node::Join { condition, .. } if condition.output == JoinOutput::Anti => {
                             right_filters = std::mem::take(&mut on);
                         }
+                        Node::Join { outer, condition: nested, .. }
+                            if matches!(nested.output, JoinOutput::PreserveLeft { .. })
+                            && matches!(&**outer, Node::Filter { predicates, input }
+                                if predicates.len() == on.len() && matches!(**input, Node::Scan { .. })) => {
+                            right_filters = unqualified.clone()?;
+                            on.clear();
+                        }
                         Node::Join { outer, .. } if on.len() == 1 && matches!(&**outer,
                             Node::Scan { access: executor::plan::ScanAccess::Secondary {
                                 key: executor::plan::IndexSearch::Tuple(search), ..

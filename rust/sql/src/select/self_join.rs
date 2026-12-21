@@ -307,7 +307,7 @@ fn residuals(required: &[u64], tests: Vec<Predicate>) -> Vec<Predicate> {
             continue;
         }
         p.for_each_child_mut(collapse);
-        if let Some((left, right)) = equality(&p) {
+        if let Some((left, right)) = branch_equality(&p) {
             if left == right
                 || matches!((field(left),field(right)),(Some(a),Some(b)) if a.identity==b.identity)
             {
@@ -845,29 +845,71 @@ fn expand(q: &Query<'_>, mut tests: Vec<Predicate>) -> Option<(Vec<Predicate>, V
     valid.then_some((restrictions, targets))
 }
 
-/// Reducing the optional side requires unconditional identity: moving
-/// a residual above the join would reject null-extended rows. A preserved
-/// pair can keep local restrictions when oriented as the driving scan.
+/// Fold strict Boolean identity just like an integer equality, without
+/// admitting Boolean expressions into the integer index-key proof.
+fn branch_equality(p: &Predicate) -> Option<(&Expr, &Expr)> {
+    equality(p).or_else(|| {
+        let Predicate::Compare {
+            left,
+            right,
+            operator,
+            ..
+        } = p
+        else {
+            return None;
+        };
+        (codegen::key_comparison(*operator) == Some(Comparison::Eq)
+            && left.sql_type()?.builtin() == Some(sql_types::Oid::BOOL)
+            && right.sql_type()?.builtin() == Some(sql_types::Oid::BOOL)
+            && field(left)?.identity == field(right)?.identity)
+            .then_some((left, right))
+    })
+}
+
+/// Keep optional-side restrictions on their enclosing ON clause so
+/// they cannot reject a null-extended row.
 fn reduce_inner_branch<'s>(
     r: catalog::Resolver<'_, '_>,
     q: &mut Query<'s>,
     discarded: &mut Vec<RelationRef<'s>>,
 ) -> error::Result<()> {
-    if q.relations.len()<3 || q.limit.is_some() || q.options.distinct || !q.relations.iter().all(|e|base(e).is_some())
-        || q.locks_rows() || !q.subqueries.is_empty() || q.grouping.is_some() || !q.having.is_empty()
-        || !q.named_window_columns.is_empty() || !q.order.is_empty() || !q.common_tables.is_empty()
-        || !q.projection.iter().all(|p|safe(&p.expression)) || q.filter.iter().any(|p|p.any_child(|e|!safe(e)))
-        || q.sources.nodes.iter().any(|(_,s)|matches!(s,Source::Join{keys,using_alias,conditions,..}
-            if !keys.is_empty() || using_alias.is_some() || conditions.iter().any(|p|p.any_child(|e|!safe(e))))) {return Ok(())}
+    let Some(mut parent) = q.sources.root_id() else {
+        return Ok(());
+    };
+    if let Some(Source::Join {
+        kind: JoinKind::Left,
+        left,
+        right,
+        ..
+    }) = q.sources.get(parent)
+    {
+        if matches!(q.sources.get(*right), Some(Source::Table(_)))
+            && matches!(
+                q.sources.get(*left),
+                Some(Source::Join {
+                    kind: JoinKind::Left,
+                    ..
+                })
+            )
+        {
+            parent = *left;
+        }
+    }
     let Some(Source::Join {
         kind: kind @ (JoinKind::Left | JoinKind::Inner | JoinKind::Right),
         left,
         right,
         ..
-    }) = q.sources.single_root()
+    }) = q.sources.get(parent)
     else {
         return Ok(());
     };
+    if q.relations.len()<3 || q.limit.is_some() || q.options.distinct || !q.relations.iter().all(|e|base(e).is_some())
+        || q.locks_rows() || !q.subqueries.is_empty() || q.grouping.is_some() || !q.having.is_empty()
+        || !q.named_window_columns.is_empty() || !q.order.is_empty() || !q.common_tables.is_empty()
+        || !q.projection.iter().all(|p|safe(&p.expression)) || q.filter.iter().any(|p|p.any_child(|e|!safe(e)))
+        || q.sources.nodes.iter().any(|(id,s)|matches!(s,Source::Join{keys,using_alias,conditions,..}
+            if (id != right && !keys.is_empty()) || using_alias.is_some() || conditions.iter().any(|p|p.any_child(|e|!safe(e))))) {return Ok(())}
     let Some(Source::Join {
         kind: JoinKind::Inner,
         left: l,
@@ -892,7 +934,7 @@ fn reduce_inner_branch<'s>(
         return Ok(());
     }
     if !conditions.iter().all(|p| {
-        equality(p).is_some_and(|(x, y)| {
+        branch_equality(p).is_some_and(|(x, y)| {
             [x, y]
                 .iter()
                 .all(|e| field(e).is_some_and(|v| v.relation == *i || v.relation == *j))
@@ -915,9 +957,7 @@ fn reduce_inner_branch<'s>(
     let mut local = residuals(&r.required_attributes(a.id)?, conditions.clone());
     // A surviving nullable key still rejects NULL at an inner join.
     // It must not be lifted across a null-extending left join.
-    if !local.is_empty() && *kind == JoinKind::Left {
-        return Ok(());
-    }
+    let optional = *kind == JoinKind::Left;
     if !preserved {
         for test in &mut local {
             test.substitute_columns(&mut |mut v, _| {
@@ -946,8 +986,12 @@ fn reduce_inner_branch<'s>(
         match source {
             Source::Table(t) => t.0 = shift(t.0),
             Source::Join { conditions, .. } => {
-                for p in conditions {
+                for p in &mut *conditions {
                     p.for_each_child_mut(map)
+                }
+                if optional && *id == parent {
+                    local.append(conditions);
+                    std::mem::swap(&mut local, conditions);
                 }
             }
         }

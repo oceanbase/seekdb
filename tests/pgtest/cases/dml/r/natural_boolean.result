@@ -1,0 +1,42 @@
+QUERY PLAN
+Nested Loop Left Join
+  ->  Seq Scan on flags f
+  ->  Nested Loop Left Join
+        Join Filter: y.live
+        ->  Seq Scan on flags y
+              Filter: ((a IS NOT NULL) AND (b IS NOT NULL) AND (c IS NOT NULL) AND (live IS NOT NULL) AND live)
+        ->  Seq Scan on flags z
+count	count	count
+25	25	25
+a	a	b	c
+1	1	1	3
+1	1	1	4
+1	1	1	5
+1	1	1	NULL
+1	1	1	7
+2	1	1	3
+2	1	1	4
+2	1	1	5
+2	1	1	NULL
+2	1	1	7
+3	1	1	3
+3	1	1	4
+3	1	1	5
+3	1	1	NULL
+3	1	1	7
+4	1	1	3
+4	1	1	4
+4	1	1	5
+4	1	1	NULL
+4	1	1	7
+NULL	1	1	3
+NULL	1	1	4
+NULL	1	1	5
+NULL	1	1	NULL
+NULL	1	1	7
+a	b	c
+NULL	NULL	NULL
+NULL	NULL	NULL
+NULL	NULL	NULL
+NULL	NULL	NULL
+NULL	NULL	NULL

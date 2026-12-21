@@ -1686,6 +1686,7 @@ fn join_tree<C: PlanCatalog>(
             && conditions.iter().all(query::Predicate::is_immutable)
         {
             full_keys::restrict_group(&mut root);
+            full_keys::restrict_preserved(&mut root, &slots);
         }
         if let Some(request) = derived.filter(|_| binary) {
             request.apply(catalog, &mut root, &slots[0])?;
