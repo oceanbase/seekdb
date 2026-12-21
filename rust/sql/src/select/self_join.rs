@@ -146,37 +146,70 @@ fn equality(p: &Predicate) -> Option<(&Expr, &Expr)> {
     .then_some((left, right))
 }
 
-fn keys(tests: &[Predicate], a: usize, b: usize) -> Vec<u64> {
-    let mut shared = vec![];
-    let mut fixed = Vec::<(&Var, &Expr)>::new();
+// Compare expressions in their base table's namespace. A mixed-range
+// expression cannot be an index key on either scan.
+fn key_expr(e: &Expr) -> Option<(usize, Expr)> {
+    let mut side = None;
+    let mut valid = true;
+    let mut key = e.clone();
+    key.substitute_columns(&mut |mut v, level| {
+        if level != 0
+            || side
+                .replace(v.relation.0)
+                .is_some_and(|old| old != v.relation.0)
+        {
+            valid = false;
+        }
+        v.relation = RelationIndex(0);
+        Some(Expr::Column(ColumnRef::Column(v)))
+    });
+    valid.then_some((side?, key))
+}
+
+fn keys(tests: &[Predicate], a: usize, b: usize) -> (Vec<u64>, Vec<Expr>) {
+    let mut shared = Vec::new();
+    let mut fixed = Vec::new();
     for (x, y) in tests.iter().filter_map(equality) {
-        match (field(x), field(y)) {
-            (Some(l), Some(r))
-                if l.identity == r.identity
-                    && ((l.relation.0 == a && r.relation.0 == b)
-                        || (l.relation.0 == b && r.relation.0 == a)) =>
+        match (key_expr(x), key_expr(y)) {
+            (Some((l, k)), Some((r, h)))
+                if k == h && ((l == a && r == b) || (l == b && r == a)) =>
             {
-                if let Some(id) = l.catalog_id() {
-                    shared.push(id.0);
-                }
+                shared.push(k)
             }
-            (Some(v), None) if !y.depends_on_row() && !y.references_outer() => fixed.push((v, y)),
-            (None, Some(v)) if !x.depends_on_row() && !x.references_outer() => fixed.push((v, x)),
+            (Some((i, k)), None) if !y.depends_on_row() => fixed.push((i, k, y)),
+            (None, Some((i, k))) if !x.depends_on_row() => fixed.push((i, k, x)),
             _ => (),
         }
     }
-    for &(v, value) in &fixed {
-        if v.relation.0 == a
-            && fixed.iter().any(|(other, e)| {
-                other.relation.0 == b && v.identity == other.identity && *e == value
-            })
-        {
-            if let Some(id) = v.catalog_id() {
-                shared.push(id.0);
+    for (i, k, value) in &fixed {
+        if *i != a {
+            continue;
+        }
+        for (j, h, other) in &fixed {
+            if *j != b || h != k {
+                continue;
+            }
+            if value == other {
+                shared.push(k.clone())
+            } else if matches!((value,other),(Expr::SignedInteger{value:x,..},Expr::SignedInteger{value:y,..}) if x!=y)
+            {
+                // Keep conflicting restrictions at their original scans.
+                return (vec![], vec![]);
             }
         }
     }
-    shared
+    let mut columns = vec![];
+    let mut expressions = vec![];
+    for k in shared {
+        if let Some(v) = field(&k) {
+            if let Some(id) = v.catalog_id() {
+                columns.push(id.0)
+            }
+        } else if k.is_immutable() {
+            expressions.push(k)
+        }
+    }
+    (columns, expressions)
 }
 
 fn collapse(e: &mut Expr) {
@@ -196,7 +229,7 @@ fn residuals(tests: Vec<Predicate>) -> Vec<Predicate> {
                     operand: left.clone(),
                     negated: true,
                 };
-            } else if field(right).is_some() && !left.depends_on_row() {
+            } else if right.depends_on_row() && !left.depends_on_row() {
                 if let Predicate::Compare { left, right, .. } = &mut p {
                     if left.sql_type() == right.sql_type() {
                         std::mem::swap(left, right);
@@ -249,8 +282,10 @@ pub(super) fn merge<'s>(
     for b in 1..count {
         let mut found = false;
         for a in 0..b {
-            let ids = keys(&tests, a, b);
-            if !ids.is_empty() && r.self_join_key(first.id, first.only, &ids)? {
+            let (ids, expressions) = keys(&tests, a, b);
+            if (!ids.is_empty() || !expressions.is_empty())
+                && r.self_join_key(first.id, first.only, &ids, &expressions)?
+            {
                 found = true;
                 break;
             }

@@ -756,10 +756,30 @@ impl Resolver<'_, '_> {
 
     /// Row security can make the visible set differ between scans even
     /// for identical relation IDs. Never merge such scans.
-    pub fn self_join_key(self, table: Oid, only: bool, columns: &[u64]) -> Result<bool> {
+    pub fn self_join_key(
+        self, table: Oid, only: bool, columns: &[u64], expressions: &[query::Expr],
+    ) -> Result<bool> {
         let Some(class) = self.reader.get::<Class>(table)? else { return Ok(false) };
         if class.relrowsecurity != 0 || class.relkind != "r" { return Ok(false); }
-        self.strict_join_key(table, only, columns)
+        if !columns.is_empty() && self.strict_join_key(table, only, columns)? { return Ok(true); }
+        if expressions.is_empty() || (!only && class.relhassubclass != 0
+            && !self.reader.children::<Inheritance>(Oid(2187), table)?.is_empty())
+        {
+            return Ok(false);
+        }
+        // Expression identity includes the resolved operator, operands and
+        // result type. Only default comparison semantics imply row identity.
+        for index in self.reader.index_entries(table)? {
+            if index.indnkeyatts != 1 || index.indisunique == 0 || index.indisvalid == 0
+                || index.indimmediate == 0 || index.indpred.is_some() || index.indexprs.is_none()
+            {
+                continue;
+            }
+            for expr in expressions {
+                if self.single_index_key_matches(index.indexrelid, expr)? { return Ok(true); }
+            }
+        }
+        Ok(false)
     }
 
     fn unique_key(
