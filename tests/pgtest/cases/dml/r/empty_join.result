@@ -1,0 +1,28 @@
+QUERY PLAN
+Result
+  Output: a.x, b.x
+  Replaces: Join on a, b
+  One-Time Filter: false
+QUERY PLAN
+Result
+  Output: 11
+  Replaces: Join on a, b, c
+  One-Time Filter: false
+QUERY PLAN
+Result
+  Replaces: Join on a, c, r, s
+  One-Time Filter: false
+x	x
+3	NULL
+x	x
+3	NULL
+count
+0
+x	x
+3	NULL
+NULL	4
+x	x
+NULL	4
+x	n
+3	0
+x

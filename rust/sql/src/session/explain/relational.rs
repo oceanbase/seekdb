@@ -262,6 +262,7 @@ pub(super) enum Terms {
     ProjectedHash(joins::projected::Labels),
     JoinAliases(joins::aliases::Labels),
     NestedOuter(joins::nested::Labels),
+    EmptyJoin(joins::empty::Labels),
     LimitedJoin(joins::limited::Labels),
     OptionalProduct(joins::optional::Labels),
     DerivedProbe(joins::derived_probe::Labels),
@@ -332,6 +333,9 @@ impl Terms {
         q: &Query<'_>,
         verbose: bool,
     ) -> Option<Self> {
+        if let Some(labels) = joins::empty::Labels::capture(resolver, q, verbose) {
+            return Some(Self::EmptyJoin(labels));
+        }
         if let Some(labels) = joins::single_row::Labels::capture(resolver, q, verbose) {
             return Some(Self::SingleRow(labels));
         }
@@ -896,6 +900,7 @@ impl Terms {
             Self::ProjectedHash(labels) => return labels.render(access, node),
             Self::JoinAliases(labels) => return labels.render(access, root),
             Self::NestedOuter(labels) => return labels.render(access, node),
+            Self::EmptyJoin(labels) => return labels.render(node),
             Self::LimitedJoin(labels) => return labels.render(access, node),
             Self::OptionalProduct(labels) => return labels.render(access, node),
             Self::DerivedProbe(labels) => return labels.render(access, node),

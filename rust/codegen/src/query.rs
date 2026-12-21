@@ -2322,6 +2322,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                 }
                 values_join::filter_probe(&mut root, &slots, &mut spec.filter)?;
                 multiplicity::compact(catalog,&mut root,&slots,&mut spec)?;
+                reduce::discard_empty_join(&mut root);
             }
             bind_lock(&mut spec, target, &origins, &slots)?;
             let lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());

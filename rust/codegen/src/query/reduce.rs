@@ -713,3 +713,46 @@ pub(super) fn is_append(mut input: &LogicalPlan<'_>) -> bool {
     }
     matches!(input, LogicalPlan::Set { operator: sql_types::query::SetOperator::UnionAll, .. })
 }
+
+/// When an inner join cannot match, a single false gate replaces the
+/// whole input. A filter or projection above it cannot introduce a row.
+/// Stop at null extension, anti joins, aggregation and set operations.
+pub(super) fn discard_empty_join<T, I>(root: &mut executor::plan::PhysicalNode<T, I>) {
+    use executor::plan::{Inner, JoinOutput, PhysicalNode as Node};
+    use scalar::{PhysicalExpr, PhysicalExprKind as Kind};
+    use std::sync::Arc;
+
+    fn rejects(test: &PhysicalExpr) -> bool {
+        let expr = match test.kind() {
+            Kind::Truth(e) => e.as_ref(),
+            _ => test,
+        };
+        matches!(expr.kind(), Kind::Constant(v) if matches!(v.truth(), Ok(values::Truth::False)))
+    }
+
+    fn proof<T, I>(node: &Node<T, I>) -> Option<&Arc<PhysicalExpr>> {
+        match node {
+            Node::Filter { input, predicates } if matches!(**input, Node::OneRow) => {
+                predicates.iter().find(|test| rejects(test))
+            }
+            Node::Projection { input, .. } | Node::Filter { input, .. } => proof(input),
+            Node::Join { outer, inner, condition, .. }
+                if condition.left_nulls.is_none() && matches!(condition.output, JoinOutput::Matches) => {
+                condition.predicates.iter().find(|test| rejects(test)).or_else(|| proof(outer)).or_else(|| match inner {
+                    Inner::Table(_) => None,
+                    Inner::Query(q) => proof(&q.root),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    if matches!(root, Node::Join { .. }) {
+        if let Some(test) = proof(root) {
+            *root = Node::Filter {
+                input: Box::new(Node::OneRow),
+                predicates: vec![test.clone()],
+            };
+        }
+    }
+}
