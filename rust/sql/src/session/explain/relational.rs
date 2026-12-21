@@ -260,6 +260,7 @@ pub(super) enum Terms {
     Movable(joins::movable::Labels),
     Disjunction(joins::disjunction::Labels),
     ProjectedHash(joins::projected::Labels),
+    JoinAliases(joins::aliases::Labels),
     DerivedProbe(joins::derived_probe::Labels),
     SingleRow(joins::single_row::Labels),
     Singleton(joins::singleton::Labels),
@@ -380,6 +381,9 @@ impl Terms {
             return Some(Self::ValuesAggregate);
         }
         if verbose {
+            if let Some(labels) = joins::aliases::Labels::capture(q) {
+                return Some(Self::JoinAliases(labels));
+            }
             if let Some(labels) = joins::projected::Labels::capture(resolver, q) {
                 return Some(Self::ProjectedHash(labels));
             }
@@ -870,6 +874,7 @@ impl Terms {
             Self::Movable(labels) => return labels.render(access, node),
             Self::Disjunction(labels) => return labels.render(access, root),
             Self::ProjectedHash(labels) => return labels.render(access, node),
+            Self::JoinAliases(labels) => return labels.render(access, root),
             Self::DerivedProbe(labels) => return labels.render(access, node),
             Self::SingleRow(labels) => return labels.render(access, root),
             Self::Singleton(labels) => return labels.render(access, root),

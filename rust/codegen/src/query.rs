@@ -2305,6 +2305,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             if target.is_none() && !spec.window_presorted {
                 if catalog.join_methods().hash && spec.filter.is_empty() {
                     lateral_join::reduce(&mut root, &slots)?;
+                    if catalog.join_methods().nested_loop {
+                        lateral_join::projected::reduce(catalog, &mut root, &slots)?;
+                    }
                 }
                 values_join::filter_probe(&mut root, &slots, &mut spec.filter)?;
                 multiplicity::compact(catalog,&mut root,&slots,&mut spec)?;

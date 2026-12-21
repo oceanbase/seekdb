@@ -1,0 +1,48 @@
+QUERY PLAN
+Nested Loop Left Join
+  Output: "*VALUES*".column1, l.k, (42)
+  Join Filter: ("*VALUES*".column1 = l.k)
+  ->  Values Scan on "*VALUES*"
+        Output: "*VALUES*".column1
+  ->  Materialize
+        Output: l.k, (42)
+        ->  Nested Loop Left Join
+              Output: l.k, 42
+              ->  Seq Scan on pg_temp.alias_keys l
+                    Output: l.k
+              ->  Index Only Scan using alias_probe on pg_temp.alias_wide r
+                    Output: r.code
+                    Index Cond: (r.code = l.k)
+k	k	extra
+2	2	42
+2	2	42
+4	NULL	NULL
+QUERY PLAN
+Sort
+  Output: a.k, ('7'::bigint), b.k, c.x, c.y
+  Sort Key: a.k, ('7'::bigint)
+  ->  Hash Right Join
+        Output: a.k, ('7'::bigint), b.k, c.x, c.y
+        Hash Cond: (b.k = a.k)
+        ->  Nested Loop Left Join
+              Output: b.k, c.x, c.y, '7'::bigint
+              ->  Seq Scan on pg_temp.alias_input b
+                    Output: b.k
+              ->  Materialize
+                    Output: c.x, c.y
+                    ->  Seq Scan on pg_temp.alias_right c
+                          Output: c.x, c.y
+                          Filter: (7 = c.y)
+        ->  Hash
+              Output: a.k
+              ->  Seq Scan on pg_temp.alias_outer a
+                    Output: a.k
+k	tag	k	x	y
+1	7	1	50	7
+1	7	1	60	7
+2	7	2	50	7
+2	7	2	50	7
+2	7	2	60	7
+2	7	2	60	7
+3	NULL	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	NULL

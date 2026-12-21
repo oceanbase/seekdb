@@ -25,6 +25,7 @@ use sql_types::{postgres::routines::Volatility, RowLayout};
 use std::sync::Arc;
 
 mod product;
+pub(super) mod projected;
 mod array;
 
 type Keys = (InputSlot, InputSlot);
