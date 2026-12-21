@@ -26,6 +26,7 @@ pub(super) mod membership;
 pub(super) mod grouped;
 pub(super) mod probe;
 pub(super) mod nested;
+pub(super) mod ordered_key;
 
 fn whole_row(e: &Expr) -> bool {
     matches!(

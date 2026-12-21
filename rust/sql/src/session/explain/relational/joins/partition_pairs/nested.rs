@@ -25,7 +25,7 @@ fn join(left: Vec<String>, right: Vec<String>) -> Vec<String> {
     lines
 }
 
-fn numbered(range: &Range, number: usize) -> Range {
+pub(super) fn numbered(range: &Range, number: usize) -> Range {
     Range {
         schema: range.schema.clone(),
         alias: format!("{}_{number}", range.alias),

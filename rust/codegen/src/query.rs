@@ -3077,6 +3077,12 @@ fn generate_input<'sql, C: PlanCatalog>(
                 })
             } else { None };
             let mut probe_columns = Vec::new();
+            let ordered_key = methods.partitionwise && methods.hash && methods.merge && methods.nested_loop
+                && target.is_none() && parents.is_empty() && !catalog.seqscan_enabled()
+                && catalog.index_scans_enabled() && catalog.covering_scans_enabled()
+                && spec.filter.iter().all(query::Predicate::is_immutable)
+                && spec.projection.iter().all(|t| t.expression.is_immutable())
+                && partition_pairs::ordered_key::candidate(&node);
             let partition_full = if methods.partitionwise && methods.hash && target.is_none() && parents.is_empty() {
                 partition_pairs::projected::Request::choose(&node, &spec)
             } else { None };
@@ -3208,7 +3214,8 @@ fn generate_input<'sql, C: PlanCatalog>(
                     .or_else(|| aggregate_lookup.then_some(&mut aggregate_columns))
                     .or_else(|| partitions.as_mut().map(|p| &mut p.columns))
                     .or_else(|| partition_group.then_some(&mut group_columns))
-                    .or_else(|| matches!(partition_probe,Some(partition_pairs::probe::Input::Pair(..))).then_some(&mut probe_columns));
+                    .or_else(|| (ordered_key || matches!(partition_probe,Some(partition_pairs::probe::Input::Pair(..))))
+                        .then_some(&mut probe_columns));
                 let mut result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, &[],
                     columns, startup,
                     !spec.group_keys.is_empty(), window.as_mut(), ordered.then_some(&mut path), access_path)?;
@@ -3280,6 +3287,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             if unlocked && parents.is_empty() && methods.partitionwise && methods.nested_loop
                 && catalog.index_scans_enabled() {
                 lateral_join::partitions::count(catalog, &mut plan.plan.root, &slots)?;
+            }
+            if ordered_key {
+                partition_pairs::ordered_key::apply(catalog, &mut plan.plan.root, &slots, &probe_columns)?;
             }
             match partition_probe {
                 Some(partition_pairs::probe::Input::Single) =>

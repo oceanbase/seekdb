@@ -20,6 +20,7 @@ mod grouped;
 mod independent;
 mod probe;
 mod nested;
+mod ordered_key;
 
 pub(in crate::session::explain) struct Labels {
     ranges: Vec<Range>,
@@ -179,6 +180,9 @@ impl Labels {
         access: &Access<'_>,
         root: &Node,
     ) -> Option<Vec<String>> {
+        if let Some(lines) = ordered_key::render(access, &self.ranges, project(root)) {
+            return Some(lines);
+        }
         if !self.using.is_empty() {
             if let Some(lines) = grouped::render(access, &self.ranges, &self.using, project(root)) {
                 return Some(lines);

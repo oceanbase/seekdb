@@ -16,7 +16,7 @@
 use super::*;
 use executor::plan::SortKey;
 
-fn collect<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
+pub(super) fn collect<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
     if let Node::MergeAppend { children, .. } = node {
         for child in children.iter() {
             collect(child, out);
