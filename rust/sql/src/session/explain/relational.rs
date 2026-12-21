@@ -292,6 +292,7 @@ pub(super) enum Terms {
     ValueProbeJoin(joins::value_probe::Labels),
     ArmsJoin(joins::arms::Labels),
     GatesJoin(joins::gates::Labels),
+    PartialJoin(joins::partial::Labels),
     ScopeJoin(joins::scope::Labels),
     MergeKeyJoin(joins::merge_key::Labels),
     RestrictedJoin(joins::restricted::Labels),
@@ -456,6 +457,9 @@ impl Terms {
             }
             if let Some(labels) = joins::gates::Labels::capture(resolver, q) {
                 return Some(Self::GatesJoin(labels));
+            }
+            if let Some(labels) = joins::partial::Labels::capture(resolver, q) {
+                return Some(Self::PartialJoin(labels));
             }
             if let Some(labels) = joins::scope::Labels::capture(resolver, q) {
                 return Some(Self::ScopeJoin(labels));
@@ -1091,6 +1095,7 @@ impl Terms {
             Self::ValueProbeJoin(labels) => return labels.render(access, node),
             Self::ArmsJoin(labels) => return labels.render(access, node),
             Self::GatesJoin(labels) => return labels.render(access, node),
+            Self::PartialJoin(labels) => return labels.render(access, node),
             Self::ScopeJoin(labels) => return labels.render(access, node),
             Self::MergeKeyJoin(labels) => return labels.render(access, node),
             Self::RestrictedJoin(labels) => return labels.render(access, node),
