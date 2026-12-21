@@ -370,6 +370,24 @@ impl<'a> Lowering<'a> {
     }
 
     pub(crate) fn function_scan(&mut self, expression: &Expr) -> Result<Arc<PhysicalExpr>, LoweringError> {
+        // Inline expression-only SQL functions before folding a literal
+        // record constructor. Keep the named result type on the scan.
+        if let Expr::Call { sql: Some(def), operands, return_type, .. } = expression {
+            if !def.result_fields.is_empty() && !def.plpgsql && operands.iter().all(|arg|
+                !arg.depends_on_row() && !arg.uses_parameter() && arg.is_immutable()
+                    && Lowering::new(&[]).expression(arg).is_ok_and(|expr| expr.evaluate(&[]).is_ok()))
+            {
+                if let Some(body) = def.inline(operands).filter(|body|
+                    !body.depends_on_row() && !body.uses_parameter() && body.is_immutable())
+                {
+                    if let Some(value) = Lowering::new(&[]).expression(&body).ok()
+                        .and_then(|expr| expr.evaluate(&[]).ok())
+                    {
+                        return Ok(PhysicalExpr::constant(value, return_type.clone()));
+                    }
+                }
+            }
+        }
         // OUT columns describe the row layout even for a single RECORD.
         let fields = !expression.output_fields().is_empty();
         self.lower_expression(expression, fields)

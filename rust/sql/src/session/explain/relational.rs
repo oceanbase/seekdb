@@ -206,6 +206,7 @@ pub(super) enum Terms {
     ValueRows(quantified::ValueRows),
     Records(super::records::Records),
     FunctionScan { name: String, alias: String, output: String, call: String },
+    CompositeScan { name: String, output: String, ty: String, call: String },
     Append(Vec<Range>),
     FullHash { left: Range, right: Range, keys: [String; 2], filters: Vec<String> },
     Left {
@@ -272,6 +273,22 @@ pub(super) enum Terms {
 
 impl Terms {
     fn function_scan(resolver: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        if let [RangeTableEntry::Generator { alias, argument, columns, .. }] = q.relations.as_slice() {
+            let Expr::Call { sql: Some(def), .. } = argument else { return None };
+            if def.result_fields.is_empty() { return None; }
+            let mut name = resolver.function_label(def.oid).ok()?;
+            let alias = quote(String::from_utf8(alias.to_vec()).ok()?);
+            if alias != name { name = format!("{name} {alias}"); }
+            let output = q.projection.iter().map(|target| {
+                let Expr::Column(query::ColumnRef::Column(v)) = &target.expression else { return None };
+                let query::ColumnIdentity::Output(slot) = v.identity else { return None };
+                Some(quote(String::from_utf8(columns.get(slot.0)?.clone()).ok()?))
+            }).collect::<Option<Vec<_>>>()?;
+            return Some(Self::CompositeScan {
+                name, output: output.join(", "), ty: resolver.format_type(def.result.oid(), None).ok()?,
+                call: resolver.plan_term(None, q, argument, true).ok()?,
+            });
+        }
         let [RangeTableEntry::View { query, .. }] = q.relations.as_slice() else { return None };
         let [RangeTableEntry::Generator { argument, alias, columns, .. }] = query.relations.as_slice() else { return None };
         let Expr::Call { function: Function::Sql { oid, .. }, .. } = argument else { return None };
@@ -868,6 +885,20 @@ impl Terms {
             Self::Functions(labels) => return labels.render(node),
             Self::FunctionGroup(labels) => return labels.render(node),
             Self::Records(records) => return records.render(node),
+            Self::CompositeScan { name, output, ty, call } => {
+                let Node::FunctionScan { function, input: None, .. } = node else { return None };
+                let term = match function.kind() {
+                    scalar::PhysicalExprKind::Constant(value) if value.is_null() => format!("NULL::{ty}"),
+                    scalar::PhysicalExprKind::Constant(value) => {
+                        let raw = std::str::from_utf8(value.as_bytes().ok()??).ok()?;
+                        format!("'{}'::{ty}", raw.replace('\'', "''"))
+                    }
+                    _ => call,
+                };
+                lines.push(format!("Function Scan on {name}"));
+                lines.push(format!("  Output: {output}"));
+                lines.push(format!("  Function Call: {term}"));
+            }
             Self::FunctionScan { name, alias, output, call } => {
                 if !matches!(node, Node::FunctionScan { .. }) { return None; }
                 lines.push(format!("Function Scan on {name} {alias}"));

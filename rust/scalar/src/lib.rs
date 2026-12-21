@@ -1279,7 +1279,10 @@ impl PhysicalExpr {
         // A scalar function in FROM contributes one tuple even if it is
         // strict and a NULL argument suppresses the call.
         let result = self.result_type();
-        if result.is_domain() && result.base_type().is_composite() {
+        if result.base_type().is_composite() && !matches!(self.kind(),
+            PhysicalExprKind::SqlCall { returns_set: true, .. }
+            | PhysicalExprKind::SessionCall { function: SessionFunction::Block { returns_set: true, .. }, .. })
+        {
             let fields = context.functions.services.composite_types(result.base_type().oid())?;
             let value = self.evaluate_with_values(context.outer.unwrap_or_default(), parameters, context)?;
             let row = record::expand(&value, fields)?;

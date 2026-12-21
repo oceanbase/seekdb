@@ -361,7 +361,7 @@ fn input<C: PlanCatalog>(
             let fields = argument.output_fields();
             let mut output = if fields.is_empty() {
                 vec![lower::output_column(&argument)?]
-            } else if let Some(columns) = argument.try_return_type().and_then(|t| t.record_fields()) {
+            } else if let Some(columns) = argument.scan_record_fields() {
                 columns.iter().map(|(_, ty)| sql_types::ColumnDesc {
                     sql_type: ty.clone(), nullable: true,
                 }).collect()

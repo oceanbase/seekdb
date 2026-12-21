@@ -255,7 +255,11 @@ impl Resolver<'_, '_> {
                     .collect::<Result<_>>()?;
             }
         }
+        let result_fields = if p.proretset == 0 && result.is_composite() {
+            self.composite_fields(result.oid())?
+        } else { Vec::new() };
         Ok((Arc::new(SqlFunction {
+            result_fields,
             variadic: p.provariadic,
             plpgsql: p.prolang == Proc::PLPGSQL,
             notices, defaults, atomic, cost: cost.unwrap_or(100.0), leakproof: p.proleakproof != 0,

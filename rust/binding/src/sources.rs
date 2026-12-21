@@ -679,7 +679,7 @@ impl<'sql> SourceInput<'sql> {
                         let (name, ty) = if table.ordinality && i + 1 == width {
                             (b"ordinality".as_slice(), sql_types::postgres::Oid::INT8.sql_type())
                         } else {
-                            sql_type.record_fields().and_then(|fields| fields.get(i))
+                            argument.scan_record_fields().and_then(|fields| fields.get(i))
                                 .map(|(name, ty)| (name.as_bytes(), ty.clone()))
                                 .unwrap_or_else(|| fields.get(i).map_or((default, sql_type.clone()),
                                 |(name, ty)| (name.as_bytes(), ty.sql_type())))

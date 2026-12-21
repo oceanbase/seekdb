@@ -1,0 +1,18 @@
+QUERY PLAN
+Function Scan on make_pair
+  Output: code, label
+  Function Call: '(19,hi)'::pair_data
+code	label
+7	a,b
+make_pair
+(7,"a,b")
+y	x	idx
+NULL	1	1
+code	label
+NULL	NULL
+i	code	label
+1	1	row
+7	7	row
+NULL	NULL	row
+code	label
+3	x

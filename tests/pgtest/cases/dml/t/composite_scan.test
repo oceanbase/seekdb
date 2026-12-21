@@ -1,0 +1,18 @@
+--disable_query_log
+CREATE TYPE pair_data AS (code integer, label text);
+CREATE FUNCTION make_pair(integer, text) RETURNS pair_data LANGUAGE SQL AS 'select row($1,$2)::pair_data';
+CREATE FUNCTION strict_pair(integer, text) RETURNS pair_data LANGUAGE SQL STRICT AS 'select row($1,$2)::pair_data';
+EXPLAIN (VERBOSE,COSTS OFF) SELECT * FROM make_pair(19,'hi');
+SELECT * FROM make_pair(7,'a,b');
+SELECT make_pair(7,'a,b');
+SELECT t.y, t.x, t.idx FROM make_pair(1,NULL) WITH ORDINALITY AS t(x,y,idx);
+SELECT * FROM strict_pair(NULL,'none');
+CREATE TEMP TABLE keys(i int);
+INSERT INTO keys VALUES (1),(7),(NULL);
+SELECT i,m.code,m.label FROM keys CROSS JOIN LATERAL make_pair(i,'row') AS m ORDER BY i;
+CREATE TEMP VIEW pairs AS SELECT * FROM make_pair(3,'x');
+SELECT * FROM pairs;
+DROP VIEW pairs;
+DROP FUNCTION make_pair(integer,text);
+DROP FUNCTION strict_pair(integer,text);
+DROP TYPE pair_data;

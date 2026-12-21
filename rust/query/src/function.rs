@@ -82,6 +82,9 @@ pub struct SqlFunction {
     pub args: Vec<sql_types::SqlType>,
     pub defaults: Vec<crate::Expr>,
     pub result: sql_types::SqlType,
+    /// Snapshot layout for a named composite returned as one scalar.
+    /// Only a range function exposes these attributes as columns.
+    pub result_fields: Vec<(String, SqlType)>,
     pub returns_set: bool,
     pub volatility: sql_types::postgres::routines::Volatility,
     pub body: FunctionBody,
@@ -258,7 +261,19 @@ impl From<Routine> for Function {
 }
 
 impl crate::Expr {
+    pub fn scan_record_fields(&self) -> Option<&[(String, SqlType)]> {
+        if let Self::Call { sql: Some(def), .. } = self {
+            if !def.result_fields.is_empty() { return Some(&def.result_fields); }
+        }
+        self.try_return_type()?.record_fields()
+    }
+
     pub fn output_fields(&self) -> Vec<(&str, Oid)> {
+        if let Self::Call { sql: Some(def), .. } = self {
+            if !def.result_fields.is_empty() {
+                return def.result_fields.iter().map(|(name, ty)| (name.as_str(), ty.oid())).collect();
+            }
+        }
         if let Self::Call { function, sql, return_type, .. } = self {
             if let Some(Implementation::Session(f)) = function.implementation() {
                 if matches!(f, sql_types::postgres::routines::SessionFunction::JsonPopulate { .. }) {
