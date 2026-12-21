@@ -178,6 +178,21 @@ pub(super) fn promote(expr: Expr, children: &mut Vec<Query<'_>>) -> Expr {
     result
 }
 
+/// Keep a scalar scan with its own cardinality check. Its aggregate
+/// can be passed down as a parameter computed by the enclosing group.
+pub(super) fn grouped_parameter(targets: &[query::TargetEntry<'_>], children: &[Query<'_>]) -> bool {
+    let ([target], [child]) = (targets, children) else { return false };
+    let [output] = child.projection.as_slice() else { return false };
+    matches!(target.expression, Expr::Subquery { index: 0, kind: SubqueryKind::Scalar, .. })
+        && matches!(child.relations.as_slice(), [RangeTableEntry::Table(_)])
+        && child.grouping.is_none() && child.filter.is_empty() && child.having.is_empty()
+        && child.limit.is_none() && child.set.is_none() && child.order.is_empty()
+        && child.subqueries.is_empty() && child.common_tables.is_empty() && !child.locks_rows()
+        && !child.options.distinct && child.named_window_columns.is_empty()
+        && matches!(output.expression, Expr::Aggregate(_)) && output.expression.references_outer()
+        && !output.expression.references_local_input() && !output.expression.references_beyond(1)
+}
+
 // If the scalar SELECT can emit multiple rows or has clauses we cannot
 // relocate, evaluating a parent aggregate once per inner scan is incorrect.
 pub(super) fn unresolved(block: &Query<'_>) -> bool {

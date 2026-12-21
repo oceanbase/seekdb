@@ -921,6 +921,7 @@ fn bind_query_with_output<'sql, C: BindingCatalog>(
     // Give that parent a chance to diagnose nesting before falling back.
     if context.catalog_types && parent.is_none()
         && state.subqueries.borrow().iter().any(outer_aggregate::unresolved)
+        && !outer_aggregate::grouped_parameter(&projection, &state.subqueries.borrow())
     {
         return Ok(None);
     }

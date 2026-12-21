@@ -141,6 +141,7 @@ impl<'sql> ProjectionSpec<'sql> {
     pub(super) fn group_probe_ids(&self) -> Result<std::collections::BTreeSet<usize>, LoweringError> {
         let mut ids = std::collections::BTreeSet::new();
         if !self.having.is_empty() || !self.group_keys.is_empty()
+            || self.group_parameters.iter().any(Expr::contains_aggregate)
             || self.projection.iter().any(|t| t.expression.contains_aggregate()) {
             let mut keys = Vec::with_capacity(self.group_keys.len());
             for key in &self.group_keys {
@@ -446,7 +447,8 @@ pub(super) fn project_with_probes<'sql, T, I>(
         slot_expressions.push(expression);
         columns.push(column);
     }
-    let has_aggregate = query.projection.iter().any(|t| t.expression.contains_aggregate());
+    let has_aggregate = query.group_parameters.iter().any(Expr::contains_aggregate)
+        || query.projection.iter().any(|t| t.expression.contains_aggregate());
     let needs_projection = (has_aggregate || !group_keys.is_empty() || !query.group_sets.is_empty()) && query.projection.iter().any(|t| {
         !matches!(t.expression, Expr::Aggregate(_)) && !slot_expressions.contains(&&t.expression)
     });

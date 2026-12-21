@@ -91,7 +91,17 @@ impl ProjectionSpec<'_> {
         &mut self,
         probes: &mut [(usize, ScalarProbe<'_>)],
     ) -> Result<Option<usize>, LoweringError> {
-        let ids = self.group_probe_ids()?;
+        let mut ids = self.group_probe_ids()?;
+        // An aggregate can be the only reference to the parent group,
+        // inside the scalar query that will consume its result.
+        if let ([(id, ScalarProbe::Rows(row))], [target]) = (&*probes, self.projection.as_slice()) {
+            if matches!(target.expression, Expr::Subquery { index, kind: query::SubqueryKind::Scalar, .. } if index == *id)
+                && matches!(row.target.expression, Expr::Aggregate(_))
+                && row.target.expression.references_outer() && !row.target.expression.references_local_input()
+            {
+                ids.insert(*id);
+            }
+        }
         if ids.is_empty() {
             return Ok(None);
         }
