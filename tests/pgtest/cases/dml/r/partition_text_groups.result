@@ -8,6 +8,14 @@ count	sum	sum	k	k	v
 10	18	60	a	a	Xa
 1	3	8	c	c	Xc
 1	3	9	d	d	Xd
+count	sum	sum	k	k
+6	12	10	a	a
+1	4	4	f	f
+count	sum	sum	k	k
+6	12	10	a	a
+1	4	4	f	f
+1	NULL	1	NULL	g
+1	NULL	3	NULL	NULL
 count	sum	sum	k	k	v
 5	9	30	a	a	XXa
 10	18	60	a	a	Xa

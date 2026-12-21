@@ -244,3 +244,66 @@ pub(super) fn joined(access: &Access<'_>, ranges: &[Range], root: &Node) -> Opti
     child(&mut lines, sort);
     Some(lines)
 }
+
+pub(super) fn hashed(access: &Access<'_>, ranges: &[Range], root: &Node) -> Option<Vec<String>> {
+    let Node::Sort {
+        input,
+        keys: order,
+        presorted: 0,
+        ..
+    } = root
+    else {
+        return None;
+    };
+    let Node::Aggregate {
+        input,
+        expressions,
+        keys,
+        sets,
+        hashed: true,
+        ..
+    } = input.as_ref()
+    else {
+        return None;
+    };
+    if !sets.is_empty() || keys.is_empty() {
+        return None;
+    }
+    let (Node::Append { children }, items) = singleton::items(input)? else {
+        return None;
+    };
+    let mut names = vec![String::new(); items.len()];
+    let mut outputs = vec![String::new(); expressions.len()];
+    let first = children.first()?;
+    for key in keys {
+        let ProjectionItem::Forward(slot) = items.get(key.slot.0)? else {
+            return None;
+        };
+        names[key.slot.0] = prefix_key(access, ranges, 0, first, slot.0)?;
+    }
+    for s in order {
+        let executor::plan::AggregateExpr::GroupKey(k) = expressions.get(s.slot.0)? else {
+            return None;
+        };
+        let label = names.get(k.0)?;
+        if label.is_empty() {
+            return None;
+        }
+        outputs[s.slot.0] = label.clone();
+    }
+    let mut sort = vec![
+        "Sort".into(),
+        format!("  Sort Key: {}", ordered::Labels::keys(&outputs, order)?),
+    ];
+    let mut group = vec![
+        "HashAggregate".into(),
+        format!("  Group Key: {}", ordered::Labels::keys(&names, keys)?),
+    ];
+    let mut append = vec!["Append".into()];
+    for (i, node) in children.iter().enumerate() {
+        child(&mut append, subtree(access, ranges, i + 1, node)?)
+    }
+    child(&mut group, append);
+    child(&mut sort, group);
+    Some(sort)
+}

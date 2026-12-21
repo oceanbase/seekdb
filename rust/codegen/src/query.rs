@@ -3138,6 +3138,8 @@ fn generate_input<'sql, C: PlanCatalog>(
                 && !spec.group_keys.is_empty() && spec.group_sets.is_empty() {
                 partition_pairs::computed::chain::group::Request::choose(&node,&spec)
             } else { None };
+            let reduced_group = methods.partitionwise && methods.hash && target.is_none() && parents.is_empty()
+                && catalog.hash_aggregation_enabled() && partition_pairs::grouped::reduced::candidate(&node,&spec);
             let record_merge = methods.partitionwise && methods.merge && !methods.hash && !methods.nested_loop
                 && catalog.sort_enabled() && target.is_none() && parents.is_empty() && spec.group_keys.is_empty()
                 && partition_pairs::record::candidate(&node,&spec);
@@ -3263,7 +3265,7 @@ fn generate_input<'sql, C: PlanCatalog>(
                     .or_else(|| expression_chain.as_mut().map(|p| &mut p.columns))
                     .or_else(|| group_join.as_mut().map(|p| &mut p.columns))
                     .or_else(|| full_chain.then_some(&mut full_columns))
-                    .or_else(|| (record_merge || partition_group).then_some(&mut group_columns))
+                    .or_else(|| (record_merge || partition_group || reduced_group).then_some(&mut group_columns))
                     .or_else(|| (external.is_some() || ordered_key || matches!(partition_probe,Some(partition_pairs::probe::Input::Pair(..))))
                         .then_some(&mut probe_columns));
                 let mut result = join_tree(node, &[], &mut spec.filter, catalog, &mut parameters, &[],
@@ -3363,7 +3365,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             if !full_columns.is_empty() {
                 partition_pairs::full_chain::apply(catalog, &mut plan.plan.root, &slots, &full_columns)?;
             }
-            if record_merge && !group_columns.is_empty() {
+            if reduced_group && !group_columns.is_empty() {
+                partition_pairs::grouped::reduced::apply(catalog,&mut plan.plan,&slots,&group_columns)?;
+            } else if record_merge && !group_columns.is_empty() {
                 partition_pairs::record::apply(catalog,&mut plan.plan.root,&slots,&group_columns)?;
             } else if !group_columns.is_empty() {
                 partition_pairs::grouped::apply(catalog, &mut plan.plan.root, &slots, &group_columns)?;
