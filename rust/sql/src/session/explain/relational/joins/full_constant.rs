@@ -430,7 +430,7 @@ impl Labels {
 }
 
 // A local restriction on the preserved table can fix the probe key too.
-pub(in super::super) struct Probe {
+pub(in crate::session::explain) struct Probe {
     left: Range,
     right: Range,
     filter: String,

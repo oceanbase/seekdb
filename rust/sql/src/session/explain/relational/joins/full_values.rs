@@ -166,7 +166,7 @@ impl Labels {
 
 // Constants projected by the nullable FULL input remain separate output
 // slots. Parentheses in their deparsed labels distinguish them from literals.
-pub(in super::super) struct Group {
+pub(in crate::session::explain) struct Group {
     scan: Range,
     hash: String,
     filter: String,

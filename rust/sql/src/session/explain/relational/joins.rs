@@ -42,6 +42,7 @@ pub(super) mod pulled;
 pub(super) mod restricted;
 pub(super) mod merge_key;
 pub(super) mod scope;
+pub(super) mod probe_chain;
 pub(super) mod seek;
 pub(super) mod branch;
 pub(super) mod dependent;

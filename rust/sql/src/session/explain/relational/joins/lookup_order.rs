@@ -31,7 +31,7 @@ fn field(access: &Access<'_>, r: &Range, node: &Node, i: usize) -> Option<String
         ordered::input_name(access, node, i)?
     ))
 }
-fn lookup(access: &Access<'_>, r: &Range, node: &Node, parameter: &str) -> Option<Vec<String>> {
+pub(super) fn lookup(access: &Access<'_>, r: &Range, node: &Node, parameter: &str) -> Option<Vec<String>> {
     let Node::Scan {
         access:
             ScanAccess::Secondary {

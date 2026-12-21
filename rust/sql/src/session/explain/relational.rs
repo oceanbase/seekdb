@@ -269,6 +269,7 @@ pub(super) enum Terms {
     DependentJoin(joins::dependent::Labels),
     BranchJoin(joins::branch::Labels),
     SeekJoin(joins::seek::Labels),
+    ProbeChainJoin(joins::probe_chain::Labels),
     ScopeJoin(joins::scope::Labels),
     MergeKeyJoin(joins::merge_key::Labels),
     RestrictedJoin(joins::restricted::Labels),
@@ -361,6 +362,9 @@ impl Terms {
             }
             if let Some(labels) = joins::seek::Labels::capture(resolver, q) {
                 return Some(Self::SeekJoin(labels));
+            }
+            if let Some(labels) = joins::probe_chain::Labels::capture(resolver, q) {
+                return Some(Self::ProbeChainJoin(labels));
             }
             if let Some(labels) = joins::scope::Labels::capture(resolver, q) {
                 return Some(Self::ScopeJoin(labels));
@@ -947,6 +951,7 @@ impl Terms {
             Self::DependentJoin(labels) => return labels.render(access, node),
             Self::BranchJoin(labels) => return labels.render(access, node),
             Self::SeekJoin(labels) => return labels.render(access, node),
+            Self::ProbeChainJoin(labels) => return labels.render(access, node),
             Self::ScopeJoin(labels) => return labels.render(access, node),
             Self::MergeKeyJoin(labels) => return labels.render(access, node),
             Self::RestrictedJoin(labels) => return labels.render(access, node),

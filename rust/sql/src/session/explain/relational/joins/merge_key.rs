@@ -16,7 +16,7 @@
 use super::*;
 use query::Predicate;
 
-pub(in super::super) struct Labels {
+pub(in crate::session::explain) struct Labels {
     ranges: [Range; 2],
     fields: [Vec<String>; 2],
     keys: [String; 2],

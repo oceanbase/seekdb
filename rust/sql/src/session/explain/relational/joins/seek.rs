@@ -17,7 +17,7 @@ use super::scope::{join, wrap};
 use super::*;
 use query::Predicate;
 
-pub(in super::super) struct Labels {
+pub(in crate::session::explain) struct Labels {
     caller: Range,
     driver: Range,
     target: Range,

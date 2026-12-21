@@ -548,6 +548,17 @@ impl<'s> Resolver<'s, '_> {
         sql.expr(expr)
     }
 
+    /// Scan filters qualify parameters from the outer row, but name
+    /// columns of the scanned relation directly.
+    pub fn local_plan_term(self, query: &Query<'_>, scan: usize, expr: &Expr) -> Result<String> {
+        let mut sql = Definition::new(self, None);
+        sql.scopes.push(query);
+        sql.show_operators = true;
+        sql.plan_aliases = Some(true);
+        sql.unqualified_range = Some(scan);
+        sql.expr(expr)
+    }
+
     /// A standalone Result has resolved unknown string literals to text.
     pub fn result_term(self, query: &Query<'_>, expr: &Expr) -> Result<String> {
         let mut term = self.plan_term(None, query, expr, true)?;
@@ -636,7 +647,7 @@ impl<'s> Resolver<'s, '_> {
         sql.scopes.push(query);
         sql.show_operators = true;
         sql.plan_aliases = Some(true);
-        sql.omit_target = !qualify_target;
+        sql.unqualified_range = (!qualify_target).then_some(0);
         sql.target_member = member;
         sql.expr(expr)
     }
@@ -748,7 +759,7 @@ struct Definition<'a, 's, 'p> {
     plan_aliases: Option<bool>,
     expand_outputs: bool,
     input_labels: Option<&'a [Vec<String>]>,
-    omit_target: bool,
+    unqualified_range: Option<usize>,
     target_member: Option<&'a str>,
     trigger_type: Option<Oid>,
     write_range: Option<&'a str>,
@@ -778,7 +789,7 @@ fn names<T: AsRef<[u8]>>(items: &[T]) -> Result<String> {
 
 impl<'a, 's, 'p> Definition<'a, 's, 'p> {
     fn new(resolver: Resolver<'s, 'p>, fields: Option<&'a BTreeMap<u64, String>>) -> Self {
-        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), windows: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, write_params: None, write_range: None, trigger_type: None, plan_aliases: None, expand_outputs: false, input_labels: None, omit_target: false, target_member: None }
+        Self { resolver, fields, scopes: Vec::new(), joins: Vec::new(), windows: Vec::new(), columns: BTreeMap::new(), pretty: false, keep_predicate_parens: false, rebind: false, expand_rows: false, show_operators: false, write_params: None, write_range: None, trigger_type: None, plan_aliases: None, expand_outputs: false, input_labels: None, unqualified_range: None, target_member: None }
     }
 
     fn select(&mut self, q: &'a Query<'a>, labels: Option<&[query::TargetEntry<'_>]>) -> Result<String> {
@@ -1245,8 +1256,8 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
         let q = self.scope(levels)?;
         if index == 0 && levels == 0 {
             if let Some(member) = self.target_member.filter(|_| !self.keep_predicate_parens || self.scopes.len() == 1) { return Ok(Some(member.to_owned())); }
-            if self.omit_target && self.scopes.len() == 1 { return Ok(None); }
         }
+        if self.unqualified_range == Some(index) && levels == 0 && self.scopes.len() == 1 { return Ok(None); }
         if let Some(qualified) = self.plan_aliases {
             return (qualified || levels > 0).then(|| display_name(q.relations[index].visible_name(), true)).transpose();
         }

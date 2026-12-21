@@ -17,6 +17,7 @@
 mod product;
 mod dimensions;
 mod point_join;
+mod probe_chain;
 mod single_row;
 mod derived_probe;
 mod or_join;
@@ -543,6 +544,10 @@ fn join_tree<C: PlanCatalog>(
         }
     } else { prefer_merge };
     let input_count = inputs.len();
+    let chain = base == 0 && parents.is_empty() && !first_row && input_count >= 2
+        && catalog.index_scans_enabled() && catalog.join_methods().nested_loop
+        && inputs.iter().all(|(_,kind,_,probes)| *kind == query::JoinKind::Left && probes.is_empty())
+        && probe_chain::candidate(&node, &inputs[0].0, filters, &inputs[0].2);
     let split = match (&node, inputs.as_slice()) {
         (LogicalPlan::Scan { table: left, lock: None, .. },
          [(LogicalPlan::Scan { table: right, lock: None, .. }, query::JoinKind::Inner, conditions, probes)])
@@ -695,8 +700,8 @@ fn join_tree<C: PlanCatalog>(
         let early: Vec<_> = filters.extract_if(.., |p| !anti && !nullable_prefix && access::prefix_filter(p, slots.len())).collect();
         if !early.is_empty() {
             estimates.filter(&early);
-            if (point_access || derived.is_some() || movable.is_some() || inherited.is_some()) && slots.len() == 1 {
-                point_join::seek(catalog, &mut root, &early, inherited.is_some())?;
+            if (point_access || derived.is_some() || movable.is_some() || inherited.is_some() || chain) && slots.len() == 1 {
+                point_join::seek(catalog, &mut root, &early, inherited.is_some() || chain)?;
             }
             let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
             let predicates = early.iter().map(|p| lowering.predicate(p)).collect::<Result<_, _>>()?;
@@ -1251,6 +1256,9 @@ fn join_tree<C: PlanCatalog>(
             && conditions.iter().all(query::Predicate::is_immutable)
         {
             full_keys::merge_right(&mut root, width, &slots[prefix], &inner.columns);
+        }
+        if chain && prefix == input_count {
+            probe_chain::bind(catalog, &mut root, &slots, prefix, &conditions, &inner.columns)?;
         }
         if binary && joined_input && kind == query::JoinKind::Left && parents.is_empty()
             && conditions.iter().all(query::Predicate::is_immutable)
