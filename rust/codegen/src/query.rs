@@ -616,6 +616,14 @@ fn join_tree<C: PlanCatalog>(
     // A repeated probe into a small relation becomes costly when it
     // sits below a further join. Build a reusable input for these paths.
     let repeated = !first_row && parents.is_empty() && (base > 0 || inputs.len() > 1);
+    let small_driver = match (&node, inputs.as_slice()) {
+        (LogicalPlan::Scan { table: a, lock: None, .. },
+            [(LogicalPlan::Scan { table: b, lock: None, .. }, query::JoinKind::Left, _, _)])
+            if base == 0 && parents.is_empty() && a.sampling.is_none() && b.sampling.is_none()
+                && b.index_hints.is_none() && catalog.index_scans_enabled() && catalog.join_methods().nested_loop =>
+            matches!((catalog.estimated_rows(a)?,catalog.estimated_rows(b)?), (Some(l), Some(r)) if l * 4.0 < r),
+        _ => false,
+    };
     let first_rows = match &node {
         LogicalPlan::Scan { table, .. } if repeated && base == 0 => catalog.estimated_rows(table)?,
         _ => None,
@@ -888,6 +896,14 @@ fn join_tree<C: PlanCatalog>(
                     probe = Some(*slot);
                 }
                 index_probe = catalog.index(handle, primary, |_| true, |id, _| (id == key).then_some(*slot))?;
+            }
+            // Signed integer indexes encode the whole i64 key. A wider
+            // argument need not be narrowed to the indexed SQL type.
+            if widen && small_driver && !small && !lateral && unmatched_key.is_none() {
+                if let [slot] = outer_slots.as_slice() {
+                    index_probe = catalog.covering_index(handle, &[key], &[key])?
+                        .filter(|path| path.positions == [0]).map(|path| (path.storage, *slot));
+                }
             }
             if index_probe.is_none() && probe.is_none()
                 && (!want_loop || !small || repeated || !filters.is_empty()) && ty.is_signed_integer()

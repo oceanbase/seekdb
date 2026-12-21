@@ -224,3 +224,85 @@ fn expose_filter(tree: &Sources<Predicate>, upper: usize) -> Option<usize> {
     }
     Some(i)
 }
+// Keep these equivalences above the nullable side of a join. A local
+// equality must never reject an input row before the join sees it.
+pub(super) fn post_filter(q: &mut Query<'_>) {
+    if let [RangeTableEntry::Derived { .. }] = q.relations.as_slice() {
+        if !q.options.distinct
+            && q.limit.is_none()
+            && q.grouping.is_none()
+            && q.having.is_empty()
+            && q.set.is_none()
+        {
+            q.order.retain(|key| {
+                let expr = match &key.expression {
+                    Expr::OutputRef { index, .. } => {
+                        q.projection.get(index.0).map(|p| &p.expression)
+                    }
+                    other => Some(other),
+                };
+                let Some(column @ Expr::Column(_)) = expr else {
+                    return true;
+                };
+                !column.sql_type().is_some_and(|t| t.is_signed_integer())
+                    || !q.filter.iter().any(|p| {
+                        let Predicate::Compare {
+                            left,
+                            right,
+                            operator,
+                            ..
+                        } = p
+                        else {
+                            return false;
+                        };
+                        codegen::key_comparison(*operator) == Some(Comparison::Eq)
+                            && ((left == column && matches!(right, Expr::SignedInteger { .. }))
+                                || (right == column && matches!(left, Expr::SignedInteger { .. })))
+                    })
+            });
+        }
+    }
+    if !matches!(
+        q.sources.single_root(),
+        Some(Source::Join {
+            kind: JoinKind::Left,
+            ..
+        })
+    ) {
+        return;
+    }
+    let [Predicate::Compare {
+        left: x,
+        right: a,
+        operator: op1,
+        ..
+    }, Predicate::Compare {
+        left: b,
+        right: y,
+        operator: op2,
+        ..
+    }] = q.filter.as_slice()
+    else {
+        return;
+    };
+    let local = |e: &Expr| matches!(e,Expr::Coalesce{operands,..} if operands.iter().all(|v|matches!(v,Expr::SignedInteger{..})||matches!(v,Expr::Column(ColumnRef::Column(c)) if c.relation.0==1)));
+    if a != b
+        || !matches!(a,Expr::Column(ColumnRef::Column(v)) if v.relation.0==0)
+        || !local(x)
+        || !local(y)
+        || ![x, a, y]
+            .iter()
+            .all(|e| e.sql_type().is_some_and(|ty| ty.is_signed_integer()))
+        || ![op1, op2]
+            .iter()
+            .all(|op| codegen::key_comparison(**op) == Some(Comparison::Eq))
+    {
+        return;
+    }
+    q.filter[0] = Predicate::Compare {
+        left: x.clone(),
+        right: y.clone(),
+        operator: query::ComparisonOperator::Native(Comparison::Eq),
+        comparison_type: query::ComparisonType::Value,
+    };
+}

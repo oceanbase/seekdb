@@ -1,0 +1,19 @@
+k	id
+1	1
+2	2
+3	3
+3	3
+seed	id	result
+2	2	4
+5	NULL	4
+seed	id	result
+6	NULL	5
+seed	id
+1	1
+2	2
+2	2
+3	3
+3	3
+4	4
+5	5
+6	6

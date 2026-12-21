@@ -366,6 +366,9 @@ pub(super) enum Access {
 }
 
 pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Access> {
+    if filtered_key(spec, node) {
+        return Some(Access::Lookup);
+    }
     if let Some(key) = driver_key(spec, node) {
         return Some(Access::Driver(key));
     }
@@ -666,4 +669,43 @@ pub(super) fn cover_driver<C: PlanCatalog>(
     };
     *access = super::merge_group::scan(index);
     Ok(true)
+}
+// An expression evaluated after null extension may read the key even
+// when it cannot be used to restrict the right scan itself.
+fn filtered_key(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> bool {
+    let LogicalPlan::Join {
+        left,
+        right,
+        kind: JoinKind::Left,
+        conditions,
+        on_probes,
+        lock: None,
+    } = node
+    else {
+        return false;
+    };
+    let [eq] = conditions.as_slice() else {
+        return false;
+    };
+    if spec.filter.is_empty()||!on_probes.is_empty()||!spec.having.is_empty()||!spec.group_keys.is_empty()||!spec.group_sets.is_empty() || spec.lock.is_some()
+        || ![left,right].iter().all(|n|matches!(n.as_ref(),LogicalPlan::Scan{table,lock:None,..} if table.sampling.is_none() && table.index_hints.is_none())){return false}
+    let Some((a, key)) = access::join_equality(eq, query::RelationIndex(1)) else {
+        return false;
+    };
+    fn safe(e: &Expr, key: u64) -> bool {
+        match e {
+            Expr::Column(ColumnRef::Column(v)) => {
+                v.relation.0 == 0 || v.catalog_id().is_some_and(|id| id.0 == key)
+            }
+            Expr::Column(_) | Expr::Subquery { .. } | Expr::Window(_) | Expr::Aggregate(_) => false,
+            _ => !e.any_child(|c| !safe(c, key)),
+        }
+    }
+    a.column_type.sql_type.is_signed_integer()
+        && spec
+            .filter
+            .iter()
+            .any(|p| p.any_child(|e| matches!(e, Expr::Case(_) | Expr::Coalesce { .. })))
+        && spec.filter.iter().all(|p| !p.any_child(|e| !safe(e, key)))
+        && spec.projection.iter().all(|p| safe(&p.expression, key))
 }

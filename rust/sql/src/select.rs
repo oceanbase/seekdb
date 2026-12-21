@@ -1040,6 +1040,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     if bound.relations.len() <= collapse.join {
         associate::left_inputs(&mut bound);
     }
+    associate::post_filter(&mut bound);
     observe(&bound)?;
     presence::guard(&mut bound, &tables);
     if matches!(scans, ScanParameters::Execute(_)) {
