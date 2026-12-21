@@ -291,6 +291,7 @@ pub(super) enum Terms {
     CorrelatedAppend(joins::append::correlated::Labels),
     ValueProbeJoin(joins::value_probe::Labels),
     ArmsJoin(joins::arms::Labels),
+    GatesJoin(joins::gates::Labels),
     ScopeJoin(joins::scope::Labels),
     MergeKeyJoin(joins::merge_key::Labels),
     RestrictedJoin(joins::restricted::Labels),
@@ -449,6 +450,9 @@ impl Terms {
             }
             if let Some(labels) = joins::arms::Labels::capture(resolver, q) {
                 return Some(Self::ArmsJoin(labels));
+            }
+            if let Some(labels) = joins::gates::Labels::capture(resolver, q) {
+                return Some(Self::GatesJoin(labels));
             }
             if let Some(labels) = joins::scope::Labels::capture(resolver, q) {
                 return Some(Self::ScopeJoin(labels));
@@ -1074,6 +1078,7 @@ impl Terms {
             Self::CorrelatedAppend(labels) => return labels.render(access, node),
             Self::ValueProbeJoin(labels) => return labels.render(access, node),
             Self::ArmsJoin(labels) => return labels.render(access, node),
+            Self::GatesJoin(labels) => return labels.render(access, node),
             Self::ScopeJoin(labels) => return labels.render(access, node),
             Self::MergeKeyJoin(labels) => return labels.render(access, node),
             Self::RestrictedJoin(labels) => return labels.render(access, node),

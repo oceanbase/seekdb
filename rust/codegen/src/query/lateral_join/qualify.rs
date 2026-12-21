@@ -26,6 +26,16 @@ fn left<T, I>(c: &JoinCondition<T, I>) -> bool {
         && c.reuse == InnerReuse::Scan
 }
 
+pub(super) fn unconditional<T, I>(c: &JoinCondition<T, I>) -> bool {
+    c.predicates.iter().all(|p| {
+        let e = match p.kind() {
+            Kind::Truth(e) => e.as_ref(),
+            _ => p,
+        };
+        matches!(e.kind(),Kind::Constant(v) if matches!(v.truth(),Ok(values::Truth::True)))
+    })
+}
+
 fn pair(test: &PhysicalExpr, width: usize) -> Option<Keys> {
     let (query::Comparison::Eq, a, b) = product::operands(test)? else {
         return None;
@@ -47,16 +57,7 @@ pub(in super::super) fn pull_key<T, I>(root: &mut Node<T, I>, width: usize) -> O
     else {
         return None;
     };
-    if !matches!(method, JoinMethod::NestedLoop { probe: None })
-        || !left(c)
-        || !c.predicates.iter().all(|p| {
-            let e = match p.kind() {
-                Kind::Truth(e) => e.as_ref(),
-                _ => p,
-            };
-            matches!(e.kind(),Kind::Constant(v) if matches!(v.truth(),Ok(values::Truth::True)))
-        })
-    {
+    if !matches!(method, JoinMethod::NestedLoop { probe: None }) || !left(c) || !unconditional(c) {
         return None;
     }
     let Node::Projection {
@@ -315,15 +316,7 @@ pub(in super::super) fn empty<T, I>(root: &mut Node<T, I>) -> Option<()> {
     else {
         return None;
     };
-    if !left(c)
-        || !c.predicates.iter().all(|p| {
-            let e = match p.kind() {
-                Kind::Truth(e) => e.as_ref(),
-                _ => p,
-            };
-            matches!(e.kind(),Kind::Constant(v) if matches!(v.truth(),Ok(values::Truth::True)))
-        })
-    {
+    if !left(c) || !unconditional(c) {
         return None;
     }
     let Node::Projection { input, .. } = &plan.root else {

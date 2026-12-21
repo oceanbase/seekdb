@@ -44,6 +44,7 @@ pub(super) mod pulled;
 pub(super) mod restricted;
 pub(super) mod merge_key;
 pub(super) mod scope;
+pub(super) mod gates;
 pub(super) mod arms;
 pub(super) mod injected;
 pub(super) mod value_probe;
