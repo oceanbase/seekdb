@@ -215,6 +215,7 @@ pub(super) enum Terms {
         right: Range,
         condition: String,
         probe: Option<membership::OnProbe>,
+        local_condition: Option<String>,
         filters: String,
         partition: String,
         order: String,
@@ -881,6 +882,10 @@ impl Terms {
                 }
                 Some(Self::Left {
                     probe: membership::OnProbe::capture(resolver, None, q, conditions),
+                    local_condition: match conditions.as_slice() {
+                        [p] => resolver.local_plan_term(q, 1, &Expr::Predicate(Box::new(p.clone()))).ok(),
+                        _ => None,
+                    },
                     left,
                     right,
                     condition,
@@ -1241,6 +1246,7 @@ impl Terms {
             }
             Self::Left {
                 probe,
+                local_condition,
                 left,
                 right,
                 condition,
@@ -1295,6 +1301,38 @@ impl Terms {
                     executor::plan::JoinMethod::NestedLoop { probe: None } => false,
                     _ => return None,
                 };
+                if let Inner::Query(plan) = input {
+                    if !hash && join.reuse == InnerReuse::Materialize && output.is_empty()
+                        && partition.is_empty() && order.is_empty()
+                        && (bitmap_scan(&plan.root) || join.output == plan::JoinOutput::Anti)
+                    {
+                        let anti = join.output == plan::JoinOutput::Anti;
+                        let mut subplan = Vec::new();
+                        let mut rows = if anti {
+                            vec!["Nested Loop Anti Join".into()]
+                        } else {
+                            let condition = probe?.render(access, join, &mut subplan)?;
+                            vec!["Nested Loop Left Join".into(), format!("  Join Filter: {condition}")]
+                        };
+                        let first = loop_scan(access, &left, lhs)?;
+                        let test = if anti { Some(local_condition.as_deref()?) } else { None };
+                        let second = if bitmap_scan(&plan.root) {
+                            bitmap_path(access, &right, &plan.root, test)?
+                        } else if matches!(&plan.root, Node::Scan {access:ScanAccess::Secondary {
+                            key: plan::IndexSearch::Point(_), .. },..}) {
+                            vec![right.scan_path(access, &plan.root, false, true)?,
+                                format!("  Index Cond: {}", test?)]
+                        } else {
+                            return None;
+                        };
+                        joins::child(&mut rows, first);
+                        let mut buffer = vec!["Materialize".into()];
+                        joins::child(&mut buffer, second);
+                        joins::child(&mut rows, buffer);
+                        rows.extend(subplan.into_iter().map(|s|format!("  {s}")));
+                        return Some(rows);
+                    }
+                }
                 if let (Inner::Query(plan), Some(on)) = (input, &probe) {
                     if !hash && join.reuse == InnerReuse::Materialize && join.predicates.is_empty()
                         && join.on_probes.is_empty() && output.is_empty() && filters.is_empty()
@@ -1304,6 +1342,22 @@ impl Terms {
                         lines.push(format!("{pad}->  Materialize"));
                         on.render_right(access, &right, &plan.root, &pad, &mut lines)?;
                         return Some(lines);
+                    }
+                }
+                if let (Inner::Table(table), Some(on)) = (input, probe.as_ref()) {
+                    if !hash && join.reuse == InnerReuse::Materialize && output.is_empty()
+                        && partition.is_empty() && order.is_empty() && filters.is_empty()
+                        && !select::ReadCatalog::seqscan_enabled(&access)
+                    {
+                        let mut subplan = Vec::new();
+                        let test = on.render(access, join, &mut subplan)?;
+                        let mut rows = vec!["Nested Loop Left Join".into(), format!("  Join Filter: {test}")];
+                        joins::child(&mut rows, loop_scan(access, &left, lhs)?);
+                        let mut buffer = vec!["Materialize".into()];
+                        joins::child(&mut buffer, vec![right.scan(access, table, false)?, "  Disabled: true".into()]);
+                        joins::child(&mut rows, buffer);
+                        rows.extend(subplan.into_iter().map(|s|format!("  {s}")));
+                        return Some(rows);
                     }
                 }
                 let empty = join.reuse == InnerReuse::Empty;
@@ -1523,4 +1577,54 @@ impl Terms {
         }
         Some(lines)
     }
+}
+
+fn loop_scan(access: &Access<'_>, range: &Range, node: &Node) -> Option<Vec<String>> {
+    if bitmap_scan(node) {
+        return bitmap_path(access, range, node, None);
+    }
+    let mut lines = vec![range.path(access, node, false)?];
+    if base(node).is_some() && !select::ReadCatalog::seqscan_enabled(&access) {
+        lines.push("  Disabled: true".into());
+    }
+    Some(lines)
+}
+
+fn bitmap_scan(node: &Node) -> bool {
+    matches!(node,Node::Scan {access:ScanAccess::Secondary {key:plan::IndexSearch::Tuple(search),..},..} if search.bitmap)
+}
+
+fn bitmap_path(
+    access: &Access<'_>,
+    range: &Range,
+    node: &Node,
+    test: Option<&str>,
+) -> Option<Vec<String>> {
+    let Node::Scan {
+        table,
+        access:
+            ScanAccess::Secondary {
+                index,
+                key: plan::IndexSearch::Tuple(search),
+            },
+    } = node
+    else {
+        return None;
+    };
+    if !search.bitmap || search.bound.len() != usize::from(test.is_some()) {
+        return None;
+    }
+    let relation = range.relation(access, table, false)?;
+    let binding = access.binding(table).ok()?;
+    let (_, leaf) = binding.leaves().next()?;
+    let index = leaf.indexes().iter().find(|i| i.oid == *index)?;
+    let name = quote(String::from_utf8(index.name.clone()).ok()?);
+    let mut lines = vec![format!("Bitmap Heap Scan on {relation}")];
+    let mut probe = vec![format!("Bitmap Index Scan on {name}")];
+    if let Some(test) = test {
+        lines.push(format!("  Recheck Cond: {test}"));
+        probe.push(format!("  Index Cond: {test}"));
+    }
+    joins::child(&mut lines, probe);
+    Some(lines)
 }

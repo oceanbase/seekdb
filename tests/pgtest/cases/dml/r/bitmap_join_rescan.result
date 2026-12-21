@@ -1,0 +1,80 @@
+QUERY PLAN
+Nested Loop Anti Join
+  ->  Seq Scan on parent p
+        Disabled: true
+  ->  Materialize
+        ->  Index Scan using child_a on child c
+              Index Cond: (a = 1)
+a	a
+1	NULL
+2	NULL
+2	NULL
+NULL	NULL
+a
+a	a
+NULL	2
+NULL	2
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: (ANY (p.a = (SubPlan any_1).col1))
+  ->  Seq Scan on parent p
+        Disabled: true
+  ->  Materialize
+        ->  Seq Scan on child c
+              Disabled: true
+  SubPlan any_1
+    ->  Result
+          One-Time Filter: (c.a > 1)
+          ->  Seq Scan on parent s
+                Disabled: true
+a	a
+1	2
+1	2
+2	2
+2	2
+2	2
+2	2
+NULL	NULL
+a	a
+1	NULL
+2	NULL
+2	NULL
+NULL	NULL
+a	a
+1	NULL
+2	2
+2	2
+2	2
+2	2
+2	NULL
+2	NULL
+NULL	NULL
+a	a
+1	2
+1	2
+2	2
+2	2
+2	2
+2	2
+NULL	NULL
+QUERY PLAN
+Nested Loop Left Join
+  Join Filter: (ANY (p.a = (SubPlan any_1).col1))
+  ->  Bitmap Heap Scan on parent p
+        ->  Bitmap Index Scan on parent_a
+  ->  Materialize
+        ->  Bitmap Heap Scan on child c
+              ->  Bitmap Index Scan on child_a
+  SubPlan any_1
+    ->  Result
+          One-Time Filter: (c.a > 1)
+          ->  Bitmap Heap Scan on parent s
+                ->  Bitmap Index Scan on parent_a
+a	a
+1	2
+1	2
+2	2
+2	2
+2	2
+2	2
+NULL	NULL

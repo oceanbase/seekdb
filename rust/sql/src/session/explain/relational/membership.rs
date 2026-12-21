@@ -336,6 +336,7 @@ impl Labels {
 
 pub(in crate::session::explain) struct OnProbe {
     range: Range,
+    outer_filter: bool,
     subject: String,
     minimum: Option<String>,
     local: Option<String>,
@@ -362,6 +363,9 @@ impl OnProbe {
         }).collect::<Option<_>>()?;
         Some(Self {
             range: Range::new(entry)?,
+            outer_filter: matches!(child.filter.as_slice(), [Predicate::Compare { left, right, .. }]
+                if (left.references_outer() || right.references_outer())
+                    && !left.references_local_input() && !right.references_local_input()),
             subject: resolver.plan_term(parent, q, left, true).ok()?,
             minimum: child.projection.first().and_then(|t| {
                 let Expr::Aggregate(agg) = &t.expression else { return None };
@@ -415,13 +419,14 @@ impl OnProbe {
     }
 
     pub(super) fn render(
-        self, access: &Access<'_>, join: &plan::JoinCondition<BindingId, catalog::Oid>,
+        &self, access: &Access<'_>, join: &plan::JoinCondition<BindingId, catalog::Oid>,
         subplan: &mut Vec<String>,
     ) -> Option<String> {
         let [probe] = join.on_probes.as_slice() else { return None };
         if !matches!(probe.kind, plan::ProbeKind::Array(_)) { return None; }
         let Node::Projection { input, .. } = &probe.input else { return None };
         let mut node = &**input;
+        let startup = self.outer_filter && node.comparison_slot().is_some();
         if let Node::Filter { input, predicates } = node {
             if predicates.len() != self.filters.len() { return None; }
             node = input;
@@ -430,10 +435,15 @@ impl OnProbe {
         }
         let Node::BindOuter { input } = node else { return None };
         subplan.push("SubPlan any_1".into());
-        subplan.push(format!("  ->  {}", self.range.path(access, input, false)?));
-        if !self.filters.is_empty() {
-            subplan.push(format!("        Filter: {}", and(&self.filters)));
+        let mut scan = super::loop_scan(access, &self.range, input)?;
+        if startup {
+            let mut result = vec!["Result".into(), format!("  One-Time Filter: {}", and(&self.filters))];
+            super::joins::child(&mut result, scan);
+            scan = result;
+        } else if !self.filters.is_empty() {
+            scan.insert(1,format!("  Filter: {}", and(&self.filters)));
         }
+        super::joins::child(subplan, scan);
         let hash = if probe.independent { "hashed " } else { "" };
         let predicate = format!("(ANY ({} = ({hash}SubPlan any_1).col1))", self.subject);
         Some(if self.negated { format!("(NOT {predicate})") } else { predicate })

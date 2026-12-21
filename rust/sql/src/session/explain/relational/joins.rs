@@ -308,7 +308,7 @@ fn sorted(rows:Vec<String>, key:&str) -> Vec<String> {
     lines
 }
 
-fn child(lines: &mut Vec<String>, subtree: Vec<String>) {
+pub(super) fn child(lines: &mut Vec<String>, subtree: Vec<String>) {
     for (i, line) in subtree.into_iter().enumerate() {
         let prefix = if i == 0 { "  ->  " } else { "      " };
         lines.push(format!("{prefix}{line}"));
