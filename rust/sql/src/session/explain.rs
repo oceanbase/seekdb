@@ -114,7 +114,7 @@ pub(super) fn describe(
                 if filters != expanded.filter {
                     filters = expanded.filter.clone();
                     terms = filters.iter().map(|p| {
-                        Ok(resolver.plan_term(None, expanded, &Expr::Predicate(Box::new(p.clone())), false)?)
+                        Ok(resolver.plan_term(None, expanded, &Expr::Predicate(Box::new(p.clone())), verbose)?)
                     }).collect::<error::Result<Vec<_>>>();
                 }
             }

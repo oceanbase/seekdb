@@ -34,20 +34,30 @@ fn base<'a, 's>(e: &'a RangeTableEntry<'s>) -> Option<&'a RelationRef<'s>> {
 
 fn simple(q: &Query<'_>) -> bool {
     !q.locks_rows()
-        && q.grouping.is_none()
-        && q.having.is_empty()
+        && q.grouping.as_ref().is_none_or(|g| {
+            g.sets.is_empty()
+                && !g.rollup
+                && g.dependencies.is_empty()
+                && g.keys.iter().all(|key| field(&key.expression).is_some())
+        })
+        && q.having.iter().all(|p| !p.any_child(|e| !output(e)))
         && q.set.is_none()
         && q.common_tables.is_empty()
         && q.named_window_columns.is_empty()
         && q.limit.is_none()
         && q.order.is_empty()
         && !q.options.distinct
-        && q.projection.iter().all(|p| {
-            matches!(
-                p.expression,
-                Expr::Column(ColumnRef::Column(_)) | Expr::SignedInteger { .. }
-            )
-        })
+        && q.projection.iter().all(|p| output(&p.expression))
+}
+
+fn output(e: &Expr) -> bool {
+    match e {
+        Expr::Aggregate(a) => a.order.is_empty() && a.arguments.iter().all(safe),
+        _ => matches!(
+            e,
+            Expr::Column(ColumnRef::Column(_)) | Expr::SignedInteger { .. } | Expr::Literal(_)
+        ),
+    }
 }
 
 fn safe(e: &Expr) -> bool {
@@ -82,6 +92,10 @@ fn clauses(q: &Query<'_>) -> Option<Vec<Predicate>> {
         if q.relations.len() != 1
             || child.relations.len() != 1
             || !child.subqueries.is_empty()
+            // An aggregate EXISTS can emit a row on empty input.
+            || child.grouping.is_some()
+            || !child.having.is_empty()
+            || child.projection.iter().any(|p|p.expression.contains_aggregate())
             || !simple(child)
         {
             return None;
@@ -181,6 +195,8 @@ fn keys(tests: &[Predicate], a: usize, b: usize) -> (Vec<u64>, Vec<Expr>) {
             _ => (),
         }
     }
+    let direct = shared.len();
+    let mut conflict = false;
     for (i, k, value) in &fixed {
         if *i != a {
             continue;
@@ -193,10 +209,15 @@ fn keys(tests: &[Predicate], a: usize, b: usize) -> (Vec<u64>, Vec<Expr>) {
                 shared.push(k.clone())
             } else if matches!((value,other),(Expr::SignedInteger{value:x,..},Expr::SignedInteger{value:y,..}) if x!=y)
             {
-                // Keep conflicting restrictions at their original scans.
-                return (vec![], vec![]);
+                conflict = true;
             }
         }
+    }
+    // Conflicting constants cannot witness identity, but they need not
+    // invalidate a direct key equality. In that case the remaining scan
+    // can discover the contradiction after substitution.
+    if conflict {
+        shared.truncate(direct)
     }
     let mut columns = vec![];
     let mut expressions = vec![];
@@ -225,6 +246,9 @@ fn residuals(tests: Vec<Predicate>) -> Vec<Predicate> {
         p.for_each_child_mut(collapse);
         if let Some((left, right)) = equality(&p) {
             if left == right {
+                if field(left).is_some_and(|v| !v.column_type.nullable) {
+                    continue;
+                }
                 p = Predicate::NullTest {
                     operand: left.clone(),
                     negated: true,
@@ -277,22 +301,35 @@ pub(super) fn merge<'s>(
     }) {
         return Ok(());
     }
-    // Prove every new range identical to a range in the already proven
-    // prefix. A partial unique key or a different column is insufficient.
-    for b in 1..count {
-        let mut found = false;
-        for a in 0..b {
-            let (ids, expressions) = keys(&tests, a, b);
-            if (!ids.is_empty() || !expressions.is_empty())
-                && r.self_join_key(first.id, first.only, &ids, &expressions)?
-            {
-                found = true;
-                break;
+    // Merging two ranges can turn a mixed expression into an index
+    // expression on one scan. Revisit the remaining pairs after each
+    // proof. Only mutate the query once every range has been proved.
+    let mut proof = tests.clone();
+    let mut live: Vec<_> = (0..count).collect();
+    'reduce: while live.len() > 1 {
+        for i in 0..live.len() - 1 {
+            let a = live[i];
+            for &b in &live[i + 1..] {
+                let (ids, expressions) = keys(&proof, a, b);
+                if (ids.is_empty() && expressions.is_empty())
+                    || !r.self_join_key(first.id, first.only, &ids, &expressions)?
+                {
+                    continue;
+                }
+                for p in &mut proof {
+                    p.substitute_columns(&mut |mut v, _| {
+                        if v.relation.0 != a {
+                            return None;
+                        }
+                        v.relation = RelationIndex(b);
+                        Some(Expr::Column(ColumnRef::Column(v)))
+                    });
+                }
+                live.remove(i);
+                continue 'reduce;
             }
         }
-        if !found {
-            return Ok(());
-        }
+        return Ok(());
     }
     if let Some(child) = q.subqueries.pop() {
         q.relations.extend(child.relations);
@@ -305,6 +342,14 @@ pub(super) fn merge<'s>(
     }
     for t in &mut q.projection {
         collapse(&mut t.expression);
+    }
+    if let Some(group) = &mut q.grouping {
+        for key in &mut group.keys {
+            collapse(&mut key.expression)
+        }
+    }
+    for p in &mut q.having {
+        p.for_each_child_mut(collapse)
     }
     q.filter = residuals(tests);
     q.sources.nodes = vec![(SourceId(0), Source::Table(RelationIndex(0)))];

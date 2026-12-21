@@ -28,6 +28,7 @@ pub(in super::super) struct Labels {
     outputs: Vec<String>,
     targets: Vec<String>,
     index_condition: Option<String>,
+    restriction: Option<String>,
     verbose: bool,
 }
 
@@ -78,6 +79,8 @@ impl Labels {
                 .is_some_and(|t| computed(&t.expression)),
             e => computed(e),
         });
+        let filtered_group = !q.having.is_empty() && matches!(q.filter.as_slice(),
+            [Predicate::NullTest { .. }]);
         if group.keys.is_empty()
             || (group.keys.len() < 2
                 && q.having.is_empty()
@@ -86,7 +89,7 @@ impl Labels {
             || !group.sets.is_empty()
             || (verbose && q.filter.is_empty())
             || (!q.filter.is_empty()
-                && (q.filter.len() != 1 || q.relations.len() != 1 || !q.having.is_empty()))
+                && (q.filter.len() != 1 || q.relations.len() != 1 || !q.having.is_empty() && !filtered_group))
             || q.having.len() > 1
             || (q.relations.len() > 1 && (!q.having.is_empty() || !q.order.is_empty()))
             || q.options.distinct
@@ -129,7 +132,7 @@ impl Labels {
                 let name = if derived.is_some() {
                     resolver.expanded_plan_term(q, expr, true).ok()?
                 } else {
-                    term(expr, false)?
+                    term(expr, filtered_group)?
                 };
                 Some((name, term(expr, true)?))
             })
@@ -187,12 +190,17 @@ impl Labels {
                 _ => return None,
             }
         }
+        let restriction = if filtered_group {
+            Some(term(&Expr::Predicate(Box::new(q.filter[0].clone())), verbose)?)
+        } else { None };
         let having = match q.having.first() {
+            Some(p) if filtered_group => Some(term(&Expr::Predicate(Box::new(p.clone())), true)?),
             Some(p) => Some(super::super::filter(resolver, q, &ranges[0].alias, p).ok()?),
             None => None,
         };
         let index_condition = match q.filter.as_slice() {
             [] => None,
+            _ if filtered_group => None,
             [Predicate::Compare {
                 left,
                 operator,
@@ -250,12 +258,13 @@ impl Labels {
             outputs,
             verbose,
             index_condition,
+            restriction,
             derived,
             ranges,
             keys,
             conditions,
             having,
-            aggregate: q
+            aggregate: q.having.iter().any(|p| p.any_child(Expr::contains_aggregate)) || q
                 .projection
                 .iter()
                 .any(|t| t.expression.contains_aggregate()),
@@ -708,6 +717,11 @@ impl Labels {
             }
             scan = input;
         }
+        if self.restriction.is_some() {
+            let Node::Filter {input, predicates} = scan else {return None};
+            if predicates.len()!=1 {return None}
+            scan=input;
+        }
         let name = if self.index_condition.is_some() {
             if let Node::Filter { input, predicates } = scan {
                 if predicates.len() != 1 {
@@ -751,6 +765,9 @@ impl Labels {
         lines.push(format!("{pad}->  {name}"));
         if self.verbose {
             lines.push(format!("{pad}      Output: {}", self.outputs.join(", ")));
+        }
+        if let Some(cond) = &self.restriction {
+            lines.push(format!("{pad}      Filter: {cond}"));
         }
         if let Some(cond) = &self.index_condition {
             lines.push(format!("{pad}      Index Cond: {cond}"));

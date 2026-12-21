@@ -1984,6 +1984,11 @@ fn generate_input<'sql, C: PlanCatalog>(
     }
     if matches!(node, LogicalPlan::Scan { .. }) && !spec.having.is_empty() {
         grouping::restrict(catalog, &mut spec)?;
+        // The scan restriction is visible only after peeling Filter.
+        // Without a required order, group filtered input without sorting.
+        spec.hash_group |= catalog.hash_aggregation_enabled() && spec.order.is_empty()
+            && !spec.group_keys.is_empty() && spec.group_sets.is_empty()
+            && !spec.filter.is_empty() && spec.can_hash_group_inputs();
     }
     // A literal VALUES relation can sit inside a correlated probe.
     // Only its enclosing predicate consumes the parent row.
