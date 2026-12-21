@@ -82,7 +82,7 @@ impl RoutineQuery<'_> {
         })
     }
 
-    pub(super) fn inline(
+    pub(super) fn try_expression(
         &self,
         session: &Session,
         resolver: Resolver<'_, '_>,
@@ -155,12 +155,11 @@ impl RoutineQuery<'_> {
     pub(super) fn definition(
         &self,
         session: &Session,
-        source: &[u8],
+        parsed: &crate::ParsedStatement<'_>,
         standard: bool,
     ) -> error::Result<query::FunctionBody> {
         let access = session.read_access()?;
         let resolver = access.resolver()?;
-        let parsed = parse(source, session.compile_settings())?;
         let crate::Statement::Select { query, explain: None } = parsed.classify()? else {
             return Err(sql_error::unsupported());
         };

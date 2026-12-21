@@ -31,11 +31,22 @@ struct Parameters {
     named: bool,
 }
 
-impl Parsed {
-    /// Restrict an inline SQL function to one projection. Positional
-    /// parameters and named arguments then share the same binding scope.
-    pub fn sql_function_body(&mut self, names: &[String]) -> Option<&Node> {
-        fn rewrite(node: &mut Node, names: &[String]) -> Option<()> {
+impl Node {
+    pub fn sql_function_body(&self) -> Option<&Node> {
+        let query = self.as_query()?;
+        if !query.has_only_projection_source_filter() || !query.sources().is_empty() || query.filter().is_some() {
+            return None;
+        }
+        let [item] = crate::query::query_projection(self) else { return None };
+        Some(crate::query::projection_expression(item))
+    }
+
+    /// The general query binder still needs the original $n references if
+    /// the scalar expression cannot be used.
+    pub fn with_sql_function_parameters(&self, names: &[String]) -> Option<Node> {
+        let mut expr = self.copy_subtree();
+        let mut pending = vec![&mut expr];
+        while let Some(node) = pending.pop() {
             if node.kind == Kind::Parameter {
                 if !node.as_text().starts_with(b"$") { return None; }
                 let name = crate::node::Name {
@@ -44,21 +55,14 @@ impl Parsed {
                 };
                 *node = Node::column(vec![name], false, node.start, node.end).ok()?;
             } else {
-                for child in &mut node.children {
-                    rewrite(child, names)?;
-                }
+                pending.extend(node.children.iter_mut().rev());
             }
-            Some(())
         }
-        let query = self.root.as_query()?;
-        if !query.has_only_projection_source_filter() || !query.sources().is_empty() || query.filter().is_some() {
-            return None;
-        }
-        rewrite(&mut self.root, names)?;
-        let [item] = crate::query::query_projection(&self.root) else { return None };
-        Some(crate::query::projection_expression(item))
+        Some(expr)
     }
+}
 
+impl Parsed {
     /// Turn references to local variables into bind slots. Values never
     /// become SQL source, even when a variable contains a quoted command.
     pub fn bind_locals(&mut self, names: &[String]) -> Vec<usize> {

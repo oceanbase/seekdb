@@ -173,6 +173,11 @@ impl ParsedStatement<'_> {
         }
     }
 
+    pub(crate) fn sql_function_body(&self) -> Option<(&Node, usize)> {
+        let ParsedSyntax::Sql(parsed) = &self.syntax else { return None };
+        Some((parsed.root().sql_function_body()?, parsed.parameters()))
+    }
+
     pub(crate) fn bind_locals(&mut self, names: &[String]) -> error::Result<Vec<usize>> {
         let ParsedSyntax::Sql(parsed) = &mut self.syntax else { return Err(sql_error::unsupported()) };
         if parsed.parameters() != 0 { return Err(sql_error::unsupported()); }

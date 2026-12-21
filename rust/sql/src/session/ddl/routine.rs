@@ -316,7 +316,8 @@ impl Session {
             name: name.table, names: &names, types: &args, result: result.oid(), outputs: &outputs,
         };
         let value = if !plpgsql && (body.returns_set || outputs.len() > 1) {
-            query.definition(self, body.source, body.standard)?
+            let parsed = crate::session::parse(body.source, self.compile_settings())?;
+            query.definition(self, &parsed, body.standard)?
         } else if block {
             query::FunctionBody::Block { result: result.oid(), outputs }
         } else if plpgsql && scalar.is_none() {
@@ -363,32 +364,36 @@ impl Session {
                 sql: None,
             }))
         } else {
-            let mut parsed = parser::parse(
+            let parsed = crate::session::parse(
                 scalar.as_deref().unwrap_or(body.source),
-                crate::statement::postgres_mode(self.compile_settings()),
-                parser::ParseMode::Sql,
-                parser::StackBounds {
-                    low: 0,
-                    high: usize::MAX,
-                },
+                self.compile_settings(),
             )
             .map_err(|_| sql_error::syntax())?;
-            let expr = parsed.sql_function_body(&aliases);
-            if plpgsql || result.builtin().is_none() {
+            let expression_only = plpgsql || result.builtin().is_none();
+            let rewritten;
+            let expr = match parsed.sql_function_body() {
+                Some((expr, _)) if !expression_only && expr.contains_subquery() => None,
+                Some((expr, 0)) => Some(expr),
+                Some((expr, _)) => {
+                    rewritten = expr.with_sql_function_parameters(&aliases);
+                    rewritten.as_ref()
+                }
+                None => None,
+            };
+            if expression_only {
                 let value = self.bind_row_expression(
                     name, resolver, scope, expr.ok_or_else(sql_error::unsupported)?,
                     ddl::ExpressionUse::Assignment(result.clone()),
                 )?;
                 query::FunctionBody::Expression(Box::new(value))
             } else {
-                let inline = match expr {
-                    Some(expr) if !expr.contains_subquery() =>
-                        query.inline(self, resolver, scope, expr, result.clone())?,
-                    _ => None,
+                let expression = match expr {
+                    Some(expr) => query.try_expression(self, resolver, scope, expr, result.clone())?,
+                    None => None,
                 };
-                match inline {
+                match expression {
                     Some(body) => body,
-                    None => query.definition(self, body.source, body.standard)?,
+                    None => query.definition(self, &parsed, body.standard)?,
                 }
             }
         };
