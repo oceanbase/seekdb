@@ -627,6 +627,21 @@ enum Item<'a, T> {
 }
 
 impl<T: RowAccess> RowAccess for Item<'_, T> {
+    // Keep value-specific descriptors (notably anonymous record[] layouts)
+    // when a join materializes its inner input. A byte view loses them.
+    fn into_row_values(self, layout: &RowLayout) -> Result<Vec<ScalarValue>, values::Error> {
+        match self {
+            Self::Scan(row) => row.into_row_values(layout),
+            Self::Saved(source, row) if source.len() == layout.len() && row.len() == layout.len() => {
+                for (value, column) in row.iter().zip(layout.columns()) {
+                    value.validate_type(&column.sql_type)?;
+                }
+                Ok(row.to_vec())
+            }
+            Self::Saved(..) => Err(values::Error::InvalidRow),
+        }
+    }
+
     fn column_count(&self) -> usize {
         match self {
             Self::Scan(row) => row.column_count(),

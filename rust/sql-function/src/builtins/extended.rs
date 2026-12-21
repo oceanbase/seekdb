@@ -369,6 +369,7 @@ pub fn make_interval(
 
 fn array_push(
     result: &sql_types::SqlType,
+    item_type: &sql_types::SqlType,
     prepend: bool,
     left: &ScalarValue,
     right: &ScalarValue,
@@ -396,7 +397,16 @@ fn array_push(
     } else {
         array.elements.push(value);
     }
-    Ok(text(Array::vector(array.lower(), array.elements).to_string()))
+    let output = Array::vector(array.lower(), array.elements).to_string();
+    if result.oid() == Oid::RECORD_ARRAY && item_type.record_fields().is_some() {
+        if let Some(types) = input.record_array_types() {
+            let mut layouts = types.to_vec();
+            if prepend { layouts.insert(0, item_type.clone()); }
+            else { layouts.push(item_type.clone()); }
+            return Ok(ScalarValue::record_array(output.into_bytes().into(), layouts));
+        }
+    }
+    Ok(text(output))
 }
 
 pub(crate) fn md5(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
@@ -700,6 +710,7 @@ pub(crate) fn timezone_utc(call: &FunctionCall<'_>) -> Result<ScalarValue, Error
 pub(crate) fn array_append(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     array_push(
         call.return_type(),
+        call.argument_type(1)?,
         false,
         call.value(0)?,
         call.value(1)?,
@@ -709,6 +720,7 @@ pub(crate) fn array_append(call: &FunctionCall<'_>) -> Result<ScalarValue, Error
 pub(crate) fn array_prepend(call: &FunctionCall<'_>) -> Result<ScalarValue, Error> {
     array_push(
         call.return_type(),
+        call.argument_type(0)?,
         true,
         call.value(0)?,
         call.value(1)?,
