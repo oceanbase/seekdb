@@ -1,0 +1,266 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! If COALESCE(l, r) is constrained to a single non-null value and
+//! l = r is the only FULL JOIN condition, both inputs can be restricted
+//! independently. This relies on each key becoming NULL when its entire
+//! input is absent. In particular COALESCE inside a key is unsafe unless
+//! it represents an already merged column.
+use super::{access, Input, LogicalPlan, Lowering, PlanCatalog};
+use executor::plan::{
+    Inner, InnerReuse, JoinCondition, JoinMethod, JoinOutput, PhysicalNode as Node, PhysicalPlan,
+};
+use query::{ColumnRef, Comparison, Expr, Function, JoinKind, Predicate};
+use sql_types::RowLayout;
+
+pub(super) struct Step {
+    left: Option<Predicate>,
+    right: Predicate,
+    full: bool,
+}
+
+fn strict(e: &Expr) -> bool {
+    match e {
+        Expr::Column(_) => true,
+        Expr::Call {
+            function, operands, ..
+        } => match function {
+            Function::Procedure(p)
+                if p.null_behavior == sql_types::postgres::routines::NullBehavior::Strict =>
+            {
+                operands.iter().any(strict)
+            }
+            Function::ArraySubscript(_)
+            | Function::ArrayElement
+            | Function::Cast
+            | Function::Field(_) => operands.first().is_some_and(strict),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn same(a: &Expr, b: &Expr) -> bool {
+    fn clear(e: &mut Expr) {
+        match e {
+            Expr::Column(ColumnRef::Column(v)) => v.column_type.nullable = false,
+            Expr::Call { nullable, .. } | Expr::Coalesce { nullable, .. } => *nullable = false,
+            _ => {}
+        }
+        e.for_each_child_mut(clear);
+    }
+    if a == b {
+        return true;
+    }
+    let (mut a, mut b) = (a.clone(), b.clone());
+    clear(&mut a);
+    clear(&mut b);
+    a == b
+}
+
+fn local(e: &Expr, range: usize, right: bool) -> bool {
+    match e {
+        Expr::Column(ColumnRef::Column(v)) => {
+            if right {
+                v.relation.0 == range
+            } else {
+                v.relation.0 < range
+            }
+        }
+        Expr::Column(_)
+        | Expr::Subquery { .. }
+        | Expr::Call {
+            function: Function::WholeRow(..),
+            ..
+        } => false,
+        _ => !e.any_child(|c| !local(c, range, right)),
+    }
+}
+
+fn leaf(n: &LogicalPlan<'_>) -> bool {
+    matches!(
+        n,
+        LogicalPlan::Scan { lock: None, .. }
+            | LogicalPlan::Inline { lateral: false, .. }
+            | LogicalPlan::Values { .. }
+    )
+}
+
+pub(super) fn request(node: &LogicalPlan<'_>, filters: &[Predicate]) -> Option<Vec<Option<Step>>> {
+    let [filter @ Predicate::Compare {
+        left: expr,
+        right: value,
+        operator,
+        ..
+    }] = filters
+    else {
+        return None;
+    };
+    if access::key_comparison(*operator) != Some(Comparison::Eq)
+        || !matches!(expr, Expr::Coalesce { .. })
+        || !matches!(value, Expr::SignedInteger { .. })
+        || !expr.sql_type()?.is_signed_integer()
+    {
+        return None;
+    }
+    let mut inputs = Vec::new();
+    let mut first = node;
+    while let LogicalPlan::Join {
+        left,
+        right,
+        kind,
+        conditions,
+        on_probes,
+        lock: None,
+    } = first
+    {
+        if !leaf(right) {
+            return None;
+        }
+        inputs.push((*kind, conditions, on_probes.is_empty()));
+        first = left;
+    }
+    if !leaf(first) || inputs.first()?.0 != JoinKind::Full {
+        return None;
+    }
+    let restriction = |key: &Expr| {
+        let mut p = filter.clone();
+        if let Predicate::Compare { left, .. } = &mut p {
+            *left = key.clone();
+        }
+        p
+    };
+    let mut steps = Vec::new();
+    let mut key = expr;
+    let mut done = false;
+    for (i, (kind, conditions, no_probes)) in inputs.iter().enumerate() {
+        if done {
+            steps.push(None);
+            continue;
+        }
+        let range = inputs.len() - i;
+        let [p @ Predicate::Compare {
+            left: a,
+            right: b,
+            operator,
+            ..
+        }] = conditions.as_slice()
+        else {
+            return None;
+        };
+        if !no_probes
+            || !p.is_immutable()
+            || p.any_child(Expr::references_outer)
+            || access::key_comparison(*operator) != Some(Comparison::Eq)
+            || a.sql_type()? != expr.sql_type()?
+            || b.sql_type()? != expr.sql_type()?
+        {
+            return None;
+        }
+        let (l, r) = if local(a, range, true) {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        if !local(l, range, false) || !local(r, range, true) || !strict(r) {
+            return None;
+        }
+        let full = *kind == JoinKind::Full;
+        if full {
+            let Expr::Coalesce { operands, .. } = key else {
+                return None;
+            };
+            let [x, y] = operands.as_ref() else {
+                return None;
+            };
+            if !(same(x, l) && same(y, r) || same(y, l) && same(x, r)) {
+                return None;
+            }
+        } else if *kind != JoinKind::Inner || !same(key, l) && !same(key, r) {
+            return None;
+        }
+        let descend = matches!(inputs.get(i + 1), Some((JoinKind::Inner, ..)))
+            || matches!(l, Expr::Coalesce { .. })
+                && matches!(inputs.get(i + 1), Some((JoinKind::Full, ..)));
+        if !strict(l)
+            && !(descend
+                && matches!(l, Expr::Coalesce { .. })
+                && matches!(inputs.get(i + 1), Some((JoinKind::Full, ..))))
+        {
+            return None;
+        }
+        steps.push(Some(Step {
+            left: (!descend).then(|| restriction(l)),
+            right: restriction(r),
+            full,
+        }));
+        key = l;
+        done = !descend;
+    }
+    done.then_some(steps)
+}
+
+impl Step {
+    pub(super) fn build<C: PlanCatalog>(
+        self,
+        mut outer: Node<C::Table, C::Index>,
+        slots: &[Vec<u64>],
+        inner: Input<C::Table, C::Index>,
+    ) -> Result<(Node<C::Table, C::Index>, Vec<u64>, super::ColumnOrigin), C::Error> {
+        let mut columns = Vec::new();
+        inner.append_columns(&mut columns)?;
+        if let Some(p) = self.left {
+            let mut lower = Lowering::join(slots.iter().map(Vec::as_slice).collect());
+            outer = Node::Filter {
+                input: Box::new(outer),
+                predicates: vec![lower.predicate(&p)?],
+            };
+        }
+        let mut layout = vec![&[][..]; slots.len()];
+        layout.push(&inner.slots);
+        let mut lower = Lowering::join(layout);
+        let right = Node::Filter {
+            input: Box::new(super::outer_node(inner.source)),
+            predicates: vec![lower.predicate(&self.right)?],
+        };
+        let root = Node::Join {
+            outer: Box::new(outer),
+            inner: Inner::Query(Box::new(PhysicalPlan {
+                root: right,
+                output: RowLayout::new(columns),
+            })),
+            condition: JoinCondition {
+                reuse: InnerReuse::Scan,
+                on_probes: vec![],
+                predicates: vec![],
+                parent_width: 0,
+                lateral: false,
+                output: if self.full {
+                    JoinOutput::PreserveLeft {
+                        null_width: inner.slots.len(),
+                    }
+                } else {
+                    JoinOutput::Matches
+                },
+                left_nulls: self.full.then(|| slots.iter().map(Vec::len).sum()),
+            },
+            method: if self.full {
+                JoinMethod::ConstantFull { matches: true }
+            } else {
+                JoinMethod::NestedLoop { probe: None }
+            },
+        };
+        Ok((root, inner.slots, inner.origin))
+    }
+}

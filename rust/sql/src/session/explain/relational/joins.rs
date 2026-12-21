@@ -40,6 +40,7 @@ pub(super) mod lookup_order;
 pub(super) mod post_filter;
 pub(super) mod array;
 pub(super) mod full_values;
+pub(super) mod full_constant;
 pub(in crate::session::explain) mod singleton;
 pub(super) mod grouped;
 pub(super) mod parameterized;

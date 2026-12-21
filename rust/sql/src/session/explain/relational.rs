@@ -253,6 +253,7 @@ pub(super) enum Terms {
     GroupedProduct(joins::grouped::Labels),
     ArrayJoin(joins::array::Labels),
     FullValues(joins::full_values::Labels),
+    FullConstant(joins::full_constant::Labels),
     PostFilter(joins::post_filter::Labels),
     LookupOrder(joins::lookup_order::Labels),
     Movable(joins::movable::Labels),
@@ -330,6 +331,9 @@ impl Terms {
         if !verbose {
             if let Some(labels) = joins::full_values::Labels::capture(resolver, q) {
                 return Some(Self::FullValues(labels));
+            }
+            if let Some(labels) = joins::full_constant::Labels::capture(resolver, q) {
+                return Some(Self::FullConstant(labels));
             }
             if let Some(labels) = joins::array::Labels::capture(resolver, q) {
                 return Some(Self::ArrayJoin(labels));
@@ -855,6 +859,7 @@ impl Terms {
             Self::GroupedProduct(labels) => return labels.render(access, node),
             Self::ArrayJoin(labels) => return labels.render(node),
             Self::FullValues(labels) => return labels.render(node),
+            Self::FullConstant(labels) => return labels.render(access, node),
             Self::PostFilter(labels) => return labels.render(access, node),
             Self::LookupOrder(labels) => return labels.render(access, node),
             Self::Movable(labels) => return labels.render(access, node),

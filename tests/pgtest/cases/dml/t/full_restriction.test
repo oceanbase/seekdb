@@ -1,0 +1,49 @@
+--disable_query_log
+create temp table src(k int);
+create temp table matches(m int);
+create temp table extra(n int);
+insert into src values(5),(5),(6),(null);
+insert into matches values(5),(5),(7),(null);
+insert into extra values (5),(5),(6),(7),(null);
+explain (costs off) select * from (src a left join matches b on a.k=b.m)
+ full join extra c on c.n=b.m where coalesce(c.n,b.m)=6;
+select * from (src a left join matches b on a.k=b.m)
+ full join extra c on c.n=b.m where coalesce(c.n,b.m)=6;
+select * from (src a join matches b on a.k=b.m)
+ full join extra c on c.n=a.k where coalesce(c.n,a.k)=5;
+select * from src a full join extra c on a.k=c.n where coalesce(c.n,a.k)=7;
+select * from src a full join extra c on a.k=c.n where coalesce(c.n,a.k)=9;
+truncate extra;
+select * from src a full join extra c on a.k=c.n where coalesce(c.n,a.k)=5;
+-- nested merged columns and precomputed expressions remain null-preserving
+explain (costs off)
+select * from (select coalesce(k, 0) as k from src) a
+  full join src b using (k)
+  full join src c using (k)
+  where k = 0;
+
+select * from (select coalesce(k, 0) as k from src) a
+  full join src b using (k)
+  full join src c using (k)
+  where k = 0;
+
+-- strict expressions of precomputed values remain null-preserving
+explain (costs off)
+select * from (select coalesce(x, 0) as x from (values (null::int), (1)) v(x)) a
+  full join (values (1), (2)) b(x) on a.x + 0 = b.x
+  where coalesce(a.x + 0, b.x) = 0
+  order by a.x, b.x;
+
+select * from (select coalesce(x, 0) as x from (values (null::int), (1)) v(x)) a
+  full join (values (1), (2)) b(x) on a.x + 0 = b.x
+  where coalesce(a.x + 0, b.x) = 0
+  order by a.x, b.x;
+
+explain (costs off)
+select * from (select coalesce(x, '{0}') as x from (values (null::int[]), ('{1}')) v(x)) a
+  full join (values (1), (2)) b(x) on a.x[1] = b.x
+  where coalesce(a.x[1], b.x) = 0;
+
+select * from (select coalesce(x, '{0}') as x from (values (null::int[]), ('{1}')) v(x)) a
+  full join (values (1), (2)) b(x) on a.x[1] = b.x
+  where coalesce(a.x[1], b.x) = 0;

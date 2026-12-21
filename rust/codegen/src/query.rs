@@ -30,6 +30,7 @@ mod window;
 mod record_join;
 mod coalesced;
 mod full_keys;
+mod full_constant;
 mod window_join;
 mod extrema;
 mod exists;
@@ -503,6 +504,10 @@ fn join_tree<C: PlanCatalog>(
         && catalog.index_scans_enabled() {
         parameterized::request(&node, first_row)
     } else { None };
+    let mut fixed_keys = if base == 0 && parents.is_empty() && catalog.join_methods().merge {
+        full_constant::request(&node, filters)
+    } else { None };
+    if fixed_keys.is_some() { filters.clear(); }
     let mut inputs = Vec::new();
     while let LogicalPlan::Join { left, right, kind, conditions, on_probes, lock } = node {
         // A lock must be lifted above the completed join before lowering its inputs.
@@ -519,7 +524,7 @@ fn join_tree<C: PlanCatalog>(
         && catalog.join_methods().merge && matches!(inputs.first(),
             Some((LogicalPlan::Inline { lateral: true, input, .. }, query::JoinKind::Inner, _, _))
             if reduce::is_append(input));
-    let prefer_merge = if (ordered_extension || lateral_append) && inputs.len() > 1 {
+    let prefer_merge = if (ordered_extension || lateral_append || fixed_keys.is_some()) && inputs.len() > 1 {
         match (&node, inputs.last()) {
             (LogicalPlan::Scan { table: a, .. }, Some((LogicalPlan::Scan { table: b, relation, .. },
                 query::JoinKind::Left | query::JoinKind::Inner, on, _))) if on.len() == 1 => {
@@ -795,6 +800,13 @@ fn join_tree<C: PlanCatalog>(
             if preserve_left {
                 for column in &mut output_columns[start..] { column.nullable = true; }
             }
+        }
+        if let Some(step) = fixed_keys.as_mut().and_then(Vec::pop).flatten() {
+            let (joined, fields, origin) = step.build::<C>(root, &slots, inner)?;
+            root = joined;
+            slots.push(fields);
+            origins.push(origin);
+            continue;
         }
         if let Some(request) = &request {
             if request.bind(&mut root, &inner, catalog)? {

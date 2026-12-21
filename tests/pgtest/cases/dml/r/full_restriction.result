@@ -1,0 +1,64 @@
+QUERY PLAN
+Merge Full Join
+  ->  Merge Left Join
+        Merge Cond: (a.k = b.m)
+        Filter: (b.m = 6)
+        ->  Sort
+              Sort Key: a.k
+              ->  Seq Scan on src a
+        ->  Sort
+              Sort Key: b.m
+              ->  Seq Scan on matches b
+  ->  Materialize
+        ->  Seq Scan on extra c
+              Filter: (n = 6)
+k	m	n
+NULL	NULL	6
+k	m	n
+5	5	5
+5	5	5
+5	5	5
+5	5	5
+5	5	5
+5	5	5
+5	5	5
+5	5	5
+k	n
+NULL	7
+k	n
+k	n
+5	NULL
+5	NULL
+QUERY PLAN
+Merge Full Join
+  ->  Merge Full Join
+        ->  Seq Scan on src
+              Filter: (COALESCE(k, 0) = 0)
+        ->  Materialize
+              ->  Seq Scan on src b
+                    Filter: (k = 0)
+  ->  Materialize
+        ->  Seq Scan on src c
+              Filter: (k = 0)
+k
+0
+QUERY PLAN
+Sort
+  Sort Key: (COALESCE("*VALUES*".column1, 0)), "*VALUES*_1".column1
+  ->  Merge Full Join
+        ->  Values Scan on "*VALUES*"
+              Filter: ((COALESCE(column1, 0) + 0) = 0)
+        ->  Materialize
+              ->  Values Scan on "*VALUES*_1"
+                    Filter: (column1 = 0)
+x	x
+0	NULL
+QUERY PLAN
+Merge Full Join
+  ->  Values Scan on "*VALUES*"
+        Filter: ((COALESCE(column1, '{0}'::integer[]))[1] = 0)
+  ->  Materialize
+        ->  Values Scan on "*VALUES*_1"
+              Filter: (column1 = 0)
+x	x
+{0}	NULL
