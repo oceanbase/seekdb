@@ -43,7 +43,9 @@ pub(super) fn request(agg: &Aggregate, groups: &[&Expr]) -> Option<Vec<SortKey>>
     {
         return None;
     }
-    if agg.distinct && procedure::signature(oid).is_some() && !matches!(oid, procedure::STRING_AGG | procedure::STRING_AGG_BYTEA) {
+    if agg.distinct && procedure::signature(oid).is_some()
+        && !matches!(oid, procedure::STRING_AGG | procedure::STRING_AGG_BYTEA)
+        && !shared_distinct(agg) {
         return None;
     }
     if !agg.distinct && agg.order.is_empty() {
@@ -90,6 +92,22 @@ pub(super) fn request(agg: &Aggregate, groups: &[&Expr]) -> Option<Vec<SortKey>>
     Some(keys)
 }
 
+fn shared_distinct(agg: &Aggregate) -> bool {
+    agg.distinct
+        && agg.filter.is_none()
+        && agg.order.is_empty()
+        && matches!(agg.arguments.as_slice(), [Expr::Column(_)])
+        && agg.function.is_some_and(|p| {
+            matches!(
+                p.oid,
+                procedure::COUNT_ANY
+                    | procedure::SUM_INT2
+                    | procedure::SUM_INT4
+                    | procedure::SUM_INT8
+            )
+        })
+}
+
 pub(super) fn choose(targets: &[&Expr], groups: &[&Expr]) -> Vec<SortKey> {
     let mut orders = Vec::new();
     for target in targets {
@@ -98,7 +116,7 @@ pub(super) fn choose(targets: &[&Expr], groups: &[&Expr]) -> Vec<SortKey> {
         };
         if let Some(order) = request(agg, groups) {
             if !order.is_empty() {
-                orders.push(order);
+                orders.push((order,shared_distinct(agg)));
             }
         }
     }
@@ -106,11 +124,13 @@ pub(super) fn choose(targets: &[&Expr], groups: &[&Expr]) -> Vec<SortKey> {
     // consumer when two incompatible orders serve the same number of calls.
     let mut best = None;
     let mut score = 0;
-    for candidate in &orders {
+    for (candidate,shared) in &orders {
         let count = orders
             .iter()
-            .filter(|order| candidate.starts_with(order))
+            .filter(|(order,_)| candidate.starts_with(order))
             .count();
+        // A lone builtin retains its streaming count or local sorter.
+        if *shared && count < 2 {continue}
         if count > score {
             best = Some(candidate);
             score = count;

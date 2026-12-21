@@ -331,7 +331,18 @@ impl<T, I> CompiledQuery<T, I> {
     }
 
     pub(crate) fn sequential_scan(&self) -> Option<&T> {
+        Self::plain_scan(&self.plan.root)
+    }
+
+    pub(crate) fn locked_sequential_scan(&self) -> Option<&T> {
         let mut node = &self.plan.root;
+        while let PhysicalNode::Projection { input, .. } = node { node = input; }
+        let PhysicalNode::LockRows { input, marks, .. } = node else { return None };
+        if marks.len() != 1 { return None; }
+        Self::plain_scan(input)
+    }
+
+    fn plain_scan(mut node: &PhysicalNode<T, I>) -> Option<&T> {
         while matches!(node, PhysicalNode::Projection { .. } | PhysicalNode::Filter { .. }) {
             node = node.unary_input()?;
         }

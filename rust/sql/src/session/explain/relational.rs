@@ -229,6 +229,7 @@ pub(super) enum Terms {
     },
     ValuesAggregate,
     PlainAggregate {
+        qualify_keys: bool,
         source: Range,
         detail: Option<(Vec<String>, Vec<String>)>,
         filters: Vec<String>,
@@ -860,7 +861,7 @@ impl Terms {
                     let attributes = resolver.plan_attributes(entry.named_table()?.id).ok()?;
                     Some((targets, attributes))
                 } else { None };
-                Some(Self::PlainAggregate { source, filters, detail, extrema: extrema::Labels::capture(resolver,q) })
+                Some(Self::PlainAggregate { qualify_keys:false, source, filters, detail, extrema: extrema::Labels::capture(resolver,q) })
             }
             [l] if q.grouping.is_some() && verbose && q.filter.is_empty() => {
                 let g = q.grouping.as_ref()?;
@@ -1303,7 +1304,7 @@ impl Terms {
                 lines.push("Aggregate".into());
                 lines.push(r#"  ->  Values Scan on "*VALUES*""#.into());
             }
-            Self::PlainAggregate { source, filters, detail, extrema } => {
+            Self::PlainAggregate { qualify_keys, source, filters, detail, extrema } => {
                 if let Some(labels) = extrema {
                     if let Some(plan) = labels.render(access, &source, node, &filters) {return Some(plan);}
                 }
@@ -1327,6 +1328,8 @@ impl Terms {
                     let mut sort_names = labels;
                     if let Some(output) = &scan_output {
                         lines.push(format!("        Output: {output}"));
+                    }
+                    if qualify_keys || scan_output.is_some() {
                         for name in &mut sort_names {
                             *name = format!("{}.{}", quote(source.alias.clone()), name);
                         }

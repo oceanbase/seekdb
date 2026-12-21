@@ -131,6 +131,9 @@ pub(super) fn describe(
         }
         pruned = relational::Pruned::capture(resolver, expanded);
         relational = relational::Terms::capture(resolver, expanded, verbose);
+        if let Some(relational::Terms::PlainAggregate { qualify_keys, .. }) = &mut relational {
+            *qualify_keys = joined;
+        }
         if verbose && relational.is_none() {
             output = describe_output(resolver, expanded, false)?;
         }
@@ -330,7 +333,7 @@ pub(super) fn describe(
             }
             if let Some(term) = residual { lines.push(format!("{indent}Filter: {term}")); }
         }
-    } else if let Some(scan) = plan.sequential_scan().filter(|s| access.binding(s).is_ok()) {
+    } else if let Some(scan) = plan.sequential_scan().or_else(|| plan.locked_sequential_scan()).filter(|s| access.binding(s).is_ok()) {
         let root = access.resolve(scan)?;
         let range = alias.as_deref().unwrap_or(&root.name);
         let binding = access.binding(scan)?;
@@ -379,6 +382,12 @@ pub(super) fn describe(
                 let indent = if append { "        " } else { "  " };
                 lines.push(format!("{indent}Filter: {condition}"));
             }
+        }
+        if plan.locked_sequential_scan().is_some() {
+            for (i,line) in lines.iter_mut().enumerate() {
+                line.insert_str(0, if i==0 { "  ->  " } else { "      " });
+            }
+            lines.insert(0,"LockRows".to_owned());
         }
     } else if let Some(rendered) = relational.and_then(|terms| terms.render(access, plan.root()))
         .or_else(|| loops.and_then(|labels| labels.render(access, plan.root())))

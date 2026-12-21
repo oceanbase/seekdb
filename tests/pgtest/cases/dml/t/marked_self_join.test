@@ -1,0 +1,19 @@
+--disable_query_log
+begin;
+create temp table bucket(id int primary key, x int, y int);
+insert into bucket select i, i%2, (i*3)%7 from generate_series(1,25) i;
+analyze bucket;
+explain (costs off)
+select count(distinct a.x),count(distinct a.y),sum(distinct b.y) from bucket a join bucket b on a.id=b.id;
+select count(distinct a.x),count(distinct a.y),sum(distinct b.y) from bucket a join bucket b on a.id=b.id;
+set enable_presorted_aggregate=off;
+select count(distinct a.x),count(distinct a.y),sum(distinct b.y) from bucket a join bucket b on a.id=b.id;
+reset enable_presorted_aggregate;
+create temp table keyed(id int unique, v int);
+insert into keyed values(1,4),(2,5),(null,6);
+analyze keyed;
+explain (costs off)
+select a.id from keyed a,keyed b where a.id=b.id for update;
+select a.id from keyed a,keyed b where a.id=b.id for update;
+select a.id from keyed a,keyed b where a.id=b.id for update of a;
+rollback;

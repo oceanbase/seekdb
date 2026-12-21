@@ -33,7 +33,18 @@ fn base<'a, 's>(e: &'a RangeTableEntry<'s>) -> Option<&'a RelationRef<'s>> {
 }
 
 fn simple(q: &Query<'_>) -> bool {
-    !q.locks_rows()
+    // Only identical row marks can be represented by one surviving
+    // scan. Keep partial lock lists and locks in nested scopes intact.
+    let common_lock = q.lock.is_some()
+        && q.relations.len() > 1
+        && q.relations.iter().all(|e| base(e).is_some())
+        && q.subqueries.is_empty()
+        && (0..q.relations.len()).all(|i| q.lock_targets.contains(&RelationIndex(i)))
+        && q.sources
+            .nodes
+            .iter()
+            .all(|(_, s)| !matches!(s,Source::Join{kind,..} if *kind!=JoinKind::Inner));
+    (!q.locks_rows() || common_lock)
         && q.grouping.as_ref().is_none_or(|g| {
             g.sets.is_empty()
                 && !g.rollup
@@ -443,6 +454,9 @@ pub(super) fn merge<'s>(
     }
     for p in &mut q.having {
         p.for_each_child_mut(collapse)
+    }
+    if q.lock.is_some() {
+        q.lock_targets = vec![RelationIndex(0)];
     }
     q.filter = filters;
     q.sources.nodes = vec![(SourceId(0), Source::Table(RelationIndex(0)))];
