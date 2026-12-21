@@ -1,0 +1,36 @@
+QUERY PLAN
+Aggregate
+  ->  Nested Loop
+        ->  Seq Scan on args a
+        ->  HashSetOp Except All
+              ->  Index Scan using src_key on src l
+                    Index Cond: (k = a.k)
+              ->  Index Scan using src_key on src r
+                    Index Cond: (k = a.other_key)
+count
+6
+id	k	word
+1	8	key8
+3	9	key9
+QUERY PLAN
+Aggregate
+  ->  Nested Loop
+        ->  Seq Scan on args a
+        ->  SetOp Except
+              ->  Sort
+                    Sort Key: l.k, l.word
+                    ->  Index Scan using src_key on src l
+                          Index Cond: (k = a.k)
+              ->  Sort
+                    Sort Key: r.k, r.word
+                    ->  Index Scan using src_key on src r
+                          Index Cond: (k = a.other_key)
+count
+2
+id	k	word
+1	8	key8
+1	8	key8
+1	8	key8
+3	9	key9
+3	9	key9
+3	9	key9

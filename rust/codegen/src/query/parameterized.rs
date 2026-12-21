@@ -261,3 +261,94 @@ pub(super) fn reverse<T, I>(
         },
     }
 }
+
+/// A correlated arm can seek its own index before BindOuter prefixes
+/// the row. Keep the original restriction to recheck every candidate.
+pub(super) fn lateral_key<C: PlanCatalog>(
+    catalog: &C,
+    node: &LogicalPlan<'_>,
+    filters: &[Predicate],
+) -> Result<Option<u64>, C::Error> {
+    let LogicalPlan::Scan {
+        table, lock: None, ..
+    } = node
+    else {
+        return Ok(None);
+    };
+    if !catalog.index_scans_enabled() || table.sampling.is_some() || table.index_hints.is_some() {
+        return Ok(None);
+    }
+    let [Predicate::Compare {
+        left,
+        right,
+        operator,
+        ..
+    }] = filters
+    else {
+        return Ok(None);
+    };
+    if crate::access::key_comparison(*operator) != Some(query::Comparison::Eq) {
+        return Ok(None);
+    }
+    let (column, parameter) = match (left, right) {
+        (Expr::Column(ColumnRef::Column(v)), expr @ Expr::OuterColumn { levels: 1, .. })
+        | (expr @ Expr::OuterColumn { levels: 1, .. }, Expr::Column(ColumnRef::Column(v))) => {
+            (v, expr)
+        }
+        _ => return Ok(None),
+    };
+    let ty = &column.column_type.sql_type;
+    if !ty.is_signed_integer() || parameter.sql_type().is_none_or(|p| p.oid() != ty.oid()) {
+        return Ok(None);
+    }
+    let Some(id) = column.catalog_id() else {
+        return Ok(None);
+    };
+    let (Some(rows), Some(groups)) = (
+        catalog.estimated_rows(table)?,
+        catalog.estimated_groups(table, id.0)?,
+    ) else {
+        return Ok(None);
+    };
+    // Account for index descent and a random heap fetch per expected hit.
+    let pages = (rows * (28. + catalog.estimated_payload(table)? as f32) / 8192.).ceil();
+    Ok((4. * (1. + rows / groups.max(1.)) < pages + rows * 0.01).then_some(id.0))
+}
+
+pub(super) fn bind_lateral<C: PlanCatalog>(
+    catalog: &C,
+    id: u64,
+    root: &mut Node<C::Table, C::Index>,
+    parents: &[&[Vec<u64>]],
+    slots: &[Vec<u64>],
+    filters: &[Predicate],
+) -> Result<(), C::Error> {
+    let Node::Scan { table, access } = root else {
+        return Ok(());
+    };
+    let width = parents
+        .iter()
+        .flat_map(|scope| scope.iter())
+        .map(Vec::len)
+        .sum();
+    let Some((slot, _)) =
+        super::Lowering::correlated(parents, slots).integer_correlation(filters, width)
+    else {
+        return Ok(());
+    };
+    let Some(path) = catalog
+        .covering_index(table, &[id], &[id])?
+        .filter(|p| p.positions == [0])
+    else {
+        return Ok(());
+    };
+    *access = ScanAccess::Secondary {
+        index: path.storage,
+        key: IndexSearch::Outer {
+            slot,
+            position: 0,
+            covered: false,
+        },
+    };
+    Ok(())
+}

@@ -57,31 +57,40 @@ impl Labels {
             });
         }
         if let [outer, RangeTableEntry::Derived { query: child, lateral: true, .. }] = query.relations.as_slice() {
-            let query::Source::Join { kind: query::JoinKind::Left, conditions, .. } = query.sources.single_root()? else {
+            let query::Source::Join { kind: query::JoinKind::Left | query::JoinKind::Inner, conditions, .. } = query.sources.single_root()? else {
                 return None;
             };
-            if verbose || !query.filter.is_empty() || !conditions.iter().all(|p|
+            if verbose || !conditions.iter().all(|p|
                 matches!(p, query::Predicate::Truth(query::Expr::Boolean(true))))
             {
                 return None;
             }
             let set = child.set.as_ref()?;
-            if set.operator != sql_types::query::SetOperator::UnionAll { return None; }
+            if !matches!(set.operator, sql_types::query::SetOperator::UnionAll
+                | sql_types::query::SetOperator::Except | sql_types::query::SetOperator::ExceptAll
+                | sql_types::query::SetOperator::Intersect | sql_types::query::SetOperator::IntersectAll)
+            { return None; }
+            let filters = query.filter.iter().map(|p| super::predicate_label(resolver, query, p, false))
+                .collect::<Option<_>>()?;
             let query::SetInput::Compound(branches) = &set.input else { return None };
             let mut inputs = Vec::new();
             for branch in branches {
                 let q = &branch.query;
-                if branch.execution != query::SetBranchExecution::Read || !q.filter.is_empty() { return None; }
+                if branch.execution != query::SetBranchExecution::Read { return None; }
+                let filters = q.filter.iter().map(|p| resolver.plan_term(Some(query), q,
+                    &query::Expr::Predicate(Box::new(p.clone())), false).ok()).collect::<Option<_>>()?;
+                let targets = q.projection.iter().map(|item|
+                    resolver.plan_term(Some(query), q, &item.expression, true).ok()).collect::<Option<_>>()?;
                 let source = match q.relations.as_slice() {
                     [entry] => Source::Table(Range::new(entry)?, Vec::new()),
                     [] if q.set.is_none() => Source::Result,
                     _ => return None,
                 };
-                inputs.push(Self { verbose, source, filters: Vec::new(), targets: Vec::new() });
+                inputs.push(Self { verbose, source, filters, targets });
             }
             let child = Self { verbose, source: Source::Set(inputs), targets: Vec::new(), filters: Vec::new() };
             return Some(Self {
-                verbose, targets: Vec::new(), filters: Vec::new(),
+                verbose, targets: Vec::new(), filters,
                 source: Source::Lateral(Range::new(outer)?, Box::new(child)),
             });
         }
@@ -571,7 +580,7 @@ impl Labels {
         };
         match node {
             Node::Join { outer, inner: plan::Inner::Query(inner), condition, method: plan::JoinMethod::NestedLoop { .. } }
-                if condition.lateral && condition.output == plan::JoinOutput::Matches =>
+                if condition.lateral && condition.output == plan::JoinOutput::Matches && matches!(self.source, Source::Probe(..)) =>
             {
                 let Source::Probe(range, probes) = &self.source else { return None };
                 let scan = match &**outer {
@@ -606,11 +615,26 @@ impl Labels {
             }
             Node::BindOuter { input } => self.node(access, input, depth, lines),
             Node::Join { outer, inner: plan::Inner::Query(inner), condition, method: plan::JoinMethod::NestedLoop { .. } }
-                if condition.lateral && matches!(condition.output, plan::JoinOutput::PreserveLeft { .. }) =>
+                if condition.lateral =>
             {
                 let Source::Lateral(range, child) = &self.source else { return None };
-                lines.push(format!("{prefix}Nested Loop Left Join"));
-                lines.push(format!("{pad}  ->  {}", range.path(access, outer, self.verbose)?));
+                let join = match condition.output {
+                    plan::JoinOutput::PreserveLeft { .. } => "Nested Loop Left Join",
+                    plan::JoinOutput::Matches => "Nested Loop",
+                    _ => return None,
+                };
+                let scan = match &**outer {
+                    Node::Filter { input, predicates } if predicates.len() == self.filters.len() => &**input,
+                    scan if self.filters.is_empty() => scan,
+                    _ => return None,
+                };
+                lines.push(format!("{prefix}{join}"));
+                lines.push(format!("{pad}  ->  {}", range.path(access, scan, self.verbose)?));
+                if !self.filters.is_empty() {
+                    let label = self.filters.join(" AND ");
+                    let label = if self.filters.len() > 1 { format!("({label})") } else { label };
+                    lines.push(format!("{pad}        Filter: {label}"));
+                }
                 child.node(access, &inner.root, depth + 1, lines)
             }
             Node::Values { rows } if rows.is_empty() => {
@@ -801,14 +825,18 @@ impl Labels {
                 if count != self.filters.len() {
                     return None;
                 }
-                let indexed = count == 1 && matches!(scan,
+                let scan = if let Node::BindOuter { input } = scan { &**input } else { scan };
+                let correlated = matches!(scan, Node::Scan {
+                    access: plan::ScanAccess::Secondary { key: plan::IndexSearch::Outer { .. }, .. }, ..
+                });
+                let indexed = count == 1 && (correlated || matches!(scan,
                     Node::Scan {
                         access: plan::ScanAccess::Secondary {
                             key: plan::IndexSearch::Tuple(key), ..
                         }, ..
                     } if key.bound.len() == 1 && key.comparison == query::Comparison::Eq
                         && matches!(key.heap, None | Some(plan::HeapFetch::Condition(0)))
-                );
+                ));
                 lines.push(format!(
                     "{prefix}{}",
                     range.scan_path(access, scan, self.verbose, indexed)?

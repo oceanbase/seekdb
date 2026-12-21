@@ -1212,7 +1212,11 @@ fn generate_input<'sql, C: PlanCatalog>(
             && catalog.index_scans_enabled() && spec.order.is_empty() && spec.filter.is_empty()
             && spec.group_keys.is_empty() && spec.group_sets.is_empty() && spec.having.is_empty()
             && spec.projection.iter().all(|t| matches!(t.expression, query::Expr::OuterColumn { .. }));
+        let key = parameterized::lateral_key(catalog, &node, &spec.filter)?;
         let (mut source, slots, origins) = join_inputs(node, parents, &mut Vec::new(), catalog, &mut parameters)?;
+        if let Some(id) = key {
+            parameterized::bind_lateral(catalog, id, &mut source, parents, &slots, &spec.filter)?;
+        }
         // A lateral projection of only outer values needs the multiplicity
         // of the inner relation, including NULLs and duplicate keys.
         if count_only {
@@ -1307,11 +1311,17 @@ fn generate_input<'sql, C: PlanCatalog>(
             let existence = if parents.is_empty() {
                 exists::estimate(&outer, &filters, &probes, catalog)?
             } else { None };
+            let key = if parents.is_empty() { None } else {
+                parameterized::lateral_key(catalog, &outer, &filters)?
+            };
             let target = take_lock(&mut outer);
             if !parents.is_empty() && target.is_some() { return Err(Unsupported.into()); }
             let mut scopes = parents.to_vec();
             let (mut root, slots, origins) = join_inputs(outer, &scopes, &mut filters, catalog, &mut parameters)?;
             let unlocked = target.is_none();
+            if let Some(id) = key {
+                parameterized::bind_lateral(catalog, id, &mut root, parents, &slots, &filters)?;
+            }
             bind_lock(&mut spec, target, &origins, &slots)?;
             if !parents.is_empty() {
                 root = PhysicalNode::BindOuter { input: Box::new(root) };
@@ -1622,7 +1632,9 @@ fn generate_input<'sql, C: PlanCatalog>(
             let hashable = !output.is_empty() && (catalog.hash_aggregation_enabled()
                 || output.iter().any(|c| c.sql_type.oid() == sql_types::Oid::XID))
                 && output.iter().all(|c| executor::plan::hashable_group_column(&c.sql_type)
-                    || spec.hash_record && c.sql_type.is_composite());
+                    || spec.hash_record && c.sql_type.is_composite()
+                    || !matches!(operator, SetOperator::Union | SetOperator::UnionAll)
+                        && c.sql_type.builtin() == Some(sql_types::Oid::NAME));
             use query::SetBranchExecution::{Read, Empty, Pruned};
             let live = branches.iter().filter(|(_, state)| *state != Pruned).count();
             if operator == SetOperator::Union && hashable {
