@@ -1302,3 +1302,131 @@ fn repeatable_read_rename_rechecks_a_transient_unique_key() {
     job.join().unwrap().unwrap();
     assert_eq!(query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='transient'").unwrap(), expected);
 }
+
+// Drive the same wait edge as the two-session pgtest schedules. The caller
+// supplies the holder's final statements and checks the resulting identities or dependencies.
+fn concurrent_role_change(
+    setup: &[&str],
+    statement: &'static str,
+    finish: &[&str],
+    check: impl FnOnce(&mut Session, Result<Vec<Vec<ScalarValue>>, error::Error>),
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config, || false, 2);
+    query(&mut holder, "SET lock_timeout='3s'").unwrap();
+    query(&mut waiter, "SET lock_timeout='10s'").unwrap();
+    for sql in setup {
+        query(&mut holder, sql).unwrap();
+    }
+    let job = std::thread::spawn(move || query(&mut waiter, statement));
+    assert!(wait_for_conflict(&instance, &job), "{statement}");
+    for sql in finish {
+        query(&mut holder, sql).unwrap();
+    }
+    check(&mut holder, job.join().unwrap());
+}
+
+#[test]
+fn drop_role_binds_later_names_after_waiting() {
+    concurrent_role_change(
+        &["CREATE ROLE a", "CREATE ROLE b", "CREATE TABLE dep(i int)", "BEGIN",
+          "ALTER TABLE dep OWNER TO a", "ALTER TABLE dep OWNER TO root"],
+        "DROP ROLE a,b",
+        &["ALTER ROLE b RENAME TO retained", "COMMIT"],
+        |session, result| {
+            let diag = crate::into_diagnostic(result.unwrap_err()).unwrap();
+            assert_eq!(diag.state, sql_error::SqlState::UNDEFINED_OBJECT);
+            assert_eq!(query(session, "SELECT count(*) FROM pg_roles WHERE rolname IN ('a','retained')").unwrap(),
+                query(session, "SELECT 2::bigint").unwrap());
+        },
+    );
+}
+
+#[test]
+fn drop_role_refetches_later_tuples_by_selected_oid() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut waiter = Session::new(instance.main.clone(), config.clone(), || false, 2);
+    let mut peer = Session::new(instance.main.clone(), config, || false, 3);
+    for sql in ["CREATE ROLE a", "CREATE ROLE b", "BEGIN", "ALTER ROLE a LOGIN"] {
+        query(&mut holder, sql).unwrap();
+    }
+    let job = std::thread::spawn(move || query(&mut waiter, "DROP ROLE a,b"));
+    assert!(wait_for_conflict(&instance, &job));
+    query(&mut peer, "SET lock_timeout='3s'").unwrap();
+    query(&mut peer, "ALTER ROLE b RENAME TO retained").unwrap();
+    query(&mut peer, "CREATE ROLE b").unwrap();
+    let replacement = query(&mut peer, "SELECT oid FROM pg_roles WHERE rolname='b'").unwrap();
+    assert_eq!(replacement.len(), 1);
+    query(&mut holder, "ROLLBACK").unwrap();
+    job.join().unwrap().unwrap();
+    assert_eq!(query(&mut peer, "SELECT oid FROM pg_roles WHERE rolname IN ('a','b','retained')").unwrap(),
+        replacement);
+}
+
+#[test]
+fn drop_role_sees_revoke_and_owner_transfer_after_commit() {
+    concurrent_role_change(
+        &["CREATE ROLE grp", "CREATE ROLE mem", "GRANT grp TO mem", "CREATE TABLE dep(i int)",
+          "ALTER TABLE dep OWNER TO grp", "BEGIN", "REVOKE grp FROM mem"],
+        "DROP ROLE grp",
+        &["ALTER TABLE dep OWNER TO root", "COMMIT"],
+        |session, result| {
+            result.unwrap();
+            assert!(query(session, "SELECT oid FROM pg_roles WHERE rolname='grp'").unwrap().is_empty());
+            assert_eq!(query(session, "SELECT relowner='root'::regrole FROM pg_class WHERE relname='dep'").unwrap(),
+                query(session, "SELECT true").unwrap());
+        },
+    );
+}
+
+#[test]
+fn drop_role_rolls_back_prior_deletes_on_dependency_failure() {
+    concurrent_role_change(
+        &["CREATE ROLE grp", "CREATE ROLE mem", "GRANT grp TO mem", "CREATE TABLE dep(i int)",
+          "ALTER TABLE dep OWNER TO mem", "BEGIN", "ALTER ROLE grp LOGIN"],
+        "DROP ROLE grp,mem",
+        &["ROLLBACK"],
+        |session, result| {
+            let diag = crate::into_diagnostic(result.unwrap_err()).unwrap();
+            assert_eq!(diag.state, sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
+            assert_eq!(query(session, "SELECT pg_has_role('mem','grp','MEMBER')").unwrap(),
+                query(session, "SELECT true").unwrap());
+        },
+    );
+}
+
+#[test]
+fn waiting_grant_leaves_unrelated_ddl_and_grants_free() {
+    concurrent_role_change(
+        &["CREATE ROLE a", "CREATE ROLE b", "CREATE ROLE c", "CREATE ROLE d", "BEGIN", "DROP ROLE a"],
+        "GRANT a TO b",
+        &["GRANT c TO d", "CREATE TABLE unrelated(i int)", "ROLLBACK"],
+        |session, result| {
+            result.unwrap();
+            assert_eq!(query(session, "SELECT pg_has_role('b','a','MEMBER'),pg_has_role('d','c','MEMBER')").unwrap(),
+                query(session, "SELECT true,false").unwrap());
+        },
+    );
+}
+
+#[test]
+fn concurrent_grants_cannot_close_a_membership_cycle() {
+    for (setup, grant) in [
+        (&["CREATE ROLE a", "CREATE ROLE b", "BEGIN", "GRANT a TO b"][..], "GRANT b TO a"),
+        (&["CREATE ROLE a", "CREATE ROLE b", "CREATE ROLE c", "CREATE ROLE d",
+           "GRANT b TO c", "GRANT d TO a", "BEGIN", "GRANT a TO b"][..], "GRANT c TO d"),
+    ] {
+        concurrent_role_change(setup, grant, &["COMMIT"], |session, result| {
+            let diag = crate::into_diagnostic(result.unwrap_err()).unwrap();
+            assert_eq!(diag.state, sql_error::SqlState::INVALID_GRANT_OPERATION);
+            assert_eq!(query(session, "SELECT pg_has_role('b','a','MEMBER'),pg_has_role('a','b','MEMBER')").unwrap(),
+                query(session, "SELECT true,false").unwrap());
+        });
+    }
+}

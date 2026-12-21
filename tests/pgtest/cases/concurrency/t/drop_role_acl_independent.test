@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE ROLE victim;
+CREATE ROLE member_a;
+CREATE ROLE grp;
+CREATE ROLE mem;
+CREATE TABLE dep(i int);
+--source include/ddl_sessions.inc
+SET lock_timeout='3s';
+BEGIN;
+DROP ROLE victim;
+--switch waiter
+--send
+GRANT SELECT ON dep TO victim;
+--source include/wait_for_ddl_lock.inc
+ALTER ROLE grp SET statement_timeout='4s';
+ROLLBACK;
+--switch waiter
+--reap
+--switch default
+SELECT has_table_privilege('victim','dep','SELECT') AS granted;
+DROP TABLE dep;
+DROP ROLE victim,member_a,grp,mem;

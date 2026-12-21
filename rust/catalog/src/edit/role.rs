@@ -56,7 +56,7 @@ pub struct RoleDefinition<'a> {
 }
 
 impl Writer<'_> {
-    fn lock_role_object(self, oid: Oid, mode: catalog_storage::ObjectLockMode) -> Result<(), Error> {
+    pub(super) fn lock_role_object(self, oid: Oid, mode: catalog_storage::ObjectLockMode) -> Result<(), Error> {
         self.tx.lock(catalog_storage::LockObject {
             kind: catalog_storage::ObjectLockKind::Role,
             id: GLOBAL.lock_key(oid)?,
@@ -79,6 +79,19 @@ impl Writer<'_> {
 }
 
 impl ClusterEdit<'_> {
+    /// Protect explicit dependency targets before the caller takes the
+    /// shared settings lock. Keep validation of missing names at the DDL
+    /// site so object and permission errors retain their usual precedence.
+    pub fn pin_role_references<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> Result<(), Error> {
+        let writer = self.shared();
+        for name in names {
+            if let Some(role) = writer.read.lookup::<Role>(Oid(2676), name.as_bytes())? {
+                writer.pin_role(role.oid)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn create_role(&self, actor: Oid, definition: RoleDefinition<'_>) -> Result<(), Error> {
         let RoleDefinition {
             name,
@@ -103,6 +116,9 @@ impl ClusterEdit<'_> {
             rolcanlogin: options.login.unwrap_or(false).into(),
         };
         w.insert(&role)?;
+        if admins.is_empty() && members.is_empty() && parents.is_empty() {
+            return Ok(());
+        }
         w.initial_members(&role, &admins, &members, &parents)
     }
 
@@ -183,10 +199,13 @@ impl ClusterEdit<'_> {
             return Err(Error::PermissionDenied("drop role"));
         }
         let mut missing = Vec::new();
-        let mut dropping = std::collections::BTreeSet::new();
         let mut ids = Vec::new();
+        // First pass: bind each name only when we reach it. A preceding lock
+        // wait can invalidate later names, but never changes an already bound OID.
         for target in names {
             let name = target.ok_or(Error::SpecialDropRole)?;
+            let snapshot = self.tx.view()?;
+            let read = self.catalog.shared(snapshot.as_ref());
             let Some(role) = read.lookup::<Role>(Oid(2676), name.as_bytes())? else {
                 if !if_exists {
                     return Err(Error::MissingMember("role", name.into()));
@@ -206,43 +225,38 @@ impl ClusterEdit<'_> {
             if role.oid < Oid(FIRST) {
                 return Err(Error::PinnedRole(name.into()));
             }
-            if dropping.insert(role.oid) {
-                w.lock_role_object(role.oid, catalog_storage::ObjectLockMode::AccessExclusive)?;
-                ids.push(role.oid);
+            if ids.contains(&role.oid) {
+                continue;
             }
-        }
-        if ids.is_empty() {
-            return Ok(missing);
-        }
-        // Dependency writers that held a shared role lock may have committed while we waited.
-        // Re-read by the original OIDs, including the row versions used for deletion.
-        let snapshot = self.tx.view()?;
-        let current = self.catalog.edit(self.tx, snapshot.as_ref());
-        let w = current.shared();
-        let read = w.read;
-        let roles = ids.into_iter().map(|id| read.get::<Role>(id)?.ok_or(Error::TupleDeleted))
-            .collect::<Result<Vec<_>, Error>>()?;
-        // A role or a member can disappear with its memberships. A grantor
-        // can disappear only if all of its grants are removed in this command.
-        let mut removing = std::collections::BTreeMap::new();
-        for &id in &dropping {
+            w.lock_role_object(role.oid, catalog_storage::ObjectLockMode::AccessExclusive)?;
+            let snapshot = self.tx.view()?;
+            let current = self.catalog.edit(self.tx, snapshot.as_ref());
+            let writer = current.shared();
+            // Remove both endpoints before checking grantor dependencies.
+            // The next view includes these deletes, even for linked targets.
             for index in [Oid(2694), Oid(2695)] {
-                for row in read.children::<Membership>(index, id)? {
-                    removing.insert(row.oid, row);
+                for row in writer.read.children::<Membership>(index, role.oid)? {
+                    writer.remove_membership(&row)?;
                 }
             }
+            ids.push(role.oid);
         }
-        let deps = read.all::<SharedDependency>()?;
-        for role in &roles {
+
+        // Second pass: an earlier tuple delete can wait while a later role
+        // is renamed. Fetch its current tuple by OID immediately before use.
+        for id in ids {
+            let snapshot = self.tx.view()?;
+            let current = self.catalog.edit(self.tx, snapshot.as_ref());
+            let w = current.shared();
+            let read = w.read;
+            let role = read.get::<Role>(id)?.ok_or(Error::TupleDeleted)?;
+            let deps = read.all::<SharedDependency>()?;
             let mut details = Vec::new();
             let mut remote = std::collections::BTreeMap::<Oid, usize>::new();
             for edge in deps
                 .iter()
                 .filter(|d| d.refclassid == Role::DEF.oid && d.refobjid == role.oid)
             {
-                if edge.classid == Membership::DEF.oid && removing.contains_key(&edge.objid) {
-                    continue;
-                }
                 if edge.dbid != Oid::INVALID && edge.dbid != database {
                     *remote.entry(edge.dbid).or_default() += 1;
                 } else {
@@ -268,18 +282,13 @@ impl ClusterEdit<'_> {
                         .join("\n"),
                 ));
             }
-        }
-        for row in removing.values() {
-            w.remove_membership(row)?;
-        }
-        for row in read.all::<DbRoleSetting>()? {
-            if dropping.contains(&row.setrole) {
-                w.remove(&row)?;
+            current.lock_role_row(id)?;
+            w.remove(&role)?;
+            for row in read.all::<DbRoleSetting>()? {
+                if row.setrole == id {
+                    w.remove(&row)?;
+                }
             }
-        }
-        for role in &roles {
-            current.lock_role_row(role.oid)?;
-            w.remove(role)?;
         }
         Ok(missing)
     }

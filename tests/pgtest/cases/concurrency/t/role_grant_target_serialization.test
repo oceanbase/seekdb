@@ -1,0 +1,22 @@
+--disable_query_log
+CREATE ROLE grp;
+CREATE ROLE mem;
+CREATE ROLE unrelated;
+CREATE ROLE other_mem;
+--source include/ddl_sessions.inc
+BEGIN;
+GRANT grp TO mem;
+--switch waiter
+--send
+REVOKE grp FROM mem;
+--source include/wait_for_ddl_lock.inc
+--switch observer
+SET lock_timeout='2s';
+GRANT unrelated TO other_mem;
+--switch default
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SELECT pg_has_role('mem','grp','MEMBER') AS revoked,pg_has_role('other_mem','unrelated','MEMBER') AS granted;
+DROP ROLE grp,mem,unrelated,other_mem;

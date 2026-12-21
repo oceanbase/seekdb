@@ -1,0 +1,23 @@
+--disable_query_log
+CREATE ROLE victim;
+CREATE ROLE member_a;
+CREATE ROLE grp;
+CREATE ROLE mem;
+CREATE TABLE dep(i int);
+--source include/ddl_sessions.inc
+SET lock_timeout='3s';
+BEGIN;
+DROP ROLE victim;
+--switch waiter
+--send
+GRANT victim TO member_a;
+--source include/wait_for_ddl_lock.inc
+GRANT grp TO mem;
+SELECT pg_has_role('mem','grp','MEMBER') AS in_tx;
+ROLLBACK;
+--switch waiter
+--reap
+--switch default
+SELECT pg_has_role('member_a','victim','MEMBER') AS granted,pg_has_role('mem','grp','MEMBER') AS reverted;
+DROP TABLE dep;
+DROP ROLE victim,member_a,grp,mem;

@@ -67,7 +67,7 @@ impl DatabaseCatalog<'_> {
         )
     }
 
-    /// Stabilize grant and settings writers before DDL takes its catalog snapshot.
+    /// Stabilize default ACL and settings writers before DDL takes its catalog snapshot.
     /// New role dependencies separately pin the referenced role OID.
     pub fn pin_roles(&self, tx: &dyn catalog_storage::Edit) -> Result<()> {
         self.lock_relation(tx, DbRoleSetting::DEF.oid, catalog_storage::ObjectLockMode::Share, false)
