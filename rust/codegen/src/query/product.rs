@@ -457,6 +457,21 @@ pub(super) fn build_reversed<C: PlanCatalog>(
     ))
 }
 
+/// Reusing an entire derived result does not imply its own inner scan
+/// repeats. A singleton first input drives one pass over its partner.
+pub(super) fn single_pass<C: PlanCatalog>(
+    node: &LogicalPlan<'_>,
+    catalog: &C,
+) -> Result<bool, C::Error> {
+    let LogicalPlan::Inline { input, lateral: false, .. } = node else { return Ok(false) };
+    let LogicalPlan::Project { input, .. } = &**input else { return Ok(false) };
+    let LogicalPlan::Join { left, kind: JoinKind::Inner, conditions, .. } = &**input else {
+        return Ok(false);
+    };
+    let LogicalPlan::Scan { table, .. } = &**left else { return Ok(false) };
+    Ok(conditions.is_empty() && catalog.estimated_rows(table)?.is_some_and(|n| n <= 1.))
+}
+
 /// Buffer a repeatedly scanned, independent side of a Cartesian product.
 /// The executor can fall back to rescanning if the buffer would exceed its budget.
 pub(super) fn reuse_cross_input<T,I>(mut node: &mut PhysicalNode<T,I>) {

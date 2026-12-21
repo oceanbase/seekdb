@@ -45,6 +45,7 @@ mod nullable_any;
 mod branch_membership;
 mod lateral_join;
 mod unique_pairs;
+mod bounded_join;
 mod values_join;
 mod lateral_membership;
 mod computed_semi;
@@ -632,7 +633,18 @@ fn join_tree<C: PlanCatalog>(
             reduce::build_preserved(catalog, &node, right, conditions)?,
         _ => false,
     };
+    let bounded = match inputs.as_slice() {
+        [(right, kind, on, probes)] if base == 0 && parents.is_empty() && !first_row
+            && !grouped && probes.is_empty() && access_path.is_none() && merge_order.is_none()
+            && window.is_none() && fixed_keys.is_none() =>
+            bounded_join::choose(catalog, &node, right, *kind, on, filters)?,
+        _ => None,
+    };
     let hash_build = match (&node, inputs.as_slice()) {
+        _ if bounded.is_some() => match bounded {
+            Some(bounded_join::Path::Hash { build_left }) => Some(build_left),
+            _ => None,
+        },
         (LogicalPlan::Scan { table: left, .. },
          [(LogicalPlan::Scan { table: right, .. }, query::JoinKind::Inner, conditions, _)])
             if grouped && base == 0 && catalog.join_methods().hash && conditions.len() > 1
@@ -834,6 +846,8 @@ fn join_tree<C: PlanCatalog>(
         } else { None };
         let group_fields = retained_group::direct_columns(&right);
         let rescan = estimates.extend(right_rows, &conditions);
+        let single_pass_product = preserve_left && !first_row && !lateral && rescan
+            && product::single_pass(&right, catalog)?;
         let small = right_rows.is_some_and(|n| n <= 16.0);
         let empty = preserve_left && left_nulls.is_none() && on_probes.is_empty()
             && matches!(conditions.as_slice(), [query::Predicate::Truth(e)] if e.is_null_literal()
@@ -1038,7 +1052,7 @@ fn join_tree<C: PlanCatalog>(
                 let right = InputSlot(inner.slots.iter().position(|n| *n == id)?);
                 Some((left, right))
             }).collect::<Vec<_>>();
-            if keys.is_empty() || (!preserve_left && keys.len() < 2) { return None; }
+            if keys.is_empty() || (!preserve_left && keys.len() < 2 && bounded.is_none()) { return None; }
             Some(JoinMethod::HashPairs { keys, build_left, widths: (slots[base].len(), inner.slots.len()) })
         });
         if preserved_build || unmatched_key.is_some() && subtree.is_some() {
@@ -1073,7 +1087,7 @@ fn join_tree<C: PlanCatalog>(
                 });
             }
         }
-        if let (Inner::Table(handle), Some((outer_keys, key))) = (&inner.source, keys.filter(|_| method.is_none())) {
+        if let (Inner::Table(handle), Some((outer_keys, key))) = (&inner.source, keys.filter(|_| method.is_none() && bounded.is_none())) {
             let outer_slots = outer_keys.iter().map(|outer_key| {
                 let pos = outer_key.relation.0;
                 let offset = slots[..pos].iter().map(Vec::len).sum::<usize>();
@@ -1425,7 +1439,7 @@ fn join_tree<C: PlanCatalog>(
                 if matches!(input.as_ref(), PhysicalNode::Join { .. })));
         // A projected join used as the independent inner relation is
         // materialized once. Reuse its own cross input across the product.
-        if projected_join && !lateral && !first_row && rescan {
+        if projected_join && !lateral && !first_row && rescan && !single_pass_product {
             if let Inner::Query(plan) = &mut inner.source {
                 product::reuse_cross_input(&mut plan.root);
             }
@@ -1465,7 +1479,9 @@ fn join_tree<C: PlanCatalog>(
         // A false ON clause produces only the null extension. Avoid
         // instantiating a correlated right plan for every outer tuple.
         if empty && matches!(inner.source, Inner::Query(_)) { lateral = false; }
-        let reuse = if let Some(column) = series_key {
+        let reuse = if let Some(bounded_join::Path::Loop { buffer, .. }) = bounded {
+            if buffer { executor::plan::InnerReuse::Materialize } else { executor::plan::InnerReuse::Scan }
+        } else if let Some(column) = series_key {
             let slot = InputSlot(slots[0].iter().position(|&id| id == column).ok_or(Unsupported)?);
             lateral = true;
             executor::plan::InnerReuse::MemoizeBinary { first: slot, second: None }
@@ -1571,6 +1587,9 @@ fn join_tree<C: PlanCatalog>(
             root = PhysicalNode::Projection {
                 input: Box::new(root), expressions: reduce::null_extend(width, rhs),
             };
+        }
+        if matches!(bounded, Some(bounded_join::Path::Loop { reverse: true, .. })) {
+            root = bounded_join::drive_right(root, slots[0].len(), slots[1].len());
         }
         if reverse_first && slots.len() == 2 {
             root = product::buffer_left(root, slots[0].len(), slots[1].len());
