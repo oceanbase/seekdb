@@ -228,10 +228,26 @@ fn first_access_rejects_missing_live_table_and_index_roots() {
         };
         drop(snapshot);
 
-        // The checkpoint carries the catalog, but there are no flushed rows
-        // whose coverage would prove that this empty tablet must exist.
+        // Removing only empty local state must preserve a live logical
+        // registration. Neither the table nor its index has flushed rows.
         instance.checkpoint().unwrap();
         test_support::remove_empty_root(&instance, missing);
+        drop(instance);
+        let instance = Instance::open(dir.path()).unwrap().main.engine().clone();
+        let snapshot = instance.snapshot(None).unwrap();
+        assert!(instance.read(missing, &snapshot, None).is_ok());
+        drop(snapshot);
+
+        // Deliberately leave the SQL catalog pointing at a missing logical
+        // registration. Reopening must not fabricate one from the catalog.
+        let tx = instance.begin(Isolation::ReadCommitted, false).unwrap();
+        instance.stage_retire_tablets(&tx, &[missing]).unwrap();
+        instance.commit(&tx).unwrap();
+        test_support::advance_history_floor(&instance, instance.snapshot(None).unwrap().version());
+        instance.checkpoint().unwrap();
+        test_support::reclaim_retired(&instance);
+        assert!(!test_support::retirement_pending(&instance));
+        instance.checkpoint().unwrap();
         drop(instance);
         let reopened = Instance::open(dir.path()).unwrap().main.engine().clone();
         let snapshot = reopened.snapshot(None).unwrap();
