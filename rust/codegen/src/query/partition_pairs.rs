@@ -132,6 +132,28 @@ impl Path {
         })
     }
 
+    // Only the preserved side may eliminate a whole pair of partitions
+    // for an outer join. Conditions on the other side affect matches only.
+    fn interval(&self, columns: [u64; 2]) -> std::ops::RangeInclusive<i64> {
+        let (mut lo, mut hi) = (i64::MIN, i64::MAX);
+        for (side, id) in columns.into_iter().enumerate() {
+            if matches!(
+                (self.kind, side),
+                (JoinKind::Full, _) | (JoinKind::Left, 1) | (JoinKind::Right, 0)
+            ) {
+                continue;
+            }
+            let keys = access::search_keys(&self.local[side]);
+            if let Some(executor::plan::IndexSearch::SignedRange { lower, upper }) =
+                access::index_search_key(&keys, id, true)
+            {
+                lo = lo.max(lower);
+                hi = hi.min(upper);
+            }
+        }
+        lo..=hi
+    }
+
     pub(super) fn apply<C: PlanCatalog>(
         self,
         catalog: &C,
@@ -167,7 +189,7 @@ impl Path {
         };
         let mut leaves = Vec::new();
         for pair in &self.equalities {
-            leaves = catalog.aligned_partitions([left, right], *pair)?;
+            leaves = catalog.aligned_partitions([left, right], *pair, self.interval(*pair))?;
             if !leaves.is_empty() {
                 break;
             }
@@ -205,11 +227,12 @@ impl Path {
         let mut children = Vec::new();
         for [(left, n), (right, m)] in leaves {
             let size = |rows: f32, i: usize| {
-                if predicates[i].is_empty() {
-                    rows
-                } else {
-                    (rows / 200.).max(1.)
-                }
+                self.local[i].iter().fold(rows, |n, p| {
+                    let equality = matches!(p, Predicate::Compare { operator, .. }
+                        if operator.operation() == Some(query::Comparison::Eq));
+                    let divisor = if equality { 200. } else { 3. };
+                    (n / divisor).max(1.)
+                })
             };
             let build_left = size(n, 0) < size(m, 1);
             children.push(Node::Join {
@@ -234,7 +257,11 @@ impl Path {
                 },
             });
         }
-        *root = Node::Append { children };
+        *root = if children.len() == 1 {
+            children.remove(0)
+        } else {
+            Node::Append { children }
+        };
         spec.filter.clear();
         if self.kind == JoinKind::Inner && !spec.distinct && spec.group_keys.is_empty() {
             let mut seen = false;

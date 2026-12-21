@@ -53,7 +53,11 @@ fn leaf(
     node: &Node,
     slot: usize,
 ) -> Option<(Vec<String>, String)> {
-    let alias = format!("{}_{number}", range.alias);
+    let alias = if number == 0 {
+        range.alias.clone()
+    } else {
+        format!("{}_{number}", range.alias)
+    };
     let range = Range {
         schema: range.schema.clone(),
         alias: alias.clone(),
@@ -117,8 +121,10 @@ impl Labels {
             ),
             _ => (root, None),
         };
-        let Node::Append { children } = project(node) else {
-            return None;
+        let (children, first) = match project(node) {
+            Node::Append { children } => (children.as_slice(), 1),
+            join @ Node::Join { .. } => (std::slice::from_ref(join), 0),
+            _ => return None,
         };
         let mut append = vec!["Append".to_string()];
         for (i, join) in children.iter().enumerate() {
@@ -143,8 +149,8 @@ impl Labels {
             let [(l, r)] = keys.as_slice() else {
                 return None;
             };
-            let left = leaf(access, &self.ranges[0], i + 1, outer, l.0)?;
-            let right = leaf(access, &self.ranges[1], i + 1, &inner.root, r.0)?;
+            let left = leaf(access, &self.ranges[0], i + first, outer, l.0)?;
+            let right = leaf(access, &self.ranges[1], i + first, &inner.root, r.0)?;
             let ((probe, a), (build, b)) = if *build_left {
                 (right, left)
             } else {
@@ -164,7 +170,11 @@ impl Labels {
             let mut lines = vec![name.into(), format!("  Hash Cond: ({a} = {b})")];
             child(&mut lines, probe);
             child(&mut lines, hash);
-            child(&mut append, lines);
+            if first == 0 {
+                append = lines;
+            } else {
+                child(&mut append, lines);
+            }
         }
         if let Some(keys) = sort {
             let mut lines = vec!["Sort".into(), format!("  Sort Key: {keys}")];

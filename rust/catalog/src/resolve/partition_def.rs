@@ -150,24 +150,38 @@ impl Resolver<'_, '_> {
 
     /// Pair scans only if every key is routed to the same position on
     /// both sides. Matching leaf counts or creation order is insufficient.
-    pub fn aligned_ranges(self, sides: [(Oid, usize, &[Oid]); 2]) -> Result<bool> {
-        let mut first = None;
-        for (oid, slot, leaves) in sides {
+    pub fn aligned_ranges(
+        self,
+        sides: [(Oid, usize, &[Oid]); 2],
+        keys: std::ops::RangeInclusive<i64>,
+    ) -> Result<Vec<usize>> {
+        let [left, right] = sides;
+        let layout = |(oid, slot, leaves): (Oid, usize, &[Oid])| -> Result<_> {
             let class = self.reader.require::<Class>(oid)?;
             let schema = self.reader.column_schema(&class)?;
             let map = self.reader.partition_map(&class, &schema)?;
-            if map.ordered_slot() != Some(slot)
-                || !map.items.iter().map(|(id, _)| id).eq(leaves)
-            {
-                return Ok(false);
-            }
-            let signature = (map.types, map.items.into_iter().map(|(_, b)| b).collect::<Vec<_>>());
-            if let Some(other) = first {
-                return Ok(other == signature);
-            }
-            first = Some(signature);
+            Ok((map.ordered_slot() == Some(slot)
+                && map.items.iter().map(|(id, _)| id).eq(leaves))
+                .then_some(map))
+        };
+        let (Some(a), Some(b)) = (layout(left)?, layout(right)?) else {
+            return Ok(Vec::new());
+        };
+        if a.types != b.types || !a.items.iter().map(|p| &p.1).eq(b.items.iter().map(|p| &p.1)) {
+            return Ok(Vec::new());
         }
-        Ok(false)
+        // The catalog range excludes its upper endpoint. The search range
+        // includes both ends, including when an integer limit was saturated.
+        let mut selected = Vec::new();
+        for (i, (_, bound)) in a.items.iter().enumerate() {
+            let Bound::Range(lower, upper) = bound else { return Ok(Vec::new()) };
+            if !matches!(lower.as_slice(), [Datum::Number(n)] if n > keys.end())
+                && !matches!(upper.as_slice(), [Datum::Number(n)] if n <= keys.start())
+            {
+                selected.push(i);
+            }
+        }
+        Ok(selected)
     }
 
     pub fn partition_key(self, oid: Oid) -> Result<Option<String>> {

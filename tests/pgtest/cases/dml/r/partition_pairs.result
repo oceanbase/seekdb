@@ -14,6 +14,28 @@ Sort
               ->  Hash
                     ->  Seq Scan on pl_hi l_2
                           Filter: (i = 0)
+QUERY PLAN
+Sort
+  Sort Key: l.k
+  ->  Hash Join
+        Hash Cond: (r.v = l.k)
+        ->  Seq Scan on pr_hi r
+              Filter: (v < 20)
+        ->  Hash
+              ->  Seq Scan on pl_hi l
+                    Filter: (k >= 10)
+k	v
+10	10
+13	13
+k	v
+2	2
+2	2
+2	2
+2	2
+8	8
+10	NULL
+13	NULL
+29	NULL
 k	i	v	j
 2	0	2	2
 2	0	2	4

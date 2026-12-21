@@ -971,7 +971,8 @@ impl ReadCatalog for &Access<'_> {
         Ok(None)
     }
 
-    fn aligned_partitions(&self, tables: [&BindingId; 2], columns: [u64; 2])
+    fn aligned_partitions(&self, tables: [&BindingId; 2], columns: [u64; 2],
+        keys: std::ops::RangeInclusive<i64>)
         -> error::Result<Vec<[(BindingId, f32); 2]>> {
         let mut layouts = [(Oid::INVALID, 0, Vec::new()), (Oid::INVALID, 0, Vec::new())];
         for (i, table) in tables.iter().enumerate() {
@@ -989,11 +990,13 @@ impl ReadCatalog for &Access<'_> {
             layouts[i] = (relation.oid(), slot, relation.leaves().iter().map(|l| l.oid()).collect());
         }
         let sides = layouts.each_ref().map(|(oid, slot, leaves)| (*oid, *slot, leaves.as_slice()));
-        if !self.resolver()?.aligned_ranges(sides)? {
+        let selected = self.resolver()?.aligned_ranges(sides, keys)?;
+        if selected.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(self.leaf_scans(tables[0])?.into_iter().zip(self.leaf_scans(tables[1])?)
-            .map(|(l, r)| [l, r]).collect())
+        let left = self.leaf_scans(tables[0])?;
+        let right = self.leaf_scans(tables[1])?;
+        Ok(selected.into_iter().map(|i| [left[i], right[i]]).collect())
     }
 
     fn join_partitions(&self, tables: [&BindingId; 3], columns: [u64; 3])
