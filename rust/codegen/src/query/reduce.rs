@@ -882,13 +882,28 @@ pub fn contradiction(tests: &[Predicate]) -> bool {
             .then_some((expr, value))
     }
 
-    if tests
-        .iter()
-        .any(|p| matches!(p, Predicate::Truth(e) if e.is_null_literal() || matches!(e, Expr::Boolean(false))
+    if tests.iter().any(|p| {
+        matches!(p, Predicate::Truth(e) if e.is_null_literal() || matches!(e, Expr::Boolean(false))
             || matches!(e, Expr::Call { function: query::Function::Cast, operands, .. }
-                if matches!(operands.as_ref(), [Expr::Null]))))
-    {
+                if matches!(operands.as_ref(), [Expr::Null])))
+    }) {
         return true;
+    }
+    // A strict comparison cannot be true when either input is NULL.
+    // Only direct columns and built-in comparisons justify the proof.
+    for test in tests.iter().take(64) {
+        let Predicate::NullTest {
+            operand: column @ Expr::Column(query::ColumnRef::Column(_)),
+            negated: false,
+        } = test
+        else {
+            continue;
+        };
+        if tests.iter().any(|p| matches!(p, Predicate::Compare{operator,left,right,..}
+            if (left==column || right==column)
+                && access::key_comparison(*operator).is_some_and(|op|op!=query::Comparison::NullSafeEq))) {
+            return true;
+        }
     }
     // Bound the pair comparison work for long conjunctions.
     let mut equalities = Vec::new();
