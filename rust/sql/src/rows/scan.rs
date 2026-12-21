@@ -447,7 +447,8 @@ impl<'tx> IndexReader for Access<'tx> {
         let need_xid = need_cid || extended.as_ref().is_some_and(|layout| {
             layout.column(layout.len() - 1).is_some_and(|c| c.sql_type.oid() == sql_types::Oid::XID)
         });
-        let key_only = matches!(key.heap, Some(executor::plan::HeapFetch::Member { covered: true, .. }));
+        let key_only = matches!(key.heap, Some(executor::plan::HeapFetch::Member { covered: true, .. }
+            | executor::plan::HeapFetch::CoveredPrefix));
         let finish = move |mut values: Vec<ScalarValue>, writer: Option<u32>| -> error::Result<_> {
             // A covering probe requests no system columns. Keep BindOuter's
             // slot offsets without looking up a heap writer for unused slots.
@@ -649,7 +650,7 @@ impl<'tx> IndexReader for Access<'tx> {
                 finish(signed_projection(codec, slot, &bytes, &payload)?, None)
             })));
         }
-        let covering = if key.bound.is_empty() || key.comparison == Comparison::Lt {
+        let covering = if key_only || key.bound.is_empty() || key.comparison == Comparison::Lt {
             target.projected_key(table.codec(), &[]).or_else(|| target.record_column_key(table.codec()))
         } else {
             target.covering_key(table.codec())

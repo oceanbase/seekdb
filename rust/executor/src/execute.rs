@@ -1464,7 +1464,7 @@ fn scan<R: StatementReader>(
                 return send_rows(Scan(move || Ok(first.take().map(|n| vec![ScalarValue::bigint(n)]))), run);
             }
             let bound;
-            let key = if let IndexSearch::OuterTuple(slots) = key {
+            let key = if let IndexSearch::OuterTuple { slots, covered } = key {
                 let row = outer.ok_or(Error::MissingInput)?;
                 let mut values = Vec::with_capacity(slots.len());
                 for slot in slots {
@@ -1474,7 +1474,8 @@ fn scan<R: StatementReader>(
                 }
                 bound = IndexSearch::Tuple(crate::plan::TupleSearch {
                     bound: values, comparison: scalar::Comparison::Eq,
-                    heap: Some(crate::plan::HeapFetch::Ordered), bitmap: false,
+                    heap: Some(if *covered { crate::plan::HeapFetch::CoveredPrefix }
+                        else { crate::plan::HeapFetch::Ordered }), bitmap: false,
                 });
                 &bound
             } else if let IndexSearch::OuterAny(slots) = key {

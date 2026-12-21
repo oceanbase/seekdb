@@ -270,7 +270,7 @@ impl Request {
             let pair = [InputSlot(slots[4].len() + d), InputSlot(slot(4, parent)?)];
             (
                 index.storage,
-                IndexSearch::OuterTuple(index.positions.iter().map(|&i| pair[i]).collect()),
+                IndexSearch::OuterTuple { slots: index.positions.iter().map(|&i| pair[i]).collect(), covered: false },
             )
         } else {
             let Some(index) = catalog.bitmap_key(&b.inner.table, self.driver.0, false)? else {

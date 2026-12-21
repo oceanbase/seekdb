@@ -279,6 +279,7 @@ pub(super) enum Terms {
     DependentJoin(joins::dependent::Labels),
     BranchJoin(joins::branch::Labels),
     SeekJoin(joins::seek::Labels),
+    CompositeProbe(joins::probe_chain::Composite),
     ProbeChainJoin(joins::probe_chain::Labels),
     NullableAnyJoin(joins::nullable_any::Labels),
     DerivedSetJoin(joins::derived_set::Labels),
@@ -425,6 +426,9 @@ impl Terms {
             }
             if let Some(labels) = joins::seek::Labels::capture(resolver, q) {
                 return Some(Self::SeekJoin(labels));
+            }
+            if let Some(labels) = joins::probe_chain::Composite::capture(resolver, q) {
+                return Some(Self::CompositeProbe(labels));
             }
             if let Some(labels) = joins::probe_chain::Labels::capture(resolver, q) {
                 return Some(Self::ProbeChainJoin(labels));
@@ -1110,6 +1114,7 @@ impl Terms {
             Self::DependentJoin(labels) => return labels.render(access, node),
             Self::BranchJoin(labels) => return labels.render(access, node),
             Self::SeekJoin(labels) => return labels.render(access, node),
+            Self::CompositeProbe(labels) => return labels.render(access, node),
             Self::ProbeChainJoin(labels) => return labels.render(access, node),
             Self::NullableAnyJoin(labels) => return labels.render(access, node),
             Self::DerivedSetJoin(labels) => return labels.render(access, node),

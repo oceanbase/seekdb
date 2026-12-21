@@ -270,3 +270,115 @@ impl Labels {
         self.fallback?.render(access, node)
     }
 }
+
+/// A unique driver supplies a complete index prefix for each subsequent loop.
+pub(in crate::session::explain) struct Composite {
+    ranges: Vec<Range>,
+    bound: String,
+}
+
+impl Composite {
+    pub(in super::super) fn capture(r: catalog::Resolver<'_, '_>, q: &Query<'_>) -> Option<Self> {
+        let [p @ Predicate::Compare {
+            operator,
+            right: Expr::SignedInteger { .. },
+            ..
+        }] = q.filter.as_slice()
+        else {
+            return None;
+        };
+        if q.relations.len() < 2
+            || !q.order.is_empty()
+            || q.grouping.is_some()
+            || codegen::key_comparison(*operator) != Some(query::Comparison::Eq)
+            || !q.sources.nodes.iter().all(|(_, s)| match s {
+                Source::Join {
+                    kind, conditions, ..
+                } => *kind == JoinKind::Left && conditions.len() > 1,
+                _ => true,
+            })
+        {
+            return None;
+        }
+        Some(Self {
+            ranges: q.relations.iter().map(Range::new).collect::<Option<_>>()?,
+            bound: r
+                .local_plan_term(q, 0, &Expr::Predicate(Box::new(p.clone())))
+                .ok()?,
+        })
+    }
+
+    pub(in super::super) fn render(
+        self,
+        access: &Access<'_>,
+        mut node: &Node,
+    ) -> Option<Vec<String>> {
+        let mut paths = Vec::new();
+        let (first, others) = self.ranges.split_first()?;
+        for range in others.iter().rev() {
+            let (outer, scan, c) = singleton::nested(node)?;
+            if !c.lateral
+                || !c.predicates.is_empty()
+                || !matches!(c.output, JoinOutput::PreserveLeft { .. })
+            {
+                return None;
+            }
+            let Node::Scan {
+                access:
+                    ScanAccess::Secondary {
+                        index,
+                        key:
+                            IndexSearch::OuterTuple {
+                                slots,
+                                covered: true,
+                            },
+                    },
+                ..
+            } = scan
+            else {
+                return None;
+            };
+            paths.push((range, scan, *index, slots));
+            node = outer;
+        }
+        let Node::Filter { input, predicates } = node else {
+            return None;
+        };
+        let Node::Scan {
+            table,
+            access:
+                ScanAccess::Secondary {
+                    key: IndexSearch::Point(_),
+                    ..
+                },
+        } = &**input
+        else {
+            return None;
+        };
+        if predicates.len() != 1 {
+            return None;
+        }
+        let mut lines = vec![
+            first.path(access, input, false)?,
+            format!("  Index Cond: {}", self.bound),
+        ];
+        for (range, scan, index, slots) in paths.into_iter().rev() {
+            let mut keys = Vec::with_capacity(slots.len());
+            for (i, slot) in slots.iter().enumerate() {
+                let col = access
+                    .resolver()
+                    .ok()?
+                    .index_definition(index, i as i64 + 1, true)
+                    .ok()??;
+                let value = super::super::joined_membership::column(first, access, table, slot.0)?;
+                keys.push(format!("({col} = {value})"));
+            }
+            let right = vec![
+                range.path(access, scan, false)?,
+                format!("  Index Cond: ({})", keys.join(" AND ")),
+            ];
+            lines = scope::join("Nested Loop Left Join", None, lines, right);
+        }
+        Some(lines)
+    }
+}

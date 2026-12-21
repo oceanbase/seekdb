@@ -188,7 +188,7 @@ impl Labels {
                 );
                 lines
             }
-            IndexSearch::OuterTuple(slots) => {
+            IndexSearch::OuterTuple { slots, covered: false } => {
                 let (e, top) = parent?;
                 let mut keys = vec![];
                 for (i, slot) in slots.iter().enumerate() {

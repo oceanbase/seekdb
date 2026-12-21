@@ -1,0 +1,19 @@
+--disable_query_log
+create table orders_k (id int unique,a int,b int);
+create table items_k (a int,b int,primary key(b,a));
+insert into orders_k select x,x/10,x%10 from generate_series(1,1000) x;
+insert into items_k select x/10,x%10 from generate_series(1,1000) x where x<>321;
+insert into orders_k values (1001,null,3),(1002,3,null);
+analyze orders_k;
+analyze items_k;
+explain (costs off) select * from orders_k o left join items_k i on o.a=i.a and o.b=i.b left join items_k j on j.b=o.b and j.a=o.a where o.id=42;
+select * from orders_k o left join items_k i on o.a=i.a and o.b=i.b left join items_k j on j.b=o.b and j.a=o.a where o.id=42;
+select * from orders_k o left join items_k i on o.a=i.a and o.b=i.b where o.id=321;
+select * from orders_k o left join items_k i on o.a=i.a and o.b=i.b where o.id=1001;
+select * from orders_k o left join items_k i on o.a=i.a and o.b=i.b where o.id=1002;
+create table prices(a int,b int,c int);
+insert into prices values (4,2,6),(4,2,7),(2,4,8),(4,3,null);
+create index prices_k on prices(a,b);
+select o.id,i.a,i.b from orders_k o left join prices i on o.b=i.b and o.a=i.a where o.id=42;
+select * from orders_k o left join prices i on o.b=i.b and o.a=i.a where o.id=42 order by i.c;
+drop table orders_k,items_k,prices;

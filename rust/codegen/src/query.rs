@@ -717,6 +717,12 @@ fn join_tree<C: PlanCatalog>(
             catalog.estimated_rows(table)?.is_some_and(|n| n <= 1.0),
         _ => false,
     };
+    let composite = match (&node, access_path) {
+        (LogicalPlan::Scan { table, .. }, Some(point_join::Access::Composite(key)))
+            if base == 0 && parents.is_empty() && catalog.index_scans_enabled()
+                && catalog.join_methods().nested_loop => catalog.strict_join_key(table, key)?,
+        _ => false,
+    };
     let first_rows = match &node {
         LogicalPlan::Scan { table, .. } if repeated && base == 0 => catalog.estimated_rows(table)?,
         _ => None,
@@ -813,7 +819,7 @@ fn join_tree<C: PlanCatalog>(
             estimates.filter(&early);
             if key_product && point_access && slots.len() == 1 {
                 point_join::seek_covered(catalog, &mut root, &early)?;
-            } else if (point_access || fixed_group && catalog.index_scans_enabled() || derived.is_some() || movable.is_some() || inherited.is_some() || chain) && slots.len() == 1 {
+            } else if (composite || point_access || fixed_group && catalog.index_scans_enabled() || derived.is_some() || movable.is_some() || inherited.is_some() || chain) && slots.len() == 1 {
                 point_join::seek(catalog, &mut root, &early, inherited.is_some() || chain)?;
             }
             let mut lowering = Lowering::join(slots.iter().map(Vec::as_slice).collect());
@@ -997,6 +1003,12 @@ fn join_tree<C: PlanCatalog>(
             slots.push(inner.slots);
             origins.push(inner.origin);
             return Ok((root, slots, origins));
+        }
+        if composite && !lateral && subtree.is_none() && on_probes.is_empty()
+            && point_join::composite(catalog, &mut inner, &slots[0], relation, &conditions)?
+        {
+            conditions.clear();
+            lateral = true;
         }
         if binary && matches!(access_path, Some(point_join::Access::KeyAlternatives))
             && !lateral && parents.is_empty() && on_probes.is_empty() && subtree.is_none()

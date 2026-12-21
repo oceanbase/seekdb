@@ -484,6 +484,7 @@ pub(super) enum Access {
     Lookup,
     KeyProduct,
     KeyAlternatives,
+    Composite(u64),
     FixedGroup,
     ProjectedKey,
     Driver(u64),
@@ -491,6 +492,9 @@ pub(super) enum Access {
 }
 
 pub(super) fn access_path(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<Access> {
+    if let Some(key) = composite_driver(spec, node) {
+        return Some(Access::Composite(key));
+    }
     if super::or_join::count_alternatives(spec, node) {
         return Some(Access::KeyAlternatives);
     }
@@ -1206,4 +1210,116 @@ fn projected_key(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Option<()
         return None;
     }
     Some(())
+}
+
+/// Prove that every optional relation is used only for the attributes
+/// in its equality key. All probes read the same preserved input.
+fn composite_driver(spec: &ProjectionSpec<'_>, mut node: &LogicalPlan<'_>) -> Option<u64> {
+    if !spec.group_keys.is_empty()
+        || !spec.group_sets.is_empty()
+        || !spec.having.is_empty()
+        || !spec.order.is_empty()
+        || spec.lock.is_some()
+        || spec.distinct
+    {
+        return None;
+    }
+    let [Predicate::Compare {
+        left,
+        right: Expr::SignedInteger { .. },
+        operator,
+        ..
+    }] = spec.filter.as_slice()
+    else {
+        return None;
+    };
+    let (0, driver) = key(left)? else { return None };
+    if access::key_comparison(*operator) != Some(Comparison::Eq) {
+        return None;
+    }
+    let mut outputs = spec
+        .projection
+        .iter()
+        .map(|p| key(&p.expression))
+        .collect::<Option<Vec<_>>>()?;
+    outputs.retain(|(side, _)| *side != 0);
+    let mut joined = false;
+    while let LogicalPlan::Join {
+        left,
+        right,
+        kind: JoinKind::Left,
+        conditions,
+        on_probes,
+        lock: None,
+    } = node
+    {
+        let LogicalPlan::Scan {
+            table,
+            relation,
+            lock: None,
+        } = &**right
+        else {
+            return None;
+        };
+        if table.sampling.is_some()
+            || table.index_hints.is_some()
+            || !on_probes.is_empty()
+            || conditions.len() < 2
+        {
+            return None;
+        }
+        for p in conditions {
+            let (var, id) = access::join_equality(p, *relation)?;
+            if var.relation.0 != 0 || !var.column_type.sql_type.is_signed_integer() {
+                return None;
+            }
+            outputs.retain(|item| *item != (relation.0, id));
+        }
+        joined = true;
+        node = left;
+    }
+    (joined
+        && outputs.is_empty()
+        && matches!(node,LogicalPlan::Scan{table,lock:None,..}
+        if table.sampling.is_none() && table.index_hints.is_none()))
+    .then_some(driver)
+}
+
+pub(super) fn composite<C: PlanCatalog>(
+    catalog: &C,
+    inner: &mut super::Input<C::Table, C::Index>,
+    slots: &[u64],
+    relation: query::RelationIndex,
+    tests: &[Predicate],
+) -> Result<bool, C::Error> {
+    let Inner::Table(table) = &inner.source else {
+        return Ok(false);
+    };
+    let Some(keys) = tests
+        .iter()
+        .map(|p| {
+            let (var, id) = access::join_equality(p, relation)?;
+            let outer = var.catalog_id()?.0;
+            Some((id, InputSlot(slots.iter().position(|v| *v == outer)?)))
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Ok(false);
+    };
+    let ids = keys.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    let Some(path) = catalog
+        .covering_index(table, &ids, &ids)?
+        .filter(|p| !p.fetch_heap && p.positions.len() == ids.len())
+    else {
+        return Ok(false);
+    };
+    let slots = path.positions.iter().map(|&i| keys[i].1).collect();
+    super::coalesced::indexed::<C>(
+        inner,
+        path.storage,
+        IndexSearch::OuterTuple {
+            slots,
+            covered: true,
+        },
+    )
 }

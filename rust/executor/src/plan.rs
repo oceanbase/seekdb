@@ -53,6 +53,8 @@ pub enum HeapFetch {
     Condition(usize),
     /// Each bound is an independent equality key. Union heap locators.
     BitmapPoints,
+    /// Read the matching tuple prefix from a covering index.
+    CoveredPrefix,
     /// The search key contains an exact name or a half-open name range.
     /// Keep the complete regular expression as a filter.
     NamePrefix(usize),
@@ -119,7 +121,7 @@ pub enum IndexSearch {
     /// Single leading equality with heap-order bitmap visits.
     OuterBitmap(InputSlot),
     /// Equalities on consecutive keys, possibly from different enclosing rows.
-    OuterTuple(Vec<InputSlot>),
+    OuterTuple { slots: Vec<InputSlot>, covered: bool },
     Tuple(TupleSearch),
     Point(scalar::ScalarValue),
     SignedRange { lower: i64, upper: i64 },
