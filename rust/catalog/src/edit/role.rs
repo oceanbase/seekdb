@@ -140,18 +140,20 @@ impl ClusterEdit<'_> {
         }
         Ok(())
     }
+}
 
+impl DatabaseCatalog<'_> {
     pub fn drop_roles<'a>(
         &self,
+        tx: &impl catalog_storage::SchemaChange,
         actor: Oid,
         session: Oid,
         names: &[&'a str],
         if_exists: bool,
-        database: Oid,
         path: crate::SearchPath<'_>,
     ) -> Result<Vec<&'a str>, Error> {
-        let w = self.shared();
-        let read = w.read;
+        let initial = tx.view()?;
+        let read = ClusterCatalog.shared(initial.as_ref());
         if !read.superuser(actor)? {
             return Err(Error::PermissionDenied("drop role"));
         }
@@ -179,14 +181,21 @@ impl ClusterEdit<'_> {
         if dropping.is_empty() {
             return Ok(missing);
         }
-        for &id in &dropping {
-            self.lock_role(id, catalog_storage::ObjectLockMode::AccessExclusive)?;
-        }
-        // A database may have committed while we waited on its owner.
-        let snapshot = self.tx.view()?;
-        let edit = self.catalog.edit(self.tx, snapshot.as_ref());
+        self.lock_drop_targets(tx, || {
+            let edit = ClusterCatalog.edit(tx, initial.as_ref());
+            for &id in &dropping {
+                edit.lock_role(id, catalog_storage::ObjectLockMode::AccessExclusive)?;
+            }
+            Ok(())
+        })?;
+        let database = self.database_oid();
+        let snapshot = tx.view()?;
+        let edit = ClusterCatalog.edit(tx, snapshot.as_ref());
         let w = edit.shared();
         let read = w.read;
+        for role in &mut roles {
+            *role = read.get::<Role>(role.oid)?.ok_or(Error::ConcurrentRoleDrop(role.oid))?;
+        }
         // A role or a member can disappear with its memberships. A grantor
         // can disappear only if all of its grants are removed in this command.
         let mut removing = std::collections::BTreeMap::new();

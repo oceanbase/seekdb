@@ -1,0 +1,42 @@
+--disable_query_log
+CREATE ROLE donor CREATEDB;
+CREATE ROLE recipient;
+CREATE ROLE guest;
+SET ROLE donor;
+CREATE DATABASE moving_db;
+RESET ROLE;
+--source include/ddl_sessions.inc
+
+BEGIN;
+REASSIGN OWNED BY donor TO recipient;
+--switch waiter
+--send
+GRANT CREATE ON DATABASE moving_db TO guest;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+CREATE ROLE unrelated;
+COMMIT;
+--switch waiter
+--error XX000
+--reap
+--switch default
+SELECT datdba::regrole AS owner_name, has_database_privilege('guest','moving_db','CREATE') AS granted
+FROM pg_database WHERE datname='moving_db';
+
+BEGIN;
+REASSIGN OWNED BY recipient TO donor;
+--switch waiter
+--send
+DROP DATABASE moving_db;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+CREATE TABLE unrelated_table(i int);
+COMMIT;
+--switch waiter
+--error XX000
+--reap
+--switch default
+SELECT datdba::regrole AS owner_name FROM pg_database WHERE datname='moving_db';
+DROP TABLE unrelated_table;
+DROP DATABASE moving_db;
+DROP ROLE donor, recipient, guest, unrelated;

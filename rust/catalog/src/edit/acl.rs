@@ -565,6 +565,11 @@ impl Writer<'_> {
             ..self
         };
         for role in roles {
+            if object.class_id == Database::DEF.oid {
+                // Database grants use the pg_database row lock, so protect
+                // each new shared dependency against a concurrent DROP ROLE.
+                self.pin_owner(role)?;
+            }
             self.insert(&SharedDependency {
                 _key: (i64::from(db.0) << 32) | i64::from(allocator.oid()?),
                 dbid: Oid(db.0),

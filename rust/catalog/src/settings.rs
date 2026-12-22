@@ -56,8 +56,7 @@ impl Reader<'_> {
 }
 
 impl DatabaseCatalog<'_> {
-    // Serialize edits and database drops before acquiring the catalog snapshot.
-    // Otherwise DROP can miss a newly inserted settings row for the old OID.
+    // Serialize edits before reading the settings to be changed or removed.
     pub fn lock_settings(&self, tx: &dyn catalog_storage::Edit) -> Result<()> {
         self.lock_relation(
             tx,
@@ -65,6 +64,48 @@ impl DatabaseCatalog<'_> {
             catalog_storage::ObjectLockMode::ShareRowExclusive,
             false,
         )
+    }
+
+    // PG uses compatible catalog locks. Our settings and membership cleanup
+    // still needs an exclusive writer, so never wait for it while holding a
+    // new role OID or database row, or wait for those targets under it.
+    pub fn lock_drop_targets<T>(
+        &self, tx: &impl catalog_storage::SchemaChange, acquire: impl Fn() -> Result<T>,
+    ) -> error::Result<T> {
+        #[derive(Debug, thiserror::Error)]
+        #[error("retry catalog cleanup")]
+        struct Retry;
+
+        loop {
+            let attempt = tx.with_savepoint(|| {
+                let target = acquire()?;
+                if let Err(err) = self.lock_relation(
+                    tx, DbRoleSetting::DEF.oid, catalog_storage::ObjectLockMode::ShareRowExclusive, true,
+                ) {
+                    let err = error::Error::from(err);
+                    if matches!(err.find::<error::transaction::Failure>(), Some(error::transaction::Failure::Conflict)) {
+                        return Err(Retry.into());
+                    }
+                    return Err(err);
+                }
+                Ok(target)
+            });
+            match attempt {
+                Err(e) if e.downcast_ref::<Retry>().is_some() => {}
+                other => return other,
+            }
+            // Roll back just the wait so the next attempt starts without the
+            // barrier. Lock timeouts, cancellation and rollback errors escape.
+            let wait = tx.with_savepoint::<()>(|| {
+                self.lock_settings(tx)?;
+                Err(Retry.into())
+            });
+            if let Err(e) = wait {
+                if e.downcast_ref::<Retry>().is_none() {
+                    return Err(e);
+                }
+            }
+        }
     }
 
     /// Stabilize role membership before acquiring the snapshot used for

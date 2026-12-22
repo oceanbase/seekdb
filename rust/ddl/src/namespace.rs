@@ -125,8 +125,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
 
     pub fn drop_roles<'a>(&self, session: catalog::Oid, names: &[&'a str], if_exists: bool, path: catalog::SearchPath<'_>)
         -> error::Result<Vec<&'a str>> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute_cluster(|catalog| Ok(catalog.drop_roles(self.actor, session, names, if_exists, self.catalog.database_oid(), path)?))
+        self.storage.with_savepoint(|| {
+            Ok(self.catalog.drop_roles(&self.storage, self.actor, session, names, if_exists, path)?)
+        })
     }
 
     pub fn reassign_owned(&self, roles: &[&str], to: &str) -> error::Result<()> {
@@ -135,7 +136,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         self.storage.with_savepoint(|| {
             // Each source has its own dependency scan. Do not open the next scan
             // until every object from this one has been processed.
-            for &source in &sources {
+            for source in sources {
                 let objects = {
                     let snapshot = self.storage.view()?;
                     self.catalog.edit(&self.storage, snapshot.as_ref()).owned_objects(source, owner)?
@@ -144,14 +145,18 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
                     self.reassign_object(object, owner)?;
                 }
             }
-            let current = self.storage.view()?;
-            let read = self.catalog.resolver(current.as_ref());
-            for (name, id) in roles.iter().copied().zip(sources).chain([(to, owner)]) {
-                if read.role_id(name)? != id {
-                    return Err(catalog::Error::MissingMember("role", name.into()).into());
-                }
-            }
             Ok(())
+        })
+    }
+
+    // These operations pin each new dependency by role OID when publishing
+    // it. Do not hold the general role barrier while waiting for the object.
+    fn execute_with_role_dependencies<T>(
+        &self, stage: impl FnOnce(catalog::CatalogEdit<'_>) -> error::Result<T>,
+    ) -> error::Result<T> {
+        self.storage.with_savepoint(|| {
+            let snapshot = self.storage.view()?;
+            stage(self.catalog.edit(&self.storage, snapshot.as_ref()).with_search_path(self.path).as_role(self.actor)?)
         })
     }
 
@@ -159,12 +164,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         // A concurrent rename or catalog edit can invalidate the object view.
         // Retry the same class and OID without rebinding names or rescanning dependencies.
         for _ in 0..=8 {
-            let result = self.storage.with_savepoint(|| {
-                let snapshot = self.storage.view()?;
-                let edit = self.catalog.edit(&self.storage, snapshot.as_ref())
-                    .with_search_path(self.path).as_role(self.actor)?;
-                Ok(edit.reassign_object(object, owner)?)
-            });
+            let result = self.execute_with_role_dependencies(|edit| Ok(edit.reassign_object(object, owner)?));
             if !matches!(result.as_ref().err().and_then(|e| e.downcast_ref::<catalog::Error>()),
                 Some(catalog::Error::Transaction(error::transaction::Failure::StaleSchema))) {
                 return result;
@@ -225,8 +225,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self, kind: catalog::AclKind, names: &[&str], grantees: &[&str],
         modes: Option<sql_types::postgres::acl::Privileges>, change: catalog::PrivilegeChange,
     ) -> error::Result<()> {
+        let apply = |edit: catalog::CatalogEdit<'_>| Ok(edit.change_scope_privileges(kind, names, grantees, modes, change)?);
+        if matches!(kind, catalog::AclKind::Database) {
+            return self.execute_with_role_dependencies(apply);
+        }
         self.catalog.lock_settings(&self.storage)?;
-        self.execute(|catalog| Ok(catalog.change_scope_privileges(kind, names, grantees, modes, change)?))
+        self.execute(apply)
     }
 
     pub fn alter_default_privileges(
@@ -265,13 +269,12 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn drop_database(&self, name: &str) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
         self.execute_cluster(|catalog| {
-            let drop = catalog.prepare_drop_database(name)?;
+            let drop = self.catalog.lock_drop_targets(&self.storage, || catalog.prepare_drop_database(name))?;
+            // Include settings committed while we waited for the selected row.
+            let current = self.storage.view()?;
             self.retire(drop.tablets())?;
-            catalog
-                .stage_drop_database(drop)
-                .map_err(error::Error::from)
+            Ok(catalog::ClusterCatalog.edit(&self.storage, current.as_ref()).stage_drop_database(drop)?)
         })
     }
 }

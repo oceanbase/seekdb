@@ -132,6 +132,67 @@ fn createdb_pins_the_owner_until_the_dependency_commits() {
     assert_eq!(waiter.join().unwrap(), sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
 }
 
+fn with_role_waiter(
+    before: &[&str], waiting: &'static str, during: &[&str], expected: Option<sql_error::SqlState>,
+    check: impl FnOnce(&mut Session),
+) {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let engine = instance.main.engine().clone();
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    for sql in ["SET lock_timeout='5s'", "CREATE ROLE donor", "CREATE ROLE recipient",
+        "CREATE ROLE spare", "CREATE TABLE moved(i int)", "ALTER TABLE moved OWNER TO donor", "BEGIN"]
+        .into_iter().chain(before.iter().copied())
+    {
+        query(&mut holder, sql).unwrap();
+    }
+    let waiter = std::thread::spawn(move || {
+        let mut session = Session::new(instance.main, config, || false, 2);
+        query(&mut session, "SET lock_timeout='10s'").unwrap();
+        query(&mut session, waiting).err().map(|err| crate::into_diagnostic(err).unwrap().state)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !engine.client_is_blocked_by(2, &[1]) {
+        assert!(Instant::now() < deadline, "{waiting} did not block");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for sql in during {
+        query(&mut holder, sql).unwrap();
+    }
+    query(&mut holder, "COMMIT").unwrap();
+    assert_eq!(waiter.join().unwrap(), expected);
+    assert_eq!(query(&mut holder, "SELECT relowner FROM pg_class WHERE relname='moved'").unwrap(),
+        query(&mut holder, "SELECT oid FROM pg_roles WHERE rolname='recipient'").unwrap());
+    check(&mut holder);
+}
+
+#[test]
+fn role_drop_never_waits_with_the_other_cleanup_lock_held() {
+    let transfer = "REASSIGN OWNED BY donor TO recipient";
+    let unrelated = "CREATE TABLE unrelated(i int)";
+    for (first, next) in [(transfer, unrelated), (unrelated, transfer)] {
+        with_role_waiter(&[first], "DROP ROLE recipient", &[next],
+            Some(sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST), |_| {});
+    }
+}
+
+#[test]
+fn reassign_keeps_the_original_source_oids_after_waiting() {
+    with_role_waiter(
+        &["LOCK TABLE moved IN ACCESS EXCLUSIVE MODE"],
+        "REASSIGN OWNED BY donor, spare TO recipient",
+        &["DROP ROLE spare", "CREATE ROLE spare", "CREATE TABLE later(i int)", "ALTER TABLE later OWNER TO spare"],
+        None,
+        |session| {
+            assert_eq!(query(session, "SELECT relowner FROM pg_class WHERE relname='later'").unwrap(),
+                query(session, "SELECT oid FROM pg_roles WHERE rolname='spare'").unwrap());
+        },
+    );
+}
+
 #[test]
 fn reassign_database_requires_createdb_before_transferring_local_objects() {
     let dir = tempfile::tempdir().unwrap();
