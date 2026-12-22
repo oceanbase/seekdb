@@ -142,12 +142,16 @@ fn rule_index(table: &catalog::Relation, id: u64) -> Option<(&[u8], row_store::U
 /// restriction propagates to both scans. Otherwise buffer the OLD keys.
 pub(crate) struct DeleteRuleJoin {
     pub column: u64,
-    pub value: Option<i64>,
     pub slot: usize,
-    pub index: Option<(Vec<u8>, row_store::UniqueProbe)>,
+    pub path: DeleteRulePath,
     pub source: String,
     pub target: String,
     pub inherited: bool,
+}
+
+pub(crate) enum DeleteRulePath {
+    Materialize,
+    Point { value: i64, index: Option<(Vec<u8>, row_store::UniqueProbe)> },
 }
 
 impl DeleteRuleJoin {
@@ -170,8 +174,14 @@ impl DeleteRuleJoin {
             (false, false) => table.name.clone(),
             _ => format!("{}_1", table.name),
         };
-        let index = (key.is_some() && !inherited).then(|| (name.to_vec(), probe));
-        Ok(Some(Box::new(Self { column, value: key.map(|k| k.value), slot, index, source, target, inherited })))
+        let path = match key {
+            Some(key) => DeleteRulePath::Point {
+                value: key.value,
+                index: (!inherited).then(|| (name.to_vec(), probe)),
+            },
+            None => DeleteRulePath::Materialize,
+        };
+        Ok(Some(Box::new(Self { column, slot, path, source, target, inherited })))
     }
 }
 
@@ -468,6 +478,19 @@ fn apply_identity_override<T>(
 }
 
 impl<T> CompiledWrite<T> {
+    /// A paused writable CTE captures the same OLD images as a direct write.
+    pub(crate) fn statement_rows<'w, 'a>(
+        &'w self,
+        writer: &'w mut crate::rows::Writer<'a>,
+        eval: scalar::EvalContext<'w>,
+        control: executor::ExecContext<'w>,
+    ) -> crate::rows::write::StatementRows<'w, 'a> {
+        let mut rows = writer.statement(&self.checks, eval);
+        rows.delete_key = self.delete_key;
+        rows.delete_join = self.delete_join.as_deref().map(|join| (join, control));
+        rows
+    }
+
     /// PostgreSQL counts rows matched by UPDATE even when no value changed.
     pub(crate) fn affected(&self, (matched, changed): (u64, u64)) -> u64 {
         match self.kind {
@@ -522,9 +545,7 @@ impl<T> CompiledWrite<T> {
         &self, writer: &mut crate::rows::Writer<'_>, storage: &catalog::Relation, parameters: &[values::ScalarValue],
         eval: scalar::EvalContext<'_>, control: executor::ExecContext<'_>, batch: executor::WriteBatch<'_>,
     ) -> error::Result<(u64, u64)> {
-        let mut rows = writer.statement(&self.checks, eval);
-        rows.delete_key = self.delete_key;
-        rows.delete_join = self.delete_join.as_deref();
+        let mut rows = self.statement_rows(writer, eval, control);
         executor::execute_write_batch(&self.operation, parameters, &mut rows, storage, eval, control, batch, |_, _| Ok(true))
     }
 }

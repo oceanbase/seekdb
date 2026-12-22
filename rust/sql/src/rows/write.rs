@@ -308,7 +308,7 @@ pub(crate) struct StatementRows<'w, 'a> {
     pub(crate) probing_conflict: bool,
     pub(crate) source_leaf: Option<catalog::Oid>,
     pub(crate) delete_key: Option<crate::write::PrimaryKeyLookup>,
-    pub(crate) delete_join: Option<&'w crate::write::DeleteRuleJoin>,
+    pub(crate) delete_join: Option<(&'w crate::write::DeleteRuleJoin, executor::ExecContext<'w>)>,
     pub(crate) writer: &'w mut Writer<'a>,
     statement_checks: Option<(&'w [crate::write::ViewCheck], scalar::EvalContext<'w>)>,
 }
@@ -496,6 +496,50 @@ fn check_policy(writer: &Writer<'_>, target: &Relation, leaf: &Relation, row: &[
         format!(r#"new row violates row-level security policy{name} for table "{}""#, target.name)).into())
 }
 
+/// The rule equates the same immediate unique column on OLD and the
+/// update target. NULLs never match. A key can satisfy only one outer row.
+#[derive(Default)]
+struct MaterializedOld {
+    keys: Vec<i64>,
+    next: usize,
+    sorted: bool,
+}
+
+impl MaterializedOld {
+    fn push(&mut self, key: i64, control: executor::ExecContext<'_>, used: &mut usize) -> error::Result<()> {
+        if self.keys.len() == self.keys.capacity() {
+            let grow = self.keys.capacity().max(1);
+            control.account_bytes(used, grow.saturating_mul(std::mem::size_of::<i64>()))?;
+            self.keys.try_reserve_exact(grow).map_err(|_| sql_error::Diagnostic::error(
+                sql_error::SqlState::OUT_OF_MEMORY, "out of memory"))?;
+        }
+        self.keys.push(key);
+        Ok(())
+    }
+
+    fn matches(&mut self, key: i64, control: executor::ExecContext<'_>) -> error::Result<bool> {
+        if !self.sorted {
+            // Resume after the previous unique match. Both scans usually
+            // visit the same keys in sequence, but need not agree on order.
+            while let Some(&old) = self.keys.get(self.next) {
+                control.check()?;
+                self.next += 1;
+                if old == key {
+                    return Ok(true);
+                }
+            }
+            // A different scan order or visibility can put the match
+            // before the cursor. Reposition from the entire materialization
+            // without repeatedly rewinding it for every remaining target.
+            control.check()?;
+            self.keys.sort_unstable();
+            control.check()?;
+            self.sorted = true;
+        }
+        Ok(self.keys.binary_search(&key).is_ok())
+    }
+}
+
 impl StatementWriter for StatementRows<'_, '_> {
     type Storage = Relation;
     const MAX_ROW_BYTES: usize = engine::MAX_ROW_BYTES;
@@ -533,44 +577,56 @@ impl StatementWriter for StatementRows<'_, '_> {
             let locator = probe.locator(storage.leaf()?.base.tablet, &value, &row.value)?;
             Ok(Some(ScanBounds::PrimaryKey(row_store::LocatorBitmap::locator(locator)?)))
         };
-        if let Some(join) = self.delete_join {
-            let Some(value) = join.value else {
-                // Collect keys before any assignment. A rule may change
-                // its own match key, and NULL never equals another NULL.
+        if let Some((join, control)) = self.delete_join {
+            let key = |row: &Row| -> error::Result<Option<i64>> {
+                let value = row.values().get(join.slot).ok_or_else(sql_error::invalid_row)?;
+                Ok(value.as_i64().map_err(scalar::Error::from)?)
+            };
+            control.check()?;
+            let crate::write::DeleteRulePath::Point { value, index } = &join.path else {
+                // Collect OLD before any assignment can change a rule key.
                 let read = self.writer.engine.read(storage.leaf()?.base.tablet, snapshot, None)?;
-                let mut keys = Vec::new();
+                let mut inner = MaterializedOld::default();
+                let mut used = 0;
                 let mut originals = scan(storage, storage, &read, ScanBounds::Full)?;
                 while let Some(old) = originals.advance()? {
-                    if let Some(key) = old.values()[join.slot].as_i64().map_err(scalar::Error::from)? {
-                        keys.try_reserve(1).map_err(|_| sql_error::Diagnostic::error(
-                            sql_error::SqlState::OUT_OF_MEMORY, "out of memory"))?;
-                        keys.push(key);
+                    control.check()?;
+                    if let Some(value) = key(&old)? {
+                        inner.push(value, control, &mut used)?;
                     }
                 }
                 let mut targets = scan(storage, storage, &read, ScanBounds::Full)?;
                 while let Some(target) = targets.advance()? {
-                    let key = target.values()[join.slot].as_i64().map_err(scalar::Error::from)?;
-                    if key.is_some_and(|k| keys.contains(&k)) { consume(target)?; }
+                    control.check()?;
+                    let Some(value) = key(&target)? else { continue };
+                    if inner.matches(value, control)? {
+                        // The unrestricted path retains every match in
+                        // read_images until both scans have finished.
+                        let fields = target.into_values();
+                        control.account_rows(&mut used, std::slice::from_ref(&fields))?;
+                        consume(Row::from_values(fields))?;
+                    }
                 }
                 return Ok(());
             };
-            let bounds = || match &join.index {
-                Some((_, probe)) => probe_bound(probe, value),
+            let bounds = || match index {
+                Some((_, probe)) => probe_bound(probe, *value),
                 None => Ok(Some(ScanBounds::Full)),
-            };
-            let matches = |row: &Row| -> error::Result<bool> {
-                Ok(row.values()[join.slot].as_i64().map_err(scalar::Error::from)? == Some(value))
             };
             let Some(outer) = bounds()? else { return Ok(()) };
             let read = self.writer.engine.read(storage.leaf()?.base.tablet, snapshot, None)?;
             let mut targets = scan(storage, storage, &read, outer)?;
             while let Some(target) = targets.advance()? {
-                if !matches(&target)? { continue; }
+                control.check()?;
+                if key(&target)? != Some(*value) { continue; }
                 let Some(inner) = bounds()? else { continue };
                 let mut originals = scan(storage, storage, &read, inner)?;
                 while let Some(old) = originals.advance()? {
-                    if matches(&old)? {
-                        consume(target)?;
+                    control.check()?;
+                    if key(&old)? == Some(*value) {
+                        // read_images evaluates residual DELETE filters here.
+                        // The unique key identifies this same target row.
+                        consume(old)?;
                         break;
                     }
                 }

@@ -713,8 +713,12 @@ impl WritePlan {
                 }
             }
             let mut root = crate::write::lower_action(resolver, write, target.kind, table, bound, false)?;
-            let loop_only = matches!(root.kind, crate::WriteKind::Delete) && root.views.is_empty()
-                && root.terms.as_ref().is_some_and(|terms| terms.filter.is_empty())
+            // WriteTerms are only captured by EXPLAIN. Choose the same rule
+            // path for execution from the lowered, unrestricted DELETE scan.
+            let loop_only = root.views.is_empty()
+                && matches!(&root.operation, executor::plan::write::WriteOperation::Delete(input)
+                    if matches!(input.selection, executor::plan::PrimaryKeySelection::Full)
+                        && input.condition.is_empty())
                 && access.settings.is_some_and(|(_, settings)| {
                     !settings.boolean(variables::Key::EnableHashjoin) && !settings.boolean(variables::Key::EnableMergejoin)
                 });

@@ -256,8 +256,7 @@ impl Command {
                     let images = calls.evaluate(|eval| match &plan.target.table {
                         ModifyTarget::Table(id) => {
                             let table = access.resolve(id)?;
-                            let mut rows = nested.statement(&plan.target.checks, eval);
-                            rows.delete_key = plan.target.delete_key;
+                            let mut rows = plan.target.statement_rows(&mut nested, eval, control);
                             executor::read_images(
                                 input,
                                 &mut rows,

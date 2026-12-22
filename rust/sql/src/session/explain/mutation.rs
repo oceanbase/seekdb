@@ -511,12 +511,21 @@ fn delete_rule(
     }
     if join.inherited { root.detail(format!("Update on {dest}")); }
     let mut nested = Tree::node("Nested Loop");
-    let predicate = join.value.map(|_| equality(filters, join.column)).transpose()?;
+    let (predicate, index) = match &join.path {
+        crate::write::DeleteRulePath::Materialize => (None, None),
+        crate::write::DeleteRulePath::Point { value, index } => {
+            let predicate = filters.iter().find(|p| matches!(key_clause(p),
+                Some((id, Comparison::Eq, Expr::SignedInteger { value: bound, .. }))
+                    if id == join.column && bound == value))
+                .ok_or_else(sql_error::unsupported)?;
+            (Some(predicate), index.as_ref())
+        }
+    };
     let scan = |range: &str| -> Result<Scan> {
         let alias = quote(range.to_owned());
         let names = fields(table, if verbose { &alias } else { "" })?;
-        let index = join.index.as_ref().map(|(name, _)| ident(name)).transpose()?;
-        let terms = predicate.iter().map(|p| render(resolver, &names, &[], p)).collect::<Result<Vec<_>>>()?;
+        let index = index.map(|(name, _)| ident(name)).transpose()?;
+        let terms = predicate.into_iter().map(|p| render(resolver, &names, &[], p)).collect::<Result<Vec<_>>>()?;
         let (keys, filters) = if index.is_some() { (terms, vec![]) } else { (vec![], terms) };
         Ok(Scan { label: label(range), output: Vec::new(), index, equal: true, keys, filters })
     };
@@ -526,7 +535,7 @@ fn delete_rule(
     let names = fields(table, if verbose { &alias } else { "" })?;
     let mut consumed = false;
     for filter in filters {
-        if !consumed && Some(filter) == predicate.as_ref() {
+        if !consumed && Some(filter) == predicate {
             consumed = true;
         } else {
             original.filters.push(render(resolver, &names, &[], filter)?);
