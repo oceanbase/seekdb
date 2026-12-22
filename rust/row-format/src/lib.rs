@@ -61,7 +61,7 @@ pub struct IndexTarget {
 mod trigram;
 pub use trigram::like_trigram;
 mod keys;
-pub use keys::{scalar_hash, append as append_key, append_formatted, CoveringKey, equality_key, integer_array, integer_array_key, not_distinct_key, KeyFormat, KeyOrder, KeyPart, RecordKey, UniqueProbe};
+pub use keys::{scalar_hash, append as append_key, CoveringKey, equality_key, integer_array, not_distinct_key, KeyFormat, KeyOrder, KeyPart, RecordKey, UniqueProbe};
 mod expression;
 pub use expression::{RowCall, RowExpression, RowTransform};
 mod codec;

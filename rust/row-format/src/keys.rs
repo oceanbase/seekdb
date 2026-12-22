@@ -17,8 +17,12 @@
 use super::{Error, IndexTarget, RowCodec};
 use values::ScalarValue;
 
+mod component;
 mod record;
+pub use component::{append, integer_array, KeyFormat};
+use component::{append_bytes, decimal_key};
 pub use record::RecordKey;
+
 /// Ordering of one B-tree key, independent of the row locator and payload.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyOrder {
@@ -40,31 +44,11 @@ impl KeyOrder {
     }
 }
 
-/// ScalarValue carries the payload alone. Keep the declared key semantics
-/// with the index so writes and probes can encode even unstored values.
-#[derive(Clone, Copy, Default)]
-pub struct KeyFormat {
-    trim_spaces: Option<charset::CharacterSet>,
-}
-
-impl KeyFormat {
-    pub fn new(ty: &sql_types::SqlType) -> Self {
-        let ty = ty.base_type();
-        Self {
-            trim_spaces: if ty.is_char() { ty.text_collation().map(|c| c.charset()) } else { None },
-        }
-    }
-
-    fn bytes(self, bytes: &[u8]) -> &[u8] {
-        self.trim_spaces.map_or(bytes, |cs| cs.trim_end_spaces(bytes))
-    }
-}
-
 pub enum KeyPart {
-    Column(usize, KeyOrder, KeyFormat),
+    Column(usize, KeyFormat),
     RecordImage(usize, KeyOrder),
     Included(u64),
-    Expression(super::RowExpression, KeyOrder, KeyFormat),
+    Expression(super::RowExpression, KeyFormat),
     Record(super::RowExpression, RecordKey, KeyOrder),
 }
 
@@ -81,7 +65,7 @@ impl RowCodec {
         if ty.base_type().is_signed_integer() {
             Ok((super::IndexEncoding::Signed, Vec::new()))
         } else {
-            Ok((super::IndexEncoding::Tuple, vec![KeyPart::Column(slot, KeyOrder::default(), KeyFormat::new(ty))]))
+            Ok((super::IndexEncoding::Tuple, vec![KeyPart::Column(slot, KeyFormat::new(ty, KeyOrder::default()))]))
         }
     }
 }
@@ -102,7 +86,7 @@ pub fn scalar_hash(value: &ScalarValue) -> Result<Option<i64>, Error> {
 impl IndexTarget {
     pub fn key_format(&self, position: usize) -> KeyFormat {
         match self.parts.get(position) {
-            Some(KeyPart::Column(_, _, format) | KeyPart::Expression(_, _, format)) => *format,
+            Some(KeyPart::Column(_, format) | KeyPart::Expression(_, format)) if !self.encoding.inverted() => *format,
             _ => KeyFormat::default(),
         }
     }
@@ -279,12 +263,17 @@ impl IndexTarget {
         let mut has_null = false;
         for part in &self.parts {
             let value;
-            let (field, order, format) = match part {
+            let (field, format) = match part {
                 KeyPart::Included(id) => {
                     included.push(*id);
                     continue;
                 }
-                KeyPart::Column(slot, order, format) => (row.get(*slot).ok_or(Error::InvalidRow)?, order, format),
+                KeyPart::Column(slot, format) => {
+                    if format.needs_image() {
+                        included.push(codec.columns().get(*slot).ok_or(Error::InvalidRow)?.id);
+                    }
+                    (row.get(*slot).ok_or(Error::InvalidRow)?, format)
+                }
                 KeyPart::RecordImage(slot, order) => {
                     // Image equality compares the stored fields. Discard
                     // record quoting but retain scale and null field tags.
@@ -316,31 +305,13 @@ impl IndexTarget {
                     order.apply(&mut key[start..]);
                     continue;
                 }
-                KeyPart::Expression(eval, order, format) => {
+                KeyPart::Expression(eval, format) => {
                     value = eval.evaluate_with_notice(row, notice).map_err(Error::Engine)?;
-                    (&value, order, format)
+                    (&value, format)
                 }
             };
             has_null |= field.is_null();
-            let start = key.len();
-            match part {
-                KeyPart::Column(slot, ..) if codec.columns()[*slot].column_type.sql_type.base_type().builtin()
-                    == Some(sql_types::Oid::INTERVAL) =>
-                {
-                    // Equal durations may have different month/day/time fields.
-                    // Store the original value separately from the comparable key.
-                    included.push(codec.columns()[*slot].id);
-                    append_interval(&mut key, field)?;
-                }
-                KeyPart::Column(slot, ..) if codec.columns()[*slot].column_type.sql_type.base_type()
-                    .builtin().is_some_and(integer_array) =>
-                {
-                    let ty = codec.columns()[*slot].column_type.sql_type.base_type().oid();
-                    append(&mut key, &integer_array_key(field, ty)?)?;
-                }
-                _ => append_formatted(&mut key, field, *format)?,
-            }
-            order.apply(&mut key[start..]);
+            format.append(&mut key, field)?;
         }
         if checking && has_null && !self.nulls_not_distinct {
             return Ok(Default::default());
@@ -357,136 +328,6 @@ impl IndexTarget {
         };
         Ok(storage_row::IndexRows::from_buf([storage_row::IndexRow { key, value }]))
     }
-}
-
-pub fn integer_array(ty: sql_types::Oid) -> bool {
-    use sql_types::Oid;
-    matches!(ty, Oid::INT2_ARRAY | Oid::INT4_ARRAY | Oid::INT8_ARRAY | Oid::OID_ARRAY)
-}
-
-/// Binary sort component shared by B-tree writes, foreign keys and range probes.
-/// The end marker sorts before any additional element, and NULL elements sort
-/// last. Equal sequences compare by rank, lengths, then signed lower bounds.
-pub fn integer_array_key(field: &ScalarValue, ty: sql_types::Oid) -> Result<ScalarValue, Error> {
-    let Some(bytes) = field.as_bytes().map_err(|_| Error::InvalidRow)? else {
-        return Ok(ScalarValue::NULL);
-    };
-    let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRow)?;
-    let array = sql_types::postgres::Array::parse(text, ty).ok_or(Error::InvalidRow)?;
-    let mut key = Vec::new();
-    for element in array.elements {
-        if let Some(value) = element {
-            key.push(1);
-            key.extend_from_slice(&super::key(value.parse().map_err(|_| Error::InvalidRow)?));
-        } else {
-            key.push(2);
-        }
-    }
-    key.push(0);
-    key.push(array.dimensions.len() as u8);
-    for dimension in &array.dimensions {
-        key.extend_from_slice(&dimension.len.to_be_bytes());
-    }
-    for dimension in &array.dimensions {
-        key.extend_from_slice(&(dimension.lower ^ i32::MIN).to_be_bytes());
-    }
-    Ok(ScalarValue::binary(key.into()))
-}
-
-fn append_interval(key: &mut Vec<u8>, field: &ScalarValue) -> Result<(), Error> {
-    let Some(bytes) = field.as_bytes().map_err(|_| Error::InvalidRow)? else {
-        key.push(1);
-        return Ok(());
-    };
-    let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRow)?;
-    let value = sql_types::postgres::interval::Interval::from_storage(text).ok_or(Error::InvalidRow)?;
-    key.push(0);
-    key.extend_from_slice(&(value.key() ^ i128::MIN).to_be_bytes());
-    Ok(())
-}
-
-fn append_bytes(key: &mut Vec<u8>, bytes: &[u8]) {
-    for &byte in bytes {
-        key.push(byte);
-        if byte == 0 {
-            key.push(255);
-        }
-    }
-    key.extend_from_slice(&[0, 0]);
-}
-
-pub fn append(key: &mut Vec<u8>, field: &ScalarValue) -> Result<(), Error> {
-    append_formatted(key, field, KeyFormat::default())
-}
-
-pub fn append_formatted(key: &mut Vec<u8>, field: &ScalarValue, format: KeyFormat) -> Result<(), Error> {
-    if field.is_null() {
-        key.push(1);
-        return Ok(());
-    }
-    key.push(0);
-    if let Some(member) = field.enum_member() {
-        key.extend_from_slice(&super::key(i64::from(member)));
-    } else if let Ok(Some(n)) = field.as_i64() {
-        key.extend_from_slice(&super::key(n));
-    } else if let Ok(Some(n)) = field.as_decimal() {
-        decimal_key(key, n);
-    } else if let Ok(Some(n)) = field.as_float() {
-        key.extend_from_slice(&float_key(n));
-    } else if let Ok(Some(bytes)) = field.as_bytes() {
-        append_bytes(key, format.bytes(bytes));
-    } else {
-        return Err(Error::Unsupported);
-    }
-    Ok(())
-}
-
-/// Encode significant digits in scientific order. A terminator sorts a
-/// prefix before a greater magnitude. Complement negative magnitudes so
-/// lexicographic order matches SQL comparison independently of display scale.
-fn decimal_key(key: &mut Vec<u8>, value: &values::Decimal) {
-    if !value.is_finite() {
-        // Prefixes 1..=3 are reserved for negative, zero and positive finite values.
-        key.push(if value.is_nan() { 5 } else if value.is_negative() { 0 } else { 4 });
-        return;
-    }
-    if value.is_zero() {
-        key.push(2);
-        return;
-    }
-    let negative = value.is_negative();
-    key.push(if negative { 1 } else { 3 });
-    let start = key.len();
-    let text = value.to_sql_text();
-    let number = text.trim_start_matches('-');
-    let point = number.find('.').unwrap_or(number.len());
-    let digits = number.replace('.', "");
-    let significant = digits.trim_start_matches('0');
-    let exponent = point as i16 - (digits.len() - significant.len()) as i16;
-    key.extend_from_slice(&((exponent as u16) ^ 0x8000).to_be_bytes());
-    key.extend_from_slice(significant.trim_end_matches('0').as_bytes());
-    key.push(0);
-    if negative {
-        for byte in &mut key[start..] {
-            *byte = !*byte;
-        }
-    }
-}
-
-fn float_key(n: f64) -> [u8; 8] {
-    let bits = if n == 0.0 {
-        0
-    } else if n.is_nan() {
-        f64::NAN.to_bits()
-    } else {
-        n.to_bits()
-    };
-    (if bits >> 63 == 1 {
-        !bits
-    } else {
-        bits ^ (1 << 63)
-    })
-    .to_be_bytes()
 }
 
 /// Encodes an equality key using the same components as index maintenance.
@@ -523,7 +364,7 @@ pub fn not_distinct_key(values: &[ScalarValue]) -> Result<Vec<u8>, Error> {
 /// can store the same columns in a different order.
 pub struct UniqueProbe {
     pub tablet: storage_row::TabletId,
-    order: Vec<(usize, Option<sql_types::Oid>, KeyOrder, KeyFormat)>,
+    order: Vec<(usize, KeyFormat)>,
     signed: bool,
 }
 
@@ -539,7 +380,7 @@ impl super::LeafStorage {
             let primary = self.codec.columns()[self.codec.primary_slot()].id;
             return Ok(UniqueProbe {
                 tablet: self.base.tablet,
-                order: vec![(position(primary)?, None, KeyOrder::default(), KeyFormat::default())],
+                order: vec![(position(primary)?, KeyFormat::default())],
                 signed: true,
             });
         };
@@ -551,15 +392,14 @@ impl super::LeafStorage {
             if matches!(part, KeyPart::Included(_)) {
                 continue;
             }
-            let KeyPart::Column(slot, direction, format) = part else {
+            let KeyPart::Column(slot, format) = part else {
                 return Err(Error::InvalidRow);
             };
             let col = &self.codec.columns()[*slot];
-            let ty = col.column_type.sql_type.base_type().builtin();
-            order.push((position(col.id)?, ty, *direction, *format));
+            order.push((position(col.id)?, *format));
         }
         if order.is_empty() {
-            order.push((position(index.column)?, None, KeyOrder::default(), KeyFormat::default()));
+            order.push((position(index.column)?, KeyFormat::default()));
         }
         Ok(UniqueProbe {
             tablet: index.tablet,
@@ -595,23 +435,8 @@ impl UniqueProbe {
             super::key(value.as_i64().ok().flatten().ok_or(Error::InvalidRow)?).to_vec()
         } else {
             let mut key = Vec::new();
-            for &(slot, ty, direction, format) in &self.order {
-                let start = key.len();
-                match values[slot].as_i64() {
-                    Ok(Some(n)) if ty == Some(sql_types::Oid::FLOAT4) => append(&mut key, &ScalarValue::float(n as f32))?,
-                    Ok(Some(n)) if ty == Some(sql_types::Oid::FLOAT8) => append(&mut key, &ScalarValue::double(n as f64))?,
-                    Ok(Some(n)) if ty == Some(sql_types::Oid::NUMERIC) => {
-                        key.push(0);
-                        decimal_key(&mut key, &values::Decimal::from_integer(n.into()));
-                    }
-                    _ if ty.is_some_and(integer_array) => {
-                        let ty = ty.ok_or(Error::InvalidRow)?;
-                        append(&mut key, &integer_array_key(&values[slot], ty)?)?;
-                    }
-                    _ if ty == Some(sql_types::Oid::INTERVAL) => append_interval(&mut key, &values[slot])?,
-                    _ => append_formatted(&mut key, &values[slot], format)?,
-                }
-                direction.apply(&mut key[start..]);
+            for &(slot, format) in &self.order {
+                format.append(&mut key, &values[slot])?;
             }
             key
         };
@@ -635,9 +460,9 @@ impl IndexTarget {
     /// Ordinary record columns store the normalized value verbatim.
     /// This supports equality probes but does not imply field-wise sort order.
     pub fn record_column_key(&self, codec: &RowCodec) -> Option<CoveringKey> {
-        let [KeyPart::Column(slot, order, _)] = self.parts.as_slice() else { return None };
+        let [KeyPart::Column(slot, format)] = self.parts.as_slice() else { return None };
         if self.encoding != super::IndexEncoding::Tuple || codec.has_virtual_columns()
-            || *order != KeyOrder::default() || !codec.layout().column(*slot)?.sql_type.is_composite() {
+            || format.order != KeyOrder::default() || !codec.layout().column(*slot)?.sql_type.is_composite() {
             return None;
         }
         Some(CoveringKey { keys: vec![*slot], included: Vec::new() })
@@ -654,13 +479,13 @@ impl IndexTarget {
         for part in &self.parts {
             match part {
                 KeyPart::RecordImage(..) => return None,
-                KeyPart::Column(slot, order, _) => {
+                KeyPart::Column(slot, format) => {
                     // The covering decoder consumes ascending marker/value pairs.
-                    if *order != KeyOrder::default() {
+                    if format.order != KeyOrder::default() {
                         return None;
                     }
                     let ty = &codec.layout().column(*slot)?.sql_type;
-                    if ty.builtin() == Some(sql_types::Oid::INTERVAL) {
+                    if format.needs_image() {
                         included.push(u32::try_from(codec.columns()[*slot].id).ok()?);
                     } else if !ty.is_signed_integer() && !matches!(ty.builtin(), Some(sql_types::Oid::NAME | sql_types::Oid::TEXT | sql_types::Oid::VARCHAR)) {
                         return None;
@@ -829,14 +654,10 @@ mod tests {
                 unique: false,
                 nulls_not_distinct: false,
                 parts: vec![
-                    KeyPart::Column(1, KeyOrder::default(), KeyFormat::default()),
+                    KeyPart::Column(1, KeyFormat::default()),
                     KeyPart::Column(
                         2,
-                        KeyOrder {
-                            descending,
-                            nulls_first,
-                        },
-                        KeyFormat::default(),
+                        KeyFormat::new(&sql_types::Oid::BYTEA.sql_type(), KeyOrder { descending, nulls_first }),
                     ),
                 ],
             };

@@ -59,7 +59,7 @@ impl TextCollation {
         self.compare_with_padding(left, right, Padding::Preserve)
     }
 
-    fn key(self, bytes: &[u8], padding: Padding) -> &[u8] {
+    pub fn sort_key(self, bytes: &[u8], padding: Padding) -> &[u8] {
         match padding {
             Padding::Preserve => bytes,
             Padding::TrimTrailingSpaces => self.charset().trim_end_spaces(bytes),
@@ -69,7 +69,7 @@ impl TextCollation {
     #[inline]
     pub fn compare_with_padding(self, left: &[u8], right: &[u8], padding: Padding) -> Ordering {
         match self {
-            Self::C => self.key(left, padding).cmp(self.key(right, padding)),
+            Self::C => self.sort_key(left, padding).cmp(self.sort_key(right, padding)),
         }
     }
 
@@ -79,7 +79,7 @@ impl TextCollation {
 
     pub fn hash_into(self, bytes: &[u8], padding: Padding, state: &mut impl Hasher) {
         match self {
-            Self::C => self.key(bytes, padding).hash(state),
+            Self::C => self.sort_key(bytes, padding).hash(state),
         }
     }
 

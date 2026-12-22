@@ -183,7 +183,7 @@ pub fn lookup<R: RowRead>(
         }
         IndexEncoding::Tuple => {
             let mut prefix = Vec::new();
-            row_format::append_formatted(&mut prefix, value, format)?;
+            format.append(&mut prefix, value)?;
             prefix_range(read, Some(&prefix), Some(prefix.clone()), true)?
         }
         IndexEncoding::ScalarHash => {
@@ -303,7 +303,7 @@ fn scan_prefixes<R: RowRead>(
     let prefix = |values: &[ScalarValue]| -> Result<Vec<u8>, Error> {
         let mut bytes = Vec::new();
         for (position, value) in values.iter().enumerate() {
-            row_format::append_formatted(&mut bytes, value, target.key_format(position))?;
+            target.key_format(position).append(&mut bytes, value)?;
         }
         Ok(bytes)
     };

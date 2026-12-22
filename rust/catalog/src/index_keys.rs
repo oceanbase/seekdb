@@ -219,7 +219,7 @@ pub fn compile_parts(
                     KeyPart::RecordImage(slot, key.order)
                 } else {
                     let ty = &codec.layout().column(slot).ok_or(Error::InvalidCatalog)?.sql_type;
-                    KeyPart::Column(slot, key.order, KeyFormat::new(ty))
+                    KeyPart::Column(slot, KeyFormat::new(ty, key.order))
                 })
             }
             IndexPart::Expression(expr, options) => {
@@ -230,7 +230,7 @@ pub fn compile_parts(
                     Some(key) => KeyPart::Record(eval, key.clone(), options.order),
                     None => {
                         let ty = expr.value.try_return_type().ok_or(Error::InvalidCatalog)?;
-                        KeyPart::Expression(eval, options.order, KeyFormat::new(ty))
+                        KeyPart::Expression(eval, KeyFormat::new(ty, options.order))
                     }
                 })
             }

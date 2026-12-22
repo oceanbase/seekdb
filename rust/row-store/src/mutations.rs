@@ -309,7 +309,7 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                     unchanged(index.column)
                 } else {
                     index.parts.iter().all(|part| match part {
-                        crate::KeyPart::Column(slot, _, _) => before[*slot] == after[*slot],
+                        crate::KeyPart::Column(slot, _) => before[*slot] == after[*slot],
                         crate::KeyPart::Included(id) => unchanged(*id),
                         _ => false,
                     })
