@@ -171,7 +171,8 @@ impl Execution<'_, '_> {
         run: Run<'_>,
         mut iteration: impl FnMut(&mut Self) -> error::Result<ControlFlow<T>>,
     ) -> error::Result<Option<T>> {
-        let access = self.access()?;
+        let env = self.environment();
+        let access = env.access()?;
         let resolver = access.resolver()?;
         let mut items = self
             .array_items(spec, stmt.scope, run, resolver)
@@ -215,12 +216,13 @@ impl Execution<'_, '_> {
             if ty == Oid::RECORD {
                 return Err(super::unassigned_record(variable));
             }
-            let width = self.access()?.resolver()?.composite_slots(ty)?.len();
+            let width = self.environment().access()?.resolver()?.composite_slots(ty)?.len();
             *result = Datum::Named(ty, vec![Datum::Null; width]);
         }
         Ok(match result {
             Datum::Named(oid, fields) => {
                 let (index, ty) = self
+                    .environment()
                     .access()?
                     .resolver()?
                     .composite_slots(*oid)?
@@ -264,14 +266,14 @@ impl Execution<'_, '_> {
                 _ => Oid::RECORD,
             };
             if ty != Oid::INT4 {
-                super::super::read::check_subscript(self.access()?.resolver()?, ty)?;
+                super::super::read::check_subscript(self.environment().access()?.resolver()?, ty)?;
             }
             value
         } else {
             let row = self
                 .session
                 .block_query(
-                    &self.access()?,
+                    &self.environment().access()?,
                     &index.expr.sql,
                     super::Destination::Subscript,
                     super::Bindings::Locals(&self.frame, scope),
@@ -286,7 +288,7 @@ impl Execution<'_, '_> {
             field.value
         };
         value
-            .assignment(self.session, &self.access()?, Oid::INT4)?
+            .assignment(self.session, &self.environment().access()?, Oid::INT4)?
             .scalar()
     }
 
@@ -326,7 +328,7 @@ impl Execution<'_, '_> {
             (&mut result, self.frame.program.namespace.types[slot])
         };
         let Some(element) = ty.array_element() else {
-            let name = self.access()?.resolver()?.format_type(ty, None)?;
+            let name = self.environment().access()?.resolver()?.format_type(ty, None)?;
             let mut report = Diagnostic::error(
                 SqlState::DATATYPE_MISMATCH,
                 format!("cannot subscript type {name} because it does not support subscripting"),
@@ -373,7 +375,7 @@ impl Execution<'_, '_> {
         }
         let input = self.evaluate(value, scope, run)?;
         let replacement = input
-            .assignment(self.session, &self.access()?, element)
+            .assignment(self.session, &self.environment().access()?, element)
             .and_then(|v| v.scalar())
             .map_err(|error| {
                 if key.unknown_literal {

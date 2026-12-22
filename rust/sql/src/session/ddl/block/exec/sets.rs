@@ -42,6 +42,7 @@ impl Session {
         args: &[ScalarValue],
         set: SetContext<'_>,
         pending: Option<&mut DeferredChecks>,
+        settings: &crate::session::functions::AttemptSettings,
     ) -> error::Result<Vec<Vec<ScalarValue>>> {
         let mut rows = Vec::new();
         self.invoke_block(
@@ -51,6 +52,7 @@ impl Session {
             args,
             pending,
             Some((set, &mut rows)),
+            settings,
         )?;
         Ok(rows)
     }
@@ -226,7 +228,8 @@ impl Execution<'_, '_> {
                     return Err(super::unassigned_record(name));
                 }
             }
-            let access = self.access()?;
+            let env = self.environment();
+            let access = env.access()?;
             let resolver = access.resolver()?;
             if result.as_builtin().is_some() && result != Oid::RECORD {
                 vec![value.assignment(self.session, &access, result)?.scalar()?]
@@ -269,8 +272,9 @@ impl Execution<'_, '_> {
                 (sql.as_bytes(), Bindings::Using(parameters))
             }
         };
-        let access = self.access()?;
-        let prepared = self.session.bind_block_sql(source, bindings).and_then(
+        let env = self.environment();
+        let access = env.access()?;
+        let prepared = self.session.bind_block_sql(&access, source, bindings).and_then(
             |(parsed, types, parameters)| {
                 let mode = if types.is_empty() {
                     Parameters::Simple
@@ -308,7 +312,7 @@ impl Execution<'_, '_> {
         let start = set.rows.len();
         let limit = output_batch_size(&plan, &access)?;
         let checks = RefCell::default();
-        let mut calls = Calls::new(self.session, &access);
+        let mut calls = Calls::new(self.session, &access).with_settings(run.settings);
         if self.pending.is_some() {
             calls = calls.with_checks(&checks);
         }

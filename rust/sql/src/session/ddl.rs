@@ -293,11 +293,11 @@ impl Session {
         // One statement may stage several DDL operations, e.g. create a
         // sequence before acquiring the OWNED BY relation lock. A stale
         // schema retry must not observe the previous attempt's objects.
-        let mut changes = None;
+        let attempt = super::functions::AttemptSettings::default();
         let reply = self.instance.engine().with_savepoint(tx, || {
-            self.stage_utility(ddl, command, notices, &mut changes, &mut pending)
+            self.stage_utility(ddl, command, notices, &attempt, &mut pending)
         })?;
-        *settings = changes;
+        *settings = attempt.changes();
         self.deferred.append(pending);
         Ok(reply)
     }
@@ -315,7 +315,7 @@ impl Session {
         ddl: Ddl<'_>,
         command: DdlStatement<'_>,
         notices: &mut Notices,
-        settings: &mut Option<Box<variables::SessionSettings>>,
+        settings: &super::functions::AttemptSettings,
         pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<super::Reply> {
         let tx = ddl.storage().transaction();

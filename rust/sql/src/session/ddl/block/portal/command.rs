@@ -46,6 +46,8 @@ impl Session {
                 let id = portals.id(name)?;
                 let probe = self.cancellation_probe();
                 let control = self.read_control(&probe);
+                let settings = crate::session::functions::AttemptSettings::default();
+                let run = super::super::exec::Run { control, settings: &settings };
                 let mut checks = crate::rows::DeferredChecks::default();
                 let reply = portals.with_rows(name, id, |rows| {
                     if is_move {
@@ -53,7 +55,7 @@ impl Session {
                             self,
                             self.active.as_ref(),
                             Some(&mut checks),
-                            control,
+                            run,
                             motion,
                             true,
                         )?;
@@ -73,7 +75,7 @@ impl Session {
                             self,
                             self.active.as_ref(),
                             Some(&mut checks),
-                            control,
+                            run,
                             step,
                             false,
                         )? == 0
@@ -87,6 +89,7 @@ impl Session {
                     emit(&rows.columns, Vec::new(), ObjectNames(None))?;
                     Ok(Reply::Command("FETCH", Some(fetched)))
                 })?;
+                self.publish_read(settings.changes(), control)?;
                 self.deferred.append(checks);
                 Ok(reply)
             }

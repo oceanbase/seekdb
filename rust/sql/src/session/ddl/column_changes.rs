@@ -28,12 +28,13 @@ impl Session {
         expected: catalog::RelationVersion,
         actions: crate::ddl::alter::AlterTable<'_>,
         notices: &mut super::Notices,
-        settings: &mut Option<Box<variables::SessionSettings>>,
+        settings: &super::super::functions::AttemptSettings,
     ) -> error::Result<()> {
         use crate::ddl::alter::AlterTableCmd as Cmd;
         let owner = relation.name();
         let resolver = access.resolver()?;
-        let functions = super::super::functions::Calls::new(self, access);
+        let current = access.settings.map(|(_, s)| s).unwrap_or(&self.settings);
+        let functions = super::super::functions::Calls::new(self, access).with_settings(settings);
         let merged = functions.evaluate(|eval| {
             let mut dropped_checks = std::collections::BTreeMap::new();
             let mut added = std::collections::BTreeMap::<&[u8], std::collections::BTreeSet<catalog::Oid>>::new();
@@ -41,7 +42,7 @@ impl Session {
             ddl.alter_table(owner, expected, actions.mode(), |locked, plan| {
                 let root = locked.target.oid() == expected.oid;
                 let relname = owner.table;
-                let context = self.compile_settings().binding(owner.schema.as_bytes(), false);
+                let context = Self::compile_settings_for(current).binding(owner.schema.as_bytes(), false);
                 let mut changed = false;
                 let mut edits = ColumnEdits::default();
                 let mut conversions = Vec::new();
@@ -287,7 +288,7 @@ impl Session {
                 if !edits.typed.is_empty() || !plan.regenerated.is_empty() {
                     plan.rebind = Some(Box::new(move |table, sql, usage| {
                         let name = catalog::TableName { schema: &table.schema_name, table: &table.name };
-                        let syntax = crate::statement::parse_stored_expression(sql, self.compile_settings())?;
+                        let syntax = crate::statement::parse_stored_expression(sql, Self::compile_settings_for(current))?;
                         self.bind_row_expression(name, resolver, table.metadata(), syntax.root(), usage)
                     }));
                 }
@@ -313,7 +314,6 @@ impl Session {
             })
         })?;
         super::merged_constraints(notices, merged);
-        *settings = functions.changes();
         Ok(())
     }
 

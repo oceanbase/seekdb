@@ -30,7 +30,8 @@ impl Execution<'_, '_> {
     ) -> error::Result<Flow> {
         let control = run.control;
         let label = spec.kind.label();
-        let access = self.access()?;
+        let env = self.environment();
+        let access = env.access()?;
         let Prepared {
             source,
             start,
@@ -42,7 +43,7 @@ impl Execution<'_, '_> {
         let resolver = access.resolver()?;
         let read_row = |values| Datum::query_row(resolver, plan.columns(), values);
         let checks = RefCell::default();
-        let mut functions = Calls::new(self.session, &access);
+        let mut functions = Calls::new(self.session, &access).with_settings(run.settings);
         if self.pending.is_some() {
             functions = functions.with_checks(&checks);
         }

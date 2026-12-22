@@ -18,16 +18,11 @@ use super::super::{
     portal::Motion,
 };
 use super::{
-    query::Prepared, Bindings, Cursor, Datum, Destination, Diagnostic, ExecContext, Execution,
+    query::Prepared, Bindings, Cursor, Datum, Destination, Diagnostic, Execution, Run,
     Expression, Flow, IntoTarget, Oid, Scope, SqlState, Statement,
 };
 use parser::CursorDirection;
 use std::ops::ControlFlow;
-
-#[derive(Clone, Copy)]
-pub(in crate::session::ddl::block) struct Run<'a> {
-    pub control: ExecContext<'a>,
-}
 
 impl Execution<'_, '_> {
     fn cursor_variable(&self, slot: usize) -> &str {
@@ -75,7 +70,8 @@ impl Execution<'_, '_> {
                     Source::Bound(args) => {
                         let def = &self.frame.program.namespace.cursors[&open.slot];
                         if let Some(args) = args {
-                            let access = self.access()?;
+                            let env = self.environment();
+                            let access = env.access()?;
                             let super::QueryResult {
                                 row,
                                 processed: count,
@@ -95,7 +91,8 @@ impl Execution<'_, '_> {
                     }
                     Source::Query(query) => (query, stmt.scope),
                 };
-                let access = self.access()?;
+                let env = self.environment();
+                let access = env.access()?;
                 let Prepared {
                     plan, parameters, ..
                 } = self.prepare_cursor_query(&access, query, scope, run)?;
@@ -178,12 +175,12 @@ impl Execution<'_, '_> {
                 self.session,
                 Some(self.ddl.storage().transaction()),
                 self.pending.as_deref_mut(),
-                run.control,
+                run,
                 motion,
                 into.is_none(),
             )?;
             if let Some(target) = into {
-                let row = rows.row(self.access()?.resolver()?)?;
+                let row = rows.row(self.environment().access()?.resolver()?)?;
                 self.assign_row(target, row, n != 0)?;
             }
             Ok(n)

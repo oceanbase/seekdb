@@ -358,6 +358,7 @@ enum ReadPurpose<'a> {
 impl Session {
     fn bind_block_sql<'a>(
         &self,
+        access: &Access<'_>,
         source: &'a [u8],
         locals: Bindings<'_, '_>,
     ) -> error::Result<(
@@ -365,11 +366,12 @@ impl Session {
         Vec<Option<SqlType>>,
         Vec<ScalarValue>,
     )> {
-        self.bind_parameters(source, locals, None)
+        self.bind_parameters(access, source, locals, None)
     }
 
     fn bind_parameters<'a>(
         &self,
+        access: &Access<'_>,
         source: &'a [u8],
         locals: Bindings<'_, '_>,
         mut names: Option<&mut Vec<(usize, String)>>,
@@ -378,7 +380,8 @@ impl Session {
         Vec<Option<SqlType>>,
         Vec<ScalarValue>,
     )> {
-        let mut parsed = parse(source, self.compile_settings())?;
+        let settings = access.settings.map(|(_, settings)| settings).unwrap_or(&self.settings);
+        let mut parsed = parse(source, Self::compile_settings_for(settings))?;
         let mut parameters = Vec::new();
         let mut types = Vec::new();
         match locals {
@@ -386,7 +389,7 @@ impl Session {
                 let ns = &frame.program.namespace;
                 let mode = frame.program.variable_conflict.unwrap_or_else(|| {
                     use parser::VariableConflict;
-                    match self.settings.get(variables::Key::PlpgsqlVariableConflict) {
+                    match settings.get(variables::Key::PlpgsqlVariableConflict) {
                         Some(variables::Value::Text(s)) if s == "use_variable" => {
                             VariableConflict::UseVariable
                         }
@@ -465,7 +468,7 @@ impl Session {
             ReadPurpose::Query(names) => (false, names),
             ReadPurpose::Cursor => (true, None),
         };
-        let (parsed, types, parameters) = self.bind_parameters(source, locals, names)?;
+        let (parsed, types, parameters) = self.bind_parameters(access, source, locals, names)?;
         let mode = if types.is_empty() {
             Parameters::Simple
         } else {
@@ -592,8 +595,9 @@ impl Session {
         array_type: Option<Oid>,
         args: &[ScalarValue],
         pending: Option<&mut crate::rows::DeferredChecks>,
+        settings: &functions::AttemptSettings,
     ) -> error::Result<ScalarValue> {
-        self.invoke_block(access, oid, array_type, args, pending, None)
+        self.invoke_block(access, oid, array_type, args, pending, None, settings)
     }
 
     fn invoke_block(
@@ -604,10 +608,13 @@ impl Session {
         args: &[ScalarValue],
         pending: Option<&mut crate::rows::DeferredChecks>,
         mut set: Option<(sql_function::SetContext<'_>, &mut Vec<Vec<ScalarValue>>)>,
+        settings: &functions::AttemptSettings,
     ) -> error::Result<ScalarValue> {
         self.with_block_depth(|| {
             let owner = access.owner.ok_or_else(sql_error::unsupported)?;
-            let resolver = access.resolver()?;
+            let current = settings.snapshot();
+            let path = self.path_for(current.as_deref().unwrap_or(&self.settings));
+            let resolver = access.resolver()?.with_search_path(path);
             let (name, source, names, def) = resolver.block_function(oid)?;
             let signature = resolver.object_name(Oid::REGPROCEDURE, oid)?;
             let types = argument_types(resolver, &def.args, array_type)?;
@@ -636,7 +643,7 @@ impl Session {
             let result = Execution {
                 session: self,
                 ddl: &ddl,
-                settings: &mut None,
+                settings,
                 notices: &mut notices,
                 pending,
                 frame,
@@ -688,16 +695,14 @@ impl Session {
         ddl: &Ddl<'_>,
         source: &[u8],
         notices: &mut Notices,
-        settings: &mut Option<Box<variables::SessionSettings>>,
+        settings: &functions::AttemptSettings,
         pending: &mut crate::rows::DeferredChecks,
     ) -> error::Result<()> {
         let tx = ddl.storage().transaction();
         let snapshot = self.instance.engine().catalog_snapshot(tx)?;
-        let resolver = self
-            .instance
-            .catalog()?
-            .resolver(&snapshot)
-            .with_search_path(self.search_path());
+        let current = settings.snapshot();
+        let resolver = self.instance.catalog()?.resolver(&snapshot)
+            .with_search_path(self.path_for(current.as_deref().unwrap_or(&self.settings)));
         let name = "inline_code_block";
         let program = Program::compile(resolver, source, name, &[], &[], Oid::VOID, false)?;
         let frame = Frame::new(&program, resolver, &[], &[])?;
@@ -760,7 +765,7 @@ impl Session {
         let result = Execution {
             session: self,
             ddl: &ddl,
-            settings: &mut None,
+            settings: &functions::AttemptSettings::default(),
             notices: &mut notices,
             pending: Some(pending),
             frame,

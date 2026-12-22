@@ -58,19 +58,22 @@ impl Rows {
         session: &Session,
         owner: Option<&engine::Transaction>,
         pending: Option<&mut DeferredChecks>,
-        control: ExecContext<'_>,
+        run: super::super::exec::Run<'_>,
         motion: Motion,
         is_move: bool,
     ) -> error::Result<u64> {
+        let control = run.control;
         let portals = &session.pl_portals;
         let Some(mut query) = self.query.take() else {
             return self.advance(portals, control, motion, is_move, || {
                 Err(sql_error::invalid_row())
             });
         };
+        let current = run.settings.snapshot();
+        let settings = current.as_deref().unwrap_or(&session.settings);
         let access = Access {
-            settings: Some((session.config.as_ref(), &session.settings)),
-            path: session.search_path(),
+            settings: Some((session.config.as_ref(), settings)),
+            path: session.path_for(settings),
             bindings: RefCell::new(std::mem::take(&mut query.bindings)),
             instance: &session.instance,
             reads: None,
@@ -78,7 +81,7 @@ impl Rows {
             snapshot: query.snapshot.clone(),
         };
         let checks = RefCell::default();
-        let mut calls = Calls::new(session, &access);
+        let mut calls = Calls::new(session, &access).with_settings(run.settings);
         if pending.is_some() {
             calls = calls.with_checks(&checks);
         }

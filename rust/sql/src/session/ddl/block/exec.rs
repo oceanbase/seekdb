@@ -22,7 +22,7 @@ use super::compile::{
 };
 use super::{read::Fetch, Bindings, Destination, QueryResult};
 use super::{Access, Datum, Ddl, Notices, Oid, Parameters, Resolver, Session, SqlState, SqlType};
-pub(super) use cursor::Run;
+use crate::session::functions::AttemptSettings;
 use executor::ExecContext;
 pub(super) use sets::SetResult;
 use sql_error::Diagnostic;
@@ -156,11 +156,17 @@ struct Evaluated {
     parameterized: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Run<'a> {
+    pub control: ExecContext<'a>,
+    pub settings: &'a AttemptSettings,
+}
+
 pub(super) struct Execution<'a, 'tx> {
     pub session: &'a Session,
     pub ddl: &'a Ddl<'tx>,
     pub notices: &'a mut Notices,
-    pub settings: &'a mut Option<Box<variables::SessionSettings>>,
+    pub settings: &'a AttemptSettings,
     pub pending: Option<&'a mut crate::rows::DeferredChecks>,
     pub frame: Frame<'a>,
     pub signature: &'a str,
@@ -287,7 +293,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 label: "statement block",
             });
         let _entry = StackEntry(self.session);
-        match self.block(&self.frame.program.root, Run { control })? {
+        match self.block(&self.frame.program.root, Run { control, settings: self.settings })? {
             Flow::Next | Flow::Return(_)
                 if self.frame.set.is_none() && !self.frame.program.outputs.is_empty() =>
             {
@@ -316,17 +322,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         }
     }
 
-    pub(super) fn access(&self) -> error::Result<Access<'a>> {
-        let tx = self.ddl.storage().transaction();
-        Ok(Access {
-            path: self.session.search_path(),
-            settings: Some((self.session.config.as_ref(), &self.session.settings)),
-            bindings: Default::default(),
-            owner: Some(tx),
-            reads: None,
-            instance: &self.session.instance,
-            snapshot: self.session.instance.engine().catalog_snapshot(tx)?,
-        })
+    pub(super) fn environment(&self) -> crate::session::environment::Environment<'a> {
+        self.session.environment(self.ddl.storage().transaction(), self.settings)
     }
 
     fn block(&mut self, block: &Block, run: Run<'_>) -> error::Result<Flow> {
@@ -355,7 +352,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         }
         let engine = self.session.instance.engine();
         let tx = self.ddl.storage().transaction();
-        let saved_settings = self.settings.clone();
+        let saved_settings = self.settings.snapshot();
         if let Some(pending) = self.pending.as_deref_mut() {
             pending.savepoint(b"");
         }
@@ -372,7 +369,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             Err(error) => error,
         };
         self.session.pl_portals.rollback(mark);
-        *self.settings = saved_settings;
+        self.settings.restore(saved_settings);
         if engine::transaction_failure(&error).is_some() {
             return Err(error);
         }
@@ -530,7 +527,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 parameterized: true,
             });
         }
-        let access = self.access()?;
+        let env = self.environment();
+        let access = env.access()?;
         self.session
             .block_query(
                 &access,
@@ -600,7 +598,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             )
             .into());
         }
-        let sql = value.display(self.access()?.resolver()?)?;
+        let sql = value.display(self.environment().access()?.resolver()?)?;
         let mut parameters = Vec::with_capacity(using.len());
         for arg in using {
             let Evaluated { ty, value, .. } = self.evaluate_typed(arg, scope, run)?;
@@ -612,7 +610,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
 
     fn extra_check(&self, name: &str) -> Option<sql_error::Severity> {
         super::extra::level(
-            self.settings.as_deref().unwrap_or(&self.session.settings),
+            self.environment().settings(),
             name,
         )
     }
@@ -621,7 +619,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         let ty = self.frame.program.namespace.types[slot];
         let value = match value {
             Datum::Named(oid, values) if ty == Oid::RECORD => {
-                let layout = self.access()?.resolver()?.composite_slots(oid)?;
+                let layout = self.environment().access()?.resolver()?.composite_slots(oid)?;
                 if layout.len() != values.len() {
                     return Err(sql_error::invalid_row());
                 }
@@ -635,7 +633,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 Datum::Row(oid, fields)
             }
             Datum::Scalar(from, _) if from != ty => {
-                value.assignment(self.session, &self.access()?, ty)?
+                value.assignment(self.session, &self.environment().access()?, ty)?
             }
             _ => value,
         };
@@ -644,7 +642,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
 
     fn assign_field(&self, value: Datum, target: &SqlType) -> error::Result<Datum> {
         value
-            .assignment(self.session, &self.access()?, target.oid())?
+            .assignment(self.session, &self.environment().access()?, target.oid())?
             .apply_character_typmod(target)
     }
 
@@ -656,7 +654,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 return self.frame.assign(*slot, row);
             }
             if ty.as_builtin().is_none() {
-                Some((*slot, ty, self.access()?.resolver()?.composite_fields(ty)?))
+                Some((*slot, ty, self.environment().access()?.resolver()?.composite_fields(ty)?))
             } else {
                 None
             }
@@ -696,9 +694,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
 
     fn print_strict_params(&self) -> bool {
         self.frame.program.print_strict_params.unwrap_or_else(|| {
-            self.settings
-                .as_deref()
-                .unwrap_or(&self.session.settings)
+            self.environment().settings()
                 .boolean(variables::Key::PlpgsqlPrintStrictParams)
         })
     }
@@ -724,13 +720,14 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         scope: Scope,
         run: Run<'_>,
     ) -> error::Result<u64> {
-        let access = self.access()?;
+        let env = self.environment();
+        let access = env.access()?;
         let dynamic = using.is_some();
         let bindings = match using {
             Some(args) => Bindings::Using(args),
             None => Bindings::Locals(&self.frame, scope),
         };
-        let (parsed, types, parameters) = self.session.bind_block_sql(source, bindings)?;
+        let (parsed, types, parameters) = self.session.bind_block_sql(&access, source, bindings)?;
         let mode = if types.is_empty() {
             Parameters::Simple
         } else {
@@ -763,7 +760,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         match command {
             crate::Statement::Write(write) => {
                 self.session
-                    .block_write(&access, pending, write, (mode, &parameters), None)
+                    .block_write(&access, pending, write, (mode, &parameters), None, self.settings)
                     .map_err(|error| {
                         if dynamic {
                             super::locate_body(error, source, parser::Span::default())
@@ -799,7 +796,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         into: &IntoTarget,
     ) -> error::Result<()> {
         self.writable()?;
-        let access = self.access()?;
+        let env = self.environment();
+        let access = env.access()?;
         let dynamic = using.is_some();
         let bindings = match using {
             Some(args) => Bindings::Using(args),
@@ -807,6 +805,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         };
         let mut names = Vec::new();
         let (parsed, types, parameters) = self.session.bind_parameters(
+            &access,
             source,
             bindings,
             self.print_strict_params().then_some(&mut names),
@@ -845,6 +844,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             write,
             (mode, &parameters),
             Some(&mut first),
+            self.settings,
         ).map_err(|error| super::locate_body(error, source, parser::Span::default()))?;
         if dynamic {
             self.frame.processed = count;
@@ -929,7 +929,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 }
             }
             Action::Read { into, query } => {
-                let access = self.access()?;
+                let env = self.environment();
+                let access = env.access()?;
                 let QueryResult {
                     row, processed: n, ..
                 } = self.session.block_query(
@@ -957,7 +958,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 self.assign_row(into, row, n != 0)?;
             }
             Action::Perform(query) => {
-                let access = self.access()?;
+                let env = self.environment();
+                let access = env.access()?;
                 let result = self.session.block_query(
                     &access,
                     query,
@@ -1020,7 +1022,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                         self.returning(write, Some(parameters), scope, into)?;
                         return Ok(Flow::Next);
                     }
-                    let access = self.access()?;
+                    let env = self.environment();
+                    let access = env.access()?;
                     let QueryResult {
                         row, processed: n, ..
                     } = self.session.block_query(
