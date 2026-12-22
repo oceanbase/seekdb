@@ -629,7 +629,7 @@ impl<'a, 's, 'p> Definition<'a, 's, 'p> {
                 let rhs = self.comparison_arg(right, left)?;
                 format!("({lhs} {} {rhs})", self.comparison_symbol(*operator)?)
             }
-            NullTest { operand, negated } => format!("({} IS {}NULL)", self.expr(operand)?, not(*negated)),
+            NullTest { operand, negated, .. } => format!("({} IS {}NULL)", self.expr(operand)?, not(*negated)),
             Exists { query, negated } => format!("{}EXISTS {}", not(*negated), self.expr(query)?),
             Logical { operator, operands } => {
                 let separator = match operator {

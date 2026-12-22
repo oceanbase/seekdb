@@ -409,6 +409,13 @@ pub(crate) fn coerce(
         sql_type.get_or_insert(to.sql_type());
     }
     if let Some(from) = input(&value) {
+        // Anonymous rows use TEXT as their carrier. Keep an explicit cast so
+        // predicates on the resulting string do not inspect the row fields.
+        if context == Coercion::Explicit && from == Oid::TEXT && to == Oid::TEXT
+            && matches!(value, Expr::Call { function: Function::Record, .. })
+        {
+            return call(Function::Cast, vec![value], target);
+        }
         if from == to
             && ((context != Coercion::Explicit && target.typmod() == -1)
                 || value.sql_type() == Some(target.clone()))

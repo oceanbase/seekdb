@@ -573,6 +573,7 @@ pub enum PhysicalExprKind<T = Arc<PhysicalExpr>> {
     Truth(T),
     IsNull(T),
     IsNotNull(T),
+    RowNullTest { input: T, width: usize, negated: bool },
     IsTruth {
         input: T,
         expected: Truth,
@@ -704,6 +705,9 @@ impl<T> PhysicalExprKind<T> {
             Self::Truth(value) => PhysicalExprKind::Truth(map(value)?),
             Self::IsNull(value) => PhysicalExprKind::IsNull(map(value)?),
             Self::IsNotNull(value) => PhysicalExprKind::IsNotNull(map(value)?),
+            Self::RowNullTest { input, width, negated } => PhysicalExprKind::RowNullTest {
+                input: map(input)?, width, negated,
+            },
             Self::IsTruth { input, expected, negated } => PhysicalExprKind::IsTruth {
                 input: map(input)?,
                 expected,
@@ -817,6 +821,7 @@ impl<T> PhysicalExprKind<T> {
                 visit(value);
             }
             Self::IsTruth { input, .. }
+            | Self::RowNullTest { input, .. }
             | Self::Field { input, .. }
             | Self::Convert { input }
             | Self::Collate { input, .. }
@@ -1350,6 +1355,21 @@ impl PhysicalExpr {
             PhysicalExprKind::Truth(id) => Ok(operand(id)?.view()?.truth()?.into()),
             PhysicalExprKind::IsNull(id) => Ok(Truth::from(operand(id)?.view()?.is_null()).into()),
             PhysicalExprKind::IsNotNull(id) => Ok(Truth::from(!operand(id)?.view()?.is_null()).into()),
+            PhysicalExprKind::RowNullTest { input, width, negated } => {
+                let expect_null = !*negated;
+                let matches = if let PhysicalExprKind::Record { inputs, .. } = input.kind() {
+                    // Test only immediate fields. Evaluate each once, even after a
+                    // mismatch, just as constructing the row would.
+                    let mut all_match = true;
+                    for field in inputs {
+                        all_match &= operand(field)?.view()?.is_null() == expect_null;
+                    }
+                    all_match
+                } else {
+                    record::null_test(operand(input)?.view()?, *width, expect_null)?
+                };
+                Ok(Truth::from(matches).into())
+            }
             PhysicalExprKind::IsTruth { input, expected, negated } => {
                 let matches = operand(input)?.view()?.truth()? == *expected;
                 Ok(Truth::from(matches ^ *negated).into())

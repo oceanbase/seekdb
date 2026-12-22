@@ -14,11 +14,23 @@
 
 //! PostgreSQL record text I/O. An empty field is NULL. A quoted empty
 //! string is a non-NULL field. Types come from the snapshot's descriptor.
-use super::{postgres, Error, ScalarValue};
+use super::{postgres, Error, ScalarValue, ScalarValueView};
 use sql_types::{Oid, SqlType};
 
 fn parse(bytes: &[u8]) -> Result<Vec<Option<Vec<u8>>>, Error> {
     values::record::parse(bytes).map_err(|_| Error::InvalidText)
+}
+
+/// A mixed composite satisfies neither IS NULL nor IS NOT NULL.
+pub(super) fn null_test(value: ScalarValueView<'_>, width: usize, expect_null: bool) -> Result<bool, Error> {
+    if value.is_null() {
+        return Ok(expect_null);
+    }
+    let bytes = value.as_bytes()?.ok_or(Error::TypeMismatch)?;
+    if width == 0 && bytes == b"()" {
+        return Ok(true);
+    }
+    Ok(parse(bytes)?.iter().all(|field| field.is_none() == expect_null))
 }
 
 fn decode(bytes: Option<Vec<u8>>, ty: SqlType) -> Result<ScalarValue, Error> {
