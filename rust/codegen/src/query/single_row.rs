@@ -112,6 +112,12 @@ pub(super) fn request(spec: &ProjectionSpec<'_>, node: &LogicalPlan<'_>) -> Opti
 }
 
 impl Request {
+    // Preserving the table requires a complete walk. In the other
+    // orientations only rows equal to the singleton key are needed.
+    pub(super) fn full_scan_key(self) -> Option<u64> {
+        matches!(self.kind, JoinKind::Full | JoinKind::Left).then_some(self.key)
+    }
+
     pub(super) fn apply<C: PlanCatalog>(
         self,
         catalog: &C,
@@ -165,16 +171,9 @@ impl Request {
             return Ok(());
         };
         if matches!(self.kind, JoinKind::Full | JoinKind::Left) {
-            // A full pass over a secondary index only pays for itself on
-            // wide rows. Estimate unmeasured variable-length fields at 32 bytes.
-            let payload: i32 = columns
-                .iter()
-                .map(|c| match c.sql_type.oid().len_bytes() {
-                    n if n > 0 => i32::from(n),
-                    _ => 32,
-                })
-                .sum();
-            if items.len() != 1 || payload <= 64 {
+            // The full-join merge consumes a single constant key. Do
+            // not skip evaluation of additional projected expressions.
+            if items.len() != 1 {
                 return Ok(());
             }
             match (self.kind, &*method) {

@@ -851,6 +851,16 @@ fn join_tree<C: PlanCatalog>(
     // A LATERAL first operand binds the preceding row supplied by the
     // caller. It is not a local input to the join, even on a FULL miss.
     let parameterized = base > 0 && matches!(node, LogicalPlan::Inline { lateral:true, .. });
+    let single = match access_path {
+        Some(point_join::Access::Single(request)) if base == 0 && parents.is_empty() => Some(request),
+        _ => None,
+    };
+    let full_key = single.and_then(single_row::Request::full_scan_key);
+    let single_estimate = match (&node, full_key) {
+        (LogicalPlan::Scan { table, .. }, Some(key)) if catalog.seqscan_enabled() =>
+            Some((key, catalog.analyzed_rows(table)?, catalog.estimated_payload(table)?)),
+        _ => None,
+    };
     let cover_key = match (&node, access_path) {
         (LogicalPlan::Scan { table, .. }, Some(point_join::Access::Driver(key)))
             if repeated && base == 0 && catalog.index_scans_enabled() && catalog.join_methods().hash =>
@@ -858,6 +868,8 @@ fn join_tree<C: PlanCatalog>(
         _ => None,
     };
     let outer = input(node, &[], if parameterized { preceding } else { &slots }, parents, catalog, parameters)?;
+    let single = single.filter(|_| single_estimate.is_none_or(|(key, rows, payload)|
+        rows.is_some_and(|n| scan_cost::prefer_covering(n, payload, &outer.columns, &[key]))));
     if let Some(columns) = output_columns.as_deref_mut() { outer.append_columns(columns)?; }
     let mut gated_columns = Vec::new();
     if fixed_keys.as_ref().is_some_and(|steps| steps.iter().flatten().any(|s| s.gate.is_some())) {
@@ -871,10 +883,6 @@ fn join_tree<C: PlanCatalog>(
     let function_right = base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
         && matches!(&outer.source, Inner::Query(q) if matches!(q.root, PhysicalNode::FunctionScan { .. }))
         && matches!(inputs.last(), Some((LogicalPlan::Inline { lateral:false, .. }, query::JoinKind::Right, ..)));
-    let single = match access_path {
-        Some(point_join::Access::Single(request)) if base == 0 && parents.is_empty() => Some(request),
-        _ => None,
-    };
     let mut startup_product = if base == 0 && parents.is_empty() && catalog.join_methods().nested_loop
         && matches!(inputs.as_slice(), [(LogicalPlan::Scan { .. }, query::JoinKind::Right, tests, probes)]
             if probes.is_empty() && matches!(tests.as_slice(),[query::Predicate::Truth(query::Expr::Boolean(true))]))
