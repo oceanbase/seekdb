@@ -77,7 +77,7 @@ pub(super) fn equality<T, I>(condition: &JoinCondition<T, I>, width: usize) -> O
         Kind::NativeCompare(query::Comparison::Eq, _, a, b) => (a, b),
         _ => return None,
     };
-    if !a.result_type().is_signed_integer() || !b.result_type().is_signed_integer() {
+    if !crate::access::signed_key_pair(a.result_type(), b.result_type()) {
         return None;
     }
     let (a, b) = (a.input_slot()?, b.input_slot()?);

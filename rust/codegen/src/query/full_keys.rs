@@ -43,7 +43,7 @@ fn keys(test: &PhysicalExpr, left: usize, right: usize) -> Option<[Arc<PhysicalE
         Kind::NativeCompare(query::Comparison::Eq, _, a, b) => (a, b),
         _ => return None,
     };
-    if !a.result_type().is_signed_integer() || !b.result_type().is_signed_integer() {
+    if !crate::access::signed_key_pair(a.result_type(), b.result_type()) {
         return None;
     }
     [(a, b), (b, a)]

@@ -44,7 +44,7 @@ pub(super) fn operands(
         Kind::NativeCompare(op, _, a, b) => (*op, a, b),
         _ => return None,
     };
-    (a.result_type().is_signed_integer() && b.result_type().is_signed_integer())
+    crate::access::signed_key_pair(a.result_type(), b.result_type())
         .then_some((op, a, b))
 }
 

@@ -98,6 +98,19 @@ pub(super) struct SearchKey<'a> {
     value: &'a Expr,
 }
 
+// Dates count days, timestamps count microseconds and crossing the time
+// zone boundary requires the session zone. A residual SQL comparison
+// cannot recover a matching pair discarded by a raw hash or range probe.
+fn needs_calendar_conversion(a: sql_types::Oid, b: sql_types::Oid) -> bool {
+    use sql_types::Oid;
+    let calendar = |ty| matches!(ty, Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ);
+    a != b && (calendar(a) || calendar(b))
+}
+
+pub(super) fn signed_key_pair(a: &sql_types::SqlType, b: &sql_types::SqlType) -> bool {
+    a.is_signed_integer() && b.is_signed_integer() && !needs_calendar_conversion(a.oid(), b.oid())
+}
+
 /// Native key probes rely on the comparison's original ordering. A remapped
 /// operator must still execute as a filter, even if its SQL spelling is unchanged.
 pub fn key_comparison(operator: ComparisonOperator) -> Option<Comparison> {
@@ -108,6 +121,9 @@ pub fn key_comparison(operator: ComparisonOperator) -> Option<Comparison> {
             use sql_types::postgres::builtins::{operator, OperatorName};
             let original = operator(procedure.operator?)?;
             let OperatorName::Comparison(operation) = original.name else { return None };
+            if matches!(original.procedure.args, [a, b] if needs_calendar_conversion(*a, *b)) {
+                return None;
+            }
             // Enum equality keys use stable member identities, which need
             // not follow the declared order after ALTER TYPE ADD VALUE.
             if original.procedure.args.contains(&sql_types::Oid::ANYENUM) && operation != Comparison::Eq {
@@ -370,8 +386,7 @@ fn equality_keys(condition: &Predicate, inner: RelationIndex, widen: bool) -> Op
     if outer_key.relation.0 >= inner.0
         || inner_key.relation != inner
         || (outer_key.column_type.sql_type != inner_key.column_type.sql_type
-            && !(widen && outer_key.column_type.sql_type.is_signed_integer()
-                && inner_key.column_type.sql_type.is_signed_integer())
+            && !(widen && signed_key_pair(&outer_key.column_type.sql_type, &inner_key.column_type.sql_type))
             && !(oid_key(outer_key) && oid_key(inner_key)))
     {
         return None;

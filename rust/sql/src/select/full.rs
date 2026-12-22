@@ -85,12 +85,14 @@ impl Input {
                 operand,
                 negated: true,
             } => strict(operand),
-            Predicate::Compare {
-                left,
-                right,
-                operator,
-                ..
-            } if codegen::key_comparison(*operator).is_some() => strict(left) || strict(right),
+            Predicate::Compare { left, right, operator, .. } => {
+                let strict_op = match operator {
+                    query::ComparisonOperator::Catalog(proc) => proc.null_behavior.is_strict(),
+                    query::ComparisonOperator::Native(op) => *op != Comparison::NullSafeEq,
+                    _ => false,
+                };
+                strict_op && (strict(left) || strict(right))
+            }
             Predicate::Truth(e) => strict(e),
             _ => false,
         }
@@ -129,12 +131,22 @@ fn reducible(q: &Query<'_>, mut id: SourceId, a: &Input, b: &Input) -> bool {
 }
 
 pub(super) fn rejects_nulls(q: &Query<'_>, id: SourceId, filter: &Predicate) -> bool {
-    let input = Input::collect(&q.sources, id);
-    match filter {
-        Predicate::Compare { operator: query::ComparisonOperator::Catalog(proc), left, right, .. } =>
-            proc.null_behavior.is_strict() && (input.null_extended(left) || input.null_extended(right)),
-        Predicate::Compare { operator: query::ComparisonOperator::Native(query::Comparison::NullSafeEq), .. } => false,
-        _ => input.rejected_by(filter),
+    Input::collect(&q.sources, id).rejected_by(filter)
+}
+
+// SQL joinability does not require byte-compatible physical keys. A
+// stable cross-type equality can use the full predicate on every pair.
+fn join_equality(op: query::ComparisonOperator) -> bool {
+    use sql_types::postgres::builtins::{operator, OperatorName};
+    use sql_types::postgres::routines::Volatility;
+    match op {
+        query::ComparisonOperator::Native(Comparison::Eq) => true,
+        query::ComparisonOperator::Catalog(proc) => {
+            proc.volatility != Volatility::Volatile && proc.operator.and_then(operator).is_some_and(|entry| {
+                entry.procedure.oid == proc.oid && matches!(entry.name, OperatorName::Comparison(Comparison::Eq))
+            })
+        }
+        _ => false,
     }
 }
 
@@ -170,7 +182,7 @@ pub(super) fn validate(q: &Query<'_>) -> error::Result<()> {
             else {
                 return false;
             };
-            if codegen::key_comparison(*operator) != Some(Comparison::Eq) || !p.is_immutable() {
+            if !join_equality(*operator) || left.is_volatile() || right.is_volatile() {
                 return false;
             }
             let side = |e: &Expr| (a.references(e), b.references(e));
