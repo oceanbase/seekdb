@@ -17,8 +17,6 @@ mod compile;
 mod diagnostics;
 mod exec;
 mod extra;
-mod portal;
-pub(in crate::session) use portal::Portals;
 mod raise;
 mod read;
 mod trigger;

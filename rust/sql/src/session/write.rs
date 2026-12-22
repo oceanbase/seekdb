@@ -299,7 +299,7 @@ impl Session {
             if !plan.children.is_empty() || matches!(plan.target.kind, crate::WriteKind::Insert) {
                 return Err(sql_error::unsupported());
             }
-            plan.target.current_row = Some(self.pl_portals.positioned_row(name, &table)?);
+            plan.target.current_row = Some(self.portals.positioned_row(name, &table)?);
         }
         writer.details = plan.target.details.clone();
         let (event, tag) = match plan.target.kind {

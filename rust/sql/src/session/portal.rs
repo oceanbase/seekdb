@@ -12,9 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::Datum;
 use crate::SelectColumn;
-use catalog::Resolver;
 use executor::{ExecContext, MemoryLimit};
 use sql_error::{Diagnostic, SqlState};
 use std::cell::{Cell, RefCell};
@@ -110,7 +108,7 @@ impl Portals {
         }
     }
 
-    pub(super) fn open(
+    fn open(
         &self,
         name: &str,
         columns: &[SelectColumn],
@@ -299,7 +297,7 @@ impl Rows {
         Ok(())
     }
 
-    pub(super) fn advance(
+    fn advance(
         &mut self,
         portals: &Portals,
         control: ExecContext<'_>,
@@ -349,8 +347,8 @@ impl Rows {
         self.cache.get(offset as usize)
     }
 
-    pub(super) fn row(&self, resolver: Resolver<'_, '_>) -> error::Result<Datum> {
-        Datum::query_row(resolver, &self.columns, self.current().map(|row| row[..self.columns.len()].to_vec()))
+    pub(super) fn row(&self) -> (&[SelectColumn], Option<Row>) {
+        (&self.columns, self.current().map(|row| row[..self.columns.len()].to_vec()))
     }
 }
 

@@ -13,9 +13,8 @@
 // limitations under the License.
 
 use crate::rows::{Access, DeferredChecks};
-use crate::session::{functions::Calls, output_batch_size, ReadPlan, Session};
+use crate::session::{spi::Spi, output_batch_size, ReadPlan, Session};
 use sql_error::{Diagnostic, SqlState};
-use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use values::ScalarValue;
 
@@ -72,11 +71,7 @@ pub(super) fn execute(
     pending: Option<&mut DeferredChecks>,
     run: super::exec::Run<'_>,
 ) -> error::Result<ResultRows> {
-    let checks = RefCell::default();
-    let mut functions = Calls::new(session, access).with_settings(run.settings);
-    if pending.is_some() {
-        functions = functions.with_checks(&checks);
-    }
+    let spi = Spi::new(session, access, run, pending.is_some());
     let mut rows = ResultRows {
         processed: 0,
         first: None,
@@ -94,38 +89,34 @@ pub(super) fn execute(
         } => NonZeroUsize::MIN,
         _ => NonZeroUsize::new(2).unwrap(),
     };
-    functions.evaluate(|eval| {
-        plan.execute(parameters, access, run.control, eval, |mut batches| {
-            let mut request = limit;
-            while let Some(batch) = batches.next_batch(request)? {
-                rows.processed += batch.len() as u64;
-                if matches!(destination, Destination::Perform) {
-                    continue;
-                }
-                if rows.first.is_none() {
-                    rows.first = batch.into_iter().next();
-                }
-                if matches!(
-                    destination,
-                    Destination::Into {
-                        fetch: Fetch::Dynamic,
-                        ..
-                    }
-                ) {
-                    continue;
-                }
-                let Some(remaining) = NonZeroUsize::new(limit.get() - rows.processed as usize)
-                else {
-                    break;
-                };
-                request = remaining;
+    spi.query(plan, parameters, |mut batches| {
+        let mut request = limit;
+        while let Some(batch) = batches.next_batch(request)? {
+            rows.processed += batch.len() as u64;
+            if matches!(destination, Destination::Perform) {
+                continue;
             }
-            Ok(())
-        })
+            if rows.first.is_none() {
+                rows.first = batch.into_iter().next();
+            }
+            if matches!(
+                destination,
+                Destination::Into {
+                    fetch: Fetch::Dynamic,
+                    ..
+                }
+            ) {
+                continue;
+            }
+            let Some(remaining) = NonZeroUsize::new(limit.get() - rows.processed as usize)
+            else {
+                break;
+            };
+            request = remaining;
+        }
+        Ok(())
     })?;
-    if let Some(pending) = pending {
-        pending.append(checks.into_inner());
-    }
+    spi.publish(pending);
     Ok(rows)
 }
 

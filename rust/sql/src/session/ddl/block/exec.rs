@@ -23,7 +23,7 @@ use super::compile::{
 use super::{read::Fetch, Bindings, Destination, QueryResult};
 use super::{Access, Datum, Ddl, Notices, Oid, Parameters, Resolver, Session, SqlState, SqlType};
 use crate::session::functions::AttemptSettings;
-use executor::ExecContext;
+pub(super) use crate::session::spi::Run;
 pub(super) use sets::SetResult;
 use sql_error::Diagnostic;
 use values::ScalarValue;
@@ -170,12 +170,6 @@ struct Evaluated {
     ty: Oid,
     value: Datum,
     parameterized: bool,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Run<'a> {
-    pub control: ExecContext<'a>,
-    pub settings: &'a AttemptSettings,
 }
 
 pub(super) struct Execution<'a, 'tx> {
@@ -379,7 +373,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         if let Some(pending) = self.pending.as_deref_mut() {
             pending.savepoint(b"");
         }
-        let mark = self.session.pl_portals.mark();
+        let mark = self.session.portals.mark();
         let result = engine.with_savepoint(tx, || self.statements(&block.body, run));
         if let Some(pending) = self.pending.as_deref_mut() {
             if result.is_err() {
@@ -391,7 +385,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             Ok(value) => return Ok(value),
             Err(error) => error,
         };
-        self.session.pl_portals.rollback(mark);
+        self.session.portals.rollback(mark);
         self.settings.restore(saved_settings);
         if engine::transaction_failure(&error).is_some() {
             return Err(error);

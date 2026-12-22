@@ -15,13 +15,12 @@
 use super::super::{
     compile::{Loop, Open, Source},
     diagnostics,
-    portal::Motion,
 };
 use super::{
     query::Prepared, Bindings, Cursor, Datum, Destination, Diagnostic, Execution, Run,
     Expression, Flow, IntoTarget, Oid, Scope, SqlState, Statement,
 };
-use parser::CursorDirection;
+use parser::{CursorDirection, CursorMotion as Motion};
 use std::ops::ControlFlow;
 
 impl Execution<'_, '_> {
@@ -71,7 +70,7 @@ impl Execution<'_, '_> {
         let label = stmt.action.label();
         self.session
             .with_block_depth(|| {
-                let portals = &self.session.pl_portals;
+                let portals = &self.session.portals;
                 let control = run.control;
                 let generated = matches!(self.frame.slots[open.slot], Datum::Null);
                 let name = if generated {
@@ -112,7 +111,6 @@ impl Execution<'_, '_> {
                 let Prepared {
                     plan, parameters, ..
                 } = self.prepare_cursor_query(&access, query, scope, run, Some(&mut locator))?;
-                let scroll = open.scroll.unwrap_or_else(|| plan.supports_backward_scan());
                 let name = name.unwrap_or_else(|| portals.generate());
                 if generated {
                     if self.frame.program.namespace.constants.contains(&open.slot) {
@@ -127,11 +125,9 @@ impl Execution<'_, '_> {
                     }
                     self.frame.assign(open.slot, diagnostics::text(&name))?;
                 }
-                let id =
-                    portals.open(&name, plan.columns(), locator, scroll, loop_body.is_some(), control)?;
-                portals.with_rows(&name, id, |rows| {
-                    rows.start(portals, plan, parameters, access, control)
-                })?;
+                let id = portals.open_query(
+                    &name, plan, parameters, access, locator, open.scroll, loop_body.is_some(), control,
+                )?;
                 Ok((name, id, generated))
             })
             .map_err(|error| self.context(error, stmt, label))
@@ -140,7 +136,7 @@ impl Execution<'_, '_> {
                     return Ok(Flow::Next);
                 };
                 let result = self.cursor_loop(&name, id, spec, target, stmt, run);
-                self.session.pl_portals.close(&name, true)?;
+                self.session.portals.close(&name, true)?;
                 if generated && result.is_ok() {
                     self.frame.slots[open.slot] = Datum::Null;
                 }
@@ -185,7 +181,7 @@ impl Execution<'_, '_> {
         into: Option<&IntoTarget>,
         run: Run<'_>,
     ) -> error::Result<u64> {
-        let portals = &self.session.pl_portals;
+        let portals = &self.session.portals;
         portals.with_rows(name, id, |rows| {
             let n = rows.resume(
                 self.session,
@@ -196,7 +192,8 @@ impl Execution<'_, '_> {
                 into.is_none(),
             )?;
             if let Some(target) = into {
-                let row = rows.row(self.environment().access()?.resolver()?)?;
+                let (columns, values) = rows.row();
+                let row = Datum::query_row(self.environment().access()?.resolver()?, columns, values)?;
                 self.assign_row(target, row, n != 0)?;
             }
             Ok(n)
@@ -209,7 +206,7 @@ impl Execution<'_, '_> {
         stmt: &Statement,
         run: Run<'_>,
     ) -> error::Result<()> {
-        let portals = &self.session.pl_portals;
+        let portals = &self.session.portals;
         match command {
             Cursor::Close(slot) => portals.close(&self.portal_name(*slot)?, false),
             Cursor::Fetch {

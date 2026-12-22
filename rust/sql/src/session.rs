@@ -39,6 +39,8 @@ mod prepared;
 pub use prepared::PreparedStatement;
 pub(crate) mod environment;
 mod functions;
+mod portal;
+mod spi;
 pub(crate) use functions::AttemptSettings;
 mod parallel;
 mod explain;
@@ -197,7 +199,7 @@ pub struct Session {
     block_depth: std::cell::Cell<usize>,
     sql_source_depth: std::cell::Cell<usize>,
     pl_stack: std::cell::RefCell<Vec<PlLocation>>,
-    pl_portals: ddl::Portals,
+    portals: portal::Portals,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -244,7 +246,7 @@ impl Session {
             block_depth: Default::default(),
             sql_source_depth: Default::default(),
             pl_stack: Default::default(),
-            pl_portals: Default::default(),
+            portals: Default::default(),
         }
     }
 
@@ -387,7 +389,7 @@ impl Session {
         let hints = Parameters::Prepared(supplied);
         let (mut parameters, columns) = match statement {
             Statement::Session(SessionCommand::Cursor(parser::CursorCommand::Fetch { name, is_move: false, .. })) => {
-                (Vec::new(), self.pl_portals.columns(name)?)
+                (Vec::new(), self.portals.columns(name)?)
             }
             Statement::Session(SessionCommand::ShowParameter(name)) => {
                 (Vec::new(), self.show_parameter(name)?.0)
@@ -478,7 +480,7 @@ impl Session {
     ) -> error::Result<Reply> {
         let result = self.query_inner(query, prepared, failed_transaction, emit);
         if self.active.is_none() {
-            self.pl_portals.clear();
+            self.portals.clear();
         }
         result
     }
@@ -1117,17 +1119,17 @@ impl Session {
             match command {
                 SavepointCommand::Create(name) => {
                     self.deferred.savepoint(name);
-                    self.pl_portals.savepoint(name);
+                    self.portals.savepoint(name);
                     self.settings.savepoint(name);
                 }
                 SavepointCommand::Rollback(name) => {
                     self.deferred.rollback_to(name);
-                    self.pl_portals.restore(name, true);
+                    self.portals.restore(name, true);
                     self.settings.rollback_to(name);
                 }
                 SavepointCommand::Release(name) => {
                     self.deferred.release(name);
-                    self.pl_portals.restore(name, false);
+                    self.portals.restore(name, false);
                     self.settings.release(name);
                 }
             }

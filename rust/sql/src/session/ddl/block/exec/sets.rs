@@ -19,11 +19,10 @@ use super::{
     Scope, Session,
 };
 use crate::rows::{Access, DeferredChecks};
-use crate::session::{compile_read, functions::Calls, output_batch_size};
+use crate::session::{compile_read, spi::Spi, output_batch_size};
 use executor::MemoryLimit;
 use sql_error::{Diagnostic, SqlState};
 use sql_function::SetContext;
-use std::cell::RefCell;
 use values::ScalarValue;
 
 pub(in crate::session::ddl::block) struct SetResult<'a> {
@@ -311,27 +310,18 @@ impl Execution<'_, '_> {
         .map_err(|error| sql_context(error, source))?;
         let start = set.rows.len();
         let limit = output_batch_size(&plan, &access)?;
-        let checks = RefCell::default();
-        let mut calls = Calls::new(self.session, &access).with_settings(run.settings);
-        if self.pending.is_some() {
-            calls = calls.with_checks(&checks);
-        }
-        calls
-            .evaluate(|eval| {
-                plan.execute(&parameters, &access, run.control, eval, |mut batches| {
-                    while let Some(batch) = batches.next_batch(limit)? {
-                        run.control.check()?;
-                        for row in batch {
-                            set.append(row)?;
-                        }
-                    }
-                    Ok(())
-                })
-            })
+        let spi = Spi::new(self.session, &access, run, self.pending.is_some());
+        spi.query(&plan, &parameters, |mut batches| {
+            while let Some(batch) = batches.next_batch(limit)? {
+                run.control.check()?;
+                for row in batch {
+                    set.append(row)?;
+                }
+            }
+            Ok(())
+        })
             .map_err(|error| sql_context(error, source))?;
-        if let Some(pending) = self.pending.as_deref_mut() {
-            pending.append(checks.into_inner());
-        }
+        spi.publish(self.pending.as_deref_mut());
         let count = set.rows.len() - start;
         self.frame.processed(count as u64);
         Ok(())

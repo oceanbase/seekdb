@@ -133,7 +133,6 @@ mod routine;
 mod support;
 mod trigger;
 mod block;
-pub(super) use block::Portals;
 mod cast;
 mod opclass;
 mod range;

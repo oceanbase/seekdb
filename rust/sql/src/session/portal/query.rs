@@ -14,7 +14,7 @@
 
 use super::{Motion, Portals, Rows};
 use crate::rows::{Access, Binding, BindingId, DeferredChecks};
-use crate::session::{functions::Calls, ReadPlan, Session};
+use crate::session::{spi::{Run, Spi}, ReadPlan, Session};
 use executor::{ExecContext, QueryExecution};
 use std::cell::RefCell;
 use values::ScalarValue;
@@ -25,41 +25,54 @@ pub(super) struct Query {
     snapshot: engine::Snapshot,
 }
 
-impl Rows {
-    pub(in crate::session::ddl::block) fn start(
-        &mut self,
-        portals: &Portals,
+impl Portals {
+    pub(in crate::session) fn open_query(
+        &self,
+        name: &str,
         plan: ReadPlan,
         parameters: Vec<ScalarValue>,
         access: Access<'_>,
+        locator: Option<catalog::RelationVersion>,
+        scroll: Option<bool>,
+        pinned: bool,
         control: ExecContext<'_>,
-    ) -> error::Result<()> {
+    ) -> error::Result<u64> {
+        let scroll = scroll.unwrap_or_else(|| plan.supports_backward_scan());
         let bindings = access.bindings.into_inner();
         let bytes = size_of::<Query>()
             + super::row_bytes(&parameters)
             + bindings.capacity() * size_of::<Binding>();
-        portals.charge(bytes, control)?;
-        self.bytes += bytes;
-        let plan = plan.into_physical();
-        self.query = Some(Box::new(Query {
-            execution: QueryExecution::start(plan, parameters, access.memory),
-            bindings,
-            snapshot: access.snapshot,
-        }));
-        Ok(())
+        let id = self.open(name, plan.columns(), locator, scroll, pinned, control)?;
+        // A failed OPEN must not reserve a name or leak the entry's charge.
+        let result = self.with_rows(name, id, |rows| {
+            self.charge(bytes, control)?;
+            rows.bytes += bytes;
+            rows.query = Some(Box::new(Query {
+                execution: QueryExecution::start(plan.into_physical(), parameters, access.memory),
+                bindings,
+                snapshot: access.snapshot,
+            }));
+            Ok(id)
+        });
+        if result.is_err() {
+            self.close(name, true)?;
+        }
+        result
     }
+}
 
-    pub(in crate::session::ddl::block) fn resume(
+impl Rows {
+    pub(in crate::session) fn resume(
         &mut self,
         session: &Session,
         owner: Option<&engine::Transaction>,
         pending: Option<&mut DeferredChecks>,
-        run: super::super::exec::Run<'_>,
+        run: Run<'_>,
         motion: Motion,
         is_move: bool,
     ) -> error::Result<u64> {
         let control = run.control;
-        let portals = &session.pl_portals;
+        let portals = &session.portals;
         let Some(mut query) = self.query.take() else {
             return self.advance(portals, control, motion, is_move, || {
                 Err(sql_error::invalid_row())
@@ -79,21 +92,13 @@ impl Rows {
             owner,
             snapshot: query.snapshot.clone(),
         };
-        let checks = RefCell::default();
-        let mut calls = Calls::new(session, &access).with_settings(run.settings);
-        if pending.is_some() {
-            calls = calls.with_checks(&checks);
-        }
-        let n = calls.evaluate(|eval| {
+        let spi = Spi::new(session, &access, run, pending.is_some());
+        let n = spi.evaluate(|eval| {
             self.advance(portals, control, motion, is_move, || {
-                query
-                    .execution.next(&access, control, eval)
+                query.execution.next(&access, control, eval)
             })
         })?;
-        drop(calls);
-        if let Some(pending) = pending {
-            pending.append(checks.into_inner());
-        }
+        spi.publish(pending);
         if !self.complete {
             query.bindings = access.bindings.into_inner();
             self.query = Some(query);

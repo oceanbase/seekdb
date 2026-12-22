@@ -28,7 +28,7 @@ impl Session {
         command: CursorCommand<'_>,
         emit: &mut impl FnMut(&[SelectColumn], Vec<Row>, ObjectNames<'_>) -> error::Result<()>,
     ) -> error::Result<Reply> {
-        let portals = &self.pl_portals;
+        let portals = &self.portals;
         match command {
             CursorCommand::Close(name) => {
                 if let Some(name) = name {
@@ -47,7 +47,7 @@ impl Session {
                 let probe = self.cancellation_probe();
                 let control = self.read_control(&probe);
                 let settings = crate::session::functions::AttemptSettings::default();
-                let run = super::super::exec::Run { control, settings: &settings };
+                let run = crate::session::spi::Run { control, settings: &settings };
                 let mut checks = crate::rows::DeferredChecks::default();
                 let reply = portals.with_rows(name, id, |rows| {
                     if is_move {
