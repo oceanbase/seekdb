@@ -414,18 +414,6 @@ impl Store {
         Ok(state)
     }
 
-    // Standalone sequence records do not change a tablet generation.
-    pub(crate) fn update_metadata(
-        &self,
-        update: impl FnOnce(&mut crate::kv::Transaction<'_>) -> std::result::Result<(), super::Error>,
-    ) -> std::result::Result<(), super::Error> {
-        let mut publish = self.publication()?;
-        let mut txn = self.metadata.begin()?;
-        update(&mut txn)?;
-        self.commit(txn, Vec::new(), &mut publish, None, Default::default())?;
-        Ok(())
-    }
-
     pub(crate) fn publish(&self, change: Change) -> Result<()> {
         self.publish_group([change])
     }
