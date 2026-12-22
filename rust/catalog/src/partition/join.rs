@@ -210,6 +210,27 @@ impl Reader<'_> {
         .map(|t| t.leaves))
     }
 
+    /// Each returned set is independent of all other groups. Stop at
+    /// the first branch whose routing keys are not fixed by GROUP BY.
+    pub(crate) fn grouping_partitions(self, table: &Relation, keys: &[query::Expr]) -> Result<Vec<Vec<usize>>> {
+        fn visit(node: Tree, table: &Relation, keys: &[query::Expr], result: &mut Vec<Vec<usize>>) {
+            if let Some((map, children)) = node.branch {
+                if map.sources.iter().all(|s| keys.iter().any(|k| s.matches(k, table.codec())))
+                    && map.orders.iter().all(|o| matches!(o,KeyOrder::Native)) {
+                    for child in children { visit(child, table, keys, result) }
+                    return;
+                }
+            }
+            if !node.leaves.is_empty() { result.push(node.leaves); }
+        }
+        let slots = table.leaves().iter().enumerate().map(|(i, t)| (t.oid(), i)).collect();
+        let mut result = vec![];
+        if let Some(tree) = Tree::load(self, table, &self.require::<Class>(table.oid())?, &slots, &[], &[], 0)? {
+            visit(tree, table, keys, &mut result);
+        }
+        Ok(result)
+    }
+
     pub(crate) fn join_subtrees(
         self,
         tables: [&Relation; 2],

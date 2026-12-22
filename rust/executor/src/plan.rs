@@ -235,7 +235,7 @@ pub struct Transition {
     pub initial: ScalarValue,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct OrderedSetCall {
     pub kind: sql_types::postgres::builtins::procedure::OrderedSet,
     pub direct: Vec<Arc<PhysicalExpr>>,
@@ -247,7 +247,7 @@ pub struct OrderedSetCall {
     pub filter: Option<InputSlot>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum AggregateExpr {
     OrderedSet(Box<OrderedSetCall>),
     /// The inner call sees a compact row starting at slot zero.

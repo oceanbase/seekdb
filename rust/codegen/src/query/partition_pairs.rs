@@ -584,7 +584,7 @@ fn probe<T, I>(
 }
 
 /// Balance presorted partition streams so execution stack usage grows logarithmically.
-fn merge<T, I>(mut children: Vec<Node<T, I>>, sort: executor::plan::SortKey, layout: &std::sync::Arc<RowLayout>) -> Node<T, I> {
+pub(super) fn merge<T, I>(mut children: Vec<Node<T, I>>, sort: executor::plan::SortKey, layout: &std::sync::Arc<RowLayout>) -> Node<T, I> {
     while children.len() > 1 {
         let mut iter = children.into_iter();
         children = vec![];

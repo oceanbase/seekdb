@@ -1201,6 +1201,21 @@ impl ReadCatalog for &Access<'_> {
         self.settings.is_some_and(|(_, settings)| settings.boolean(variables::Key::EnablePartitionwiseAggregate))
     }
 
+    fn grouping_partitions(&self, table: &BindingId, keys: &[query::Expr])
+        -> error::Result<Option<Vec<Vec<(BindingId, f32)>>>> {
+        if table.is_virtual() || !self.partition_aggregation_enabled() || self.binding(table)?.selected.is_some() {
+            return Ok(None);
+        }
+        let relation = self.resolve(table)?;
+        if !relation.is_partitioned() || relation.has_row_security() || relation.codec().has_virtual_columns() {
+            return Ok(None);
+        }
+        if relation.leaves().is_empty() { return Ok(Some(vec![])) }
+        let groups = self.resolver()?.grouping_partitions(&relation, keys)?;
+        if groups.is_empty() || relation.leaves().len() < 2 { return Ok(None) }
+        let scans = self.leaf_scans(table)?;
+        Ok(Some(groups.into_iter().map(|group| group.into_iter().map(|i| scans[i]).collect()).collect()))
+    }
     fn aggregation_partitions(&self, table: &BindingId) -> error::Result<Vec<(BindingId, f32)>> {
         if table.is_virtual() || !self.partition_aggregation_enabled() {
             return Ok(Vec::new());
@@ -1490,7 +1505,15 @@ fn partition_equalities<'a>(
         } = predicate else { continue; };
         if codegen::key_comparison(*operator) != Some(sql_types::postgres::Comparison::Eq) { continue; }
         let (key, constant) = if left.depends_on_row() { (left, right) } else { (right, left) };
-        if !key.depends_on_row() || key.sql_type() != constant.sql_type() {
+        let text = key.sql_type().is_some_and(|t| t.oid() == Oid::TEXT)
+            && constant.sql_type().is_some_and(|t| matches!(t.oid(), Oid::TEXT | Oid::VARCHAR));
+        let key = match key {
+            query::Expr::Call { function: query::Function::Cast, operands, .. }
+                if text && operands.len() == 1 && operands[0].sql_type().is_some_and(|t|
+                    t.oid() == Oid::TEXT && Some(t.text_collation()) == key.sql_type().map(|k| k.text_collation())) => &operands[0],
+            other => other,
+        };
+        if !key.depends_on_row() || (!text && key.sql_type() != constant.sql_type()) {
             continue;
         }
         let datum = |value: &values::ScalarValue| catalog::partition::Datum::from_value(value).ok();

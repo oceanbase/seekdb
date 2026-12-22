@@ -234,6 +234,8 @@ pub trait PlanCatalog {
     fn join_partitions(&self, _tables: [&Self::Table; 3], _columns: [u64; 3])
         -> Result<Vec<JoinPartition<Self::Table, Self::Index>>, Self::Error> { Ok(Vec::new()) }
     fn partition_aggregation_enabled(&self) -> bool { false }
+    fn grouping_partitions(&self, _: &Self::Table, _: &[query::Expr])
+        -> Result<Option<Vec<Vec<(Self::Table, f32)>>>, Self::Error> { Ok(None) }
     fn aggregation_partitions(&self, _table: &Self::Table)
         -> Result<Vec<(Self::Table, f32)>, Self::Error> { Ok(Vec::new()) }
     /// A separate scan handle for each selected leaf, paired with an
@@ -2042,7 +2044,13 @@ pub fn generate<'sql, C: PlanCatalog>(
     catalog: &mut C,
     parallel: bool,
 ) -> Result<GeneratedQuery<'sql, C::Table, C::Index>, C::Error> {
+    let grouping = if !parallel && catalog.partition_aggregation_enabled() {
+        partition::grouping::Request::capture(&node, catalog)?
+    } else { None };
     let mut result = generate_block(node, catalog, parallel, &[])?;
+    if let Some(grouping) = grouping {
+        grouping.apply(&mut result.0.plan.root, catalog)?;
+    }
     retained_group::replace_empty(&mut result.0.plan);
     if !parallel {
         partition::rewrite(&mut result.0.plan.root, catalog)?;

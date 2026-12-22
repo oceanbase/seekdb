@@ -147,6 +147,7 @@ mod lateral_join;
 mod whole_row;
 mod unique_pairs;
 pub(super) mod partial;
+pub(super) mod partition_groups;
 mod sets;
 pub(super) mod page;
 mod row_compare;

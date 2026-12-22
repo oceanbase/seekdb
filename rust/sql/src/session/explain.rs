@@ -101,6 +101,7 @@ pub(super) fn describe(
     let mut relational = None;
     let mut joins = None;
     let mut partition_pairs = None;
+    let mut partition_groups = None;
     let mut loops = None;
     let mut partial = None;
     let mut page = None;
@@ -129,6 +130,9 @@ pub(super) fn describe(
             product = recursive::ordinary::Product::capture(resolver, expanded);
         }
         if !verbose {
+            if access.settings.is_some_and(|(_, s)| s.boolean(variables::Key::EnablePartitionwiseAggregate)) {
+                partition_groups = relational::partition_groups::Labels::capture(resolver, expanded);
+            }
             partial = relational::partial::Labels::capture(resolver, expanded);
             joins = relational::joins::Labels::capture(resolver, expanded);
             if query.settings.joins.partitionwise {
@@ -172,6 +176,9 @@ pub(super) fn describe(
         .or_else(|| (!verbose).then(|| relational::joins::singleton::full_pair(resolver, plan.root())).flatten())
         .or_else(|| (!verbose).then(|| relational::joins::singleton::lateral_append(plan.root())).flatten())
     {
+        return finish(lines);
+    }
+    if let Some(lines) = partition_groups.and_then(|p| p.render(access, plan.root())) {
         return finish(lines);
     }
     if let Some(lines) = pruned.and_then(|p| p.render(access, &plan, verbose)) {

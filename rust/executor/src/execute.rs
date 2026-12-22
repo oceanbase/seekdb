@@ -1263,7 +1263,7 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::MemoryLimit>>(
             open(&mut |child| {
                 let layout = crate::groups::comparison_layout(input_layout, keys, eval)?;
                 if *hashed {
-                    crate::groups::hash_aggregate(child, keys, &layout, expressions, params, eval, &check, memory, run)
+                    crate::groups::hash_aggregate(child, !sets.is_empty(), keys, &layout, expressions, params, eval, &check, memory, run)
                 } else if sets.is_empty() {
                     crate::groups::aggregate(child, keys, &layout, expressions, params, eval, &check, memory, run)
                 } else {

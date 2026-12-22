@@ -1094,6 +1094,7 @@ pub(super) fn grouping_sets<E: From<Error> + From<MemoryLimit>>(
 /// Input order within each bucket is unchanged.
 pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
     child: &mut Pull<'_, E>,
+    include_total: bool,
     keys: &[SortKey],
     layout: &RowLayout,
     exprs: &[AggregateExpr],
@@ -1105,6 +1106,10 @@ pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
 ) -> Result<(), E> {
     let mut pending = None;
     let mut payload = budget.reserve();
+    // A rollup with one nonempty set advances its grand total in the
+    // same pass, even when the input is empty or a group key is NULL.
+    let mut total = include_total.then(|| Group::new(&[], &[], exprs)).transpose()?;
+    if let Some(group) = &total { payload.grow(group.bytes())?; }
     run(&mut |max| {
         if pending.is_none() {
             let mut groups = tuple_hash::Table::new(budget);
@@ -1117,6 +1122,9 @@ pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
                         Ok((group, bytes))
                     })?;
                     group.accumulate::<E>(&row, exprs, layout, eval, &mut payload)?;
+                    if let Some(group) = &mut total {
+                        group.accumulate::<E>(&row, exprs, layout, eval, &mut payload)?;
+                    }
                 }
             }
             pending = Some(groups.into_groups());
@@ -1129,6 +1137,11 @@ pub(super) fn hash_aggregate<E: From<Error> + From<MemoryLimit>>(
         {
             check()?;
             out.push(group.finish(&mut payload, params, eval, keys, exprs, layout, check)?);
+        }
+        if out.len() < max.get() {
+            if let Some(group) = total.take() {
+                out.push(group.finish(&mut payload, params, eval, &[], exprs, layout, check)?);
+            }
         }
         Ok((!out.is_empty()).then_some(out))
     })

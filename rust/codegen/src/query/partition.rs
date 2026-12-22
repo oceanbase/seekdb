@@ -15,6 +15,7 @@
 //! Split a global aggregate over selected partitions into leaf-local states
 //! and a single aggregate over the concatenated transition tuples.
 use super::PlanCatalog;
+pub(super) mod grouping;
 use executor::plan::{
     AggregateExpr as Agg, PhysicalNode as Node, PrimaryKeySelection, PrimaryScan, ScanAccess,
 };

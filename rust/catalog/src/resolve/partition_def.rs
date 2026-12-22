@@ -198,6 +198,10 @@ impl Resolver<'_, '_> {
         self.reader.scan_subtrees(table, filters)
     }
 
+    pub fn grouping_partitions(self, table: &Relation, keys: &[query::Expr]) -> Result<Vec<Vec<usize>>> {
+        self.reader.grouping_partitions(table, keys)
+    }
+
     pub fn join_subtrees(self, tables: [&Relation; 2], keys: &[[usize; 2]],
         filters: [&[(&query::Expr, Datum)]; 2], choices: [&[crate::partition::JoinRestriction<'_>]; 2],
         bounds: Option<query::PartitionJoinBounds>) -> Result<Vec<[Vec<usize>; 2]>> {
