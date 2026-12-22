@@ -14,8 +14,8 @@
 
 use super::super::compile::{ArrayIndex, AssignmentPath, Foreach};
 use super::{
-    annotate, Datum, Diagnostic, Execution, Expression, IntoTarget, Oid, Resolver, Run, Scope,
-    SqlState, SqlType, Statement,
+    annotate, Datum, Diagnostic, Execution, Expression, IntoTarget, Oid, Resolver, Scope, SqlState,
+    SqlType, Statement,
 };
 use sql_types::postgres::Array;
 use std::ops::ControlFlow;
@@ -27,14 +27,11 @@ enum ArrayItems {
 }
 
 impl ArrayItems {
-    fn next(&mut self, resolver: Resolver<'_, '_>) -> Option<error::Result<Datum>> {
+    fn next(&mut self, resolver: Resolver<'_>) -> Option<error::Result<Datum>> {
         match self {
-            Self::Slices(oid, slices) => slices.next().map(|slice| {
-                Ok(Datum::Scalar(
-                    *oid,
-                    crate::system_view::text(slice.to_string()),
-                ))
-            }),
+            Self::Slices(oid, slices) => slices
+                .next()
+                .map(|slice| Ok(Datum::Scalar(*oid, crate::text(slice.to_string())))),
             Self::Elements(ty, values) => values.next().map(|text| match text {
                 None => Ok(Datum::Null),
                 Some(text) => Datum::decode(resolver, ty.clone(), text, 0),
@@ -43,7 +40,7 @@ impl ArrayItems {
     }
 }
 
-fn element_type(resolver: Resolver<'_, '_>, oid: Oid) -> error::Result<Option<SqlType>> {
+fn element_type(resolver: Resolver<'_>, oid: Oid) -> error::Result<Option<SqlType>> {
     if oid.as_builtin().is_some() {
         return Ok(oid.array_element().map(Oid::sql_type));
     }
@@ -53,15 +50,14 @@ fn element_type(resolver: Resolver<'_, '_>, oid: Oid) -> error::Result<Option<Sq
         .and_then(SqlType::composite))
 }
 
-impl Execution<'_, '_> {
+impl Execution<'_> {
     fn array_items(
         &mut self,
         spec: &Foreach,
         scope: Scope,
-        run: Run<'_>,
-        resolver: Resolver<'_, '_>,
+        resolver: Resolver<'_>,
     ) -> error::Result<ArrayItems> {
-        let array = self.evaluate(&spec.array, scope, run)?;
+        let array = self.evaluate(&spec.array, scope)?;
         let ty = match &array {
             Datum::Null => {
                 return Err(Diagnostic::error(
@@ -89,7 +85,7 @@ impl Execution<'_, '_> {
         let value = array.scalar()?;
         let bytes = value
             .as_bytes()
-            .map_err(scalar::Error::from)?
+            .map_err(|_| sql_error::invalid_row())?
             .ok_or_else(sql_error::invalid_row)?;
         let values =
             Array::parse(std::str::from_utf8(bytes)?, codec).ok_or_else(sql_error::invalid_row)?;
@@ -133,7 +129,7 @@ impl Execution<'_, '_> {
         &mut self,
         target: &IntoTarget,
         value: Datum,
-        resolver: Resolver<'_, '_>,
+        resolver: Resolver<'_>,
     ) -> error::Result<()> {
         if let [slot] = target.slots.as_slice() {
             let ty = self.frame.program.namespace.types[*slot];
@@ -176,19 +172,17 @@ impl Execution<'_, '_> {
         &mut self,
         spec: &Foreach,
         stmt: &Statement,
-        run: Run<'_>,
+
         mut iteration: impl FnMut(&mut Self) -> error::Result<ControlFlow<T>>,
     ) -> error::Result<Option<T>> {
-        let env = self.environment();
-        let access = env.access()?;
-        let resolver = access.resolver()?;
+        let resolver = self.host.types();
         let mut items = self
-            .array_items(spec, stmt.scope, run, resolver)
+            .array_items(spec, stmt.scope, resolver)
             .map_err(|error| self.context(error, stmt, stmt.action.label()))?;
         let mut found = false;
         let mut result = None;
         while let Some(item) = items.next(resolver) {
-            run.control.check()?;
+            self.host.check()?;
             found = true;
             item.and_then(|value| self.assign_item(&spec.target, value, resolver))
                 .map_err(|error| self.context(error, stmt, stmt.action.label()))?;
@@ -202,7 +196,7 @@ impl Execution<'_, '_> {
     }
 }
 
-impl Execution<'_, '_> {
+impl Execution<'_> {
     fn field_target<'a>(
         &self,
         slot: usize,
@@ -224,15 +218,14 @@ impl Execution<'_, '_> {
             if ty == Oid::RECORD {
                 return Err(super::unassigned_record(variable));
             }
-            let width = self.environment().access()?.resolver()?.composite_slots(ty)?.len();
+            let width = self.host.types().composite_slots(ty)?.len();
             *result = Datum::Named(ty, vec![Datum::Null; width]);
         }
         Ok(match result {
             Datum::Named(oid, fields) => {
                 let (index, ty) = self
-                    .environment()
-                    .access()?
-                    .resolver()?
+                    .host
+                    .types()
                     .composite_slots(*oid)?
                     .into_iter()
                     .enumerate()
@@ -257,16 +250,11 @@ impl Execution<'_, '_> {
         })
     }
 
-    fn index_value(
-        &mut self,
-        index: &ArrayIndex,
-        scope: Scope,
-        run: Run<'_>,
-    ) -> error::Result<ScalarValue> {
+    fn index_value(&mut self, index: &ArrayIndex, scope: Scope) -> error::Result<ScalarValue> {
         let value = if index.unknown_literal {
-            self.evaluate(&index.expr, scope, run)?
+            self.evaluate(&index.expr, scope)?
         } else if let Some((slot, field)) = &index.expr.variable {
-            let value = self.evaluate(&index.expr, scope, run)?;
+            let value = self.evaluate(&index.expr, scope)?;
             let ty = match (field, &value) {
                 (None, _) => self.frame.program.namespace.types[*slot],
                 (_, Datum::Scalar(ty, _)) => *ty,
@@ -274,19 +262,15 @@ impl Execution<'_, '_> {
                 _ => Oid::RECORD,
             };
             if ty != Oid::INT4 {
-                super::super::read::check_subscript(self.environment().access()?.resolver()?, ty)?;
+                super::super::read::check_subscript(self.host.types(), ty)?;
             }
             value
         } else {
             let row = self
-                .session
                 .block_query(
-                    &self.environment().access()?,
                     &index.expr.sql,
                     super::Destination::Subscript,
                     super::Bindings::Locals(&self.frame, scope),
-                    self.pending.as_deref_mut(),
-                    run,
                 )?
                 .row;
             let Datum::Row(_, fields) = row else {
@@ -295,9 +279,7 @@ impl Execution<'_, '_> {
             let [field] = <[_; 1]>::try_from(fields).map_err(|_| sql_error::unsupported())?;
             field.value
         };
-        value
-            .assignment(self.session, &self.environment().access()?, Oid::INT4)?
-            .scalar()
+        value.assignment(self.host, Oid::INT4)?.scalar()
     }
 
     pub(super) fn assign_part(
@@ -306,7 +288,6 @@ impl Execution<'_, '_> {
         key: &AssignmentPath,
         value: &Expression,
         scope: Scope,
-        run: Run<'_>,
     ) -> error::Result<Datum> {
         const MAX_DIMENSIONS: usize = Array::MAX_DIMENSIONS;
         let mut result = self.frame.slots[slot].clone();
@@ -319,7 +300,7 @@ impl Execution<'_, '_> {
             let (field, target) = self
                 .field_target(slot, name, &mut result)
                 .map_err(|error| {
-                    annotate(error, |report| {
+                    annotate(self.host, error, |report| {
                         super::add_context(
                             report,
                             format!(r#"PL/pgSQL assignment "{}""#, query().0),
@@ -327,7 +308,7 @@ impl Execution<'_, '_> {
                     })
                 })?;
             if key.indices.is_empty() {
-                let input = self.evaluate(value, scope, run)?;
+                let input = self.evaluate(value, scope)?;
                 *field = self.assign_field(input, &target)?;
                 return Ok(result);
             }
@@ -336,7 +317,7 @@ impl Execution<'_, '_> {
             (&mut result, self.frame.program.namespace.types[slot])
         };
         let Some(element) = ty.array_element() else {
-            let name = self.environment().access()?.resolver()?.format_type(ty, None)?;
+            let name = self.host.types().format_type(ty, None)?;
             let mut report = Diagnostic::error(
                 SqlState::DATATYPE_MISMATCH,
                 format!("cannot subscript type {name} because it does not support subscripting"),
@@ -346,7 +327,7 @@ impl Execution<'_, '_> {
         };
         let dims = key.indices.len();
         let context = |error| {
-            annotate(error, |report| {
+            annotate(self.host, error, |report| {
                 super::add_context(report, format!(r#"PL/pgSQL assignment "{}""#, query().0));
             })
         };
@@ -360,8 +341,8 @@ impl Execution<'_, '_> {
         }
         let mut indices = Vec::with_capacity(dims);
         for index in &key.indices {
-            let input = self.index_value(index, scope, run).map_err(|error| {
-                annotate(error, |report| {
+            let input = self.index_value(index, scope).map_err(|error| {
+                annotate(self.host, error, |report| {
                     if report.internal_query.is_none()
                         && matches!(
                             report.state,
@@ -381,32 +362,25 @@ impl Execution<'_, '_> {
             })?;
             indices.push(input);
         }
-        let input = self.evaluate(value, scope, run)?;
+        let input = self.evaluate(value, scope)?;
         let replacement = input
-            .assignment(self.session, &self.environment().access()?, element)
+            .assignment(self.host, element)
             .and_then(|v| v.scalar())
             .map_err(|error| {
                 if key.unknown_literal {
-                    annotate(error, |report| report.internal_query = Some(query()))
+                    annotate(self.host, error, |report| {
+                        report.internal_query = Some(query())
+                    })
                 } else if value.variable.is_none() || key.subquery {
                     context(error)
                 } else {
                     error
                 }
             })?;
-        let updated = scalar::assign_array(
-            &array.scalar()?,
-            ty,
-            engine::MAX_ROW_BYTES,
-            std::iter::once(Ok((indices, replacement))),
-        )
-        .map_err(|error| {
-            if key.subquery {
-                context(error.into())
-            } else {
-                error.into()
-            }
-        })?;
+        let updated = self
+            .host
+            .assign_element(&array.scalar()?, ty, indices, replacement)
+            .map_err(|error| if key.subquery { context(error) } else { error })?;
         *array = Datum::Scalar(ty, updated);
         Ok(result)
     }

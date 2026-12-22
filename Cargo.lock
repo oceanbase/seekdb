@@ -1043,6 +1043,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
+name = "plpgsql"
+version = "0.1.0"
+dependencies = [
+ "error",
+ "parser",
+ "sql-error",
+ "sql-spi",
+ "sql-types",
+ "stacker",
+ "values",
+ "variable-types",
+]
+
+[[package]]
 name = "postgres-protocol"
 version = "0.6.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1529,6 +1543,7 @@ dependencies = [
  "kv-api",
  "optimizer",
  "parser",
+ "plpgsql",
  "query",
  "rewrite",
  "row-store",

@@ -332,22 +332,19 @@ impl Session {
             has_triggers: false,
             columns,
         };
-        let stack = super::block::stack_bounds;
+        let stack = super::language::stack_bounds;
         let volatility = match body.volatility {
             parser::FunctionVolatility::Immutable => Volatility::Immutable,
             parser::FunctionVolatility::Stable => Volatility::Stable,
             parser::FunctionVolatility::Volatile => Volatility::Volatile,
         };
         let composite = body.plpgsql && result.is_composite();
-        let record = if composite && !body.returns_set && !polymorphic { parser::record_body(body.source, stack()) } else { None };
-        let program = if body.plpgsql && record.is_none() {
-            let program = super::block::Program::compile_function(
-                resolver, body.source, name.table, &names, &args, super::block::ReturnSpec {
-                    ty: result.base_type().oid(), returns_set: body.returns_set, outputs: &outputs, bindings: &bindings,
-                },
-            ).map_err(|error| super::block::locate_body(error, body.source, body.source_span))?;
-            program.check_shadows(self, body.source, body.source_span)?;
-            Some(program)
+        let validated = if body.plpgsql {
+            let handler = super::language::handler(sql_types::postgres::routines::RoutineLanguage::PlPgSql)?;
+            Some(handler.validate(&super::language::Schema(resolver), sql_spi::Definition {
+                name: name.table, source: body.source, names: &names, args: &args, result: &result,
+                returns_set: body.returns_set, outputs: &outputs, bindings: &bindings,
+            }, body.source_span, &self.settings, &mut |notice| self.notices.borrow_mut().push(notice))?)
         } else {
             None
         };
@@ -362,9 +359,9 @@ impl Session {
                 ddl::ExpressionUse::Assignment(result.clone())).map(Some)
         };
         let mut notices = Vec::new();
-        let value = if let Some(program) = program {
+        let value = if body.plpgsql && !matches!(validated, Some(sql_spi::Validated::Record(_))) {
             let mut stored = None;
-            if let Some((sql, messages)) = program.stored_expression().filter(|_| {
+            if let Some(sql_spi::Validated::Expression(sql, messages)) = validated.filter(|_| {
                 outputs.is_empty() && !body.returns_set && !polymorphic
                     && !result.is_domain() && result.oid() != Oid::RECORD
                     && (!composite || volatility == Volatility::Immutable)
@@ -384,7 +381,7 @@ impl Session {
                 None if result.record_element().is_some() => return Err(sql_error::unsupported()),
                 None => query::FunctionBody::Block { result: result.oid(), outputs, bindings },
             }
-        } else if let Some(program) = record {
+        } else if let Some(sql_spi::Validated::Record(program)) = validated {
             if body.returns_set
                 || resolver.type_oid(program.schema.as_deref(), &program.ty)?
                     != Some(result.oid())
@@ -422,7 +419,7 @@ impl Session {
             query::FunctionBody::Expression(Box::new(expr))
         } else if !body.standard && !body.returns_set && result.builtin().is_some() {
             self.validate_sql_source(ddl, body.source, &args, result.oid())
-                .map_err(|error| super::block::locate_body(error, body.source, body.source_span))?;
+                .map_err(|error| crate::session::spi::locate_body(error, body.source, body.source_span))?;
             query::FunctionBody::SqlSource(result.oid())
         } else {
             return Err(sql_error::unsupported());
@@ -466,24 +463,4 @@ fn deferred_binding(error: &error::Error) -> bool {
         SqlState::UNDEFINED_COLUMN | SqlState::UNDEFINED_FUNCTION | SqlState::UNDEFINED_TABLE
         | SqlState::UNDEFINED_PARAMETER | SqlState::FEATURE_NOT_SUPPORTED
         | SqlState::DATATYPE_MISMATCH | SqlState::CANNOT_COERCE))
-}
-
-pub(super) fn notice_parts(format: &[u8], arguments: usize) -> error::Result<Vec<String>> {
-    let mut chars = std::str::from_utf8(format)?.chars().peekable();
-    let mut part = String::new();
-    let mut parts = Vec::new();
-    while let Some(c) = chars.next() {
-        if c == '%' && chars.next_if_eq(&'%').is_none() {
-            parts.push(std::mem::take(&mut part));
-        } else {
-            part.push(c);
-        }
-    }
-    if parts.len() != arguments {
-        let count = if parts.len() < arguments { "many" } else { "few" };
-        return Err(Diagnostic::error(SqlState::SYNTAX_ERROR,
-            format!("too {count} parameters specified for RAISE")).into());
-    }
-    parts.push(part);
-    Ok(parts)
 }

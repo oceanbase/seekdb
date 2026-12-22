@@ -26,6 +26,14 @@ pub enum ColumnType {
 
 /// Catalog lookups are scoped to the active search path and snapshot.
 pub trait Types {
+    fn input(&self, text: String, ty: Oid, typmod: i32) -> Result<values::ScalarValue>;
+    fn output(&self, value: &values::ScalarValue, ty: Oid) -> Result<String>;
+    fn diagnostic_value(&self, value: &values::ScalarValue, ty: Oid) -> Result<String>;
+    fn record(
+        &self,
+        values: Vec<values::ScalarValue>,
+        types: &[SqlType],
+    ) -> Result<values::ScalarValue>;
     fn type_oid(&self, schema: Option<&str>, name: &str) -> Result<Option<Oid>>;
     fn namespace_oid(&self, name: &str) -> Result<Option<Oid>>;
     fn is_composite(&self, oid: Oid) -> Result<bool>;

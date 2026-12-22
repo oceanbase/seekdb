@@ -21,27 +21,25 @@ use super::compile::{
     Action, Block, Cursor, Expression, IntoTarget, Jump, Program, Scope, Statement,
 };
 use super::{read::Fetch, Bindings, Destination, QueryResult};
-use super::{Access, Datum, Ddl, Notices, Oid, Parameters, Resolver, Session, SqlState, SqlType};
-use crate::session::functions::AttemptSettings;
-pub(super) use crate::session::spi::Run;
+use super::{Datum, Host, Oid, Resolver, SqlState, SqlType};
 pub(super) use sets::SetResult;
 use sql_error::Diagnostic;
 use values::ScalarValue;
 
 pub(super) struct Frame<'p> {
     pub program: &'p Program,
+    resolver: Resolver<'p>,
     pub slots: Vec<Datum>,
     pub(super) set: Option<SetResult<'p>>,
     processed: u64,
     pub(super) current_error: Option<Diagnostic>,
     pub(super) routine_oid: Oid,
-    pub(super) transitions: Option<std::sync::Arc<crate::rows::TransitionTables>>,
 }
 
 impl<'p> Frame<'p> {
     pub(super) fn new(
         program: &'p Program,
-        resolver: Resolver<'_, '_>,
+        resolver: Resolver<'p>,
         types: &[SqlType],
         args: &[ScalarValue],
     ) -> error::Result<Self> {
@@ -55,12 +53,12 @@ impl<'p> Frame<'p> {
         slots[program.found] = Datum::Scalar(Oid::BOOL, ScalarValue::bigint(0));
         Ok(Self {
             program,
+            resolver,
             slots,
             set: None,
             processed: 0,
             current_error: None,
             routine_oid: Oid::INVALID,
-            transitions: None,
         })
     }
 
@@ -112,7 +110,7 @@ impl<'p> Frame<'p> {
                 values.push(value.scalar()?);
             }
         }
-        Ok(scalar::record::construct(values, &types)?)
+        Ok(self.resolver.record(values, &types)?)
     }
 
     fn set_found(&mut self, found: bool) {
@@ -126,9 +124,9 @@ impl<'p> Frame<'p> {
     }
 
     fn assign(&mut self, slot: usize, value: Datum) -> error::Result<()> {
-        let mut value = value.cast(self.program.namespace.types[slot])?;
+        let mut value = value.cast(self.resolver, self.program.namespace.types[slot])?;
         if let Some(target) = self.program.namespace.declared.get(&slot) {
-            value = value.apply_character_typmod(target)?;
+            value = value.apply_character_typmod(self.resolver, target)?;
         }
         if matches!(value, Datum::Null) {
             if let Some(name) = self.program.namespace.not_null.get(&slot) {
@@ -147,11 +145,15 @@ impl<'p> Frame<'p> {
 }
 
 impl Datum {
-    fn apply_character_typmod(self, target: &SqlType) -> error::Result<Self> {
+    fn apply_character_typmod(
+        self,
+        resolver: Resolver<'_>,
+        target: &SqlType,
+    ) -> error::Result<Self> {
         let (Self::Scalar(oid, value), Some(width)) = (&self, target.max_chars()) else {
             return Ok(self);
         };
-        let text = scalar::postgres_text(value, *oid)?;
+        let text = resolver.output(value, *oid)?;
         if text.chars().skip(width as usize).any(|c| c != ' ') {
             return Err(Diagnostic::error(
                 SqlState::STRING_DATA_RIGHT_TRUNCATION,
@@ -161,7 +163,7 @@ impl Datum {
         }
         Ok(Self::Scalar(
             *oid,
-            scalar::postgres_input(text, *oid, target.typmod())?,
+            resolver.input(text, *oid, target.typmod())?,
         ))
     }
 }
@@ -172,21 +174,33 @@ struct Evaluated {
     parameterized: bool,
 }
 
-pub(super) struct Execution<'a, 'tx> {
-    pub session: &'a Session,
-    pub ddl: &'a Ddl<'tx>,
-    pub notices: &'a mut Notices,
-    pub settings: &'a AttemptSettings,
-    pub pending: Option<&'a mut crate::rows::DeferredChecks>,
+pub(super) struct Execution<'a> {
+    pub host: &'a dyn Host,
     pub frame: Frame<'a>,
     pub signature: &'a str,
-    pub read_only: bool,
 }
 
-pub(super) use crate::session::spi::annotate;
+pub(super) fn annotate(
+    host: &dyn Host,
+    error: error::Error,
+    update: impl FnOnce(&mut Diagnostic),
+) -> error::Error {
+    match host.diagnostic(error) {
+        Ok(mut report) => {
+            update(&mut report);
+            report.into()
+        }
+        Err(e) => e,
+    }
+}
 
-pub(super) fn sql_context(error: error::Error, source: &[u8], start: usize) -> error::Error {
-    annotate(error, |report| {
+pub(super) fn sql_context(
+    host: &dyn Host,
+    error: error::Error,
+    source: &[u8],
+    start: usize,
+) -> error::Error {
+    annotate(host, error, |report| {
         let sql = String::from_utf8_lossy(source);
         if let Some(position) = report.position.take() {
             let prefix = String::from_utf8_lossy(&source[..start]).chars().count();
@@ -197,7 +211,7 @@ pub(super) fn sql_context(error: error::Error, source: &[u8], start: usize) -> e
     })
 }
 
-pub(super) use crate::session::spi::add_context;
+pub(super) use sql_spi::add_context;
 
 enum Flow {
     Next,
@@ -237,23 +251,6 @@ impl Action {
     }
 }
 
-impl Session {
-    pub(super) fn pl_context(&self) -> String {
-        self.pl_stack
-            .borrow()
-            .iter()
-            .rev()
-            .map(|p| {
-                format!(
-                    "PL/pgSQL function {} line {} at {}",
-                    p.signature, p.line, p.label
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-}
-
 fn unassigned_record(name: &str) -> error::Error {
     let mut error = Diagnostic::error(
         SqlState::OBJECT_NOT_IN_PREREQUISITE_STATE,
@@ -264,28 +261,9 @@ fn unassigned_record(name: &str) -> error::Error {
     error.into()
 }
 
-struct StackEntry<'a>(&'a Session);
-
-impl Drop for StackEntry<'_> {
-    fn drop(&mut self) {
-        self.0.pl_stack.borrow_mut().pop();
-    }
-}
-
-impl<'a, 'tx> Execution<'a, 'tx> {
+impl Execution<'_> {
     pub(super) fn run(mut self) -> error::Result<Option<Datum>> {
-        let probe = self.session.cancellation_probe();
-        let control = self.session.read_control(&probe);
-        self.session
-            .pl_stack
-            .borrow_mut()
-            .push(crate::session::PlLocation {
-                signature: self.signature.to_owned(),
-                line: 0,
-                label: "statement block",
-            });
-        let _entry = StackEntry(self.session);
-        match self.block(&self.frame.program.root, Run { control, settings: self.settings })? {
+        match self.block(&self.frame.program.root)? {
             Flow::Next | Flow::Return(_)
                 if self.frame.set.is_none() && !self.frame.program.outputs.is_empty() =>
             {
@@ -302,7 +280,11 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                             .parameter_name(slot)
                             .unwrap_or_default()
                             .to_owned(),
-                        ty: program.namespace.declared.get(&slot).cloned()
+                        ty: program
+                            .namespace
+                            .declared
+                            .get(&slot)
+                            .cloned()
                             .unwrap_or_else(|| program.namespace.types[slot].sql_type()),
                         value: self.frame.slots[slot].clone(),
                     })
@@ -315,64 +297,43 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         }
     }
 
-    pub(super) fn environment(&self) -> crate::session::environment::Environment<'a> {
-        let mut env = self.session.environment(self.ddl.storage().transaction(), self.settings);
-        env.transitions = self.frame.transitions.clone();
-        env
-    }
-
-    fn block(&mut self, block: &Block, run: Run<'_>) -> error::Result<Flow> {
-        match self.block_body(block, run)? {
+    fn block(&mut self, block: &Block) -> error::Result<Flow> {
+        match self.block_body(block)? {
             Flow::Jump(Jump::Exit(target)) if target == block.offset => Ok(Flow::Next),
             flow => Ok(flow),
         }
     }
 
-    fn block_body(&mut self, block: &Block, run: Run<'_>) -> error::Result<Flow> {
-        let control = run.control;
+    fn block_body(&mut self, block: &Block) -> error::Result<Flow> {
+        let control = self.host;
         for local in &block.locals {
             control.check()?;
             self.frame.slots[local.slot] = Datum::Null;
             let declaration = self.frame.program.namespace.declared.get(&local.slot);
             if local.default.is_some() || declaration.is_some_and(SqlType::is_domain) {
                 let value = match &local.default {
-                    Some(default) => self.evaluate(default, local.scope, run),
+                    Some(default) => self.evaluate(default, local.scope),
                     None => Ok(Datum::Null),
                 };
                 value.and_then(|value| self.assign(local.slot, value))
-                    .map_err(|error| annotate(error, |report| {
+                    .map_err(|error| annotate(self.host,error, |report| {
                         add_context(report, format!("PL/pgSQL function {} line {} during statement block local variable initialization",
                             self.signature, local.line));
                     }))?;
             }
         }
         if block.handlers.is_empty() {
-            return self.statements(&block.body, run);
+            return self.statements(&block.body);
         }
-        let engine = self.session.instance.engine();
-        let tx = self.ddl.storage().transaction();
-        let saved_settings = self.settings.snapshot();
-        if let Some(pending) = self.pending.as_deref_mut() {
-            pending.savepoint(b"");
-        }
-        let mark = self.session.portals.mark();
-        let result = engine.with_savepoint(tx, || self.statements(&block.body, run));
-        if let Some(pending) = self.pending.as_deref_mut() {
-            if result.is_err() {
-                pending.rollback_to(b"");
-            }
-            pending.release(b"");
-        }
-        let error = match result {
-            Ok(value) => return Ok(value),
-            Err(error) => error,
+        let mut flow = Flow::Next;
+        let result = self.host.subtransaction(&mut || {
+            flow = self.statements(&block.body)?;
+            Ok(())
+        });
+        let report = match result {
+            Ok(()) => return Ok(flow),
+            Err(e) => self.host.diagnostic(e)?,
         };
-        self.session.portals.rollback(mark);
-        self.settings.restore(saved_settings);
-        if engine::transaction_failure(&error).is_some() {
-            return Err(error);
-        }
-        let report = crate::into_diagnostic(error).map_err(crate::OutputError)?;
         let handler = block
             .handlers
             .iter()
@@ -384,25 +345,22 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         self.frame.slots[handler.state] = super::diagnostics::text(report.state.code());
         self.frame.slots[handler.message] = super::diagnostics::text(&report.message);
         let previous = self.frame.current_error.replace(report);
-        let result = self.statements(&handler.body, run);
+        let result = self.statements(&handler.body);
         self.frame.current_error = previous;
         result
     }
 
-    fn statements(&mut self, body: &[Statement], run: Run<'_>) -> error::Result<Flow> {
-        let control = run.control;
+    fn statements(&mut self, body: &[Statement]) -> error::Result<Flow> {
+        let control = self.host;
         for stmt in body {
             control.check()?;
-            if let Some(current) = self.session.pl_stack.borrow_mut().last_mut() {
-                current.line = stmt.line;
-                current.label = stmt.action.label();
-            }
+            self.host.location(stmt.line, stmt.action.label());
             let result = match &stmt.action {
-                Action::Block(block) => self.block(block, run)?,
+                Action::Block(block) => self.block(block)?,
                 Action::Cursor(cursor) => match cursor.as_ref() {
-                    Cursor::Open(open) => self.with_cursor(open, stmt, run, None)?,
+                    Cursor::Open(open) => self.with_cursor(open, stmt, None)?,
                     _ => {
-                        self.cursor_command(cursor, stmt, run)
+                        self.cursor_command(cursor, stmt)
                             .map_err(|error| self.context(error, stmt, stmt.action.label()))?;
                         Flow::Next
                     }
@@ -412,13 +370,13 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                     then_body,
                     else_body,
                 } => {
-                    let yes = self.condition(condition, stmt, run)?;
-                    self.statements(if yes { then_body } else { else_body }, run)?
+                    let yes = self.condition(condition, stmt)?;
+                    self.statements(if yes { then_body } else { else_body })?
                 }
-                Action::Loop(spec) => self.run_loop(spec, stmt, run)?,
+                Action::Loop(spec) => self.run_loop(spec, stmt)?,
                 Action::Jump { jump, condition } => {
                     if let Some(condition) = condition {
-                        if !self.condition(condition, stmt, run)? {
+                        if !self.condition(condition, stmt)? {
                             continue;
                         }
                     }
@@ -435,7 +393,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                     return Err(self.context(error.into(), stmt, "RAISE"));
                 }
                 _ => self
-                    .statement(stmt, run)
+                    .statement(stmt)
                     .map_err(|error| self.context(error, stmt, stmt.action.label()))?,
             };
             if !matches!(result, Flow::Next) {
@@ -445,15 +403,16 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         Ok(Flow::Next)
     }
 
-    fn condition(
-        &mut self,
-        expr: &Expression,
-        stmt: &Statement,
-        run: Run<'_>,
-    ) -> error::Result<bool> {
-        self.evaluate(expr, stmt.scope, run)
-            .and_then(|value| value.cast(Oid::BOOL))
-            .and_then(|value| Ok(value.scalar()?.as_i64().map_err(scalar::Error::from)? == Some(1)))
+    fn condition(&mut self, expr: &Expression, stmt: &Statement) -> error::Result<bool> {
+        self.evaluate(expr, stmt.scope)
+            .and_then(|value| value.cast(self.host.types(), Oid::BOOL))
+            .and_then(|value| {
+                Ok(value
+                    .scalar()?
+                    .as_i64()
+                    .map_err(|_| sql_error::invalid_row())?
+                    == Some(1))
+            })
             .map_err(|error| self.context(error, stmt, stmt.action.label()))
     }
 
@@ -465,27 +424,16 @@ impl<'a, 'tx> Execution<'a, 'tx> {
     }
 
     fn context(&self, error: error::Error, stmt: &Statement, label: &str) -> error::Error {
-        annotate(error, |report| {
+        annotate(self.host, error, |report| {
             add_context(report, self.location(stmt, label))
         })
     }
 
-    pub(super) fn evaluate(
-        &mut self,
-        expr: &Expression,
-        scope: Scope,
-        run: Run<'_>,
-    ) -> error::Result<Datum> {
-        self.evaluate_typed(expr, scope, run)
-            .map(|result| result.value)
+    pub(super) fn evaluate(&mut self, expr: &Expression, scope: Scope) -> error::Result<Datum> {
+        self.evaluate_typed(expr, scope).map(|result| result.value)
     }
 
-    fn evaluate_typed(
-        &mut self,
-        expr: &Expression,
-        scope: Scope,
-        run: Run<'_>,
-    ) -> error::Result<Evaluated> {
+    fn evaluate_typed(&mut self, expr: &Expression, scope: Scope) -> error::Result<Evaluated> {
         if let Some((slot, field)) = &expr.variable {
             let value = &self.frame.slots[*slot];
             let Some(field) = field else {
@@ -507,7 +455,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                     )
                     .into()
                 };
-                annotate(error, |d| {
+                annotate(self.host, error, |d| {
                     add_context(
                         d,
                         format!(
@@ -526,60 +474,54 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 parameterized: true,
             });
         }
-        let env = self.environment();
-        let access = env.access()?;
-        self.session
-            .block_query(
-                &access,
-                &expr.sql,
-                match &expr.row {
-                    Some(flags) => Destination::Row(flags),
-                    None => Destination::Expression(expr.assignment.as_deref()),
-                },
-                Bindings::Locals(&self.frame, scope),
-                self.pending.as_deref_mut(),
-                run,
-            )
-            .and_then(
-                |QueryResult {
-                     row, parameterized, ..
-                 }| {
-                    if expr.row.is_some() {
-                        return Ok(Evaluated {
-                            ty: Oid::RECORD,
-                            value: row,
-                            parameterized,
-                        });
-                    }
-                    let Datum::Row(_, fields) = row else {
-                        return Err(sql_error::invalid_row());
-                    };
-                    let [field] =
-                        <[_; 1]>::try_from(fields).map_err(|_| sql_error::unsupported())?;
-                    Ok(Evaluated {
-                        ty: field.ty.oid(),
-                        value: field.value,
+
+        self.block_query(
+            &expr.sql,
+            match &expr.row {
+                Some(flags) => Destination::Row(flags),
+                None => Destination::Expression(expr.assignment.as_deref()),
+            },
+            Bindings::Locals(&self.frame, scope),
+        )
+        .and_then(
+            |QueryResult {
+                 row, parameterized, ..
+             }| {
+                if expr.row.is_some() {
+                    return Ok(Evaluated {
+                        ty: Oid::RECORD,
+                        value: row,
                         parameterized,
-                    })
-                },
-            )
-            .map_err(|error| {
-                annotate(error, |report| {
-                    let prefix = "SELECT ".len();
-                    let source = String::from_utf8_lossy(&expr.sql[prefix..]);
-                    let lhs = expr.assignment.as_deref().unwrap_or("");
-                    if let Some(position) = report.position.take() {
-                        report.internal_query = Some((
-                            format!("{lhs}{source}"),
-                            position.saturating_sub(prefix).max(1) + lhs.chars().count(),
-                        ));
-                    } else if report.state == SqlState::CARDINALITY_VIOLATION
-                        && report.context.is_none()
-                    {
-                        add_context(report, format!("query: {lhs}{source}"));
-                    }
+                    });
+                }
+                let Datum::Row(_, fields) = row else {
+                    return Err(sql_error::invalid_row());
+                };
+                let [field] = <[_; 1]>::try_from(fields).map_err(|_| sql_error::unsupported())?;
+                Ok(Evaluated {
+                    ty: field.ty.oid(),
+                    value: field.value,
+                    parameterized,
                 })
+            },
+        )
+        .map_err(|error| {
+            annotate(self.host, error, |report| {
+                let prefix = "SELECT ".len();
+                let source = String::from_utf8_lossy(&expr.sql[prefix..]);
+                let lhs = expr.assignment.as_deref().unwrap_or("");
+                if let Some(position) = report.position.take() {
+                    report.internal_query = Some((
+                        format!("{lhs}{source}"),
+                        position.saturating_sub(prefix).max(1) + lhs.chars().count(),
+                    ));
+                } else if report.state == SqlState::CARDINALITY_VIOLATION
+                    && report.context.is_none()
+                {
+                    add_context(report, format!("query: {lhs}{source}"));
+                }
             })
+        })
     }
 
     fn dynamic_query(
@@ -587,9 +529,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         query: &Expression,
         using: &[Expression],
         scope: Scope,
-        run: Run<'_>,
     ) -> error::Result<(String, Vec<(SqlType, ScalarValue)>)> {
-        let value = self.evaluate(query, scope, run)?;
+        let value = self.evaluate(query, scope)?;
         if matches!(value, Datum::Null) {
             return Err(Diagnostic::error(
                 SqlState::NULL_VALUE_NOT_ALLOWED,
@@ -597,10 +538,10 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             )
             .into());
         }
-        let sql = value.display(self.environment().access()?.resolver()?)?;
+        let sql = value.display(self.host.types())?;
         let mut parameters = Vec::with_capacity(using.len());
         for arg in using {
-            let Evaluated { ty, value, .. } = self.evaluate_typed(arg, scope, run)?;
+            let Evaluated { ty, value, .. } = self.evaluate_typed(arg, scope)?;
             let ty = ty.as_builtin().ok_or_else(sql_error::unsupported)?;
             parameters.push((ty.sql_type(), value.scalar()?));
         }
@@ -608,22 +549,19 @@ impl<'a, 'tx> Execution<'a, 'tx> {
     }
 
     fn extra_check(&self, name: &str) -> Option<sql_error::Severity> {
-        super::extra::level(
-            self.environment().settings(),
-            name,
-        )
+        super::extra::level(|key| self.host.setting(key), name)
     }
 
     fn assign(&mut self, slot: usize, value: Datum) -> error::Result<()> {
         let namespace = &self.frame.program.namespace;
         if let Some(domain) = namespace.declared.get(&slot).filter(|ty| ty.is_domain()) {
-            let value = value.into_domain(self.session, &self.environment().access()?, domain)?;
+            let value = value.into_domain(self.host, domain)?;
             return self.frame.assign(slot, value);
         }
         let ty = namespace.types[slot];
         let value = match value {
             Datum::Named(oid, values) if ty == Oid::RECORD => {
-                let layout = self.environment().access()?.resolver()?.composite_slots(oid)?;
+                let layout = self.host.types().composite_slots(oid)?;
                 if layout.len() != values.len() {
                     return Err(sql_error::invalid_row());
                 }
@@ -636,9 +574,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                     .collect();
                 Datum::Row(oid, fields)
             }
-            Datum::Scalar(from, _) if from != ty => {
-                value.assignment(self.session, &self.environment().access()?, ty)?
-            }
+            Datum::Scalar(from, _) if from != ty => value.assignment(self.host, ty)?,
             _ => value,
         };
         self.frame.assign(slot, value)
@@ -646,8 +582,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
 
     fn assign_field(&self, value: Datum, target: &SqlType) -> error::Result<Datum> {
         value
-            .assignment(self.session, &self.environment().access()?, target.oid())?
-            .apply_character_typmod(target)
+            .assignment(self.host, target.oid())?
+            .apply_character_typmod(self.host.types(), target)
     }
 
     fn assign_row(&mut self, target: &IntoTarget, row: Datum, present: bool) -> error::Result<()> {
@@ -658,7 +594,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 return self.frame.assign(*slot, row);
             }
             if self.frame.program.namespace.layouts.contains_key(&ty) {
-                Some((*slot, ty, self.environment().access()?.resolver()?.composite_fields(ty)?))
+                Some((*slot, ty, self.host.types().composite_fields(ty)?))
             } else {
                 None
             }
@@ -673,7 +609,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             .map_or(slots.len(), |(_, _, layout)| layout.len());
         if present && fields.len() != width {
             if let Some(severity) = self.extra_check("strict_multi_assignment") {
-                super::extra::report(self.session, super::extra::assignment(severity), severity)?;
+                super::extra::report(self.host, super::extra::assignment(severity), severity)?;
             }
         }
         let mut values = fields.into_iter().map(|field| field.value);
@@ -698,43 +634,12 @@ impl<'a, 'tx> Execution<'a, 'tx> {
 
     fn print_strict_params(&self) -> bool {
         self.frame.program.print_strict_params.unwrap_or_else(|| {
-            self.environment().settings()
-                .boolean(variables::Key::PlpgsqlPrintStrictParams)
+            matches!(
+                self.host
+                    .setting(variable_types::Key::PlpgsqlPrintStrictParams),
+                Some(variable_types::Value::Bool(true))
+            )
         })
-    }
-
-    fn writable(&self, command: &crate::Statement<'_>) -> error::Result<()> {
-        if self.read_only || self.session.in_parallel() {
-            let tag = match command {
-                crate::Statement::Write(write) => match write.node.kind() {
-                    parser::NodeKind::Insert => "INSERT",
-                    parser::NodeKind::Update => "UPDATE",
-                    parser::NodeKind::Delete => "DELETE",
-                    parser::NodeKind::Merge => "MERGE",
-                    _ => "a write",
-                },
-                crate::Statement::Ddl(crate::DdlStatement::AlterTable { .. }) => "ALTER TABLE",
-                crate::Statement::Ddl(crate::DdlStatement::CommentFunction(..)) => "COMMENT",
-                _ => "a utility command",
-            };
-            if self.read_only {
-                return Err(Diagnostic::error(
-                    SqlState::FEATURE_NOT_SUPPORTED,
-                    format!("{tag} is not allowed in a non-volatile function"),
-                ).into());
-            }
-            if self.ddl.storage().transaction().is_read_only() {
-                return Err(Diagnostic::error(
-                    SqlState::READ_ONLY_SQL_TRANSACTION,
-                    format!("cannot execute {tag} in a read-only transaction"),
-                ).into());
-            }
-            return Err(crate::diagnostic::parallel_write(tag));
-        }
-        if self.ddl.storage().transaction().is_read_only() {
-            return Err(super::super::TxFailure::ReadOnly.into());
-        }
-        Ok(())
     }
 
     fn command(
@@ -742,98 +647,9 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         source: &[u8],
         using: Option<Vec<(SqlType, ScalarValue)>>,
         scope: Scope,
-        run: Run<'_>,
     ) -> error::Result<u64> {
-        let env = self.environment();
-        let access = env.access()?;
-        let dynamic = using.is_some();
-        let bindings = match using {
-            Some(args) => Bindings::Using(args),
-            None => Bindings::Locals(&self.frame, scope),
-        };
-        let (mut parsed, types, parameters) = self.session.bind_block_sql(&access, source, bindings)?;
-        let cursor = self.current_of(&mut parsed, scope, dynamic)?;
-        let mode = if types.is_empty() {
-            Parameters::Simple
-        } else {
-            Parameters::Prepared(&types)
-        };
-        let command = parsed.classify()?;
-        if let crate::Statement::Select {
-            query,
-            explain: None,
-        } = command
-        {
-            let plan =
-                crate::session::spi::prepare_select(&access, query, mode).map_err(|error| parsed.locate(error))?;
-            let rows = crate::session::spi::read(
-                self.session,
-                &access,
-                &plan,
-                &parameters,
-                crate::session::spi::Demand::Discard,
-                self.pending.as_deref_mut(),
-                run,
-            )?;
-            return Ok(rows.processed);
-        }
-        self.writable(&command)?;
-        let pending = self
-            .pending
-            .as_deref_mut()
-            .ok_or_else(sql_error::unsupported)?;
-        match command {
-            crate::Statement::Write(write) => {
-                if !dynamic && write.returning.is_some() {
-                    return Err(Diagnostic::error(
-                        SqlState::SYNTAX_ERROR,
-                        "query has no destination for result data",
-                    ).into());
-                }
-                run.write(self.session, &access, pending, (write, cursor.as_deref()), (mode, &parameters), None)
-                    .map_err(|error| {
-                        if dynamic {
-                            super::locate_body(error, source, parser::Span::default())
-                        } else {
-                            parsed.locate(error)
-                        }
-                    })
-            }
-            crate::Statement::Ddl(super::super::DdlStatement::Block(body, span)) => {
-                self.session
-                    .with_block_depth(|| {
-                        self.session
-                            .run_block(self.ddl, body, self.notices, self.settings, pending)
-                    })
-                    .map_err(|error| super::locate_body(error, body, span))?;
-                Ok(0)
-            }
-            crate::Statement::Ddl(crate::DdlStatement::CommentFunction(reference, text)) => {
-                let oid = super::super::routine::function_reference(access.resolver()?, reference, self.notices)?;
-                self.ddl.comment_function(oid, text)?;
-                Ok(0)
-            }
-            crate::Statement::Ddl(command @ (
-                crate::DdlStatement::CreateTable(_)
-                | crate::DdlStatement::CreatePartition { .. }
-                | crate::DdlStatement::Comment(..)
-                | crate::DdlStatement::CommentDomainConstraint(..)
-                | crate::DdlStatement::CreateDomain(..)
-            )) => {
-                let active = self.ddl.active_relation().ok_or_else(sql_error::unsupported)?;
-                let ddl = self.session.ddl_context(self.ddl.storage().transaction())?.within_statement(active);
-                self.session.stage_utility(ddl, command, self.notices, self.settings, pending)
-                    .map_err(|error| sql_context(error, source, 0))?;
-                Ok(0)
-            }
-            crate::Statement::Ddl(super::super::DdlStatement::AlterTable { table, actions }) => {
-                self.session
-                    .alter_table(self.ddl, table, actions, self.notices, self.settings)
-                    .map_err(|error| parsed.locate(error))?;
-                Ok(0)
-            }
-            _ => Err(sql_error::unsupported()),
-        }
+        let params = using.map_or(Bindings::Locals(&self.frame, scope), Bindings::Using);
+        params.bind(self.host, |bind| self.host.command(source, bind))
     }
 
     fn returning(
@@ -842,45 +658,15 @@ impl<'a, 'tx> Execution<'a, 'tx> {
         using: Option<Vec<(SqlType, ScalarValue)>>,
         scope: Scope,
         into: &IntoTarget,
-        run: Run<'_>,
     ) -> error::Result<()> {
-        let env = self.environment();
-        let access = env.access()?;
         let dynamic = using.is_some();
-        let bindings = match using {
-            Some(args) => Bindings::Using(args),
-            None => Bindings::Locals(&self.frame, scope),
-        };
-        let mut names = Vec::new();
-        let (mut parsed, types, parameters) = self.session.bind_parameters(
-            &access,
-            source,
-            bindings,
-            self.print_strict_params().then_some(&mut names),
-        )?;
-        let cursor = self.current_of(&mut parsed, scope, dynamic)?;
-        let command = parsed.classify()?;
-        self.writable(&command).map_err(|error| sql_context(error, source, 0))?;
-        let crate::Statement::Write(write) = command else {
-            return Err(sql_error::unsupported());
-        };
-        let mode = if types.is_empty() {
-            Parameters::Simple
-        } else {
-            Parameters::Prepared(&types)
-        };
-        let pending = self
-            .pending
-            .as_deref_mut()
-            .ok_or_else(sql_error::unsupported)?;
-        let mut output = Default::default();
-        let count = run.write(
-            self.session, &access,
-            pending,
-            (write, cursor.as_deref()),
-            (mode, &parameters),
-            Some(&mut output),
-        ).map_err(|error| super::locate_body(error, source, parser::Span::default()))?;
+        let params = using.map_or(Bindings::Locals(&self.frame, scope), Bindings::Using);
+        let output = params.bind(self.host, |bind| {
+            self.host
+                .returning(source, bind, self.print_strict_params())
+        })?;
+        let count = output.processed;
+        let args = output.arguments;
         if dynamic {
             self.frame.processed = count;
         } else {
@@ -898,12 +684,20 @@ impl<'a, 'tx> Execution<'a, 'tx> {
             },
             count,
         )
-        .map_err(|err| super::diagnostics::strict_detail(err, &names, &types, &parameters))?;
-        let row = Datum::query_row(access.resolver()?, &output.0, output.1.pop())?;
+        .map_err(|err| {
+            super::diagnostics::strict_detail(
+                self.host.types(),
+                err,
+                &args.names,
+                &args.types,
+                &args.values,
+            )
+        })?;
+        let row = Datum::query_row(self.host.types(), &output.columns, output.row)?;
         self.assign_row(into, row, count != 0)
     }
 
-    fn statement(&mut self, stmt: &Statement, run: Run<'_>) -> error::Result<Flow> {
+    fn statement(&mut self, stmt: &Statement) -> error::Result<Flow> {
         let scope = stmt.scope;
         match &stmt.action {
             Action::Null => (),
@@ -913,9 +707,9 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 value: expr,
             } => {
                 let (value, prefix) = match path {
-                    Some(key) => (self.assign_part(*slot, key, expr, scope, run)?, None),
+                    Some(key) => (self.assign_part(*slot, key, expr, scope)?, None),
                     None => {
-                        let result = self.evaluate_typed(expr, scope, run)?;
+                        let result = self.evaluate_typed(expr, scope)?;
                         let prefix = expr.assignment.as_deref().filter(|_| !result.parameterized);
                         (result.value, prefix)
                     }
@@ -936,7 +730,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 } else {
                     self.assign(*slot, value).map_err(|error| {
                         let Some(lhs) = prefix else { return error };
-                        annotate(error, |report| {
+                        annotate(self.host, error, |report| {
                             if report.state == SqlState::STRING_DATA_RIGHT_TRUNCATION {
                                 let body = String::from_utf8_lossy(&expr.sql[b"SELECT ".len()..]);
                                 add_context(
@@ -949,12 +743,9 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 }
             }
             Action::Read { into, query } => {
-                let env = self.environment();
-                let access = env.access()?;
                 let QueryResult {
                     row, processed: n, ..
-                } = self.session.block_query(
-                    &access,
+                } = self.block_query(
                     query,
                     Destination::Into {
                         fetch: if self.extra_check("too_many_rows").is_some() {
@@ -966,27 +757,20 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                         print: self.print_strict_params(),
                     },
                     Bindings::Locals(&self.frame, scope),
-                    self.pending.as_deref_mut(),
-                    run,
                 )?;
                 self.frame.processed(n);
                 if n > 1 {
                     if let Some(severity) = self.extra_check("too_many_rows") {
-                        super::extra::report(self.session, super::read::too_many_rows(), severity)?;
+                        super::extra::report(self.host, super::read::too_many_rows(), severity)?;
                     }
                 }
                 self.assign_row(into, row, n != 0)?;
             }
             Action::Perform(query) => {
-                let env = self.environment();
-                let access = env.access()?;
-                let result = self.session.block_query(
-                    &access,
+                let result = self.block_query(
                     query,
                     Destination::Perform,
                     Bindings::Locals(&self.frame, scope),
-                    self.pending.as_deref_mut(),
-                    run,
                 )?;
                 self.frame.processed(result.processed);
             }
@@ -1009,7 +793,7 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                             Oid::OID,
                             ScalarValue::bigint(self.frame.routine_oid.0.into()),
                         ),
-                        Item::Context => text(&self.session.pl_context()),
+                        Item::Context => text(&self.host.context()),
                         _ => item.field(
                             self.frame
                                 .current_error
@@ -1020,34 +804,33 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                     self.assign(*slot, value)?;
                 }
             }
-            Action::Raise(spec) => self.raise(spec, stmt, run)?,
+            Action::Raise(spec) => self.raise(spec, stmt)?,
             Action::Assert { condition, message } => {
-                self.check_assertion(condition, message.as_ref(), scope, run)?;
+                self.check_assertion(condition, message.as_ref(), scope)?;
             }
-            Action::Returning { source, into } => self.returning(source, None, scope, into, run)?,
+            Action::Returning { source, into } => self.returning(source, None, scope, into)?,
             Action::Write(source) | Action::Utility(source) => {
-                let n = self.command(source, None, scope, run)
-                    .map_err(|error| sql_context(error, source, 0))?;
+                let n = self
+                    .command(source, None, scope)
+                    .map_err(|error| sql_context(self.host, error, source, 0))?;
                 self.frame.processed = n;
                 if matches!(&stmt.action, Action::Write(_)) {
                     self.frame.set_found(n != 0);
                 }
             }
             Action::Execute { query, into, using } => {
-                let (sql, parameters) = self.dynamic_query(query, using, scope, run)?;
+                let (sql, parameters) = self.dynamic_query(query, using, scope)?;
                 if let Some(into) = into {
                     if let Some(write) =
                         parser::block_returning(sql.as_bytes(), super::stack_bounds())
                     {
-                        self.returning(write, Some(parameters), scope, into, run)?;
+                        self.returning(write, Some(parameters), scope, into)?;
                         return Ok(Flow::Next);
                     }
-                    let env = self.environment();
-                    let access = env.access()?;
+
                     let QueryResult {
                         row, processed: n, ..
-                    } = self.session.block_query(
-                        &access,
+                    } = self.block_query(
                         sql.as_bytes(),
                         Destination::Into {
                             strict: into.strict,
@@ -1055,19 +838,16 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                             print: self.print_strict_params(),
                         },
                         Bindings::Using(parameters),
-                        self.pending.as_deref_mut(),
-                        run,
                     )?;
                     self.frame.processed = n;
                     self.assign_row(into, row, n != 0)?;
                 } else {
-                    self.frame.processed =
-                        self.command(sql.as_bytes(), Some(parameters), scope, run)?;
+                    self.frame.processed = self.command(sql.as_bytes(), Some(parameters), scope)?;
                 }
             }
             Action::Return(value) => {
                 let result = match value {
-                    Some(expr) => self.evaluate(expr, scope, run)?,
+                    Some(expr) => self.evaluate(expr, scope)?,
                     None => Datum::Null,
                 };
                 let ty = &self.frame.program.result;
@@ -1082,8 +862,8 @@ impl<'a, 'tx> Execution<'a, 'tx> {
                 }
                 return Ok(Flow::Return(result));
             }
-            Action::ReturnNext(value) => self.return_next(value.as_ref(), scope, run)?,
-            Action::ReturnQuery(query) => self.return_query(query, scope, run)?,
+            Action::ReturnNext(value) => self.return_next(value.as_ref(), scope)?,
+            Action::ReturnQuery(query) => self.return_query(query, scope)?,
             Action::Cursor(_)
             | Action::Block(_)
             | Action::If { .. }

@@ -15,20 +15,19 @@
 use super::{Datum, Oid};
 use sql_error::{Diagnostic, SqlState};
 
-impl super::Session {
-    pub(in crate::session) fn unresolved_block_argument(name: &str, ty: Oid) -> error::Error {
-        let mut report = Diagnostic::error(
-            SqlState::FEATURE_NOT_SUPPORTED,
-            format!("PL/pgSQL functions cannot accept type {}", ty.name()),
-        );
-        report.context = Some(format!(
-            r#"compilation of PL/pgSQL function "{name}" near line 1"#
-        ));
-        report.into()
-    }
+pub(super) fn unresolved_argument(name: &str, ty: Oid) -> error::Error {
+    let mut report = Diagnostic::error(
+        SqlState::FEATURE_NOT_SUPPORTED,
+        format!("PL/pgSQL functions cannot accept type {}", ty.name()),
+    );
+    report.context = Some(format!(
+        r#"compilation of PL/pgSQL function "{name}" near line 1"#
+    ));
+    report.into()
 }
 
 pub(super) fn strict_detail(
+    resolver: super::Resolver<'_>,
     error: error::Error,
     names: &[(usize, String)],
     types: &[Option<sql_types::SqlType>],
@@ -47,9 +46,9 @@ pub(super) fn strict_detail(
             "NULL".to_owned()
         } else if let Some(ty) = ty {
             let rendered = if ty.oid() == Oid::BOOL {
-                scalar::diagnostic_value(value, Oid::BOOL)
+                resolver.diagnostic_value(value, Oid::BOOL)
             } else {
-                scalar::postgres_text(value, ty.oid())
+                resolver.output(value, ty.oid())
             };
             match rendered {
                 Ok(v) => format!("'{}'", v.replace('\'', "''")),
@@ -143,7 +142,7 @@ pub(super) enum Item {
 }
 
 pub(super) fn text(value: &str) -> Datum {
-    Datum::Scalar(Oid::TEXT, crate::session::system_view::text(value))
+    Datum::Scalar(Oid::TEXT, crate::text(value))
 }
 
 impl Item {

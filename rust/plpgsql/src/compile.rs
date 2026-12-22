@@ -16,7 +16,7 @@ mod arrays;
 mod cursor;
 mod declarations;
 mod loops;
-use catalog::{Oid, Resolver};
+use super::{Oid, Resolver};
 pub(super) use cursor::{Cursor, Open, Source};
 pub(super) use loops::{IntLoop, Jump, Loop, LoopKind, Query};
 use parser::{BlockAction, BlockExpr, BlockStatement};
@@ -54,7 +54,13 @@ impl Namespace {
         self.refnames[slot] = *scope;
     }
 
-    fn bind_alias(&mut self, scope: &mut Scope, label: &Option<Rc<str>>, name: String, slot: usize) {
+    fn bind_alias(
+        &mut self,
+        scope: &mut Scope,
+        label: &Option<Rc<str>>,
+        name: String,
+        slot: usize,
+    ) {
         self.bindings.push(Binding {
             parent: *scope,
             label: label.clone(),
@@ -90,14 +96,14 @@ impl Namespace {
     }
 }
 
-pub(in crate::session::ddl) struct ReturnSpec<'a> {
+pub(crate) struct ReturnSpec<'a> {
     pub ty: Oid,
     pub returns_set: bool,
     pub outputs: &'a [(String, Oid)],
-    pub bindings: &'a [query::PlOutput],
+    pub bindings: &'a [sql_types::postgres::routines::OutputBinding],
 }
 
-pub(in crate::session::ddl) struct Program {
+pub(crate) struct Program {
     pub(super) namespace: Namespace,
     pub(super) found: usize,
     pub(super) inputs: usize,
@@ -216,8 +222,8 @@ pub(super) enum Action {
     Null,
 }
 
-struct Compiler<'a, 'b, 'c> {
-    resolver: Resolver<'b, 'c>,
+struct Compiler<'a, 'b> {
+    resolver: Resolver<'b>,
     source: &'a [u8],
     name: &'a str,
     result: Oid,
@@ -229,8 +235,8 @@ struct Compiler<'a, 'b, 'c> {
 }
 
 impl Program {
-    pub(in crate::session::ddl) fn compile(
-        resolver: Resolver<'_, '_>,
+    pub(crate) fn compile(
+        resolver: Resolver<'_>,
         source: &[u8],
         name: &str,
         names: &[String],
@@ -253,8 +259,8 @@ impl Program {
         )
     }
 
-    pub(in crate::session::ddl) fn compile_function(
-        resolver: Resolver<'_, '_>,
+    pub(crate) fn compile_function(
+        resolver: Resolver<'_>,
         source: &[u8],
         name: &str,
         names: &[String],
@@ -349,14 +355,11 @@ impl Program {
         let ns = &mut compiler.namespace;
         for (slot, &oid) in ns.types.iter().enumerate() {
             if !oid.is_builtin() && resolver.range_subtype(oid)?.is_some() {
-                ns.declared.insert(slot, resolver.resolve_type(oid, -1, Oid::INVALID)?);
+                ns.declared
+                    .insert(slot, resolver.resolve_type(oid, -1, Oid::INVALID)?);
             } else if oid.as_builtin().is_none() && !ns.layouts.contains_key(&oid) {
-                match resolver.composite_slots(oid) {
-                    Ok(slots) => {
-                        ns.layouts.insert(oid, slots);
-                    }
-                    Err(catalog::Error::WrongObjectType) => (),
-                    Err(e) => return Err(e.into()),
+                if resolver.is_composite(oid)? {
+                    ns.layouts.insert(oid, resolver.composite_slots(oid)?);
                 }
             }
         }
@@ -372,9 +375,12 @@ impl Program {
         })
     }
 
-    pub(in crate::session::ddl) fn stored_expression(
+    pub(crate) fn stored_expression(
         &self,
-    ) -> Option<(std::borrow::Cow<'_, [u8]>, Vec<query::FunctionNotice>)> {
+    ) -> Option<(
+        std::borrow::Cow<'_, [u8]>,
+        Vec<sql_types::postgres::routines::FunctionNotice>,
+    )> {
         if self.namespace.has_aliases
             || !self.root.locals.is_empty()
             || !self.root.handlers.is_empty()
@@ -402,7 +408,7 @@ impl Program {
     }
 }
 
-impl Compiler<'_, '_, '_> {
+impl Compiler<'_, '_> {
     fn line(&self, offset: usize) -> usize {
         self.lines.partition_point(|&pos| pos < offset) + 1
     }

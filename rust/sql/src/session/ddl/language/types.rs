@@ -1,0 +1,144 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The compiler reads a fixed catalog snapshot. Procedural statements must
+//! see DDL and search-path changes made by earlier statements of the call.
+use super::*;
+use catalog::Resolver;
+use sql_spi::{ColumnType, Slot, Types};
+
+pub(in crate::session::ddl) struct Schema<'a, 'b>(pub(in crate::session::ddl) Resolver<'a, 'b>);
+
+trait Lookup {
+    fn lookup<T>(&self, f: impl FnOnce(Resolver<'_, '_>) -> error::Result<T>) -> error::Result<T>;
+}
+
+impl Lookup for Schema<'_, '_> {
+    fn lookup<T>(&self, f: impl FnOnce(Resolver<'_, '_>) -> error::Result<T>) -> error::Result<T> {
+        f(self.0)
+    }
+}
+
+impl Lookup for Invocation<'_, '_> {
+    fn lookup<T>(&self, f: impl FnOnce(Resolver<'_, '_>) -> error::Result<T>) -> error::Result<T> {
+        f(self.environment().access()?.resolver()?)
+    }
+}
+
+// Both kinds of lookup expose exactly the same type rules.
+macro_rules! implement_types {
+    ($provider:ty) => {
+        impl Types for $provider {
+            fn input(&self, text: String, ty: Oid, typmod: i32) -> error::Result<ScalarValue> {
+                Ok(scalar::postgres_input(text, ty, typmod)?)
+            }
+            fn output(&self, value: &ScalarValue, ty: Oid) -> error::Result<String> {
+                Ok(scalar::postgres_text(value, ty)?)
+            }
+            fn diagnostic_value(&self, value: &ScalarValue, ty: Oid) -> error::Result<String> {
+                Ok(scalar::diagnostic_value(value, ty)?)
+            }
+            fn record(
+                &self,
+                values: Vec<ScalarValue>,
+                types: &[SqlType],
+            ) -> error::Result<ScalarValue> {
+                Ok(scalar::record::construct(values, types)?)
+            }
+            fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
+                self.lookup(|r| Ok(r.type_oid(schema, name)?))
+            }
+            fn namespace_oid(&self, name: &str) -> error::Result<Option<Oid>> {
+                self.lookup(|r| Ok(r.namespace_oid(name)?))
+            }
+            fn composite_fields(&self, oid: Oid) -> error::Result<Vec<(String, SqlType)>> {
+                self.lookup(|r| Ok(r.composite_fields(oid)?))
+            }
+            fn composite_slots(&self, oid: Oid) -> error::Result<Vec<Slot>> {
+                self.lookup(|r| Ok(r.composite_slots(oid)?))
+            }
+            fn function_type(&self, oid: Oid) -> error::Result<SqlType> {
+                self.lookup(|r| Ok(r.function_type(oid)?))
+            }
+            fn resolve_type(
+                &self,
+                oid: Oid,
+                typmod: i32,
+                collation: Oid,
+            ) -> error::Result<SqlType> {
+                self.lookup(|r| Ok(r.resolve_type(oid, typmod, collation)?))
+            }
+            fn format_type(&self, oid: Oid, typmod: Option<i32>) -> error::Result<String> {
+                self.lookup(|r| Ok(r.format_type(oid, typmod)?))
+            }
+            fn range_subtype(&self, oid: Oid) -> error::Result<Option<Oid>> {
+                self.lookup(|r| Ok(r.range_subtype(oid)?))
+            }
+            fn array_type(&self, oid: Oid) -> error::Result<Option<SqlType>> {
+                self.lookup(|r| Ok(r.array_type(oid)?))
+            }
+            fn array_type_oid(&self, oid: Oid) -> error::Result<Option<Oid>> {
+                self.lookup(|r| Ok(r.array_type_oid(oid)?))
+            }
+            fn domain_type(&self, oid: Oid) -> error::Result<Option<SqlType>> {
+                self.lookup(|r| Ok(r.domain_type(oid)?))
+            }
+
+            fn is_composite(&self, oid: Oid) -> error::Result<bool> {
+                self.lookup(|r| Ok(r.type_definition(oid)?.is_some_and(|ty| ty.typtype == "c")))
+            }
+            fn assignment_cast(&self, from: Oid, to: Oid) -> error::Result<bool> {
+                self.lookup(|r| {
+                    Ok(r.cast(from, to)?.is_some_and(|cast| {
+                        cast.context <= sql_types::postgres::routines::Coercion::Assignment
+                    }))
+                })
+            }
+            fn column_type(
+                &self,
+                schema: &str,
+                table: &str,
+                column: &str,
+            ) -> error::Result<ColumnType> {
+                self.lookup(|r| {
+                    let Some(relation) = r.relation(catalog::TableName { schema, table })? else {
+                        return Ok(ColumnType::MissingTable);
+                    };
+                    if !relation.is_view() && !relation.is_index() && !relation.is_composite() {
+                        let system = match column {
+                            catalog::TABLE_OID_NAME => Some(Oid::OID),
+                            "ctid" => Some(Oid::TID),
+                            "xmin" | "xmax" => Some(Oid::XID),
+                            "cmin" | "cmax" => Some(Oid::CID),
+                            _ => None,
+                        };
+                        if let Some(oid) = system {
+                            return Ok(ColumnType::System(oid));
+                        }
+                    }
+                    let fields = match r.type_oid(Some(relation.name().schema), table)? {
+                        Some(oid) => r.composite_fields(oid)?,
+                        None => relation.view_columns()?,
+                    };
+                    Ok(fields
+                        .into_iter()
+                        .find(|(name, _)| name == column)
+                        .map_or(ColumnType::MissingColumn, |(_, ty)| ColumnType::User(ty)))
+                })
+            }
+        }
+    };
+}
+implement_types!(Schema<'_, '_>);
+implement_types!(Invocation<'_, '_>);

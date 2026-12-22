@@ -74,6 +74,7 @@ pub struct Trigger<'a> {
 /// and the language frame, never in the shared handler.
 pub trait Language: Sync {
     fn language(&self) -> RoutineLanguage;
+    fn context(&self, signature: &str, line: usize, label: &str) -> String;
     fn validate(
         &self,
         types: &dyn Types,

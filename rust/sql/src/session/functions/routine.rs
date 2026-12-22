@@ -23,9 +23,9 @@ impl crate::session::Session {
         name: &str,
         ty: sql_types::Oid,
     ) -> error::Error {
-        match call.language {
-            RoutineLanguage::PlPgSql => Self::unresolved_block_argument(name, ty),
-            RoutineLanguage::Sql => sql_error::unsupported(),
+        match super::super::ddl::language::handler(call.language) {
+            Ok(handler) => handler.unresolved_argument(name, ty),
+            Err(error) => error,
         }
     }
 }
@@ -45,11 +45,13 @@ impl Calls<'_> {
                 pending.as_deref_mut(),
                 self.attempt(),
             ),
-            RoutineLanguage::PlPgSql => self.session.call_block(
+            language => self.session.invoke_language(
+                language,
                 self.access,
                 call.oid,
                 call.types,
                 args,
+                None,
                 pending.as_deref_mut(),
                 self.attempt(),
             ),
@@ -63,17 +65,23 @@ impl Calls<'_> {
         set: sql_function::SetContext<'_>,
     ) -> error::Result<Vec<Vec<ScalarValue>>> {
         let mut pending = self.checks.map(|queue| queue.borrow_mut());
-        match call.language {
-            RoutineLanguage::PlPgSql => self.session.block_rows(
-                self.access,
-                call.oid,
-                call.types,
-                args,
-                set,
-                pending.as_deref_mut(),
-                self.attempt(),
-            ),
-            RoutineLanguage::Sql => Err(sql_error::unsupported()),
-        }
+        let mut rows = Vec::new();
+        self.session.invoke_language(
+            call.language,
+            self.access,
+            call.oid,
+            call.types,
+            args,
+            Some((
+                sql_spi::Set {
+                    fields: set.fields,
+                    reserve: set.reserve,
+                },
+                &mut rows,
+            )),
+            pending.as_deref_mut(),
+            self.attempt(),
+        )?;
+        Ok(rows)
     }
 }

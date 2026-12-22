@@ -13,12 +13,12 @@
 // limitations under the License.
 
 use super::{Action, Compiler, Expression, IntoTarget, Scope, Statement};
-use catalog::Oid;
 use parser::{BlockForSource, BlockLoop, BlockLoopKind, BlockName, Span};
 use sql_error::{Diagnostic, SqlState};
+use sql_types::Oid;
 use std::rc::Rc;
 
-pub(in crate::session::ddl::block) struct IntLoop {
+pub(crate) struct IntLoop {
     pub slot: usize,
     pub reverse: bool,
     pub lower: Expression,
@@ -26,7 +26,7 @@ pub(in crate::session::ddl::block) struct IntLoop {
     pub step: Option<Expression>,
 }
 
-pub(in crate::session::ddl::block) enum LoopKind {
+pub(crate) enum LoopKind {
     Loop,
     While(Expression),
     Integer(IntLoop),
@@ -35,7 +35,7 @@ pub(in crate::session::ddl::block) enum LoopKind {
     Cursor(IntoTarget, Box<super::Open>),
 }
 
-pub(in crate::session::ddl::block) enum Query {
+pub(crate) enum Query {
     Static(Vec<u8>),
     Dynamic {
         query: Expression,
@@ -43,14 +43,14 @@ pub(in crate::session::ddl::block) enum Query {
     },
 }
 
-pub(in crate::session::ddl::block) struct Loop {
+pub(crate) struct Loop {
     pub offset: usize,
     pub kind: LoopKind,
     pub body: Vec<Statement>,
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::session::ddl::block) enum Jump {
+pub(crate) enum Jump {
     Exit(usize),
     Continue(usize),
 }
@@ -67,7 +67,7 @@ pub(super) enum Target {
     Fetch,
 }
 
-impl Compiler<'_, '_, '_> {
+impl Compiler<'_, '_> {
     pub(super) fn enter_label(&mut self, offset: usize, name: &Option<Rc<str>>, is_loop: bool) {
         self.labels.push(Label {
             offset,

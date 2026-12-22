@@ -15,7 +15,7 @@
 mod query;
 use super::super::compile::{IntLoop, Loop, LoopKind, Query};
 use super::{
-    Datum, Diagnostic, Execution, Expression, Flow, Jump, Oid, Run, ScalarValue, Scope, SqlState,
+    Datum, Diagnostic, Execution, Expression, Flow, Jump, Oid, ScalarValue, Scope, SqlState,
     Statement,
 };
 use std::ops::ControlFlow;
@@ -34,29 +34,22 @@ impl LoopKind {
     }
 }
 
-impl Execution<'_, '_> {
-    pub(super) fn run_loop(
-        &mut self,
-        spec: &Loop,
-        stmt: &Statement,
-        run: Run<'_>,
-    ) -> error::Result<Flow> {
-        let control = run.control;
+impl Execution<'_> {
+    pub(super) fn run_loop(&mut self, spec: &Loop, stmt: &Statement) -> error::Result<Flow> {
+        let control = self.host;
         match &spec.kind {
-            LoopKind::Cursor(target, open) => {
-                self.with_cursor(open, stmt, run, Some((spec, target)))
-            }
+            LoopKind::Cursor(target, open) => self.with_cursor(open, stmt, Some((spec, target))),
             LoopKind::Query(target, query) => {
                 stacker::maybe_grow(1024 * 1024, 2 * 1024 * 1024, || {
-                    self.for_query(spec, stmt, target, query, run)
+                    self.for_query(spec, stmt, target, query)
                 })
             }
             LoopKind::Foreach(array) => Ok(self
-                .foreach(array, stmt, run, |this| this.iteration(spec, run))?
+                .foreach(array, stmt, |this| this.iteration(spec))?
                 .unwrap_or(Flow::Next)),
             LoopKind::Integer(range) => {
                 let (mut i, end, step) = self
-                    .bounds(range, stmt.scope, run)
+                    .bounds(range, stmt.scope)
                     .map_err(|err| self.context(err, stmt, spec.kind.label()))?;
                 let mut flow = Flow::Next;
                 let mut found = false;
@@ -65,7 +58,7 @@ impl Execution<'_, '_> {
                     found = true;
                     self.frame.slots[range.slot] =
                         Datum::Scalar(Oid::INT4, ScalarValue::bigint(i.into()));
-                    if let ControlFlow::Break(result) = self.iteration(spec, run)? {
+                    if let ControlFlow::Break(result) = self.iteration(spec)? {
                         flow = result;
                         break;
                     }
@@ -80,23 +73,19 @@ impl Execution<'_, '_> {
             LoopKind::Loop | LoopKind::While(_) => loop {
                 control.check()?;
                 if let LoopKind::While(expr) = &spec.kind {
-                    if !self.condition(expr, stmt, run)? {
+                    if !self.condition(expr, stmt)? {
                         return Ok(Flow::Next);
                     }
                 }
-                if let ControlFlow::Break(result) = self.iteration(spec, run)? {
+                if let ControlFlow::Break(result) = self.iteration(spec)? {
                     return Ok(result);
                 }
             },
         }
     }
 
-    pub(super) fn iteration(
-        &mut self,
-        spec: &Loop,
-        run: Run<'_>,
-    ) -> error::Result<ControlFlow<Flow>> {
-        Ok(match self.statements(&spec.body, run)? {
+    pub(super) fn iteration(&mut self, spec: &Loop) -> error::Result<ControlFlow<Flow>> {
+        Ok(match self.statements(&spec.body)? {
             Flow::Next => ControlFlow::Continue(()),
             Flow::Jump(Jump::Continue(target)) if target == spec.offset => {
                 ControlFlow::Continue(())
@@ -108,18 +97,15 @@ impl Execution<'_, '_> {
         })
     }
 
-    fn bounds(
-        &mut self,
-        spec: &IntLoop,
-        scope: Scope,
-        run: Run<'_>,
-    ) -> error::Result<(i32, i32, i32)> {
+    fn bounds(&mut self, spec: &IntLoop, scope: Scope) -> error::Result<(i32, i32, i32)> {
         let mut integer = |expr: &Expression, message: &'static str| -> error::Result<i32> {
-            let datum = self.evaluate(expr, scope, run)?.cast(Oid::INT4)?;
+            let datum = self
+                .evaluate(expr, scope)?
+                .cast(self.host.types(), Oid::INT4)?;
             let value = datum
                 .scalar()?
                 .as_i64()
-                .map_err(scalar::Error::from)?
+                .map_err(|_| sql_error::invalid_row())?
                 .ok_or_else(|| Diagnostic::error(SqlState::NULL_VALUE_NOT_ALLOWED, message))?;
             Ok(value as i32)
         };

@@ -13,55 +13,29 @@
 // limitations under the License.
 
 use super::super::compile::Query;
-use super::Run;
-use super::{
-    add_context, annotate, Bindings, Datum, Execution, Expression, Oid, Parameters, Resolver,
-    Scope, Session,
-};
-use crate::rows::{Access, DeferredChecks};
-use crate::session::{spi::{prepare_select, Spi}, output_batch_size};
-use executor::MemoryLimit;
+
+use super::{add_context, annotate, Bindings, Datum, Execution, Expression, Oid, Resolver, Scope};
 use sql_error::{Diagnostic, SqlState};
-use sql_function::SetContext;
+use sql_spi::{Host, Purpose, Set as SetContext};
 use values::ScalarValue;
 
-pub(in crate::session::ddl::block) struct SetResult<'a> {
+fn memory_limit() -> Diagnostic {
+    Diagnostic::error(SqlState::OUT_OF_MEMORY, "query memory limit exceeded")
+}
+
+pub(crate) struct SetResult<'a> {
+    resolver: Resolver<'a>,
     fields: Vec<(String, Oid)>,
     record_projection: Option<Vec<sql_types::SqlType>>,
     rows: &'a mut Vec<Vec<ScalarValue>>,
     reserve: &'a mut dyn FnMut(usize) -> bool,
 }
 
-impl Session {
-    pub(in crate::session) fn block_rows(
-        &self,
-        access: &Access<'_>,
-        oid: Oid,
-        types: sql_types::postgres::polymorphic::PolymorphicTypes,
-        args: &[ScalarValue],
-        set: SetContext<'_>,
-        pending: Option<&mut DeferredChecks>,
-        settings: &crate::session::functions::AttemptSettings,
-    ) -> error::Result<Vec<Vec<ScalarValue>>> {
-        let mut rows = Vec::new();
-        self.invoke_block(
-            access,
-            oid,
-            types,
-            args,
-            pending,
-            Some((set, &mut rows)),
-            settings,
-        )?;
-        Ok(rows)
-    }
-}
-
 impl<'a> SetResult<'a> {
-    pub(in crate::session::ddl::block) fn new(
+    pub(crate) fn new(
         context: &'a mut SetContext<'_>,
         rows: &'a mut Vec<Vec<ScalarValue>>,
-        resolver: Resolver<'_, '_>,
+        resolver: Resolver<'a>,
         result: &sql_types::SqlType,
         outputs: &[(String, Oid)],
     ) -> error::Result<Self> {
@@ -98,21 +72,19 @@ impl<'a> SetResult<'a> {
         };
         Ok(Self {
             fields,
+            resolver,
             record_projection,
             rows,
             reserve: &mut *context.reserve,
         })
     }
 
-    pub(in crate::session::ddl::block) fn append(
-        &mut self,
-        row: Vec<ScalarValue>,
-    ) -> error::Result<()> {
+    pub(crate) fn append(&mut self, row: Vec<ScalarValue>) -> error::Result<()> {
         if row.len() != self.fields.len() {
             return Err(sql_error::invalid_row());
         }
         let row = if let Some(types) = &self.record_projection {
-            vec![scalar::record::construct(row, types)?]
+            vec![self.resolver.record(row, types)?]
         } else {
             row
         };
@@ -128,20 +100,20 @@ impl<'a> SetResult<'a> {
         };
         if !(self.reserve)(bytes.saturating_add(extra.saturating_mul(std::mem::size_of_val(&row))))
         {
-            return Err(MemoryLimit.into());
+            return Err(memory_limit().into());
         }
         if extra > 0 {
             self.rows
                 .try_reserve_exact(extra)
-                .map_err(|_| MemoryLimit)?;
+                .map_err(|_| memory_limit())?;
         }
         self.rows.push(row);
         Ok(())
     }
 
-    pub(in crate::session::ddl::block) fn append_record(
+    pub(crate) fn append_record(
         &mut self,
-        resolver: Resolver<'_, '_>,
+        resolver: Resolver<'_>,
         value: Datum,
         message: &'static str,
     ) -> error::Result<()> {
@@ -179,7 +151,7 @@ impl<'a> SetResult<'a> {
 
     fn check(
         &self,
-        resolver: Resolver<'_, '_>,
+        resolver: Resolver<'_>,
         actual: impl ExactSizeIterator<Item = Oid>,
         message: &'static str,
     ) -> error::Result<()> {
@@ -208,16 +180,15 @@ impl<'a> SetResult<'a> {
     }
 }
 
-impl Execution<'_, '_> {
+impl Execution<'_> {
     pub(super) fn return_next(
         &mut self,
         expr: Option<&Expression>,
         scope: Scope,
-        run: Run<'_>,
     ) -> error::Result<()> {
         let result = &self.frame.program.result;
         let row = if let Some(expr) = expr {
-            let value = self.evaluate(expr, scope, run)?;
+            let value = self.evaluate(expr, scope)?;
             if let (Datum::Null, Some((slot, None))) = (&value, &expr.variable) {
                 let namespace = &self.frame.program.namespace;
                 if namespace.types[*slot] == Oid::RECORD {
@@ -227,11 +198,10 @@ impl Execution<'_, '_> {
                     return Err(super::unassigned_record(name));
                 }
             }
-            let env = self.environment();
-            let access = env.access()?;
-            let resolver = access.resolver()?;
+
+            let resolver = self.host.types();
             if !result.is_composite() && result.oid() != Oid::RECORD {
-                vec![value.assignment(self.session, &access, result.oid())?.scalar()?]
+                vec![value.assignment(self.host, result.oid())?.scalar()?]
             } else {
                 let message = if matches!(expr.variable, Some((_, None))) {
                     "wrong record type supplied in RETURN NEXT"
@@ -256,80 +226,44 @@ impl Execution<'_, '_> {
             .append(row)
     }
 
-    pub(super) fn return_query(
-        &mut self,
-        query: &Query,
-        scope: Scope,
-        run: Run<'_>,
-    ) -> error::Result<()> {
+    pub(super) fn return_query(&mut self, query: &Query, scope: Scope) -> error::Result<()> {
         let sql;
         let (source, bindings) = match query {
             Query::Static(source) => (source.as_slice(), Bindings::Locals(&self.frame, scope)),
             Query::Dynamic { query, using } => {
-                let (command, parameters) = self.dynamic_query(query, using, scope, run)?;
+                let (command, parameters) = self.dynamic_query(query, using, scope)?;
                 sql = command;
                 (sql.as_bytes(), Bindings::Using(parameters))
             }
         };
-        let env = self.environment();
-        let access = env.access()?;
-        let prepared = self.session.bind_block_sql(&access, source, bindings).and_then(
-            |(parsed, types, parameters)| {
-                let mode = if types.is_empty() {
-                    Parameters::Simple
-                } else {
-                    Parameters::Prepared(&types)
-                };
-                match parsed.classify()? {
-                    crate::Statement::Select {
-                        query,
-                        explain: None,
-                    } => {
-                        let plan =
-                            prepare_select(&access, query, mode).map_err(|err| parsed.locate(err))?;
-                        Ok((plan, parameters))
-                    }
-                    crate::Statement::Ddl(crate::DdlStatement::CreateAs { .. }) => {
-                        Err(Diagnostic::error(
-                            SqlState::SYNTAX_ERROR,
-                            "SELECT INTO query does not return tuples",
-                        )
-                        .into())
-                    }
-                    _ => Err(sql_error::unsupported()),
-                }
-            },
-        );
-        let (plan, parameters) = prepared.map_err(|error| sql_context(error, source))?;
+
+        let plan = bindings
+            .bind(self.host, |bind| {
+                self.host.prepare(source, bind, Purpose::ReturnQuery, false)
+            })
+            .map_err(|e| sql_context(self.host, e, source))?
+            .ok_or_else(sql_error::unsupported)?;
         let set = self.frame.set.as_mut().ok_or_else(sql_error::invalid_row)?;
         set.check(
-            access.resolver()?,
-            plan.columns().iter().map(|c| c.descriptor.sql_type.oid()),
+            self.host.types(),
+            plan.columns().iter().map(|c| c.1.oid()),
             "structure of query does not match function result type",
         )
-        .map_err(|error| sql_context(error, source))?;
+        .map_err(|error| sql_context(self.host, error, source))?;
         let start = set.rows.len();
-        let limit = output_batch_size(&plan, &access)?;
-        let spi = Spi::new(self.session, &access, run, self.pending.is_some());
-        spi.query(&plan, &parameters, |mut batches| {
-            while let Some(batch) = batches.next_batch(limit)? {
-                run.control.check()?;
-                for row in batch {
-                    set.append(row)?;
-                }
-            }
-            Ok(())
+        plan.stream(false, &mut |row| {
+            set.append(row)?;
+            Ok(true)
         })
-            .map_err(|error| sql_context(error, source))?;
-        spi.publish(self.pending.as_deref_mut());
+        .map_err(|e| sql_context(self.host, e, source))?;
         let count = set.rows.len() - start;
         self.frame.processed(count as u64);
         Ok(())
     }
 }
 
-fn sql_context(error: error::Error, source: &[u8]) -> error::Error {
-    annotate(error, |report| {
+fn sql_context(host: &dyn Host, error: error::Error, source: &[u8]) -> error::Error {
+    annotate(host, error, |report| {
         let sql = String::from_utf8_lossy(source);
         if let Some(position) = report.position.take() {
             report.internal_query = Some((sql.into_owned(), position));

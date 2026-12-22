@@ -167,7 +167,8 @@ fn compile_write(access: &Access<'_>, source: crate::WriteSource<'_>, parameters
     crate::prepare_write(access.resolver()?, source, parameters, None, |table, kind| access.write_target(table, kind, None))
 }
 
-struct PlLocation {
+struct RoutineLocation {
+    language: &'static dyn sql_spi::Language,
     signature: String,
     line: usize,
     label: &'static str,
@@ -198,7 +199,7 @@ pub struct Session {
     notices: std::cell::RefCell<Vec<Notice>>,
     block_depth: std::cell::Cell<usize>,
     sql_source_depth: std::cell::Cell<usize>,
-    pl_stack: std::cell::RefCell<Vec<PlLocation>>,
+    routine_stack: std::cell::RefCell<Vec<RoutineLocation>>,
     portals: portal::Portals,
 }
 
@@ -245,7 +246,7 @@ impl Session {
             notices: Default::default(),
             block_depth: Default::default(),
             sql_source_depth: Default::default(),
-            pl_stack: Default::default(),
+            routine_stack: Default::default(),
             portals: Default::default(),
         }
     }

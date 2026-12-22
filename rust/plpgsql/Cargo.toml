@@ -1,0 +1,15 @@
+[package]
+name = "plpgsql"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+error = { workspace = true }
+parser = { workspace = true }
+sql-error = { workspace = true }
+sql-spi = { workspace = true }
+sql-types = { workspace = true }
+values = { workspace = true }
+variable-types = { workspace = true }
+stacker = "=0.1.25"

@@ -12,16 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Program, Session, SqlState};
+use super::{Host, Program, SqlState};
 use sql_error::{Diagnostic, Severity};
-use variables::{Key, SessionSettings};
+use variable_types::{Key, SessionSettings};
 
-pub(super) fn level(settings: &SessionSettings, check: &str) -> Option<Severity> {
+pub(super) fn level(
+    setting: impl Fn(Key) -> Option<variable_types::Value>,
+    check: &str,
+) -> Option<Severity> {
     for (key, severity) in [
         (Key::PlpgsqlExtraErrors, Severity::Error),
         (Key::PlpgsqlExtraWarnings, Severity::Warning),
     ] {
-        let Some(variables::Value::Text(list)) = settings.get(key) else {
+        let Some(variable_types::Value::Text(list)) = setting(key) else {
             continue;
         };
         if list.eq_ignore_ascii_case("all")
@@ -36,7 +39,7 @@ pub(super) fn level(settings: &SessionSettings, check: &str) -> Option<Severity>
 }
 
 pub(super) fn report(
-    session: &Session,
+    host: &dyn Host,
     mut error: Diagnostic,
     severity: Severity,
 ) -> error::Result<()> {
@@ -44,19 +47,20 @@ pub(super) fn report(
         return Err(error.into());
     }
     error.severity = severity;
-    error.context = Some(session.pl_context());
-    session.notices.borrow_mut().push(error);
+    error.context = Some(host.context());
+    host.notice(error);
     Ok(())
 }
 
 impl Program {
-    pub(in crate::session::ddl) fn check_shadows(
+    pub(crate) fn check_shadows(
         &self,
-        session: &Session,
+        settings: &SessionSettings,
+        notice: &mut dyn FnMut(Diagnostic),
         source: &[u8],
         span: parser::Span,
     ) -> error::Result<()> {
-        let Some(severity) = level(&session.settings, "shadowed_variables") else {
+        let Some(severity) = level(|key| settings.get(key).cloned(), "shadowed_variables") else {
             return Ok(());
         };
         for (name, offset) in &self.namespace.shadows {
@@ -79,7 +83,7 @@ impl Program {
             } else {
                 error.internal_query = Some((String::from_utf8_lossy(source).into_owned(), index));
             }
-            session.notices.borrow_mut().push(error);
+            notice(error);
         }
         Ok(())
     }

@@ -39,7 +39,13 @@ pub trait Host: Statements + Cursors + Diagnostics {
     fn types(&self) -> &dyn Types;
     fn check(&self) -> Result<()>;
     fn setting(&self, key: variable_types::Key) -> Option<variable_types::Value>;
-    fn max_row_bytes(&self) -> usize;
+    fn assign_element(
+        &self,
+        array: &ScalarValue,
+        ty: Oid,
+        indices: Row,
+        value: ScalarValue,
+    ) -> Result<ScalarValue>;
     fn assign(&self, source: Oid, target: Oid, value: &ScalarValue) -> Result<Option<ScalarValue>>;
     fn check_domain(&self, domain: Oid, value: &ScalarValue) -> Result<()>;
     /// Invoke the body synchronously. Re-entrant calls use this same transaction.

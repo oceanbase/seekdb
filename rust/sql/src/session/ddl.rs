@@ -132,7 +132,7 @@ mod foreign_key;
 mod routine;
 mod support;
 mod trigger;
-mod block;
+pub(super) mod language;
 mod sql_source;
 mod cast;
 mod opclass;
@@ -680,8 +680,8 @@ impl Session {
                 opclass::execute(&ddl, resolver, syntax, behavior, notices)?
             }
             Block(source, span) => {
-                self.run_block(&ddl, source, notices, settings, pending)
-                    .map_err(|error| block::locate_body(error, source, span))?;
+                self.run_inline(&ddl, source, notices, settings, pending)
+                    .map_err(|error| super::spi::locate_body(error, source, span))?;
                 "DO"
             }
             Trigger(syntax) => {

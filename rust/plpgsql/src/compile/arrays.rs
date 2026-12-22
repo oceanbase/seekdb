@@ -18,7 +18,7 @@ use super::{
 };
 use parser::BlockAssignmentExpr;
 
-impl Compiler<'_, '_, '_> {
+impl Compiler<'_, '_> {
     pub(super) fn path(
         &self,
         offset: usize,

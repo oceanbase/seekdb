@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use super::Resolver;
 use sql_error::{Diagnostic, SqlState};
 
 #[derive(Clone, Copy)]
@@ -34,16 +35,9 @@ pub(super) enum Destination<'a> {
     Perform,
 }
 
-pub(super) fn check_subscript(
-    resolver: catalog::Resolver<'_, '_>,
-    ty: catalog::Oid,
-) -> error::Result<()> {
-    use sql_types::postgres::{routines::Coercion, Oid};
-    if ty == Oid::INT4
-        || resolver
-            .cast(ty, Oid::INT4)?
-            .is_some_and(|cast| cast.context <= Coercion::Assignment)
-    {
+pub(super) fn check_subscript(resolver: Resolver<'_>, ty: sql_types::Oid) -> error::Result<()> {
+    use sql_types::Oid;
+    if ty == Oid::INT4 || resolver.assignment_cast(ty, Oid::INT4)? {
         return Ok(());
     }
     Err(Diagnostic::error(
@@ -54,12 +48,19 @@ pub(super) fn check_subscript(
 }
 
 impl Destination<'_> {
-    pub(super) fn demand(self) -> crate::session::spi::Demand {
-        use crate::session::spi::Demand;
+    pub(super) fn demand(self) -> sql_spi::Demand {
+        use sql_spi::Demand;
         match self {
             Self::Perform => Demand::Discard,
-            Self::Into { fetch: Fetch::Dynamic, .. } => Demand::All,
-            Self::Into { strict: false, fetch: Fetch::First, .. } => Demand::First,
+            Self::Into {
+                fetch: Fetch::Dynamic,
+                ..
+            } => Demand::All,
+            Self::Into {
+                strict: false,
+                fetch: Fetch::First,
+                ..
+            } => Demand::First,
             _ => Demand::CheckMany,
         }
     }

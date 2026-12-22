@@ -99,9 +99,8 @@ pub(super) fn execute(
         } => {
             let target = resolver.creation_target(object(name)?)?;
             let source = text(source)?;
-            parser::anonymous_block(source.as_bytes(), super::block::stack_bounds()).map_err(
-                |_| Diagnostic::error(SqlState::SYNTAX_ERROR, "invalid PL/pgSQL trigger body"),
-            )?;
+            super::language::handler(sql_types::postgres::routines::RoutineLanguage::PlPgSql)?
+                .validate_trigger(source.as_bytes())?;
             ddl.create_trigger_function(target, source.into(), replace)?;
             Ok("CREATE FUNCTION")
         }

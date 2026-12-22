@@ -39,6 +39,7 @@ members = [
     "rust/sql",
     "rust/sql-error",
     "rust/sql-spi",
+    "rust/plpgsql",
     "rust/sql-function",
     "rust/sql-session",
     "rust/storage",
@@ -90,6 +91,7 @@ scalar = { path = "rust/scalar" }
 sql = { path = "rust/sql" }
 sql-error = { path = "rust/sql-error" }
 sql-spi = { path = "rust/sql-spi" }
+plpgsql = { path = "rust/plpgsql" }
 sql-function = { path = "rust/sql-function" }
 sql-session = { path = "rust/sql-session" }
 storage = { path = "rust/storage" }

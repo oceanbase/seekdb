@@ -15,7 +15,7 @@
 mod conditions;
 
 use super::compile::{Expression, Scope, Statement};
-use super::exec::Run;
+
 use super::{Datum, Execution, Oid};
 use parser::{BlockExpr, RaiseField as Field, RaiseLevel, RaiseOption, RaiseSource, Span};
 use sql_error::{Diagnostic, Severity, SqlState};
@@ -80,7 +80,7 @@ impl Raise {
         };
         let source = match source {
             RaiseSource::Format { format, arguments } => Source::Format {
-                parts: super::super::routine::notice_parts(&format, arguments.len())?,
+                parts: notice_parts(&format, arguments.len())?,
                 arguments: arguments.into_iter().map(&expression).collect(),
             },
             RaiseSource::Condition(name) => Source::Condition {
@@ -105,7 +105,10 @@ impl Raise {
         })
     }
 
-    pub(super) fn stored_notice(&self, found: usize) -> Option<query::FunctionNotice> {
+    pub(super) fn stored_notice(
+        &self,
+        found: usize,
+    ) -> Option<sql_types::postgres::routines::FunctionNotice> {
         if self.severity != Severity::Notice || !self.options.is_empty() {
             return None;
         }
@@ -119,7 +122,7 @@ impl Raise {
                 _ => None,
             })
             .collect::<Option<_>>()?;
-        Some(query::FunctionNotice {
+        Some(sql_types::postgres::routines::FunctionNotice {
             parts: parts.clone(),
             arguments,
         })
@@ -134,39 +137,38 @@ fn duplicate(field: &str) -> error::Error {
     .into()
 }
 
-impl Execution<'_, '_> {
+impl Execution<'_> {
     pub(super) fn check_assertion(
         &mut self,
         condition: &Expression,
         message: Option<&Expression>,
         scope: Scope,
-        run: Run<'_>,
     ) -> error::Result<()> {
-        let env = self.environment();
-        let settings = env.settings();
-        if !settings.boolean(variables::Key::PlpgsqlCheckAsserts) {
+        if !matches!(
+            self.host.setting(variable_types::Key::PlpgsqlCheckAsserts),
+            Some(variable_types::Value::Bool(true))
+        ) {
             return Ok(());
         }
-        let value = self.evaluate(condition, scope, run)?.cast(Oid::BOOL)?;
-        if value.scalar()?.as_i64().map_err(scalar::Error::from)? == Some(1) {
-            return Ok(());
-        }
-        let message = match message
-            .map(|expr| self.evaluate(expr, scope, run))
-            .transpose()?
+        let value = self
+            .evaluate(condition, scope)?
+            .cast(self.host.types(), Oid::BOOL)?;
+        if value
+            .scalar()?
+            .as_i64()
+            .map_err(|_| sql_error::invalid_row())?
+            == Some(1)
         {
+            return Ok(());
+        }
+        let message = match message.map(|expr| self.evaluate(expr, scope)).transpose()? {
             None | Some(Datum::Null) => "assertion failed".into(),
-            Some(value) => value.display(self.environment().access()?.resolver()?)?,
+            Some(value) => value.display(self.host.types())?,
         };
         Err(Diagnostic::error(SqlState::ASSERT_FAILURE, message).into())
     }
 
-    pub(super) fn raise(
-        &mut self,
-        spec: &Raise,
-        stmt: &Statement,
-        run: Run<'_>,
-    ) -> error::Result<()> {
+    pub(super) fn raise(&mut self, spec: &Raise, stmt: &Statement) -> error::Result<()> {
         let mut report = Diagnostic::new(spec.severity, SqlState::SUCCESSFUL_COMPLETION, "");
         let mut message = None;
         let mut condition_name = None;
@@ -174,8 +176,8 @@ impl Execution<'_, '_> {
             Source::Format { parts, arguments } => {
                 let mut text = parts[0].clone();
                 for (argument, suffix) in arguments.iter().zip(&parts[1..]) {
-                    let value = self.evaluate(argument, stmt.scope, run)?;
-                    text.push_str(&value.display(self.environment().access()?.resolver()?)?);
+                    let value = self.evaluate(argument, stmt.scope)?;
+                    text.push_str(&value.display(self.host.types())?);
                     text.push_str(suffix);
                 }
                 message = Some(text);
@@ -187,7 +189,7 @@ impl Execution<'_, '_> {
             Source::Using => (),
         }
         for (field, expr) in &spec.options {
-            let value = self.evaluate(expr, stmt.scope, run)?;
+            let value = self.evaluate(expr, stmt.scope)?;
             if matches!(value, Datum::Null) {
                 return Err(Diagnostic::error(
                     SqlState::NULL_VALUE_NOT_ALLOWED,
@@ -195,7 +197,7 @@ impl Execution<'_, '_> {
                 )
                 .into());
             }
-            let text = value.display(self.environment().access()?.resolver()?)?;
+            let text = value.display(self.host.types())?;
             let (target, label) = match field {
                 Field::Errcode => {
                     if report.state != SqlState::SUCCESSFUL_COMPLETION {
@@ -234,8 +236,35 @@ impl Execution<'_, '_> {
         if report.state == SqlState::SUCCESSFUL_COMPLETION && spec.severity == Severity::Warning {
             report.state = SqlState::WARNING;
         }
-        report.context = Some(self.session.pl_context());
-        self.session.notices.borrow_mut().push(report);
+        report.context = Some(self.host.context());
+        self.host.notice(report);
         Ok(())
     }
+}
+
+fn notice_parts(format: &[u8], arguments: usize) -> error::Result<Vec<String>> {
+    let mut chars = std::str::from_utf8(format)?.chars().peekable();
+    let mut part = String::new();
+    let mut parts = Vec::new();
+    while let Some(c) = chars.next() {
+        if c == '%' && chars.next_if_eq(&'%').is_none() {
+            parts.push(std::mem::take(&mut part));
+        } else {
+            part.push(c);
+        }
+    }
+    if parts.len() != arguments {
+        let count = if parts.len() < arguments {
+            "many"
+        } else {
+            "few"
+        };
+        return Err(Diagnostic::error(
+            SqlState::SYNTAX_ERROR,
+            format!("too {count} parameters specified for RAISE"),
+        )
+        .into());
+    }
+    parts.push(part);
+    Ok(parts)
 }

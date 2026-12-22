@@ -29,8 +29,16 @@ impl Environment<'_> {
     }
 
     pub(super) fn access(&self) -> error::Result<Access<'_>> {
+        let snapshot=match &self.session.worker {
+            Some(worker)=>worker.snapshot.clone(),
+            None=>self.session.instance.engine().catalog_snapshot(self.tx)?,
+        };
+        Ok(self.access_at(snapshot))
+    }
+
+    pub(super) fn access_at(&self,snapshot:engine::Snapshot)->Access<'_> {
         let settings = self.settings();
-        Ok(Access {
+        Access {
             memory: &self.session.memory,
             parallel_worker: self.session.worker.is_some(),
             transitions: self.transitions.clone(),
@@ -40,11 +48,8 @@ impl Environment<'_> {
             owner: Some(self.tx),
             reads: None,
             instance: &self.session.instance,
-            snapshot: match &self.session.worker {
-                Some(worker) => worker.snapshot.clone(),
-                None => self.session.instance.engine().catalog_snapshot(self.tx)?,
-            },
-        })
+            snapshot,
+        }
     }
 }
 

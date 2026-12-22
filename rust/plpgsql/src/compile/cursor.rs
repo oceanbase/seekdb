@@ -13,19 +13,19 @@
 // limitations under the License.
 
 use super::{Compiler, Expression, IntoTarget, Query, Scope};
-use catalog::Oid;
 use parser::{CursorAction, CursorArgument, CursorDirection, CursorOpen, CursorRef, CursorSource};
 use sql_error::{Diagnostic, SqlState};
+use sql_types::Oid;
 use std::{collections::BTreeSet, rc::Rc};
 
-pub(in crate::session::ddl::block) struct Definition {
+pub(crate) struct Definition {
     pub parameters: IntoTarget,
     pub scope: Scope,
     pub query: Query,
     pub scroll: Option<bool>,
 }
 
-impl Compiler<'_, '_, '_> {
+impl Compiler<'_, '_> {
     pub(super) fn declare_cursor(
         &mut self,
         name: &str,
@@ -71,18 +71,18 @@ impl Compiler<'_, '_, '_> {
     }
 }
 
-pub(in crate::session::ddl::block) struct Open {
+pub(crate) struct Open {
     pub slot: usize,
     pub scroll: Option<bool>,
     pub source: Source,
 }
 
-pub(in crate::session::ddl::block) enum Source {
+pub(crate) enum Source {
     Bound(Option<Vec<u8>>),
     Query(Query),
 }
 
-pub(in crate::session::ddl::block) enum Cursor {
+pub(crate) enum Cursor {
     Open(Open),
     Fetch {
         slot: usize,
@@ -92,7 +92,7 @@ pub(in crate::session::ddl::block) enum Cursor {
     Close(usize),
 }
 
-impl Compiler<'_, '_, '_> {
+impl Compiler<'_, '_> {
     fn cursor_slot(
         &self,
         variable: &parser::BlockName,

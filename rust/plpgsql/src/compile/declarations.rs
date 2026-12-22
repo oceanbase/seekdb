@@ -33,16 +33,11 @@ impl Namespace {
     }
 }
 
-impl Compiler<'_, '_, '_> {
+impl Compiler<'_, '_> {
     fn alias_target(&self, scope: Scope, path: &[String], offset: usize) -> error::Result<usize> {
         let record = |slot| -> error::Result<bool> {
             let oid: Oid = self.namespace.types[slot];
-            Ok(oid == Oid::RECORD
-                || (!oid.is_builtin()
-                    && self
-                        .resolver
-                        .type_definition(oid)?
-                        .is_some_and(|ty| ty.typtype == "c")))
+            Ok(oid == Oid::RECORD || (!oid.is_builtin() && self.resolver.is_composite(oid)?))
         };
         let slot = match path {
             [name] => self.namespace.lookup(scope, None, name),
@@ -118,45 +113,24 @@ impl Compiler<'_, '_, '_> {
             }
             _ => return Err(sql_error::invalid_row()),
         };
-        let relation = self
-            .resolver
-            .relation(catalog::TableName { schema, table })?
-            .ok_or_else(|| {
+        use sql_spi::ColumnType;
+        match self.resolver.column_type(schema, table, column)? {
+            ColumnType::System(oid) => Ok((oid, None)),
+            ColumnType::User(ty) => Ok((ty.oid(), Some(ty))),
+            ColumnType::MissingTable => {
                 let name = path[..path.len() - 1].join(".");
-                error(
+                Err(error(
                     SqlState::UNDEFINED_TABLE,
                     format!(r#"relation "{name}" does not exist"#),
                 )
-            })?;
-        if !relation.is_view() && !relation.is_index() && !relation.is_composite() {
-            let system = match column.as_str() {
-                catalog::TABLE_OID_NAME => Some(Oid::OID),
-                "ctid" => Some(Oid::TID),
-                "xmin" | "xmax" => Some(Oid::XID),
-                "cmin" | "cmax" => Some(Oid::CID),
-                _ => None,
-            };
-            if let Some(oid) = system {
-                return Ok((oid, None));
+                .into())
             }
+            ColumnType::MissingColumn => Err(error(
+                SqlState::UNDEFINED_COLUMN,
+                format!(r#"column "{column}" of relation "{table}" does not exist"#),
+            )
+            .into()),
         }
-        let fields = match self
-            .resolver
-            .type_oid(Some(relation.name().schema), table)?
-        {
-            Some(oid) => self.resolver.composite_fields(oid)?,
-            None => relation.view_columns()?,
-        };
-        let (_, ty) = fields
-            .into_iter()
-            .find(|(name, _)| name == column)
-            .ok_or_else(|| {
-                error(
-                    SqlState::UNDEFINED_COLUMN,
-                    format!(r#"column "{column}" of relation "{table}" does not exist"#),
-                )
-            })?;
-        Ok((ty.oid(), Some(ty)))
     }
 
     fn invalid_type(&self, span: Span, start: usize, end: usize) -> error::Error {
