@@ -1717,3 +1717,73 @@ fn row_wal_from_origin_recovers_metadata_with_an_independent_local_store() {
     assert_eq!(latest(&db, id).unwrap(), b"replicated");
     assert!(test_support::flush_coverage(&db, id).is_some());
 }
+
+#[test]
+fn hidden_row_leases_are_independent_of_tablets_and_rollback() {
+    use storage_row::StatementWrite;
+    let dir = tempdir().unwrap();
+    let db = open(dir.path(), true);
+    let a = create(&db);
+    let tx = begin(&db);
+    let staged = db.stage_create_tablet(&tx).unwrap().id();
+    let stmt = db.begin_statement(&tx).unwrap();
+    let writer = db.statement_writes(&tx, &stmt);
+    let first = writer.reserve_row_id().unwrap();
+    let after_lease = db.current_wal_lsn().unwrap();
+    let second = writer.reserve_row_id().unwrap();
+    assert_eq!(second, first + 1);
+    let batch = writer.reserve_row_ids(NonZeroU64::new(4096).unwrap()).unwrap();
+    assert!(batch.start > second);
+    assert_eq!(batch.end - batch.start, 4096);
+    assert_eq!(after_lease, db.current_wal_lsn().unwrap());
+    db.end_statement(&tx, &stmt, true).unwrap();
+    db.abort(&tx).unwrap();
+    assert!(!db.live_tablets().unwrap().contains(&staged));
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    let next = db.statement_writes(&tx, &stmt).reserve_row_id().unwrap();
+    assert!(next > second && !batch.contains(&next));
+    // Permanent writes must leave the tablet-scoped namespace untouched.
+    assert_eq!(db.allocated_row_ids(&tx, a).unwrap(), 0);
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+    db.checkpoint().unwrap();
+    drop(db);
+    let db = open(dir.path(), false);
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    let writer = db.statement_writes(&tx, &stmt);
+    let fresh = writer.reserve_row_id().unwrap();
+    assert!(fresh >= batch.end && fresh > next);
+    assert_eq!(writer.reserve_temporary_row_id(a).unwrap(), 1);
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+}
+
+#[test]
+fn hidden_row_lease_replays_to_an_independent_store_before_promotion() {
+    use storage_row::StatementWrite;
+    let source = tempdir().unwrap();
+    let dest = tempdir().unwrap();
+    let db = open(source.path(), true);
+    let id = create(&db);
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    let writer = db.statement_writes(&tx, &stmt);
+    let consumed = writer.reserve_row_ids(NonZeroU64::new(70_000).unwrap()).unwrap();
+    let last = writer.reserve_row_id().unwrap();
+    assert!(last >= consumed.end);
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+    drop(db);
+    drop(open(dest.path(), true));
+    fs::rename(dest.path().join("wal"), dest.path().join("pristine")).unwrap();
+    fs::rename(source.path().join("wal"), dest.path().join("wal")).unwrap();
+    let db = open(dest.path(), false);
+    let tx = begin(&db);
+    let stmt = db.begin_statement(&tx).unwrap();
+    let first = db.statement_writes(&tx, &stmt).reserve_row_id().unwrap();
+    assert!(first > last + 1, "promotion must skip the unused lease tail");
+    db.end_statement(&tx, &stmt, false).unwrap();
+    db.abort(&tx).unwrap();
+}

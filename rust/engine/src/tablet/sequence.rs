@@ -302,3 +302,33 @@ impl TabletStore {
             StorageEffect { kind: RESERVE_SEQUENCE, payload: &payload })
     }
 }
+
+const ROW_ID_PREFETCH: u64 = 65_536;
+const ROW_ID_END: u64 = i64::MAX as u64 + 1;
+
+impl TabletStore {
+    // Read the latest durable bound on each lease, never a caller's transaction
+    // snapshot. Reopening after recovery starts with all in-memory leases empty.
+    pub(crate) fn reserve_hidden_ids(
+        &self, engine: &Arc<Engine>, count: NonZeroU64, deadline: Option<Instant>,
+    ) -> Result<Range<u64>, Error> {
+        self.hidden_ids.reserve(count, |minimum| {
+            let snapshot = engine.snapshot(None).map_err(Error::transaction)?;
+            let key = transaction::MetadataKey::InstanceRowIdBound.encode();
+            let view = self.pin_read(crate::METADATA_TABLET, &snapshot)?;
+            let start = view.get_many(&[&key])?.pop().flatten()
+                .map_or(Ok(1), |row| decode_sequence(&row.value))?;
+            if start > ROW_ID_END {
+                return Err(Error::Corrupt);
+            }
+            if minimum > ROW_ID_END - start {
+                return Err(Error::RowIdExhausted);
+            }
+            let end = start + minimum.max(ROW_ID_PREFETCH).min(ROW_ID_END - start);
+            self.commit_storage_effect(engine, deadline, StorageEffect {
+                kind: transaction::EffectKind::InstanceRowIdBound, payload: &end.to_be_bytes(),
+            })?;
+            Ok(start..end)
+        })
+    }
+}

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::{Mutation, TabletId, WriteTarget};
+use std::{num::NonZeroU64, ops::Range};
 
 /// Writes belong to one active statement. The caller owns its lifetime and retries.
 pub trait StatementWrite {
@@ -32,8 +33,15 @@ pub trait StatementWrite {
     /// Both physical keys are in the same heap and statement.
     fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8], same_index_keys: bool) -> error::Result<()>;
 
-    /// Allocate a hidden row key, including for a tablet staged by this transaction.
-    fn reserve_row_id(&self, tablet: TabletId) -> error::Result<u64>;
+    /// Permanent hidden keys share a durable instance lease, even for private DDL.
+    fn reserve_row_ids(&self, count: NonZeroU64) -> error::Result<Range<u64>>;
+
+    fn reserve_row_id(&self) -> error::Result<u64> {
+        Ok(self.reserve_row_ids(NonZeroU64::MIN)?.start)
+    }
+
+    /// Temporary heaps place rows at specific page offsets in a private sequence.
+    fn reserve_temporary_row_id(&self, tablet: TabletId) -> error::Result<u64>;
 }
 
 #[derive(Debug)]
@@ -63,7 +71,11 @@ impl<W: StatementWrite + ?Sized> StatementWrite for &W {
         (**self).record_heap_update(tablet, old, new, same_index_keys)
     }
 
-    fn reserve_row_id(&self, tablet: TabletId) -> error::Result<u64> {
-        (**self).reserve_row_id(tablet)
+    fn reserve_row_ids(&self, count: NonZeroU64) -> error::Result<Range<u64>> {
+        (**self).reserve_row_ids(count)
+    }
+
+    fn reserve_temporary_row_id(&self, tablet: TabletId) -> error::Result<u64> {
+        (**self).reserve_temporary_row_id(tablet)
     }
 }

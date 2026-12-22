@@ -35,6 +35,7 @@ mod publication;
 mod verification;
 pub use verification::IndexColumn;
 mod sequence;
+mod ranges;
 mod disk_rows;
 use storage::sstable::PhysicalRow;
 pub const MAX_ROW_BYTES: usize = storage::sstable::MAX_ROW_BYTES;
@@ -79,6 +80,8 @@ pub enum Error {
     StaleRoot,
     #[error("tablet cutoff pending")]
     CutoffPending,
+    #[error("hidden row identifier space exhausted")]
+    RowIdExhausted,
     #[error("invalid tablet export")]
     InvalidExport,
     #[error("tablet deadline expired")]
@@ -186,6 +189,7 @@ pub(crate) struct TabletStore {
     layout: TableLayout,
     publishers: [Mutex<()>; 64],
     sequence_reservations: [Mutex<sequence::OidRanges>; 64],
+    hidden_ids: ranges::RangeAllocator,
     backfill_writers: Mutex<BTreeSet<TabletId>>,
     major_sum_build: Mutex<Option<MajorSumBuild>>,
 }
@@ -881,6 +885,7 @@ impl TabletStore {
             tables,
             publishers: std::array::from_fn(|_| Mutex::new(())),
             sequence_reservations: std::array::from_fn(|_| Mutex::default()),
+            hidden_ids: ranges::RangeAllocator::new(),
             backfill_writers: Mutex::new(BTreeSet::new()),
             major_sum_build: Mutex::new(None),
         })

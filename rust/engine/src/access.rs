@@ -365,7 +365,15 @@ impl storage_row::StatementWrite for StatementWrites<'_> {
         Ok(())
     }
 
-    fn reserve_row_id(&self, tablet: TabletId) -> error::Result<u64> {
+    fn reserve_row_ids(&self, count: NonZeroU64) -> error::Result<std::ops::Range<u64>> {
+        if self.tx.is_read_only() {
+            return Err(TransactionError::Outcome(TxFailure::ReadOnly).into());
+        }
+        self.storage.stream.check_local_append_enabled().map_err(crate::Error::wal)?;
+        Ok(self.storage.tablets.reserve_hidden_ids(&self.storage.engine, count, self.tx.deadline())?)
+    }
+
+    fn reserve_temporary_row_id(&self, tablet: TabletId) -> error::Result<u64> {
         let ids = self.storage.reserve_row_ids(
             self.tx,
             tablet,
