@@ -29,6 +29,31 @@ impl<'a> Inputs<'a> {
     fn new(parameters: &'a [ScalarValue]) -> Self {
         Self { parameters, scan_slots: None, worker: None }
     }
+
+    // An assigned branch runs serially on one owner. A shared branch
+    // keeps its worker id to select the matching primary-key range.
+    fn append_child(self, index: usize) -> Result<Option<Self>, Error> {
+        let worker = match self.worker {
+            Some((id, owners)) => match owners.get(index).ok_or(Error::InvalidProgram)? {
+                Some(owner) if *owner != id => return Ok(None),
+                Some(_) => None,
+                None => Some((id, &[][..])),
+            },
+            None => None,
+        };
+        Ok(Some(Self { worker, ..self }))
+    }
+
+    fn primary_bounds(self, path: &PrimaryScan) -> Result<Option<ScanBounds>, Error> {
+        match path {
+            PrimaryScan::Serial(selection) => crate::access::resolve(*selection, self.parameters),
+            PrimaryScan::ParallelRanges(ranges) => {
+                let (id, _) = self.worker.ok_or(Error::InvalidProgram)?;
+                let range = ranges.get(id).ok_or(Error::InvalidProgram)?;
+                Ok(Some(ScanBounds::PrimaryRange { first: *range.start(), last: *range.end() }))
+            }
+        }
+    }
 }
 
 type JoinConstants<'a> = Vec<std::cell::OnceCell<(ScalarValue, crate::memory::Reservation<'a>)>>;
@@ -269,6 +294,58 @@ fn instantiate<R: StatementReader>(
     })
 }
 
+// Bare table scans have the Append output layout. Preserve the parent's
+// selected slots and keep a single live cursor, even when some children
+// have an exclusive owner and others are split among workers.
+fn append_scans<R: StatementReader>(
+    children: &[PhysicalNode<R::Table, R::Index>],
+    inputs: Inputs<'_>,
+    reader: &R,
+    control: ExecContext<'_>,
+    memory: &MemoryBudget,
+    run: &mut Run<'_, R::Error>,
+) -> Result<(), R::Error> {
+    // A cursor borrows its storage. Allocate stable slots, then prepare
+    // each selected branch only when the consumer requests its first row.
+    let mut held = memory.reserve();
+    held.grow(children.len().saturating_mul(size_of::<Option<R::Storage>>()))?;
+    let mut storage = Vec::new();
+    storage.resize_with(children.len(), || None);
+    let mut branches = children.iter().enumerate().zip(&mut storage);
+    let mut active: Option<(usize, R::Cursor<'_>, &RowLayout, u64)> = None;
+    send_rows(Scan(|| loop {
+        control.check()?;
+        if let Some((index, cursor, layout, rows)) = &mut active {
+            if let Some(row) = cursor.advance()? {
+                *rows += 1;
+                return Ok(Some(row.into_row_values(layout).map_err(Error::from)?));
+            }
+            if let Some(metrics) = control.metrics {
+                metrics.record(&children[*index], *rows);
+            }
+            active = None;
+        }
+        let Some(((index, child), slot)) = branches.next() else { return Ok(None) };
+        let Some(branch) = inputs.append_child(index)? else { continue };
+        let PhysicalNode::Scan { table, access: ScanAccess::Table(path) } = child else {
+            return Err(Error::InvalidProgram.into());
+        };
+        let Some(bounds) = branch.primary_bounds(path)? else {
+            if let Some(metrics) = control.metrics { metrics.record(child, 0); }
+            continue;
+        };
+        let store: &R::Storage = slot.insert(match branch.scan_slots {
+            Some(slots) => reader.prepare_selected(table, slots)?,
+            None => reader.prepare(table)?,
+        });
+        active = Some((index, reader.scan(store, bounds)?, R::layout(store), 0));
+    }), run)?;
+    if let (Some(metrics), Some((index, _, _, rows))) = (control.metrics, active) {
+        metrics.record(&children[index], rows);
+    }
+    Ok(())
+}
+
 fn instantiate_node<R: StatementReader>(
     node: &PhysicalNode<R::Table, R::Index>,
     inputs: Inputs<'_>,
@@ -496,6 +573,14 @@ fn instantiate_node<R: StatementReader>(
     };
     if let PhysicalNode::Append { children } | PhysicalNode::ValueRows { children } = append {
         let values = matches!(append, PhysicalNode::ValueRows { .. });
+        if !values && children.iter().all(|child| matches!(child,
+            PhysicalNode::Scan { access: ScanAccess::Table(path), .. }
+                if matches!(path, PrimaryScan::Serial(_)) || inputs.worker.is_some()))
+        {
+            return append_scans(children, inputs, reader, control, memory, &mut |pull| {
+                run(&mut |max| page(pull, &mut skip, &mut remaining, max))
+            });
+        }
         let mut children = children.iter().enumerate();
         let mut rows = Vec::new().into_iter();
         let mut reservation = memory.reserve();
@@ -508,24 +593,22 @@ fn instantiate_node<R: StatementReader>(
                     return Ok(None);
                 }
                 let Some((index,child)) = children.next() else { return Ok(None) };
-                let worker = match inputs.worker {
-                    Some((id, owners)) => match owners.get(index).ok_or(Error::InvalidProgram)? {
-                        Some(owner) if *owner != id => continue,
-                        Some(_) => None,
-                        None => Some((id, &[][..])),
-                    },
-                    None => None,
-                };
+                let Some(mut branch) = inputs.append_child(index)? else { continue };
                 reservation.resize(0)?;
                 let mut buffer = Vec::new();
-                let selected = crate::projection::scan_slots(child);
-                let branch = Inputs { parameters: params, worker, scan_slots: selected.as_deref() };
+                // Other branches can change the layout or require extra
+                // slots for filters or index probes. Bind those locally.
+                let selected;
+                if values || !matches!(child, PhysicalNode::Scan { access: ScanAccess::Table(_), .. }) {
+                    selected = crate::projection::scan_slots(child);
+                    branch.scan_slots = selected.as_deref();
+                }
                 instantiate(child, branch, reader, control, eval, memory, &mut |source| {
                     while let Some(batch) = page(source, &mut skip, &mut remaining, NonZeroUsize::new(64).unwrap())? {
                         check()?;
                         for row in batch {
                             if values && !buffer.is_empty() { return Err(Error::InvalidProgram.into()); }
-                            reservation.grow(row_bytes(&row))?;
+                            reservation.grow(size_of::<Vec<ScalarValue>>().saturating_add(row_bytes(&row)))?;
                             buffer.push(row);
                         }
                     }
@@ -1421,7 +1504,6 @@ fn scan<R: StatementReader>(
     outer: Option<&[ScalarValue]>,
     run: &mut Run<'_, R::Error>,
 ) -> Result<(), R::Error> {
-    let params = inputs.parameters;
     control.check()?;
     let prepare = || match inputs.scan_slots {
         Some(slots) => reader.prepare_selected(table, slots),
@@ -1438,18 +1520,8 @@ fn scan<R: StatementReader>(
         }
         ScanAccess::Table(path) if matches!(path,PrimaryScan::Serial(_)) || inputs.worker.is_some() => {
             let storage = prepare()?;
-            let selection = match path {
-                PrimaryScan::Serial(selection) => {
-                    let Some(bounds) = crate::access::resolve(*selection, params)? else {
-                        return run(&mut |_| Ok(None));
-                    };
-                    bounds
-                }
-                PrimaryScan::ParallelRanges(ranges) => {
-                    let (id, _) = inputs.worker.ok_or(Error::InvalidProgram)?;
-                    let range = ranges.get(id).ok_or(Error::InvalidProgram)?;
-                    crate::ScanBounds::PrimaryRange { first: *range.start(), last: *range.end() }
-                }
+            let Some(selection) = inputs.primary_bounds(path)? else {
+                return run(&mut |_| Ok(None));
             };
             let layout = R::layout(&storage);
             let mut cursor = None;
