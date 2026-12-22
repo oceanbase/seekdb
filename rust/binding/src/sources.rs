@@ -275,6 +275,10 @@ impl JoinRow {
         }
     }
 
+    fn visible_names(&self) -> impl Iterator<Item = &[u8]> {
+        self.columns.iter().filter(|column| column.visible).map(|column| column.name.as_slice())
+    }
+
     fn using_value(
         &self, name: &[u8], catalog: &impl crate::BindingCatalog,
     ) -> Result<ColumnRef, LookupError> {
@@ -1273,6 +1277,11 @@ impl<'sql> JoinInput<'sql> {
                     .map(|conditions| conditions.map(|conditions| (conditions, Vec::new())));
             }
             ConstraintInput::Using(names, _) => names.iter().map(Node::as_text).collect(),
+            ConstraintInput::Natural if context.catalog_types => {
+                // Match the actual input rows, including any prior USING merges.
+                let right: HashSet<_> = right_row.visible_names().collect();
+                left_row.visible_names().filter(|name| right.contains(name)).collect()
+            }
             ConstraintInput::Natural => natural_names(scope, self.left_tables.clone(), self.right_tables.clone(),
                 |left, right| parameters.identifier_names_equal(left, right)),
         };
@@ -1282,12 +1291,21 @@ impl<'sql> JoinInput<'sql> {
         let mut keys: Vec<JoinKey> = Vec::new();
         let mut conditions = Vec::new();
         for name in names {
-            let repeated = if unicode_names {
+            // PostgreSQL has already folded unquoted names in the lexer.
+            let repeated = if context.catalog_types {
+                !seen.insert(name.to_vec())
+            } else if unicode_names {
                 keys.iter().any(|key| parameters.identifier_names_equal(&key.name, name))
             } else {
                 !seen.insert(name.to_ascii_lowercase())
             };
             if repeated {
+                if context.catalog_types {
+                    return Err(sql_error::Diagnostic::error(
+                        sql_error::SqlState::DUPLICATE_COLUMN,
+                        format!(r#"column name "{}" appears more than once in USING clause"#, String::from_utf8_lossy(name)),
+                    ).into());
+                }
                 continue;
             }
             let right = right_row.using_value(name, parameters)?;
