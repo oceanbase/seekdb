@@ -23,6 +23,7 @@ mod params;
 mod raise;
 mod read;
 mod trigger;
+mod syntax;
 
 use compile::{Program, ReturnSpec, Scope};
 use datum::{Datum, Field};
@@ -80,7 +81,7 @@ impl Language for Handler {
             && !def.returns_set
             && !def.args.iter().any(|ty| ty.oid().family().is_some())
         {
-            if let Some(record) = parser::record_body(def.source, stack_bounds()) {
+            if let Some(record) = crate::syntax::record_body(def.source, stack_bounds()) {
                 return Ok(Validated::Record(record));
             }
         }
@@ -97,7 +98,7 @@ impl Language for Handler {
     }
 
     fn validate_trigger(&self, source: &[u8]) -> error::Result<()> {
-        parser::anonymous_block(source, stack_bounds()).map_err(|_| {
+        crate::syntax::anonymous_block(source, stack_bounds()).map_err(|_| {
             Diagnostic::error(SqlState::SYNTAX_ERROR, "invalid PL/pgSQL trigger body")
         })?;
         Ok(())

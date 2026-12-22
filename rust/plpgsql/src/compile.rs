@@ -19,7 +19,7 @@ mod loops;
 use super::{Oid, Resolver};
 pub(super) use cursor::{Cursor, Open, Source};
 pub(super) use loops::{IntLoop, Jump, Loop, LoopKind, Query};
-use parser::{BlockAction, BlockExpr, BlockStatement};
+use crate::syntax::{BlockAction, BlockExpr, BlockStatement};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::SqlType;
 use std::{collections::BTreeSet, rc::Rc};
@@ -110,7 +110,7 @@ pub(crate) struct Program {
     pub(super) outputs: Vec<usize>,
     pub(super) result: SqlType,
     pub print_strict_params: Option<bool>,
-    pub variable_conflict: Option<parser::VariableConflict>,
+    pub variable_conflict: Option<crate::syntax::VariableConflict>,
     pub(super) root: Block,
 }
 
@@ -267,7 +267,7 @@ impl Program {
         types: &[SqlType],
         spec: ReturnSpec<'_>,
     ) -> error::Result<Self> {
-        let block = parser::anonymous_block(source, super::stack_bounds()).map_err(|failure| {
+        let block = crate::syntax::anonymous_block(source, super::stack_bounds()).map_err(|failure| {
             let offset = failure.diagnostic.span.start;
             if failure.kind == parser::ParseErrorKind::StackLimit {
                 return Diagnostic::error(SqlState::STATEMENT_TOO_COMPLEX, failure.message)
@@ -424,7 +424,7 @@ impl Compiler<'_, '_> {
         })
     }
 
-    fn block(&mut self, block: parser::Block, mut scope: Scope) -> error::Result<Block> {
+    fn block(&mut self, block: crate::syntax::Block, mut scope: Scope) -> error::Result<Block> {
         let label = block.label.map(Rc::from);
         self.enter_label(block.offset, &label, false);
         let locals = self.declarations(block.declarations, &mut scope, &label)?;
@@ -527,7 +527,7 @@ impl Compiler<'_, '_> {
                 self.namespace.check_assignable(slot, offset)?;
                 Ok(slot)
             };
-            let destination = |into: parser::BlockInto| -> error::Result<IntoTarget> {
+            let destination = |into: crate::syntax::BlockInto| -> error::Result<IntoTarget> {
                 let slots = into
                     .targets
                     .iter()

@@ -822,7 +822,7 @@ impl Execution<'_> {
                 let (sql, parameters) = self.dynamic_query(query, using, scope)?;
                 if let Some(into) = into {
                     if let Some(write) =
-                        parser::block_returning(sql.as_bytes(), super::stack_bounds())
+                        parser::returning_write(sql.as_bytes(), super::stack_bounds())
                     {
                         self.returning(write, Some(parameters), scope, into)?;
                         return Ok(Flow::Next);

@@ -1,0 +1,433 @@
+// Copyright (c) 2026 OceanBase.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! PL/pgSQL owns the block grammar and AST. SQL expressions and statements
+//! are consumed by the ordinary SQL grammar at their original byte offsets.
+mod ast;
+pub(super) use ast::*;
+use parser::{
+    fragment::{Context, Identifier},
+    Node, NodeKind as Kind, Span, SqlMode, StackBounds,
+};
+use sql_spi::RecordBody;
+const RAISE_OPTION: &str = "unrecognized RAISE statement option";
+const CURSOR_FROM: &str = "expected FROM or IN";
+const RAISE_ASSIGNMENT: &str = r#"syntax error, expected "=""#;
+
+fn context(bounds: StackBounds, pipes_as_concat: bool) -> Context {
+    Context::new(
+        SqlMode {
+            postgres: true,
+            ansi_quotes: true,
+            no_backslash_escapes: true,
+            pipes_as_concat,
+            ..SqlMode::default()
+        },
+        bounds,
+    )
+}
+
+pub(super) fn anonymous_block(
+    source: &[u8],
+    bounds: StackBounds,
+) -> Result<Block, parser::ParseFailure> {
+    let ctx = context(bounds, true);
+    body::anonymous_block(source, &ctx).map_err(|error| {
+        let detail = error
+            .expected
+            .tokens()
+            .find(|token| matches!(*token, RAISE_OPTION | RAISE_ASSIGNMENT | CURSOR_FROM))
+            .unwrap_or("syntax error");
+        let mut failure = ctx.failure(source, error);
+        failure.diagnostic.detail = detail.into();
+        failure
+    })
+}
+
+pub(super) fn record_body(source: &[u8], bounds: StackBounds) -> Option<RecordBody> {
+    body::record_body(source, &context(bounds, false)).ok()
+}
+
+peg::parser! {
+    grammar body(ctx: &Context) for [u8] {
+        rule _() = #{|input, pos| ctx.space(input, pos)}
+        rule ident() -> Identifier = #{|input, pos| ctx.ident(input, pos)}
+        rule qualified_ident() -> Identifier = #{|input, pos| ctx.qualified_ident(input, pos)}
+        rule type_alias() -> String = #{|input, pos| ctx.type_alias(input, pos)}
+        rule type_size() -> Node = #{|input, pos| ctx.type_size(input, pos)}
+        rule parameter() -> Node = #{|input, pos| ctx.parameter(input, pos)}
+        rule string() -> Node = #{|input, pos| ctx.string(input, pos)}
+        rule expression() -> Node = #{|input, pos| ctx.expression(input, pos)}
+        rule select() = #{|input, pos| ctx.select(input, pos)}
+        rule select_statement() = #{|input, pos| ctx.select_statement(input, pos)}
+        rule with_clause() = #{|input, pos| ctx.with_clause(input, pos)}
+        rule targets() = #{|input, pos| ctx.targets(input, pos)}
+        rule from_clause() = #{|input, pos| ctx.from_clause(input, pos)}
+        rule read_tail() = #{|input, pos| ctx.read_tail(input, pos)}
+        rule write() = #{|input, pos| ctx.write(input, pos)}
+        rule returning() = #{|input, pos| ctx.returning(input, pos)}
+        rule utility() = #{|input, pos| ctx.utility(input, pos)}
+        rule syntax_text(value: rule<&'input [u8]>) -> &'input str
+            = bytes:value() {? std::str::from_utf8(bytes).map_err(|_| "UTF-8 syntax text") }
+        rule cont() = [b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'$' | b'\x80'..=b'\xff']
+        rule keyword(word: &'static str) -> ()
+            = quiet!{#{|input: &[u8], pos| {
+                if input.get(pos..pos+word.len()).is_some_and(|text| text.eq_ignore_ascii_case(word.as_bytes())) {
+                    peg::RuleResult::Matched(pos+word.len(), ())
+                } else { peg::RuleResult::Failed }
+            }} !cont() !("." cont())} / expected!(word)
+        rule kw(word: &'static str) -> () = keyword(word) _
+        rule enabled(value: bool) = quiet!{ {? if value { Ok(()) } else { Err("SQL mode") } } }
+        rule block_depth(level: usize) = offset:position!() {? ctx.check_depth(level, 64, offset) }
+        rule block_expr() -> BlockExpr
+            = start:position!() value:expression() end:position!() { BlockExpr::new(start, end, &value) }
+        rule block_predicate() -> BlockExpr
+            = value:block_expr() tail:(&kw("from") read_tail() end:position!() { end })? {
+                if let Some(end) = tail {
+                    BlockExpr { span:Span { start:value.span.start, end }, reference:None, row:None }
+                } else {
+                    value
+                }
+            }
+        rule block_name() -> BlockName
+            = &"$" p:parameter() { BlockName { label:None, name:String::from_utf8_lossy(p.as_text()).into_owned() } }
+            / label:(name:qualified_ident() "." _ { name.text })? name:ident() { BlockName { label, name:name.text } }
+        rule block_type() -> (Option<String>, String)
+            = s:ident() "." _ ty:qualified_ident() { (Some(s.text), ty.text) }
+            / ty:type_alias() { (None, ty) }
+        rule cursor_scroll() -> bool
+            = kw("no") kw("scroll") { false } / kw("scroll") { true }
+        rule cursor_parameter() -> CursorParameter
+            = offset:position!() name:ident() ty:block_type() {
+                CursorParameter { offset, name:name.text, schema:ty.0, ty:ty.1 }
+            }
+        rule block_decl_path() -> Vec<String>
+            = names:((&"$" p:parameter() { String::from_utf8_lossy(p.as_text()).into_owned() }
+                / name:qualified_ident() { name.text }) ++ ("." _)) { names }
+        rule block_declaration() -> BlockDeclaration
+            = !kw("begin") offset:position!() name:ident() kind:block_declaration_kind() ";" _ {
+                BlockDeclaration { offset, name:name.text, kind }
+            }
+        rule block_variable_type() -> BlockVariableType
+            = path:block_decl_path() percent:position!() "%" _ kw("type") {
+                if path.len() > 3 { BlockVariableType::Invalid { offset:percent } }
+                else { BlockVariableType::Reference(path) }
+            }
+            / (kw("char") / kw("character")) varying:kw("varying")? {
+                BlockVariableType::Character { varying:varying.is_some(), keyword:true }
+            }
+            / kw("varchar") { BlockVariableType::Character { varying:true, keyword:true } }
+            / (s:ident() enabled(s.text == "pg_catalog") "." _)? ty:qualified_ident()
+              enabled(matches!(ty.text.as_str(), "varchar" | "bpchar")) {
+                BlockVariableType::Character { varying:ty.text == "varchar", keyword:false }
+            }
+            / target:(s:ident() "." _ ty:qualified_ident() { (Some(s.text), ty.text) }
+                    / "\"char\"" _ { (None, "char".into()) }
+                    / ty:type_alias() { (None, ty) })
+              rowtype:("%" _ kw("rowtype"))? {
+                BlockVariableType::Named { schema:target.0, name:target.1, rowtype:rowtype.is_some() }
+            }
+        rule block_type_modifier() -> BlockTypeModifier
+            = open:position!() "(" _ sign:(offset:position!() ("+" / "-") _ { offset })?
+              start:position!() size:type_size()? comma:position!() more:("," _ type_size())* ")" _ {
+                let end = size.map_or(start, |n| n.span().end);
+                BlockTypeModifier { open, sign, size:Span { start, end }, comma:(!more.is_empty()).then_some(comma) }
+            }
+        rule block_declaration_kind() -> BlockDeclarationKind
+            = scroll:cursor_scroll()? kw("cursor")
+              parameters:("(" _ args:(cursor_parameter() ++ ("," _)) ")" _ { args })?
+              (kw("for") / kw("is")) query:$(select()) {
+                BlockDeclarationKind::Cursor(CursorDeclaration {
+                    scroll, parameters:parameters.unwrap_or_default(), query:query.trim_ascii_end().to_vec()
+                })
+            }
+            / kw("alias") kw("for") offset:position!() target:block_decl_path() {
+                BlockDeclarationKind::Alias { offset, target }
+            }
+            / constant:kw("constant")? start:position!() ty:block_variable_type() modifier:block_type_modifier()?
+              array:kw("array")? bounds:(open:position!() "[" _ pos:position!() n:type_size()? "]" _ {
+                  (open, n.is_none().then_some(pos))
+              })* end:position!()
+              not_null:(offset:position!() kw("not") kw("null") { offset })?
+              default:(((":=" / "=") _ / kw("default")) value:block_expr() { value })? {
+                let mut ty = ty;
+                if array.is_some() && !matches!(ty, BlockVariableType::Reference(_) | BlockVariableType::Named { rowtype:true, .. }) {
+                    let invalid = bounds.first().and_then(|b| b.1).or_else(|| bounds.get(1).map(|b| b.0));
+                    if let Some(offset) = invalid { ty = BlockVariableType::Invalid { offset }; }
+                }
+                BlockDeclarationKind::Variable(BlockVariable {
+                    constant:constant.is_some(), not_null, ty, type_span:Span { start, end }, modifier,
+                    array_dims:bounds.len().max(usize::from(array.is_some())), default,
+                })
+            }
+        rule block_into() -> BlockInto
+            = kw("into") strict:kw("strict")? targets:(block_name() ++ ("," _)) {
+                BlockInto { strict:strict.is_some(), targets }
+            }
+        rule block_using() -> Vec<BlockExpr>
+            = kw("using") args:(block_expr() ++ ("," _)) { args }
+        rule raise_level() -> RaiseLevel
+            = kw("exception") { RaiseLevel::Exception }
+            / kw("warning") { RaiseLevel::Warning }
+            / kw("notice") { RaiseLevel::Notice }
+            / kw("info") { RaiseLevel::Info }
+            / kw("log") { RaiseLevel::Log }
+            / kw("debug") { RaiseLevel::Debug }
+        rule raise_source() -> RaiseSource
+            = message:string() arguments:("," _ arg:block_expr() { arg })* {
+                RaiseSource::Format { format:message.as_text().to_vec(), arguments }
+            }
+            / kw("sqlstate") code:string() {
+                RaiseSource::SqlState {
+                    code:code.as_text().to_vec(),
+                    span:code.span(),
+                }
+            }
+            / &kw("using") { RaiseSource::Using }
+            / !kw("sqlstate") name:ident() { RaiseSource::Condition(name.text) }
+        rule raise_field() -> RaiseField
+            = kw("errcode") { RaiseField::Errcode }
+            / kw("message") { RaiseField::Message }
+            / kw("detail") { RaiseField::Detail }
+            / kw("hint") { RaiseField::Hint }
+            / kw("column") { RaiseField::Column }
+            / kw("constraint") { RaiseField::Constraint }
+            / kw("datatype") { RaiseField::Datatype }
+            / kw("table") { RaiseField::Table }
+            / kw("schema") { RaiseField::Schema }
+            / expected!(RAISE_OPTION)
+        rule raise_option() -> RaiseOption
+            = field:raise_field() (":=" / "=" / expected!(RAISE_ASSIGNMENT)) _ value:block_expr() {
+                RaiseOption { field, value }
+            }
+        rule block_label() -> String
+            = "<<" _ name:qualified_ident() ">>" _ { name.text }
+        rule block_label_ref() -> (usize,String)
+            = name:qualified_ident() { (name.start,name.text) }
+        rule cursor_variable() -> CursorRef
+            = start:position!() name:block_name() end:position!() {
+                CursorRef { span:Span {start,end}, name }
+            }
+        rule cursor_argument() -> CursorArgument
+            = offset:position!() name:(key:qualified_ident() (":=" / "=>") _ { key.text })?
+              expr:block_expr() { CursorArgument { offset, name, value:expr.span } }
+        rule bound_cursor() -> CursorOpen
+            = cursor:cursor_variable() args:("(" _ args:(cursor_argument() ** ("," _)) ")" _ { args })? {
+                CursorOpen { cursor, scroll:None, source:CursorSource::Bound(args) }
+            }
+        rule cursor_open() -> CursorOpen
+            = cursor:cursor_variable() scroll:cursor_scroll()? kw("for") source:(
+                kw("execute") query:block_expr() using:block_using()? {
+                    CursorSource::Dynamic(query, using.unwrap_or_default())
+                }
+                / query:$(select()) { CursorSource::Static(query.trim_ascii_end().to_vec()) }
+              ) { CursorOpen { cursor, scroll, source } }
+            / value:bound_cursor() { value }
+        rule cursor_direction() -> CursorDirection<BlockExpr>
+            = kw("next") { CursorDirection::Next }
+            / kw("prior") { CursorDirection::Prior }
+            / kw("first") { CursorDirection::First }
+            / kw("last") { CursorDirection::Last }
+            / kw("absolute") count:block_expr() { CursorDirection::Absolute(count) }
+            / kw("relative") count:block_expr() { CursorDirection::Relative(count) }
+            / kw("forward") &(kw("from") / kw("in")) { CursorDirection::Next }
+            / kw("backward") &(kw("from") / kw("in")) { CursorDirection::Prior }
+            / kw("backward") count:cursor_count() { CursorDirection::Backward(count) }
+            / kw("forward") count:cursor_count() { CursorDirection::Forward(count) }
+            / kw("all") { CursorDirection::Forward(None) }
+            / count:block_expr() { CursorDirection::Count(count) }
+        rule cursor_count() -> Option<BlockExpr>
+            = kw("all") { None } / value:block_expr() { Some(value) }
+        rule cursor_fetch() -> (CursorDirection<BlockExpr>, CursorRef)
+            = direction:cursor_direction() (kw("from") / kw("in") / expected!(CURSOR_FROM))
+              cursor:cursor_variable() { (direction,cursor) }
+            / (kw("from") / kw("in"))? cursor:cursor_variable() { (CursorDirection::Next,cursor) }
+        rule block_targets() -> Vec<(Span, BlockName)>
+            = targets:((start:position!() name:block_name() end:position!()
+              { (Span {start,end}, name) }) ++ ("," _)) { targets }
+        rule cursor_action() -> CursorAction
+            = kw("open") open:cursor_open() { CursorAction::Open(open) }
+            / kw("close") cursor:cursor_variable() { CursorAction::Close(cursor) }
+            / kw("fetch") fetch:cursor_fetch() kw("into") into:block_targets() {
+                CursorAction::Fetch { cursor:fetch.1, direction:fetch.0, into:Some(into) }
+            }
+            / kw("move") fetch:cursor_fetch() {
+                CursorAction::Fetch { cursor:fetch.1, direction:fetch.0, into:None }
+            }
+        rule for_source() -> BlockForSource
+            = kw("execute") query:block_expr() using:block_using()? {
+                BlockForSource::Dynamic { query, using:using.unwrap_or_default() }
+            }
+            / reverse:kw("reverse")?
+              lower:block_expr() ".." _ upper:block_expr() step:(kw("by") value:block_expr() { value })? {
+                BlockForSource::Integer { reverse:reverse.is_some(), lower, upper, step }
+            }
+            / reverse:(offset:position!() kw("reverse") { offset })? query:$(select()) {
+                BlockForSource::Static { reverse, query:query.trim_ascii_end().to_vec() }
+            }
+            / open:bound_cursor() { BlockForSource::Cursor(Box::new(open)) }
+        rule loop_control() -> BlockLoopKind
+            = kw("while") condition:block_predicate() { BlockLoopKind::While(condition) }
+            / kw("for") targets:block_targets() kw("in") source:for_source() {
+                BlockLoopKind::For { targets, source }
+            }
+            / kw("foreach") targets:((start:position!() name:block_name() end:position!()
+                { (Span {start,end}, name) }) ++ ("," _))
+              slice:(kw("slice") n:syntax_text(<$([b'0'..=b'9']+)>) _ {?
+                n.parse::<i32>().map(|n| n as usize).map_err(|_| "slice dimension")
+              })? kw("in") kw("array") array:block_expr() {
+                BlockLoopKind::Foreach { targets, slice:slice.unwrap_or(0), array }
+            }
+            / &kw("loop") { BlockLoopKind::Loop }
+        rule block_assignment_expr(subscripted: bool) -> BlockAssignmentExpr
+            = start:position!() value:expression() end:position!() {
+                BlockAssignmentExpr {
+                    expr:BlockExpr::new(start,end,&value),
+                    unknown_literal:matches!(value.unparenthesized().kind(), Kind::String | Kind::Null),
+                    subquery:subscripted && value.contains_subquery(),
+                }
+            }
+        rule block_statements(level: usize) -> Vec<BlockStatement>
+            = items:(offset:position!() action:block_action(level) end:position!() ";" _ { BlockStatement { offset, end, action } })* { items }
+        rule block_action(level: usize) -> BlockAction
+            = name:quiet!{ target:block_name() &("[" / ":=" / "=") { target } }
+              subscripts:("[" _ key:block_assignment_expr(true) "]" _ { key })*
+              (":=" / "=") _ rhs:block_assignment_expr(!subscripts.is_empty())
+              tail:(from_clause() end:position!() { end })? {
+                let mut value = rhs;
+                if let Some(end) = tail {
+                    value.expr.span.end = end;
+                    value.expr.reference = None;
+                    value.expr.row = None;
+                    value.unknown_literal = false;
+                    value.subquery = true;
+                }
+                BlockAction::Assign { name, subscripts, value }
+            }
+            / cursor:cursor_action() { BlockAction::Cursor(Box::new(cursor)) }
+            / block:statement_block(level) { BlockAction::Block(block) }
+            / kw("if") block_depth(level) condition:block_predicate() kw("then")
+              then_body:block_statements(level+1) other:(kw("else") body:block_statements(level+1) { body })?
+              kw("end") kw("if") {
+                BlockAction::If { condition, then_body, else_body:other.unwrap_or_default() }
+            }
+            / &("<<" / kw("for") / kw("foreach") / kw("while") / kw("loop")) block_depth(level)
+              label:block_label()? offset:position!() kind:loop_control() kw("loop")
+              body:block_statements(level+1) kw("end") kw("loop") end_label:block_label_ref()? {
+                BlockAction::Loop(Box::new(BlockLoop { offset, label, end_label, kind, body }))
+            }
+            / is_exit:(kw("exit") { true } / kw("continue") { false })
+              label:(!kw("when") name:block_label_ref() { name })?
+              condition:(kw("when") value:block_expr() { value })? {
+                BlockAction::Exit { is_exit, label, condition }
+            }
+            / kw("execute") query:block_expr() args:(
+                into:block_into() using:block_using()? { (Some(into), using.unwrap_or_default()) }
+                / using:block_using()? into:block_into()? { (into, using.unwrap_or_default()) }
+            ) {
+                BlockAction::Execute { query, into:args.0, using:args.1 }
+            }
+            / kw("get") stacked:(kw("stacked") {true} / kw("current")? {false}) kw("diagnostics")
+              items:((pos:position!() name:block_name() (":=" / "=") _ kind:qualified_ident() { (name,kind.text,pos) }) ++ ("," _)) {
+                BlockAction::Diagnostics { stacked, items }
+            }
+            / kw("perform") sql:$(&kw("from") read_tail()) {
+                BlockAction::Perform([b"SELECT 1 ".as_slice(),sql].concat())
+            }
+            / kw("perform") sql:$(targets() read_tail()) {
+                BlockAction::Perform([b"SELECT ".as_slice(),sql].concat())
+            }
+            / source:$(returning()) into:block_into() { BlockAction::Returning { source:source.trim_ascii_end().to_vec(), into } }
+            / value:$(write()) { BlockAction::Write(value.to_vec()) }
+            / kw("return") kw("next") value:block_expr()? { BlockAction::ReturnNext(value) }
+            / kw("return") kw("query") kw("execute") query:block_expr() using:block_using()? {
+                BlockAction::ReturnQueryExecute { query, using:using.unwrap_or_default() }
+            }
+            / kw("return") kw("query") value:$(select_statement()) { BlockAction::ReturnQuery(value.trim_ascii_end().to_vec()) }
+            / kw("return") value:block_expr()? { BlockAction::Return(value) }
+            / kw("assert") condition:block_expr() message:("," _ value:block_expr() { value })? {
+                BlockAction::Assert { condition, message }
+            }
+            / kw("raise") &";" { BlockAction::Rethrow }
+            / kw("raise") level:raise_level()? source:raise_source()
+              options:(kw("using") items:(raise_option() ++ ("," _)) { items })? {
+                BlockAction::Raise {
+                    level:level.unwrap_or(RaiseLevel::Exception), source, options:options.unwrap_or_default(),
+                }
+            }
+            / start:position!() parts:(
+                prefix:$(with_clause()? kw("select")) into:block_into() end:position!() tail:$(targets() read_tail()) { (prefix,into,end,tail) }
+                / prefix:$(with_clause()? kw("select") targets()) into:block_into() end:position!() tail:$(read_tail()) { (prefix,into,end,tail) }
+            ) {
+                let (prefix,into,end,tail)=parts;
+                let mut query=prefix.to_vec();
+                query.resize(end-start,b' ');
+                query.extend_from_slice(tail);
+                BlockAction::Read { into, query }
+            }
+            / query:$(with_clause()? kw("select") targets() read_tail()) into:block_into() {
+                BlockAction::Read { into,query:query.to_vec() }
+            }
+            / kw("null") { BlockAction::Null }
+            / value:$(utility()) { BlockAction::Utility(value.to_vec()) }
+        rule block_condition() -> BlockCondition
+            = kw("sqlstate") offset:position!() value:string() {
+                BlockCondition { offset, value:String::from_utf8_lossy(value.as_text()).into_owned(), code:true }
+            }
+            / offset:position!() name:qualified_ident() {
+                BlockCondition { offset, value:name.text, code:false }
+            }
+        rule block_handler(level: usize) -> BlockHandler
+            = kw("when") conditions:(block_condition() ++ kw("or")) kw("then") body:block_statements(level) {
+                BlockHandler { conditions, body }
+            }
+        rule statement_block(level: usize) -> Block
+            = &("<<" / kw("declare") / kw("begin")) block_depth(level)
+              label:block_label()?
+              declarations:(kw("declare") items:block_declaration()* { items })?
+              offset:position!() kw("begin") body:block_statements(level+1)
+              handlers:(kw("exception") items:block_handler(level+1)+ { items })? kw("end")
+              end_label:block_label_ref()? {
+                Block { offset, label, end_label, declarations:declarations.unwrap_or_default(), body, handlers:handlers.unwrap_or_default(), print_strict_params:None, variable_conflict:None }
+            }
+        rule pl_directive() -> Directive
+            = "#" _ kw("print_strict_params") flag:(kw("on") { true } / kw("off") { false }) { Directive::PrintStrict(flag) }
+            / "#" _ kw("variable_conflict") option:(kw("error") { VariableConflict::Error }
+                / kw("use_variable") { VariableConflict::UseVariable }
+                / kw("use_column") { VariableConflict::UseColumn }) { Directive::Conflict(option) }
+        pub rule anonymous_block() -> Block
+            = _ directives:pl_directive()* parsed:statement_block(0) (";" _)? {
+                let mut block = parsed;
+                for directive in directives {
+                    match directive {
+                        Directive::Conflict(mode) => block.variable_conflict = Some(mode),
+                        Directive::PrintStrict(print) => block.print_strict_params = Some(print),
+                    }
+                }
+                block
+            }
+        pub rule record_body() -> RecordBody
+            = _ kw("declare") var:ident() schema:(s:ident() "." _ { s.text })? ty:qualified_ident() ";" _
+              kw("begin") assignments:(name:ident() "." _ field:ident() (":=" / "=") _ value:expression() ";" _ {
+                  (name.text,field.text,value)
+              })+ kw("return") result:ident() ";" _ kw("end") (";" _)? {?
+                if var.text != result.text || assignments.iter().any(|(n,_,_)| n != &var.text) {
+                    return Err("record variable");
+                }
+                let fields = assignments.into_iter().map(|(_,f,v)| (f,v)).collect();
+                Ok(RecordBody {schema,ty:ty.text,fields})
+            }
+
+    }
+}

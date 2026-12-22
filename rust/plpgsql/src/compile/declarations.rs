@@ -13,7 +13,8 @@
 // limitations under the License.
 
 use super::{Compiler, Diagnostic, Local, Namespace, Oid, Scope, SqlState, SqlType};
-use parser::{BlockDeclaration, BlockDeclarationKind, BlockVariable, BlockVariableType, Span};
+use crate::syntax::{BlockDeclaration, BlockDeclarationKind, BlockVariable, BlockVariableType};
+use parser::Span;
 use std::{collections::BTreeSet, rc::Rc};
 
 impl Namespace {

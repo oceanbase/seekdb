@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+peg = "=0.8.6"
 error = { workspace = true }
 parser = { workspace = true }
 sql-error = { workspace = true }

@@ -20,7 +20,8 @@ use super::{
     query::Prepared, Bindings, Cursor, Datum, Destination, Diagnostic, Execution, Expression, Flow,
     IntoTarget, Oid, Scope, SqlState, Statement,
 };
-use parser::{CursorDirection, CursorMotion as Motion};
+use crate::syntax::CursorDirection;
+use parser::CursorMotion as Motion;
 use std::ops::ControlFlow;
 
 impl super::Frame<'_> {

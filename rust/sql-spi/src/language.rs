@@ -32,10 +32,17 @@ pub struct Definition<'a> {
     pub bindings: &'a [OutputBinding],
 }
 
+/// A single local composite, initialized by independent field assignments.
+pub struct RecordBody {
+    pub schema: Option<String>,
+    pub ty: String,
+    pub fields: Vec<(String, parser::Node)>,
+}
+
 pub enum Validated {
     Body,
     Expression(Vec<u8>, Vec<FunctionNotice>),
-    Record(parser::RecordBody),
+    Record(RecordBody),
 }
 
 pub struct Set<'a> {

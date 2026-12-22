@@ -42,7 +42,7 @@ impl<'a> Execution<'a> {
             }
         };
         let command = if matches!(query, Query::Dynamic { .. }) {
-            match parser::block_query_command(
+            match parser::single_command(
                 &source,
                 self.host.sql_mode(),
                 super::super::stack_bounds(),

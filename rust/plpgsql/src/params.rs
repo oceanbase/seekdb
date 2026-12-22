@@ -43,7 +43,7 @@ impl Parameters for Locals<'_, '_> {
     fn conflict(&self) -> parser::NameConflict<'_> {
         let frame = self.frame;
         let mode = frame.program.variable_conflict.unwrap_or_else(|| {
-            use parser::VariableConflict;
+            use crate::syntax::VariableConflict;
             match self
                 .host
                 .setting(variable_types::Key::PlpgsqlVariableConflict)
@@ -58,9 +58,9 @@ impl Parameters for Locals<'_, '_> {
             }
         });
         match mode {
-            parser::VariableConflict::UseVariable => parser::NameConflict::PreferParameter,
-            parser::VariableConflict::UseColumn => parser::NameConflict::PreferColumn,
-            parser::VariableConflict::Error => parser::NameConflict::Error(
+            crate::syntax::VariableConflict::UseVariable => parser::NameConflict::PreferParameter,
+            crate::syntax::VariableConflict::UseColumn => parser::NameConflict::PreferColumn,
+            crate::syntax::VariableConflict::Error => parser::NameConflict::Error(
                 "It could refer to either a PL/pgSQL variable or a table column.",
             ),
         }

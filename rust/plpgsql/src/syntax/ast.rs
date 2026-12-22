@@ -12,64 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Node, NodeKind, Span};
-
-pub(crate) fn type_func_name_keyword(word: &str) -> bool {
-    matches!(
-        word,
-        "authorization"
-            | "binary"
-            | "collation"
-            | "concurrently"
-            | "cross"
-            | "current_schema"
-            | "freeze"
-            | "full"
-            | "ilike"
-            | "inner"
-            | "is"
-            | "isnull"
-            | "join"
-            | "left"
-            | "like"
-            | "natural"
-            | "notnull"
-            | "outer"
-            | "overlaps"
-            | "right"
-            | "similar"
-            | "tablesample"
-            | "verbose"
-    )
-}
-
-pub fn block_query_command(
-    source: &[u8],
-    mode: crate::SqlMode,
-    bounds: crate::StackBounds,
-) -> Result<Option<(Span, &[u8])>, crate::ParseErrorKind> {
-    let parts = crate::split_sql(source, mode, false, bounds);
-    if parts.failed {
-        return Err(parts.error_kind);
-    }
-    let mut command = None;
-    let mut start = 0;
-    for end in parts.ends {
-        let mut tokens = crate::prefix::Tokens::new(&source[start..end], mode);
-        let span = Span { start, end };
-        start = end;
-        let Some(token) = tokens.next().map_err(|_| crate::ParseErrorKind::Syntax)? else {
-            continue;
-        };
-        if !token.is(b";") && command.replace((span, token.text)).is_some() {
-            return Ok(None);
-        }
-    }
-    Ok(command)
-}
+use parser::{Node, NodeKind, Span};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum VariableConflict {
+pub(crate) enum VariableConflict {
     Error,
     UseVariable,
     UseColumn,
@@ -80,7 +26,7 @@ pub(crate) enum Directive {
     PrintStrict(bool),
 }
 
-pub struct Block {
+pub(crate) struct Block {
     pub variable_conflict: Option<VariableConflict>,
     pub offset: usize,
     pub label: Option<String>,
@@ -91,30 +37,30 @@ pub struct Block {
     pub print_strict_params: Option<bool>,
 }
 
-pub struct BlockHandler {
+pub(crate) struct BlockHandler {
     pub conditions: Vec<BlockCondition>,
     pub body: Vec<BlockStatement>,
 }
 
-pub struct BlockCondition {
+pub(crate) struct BlockCondition {
     pub offset: usize,
     pub value: String,
     pub code: bool,
 }
 
-pub struct BlockDeclaration {
+pub(crate) struct BlockDeclaration {
     pub offset: usize,
     pub name: String,
     pub kind: BlockDeclarationKind,
 }
 
-pub enum BlockDeclarationKind {
+pub(crate) enum BlockDeclarationKind {
     Cursor(CursorDeclaration),
     Alias { offset: usize, target: Vec<String> },
     Variable(BlockVariable),
 }
 
-pub struct BlockVariable {
+pub(crate) struct BlockVariable {
     pub constant: bool,
     pub not_null: Option<usize>,
     pub ty: BlockVariableType,
@@ -124,43 +70,43 @@ pub struct BlockVariable {
     pub default: Option<BlockExpr>,
 }
 
-pub struct CursorDeclaration {
+pub(crate) struct CursorDeclaration {
     pub parameters: Vec<CursorParameter>,
     pub query: Vec<u8>,
     pub scroll: Option<bool>,
 }
 
-pub struct CursorParameter {
+pub(crate) struct CursorParameter {
     pub offset: usize,
     pub name: String,
     pub schema: Option<String>,
     pub ty: String,
 }
 
-pub struct CursorRef {
+pub(crate) struct CursorRef {
     pub span: Span,
     pub name: BlockName,
 }
 
-pub struct CursorArgument {
+pub(crate) struct CursorArgument {
     pub offset: usize,
     pub name: Option<String>,
     pub value: Span,
 }
 
-pub enum CursorSource {
+pub(crate) enum CursorSource {
     Bound(Option<Vec<CursorArgument>>),
     Static(Vec<u8>),
     Dynamic(BlockExpr, Vec<BlockExpr>),
 }
 
-pub struct CursorOpen {
+pub(crate) struct CursorOpen {
     pub cursor: CursorRef,
     pub scroll: Option<bool>,
     pub source: CursorSource,
 }
 
-pub enum CursorDirection<T> {
+pub(crate) enum CursorDirection<T> {
     Next,
     Prior,
     First,
@@ -172,7 +118,7 @@ pub enum CursorDirection<T> {
     Backward(Option<T>),
 }
 
-pub enum CursorAction {
+pub(crate) enum CursorAction {
     Open(CursorOpen),
     Fetch {
         cursor: CursorRef,
@@ -182,8 +128,10 @@ pub enum CursorAction {
     Close(CursorRef),
 }
 
-pub enum BlockVariableType {
-    Invalid { offset: usize },
+pub(crate) enum BlockVariableType {
+    Invalid {
+        offset: usize,
+    },
     Reference(Vec<String>),
     Named {
         schema: Option<String>,
@@ -196,31 +144,31 @@ pub enum BlockVariableType {
     },
 }
 
-pub struct BlockTypeModifier {
+pub(crate) struct BlockTypeModifier {
     pub open: usize,
     pub sign: Option<usize>,
     pub size: Span,
     pub comma: Option<usize>,
 }
 
-pub struct BlockStatement {
+pub(crate) struct BlockStatement {
     pub offset: usize,
     pub end: usize,
     pub action: BlockAction,
 }
 
-pub struct BlockName {
+pub(crate) struct BlockName {
     pub label: Option<String>,
     pub name: String,
 }
 
-pub struct BlockExpr {
+pub(crate) struct BlockExpr {
     pub span: Span,
     pub reference: Option<BlockName>,
     pub row: Option<Vec<(Span, bool)>>,
 }
 
-pub struct BlockAssignmentExpr {
+pub(crate) struct BlockAssignmentExpr {
     pub expr: BlockExpr,
     pub unknown_literal: bool,
     pub subquery: bool,
@@ -248,14 +196,13 @@ impl BlockExpr {
             span: Span { start, end },
             reference,
             row: (value.kind() == NodeKind::ExprList).then(|| {
-                value
-                    .children
+                parser::query::row_elements(value)
                     .iter()
                     .map(|field| {
                         let unknown = field.literal().is_some_and(|literal| {
                             matches!(
                                 literal.kind,
-                                crate::ast::LiteralKind::String | crate::ast::LiteralKind::Null
+                                parser::LiteralKind::String | parser::LiteralKind::Null
                             )
                         });
                         (field.span(), unknown)
@@ -266,12 +213,12 @@ impl BlockExpr {
     }
 }
 
-pub struct BlockInto {
+pub(crate) struct BlockInto {
     pub strict: bool,
     pub targets: Vec<BlockName>,
 }
 
-pub enum RaiseLevel {
+pub(crate) enum RaiseLevel {
     Debug,
     Log,
     Info,
@@ -280,7 +227,7 @@ pub enum RaiseLevel {
     Exception,
 }
 
-pub enum RaiseSource {
+pub(crate) enum RaiseSource {
     Format {
         format: Vec<u8>,
         arguments: Vec<BlockExpr>,
@@ -293,7 +240,7 @@ pub enum RaiseSource {
     Using,
 }
 
-pub enum RaiseField {
+pub(crate) enum RaiseField {
     Errcode,
     Message,
     Detail,
@@ -305,12 +252,12 @@ pub enum RaiseField {
     Schema,
 }
 
-pub struct RaiseOption {
+pub(crate) struct RaiseOption {
     pub field: RaiseField,
     pub value: BlockExpr,
 }
 
-pub struct BlockLoop {
+pub(crate) struct BlockLoop {
     pub offset: usize,
     pub label: Option<String>,
     pub end_label: Option<(usize, String)>,
@@ -318,7 +265,7 @@ pub struct BlockLoop {
     pub body: Vec<BlockStatement>,
 }
 
-pub enum BlockLoopKind {
+pub(crate) enum BlockLoopKind {
     Foreach {
         targets: Vec<(Span, BlockName)>,
         slice: usize,
@@ -332,7 +279,7 @@ pub enum BlockLoopKind {
     },
 }
 
-pub enum BlockForSource {
+pub(crate) enum BlockForSource {
     Cursor(Box<CursorOpen>),
     Integer {
         reverse: bool,
@@ -350,7 +297,7 @@ pub enum BlockForSource {
     },
 }
 
-pub enum BlockAction {
+pub(crate) enum BlockAction {
     Cursor(Box<CursorAction>),
     Block(Block),
     If {
@@ -422,9 +369,9 @@ mod tests {
             execute 'select $1' using i into strict y;
             get diagnostics cnt := row_count;
         end loop; end";
-        let block = crate::anonymous_block(
+        let block = crate::syntax::anonymous_block(
             source,
-            crate::StackBounds {
+            parser::StackBounds {
                 low: 0,
                 high: usize::MAX,
             },
@@ -487,9 +434,9 @@ mod tests {
         let body = b"\n<<outerblock>> DECLARE return int := 5; BEGIN
             IF $1 > 0 THEN BEGIN return := return + 1; END; ELSE NULL; END IF;
             RETURN outerblock.return; END outerblock;";
-        let block = crate::anonymous_block(
+        let block = crate::syntax::anonymous_block(
             body,
-            crate::StackBounds {
+            parser::StackBounds {
                 low: 0,
                 high: usize::MAX,
             },

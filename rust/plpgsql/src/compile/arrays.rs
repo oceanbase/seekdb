@@ -16,7 +16,7 @@ use super::{
     ArrayIndex, AssignmentPath, BlockExpr, Compiler, Diagnostic, Foreach, IntoTarget, Oid, Scope,
     SqlState,
 };
-use parser::BlockAssignmentExpr;
+use crate::syntax::BlockAssignmentExpr;
 
 impl Compiler<'_, '_> {
     pub(super) fn path(
@@ -49,7 +49,7 @@ impl Compiler<'_, '_> {
 
     pub(super) fn foreach(
         &self,
-        targets: Vec<(parser::Span, parser::BlockName)>,
+        targets: Vec<(parser::Span, crate::syntax::BlockName)>,
         slice: usize,
         array: BlockExpr,
         scope: Scope,

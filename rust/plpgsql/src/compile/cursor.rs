@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::{Compiler, Expression, IntoTarget, Query, Scope};
-use parser::{CursorAction, CursorArgument, CursorDirection, CursorOpen, CursorRef, CursorSource};
+use crate::syntax::{CursorAction, CursorArgument, CursorDirection, CursorOpen, CursorRef, CursorSource};
 use sql_error::{Diagnostic, SqlState};
 use sql_types::Oid;
 use std::{collections::BTreeSet, rc::Rc};
@@ -29,7 +29,7 @@ impl Compiler<'_, '_> {
     pub(super) fn declare_cursor(
         &mut self,
         name: &str,
-        cursor: parser::CursorDeclaration,
+        cursor: crate::syntax::CursorDeclaration,
         mut scope: Scope,
     ) -> error::Result<()> {
         let label = Some(Rc::from(name));
@@ -95,7 +95,7 @@ pub(crate) enum Cursor {
 impl Compiler<'_, '_> {
     fn cursor_slot(
         &self,
-        variable: &parser::BlockName,
+        variable: &crate::syntax::BlockName,
         offset: usize,
         scope: Scope,
     ) -> error::Result<usize> {

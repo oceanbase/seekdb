@@ -1048,6 +1048,7 @@ version = "0.1.0"
 dependencies = [
  "error",
  "parser",
+ "peg",
  "sql-error",
  "sql-spi",
  "sql-types",

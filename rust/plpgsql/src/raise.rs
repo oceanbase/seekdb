@@ -17,7 +17,8 @@ mod conditions;
 use super::compile::{Expression, Scope, Statement};
 
 use super::{Datum, Execution, Oid};
-use parser::{BlockExpr, RaiseField as Field, RaiseLevel, RaiseOption, RaiseSource, Span};
+use crate::syntax::{BlockExpr, RaiseField as Field, RaiseLevel, RaiseOption, RaiseSource};
+use parser::Span;
 use sql_error::{Diagnostic, Severity, SqlState};
 
 pub(super) fn condition_states(name: &str) -> impl Iterator<Item = SqlState> + '_ {
