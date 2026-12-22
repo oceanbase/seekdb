@@ -1,0 +1,21 @@
+--disable_query_log
+CREATE TABLE jl (a int, b int, l int);
+CREATE TABLE jr (a int, b int, r int);
+INSERT INTO jl VALUES (1,2,31),(5,6,32);
+INSERT INTO jr VALUES (1,2,41),(3,4,42);
+
+-- The USING list determines key order, even when the input tables agree.
+SELECT * FROM jl JOIN jr USING (b,a);
+SELECT * FROM jl LEFT JOIN jr USING (b,a) ORDER BY a;
+SELECT * FROM jl FULL JOIN jr USING (b,a) ORDER BY a;
+SELECT * FROM jl RIGHT JOIN jr USING (b,a) ORDER BY a;
+SELECT * FROM jl NATURAL RIGHT JOIN jr ORDER BY a;
+SELECT jl.*, jr.* FROM jl RIGHT JOIN jr USING (b,a) ORDER BY jr.a;
+
+-- Positional inserts expose both the key order and the payload order.
+CREATE TABLE dst (key_b int, key_a int, lhs int, rhs int);
+INSERT INTO dst SELECT * FROM jl RIGHT JOIN jr USING (b,a);
+SELECT * FROM dst ORDER BY key_a;
+DROP TABLE dst;
+DROP TABLE jr;
+DROP TABLE jl;

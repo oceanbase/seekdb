@@ -1,0 +1,21 @@
+b	a	l	r
+2	1	31	41
+b	a	l	r
+2	1	31	41
+6	5	32	NULL
+b	a	l	r
+2	1	31	41
+4	3	NULL	42
+6	5	32	NULL
+b	a	l	r
+2	1	31	41
+4	3	NULL	42
+a	b	l	r
+1	2	31	41
+3	4	NULL	42
+a	b	l	a	b	r
+1	2	31	1	2	41
+NULL	NULL	NULL	3	4	42
+key_b	key_a	lhs	rhs
+2	1	31	41
+4	3	NULL	42
