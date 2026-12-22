@@ -17,8 +17,8 @@
 mod ast;
 pub(super) use ast::*;
 use parser::{
-    fragment::{Context, Identifier},
-    Node, NodeKind as Kind, Span, SqlMode, StackBounds,
+    fragment::{Context, Expression, ExpressionMode, Identifier, Statement, StringLiteral},
+    Span, SqlMode, StackBounds,
 };
 pub(super) struct RecordBody {
     pub schema: Option<String>,
@@ -69,19 +69,11 @@ peg::parser! {
         rule ident() -> Identifier = #{|input, pos| ctx.ident(input, pos)}
         rule qualified_ident() -> Identifier = #{|input, pos| ctx.qualified_ident(input, pos)}
         rule type_alias() -> String = #{|input, pos| ctx.type_alias(input, pos)}
-        rule type_size() -> Node = #{|input, pos| ctx.type_size(input, pos)}
-        rule parameter() -> Node = #{|input, pos| ctx.parameter(input, pos)}
-        rule string() -> Node = #{|input, pos| ctx.string(input, pos)}
-        rule expression() -> Node = #{|input, pos| ctx.expression(input, pos)}
-        rule select() = #{|input, pos| ctx.select(input, pos)}
-        rule select_statement() = #{|input, pos| ctx.select_statement(input, pos)}
-        rule with_clause() = #{|input, pos| ctx.with_clause(input, pos)}
-        rule targets() = #{|input, pos| ctx.targets(input, pos)}
-        rule from_clause() = #{|input, pos| ctx.from_clause(input, pos)}
-        rule read_tail() = #{|input, pos| ctx.read_tail(input, pos)}
-        rule write() = #{|input, pos| ctx.write(input, pos)}
-        rule returning() = #{|input, pos| ctx.returning(input, pos)}
-        rule utility() = #{|input, pos| ctx.utility(input, pos)}
+        rule type_size() -> Span = #{|input, pos| ctx.type_size(input, pos)}
+        rule parameter() -> String = #{|input, pos| ctx.parameter(input, pos)}
+        rule string() -> StringLiteral = #{|input, pos| ctx.string(input, pos)}
+        rule expression(mode: ExpressionMode) -> Expression = #{|input, pos| ctx.expression(input, pos, mode)}
+        rule query() = #{|input, pos| ctx.query(input, pos)}
         rule syntax_text(value: rule<&'input [u8]>) -> &'input str
             = bytes:value() {? std::str::from_utf8(bytes).map_err(|_| "UTF-8 syntax text") }
         rule cont() = [b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'$' | b'\x80'..=b'\xff']
@@ -95,17 +87,11 @@ peg::parser! {
         rule enabled(value: bool) = quiet!{ {? if value { Ok(()) } else { Err("SQL mode") } } }
         rule block_depth(level: usize) = offset:position!() {? ctx.check_depth(level, 64, offset) }
         rule block_expr() -> BlockExpr
-            = start:position!() value:expression() end:position!() { BlockExpr::new(start, end, &value) }
+            = start:position!() value:expression(ExpressionMode::Scalar) end:position!() { BlockExpr::new(start, end, value) }
         rule block_predicate() -> BlockExpr
-            = value:block_expr() tail:(&kw("from") read_tail() end:position!() { end })? {
-                if let Some(end) = tail {
-                    BlockExpr { span:Span { start:value.span.start, end }, reference:None, row:None }
-                } else {
-                    value
-                }
-            }
+            = start:position!() value:expression(ExpressionMode::WithSource) end:position!() { BlockExpr::new(start, end, value) }
         rule block_name() -> BlockName
-            = &"$" p:parameter() { BlockName { label:None, name:String::from_utf8_lossy(p.as_text()).into_owned() } }
+            = &"$" p:parameter() { BlockName { label:None, name:p } }
             / label:(name:qualified_ident() "." _ { name.text })? name:ident() { BlockName { label, name:name.text } }
         rule block_type() -> (Option<String>, String)
             = s:ident() "." _ ty:qualified_ident() { (Some(s.text), ty.text) }
@@ -117,7 +103,7 @@ peg::parser! {
                 CursorParameter { offset, name:name.text, schema:ty.0, ty:ty.1 }
             }
         rule block_decl_path() -> Vec<String>
-            = names:((&"$" p:parameter() { String::from_utf8_lossy(p.as_text()).into_owned() }
+            = names:((&"$" p:parameter() { p }
                 / name:qualified_ident() { name.text }) ++ ("." _)) { names }
         rule block_declaration() -> BlockDeclaration
             = !kw("begin") offset:position!() name:ident() kind:block_declaration_kind() ";" _ {
@@ -145,13 +131,13 @@ peg::parser! {
         rule block_type_modifier() -> BlockTypeModifier
             = open:position!() "(" _ sign:(offset:position!() ("+" / "-") _ { offset })?
               start:position!() size:type_size()? comma:position!() more:("," _ type_size())* ")" _ {
-                let end = size.map_or(start, |n| n.span().end);
+                let end = size.map_or(start, |n| n.end);
                 BlockTypeModifier { open, sign, size:Span { start, end }, comma:(!more.is_empty()).then_some(comma) }
             }
         rule block_declaration_kind() -> BlockDeclarationKind
             = scroll:cursor_scroll()? kw("cursor")
               parameters:("(" _ args:(cursor_parameter() ++ ("," _)) ")" _ { args })?
-              (kw("for") / kw("is")) query:$(select()) {
+              (kw("for") / kw("is")) query:$(query()) {
                 BlockDeclarationKind::Cursor(CursorDeclaration {
                     scroll, parameters:parameters.unwrap_or_default(), query:query.trim_ascii_end().to_vec()
                 })
@@ -190,12 +176,12 @@ peg::parser! {
             / kw("debug") { RaiseLevel::Debug }
         rule raise_source() -> RaiseSource
             = message:string() arguments:("," _ arg:block_expr() { arg })* {
-                RaiseSource::Format { format:message.as_text().to_vec(), arguments }
+                RaiseSource::Format { format:message.bytes, arguments }
             }
             / kw("sqlstate") code:string() {
                 RaiseSource::SqlState {
-                    code:code.as_text().to_vec(),
-                    span:code.span(),
+                    code:code.bytes,
+                    span:code.span,
                 }
             }
             / &kw("using") { RaiseSource::Using }
@@ -235,7 +221,7 @@ peg::parser! {
                 kw("execute") query:block_expr() using:block_using()? {
                     CursorSource::Dynamic(query, using.unwrap_or_default())
                 }
-                / query:$(select()) { CursorSource::Static(query.trim_ascii_end().to_vec()) }
+                / query:$(query()) { CursorSource::Static(query.trim_ascii_end().to_vec()) }
               ) { CursorOpen { cursor, scroll, source } }
             / value:bound_cursor() { value }
         rule cursor_direction() -> CursorDirection<BlockExpr>
@@ -277,7 +263,7 @@ peg::parser! {
               lower:block_expr() ".." _ upper:block_expr() step:(kw("by") value:block_expr() { value })? {
                 BlockForSource::Integer { reverse:reverse.is_some(), lower, upper, step }
             }
-            / reverse:(offset:position!() kw("reverse") { offset })? query:$(select()) {
+            / reverse:(offset:position!() kw("reverse") { offset })? query:$(query()) {
                 BlockForSource::Static { reverse, query:query.trim_ascii_end().to_vec() }
             }
             / open:bound_cursor() { BlockForSource::Cursor(Box::new(open)) }
@@ -294,29 +280,20 @@ peg::parser! {
                 BlockLoopKind::Foreach { targets, slice:slice.unwrap_or(0), array }
             }
             / &kw("loop") { BlockLoopKind::Loop }
-        rule block_assignment_expr(subscripted: bool) -> BlockAssignmentExpr
-            = start:position!() value:expression() end:position!() {
+        rule block_assignment_expr(mode: ExpressionMode) -> BlockAssignmentExpr
+            = start:position!() value:expression(mode) end:position!() {
                 BlockAssignmentExpr {
-                    expr:BlockExpr::new(start,end,&value),
-                    unknown_literal:matches!(value.unparenthesized().kind(), Kind::String | Kind::Null),
-                    subquery:subscripted && value.contains_subquery(),
+                    unknown_literal:value.unknown_literal,
+                    subquery:value.subquery,
+                    expr:BlockExpr::new(start,end,value),
                 }
             }
         rule block_statements(level: usize) -> Vec<BlockStatement>
             = items:(offset:position!() action:block_action(level) end:position!() ";" _ { BlockStatement { offset, end, action } })* { items }
         rule block_action(level: usize) -> BlockAction
             = name:quiet!{ target:block_name() &("[" / ":=" / "=") { target } }
-              subscripts:("[" _ key:block_assignment_expr(true) "]" _ { key })*
-              (":=" / "=") _ rhs:block_assignment_expr(!subscripts.is_empty())
-              tail:(from_clause() end:position!() { end })? {
-                let mut value = rhs;
-                if let Some(end) = tail {
-                    value.expr.span.end = end;
-                    value.expr.reference = None;
-                    value.expr.row = None;
-                    value.unknown_literal = false;
-                    value.subquery = true;
-                }
+              subscripts:("[" _ key:block_assignment_expr(ExpressionMode::Scalar) "]" _ { key })*
+              (":=" / "=") _ value:block_assignment_expr(ExpressionMode::WithSource) {
                 BlockAction::Assign { name, subscripts, value }
             }
             / cursor:cursor_action() { BlockAction::Cursor(Box::new(cursor)) }
@@ -346,19 +323,12 @@ peg::parser! {
               items:((pos:position!() name:block_name() (":=" / "=") _ kind:qualified_ident() { (name,kind.text,pos) }) ++ ("," _)) {
                 BlockAction::Diagnostics { stacked, items }
             }
-            / kw("perform") sql:$(&kw("from") read_tail()) {
-                BlockAction::Perform([b"SELECT 1 ".as_slice(),sql].concat())
-            }
-            / kw("perform") sql:$(targets() read_tail()) {
-                BlockAction::Perform([b"SELECT ".as_slice(),sql].concat())
-            }
-            / source:$(returning()) into:block_into() { BlockAction::Returning { source:source.trim_ascii_end().to_vec(), into } }
-            / value:$(write()) { BlockAction::Write(value.to_vec()) }
+            / kw("perform") action:embedded(Form::Perform) { action }
             / kw("return") kw("next") value:block_expr()? { BlockAction::ReturnNext(value) }
             / kw("return") kw("query") kw("execute") query:block_expr() using:block_using()? {
                 BlockAction::ReturnQueryExecute { query, using:using.unwrap_or_default() }
             }
-            / kw("return") kw("query") value:$(select_statement()) { BlockAction::ReturnQuery(value.trim_ascii_end().to_vec()) }
+            / kw("return") kw("query") action:embedded(Form::ReturnQuery) { action }
             / kw("return") value:block_expr()? { BlockAction::Return(value) }
             / kw("assert") condition:block_expr() message:("," _ value:block_expr() { value })? {
                 BlockAction::Assert { condition, message }
@@ -370,24 +340,16 @@ peg::parser! {
                     level:level.unwrap_or(RaiseLevel::Exception), source, options:options.unwrap_or_default(),
                 }
             }
-            / start:position!() parts:(
-                prefix:$(with_clause()? kw("select")) into:block_into() end:position!() tail:$(targets() read_tail()) { (prefix,into,end,tail) }
-                / prefix:$(with_clause()? kw("select") targets()) into:block_into() end:position!() tail:$(read_tail()) { (prefix,into,end,tail) }
-            ) {
-                let (prefix,into,end,tail)=parts;
-                let mut query=prefix.to_vec();
-                query.resize(end-start,b' ');
-                query.extend_from_slice(tail);
-                BlockAction::Read { into, query }
-            }
-            / query:$(with_clause()? kw("select") targets() read_tail()) into:block_into() {
-                BlockAction::Read { into,query:query.to_vec() }
-            }
             / kw("null") { BlockAction::Null }
-            / value:$(utility()) { BlockAction::Utility(value.to_vec()) }
+            / !kw("end") !kw("else") !kw("exception") !kw("when") action:embedded(Form::Statement) { action }
+        rule embedded(form: Form) -> BlockAction
+            = #{|input, pos| embedded_sql(ctx, input, pos, form)}
+        #[no_eof]
+        pub rule destination() -> (BlockInto,usize)
+            = into:block_into() end:position!() { (into,end) }
         rule block_condition() -> BlockCondition
             = kw("sqlstate") offset:position!() value:string() {
-                BlockCondition { offset, value:String::from_utf8_lossy(value.as_text()).into_owned(), code:true }
+                BlockCondition { offset, value:String::from_utf8_lossy(&value.bytes).into_owned(), code:true }
             }
             / offset:position!() name:qualified_ident() {
                 BlockCondition { offset, value:name.text, code:false }
@@ -423,7 +385,7 @@ peg::parser! {
             }
         pub rule record_body() -> RecordBody
             = _ kw("declare") var:ident() schema:(s:ident() "." _ { s.text })? ty:qualified_ident() ";" _
-              kw("begin") assignments:(name:ident() "." _ field:ident() (":=" / "=") _ start:position!() expression() end:position!() ";" _ {
+              kw("begin") assignments:(name:ident() "." _ field:ident() (":=" / "=") _ start:position!() expression(ExpressionMode::Scalar) end:position!() ";" _ {
                   (name.text,field.text,Span { start, end })
               })+ kw("return") result:ident() ";" _ kw("end") (";" _)? {?
                 if var.text != result.text || assignments.iter().any(|(n,_,_)| n != &var.text) {
@@ -434,4 +396,76 @@ peg::parser! {
             }
 
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Statement,
+    Perform,
+    ReturnQuery,
+}
+
+// Only PL owns the INTO target list. Never split a quoted token or treat
+// INSERT INTO, MERGE INTO or a nested SELECT as an assignment.
+fn embedded_sql(ctx: &Context, input: &[u8], pos: usize, form: Form) -> peg::RuleResult<BlockAction> {
+    use peg::RuleResult::{Failed, Matched};
+    let text = &input[pos..];
+    let mut nesting = 0usize;
+    let mut previous: &[u8] = &[];
+    let mut clause = None;
+    let mut from = false;
+    for (span, token) in ctx.tokens(text) {
+        if previous.is_empty() {
+            from = token.eq_ignore_ascii_case(b"from");
+        }
+        match token {
+            b"(" | b"[" => nesting += 1,
+            b")" | b"]" => nesting = nesting.saturating_sub(1),
+            b";" => {
+                let mut source = text[..span.start].to_vec();
+                let mut target = None;
+                if let Some(start) = clause {
+                    let Ok((into, len)) = body::destination(&source[start..], ctx) else {
+                        return Failed;
+                    };
+                    // Preserve byte offsets for SQL diagnostics after the removed clause.
+                    source[start..start+len].fill(b' ');
+                    target = Some(into);
+                }
+                let origin = match form {
+                    Form::Perform => {
+                        let prefix = if from { b"SELECT 1 ".as_slice() } else { b"SELECT " };
+                        source = [prefix, &source].concat();
+                        pos.saturating_sub(prefix.len())
+                    }
+                    _ => pos,
+                };
+                let Some(kind) = ctx.statement(&source, origin) else { return Failed };
+                let action = match (form, kind, target) {
+                    (Form::Perform, Statement::Query, _) => BlockAction::Perform(source),
+                    (Form::ReturnQuery, Statement::Query, _) =>
+                        BlockAction::ReturnQuery(source.trim_ascii_end().to_vec()),
+                    (Form::Statement, Statement::Query, None)
+                    | (Form::Statement, Statement::Command, Some(_)) => return Failed,
+                    (Form::Statement, _, into) => {
+                        if into.is_some() {
+                            source.truncate(source.trim_ascii_end().len());
+                        }
+                        BlockAction::Sql { source, into }
+                    }
+                    _ => return Failed,
+                };
+                return Matched(pos + span.start, action);
+            }
+            _ if form == Form::Statement && nesting == 0
+                && token.eq_ignore_ascii_case(b"into")
+                && !previous.eq_ignore_ascii_case(b"insert")
+                && !previous.eq_ignore_ascii_case(b"merge") => {
+                if clause.replace(span.start).is_some() { return Failed; }
+            }
+            _ => {}
+        }
+        previous = token;
+    }
+    Failed
 }

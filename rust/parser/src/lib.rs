@@ -97,7 +97,7 @@ pub use embedded_sql::{
     rewrite_routine_sql, routine_diagnostics_stacked, routine_sql_targets, uses_arithmetic_operands,
     ParameterDefaultExpression, PlSqlExpression,
 };
-pub use grammar::{postgres_object_name, returning_write};
+pub use grammar::postgres_object_name;
 pub use prefix::single_command;
 pub use inspect::{
     expression_root_function, generated_column_metadata, inspect_expression, syntax_literals,

@@ -50,14 +50,6 @@ pub(crate) fn type_func_name_keyword(word: &str) -> bool {
     )
 }
 
-pub fn returning_write(source: &[u8], bounds: crate::StackBounds) -> Option<&[u8]> {
-    let mode = SqlMode {
-        postgres: true, ansi_quotes: true, no_backslash_escapes: true,
-        pipes_as_concat: true, ..SqlMode::default()
-    };
-    sql::returning_all(source, mode, true, &Budget::new(bounds), &Diagnostics::default()).ok()
-}
-
 pub fn postgres_object_name(text: &str) -> Option<(Option<String>, String)> {
     let mode = SqlMode { postgres: true, ansi_quotes: true, ..SqlMode::default() };
     sql::object_name(text.as_bytes(), mode, false, &Budget::lexical_scan(), &Diagnostics::default()).ok()
@@ -2766,46 +2758,35 @@ peg::parser! {
         pub rule fragment_type_alias(offset: usize) -> (String,usize)
             = at(offset) value:pg_type_alias() end:position!() { (value,end) }
         #[no_eof]
-        pub rule fragment_type_size(offset: usize) -> (Node,usize)
-            = at(offset) value:type_size() end:position!() { (value,end) }
+        pub rule fragment_type_size(offset: usize) -> (crate::Span,usize)
+            = at(offset) value:type_size() end:position!() { (value.span(),end) }
         #[no_eof]
-        pub rule fragment_parameter(offset: usize) -> (Node,usize)
-            = at(offset) value:parameter() end:position!() { (value,end) }
+        pub rule fragment_parameter(offset: usize) -> (String,usize)
+            = at(offset) value:parameter() end:position!() { (String::from_utf8_lossy(value.as_text()).into_owned(),end) }
         #[no_eof]
-        pub rule fragment_string(offset: usize) -> (Node,usize)
-            = at(offset) value:string() end:position!() { (value,end) }
+        pub rule fragment_string(offset: usize) -> (crate::fragment::StringLiteral,usize)
+            = at(offset) value:string() end:position!() {
+                (crate::fragment::StringLiteral { bytes:value.as_text().to_vec(), span:value.span() },end)
+            }
         #[no_eof]
-        pub rule fragment_expression(offset: usize) -> (Node,usize)
-            = at(offset) value:expr(0) end:position!() { (value,end) }
+        pub rule fragment_expression(offset: usize, context: crate::fragment::ExpressionMode) -> (crate::fragment::Expression,usize)
+            = at(offset) value:expr(0)
+              tail:(enabled(context == crate::fragment::ExpressionMode::WithSource)
+                  kw("from") (table(0) ++ ("," _)) (kw("where") expr(0))?
+                  group_by(0)? (kw("having") expr(0))?
+                  (kw("order") kw("by") (order_item(0) ++ ("," _)))? query_limit()? lock()?)?
+              end:position!() { (crate::fragment::Expression::describe(&value,tail.is_some()),end) }
         #[no_eof]
-        pub rule fragment_select(offset: usize) -> ((),usize)
+        pub rule fragment_query(offset: usize) -> ((),usize)
             = at(offset) select(0) end:position!() { ((),end) }
-        #[no_eof]
-        pub rule fragment_select_statement(offset: usize) -> ((),usize)
-            = at(offset) select_statement() end:position!() { ((),end) }
-        #[no_eof]
-        pub rule fragment_with_clause(offset: usize) -> ((),usize)
-            = at(offset) with_clause(0) end:position!() { ((),end) }
-        #[no_eof]
-        pub rule fragment_targets(offset: usize) -> ((),usize)
-            = at(offset) (item(0) ++ ("," _)) end:position!() { ((),end) }
-        #[no_eof]
-        pub rule fragment_from_clause(offset: usize) -> ((),usize)
-            = at(offset) (kw("from") (table(0) ++ ("," _)) (kw("where") expr(0))?) end:position!() { ((),end) }
-        #[no_eof]
-        pub rule fragment_read_tail(offset: usize) -> ((),usize)
-            = at(offset) ((kw("from") (table(0) ++ ("," _)))? (kw("where") expr(0))?
-              group_by(0)? (kw("having") expr(0))?
-              (kw("order") kw("by") (order_item(0) ++ ("," _)))? query_limit()? lock()?) end:position!() { ((),end) }
-        #[no_eof]
-        pub rule fragment_write(offset: usize) -> ((),usize)
-            = at(offset) (merge_insert() / write_statement()) end:position!() { ((),end) }
-        #[no_eof]
-        pub rule fragment_returning(offset: usize) -> ((),usize)
-            = at(offset) returning_write() end:position!() { ((),end) }
-        #[no_eof]
-        pub rule fragment_utility(offset: usize) -> ((),usize)
-            = at(offset) ddl() end:position!() { ((),end) }
+
+        pub rule fragment_statement() -> crate::fragment::Statement
+            = _ select_statement() { crate::fragment::Statement::Query }
+            / _ value:(merge_insert() / write_statement()) {
+                if value.kind() == Kind::Returning { crate::fragment::Statement::Returning }
+                else { crate::fragment::Statement::Command }
+            }
+            / _ ddl() { crate::fragment::Statement::Command }
 
         rule sql_body() -> Node = string()
 
@@ -2834,9 +2815,6 @@ peg::parser! {
                     None => Ok(write),
                 }
             }
-        rule returning_write() -> &'input [u8]
-            = source:$((insert() / update() / delete()) returning_list()) { source.trim_ascii_end() }
-        pub rule returning_all() -> &'input [u8] = _ value:returning_write() (";" _)? { value }
         rule text_search_kind() -> String
             = kw("text") kw("search") name:(kw("parser") { "parser" }
               / kw("configuration") { "configuration" } / kw("template") { "template" }

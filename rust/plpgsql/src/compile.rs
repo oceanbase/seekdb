@@ -619,8 +619,8 @@ impl Compiler<'_, '_> {
                     value.assignment = Some(lhs.into());
                     Action::Assign { slot, path, value }
                 }
-                BlockAction::Read { into, query: source } | BlockAction::Returning { source, into } => Action::Sql {
-                    into: Some(destination(into)?),
+                BlockAction::Sql { into, source } => Action::Sql {
+                    into: into.map(destination).transpose()?,
                     source,
                 },
                 BlockAction::Raise {
@@ -652,8 +652,6 @@ impl Compiler<'_, '_> {
                     message: message.map(|expr| self.expression(expr, scope)),
                 },
                 BlockAction::Perform(source) => Action::Perform(source),
-                BlockAction::Utility(source) | BlockAction::Write(source) =>
-                    Action::Sql { source, into: None },
                 BlockAction::Execute { query, into, using } => Action::Execute {
                     query: self.expression(query, scope),
                     into: into.map(destination).transpose()?,

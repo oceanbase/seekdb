@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use parser::{Node, NodeKind, Span};
+use parser::{fragment::Expression, Span};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VariableConflict {
@@ -175,41 +175,16 @@ pub(crate) struct BlockAssignmentExpr {
 }
 
 impl BlockExpr {
-    pub(crate) fn new(start: usize, end: usize, value: &Node) -> Self {
-        let text = |node: &Node| String::from_utf8_lossy(node.as_text()).into_owned();
-        let reference = match value.column_path() {
-            Some([name]) => Some(BlockName {
-                label: None,
-                name: text(name),
-            }),
-            Some([label, name]) => Some(BlockName {
-                label: Some(text(label)),
-                name: text(name),
-            }),
-            _ if value.kind() == NodeKind::Parameter => Some(BlockName {
-                label: None,
-                name: text(value),
+    pub(crate) fn new(start: usize, end: usize, value: Expression) -> Self {
+        let mut parts = value.reference.into_iter();
+        let reference = match parts.len() {
+            1 | 2 => Some(BlockName {
+                label: (parts.len() == 2).then(|| parts.next().unwrap()),
+                name: parts.next().unwrap(),
             }),
             _ => None,
         };
-        Self {
-            span: Span { start, end },
-            reference,
-            row: (value.kind() == NodeKind::ExprList).then(|| {
-                parser::query::row_elements(value)
-                    .iter()
-                    .map(|field| {
-                        let unknown = field.literal().is_some_and(|literal| {
-                            matches!(
-                                literal.kind,
-                                parser::LiteralKind::String | parser::LiteralKind::Null
-                            )
-                        });
-                        (field.span(), unknown)
-                    })
-                    .collect()
-            }),
-        }
+        Self { span: Span { start, end }, reference, row: value.row }
     }
 }
 
@@ -310,9 +285,9 @@ pub(crate) enum BlockAction {
         subscripts: Vec<BlockAssignmentExpr>,
         value: BlockAssignmentExpr,
     },
-    Read {
-        into: BlockInto,
-        query: Vec<u8>,
+    Sql {
+        into: Option<BlockInto>,
+        source: Vec<u8>,
     },
     Perform(Vec<u8>),
     Diagnostics {
@@ -335,16 +310,10 @@ pub(crate) enum BlockAction {
         condition: BlockExpr,
         message: Option<BlockExpr>,
     },
-    Utility(Vec<u8>),
     Execute {
         query: BlockExpr,
         into: Option<BlockInto>,
         using: Vec<BlockExpr>,
-    },
-    Write(Vec<u8>),
-    Returning {
-        source: Vec<u8>,
-        into: BlockInto,
     },
     ReturnNext(Option<BlockExpr>),
     ReturnQuery(Vec<u8>),
@@ -405,11 +374,11 @@ mod tests {
             panic!()
         };
         assert_eq!(sql, b"SELECT fn(i)");
-        let BlockAction::Read { into, .. } = &body[1].action else {
+        let BlockAction::Sql { into: Some(into), .. } = &body[1].action else {
             panic!()
         };
         assert_eq!(into.targets.len(), 2);
-        let BlockAction::Read { into, .. } = &body[2].action else {
+        let BlockAction::Sql { into: Some(into), .. } = &body[2].action else {
             panic!()
         };
         assert!(into.strict);
