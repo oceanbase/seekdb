@@ -184,6 +184,20 @@ enum Storage {
     },
 }
 
+/// Planner-facing identity of a ready index. A clustered key shares the
+/// base tablet and has no corresponding secondary write target.
+#[derive(Clone, Copy)]
+pub struct LogicalIndex<'a> {
+    pub name: &'a [u8],
+    pub oid: Oid,
+    pub column: u64,
+    pub tablet: TabletId,
+    pub primary: bool,
+    pub partial: bool,
+    pub exclusion: bool,
+    pub timing: crate::ConstraintTiming,
+}
+
 pub struct IndexDescriptor {
     pub primary: bool,
     pub exclusion_fields: Vec<String>,
@@ -587,6 +601,38 @@ impl Relation {
         })
     }
 
+    /// Enumerate ready leaf indexes for SQL metadata, including a clustered
+    /// primary key. The first key column follows declaration order.
+    pub fn logical_indexes(&self) -> impl Iterator<Item = LogicalIndex<'_>> {
+        self.leaf().ok().into_iter().flat_map(|leaf| {
+            let primary = self.primary_index_oid.zip(self.primary_name.as_ref())
+                .map(|(oid, name)| LogicalIndex {
+                    name: name.as_bytes(),
+                    oid,
+                    column: leaf.codec.columns()[leaf.codec.primary_slot()].id,
+                    tablet: leaf.base.tablet,
+                    primary: true,
+                    partial: false,
+                    exclusion: false,
+                    timing: crate::ConstraintTiming::Immediate,
+                });
+            let secondary = self.indexes.iter().zip(&leaf.indexes).map(|(index, target)| {
+                LogicalIndex {
+                    name: &index.name,
+                    oid: index.oid,
+                    column: index.column,
+                    tablet: target.tablet,
+                    primary: index.primary,
+                    partial: index.partial,
+                    exclusion: index.exclusion,
+                    timing: index.timing,
+                }
+            });
+            primary.into_iter().chain(secondary)
+        })
+    }
+
+    /// Independent physical indexes, in the order of leaf write targets.
     pub fn indexes(&self) -> &[IndexDescriptor] {
         &self.indexes
     }

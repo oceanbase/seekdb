@@ -490,6 +490,14 @@ fn reordered_primary_and_include_share_the_table_tablet() -> error::Result<()> {
     let relation = resolve()?.unwrap().open()?;
     assert_eq!(relation.leaf()?.base.tablet, tablet);
     assert!(relation.indexes().is_empty());
+    let mut logical = relation.logical_indexes();
+    let primary = logical.next().unwrap();
+    assert!(primary.primary);
+    assert_eq!(primary.name, b"identity_key");
+    assert_eq!(primary.column, 18);
+    assert_eq!(primary.tablet, tablet);
+    assert_eq!(Some(primary.oid), relation.primary_index_oid());
+    assert!(logical.next().is_none());
     assert_eq!(relation.unique_key(tablet), Some(("identity_key".into(), Some(vec![2, 0]))));
     let index = db.local(&current).require::<IndexEntry>(relation.primary_index_oid().unwrap())?;
     assert_eq!(index.indkey, "3 1 2");

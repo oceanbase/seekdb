@@ -70,7 +70,7 @@ pub use rule::{StatementAction, StatementRule, ViewRule, RuleOutput, ImageExpres
 mod view;
 pub use view::{SystemView, ViewCheckOption, ViewColumn, ViewMapping};
 pub use catalog_types::Oid;
-pub use relation::{PolicyCheck, PolicyDecision, Index, IndexDescriptor, Relation, RelationDescriptor, TriggerChange, TriggerDefinition, TriggerDescriptor, TriggerEvent, TriggerProgram, TriggerTiming};
+pub use relation::{PolicyCheck, PolicyDecision, Index, IndexDescriptor, LogicalIndex, Relation, RelationDescriptor, TriggerChange, TriggerDefinition, TriggerDescriptor, TriggerEvent, TriggerProgram, TriggerTiming};
 mod expression;
 pub use expression::{Check, CheckState, RowExpressionCompiler};
 
