@@ -147,6 +147,7 @@ impl ReadCatalog for LocalCatalog {
             },
             slots: vec![16],
             primary_key: Some(16),
+            row_key: vec![16],
             ordinary_columns: true,
             fulltext_columns: false,
         })))
@@ -165,7 +166,7 @@ impl ReadCatalog for LocalCatalog {
     }
 
     fn find_index<V>(
-        &mut self, _: &(), _: u64, _: impl Fn(&[u8]) -> bool, _: impl FnMut(u64, bool) -> Option<V>,
+        &mut self, _: &(), _: impl Fn(&[u8]) -> bool, _: impl FnMut(u64, bool) -> Option<V>,
     ) -> error::Result<Option<((), V)>> {
         panic!("primary key lookup must not open a secondary index")
     }
@@ -219,7 +220,7 @@ impl ScanReader for PointReader {
         let keys = match selection {
             ScanBounds::PrimaryKey(key) => key..=key,
             ScanBounds::PrimaryRange { first, last } => first..=last,
-            ScanBounds::Full => panic!("expected a bounded primary key access"),
+            ScanBounds::Encoded(_) | ScanBounds::Full => panic!("expected a signed primary key access"),
         };
         Ok(PointCursor { layout, keys, reader: self })
     }
@@ -228,14 +229,15 @@ impl ScanReader for PointReader {
 impl IndexReader for PointReader {
     type Index = ();
     type Probe = std::convert::Infallible;
+    type Locator = Vec<u8>;
     fn invalid_row() -> StorageError { StorageError::Storage }
 
     fn prepare_index(&self, _: &RowLayout, _: &()) -> Result<Self::Probe, StorageError> {
         panic!("unexpected index lookup")
     }
 
-    fn lookup(&self, _: &RowLayout, _: &Self::Probe, _: &executor::plan::IndexSearch)
-        -> Result<impl Iterator<Item = Result<i64, StorageError>> + use<>, StorageError> {
+    fn lookup<'a>(&self, _: &'a RowLayout, _: &Self::Probe, _: &executor::plan::IndexSearch)
+        -> Result<impl Iterator<Item = Result<Self::Locator, StorageError>> + use<'a>, StorageError> {
         Err::<std::iter::Empty<_>, _>(StorageError::Storage)
     }
 }

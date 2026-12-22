@@ -342,8 +342,8 @@ fn scan(access: &Access<'_>, table: &BindingId, source: ScanSource<'_>) -> error
     };
     let mut plan = json!({"Node Type": kind, "Relation Name": relation.name.as_str()});
     let name_index = |plan: &mut Value, oid| -> error::Result<()> {
-        if let Some(index) = relation.indexes().iter().find(|index| index.oid == oid) {
-            plan["Index Name"] = json!(std::str::from_utf8(&index.name)?);
+        if let Some(name) = super::index_name(&relation, oid) {
+            plan["Index Name"] = json!(std::str::from_utf8(name)?);
         }
         Ok(())
     };

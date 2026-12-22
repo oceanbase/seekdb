@@ -98,6 +98,41 @@ impl VirtualSource {
 pub(crate) struct Binding {
     pub(crate) table: Relation,
     selected: Option<Vec<usize>>,
+    partition_locks: Option<std::sync::Arc<PartitionLocks>>,
+}
+
+/// Different leaves can declare different physical keys. A locking query
+/// projects tableoid followed by the union of their parent columns once.
+struct PartitionLocks {
+    targets: std::collections::BTreeMap<Oid, (usize, Vec<usize>)>,
+}
+
+impl PartitionLocks {
+    fn build(table: &Relation) -> error::Result<(Vec<u64>, Self)> {
+        use catalog_types::ColumnVisibility::Hidden;
+        let mut columns = vec![catalog::TABLE_OID_COLUMN];
+        let mut targets = std::collections::BTreeMap::new();
+        for (index, leaf) in table.leaves().iter().enumerate() {
+            let mut positions = Vec::new();
+            for &slot in leaf.codec().primary_slots() {
+                let key = &leaf.codec().columns()[slot];
+                let column = table.codec().columns().iter().find(|parent| {
+                    if key.visibility == Hidden {
+                        parent.visibility == Hidden && parent.id == key.id
+                    } else {
+                        parent.visibility != Hidden && parent.name == key.name
+                    }
+                }).ok_or_else(sql_error::invalid_row)?;
+                let position = columns.iter().position(|&id| id == column.id).unwrap_or_else(|| {
+                    columns.push(column.id);
+                    columns.len() - 1
+                });
+                positions.push(position);
+            }
+            targets.insert(leaf.oid(), (index, positions));
+        }
+        Ok((columns, Self { targets }))
+    }
 }
 
 impl Binding {
@@ -213,7 +248,7 @@ impl Access<'_> {
         let mut bindings = self.bindings.borrow_mut();
         Ok(indices.into_iter().map(|slot| {
             let id = BindingId { version: table.version, source: ScanSource::Stored(bindings.len()) };
-            bindings.push(Binding { table: relation.clone(), selected: Some(vec![slot]) });
+            bindings.push(Binding { table: relation.clone(), selected: Some(vec![slot]), partition_locks: None });
             id
         }).collect())
     }
@@ -233,7 +268,7 @@ impl Access<'_> {
         let mut bindings = self.bindings.borrow_mut();
         Ok(slots.into_iter().map(|(slot, rows)| {
             let id = BindingId { version: table.version, source: ScanSource::Stored(bindings.len()) };
-            bindings.push(Binding { table: relation.clone(), selected: Some(vec![slot]) });
+            bindings.push(Binding { table: relation.clone(), selected: Some(vec![slot]), partition_locks: None });
             (id, rows)
         }).collect())
     }
@@ -307,7 +342,7 @@ impl Access<'_> {
     pub fn bind(&self, table: Relation) -> BindingId {
         let mut bindings = self.bindings.borrow_mut();
         let id = BindingId { version: table.version(), source: ScanSource::Stored(bindings.len()) };
-        bindings.push(Binding { table, selected: None });
+        bindings.push(Binding { table, selected: None, partition_locks: None });
         id
     }
 
@@ -718,7 +753,7 @@ pub(crate) fn write_columns(table: &Relation) -> Vec<WriteColumn> {
         .iter()
         .enumerate()
         .map(|(slot, column)| WriteColumn {
-            primary: slot == table.codec().primary_slot(),
+            primary: table.codec().compact_primary() && slot == table.codec().primary_slot(),
             id: column.id,
             sql_type:column.column_type.sql_type.clone(),
             default: match table.default_expression(slot) {
@@ -890,6 +925,16 @@ impl ReadCatalog for &Access<'_> {
             }
         }
         Ok(id)
+    }
+
+    fn partition_lock_columns(&self, id: &BindingId) -> error::Result<Option<Vec<u64>>> {
+        let ScanSource::Stored(slot) = id.source else { return Ok(None) };
+        let mut bindings = self.bindings.borrow_mut();
+        let binding = bindings.get_mut(slot).ok_or_else(sql_error::invalid_row)?;
+        if !binding.table.is_partitioned() { return Ok(None); }
+        let (columns, locks) = PartitionLocks::build(&binding.table)?;
+        binding.partition_locks = Some(std::sync::Arc::new(locks));
+        Ok(Some(columns))
     }
 
     fn require_base_storage(&mut self, _: &BindingId) -> error::Result<()> {
@@ -1365,7 +1410,7 @@ impl ReadCatalog for &Access<'_> {
         if workers == 0 || table.is_virtual() { return Ok(None); }
         let relation = self.resolve(table)?;
         if relation.is_temporary() || relation.has_row_security() || relation.has_descendants()
-            || relation.is_partitioned() || relation.codec().has_virtual_columns()
+            || !relation.codec().compact_primary() || relation.is_partitioned() || relation.codec().has_virtual_columns()
         {
             return Ok(None);
         }
@@ -1457,7 +1502,6 @@ impl ReadCatalog for &Access<'_> {
     fn find_index<V>(
         &mut self,
         table: &BindingId,
-        _: u64,
         allowed: impl Fn(&[u8]) -> bool,
         mut match_column: impl FnMut(u64, bool) -> Option<V>,
     ) -> error::Result<Option<(Oid, V)>> {
@@ -1584,7 +1628,7 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, 
     let temporary = relation.is_temporary();
     let system_table = relation.is_system();
     let catalog::ScanDefinition {
-        mut columns, mut slots, virtuals, primary_key, mut hidden_columns, source,
+        mut columns, mut slots, virtuals, primary_key, row_key, mut hidden_columns, source,
     } = relation.scan_definition()?;
     // Private storage slots require types for planning, but their original
     // names must not resolve in SQL. An inheritance member's local key
@@ -1628,7 +1672,7 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, 
     // The private fields already have storage slots.
     columns.columns.extend(hidden_columns);
     Ok(ReadTable {
-        virtuals, name, columns, slots, primary_key,
+        virtuals, name, columns, slots, primary_key, row_key,
         ordinary_columns: true,
         fulltext_columns: false,
         handle: Source::Stored(source, snapshot.clone(), policy),
@@ -1661,7 +1705,7 @@ fn common_table(slot: usize, entry: &CommonRows) -> error::Result<ReadTable<Sour
         columns: catalog_types::Table {
             schema: Vec::new(), id: Oid::INVALID, version, columns,
         },
-        primary_key: None, ordinary_columns: true, fulltext_columns: false, virtuals: Default::default(),
+        primary_key: None, row_key: Vec::new(), ordinary_columns: true, fulltext_columns: false, virtuals: Default::default(),
     })
 }
 
@@ -1683,7 +1727,7 @@ fn virtual_table(
             version,
             columns,
         },
-        primary_key: None,
+        primary_key: None, row_key: Vec::new(),
 
         ordinary_columns: true,
         fulltext_columns: false,

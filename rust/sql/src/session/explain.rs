@@ -29,6 +29,13 @@ use crate::select::hash_pair_type;
 use crate::{select, system_view};
 use query::{Expr, Function, Predicate};
 
+fn index_name(table: &catalog::Relation, oid: Oid) -> Option<&[u8]> {
+    if table.primary_index_oid() == Some(oid) {
+        return table.primary_name.as_deref().map(str::as_bytes);
+    }
+    table.indexes().iter().find(|index| index.oid == oid).map(|index| index.name.as_slice())
+}
+
 struct Barrier {
     name: String,
     output: Vec<String>,
@@ -284,9 +291,8 @@ pub(super) fn describe(
             |id| {
                 bindings
                     .iter()
-                    .flat_map(|b| b.table.indexes())
-                    .find(|i| i.oid == *id)
-                    .map_or(b"<unknown>", |index| index.name.as_slice())
+                    .find_map(|b| index_name(&b.table, *id))
+                    .unwrap_or(b"<unknown>")
             },
         );
         text.lines().map(str::to_owned).collect::<Vec<_>>()
@@ -325,8 +331,8 @@ pub(super) fn describe(
         lines = rendered;
     } else if let Some((scan, oid, _, parent)) = ordered_heap {
         let root = access.resolve(scan)?;
-        let index = root.indexes().iter().find(|i| i.oid == *oid).ok_or_else(sql_error::invalid_row)?;
-        let name = sql_types::postgres::identifier::quote(String::from_utf8(index.name.clone())?);
+        let name = index_name(&root, *oid).ok_or_else(sql_error::invalid_row)?;
+        let name = sql_types::postgres::identifier::quote(std::str::from_utf8(name)?.to_owned());
         let relation = sql_types::postgres::identifier::quote(root.name.clone());
         let suffix = scan_alias(&root.name, alias.as_deref());
         lines.push(format!("Index Scan using {name} on {relation}{suffix}"));
@@ -338,8 +344,9 @@ pub(super) fn describe(
         return finish_scan(lines, parent);
     } else if let Some((scan, oid, slot)) = heap_scan.filter(|(_, _, slot)| *slot < base_count) {
         let table = access.resolve(scan)?;
-        let index = table.indexes().iter().find(|i| i.oid == *oid).ok_or_else(sql_error::invalid_row)?;
-        let name = sql_types::postgres::identifier::quote(String::from_utf8(index.name.clone())?);
+        let index = table.indexes().iter().find(|i| i.oid == *oid);
+        let name = index_name(&table, *oid).ok_or_else(sql_error::invalid_row)?;
+        let name = sql_types::postgres::identifier::quote(std::str::from_utf8(name)?.to_owned());
         let relation = sql_types::postgres::identifier::quote(table.name.clone());
         let terms = terms?;
         let suffix = scan_alias(&table.name, alias.as_deref());
@@ -354,6 +361,7 @@ pub(super) fn describe(
         let prefix = plan.tuple_scan().and_then(|(_, _, key, _)|
             matches!(key.heap, Some(executor::plan::HeapFetch::NamePrefix(_))).then_some(&key.bound));
         if let Some(bound) = prefix {
+            let index = index.ok_or_else(sql_error::invalid_row)?;
             let field = table.codec().columns().iter().find(|c| c.id == index.column).ok_or_else(sql_error::invalid_row)?;
             let column = sql_types::postgres::identifier::quote(String::from_utf8(field.name.clone())?);
             let literal = |value: &values::ScalarValue| -> error::Result<String> {
@@ -369,7 +377,7 @@ pub(super) fn describe(
         } else {
             lines.push(format!("  Index Cond: {condition}"));
         }
-        let required = if index.partial { resolver.index_predicate(*oid)? } else { None };
+        let required = if index.is_some_and(|i| i.partial) { resolver.index_predicate(*oid)? } else { None };
         let residual = terms.iter().enumerate().filter(|(i, _)| (prefix.is_some() || *i != slot) &&
             (*i >= base_count || !matches!(&required, Some(Expr::Predicate(p)) if p.as_ref() == &filters[*i])))
             .map(|(_, term)| term.as_str()).collect::<Vec<_>>();

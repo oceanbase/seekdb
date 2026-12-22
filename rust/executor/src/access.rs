@@ -16,7 +16,9 @@ use crate::plan::{PrimaryKeySelection, PrimaryKeyOperand};
 
 /// Bounds resolved for one parameter set on a statement snapshot.
 #[derive(Clone, Copy)]
-pub enum ScanBounds {
+pub enum ScanBounds<'key> {
+    /// A secondary lookup has already encoded the complete base key.
+    Encoded(&'key [u8]),
     Full,
     PrimaryKey(i64),
     PrimaryRange { first: i64, last: i64 },
@@ -40,7 +42,7 @@ fn resolve_key(
 pub(super) fn resolve(
     access: PrimaryKeySelection,
     parameters: &[scalar::ScalarValue],
-) -> Result<Option<ScanBounds>, scalar::Error> {
+) -> Result<Option<ScanBounds<'static>>, scalar::Error> {
     match access {
         PrimaryKeySelection::Full => Ok(Some(ScanBounds::Full)),
         PrimaryKeySelection::Point(key) => Ok(resolve_key(key, parameters)?

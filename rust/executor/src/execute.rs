@@ -44,7 +44,7 @@ impl<'a> Inputs<'a> {
         Ok(Some(Self { worker, ..self }))
     }
 
-    fn primary_bounds(self, path: &PrimaryScan) -> Result<Option<ScanBounds>, Error> {
+    fn primary_bounds(self, path: &PrimaryScan) -> Result<Option<ScanBounds<'static>>, Error> {
         match path {
             PrimaryScan::Serial(selection) => crate::access::resolve(*selection, self.parameters),
             PrimaryScan::ParallelRanges(ranges) => {
@@ -1147,7 +1147,7 @@ fn instantiate_node<R: StatementReader>(
             for mark in marks {
                 let table = locking_table(input, mark.source)?;
                 reader.prepare_row_lock(table)?;
-                targets.push((table, mark.slot));
+                targets.push((table, &mark.slots));
             }
             instantiate(input, inputs, reader, control, eval, memory, &mut |child| {
                 run(&mut |max| loop {
@@ -1155,9 +1155,8 @@ fn instantiate_node<R: StatementReader>(
                     let mut locked = Vec::with_capacity(batch.len());
                     'candidate: for row in batch {
                         // SKIP LOCKED keeps locks already taken on this candidate.
-                        for &(table, slot) in &targets {
-                            let key = row.get(slot).ok_or(Error::MissingInput)?
-                                .as_i64().map_err(Error::from)?.ok_or(Error::MissingInput)?;
+                        for &(table, slots) in &targets {
+                            let key = row.get(slots.clone()).ok_or(Error::MissingInput)?;
                             if !reader.lock_row(table, key, *policy)? { continue 'candidate; }
                         }
                         locked.push(row);
@@ -1496,7 +1495,7 @@ fn index_rows<'a, R: IndexReader>(
         let Some(key) = keys.as_mut().and_then(Iterator::next).transpose()? else {
             return Ok(None);
         };
-        let mut point = reader.scan(table, ScanBounds::PrimaryKey(key))?;
+        let mut point = reader.scan(table, ScanBounds::Encoded(key.as_ref()))?;
         if let Some(base) = point.advance()? {
             return Ok(Some(base.into_row_values(layout).map_err(Error::from)?));
         };

@@ -214,7 +214,7 @@ pub trait ScanReader: ReadTypes {
         Err(scalar::Error::MissingInput.into())
     }
     /// False means a conflicting row was skipped and must not count toward LIMIT.
-    fn lock_row(&self, _table: &Self::Table, _key: i64, _policy: crate::plan::LockPolicy) -> Result<bool, Self::Error> {
+    fn lock_row(&self, _table: &Self::Table, _key: &[ScalarValue], _policy: crate::plan::LockPolicy) -> Result<bool, Self::Error> {
         Err(scalar::Error::MissingInput.into())
     }
     fn prepare(&self, table: &Self::Table) -> Result<Self::Storage, Self::Error>;
@@ -231,6 +231,7 @@ pub trait ScanReader: ReadTypes {
 pub trait IndexReader: ScanReader {
     type Index;
     type Probe;
+    type Locator: AsRef<[u8]>;
     fn invalid_row() -> Self::Error;
 
     /// Bind once for the scan or the entire inner side of an index join.
@@ -248,9 +249,9 @@ pub trait IndexReader: ScanReader {
         Err(Self::invalid_row())
     }
 
-    fn lookup(
-        &self, base: &Self::Storage, probe: &Self::Probe, key: &crate::plan::IndexSearch,
-    ) -> Result<impl Iterator<Item = Result<i64, Self::Error>> + use<Self>, Self::Error>;
+    fn lookup<'a>(
+        &self, base: &'a Self::Storage, probe: &Self::Probe, key: &crate::plan::IndexSearch,
+    ) -> Result<impl Iterator<Item = Result<Self::Locator, Self::Error>> + use<'a, Self>, Self::Error>;
 }
 
 pub trait AnnReader: ReadTypes {
