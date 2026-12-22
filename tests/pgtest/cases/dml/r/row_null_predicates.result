@@ -12,6 +12,8 @@ empty_null	empty_present	single_null	single_present
 t	t	t	f
 scalar_null	scalar_present	plain_text
 t	t	f
+text_null	text_present	distinct_from_null
+f	t	t
 id	is_null	is_not_null	negated
 1	t	f	f
 2	t	f	f
@@ -23,3 +25,6 @@ id
 id
 1
 2
+id	empty_null	empty_present	single_null	single_present
+1	t	t	t	f
+2	t	f	t	f

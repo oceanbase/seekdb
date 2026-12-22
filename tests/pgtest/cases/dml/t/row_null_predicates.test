@@ -13,6 +13,8 @@ SELECT ROW() IS NULL AS empty_null, ROW() IS NOT NULL AS empty_present,
        ROW(NULL) IS NULL AS single_null, ROW(NULL) IS NOT NULL AS single_present;
 SELECT NULL IS NULL AS scalar_null, 1 IS NOT NULL AS scalar_present,
        '(,)'::text IS NULL AS plain_text;
+SELECT ROW(NULL,NULL)::text IS NULL AS text_null, ROW(NULL,1)::text IS NOT NULL AS text_present,
+       ROW(NULL,NULL) IS DISTINCT FROM NULL AS distinct_from_null;
 
 -- Composite columns distinguish a NULL record, null fields and quoted empty text.
 CREATE TYPE null_pair AS (a int, b text);
@@ -24,3 +26,15 @@ SELECT id FROM null_pairs WHERE p IS NOT NULL ORDER BY id;
 SELECT id FROM null_pairs WHERE p IS NULL ORDER BY id;
 DROP TABLE null_pairs;
 DROP TYPE null_pair;
+
+-- Both stored records print as (), but only the first has no fields.
+CREATE TYPE empty_row AS ();
+CREATE TYPE one_field AS (v int);
+CREATE TABLE row_widths (id int PRIMARY KEY, e empty_row, s one_field);
+INSERT INTO row_widths VALUES (1,'()','()'), (2,NULL,NULL);
+SELECT id, e IS NULL AS empty_null, e IS NOT NULL AS empty_present,
+       s IS NULL AS single_null, s IS NOT NULL AS single_present
+FROM row_widths ORDER BY id;
+DROP TABLE row_widths;
+DROP TYPE one_field;
+DROP TYPE empty_row;
