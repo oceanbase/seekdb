@@ -57,6 +57,17 @@ impl Diagnostics for Invocation<'_, '_> {
     }
 }
 
+pub(in crate::session::ddl) fn setting(
+    settings: &variables::SessionSettings,
+    name: &str,
+) -> Option<sql_spi::Setting> {
+    match settings.get(variables::Key::named(name.as_bytes())?)? {
+        variables::Value::Text(s) => Some(sql_spi::Setting::Text(s.clone())),
+        variables::Value::Bool(b) => Some(sql_spi::Setting::Bool(*b)),
+        _ => None,
+    }
+}
+
 impl Host for Invocation<'_, '_> {
     fn nested(&self, body: &mut dyn FnMut() -> error::Result<()>) -> error::Result<()> {
         self.session.with_block_depth(body)
@@ -67,8 +78,8 @@ impl Host for Invocation<'_, '_> {
     fn check(&self) -> error::Result<()> {
         Ok(self.run.control.check()?)
     }
-    fn setting(&self, key: variables::Key) -> Option<variables::Value> {
-        self.environment().settings().get(key).cloned()
+    fn setting(&self, name: &str) -> Option<sql_spi::Setting> {
+        setting(self.environment().settings(), name)
     }
     fn assign_element(
         &self,

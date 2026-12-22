@@ -45,7 +45,7 @@ fn text(value: impl AsRef<[u8]>) -> ScalarValue {
 
 pub struct Handler;
 
-fn compile(types: Resolver<'_>, def: &Definition<'_>) -> error::Result<Program> {
+fn compile(types: &dyn sql_spi::TypeCatalog, def: &Definition<'_>) -> error::Result<Program> {
     Program::compile_function(
         types,
         def.source,
@@ -71,10 +71,10 @@ impl Language for Handler {
     }
     fn validate(
         &self,
-        types: Resolver<'_>,
+        types: &dyn sql_spi::TypeCatalog,
         def: Definition<'_>,
         span: parser::Span,
-        settings: &variable_types::SessionSettings,
+        setting: &dyn Fn(&str) -> Option<sql_spi::Setting>,
         notice: &mut dyn FnMut(Diagnostic),
     ) -> error::Result<Validated> {
         if def.result.is_composite()
@@ -86,7 +86,7 @@ impl Language for Handler {
             }
         }
         let program = compile(types, &def).map_err(|e| locate_body(e, def.source, span))?;
-        program.check_shadows(settings, notice, def.source, span)?;
+        program.check_shadows(setting, notice, def.source, span)?;
         Ok(match program.stored_expression() {
             Some((sql, notices)) => Validated::Expression(sql.into_owned(), notices),
             None => Validated::Body,

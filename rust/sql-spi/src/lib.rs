@@ -35,13 +35,19 @@ pub trait Diagnostics {
     fn context(&self) -> String;
 }
 
+/// Read one setting against the caller's current transaction snapshot.
+pub enum Setting {
+    Bool(bool),
+    Text(std::borrow::Cow<'static, str>),
+}
+
 pub trait Host: Statements + Cursors + Diagnostics {
     /// Charge a nested operation to the same stack budget as routine calls.
     /// Invoke the callback once on success, restoring the budget on return.
     fn nested(&self, body: &mut dyn FnMut() -> Result<()>) -> Result<()>;
     fn types(&self) -> &dyn Types;
     fn check(&self) -> Result<()>;
-    fn setting(&self, key: variable_types::Key) -> Option<variable_types::Value>;
+    fn setting(&self, name: &str) -> Option<Setting>;
     fn assign_element(
         &self,
         array: &ScalarValue,
@@ -56,7 +62,7 @@ pub trait Host: Statements + Cursors + Diagnostics {
     fn subtransaction(&self, body: &mut dyn FnMut() -> Result<()>) -> Result<()>;
 }
 
-pub fn locate_body(error: error::Error, source: &[u8], span: parser::Span) -> error::Error {
+pub fn locate_body(error: error::Error, source: &[u8], span: sql_types::query::Span) -> error::Error {
     match error.downcast::<sql_error::LocatedDiagnostic>() {
         Ok(located) => {
             let padding = span.end.saturating_sub(span.start + source.len());

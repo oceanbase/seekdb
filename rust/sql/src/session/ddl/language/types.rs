@@ -56,6 +56,8 @@ macro_rules! implement_types {
             ) -> error::Result<ScalarValue> {
                 Ok(scalar::record::construct(values, types)?)
             }
+        }
+        impl sql_spi::TypeCatalog for $provider {
             fn type_oid(&self, schema: Option<&str>, name: &str) -> error::Result<Option<Oid>> {
                 self.lookup(|r| Ok(r.type_oid(schema, name)?))
             }

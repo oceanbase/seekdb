@@ -1054,7 +1054,6 @@ dependencies = [
  "sql-types",
  "stacker",
  "values",
- "variable-types",
 ]
 
 [[package]]
@@ -1603,7 +1602,6 @@ dependencies = [
  "sql-error",
  "sql-types",
  "values",
- "variable-types",
 ]
 
 [[package]]

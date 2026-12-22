@@ -29,6 +29,7 @@ use sql_types::{
     Oid, SqlType,
 };
 use std::{cell::RefCell, sync::Arc};
+pub(super) use host::setting;
 pub(super) use types::Schema;
 use values::ScalarValue;
 

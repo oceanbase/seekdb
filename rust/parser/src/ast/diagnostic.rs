@@ -22,11 +22,7 @@ pub struct SqlMode {
     pub real_as_float: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Span {
-    pub start: usize,
-    pub end: usize,
-}
+pub use sql_types::query::Span;
 
 #[derive(Clone, Debug, Default)]
 pub struct ParseDiagnostic {

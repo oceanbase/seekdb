@@ -146,8 +146,8 @@ impl Execution<'_> {
         scope: Scope,
     ) -> error::Result<()> {
         if !matches!(
-            self.host.setting(variable_types::Key::PlpgsqlCheckAsserts),
-            Some(variable_types::Value::Bool(true))
+            self.host.setting("plpgsql.check_asserts"),
+            Some(sql_spi::Setting::Bool(true))
         ) {
             return Ok(());
         }

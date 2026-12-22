@@ -14,17 +14,16 @@
 
 use super::{Host, Program, SqlState};
 use sql_error::{Diagnostic, Severity};
-use variable_types::{Key, SessionSettings};
 
 pub(super) fn level(
-    setting: impl Fn(Key) -> Option<variable_types::Value>,
+    setting: impl Fn(&str) -> Option<sql_spi::Setting>,
     check: &str,
 ) -> Option<Severity> {
     for (key, severity) in [
-        (Key::PlpgsqlExtraErrors, Severity::Error),
-        (Key::PlpgsqlExtraWarnings, Severity::Warning),
+        ("plpgsql.extra_errors", Severity::Error),
+        ("plpgsql.extra_warnings", Severity::Warning),
     ] {
-        let Some(variable_types::Value::Text(list)) = setting(key) else {
+        let Some(sql_spi::Setting::Text(list)) = setting(key) else {
             continue;
         };
         if list.eq_ignore_ascii_case("all")
@@ -55,12 +54,12 @@ pub(super) fn report(
 impl Program {
     pub(crate) fn check_shadows(
         &self,
-        settings: &SessionSettings,
+        setting: &dyn Fn(&str) -> Option<sql_spi::Setting>,
         notice: &mut dyn FnMut(Diagnostic),
         source: &[u8],
         span: parser::Span,
     ) -> error::Result<()> {
-        let Some(severity) = level(|key| settings.get(key).cloned(), "shadowed_variables") else {
+        let Some(severity) = level(setting, "shadowed_variables") else {
             return Ok(());
         };
         for (name, offset) in &self.namespace.shadows {

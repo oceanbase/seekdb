@@ -636,8 +636,8 @@ impl Execution<'_> {
         self.frame.program.print_strict_params.unwrap_or_else(|| {
             matches!(
                 self.host
-                    .setting(variable_types::Key::PlpgsqlPrintStrictParams),
-                Some(variable_types::Value::Bool(true))
+                    .setting("plpgsql.print_strict_params"),
+                Some(sql_spi::Setting::Bool(true))
             )
         })
     }

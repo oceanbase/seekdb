@@ -10,4 +10,3 @@ parser = { workspace = true }
 sql-error = { workspace = true }
 sql-types = { workspace = true }
 values = { workspace = true }
-variable-types = { workspace = true }

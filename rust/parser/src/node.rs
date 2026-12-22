@@ -15,14 +15,7 @@
 use crate::ast;
 pub(crate) use ast::NodeKind as Kind;
 
-/// The caller owns the policy and the diagnostic for names that may
-/// designate either a SQL column or an external parameter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NameConflict<'a> {
-    PreferParameter,
-    PreferColumn,
-    Error(&'a str),
-}
+pub use sql_types::query::NameConflict;
 
 pub(crate) fn valid_function_name(name: &str) -> bool {
     !["any", "some", "value", "unknown", "hybrid_search"]

@@ -46,12 +46,12 @@ impl Parameters for Locals<'_, '_> {
             use crate::syntax::VariableConflict;
             match self
                 .host
-                .setting(variable_types::Key::PlpgsqlVariableConflict)
+                .setting("plpgsql.variable_conflict")
             {
-                Some(variable_types::Value::Text(s)) if s == "use_variable" => {
+                Some(sql_spi::Setting::Text(s)) if s == "use_variable" => {
                     VariableConflict::UseVariable
                 }
-                Some(variable_types::Value::Text(s)) if s == "use_column" => {
+                Some(sql_spi::Setting::Text(s)) if s == "use_column" => {
                     VariableConflict::UseColumn
                 }
                 _ => VariableConflict::Error,

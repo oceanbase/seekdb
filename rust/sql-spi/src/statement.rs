@@ -22,7 +22,7 @@ pub type SlotRef = (usize, Option<usize>);
 
 /// Name resolution is synchronous. Only referenced values are copied.
 pub trait Parameters {
-    fn conflict(&self) -> parser::NameConflict<'_>;
+    fn conflict(&self) -> sql_types::query::NameConflict<'_>;
     fn lookup(&self, label: Option<&str>, name: &str, field: Option<&str>) -> Option<SlotRef>;
     fn value(&self, slot: SlotRef) -> Result<(SqlType, ScalarValue)>;
     fn name(&self, slot: SlotRef) -> Result<(usize, String)>;
@@ -108,7 +108,7 @@ pub trait Cursors {
         &self,
         name: &str,
         id: u64,
-        motion: parser::CursorMotion,
+        motion: sql_types::query::CursorMotion,
         receive: Option<&mut dyn FnMut(&[Column], Option<Row>, u64) -> Result<()>>,
     ) -> Result<u64>;
     fn close(&self, name: &str, automatic: bool) -> Result<()>;

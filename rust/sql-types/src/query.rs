@@ -95,3 +95,25 @@ pub enum SetOperator {
     Intersect,
     Except,
 }
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Span {
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Clone, Copy)]
+pub enum CursorMotion {
+    Traverse(i64),
+    Relative(i64),
+    Absolute(i64),
+}
+
+/// The caller owns the policy and the diagnostic for names that may
+/// designate either a SQL column or an external parameter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameConflict<'a> {
+    PreferParameter,
+    PreferColumn,
+    Error(&'a str),
+}

@@ -14,12 +14,7 @@
 
 use crate::{Node, NodeKind};
 
-#[derive(Clone, Copy)]
-pub enum CursorMotion {
-    Traverse(i64),
-    Relative(i64),
-    Absolute(i64),
-}
+pub use sql_types::query::CursorMotion;
 
 pub enum CursorCommand<'a> {
     Fetch {

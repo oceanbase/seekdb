@@ -358,7 +358,7 @@ impl Session {
             Some(handler.validate(&super::language::Schema(resolver), sql_spi::Definition {
                 name: name.table, source: body.source, names: &names, args: &args, result: &result,
                 returns_set: body.returns_set, outputs: &outputs, bindings: &bindings,
-            }, body.source_span, &self.settings, &mut |notice| self.notices.borrow_mut().push(notice))?)
+            }, body.source_span, &|name| super::language::setting(&self.settings, name), &mut |notice| self.notices.borrow_mut().push(notice))?)
         } else {
             None
         };

@@ -105,7 +105,7 @@ const CRATES: &[Crate] = &[
         ]),
     member("variable_types")
         .used_by(&["server"])
-        .used_and_exposed_by(&["plpgsql", "sql_spi", "sql", "variables"]),
+        .used_and_exposed_by(&["sql", "variables"]),
 
     member("variables").used_by(&["server", "sql"]),
     member("fulltext")

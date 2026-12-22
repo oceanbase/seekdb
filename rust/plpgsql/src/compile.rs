@@ -16,7 +16,7 @@ mod arrays;
 mod cursor;
 mod declarations;
 mod loops;
-use super::{Oid, Resolver};
+use super::Oid;
 pub(super) use cursor::{Cursor, Open, Source};
 pub(super) use loops::{IntLoop, Jump, Loop, LoopKind, Query};
 use crate::syntax::{BlockAction, BlockExpr, BlockStatement};
@@ -223,7 +223,7 @@ pub(super) enum Action {
 }
 
 struct Compiler<'a, 'b> {
-    resolver: Resolver<'b>,
+    resolver: &'b dyn sql_spi::TypeCatalog,
     source: &'a [u8],
     name: &'a str,
     result: Oid,
@@ -236,7 +236,7 @@ struct Compiler<'a, 'b> {
 
 impl Program {
     pub(crate) fn compile(
-        resolver: Resolver<'_>,
+        resolver: &'_ dyn sql_spi::TypeCatalog,
         source: &[u8],
         name: &str,
         names: &[String],
@@ -260,7 +260,7 @@ impl Program {
     }
 
     pub(crate) fn compile_function(
-        resolver: Resolver<'_>,
+        resolver: &'_ dyn sql_spi::TypeCatalog,
         source: &[u8],
         name: &str,
         names: &[String],

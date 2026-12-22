@@ -84,10 +84,10 @@ pub trait Language: Sync {
     fn context(&self, signature: &str, line: usize, label: &str) -> String;
     fn validate(
         &self,
-        types: &dyn Types,
+        types: &dyn crate::TypeCatalog,
         definition: Definition<'_>,
-        span: parser::Span,
-        settings: &variable_types::SessionSettings,
+        span: sql_types::query::Span,
+        setting: &dyn Fn(&str) -> Option<crate::Setting>,
         notice: &mut dyn FnMut(Diagnostic),
     ) -> Result<Validated>;
     fn validate_trigger(&self, source: &[u8]) -> Result<()>;
