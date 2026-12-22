@@ -15,7 +15,7 @@
 //! Ordered scalar components shared by index writes, probes and scan bounds.
 use super::{Error, KeyOrder};
 use charset::{Padding, TextCollation};
-use sql_types::{Oid, SqlType};
+use sql_types::{postgres::time::Time, Oid, SqlType};
 use values::ScalarValue;
 
 /// Shared by compact clustered keys, index locators and signed tuple components.
@@ -27,12 +27,14 @@ pub fn decode_signed(bytes: &[u8]) -> Result<i64, Error> {
     Ok(i64::from_be_bytes(bytes.try_into().map_err(|_| Error::InvalidRow)?) ^ i64::MIN)
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 enum Encoding {
     #[default]
     Scalar,
     Text(TextCollation, Padding),
     Interval,
+    TimeTz,
+    Enum(SqlType),
     IntegerArray(Oid),
     Numeric,
     Float4,
@@ -41,17 +43,43 @@ enum Encoding {
 
 /// The catalog resolves the declaration and ordering once per component.
 /// A probe can arrive with a narrower type than the indexed column.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub struct KeyFormat {
     pub order: KeyOrder,
     encoding: Encoding,
 }
 
 impl KeyFormat {
+    /// Allow range scans and sort elision only for components with the
+    /// resolved SQL comparator. Other types may still support equality.
+    pub fn supports_order(ty: &SqlType) -> bool {
+        let ty = ty.base_type();
+        ty.is_signed_integer()
+            || ty.is_floating()
+            || ty.is_decimal()
+            || ty.is_named_enum()
+            || ty.is_binary_string()
+            || matches!(
+                ty.builtin(),
+                Some(
+                    Oid::TEXT
+                        | Oid::VARCHAR
+                        | Oid::NAME
+                        | Oid::BPCHAR
+                        | Oid::CHAR
+                        | Oid::TIME
+                        | Oid::TIME_WITH_TIME_ZONE
+                        | Oid::INTERVAL
+                )
+            )
+    }
+
     pub fn new(ty: &SqlType, order: KeyOrder) -> Self {
         let ty = ty.base_type();
         let encoding = match ty.builtin() {
             Some(Oid::INTERVAL) => Encoding::Interval,
+            Some(Oid::TIME_WITH_TIME_ZONE) => Encoding::TimeTz,
+            _ if ty.is_named_enum() => Encoding::Enum(ty.clone()),
             Some(oid) if integer_array(oid) => Encoding::IntegerArray(oid),
             Some(Oid::NUMERIC) => Encoding::Numeric,
             Some(Oid::FLOAT4) => Encoding::Float4,
@@ -69,7 +97,7 @@ impl KeyFormat {
         Self { order, encoding }
     }
 
-    pub(crate) fn needs_image(self) -> bool {
+    pub(crate) fn needs_image(&self) -> bool {
         // These sort keys lose calendar units, padding, scale or the sign of zero.
         // Only ascending tuple columns participate in covering scans.
         self.order == KeyOrder::default()
@@ -83,13 +111,31 @@ impl KeyFormat {
             )
     }
 
-    pub fn append(self, key: &mut Vec<u8>, field: &ScalarValue) -> Result<(), Error> {
+    pub fn append(&self, key: &mut Vec<u8>, field: &ScalarValue) -> Result<(), Error> {
         let start = key.len();
         if field.is_null() {
             key.push(1);
         } else {
             match self.encoding {
                 Encoding::Interval => append_interval(key, field)?,
+                Encoding::Enum(ref ty) => {
+                    let member = field.enum_member().ok_or(Error::InvalidRow)?;
+                    let bytes = ty
+                        .enum_members()
+                        .and_then(|m| m.order_key(member))
+                        .ok_or(Error::InvalidRow)?;
+                    key.push(0);
+                    append_bytes(key, bytes);
+                }
+                Encoding::TimeTz => {
+                    let input = field.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
+                    let text = std::str::from_utf8(input).map_err(|_| Error::InvalidRow)?;
+                    let time = Time::from_storage(text, true).map_err(|_| Error::InvalidRow)?;
+                    let (micros, west) = time.order_key();
+                    key.push(0);
+                    key.extend_from_slice(&crate::key(micros));
+                    key.extend_from_slice(&(west ^ i32::MIN).to_be_bytes());
+                }
                 Encoding::IntegerArray(ty) => append_integer_array(key, field, ty)?,
                 Encoding::Text(collation, padding) => {
                     let bytes = field.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
@@ -127,8 +173,25 @@ pub(crate) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) ->
             value.validate_type(ty).map_err(|_| Error::InvalidRow)?;
         }
         0 if ty.is_named_enum() => {
-            let member = decode_signed(key.split_off(..8).ok_or(Error::InvalidRow)?)?;
-            *value = ScalarValue::named_enum(ty, member.try_into().map_err(|_| Error::InvalidRow)?)
+            let bytes = read_bytes(key)?;
+            let member = ty
+                .enum_members()
+                .and_then(|m| m.by_order_key(&bytes))
+                .ok_or(Error::InvalidRow)?;
+            *value = ScalarValue::named_enum(ty, member).map_err(|_| Error::InvalidRow)?;
+        }
+        0 if ty.builtin() == Some(Oid::TIME_WITH_TIME_ZONE) => {
+            let utc = decode_signed(key.split_off(..8).ok_or(Error::InvalidRow)?)?;
+            let west = i32::from_be_bytes(take(key)?) ^ i32::MIN;
+            let micros = utc
+                .checked_sub(i64::from(west) * 1_000_000)
+                .filter(|m| (0..=86_400_000_000).contains(m))
+                .ok_or(Error::InvalidRow)?;
+            let time = Time {
+                micros,
+                east: Some(west.checked_neg().ok_or(Error::InvalidRow)?),
+            };
+            *value = ScalarValue::from_bytes(ty, time.to_string().as_bytes())
                 .map_err(|_| Error::InvalidRow)?;
         }
         0 if ty.builtin() == Some(Oid::INTERVAL) => {
@@ -150,28 +213,40 @@ pub(crate) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) ->
         }
         0 if ty.is_decimal() => *value = restore_numeric(key)?,
         0 => {
-            let restore = !ty.builtin().is_some_and(integer_array);
-            let mut bytes = Vec::new();
-            loop {
-                let byte = *key.split_off_first().ok_or(Error::InvalidRow)?;
-                if byte == 0 {
-                    match key.split_off_first().ok_or(Error::InvalidRow)? {
-                        0 => break,
-                        255 => {}
-                        _ => return Err(Error::InvalidRow),
-                    }
-                }
-                if restore {
-                    bytes.push(byte);
-                }
-            }
-            if restore {
+            let bytes = read_bytes(key)?;
+            if !ty.builtin().is_some_and(integer_array) {
                 *value = ScalarValue::from_bytes(ty, &bytes).map_err(|_| Error::InvalidRow)?;
             }
         }
         _ => return Err(Error::InvalidRow),
     }
     Ok(())
+}
+
+/// Borrow the common case directly. Escaped NULs alone need unescaping.
+fn read_bytes<'a>(key: &mut &'a [u8]) -> Result<std::borrow::Cow<'a, [u8]>, Error> {
+    let mut result = Vec::new();
+    loop {
+        let len = key
+            .iter()
+            .position(|&byte| byte == 0)
+            .ok_or(Error::InvalidRow)?;
+        let (head, rest) = key.split_at(len);
+        let suffix = rest.get(1).ok_or(Error::InvalidRow)?;
+        *key = &rest[2..];
+        match suffix {
+            0 if result.is_empty() => return Ok(std::borrow::Cow::Borrowed(head)),
+            0 => {
+                result.extend_from_slice(head);
+                return Ok(std::borrow::Cow::Owned(result));
+            }
+            255 => {
+                result.extend_from_slice(head);
+                result.push(0);
+            }
+            _ => return Err(Error::InvalidRow),
+        }
+    }
 }
 
 fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], Error> {
@@ -227,7 +302,7 @@ fn restore_numeric(key: &mut &[u8]) -> Result<ScalarValue, Error> {
 /// The component and its type determine how many additional bytes are
 /// required. Keep ordinary floats and all reversible types payload-free.
 impl KeyFormat {
-    pub(crate) fn compact_image(self) -> bool {
+    pub(crate) fn compact_image(&self) -> bool {
         matches!(
             self.encoding,
             Encoding::Text(_, Padding::TrimTrailingSpaces)
@@ -237,7 +312,11 @@ impl KeyFormat {
         )
     }
 
-    pub(crate) fn save(self, field: &ScalarValue, mut put: impl FnMut(&[u8])) -> Result<(), Error> {
+    pub(crate) fn save(
+        &self,
+        field: &ScalarValue,
+        mut put: impl FnMut(&[u8]),
+    ) -> Result<(), Error> {
         match self.encoding {
             Encoding::Text(collation, Padding::TrimTrailingSpaces) => {
                 let bytes = field.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
@@ -466,6 +545,56 @@ mod tests {
             .append(&mut key, value)
             .unwrap();
         key
+    }
+
+    #[test]
+    fn enum_key_remains_decodable_after_insertion_and_rename() {
+        let ty = |entries: &[(u32, &str, u64)]| {
+            SqlType::ordered_enum(
+                Oid(18000),
+                entries
+                    .iter()
+                    .map(|&(id, name, sequence)| (Oid(id), name.to_owned(), sequence)),
+            )
+            .unwrap()
+        };
+        let old = ty(&[(9, "first", 1), (2, "last", 2)]);
+        let new = ty(&[(9, "first", 1), (11, "middle", 3), (2, "renamed", 2)]);
+        let encode = |ty, id| {
+            let mut bytes = Vec::new();
+            let member = ScalarValue::named_enum(ty, Oid(id)).unwrap();
+            KeyFormat::new(ty, KeyOrder::default())
+                .append(&mut bytes, &member)
+                .unwrap();
+            bytes
+        };
+        assert!(encode(&new, 9) < encode(&new, 11));
+        let before = encode(&old, 2);
+        assert!(encode(&new, 11) < before);
+        assert_eq!(before, encode(&new, 2));
+        let mut value = ScalarValue::NULL;
+        restore(&mut before.as_slice(), &new, &mut value).unwrap();
+        assert_eq!(value.enum_member(), Some(Oid(2)));
+    }
+
+    #[test]
+    fn timetz_compares_unwrapped_utc_then_seconds_west() {
+        let ty = Oid::TIME_WITH_TIME_ZONE;
+        let keys = [
+            "00:30:00+02",
+            "01:00:00+01",
+            "00:00:00+00",
+            "24:00:00-05:30",
+        ]
+        .map(|s| {
+            let value = ScalarValue::binary(s.as_bytes().into());
+            let bytes = encoded(ty, &value);
+            let mut decoded = ScalarValue::NULL;
+            restore(&mut bytes.as_slice(), &ty.sql_type(), &mut decoded).unwrap();
+            assert_eq!(decoded, value);
+            bytes
+        });
+        assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
     #[test]

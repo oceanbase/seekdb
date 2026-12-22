@@ -132,7 +132,7 @@ pub fn scalar_hash(value: &ScalarValue) -> Result<Option<i64>, Error> {
 impl IndexTarget {
     pub fn key_format(&self, position: usize) -> KeyFormat {
         match self.parts.get(position) {
-            Some(KeyPart::Column(_, format) | KeyPart::Expression(_, format)) if !self.encoding.inverted() => *format,
+            Some(KeyPart::Column(_, format) | KeyPart::Expression(_, format)) if !self.encoding.inverted() => format.clone(),
             _ => KeyFormat::default(),
         }
     }
@@ -484,7 +484,7 @@ impl super::LeafStorage {
                 return Err(Error::InvalidRow);
             };
             let col = &self.codec.columns()[*slot];
-            order.push((position(col.id)?, *format));
+            order.push((position(col.id)?, format.clone()));
         }
         if order.is_empty() {
             order.push((position(index.column)?, KeyFormat::default()));
@@ -524,8 +524,8 @@ impl UniqueProbe {
             super::key(value.as_i64().ok().flatten().ok_or(Error::InvalidRow)?).to_vec()
         } else {
             let mut key = Vec::new();
-            for &(slot, format) in &self.order {
-                format.append(&mut key, &values[slot])?;
+            for (slot, format) in &self.order {
+                format.append(&mut key, &values[*slot])?;
             }
             key
         };
@@ -578,7 +578,7 @@ impl IndexTarget {
                         if !format.compact_image() {
                             included.push(u32::try_from(codec.columns()[*slot].id).ok()?);
                         }
-                    } else if !ty.is_signed_integer() && !matches!(ty.builtin(), Some(sql_types::Oid::NAME | sql_types::Oid::TEXT | sql_types::Oid::VARCHAR | sql_types::Oid::BYTEA | sql_types::Oid::UUID)) {
+                    } else if !KeyFormat::supports_order(ty) {
                         return None;
                     }
                     keys.push(*slot);
