@@ -347,6 +347,7 @@ mod tests {
             2..4
         );
         assert!(ids.reserve(NonZeroU64::MIN, |_| Ok(2..6)).is_err());
+        assert!(ids.reserve(NonZeroU64::MIN, |_| Ok(3..6)).is_err());
         assert!(ids
             .reserve(NonZeroU64::new(2).unwrap(), |_| Ok(4..5))
             .is_err());
