@@ -86,6 +86,37 @@ impl SqlType {
     pub fn integer_bits(&self) -> Option<u8> {
         self.integer_width().map(IntegerWidth::bits)
     }
+    /// Domain of the signed carrier used for integers, booleans and object IDs.
+    pub fn accepts_signed(&self, value: i64) -> bool {
+        match self.oid() {
+            Oid::BOOL => matches!(value, 0 | 1),
+            Oid::OID | Oid::REGPROC | Oid::REGPROCEDURE | Oid::REGOPERATOR | Oid::REGTYPE | Oid::REGCLASS | Oid::REGROLE | Oid::REGNAMESPACE | Oid::XID | Oid::CID => u32::try_from(value).is_ok(),
+            Oid::INT2 => i16::try_from(value).is_ok(),
+            Oid::INT4 => i32::try_from(value).is_ok(),
+            Oid::INT8 | Oid::XID8 | Oid::PG_LSN | Oid::TID | Oid::DATE | Oid::TIMESTAMP | Oid::TIMESTAMPTZ | Oid::MONEY => true,
+            _ => false,
+        }
+    }
+
+    /// Validate a byte literal without constructing a runtime scalar.
+    pub fn accepts_bytes(&self, bytes: &[u8]) -> bool {
+        // Catalog "char" accepts any single byte, including 0 and 0xff.
+        if self.oid() == Oid::CHAR {
+            return bytes.len() == 1;
+        }
+        if self.max_bytes().is_some_and(|limit| bytes.len() > limit as usize) {
+            return false;
+        }
+        let Some(collation) = self.text_collation() else {
+            return self.is_binary_string();
+        };
+        let charset = collation.charset();
+        match self.max_chars() {
+            Some(limit) => charset.char_count(bytes).is_ok_and(|count| count <= limit as usize),
+            None => charset.validate(bytes).is_ok(),
+        }
+    }
+
     pub fn integer_bounds(&self) -> Option<(i128, i128)> {
         self.integer_width().map(IntegerWidth::bounds)
     }
