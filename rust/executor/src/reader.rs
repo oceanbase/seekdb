@@ -47,6 +47,17 @@ pub struct NodeStats {
     pub loops: u64,
     pub rows: u64,
     pub sort: Option<SortStats>,
+    pub rows_removed: Option<u64>,
+    pub hash: Option<HashStats>,
+}
+
+/// A direct inner table has no physical Scan node. Its build pass is
+/// observable separately from the join output and any fallback rescans.
+#[derive(Clone, Copy, Default)]
+pub struct HashStats {
+    pub attempts: u64,
+    pub build_rows: u64,
+    pub fallbacks: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -57,19 +68,37 @@ pub struct SortStats {
 }
 
 impl PlanMetrics {
-    pub(crate) fn record_sort<T, I>(&self, node: &crate::plan::PhysicalNode<T, I>, sort: SortStats) {
+    fn update<T, I>(&self, node: &crate::plan::PhysicalNode<T, I>, f: impl FnOnce(&mut NodeStats)) {
         let mut nodes = self.0.lock().unwrap();
-        let stats = nodes.entry(std::ptr::from_ref(node).addr()).or_default();
-        if stats.sort.is_none_or(|previous| previous.bytes <= sort.bytes) {
-            stats.sort = Some(sort);
-        }
+        f(nodes.entry(std::ptr::from_ref(node).addr()).or_default());
+    }
+
+    pub(crate) fn record_hash<T, I>(&self, node: &crate::plan::PhysicalNode<T, I>, rows: u64, fallback: bool) {
+        self.update(node, |stats| {
+            let hash = stats.hash.get_or_insert_default();
+            hash.attempts += 1;
+            hash.build_rows += rows;
+            hash.fallbacks += u64::from(fallback);
+        });
+    }
+
+    pub(crate) fn record_filter<T, I>(&self, node: &crate::plan::PhysicalNode<T, I>, removed: u64) {
+        self.update(node, |stats| *stats.rows_removed.get_or_insert(0) += removed);
+    }
+
+    pub(crate) fn record_sort<T, I>(&self, node: &crate::plan::PhysicalNode<T, I>, sort: SortStats) {
+        self.update(node, |stats| {
+            if stats.sort.is_none_or(|previous| previous.bytes <= sort.bytes) {
+                stats.sort = Some(sort);
+            }
+        });
     }
 
     pub(crate) fn record<T, I>(&self, node: &crate::plan::PhysicalNode<T, I>, rows: u64) {
-        let mut nodes = self.0.lock().unwrap();
-        let stats = nodes.entry(std::ptr::from_ref(node).addr()).or_default();
-        stats.loops += 1;
-        stats.rows += rows;
+        self.update(node, |stats| {
+            stats.loops += 1;
+            stats.rows += rows;
+        });
     }
 
     pub fn get<T, I>(&self, node: &crate::plan::PhysicalNode<T, I>) -> Option<NodeStats> {

@@ -835,7 +835,7 @@ fn instantiate_node<R: StatementReader>(
                 let (storage, probe) = match method {
                     JoinMethod::NestedLoop { probe } => (storage, *probe),
                     JoinMethod::Hash { outer, inner } =>
-                        (storage.with_lookup(reader, outer, *inner, control, memory)?, None),
+                        (storage.with_lookup(reader, outer, *inner, control, memory, node)?, None),
                     JoinMethod::HashPairs { keys, widths, .. } | JoinMethod::HashRightSemi { keys, widths } => {
                         let build_left = matches!(method,JoinMethod::HashPairs{build_left:true,..});
                         // A semi join emits the hashed candidate row only on its first match.
@@ -1301,15 +1301,21 @@ pub(super) fn unary<T, I, E: From<Error> + From<crate::MemoryLimit>>(
             }
             let predicates = scalar::bind_filter_constants(predicates, params, eval)?;
             open(&mut |child| {
+                let mut removed = 0;
                 run(&mut |max| {
                     collect_rows(max, |request| {
                         check()?;
-                        child(request)?
-                            .map(|b| filter(b, &predicates, params, eval))
-                            .transpose()
-                            .map_err(E::from)
+                        let Some(batch) = child(request)? else { return Ok(None) };
+                        let before = batch.len();
+                        let passed = filter(batch, &predicates, params, eval)?;
+                        if control.metrics.is_some() { removed += (before - passed.len()) as u64; }
+                        Ok(Some(passed))
                     })
-                })
+                })?;
+                if let Some(metrics) = control.metrics {
+                    metrics.record_filter(node, removed);
+                }
+                Ok(())
             })
         }
         PhysicalNode::Projection { expressions, .. } => {

@@ -1117,6 +1117,18 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     scans: ScanParameters<'_>,
     observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
 ) -> error::Result<CompiledQuery<C::Table, C::Index>> {
+    plan_with_scans(resolver, analyzed, scans, None, observe)
+}
+
+/// Observe only the bindings actually handed to code generation. Two
+/// references to the same catalog relation may have different aliases.
+pub(crate) fn plan_with_scans<C: ReadCatalog>(
+    resolver: ::catalog::Resolver<'_, '_>,
+    analyzed: AnalyzedSelect<'_, C>,
+    scans: ScanParameters<'_>,
+    scan_observer: Option<&mut dyn FnMut(&ScanTable<C::Table>)>,
+    observe: impl FnOnce(&query::Query<'_>) -> error::Result<()>,
+) -> error::Result<CompiledQuery<C::Table, C::Index>> {
     let AnalyzedSelect {
         query: mut bound,
         write_input,
@@ -1220,7 +1232,7 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     let reject = prune::empty_filter(&bound);
     let requires_transaction = bound.requires_transaction();
     let locks_rows = bound.locks_rows();
-    let mut storage = StorageCatalog { resolver, scans, catalog: &mut catalog, tables, index_scan, joins };
+    let mut storage = StorageCatalog { resolver, scans, scan_observer, catalog: &mut catalog, tables, index_scan, joins };
     let mut init_plans = None;
     if let Some(indices) = retained {
         let [query::RangeTableEntry::Derived { query, .. }] = bound.relations.as_mut_slice() else {
@@ -1271,7 +1283,8 @@ pub(crate) fn plan_observing_rewrite<C: ReadCatalog>(
     Ok(plan)
 }
 
-struct StorageCatalog<'a, C: ReadCatalog> {
+struct StorageCatalog<'a, 'b, C: ReadCatalog> {
+    scan_observer: Option<&'b mut dyn FnMut(&ScanTable<C::Table>)>,
     scans: ScanParameters<'a>,
     resolver: ::catalog::Resolver<'a, 'a>,
     index_scan: bool,
@@ -1280,7 +1293,7 @@ struct StorageCatalog<'a, C: ReadCatalog> {
     tables: Vec<ReadTable<C::Metadata>>,
 }
 
-impl<C: ReadCatalog> StorageCatalog<'_, C> {
+impl<C: ReadCatalog> StorageCatalog<'_, '_, C> {
     fn take_handle(&mut self, source: &RelationRef<'_>) -> error::Result<ReadTable<C::Metadata>> {
         let index = self.tables.iter().position(|t| t.columns.id == source.id && t.columns.version == source.version)
             .ok_or_else(sql_error::unsupported)?;
@@ -1288,7 +1301,7 @@ impl<C: ReadCatalog> StorageCatalog<'_, C> {
     }
 }
 
-impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
+impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, '_, C> {
     type Table = C::Table;
     type Index = C::Index;
     type Error = error::Error;
@@ -1645,7 +1658,7 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
     fn take_table(&mut self, source: &RelationRef<'_>, filters: &[query::Predicate]) -> error::Result<ScanTable<C::Table>> {
         let table = self.take_handle(source)?;
         let handle = self.catalog.prepare_scan(table.handle, source.only, filters, table.virtuals, self.scans)?;
-        Ok(ScanTable {
+        let scan = ScanTable {
             handle, slots: table.slots, ordinary: table.ordinary_columns,
             columns: table.columns.columns,
             fulltext: table.fulltext_columns,
@@ -1653,7 +1666,9 @@ impl<C: ReadCatalog> PlanCatalog for StorageCatalog<'_, C> {
                 schema: table.columns.schema, table: table.name, primary_key: table.primary_key,
                 alias: source.alias.as_deref().unwrap_or(&source.name).to_vec(),
             },
-        })
+        };
+        if let Some(observe) = &mut self.scan_observer { observe(&scan); }
+        Ok(scan)
     }
 
     fn require_base(&mut self, table: &C::Table) -> error::Result<()> {

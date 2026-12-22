@@ -403,9 +403,17 @@ impl<'m, S> Prepared<'m, S> {
         inner: scalar::InputSlot,
         control: ExecContext<'_>,
         memory: &'m MemoryBudget,
+        owner: &PhysicalNode<R::Table, R::Index>,
     ) -> Result<Self, R::Error> {
         if !matches!(self, Self::Table(_) | Self::Rows { .. }) {
             return Ok(self);
+        };
+        let mut scanned = 0;
+        let finish = |storage, rows, fallback| {
+            if let Some(metrics) = control.metrics {
+                metrics.record_hash(owner, rows, fallback);
+            }
+            Ok(storage)
         };
         let mut entries = Vec::new();
         let mut layout = None;
@@ -415,6 +423,7 @@ impl<'m, S> Prepared<'m, S> {
         let mut rows = self.scan(reader, ScanBounds::Full, None)?;
         while let Some(row) = rows.advance()? {
             control.check()?;
+            if control.metrics.is_some() { scanned += 1; }
             let key = match row.value(inner.0,&sql_types::Oid::INT8.sql_type()).and_then(|v|v.as_i64()).map_err(scalar::Error::from)? {
                 Some(n) => n,
                 None => continue,
@@ -437,25 +446,25 @@ impl<'m, S> Prepared<'m, S> {
         }
         drop(rows);
         if !complete {
-            return Ok(self);
+            return finish(self, scanned, true);
         }
         entries.sort_unstable_by_key(|(key, order, _)| (*key, *order));
         let distinct = entries.chunk_by(|a, b| a.0 == b.0).count();
         let mut buckets = std::collections::HashMap::new();
         if reservation.grow(distinct.saturating_mul(64)).is_err() || buckets.try_reserve(distinct).is_err() {
-            return Ok(self);
+            return finish(self, scanned, true);
         }
         let mut start = 0;
         for group in entries.chunk_by(|a, b| a.0 == b.0) {
             buckets.insert(group[0].0, start..start + group.len());
             start += group.len();
         }
-        Ok(Self::Lookup {
+        finish(Self::Lookup {
             buckets, outer, field: None,
             layout: layout.unwrap_or_else(|| RowLayout::new(Vec::new())),
             entries,
             _memory: reservation,
-        })
+        }, scanned, false)
     }
 
     /// Only used for equality ANY in a WHERE clause. A NULL inner
