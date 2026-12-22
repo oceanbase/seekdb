@@ -1,0 +1,11 @@
+--disable_query_log
+CREATE TABLE typed_builtin(a bit(8), b varbit, c time, d timetz, e interval, f jsonb, g tid, h pg_lsn,
+    PRIMARY KEY (a,b,c,d,e,f,g,h));
+INSERT INTO typed_builtin VALUES (B'10000001',B'110','05:00','06:00+01','1 day','{"q":2}','(42,2)','1/1');
+--error 23505
+INSERT INTO typed_builtin VALUES (B'10000001',B'110','05:00','06:00+01','1 day','{"q":2.00}','(42,2)','1/1');
+--kill
+--start
+SELECT indclass,indnkeyatts FROM pg_index WHERE indrelid='typed_builtin'::regclass;
+SELECT * FROM typed_builtin;
+DROP TABLE typed_builtin;
