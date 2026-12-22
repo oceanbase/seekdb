@@ -79,8 +79,8 @@ pub(crate) trait BindPredicate: Sized {
     ) -> Option<Self>;
     fn null_test(
         operand: Expr, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>,
-        sql_auto_is_null: bool,
-    ) -> Self;
+        sql_auto_is_null: bool, catalog: &impl crate::BindingCatalog,
+    ) -> error::Result<Self>;
 }
 
 impl BindPredicate for Predicate {
@@ -117,8 +117,8 @@ impl BindPredicate for Predicate {
 
     fn null_test(
         operand: Expr, negated: bool, location: ColumnScope, scope: &Namespace<'_, '_>,
-        sql_auto_is_null: bool,
-    ) -> Self {
+        sql_auto_is_null: bool, catalog: &impl crate::BindingCatalog,
+    ) -> error::Result<Self> {
         let column = match &operand {
             Expr::Column(ColumnRef::Column(reference)) if location == ColumnScope::Where && !negated => {
                 let table = &scope.tables[reference.relation.0];
@@ -130,10 +130,23 @@ impl BindPredicate for Predicate {
             _ => None,
         };
         if column.is_some_and(|column| column.auto_increment) {
-            Self::AutoIncrementNullTest { operand, match_last_insert_id: sql_auto_is_null }
-        } else {
-            Self::NullTest { operand, negated }
+            return Ok(Self::AutoIncrementNullTest { operand, match_last_insert_id: sql_auto_is_null });
         }
+        // Stored predicates can run without a session or catalog at evaluation time.
+        let row_width = match &operand {
+            Expr::Call {
+                function: query::Function::Record | query::Function::RecordLiteral | query::Function::WholeRow(_),
+                operands, ..
+            } => Some(operands.len()),
+            _ => match operand.sql_type() {
+                Some(ty) if ty.base_type().is_composite() => {
+                    let types = catalog.builtins().ok_or_else(sql_error::unsupported)?;
+                    Some(types.composite_fields(ty.base_type().oid())?.len())
+                }
+                _ => None,
+            },
+        };
+        Ok(Self::NullTest { operand, negated, row_width })
     }
 
 }
@@ -271,7 +284,7 @@ impl<'sql> PredicateInput<'sql> {
         }
         let predicate = match self {
             Self::NullTest(value, negated) => {
-                Predicate::null_test(bind!(value), *negated, location, scope, context.sql_auto_is_null)
+                Predicate::null_test(bind!(value), *negated, location, scope, context.sql_auto_is_null, parameters)?
             }
             Self::BooleanTest(value, expected, negated) => {
                 let left = bind!(value);

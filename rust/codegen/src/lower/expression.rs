@@ -589,9 +589,11 @@ impl<'a> Lowering<'a> {
                     input, members, all: *negated,
                 }
             }
-            Predicate::NullTest { operand, negated } => {
+            Predicate::NullTest { operand, negated, row_width } => {
                 let input = self.expression(operand)?;
-                if *negated {
+                if let Some(width) = row_width {
+                    PhysicalExprKind::RowNullTest { input, width: *width, negated: *negated }
+                } else if *negated {
                     PhysicalExprKind::IsNotNull(input)
                 } else {
                     PhysicalExprKind::IsNull(input)
