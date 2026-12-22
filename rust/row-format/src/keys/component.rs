@@ -14,6 +14,7 @@
 
 //! Ordered scalar components shared by index writes, probes and scan bounds.
 mod array;
+mod jsonb;
 use super::{Error, KeyOrder};
 use charset::{Padding, TextCollation};
 use sql_types::{
@@ -39,6 +40,7 @@ enum Encoding {
     Interval,
     TimeTz,
     TsVector,
+    Jsonb,
     Enum(SqlType),
     Array(Oid),
     Numeric,
@@ -75,6 +77,7 @@ impl KeyFormat {
                         | Oid::CHAR
                         | Oid::TIME
                         | Oid::TIME_WITH_TIME_ZONE
+                        | Oid::JSONB
                         | Oid::TSVECTOR
                         | Oid::INTERVAL
                 )
@@ -85,6 +88,7 @@ impl KeyFormat {
         let ty = ty.base_type();
         let encoding = match ty.builtin() {
             Some(Oid::INTERVAL) => Encoding::Interval,
+            Some(Oid::JSONB) => Encoding::Jsonb,
             Some(Oid::TSVECTOR) => Encoding::TsVector,
             Some(Oid::TIME_WITH_TIME_ZONE) => Encoding::TimeTz,
             _ if ty.is_named_enum() => Encoding::Enum(ty.clone()),
@@ -128,6 +132,7 @@ impl KeyFormat {
                     key.push(0);
                     append_bytes(key, bytes);
                 }
+                Encoding::Jsonb => jsonb::append(key, field)?,
                 Encoding::TsVector => {
                     let input = field.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
                     let text = std::str::from_utf8(input).map_err(|_| Error::InvalidRow)?;
@@ -187,6 +192,7 @@ pub(crate) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) ->
                 .ok_or(Error::InvalidRow)?;
             *value = ScalarValue::named_enum(ty, member).map_err(|_| Error::InvalidRow)?;
         }
+        0 if ty.builtin() == Some(Oid::JSONB) => *value = jsonb::restore(key, ty)?,
         0 if ty.builtin() == Some(Oid::TSVECTOR) => {
             let vector = TsVector::read_key(key).ok_or(Error::InvalidRow)?;
             *value = ScalarValue::from_bytes(ty, vector.to_string().as_bytes())
@@ -311,6 +317,7 @@ impl KeyFormat {
         matches!(
             self.encoding,
             Encoding::Text(_, Padding::TrimTrailingSpaces)
+                | Encoding::Jsonb
                 | Encoding::Array(Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY)
                 | Encoding::Numeric
                 | Encoding::Float4
@@ -335,6 +342,7 @@ impl KeyFormat {
                 let n = field.as_decimal().ok().flatten().ok_or(Error::InvalidRow)?;
                 put(&n.scale().to_le_bytes());
             }
+            Encoding::Jsonb => jsonb::save(field, put)?,
             Encoding::Array(ty @ (Oid::FLOAT4_ARRAY | Oid::FLOAT8_ARRAY)) => {
                 array::save_zero_signs(field, ty, put)?;
             }
@@ -374,6 +382,8 @@ pub(crate) fn complete(
                 .map_err(|_| Error::InvalidRow)?;
             *field = ScalarValue::decimal(number).map_err(|_| Error::InvalidRow)?;
         }
+    } else if ty.builtin() == Some(Oid::JSONB) {
+        jsonb::complete(field, ty, image)?;
     } else if ty.is_char() {
         let spaces = u32::from_le_bytes(take(image)?) as usize;
         if spaces != 0 {
@@ -572,6 +582,51 @@ mod tests {
         let mut value = ScalarValue::NULL;
         restore(&mut before.as_slice(), &new, &mut value).unwrap();
         assert_eq!(value.enum_member(), Some(Oid(2)));
+    }
+
+    #[test]
+    fn jsonb_keys_match_sql_order_and_preserve_nested_numeric_scale() {
+        let inputs = [
+            "[]",
+            "null",
+            "false",
+            "true",
+            "-2.200",
+            "-10",
+            "2",
+            "2.000",
+            "10",
+            "0.000",
+            r#""s""#,
+            "[1,2]",
+            "[2]",
+            "[[]]",
+            r#"{"k": -1.20}"#,
+            r#"{"k": -1.2}"#,
+            r#"{"k1.5": [null, 2.00, true, -3.5, 0.100], "k2": "100.0\"q"}"#,
+        ]
+        .map(|s| json::postgres::normalize(s).unwrap());
+        let ty = Oid::JSONB.sql_type();
+        let format = KeyFormat::new(&ty, KeyOrder::default());
+        for a in &inputs {
+            let field = ScalarValue::binary(a.as_bytes().into());
+            let key = encoded(Oid::JSONB, &field);
+            let mut image = Vec::new();
+            format
+                .save(&field, |bytes| image.extend_from_slice(bytes))
+                .unwrap();
+            let mut decoded = ScalarValue::NULL;
+            restore(&mut key.as_slice(), &ty, &mut decoded).unwrap();
+            complete(&ty, &mut decoded, &mut image.as_slice()).unwrap();
+            assert_eq!(decoded, field);
+            for b in &inputs {
+                let other = ScalarValue::binary(b.as_bytes().into());
+                assert_eq!(
+                    key.cmp(&encoded(Oid::JSONB, &other)),
+                    json::postgres::compare(a, b).unwrap()
+                );
+            }
+        }
     }
 
     #[test]
