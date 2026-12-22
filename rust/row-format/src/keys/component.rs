@@ -69,7 +69,7 @@ impl KeyFormat {
         Self { order, encoding }
     }
 
-    pub(super) fn needs_image(self) -> bool {
+    pub(crate) fn needs_image(self) -> bool {
         // These sort keys lose calendar units, padding, scale or the sign of zero.
         // Only ascending tuple columns participate in covering scans.
         self.order == KeyOrder::default()
@@ -116,7 +116,7 @@ impl KeyFormat {
 
 /// Consume one ascending component. Lossy values were already decoded from
 /// the column projection and must survive even when a later key is requested.
-pub(super) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) -> Result<(), Error> {
+pub(crate) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) -> Result<(), Error> {
     let ty = ty.base_type();
     match key.split_off_first().ok_or(Error::InvalidRow)? {
         1 => *value = ScalarValue::NULL,
@@ -124,6 +124,11 @@ pub(super) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) ->
             *value =
                 ScalarValue::bigint(decode_signed(key.split_off(..8).ok_or(Error::InvalidRow)?)?);
             value.validate_type(ty).map_err(|_| Error::InvalidRow)?;
+        }
+        0 if ty.is_named_enum() => {
+            let member = decode_signed(key.split_off(..8).ok_or(Error::InvalidRow)?)?;
+            *value = ScalarValue::named_enum(ty, member.try_into().map_err(|_| Error::InvalidRow)?)
+                .map_err(|_| Error::InvalidRow)?;
         }
         0 if ty.is_floating() || ty.builtin() == Some(Oid::INTERVAL) => {
             let len = if ty.is_floating() { 8 } else { 16 };
@@ -146,6 +151,7 @@ pub(super) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) ->
             _ => return Err(Error::InvalidRow),
         },
         0 => {
+            let restore = !ty.is_char() && !ty.builtin().is_some_and(integer_array);
             let mut bytes = Vec::new();
             loop {
                 let byte = *key.split_off_first().ok_or(Error::InvalidRow)?;
@@ -156,11 +162,11 @@ pub(super) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) ->
                         _ => return Err(Error::InvalidRow),
                     }
                 }
-                if !ty.is_char() {
+                if restore {
                     bytes.push(byte);
                 }
             }
-            if !ty.is_char() {
+            if restore {
                 *value = ScalarValue::from_bytes(ty, &bytes).map_err(|_| Error::InvalidRow)?;
             }
         }

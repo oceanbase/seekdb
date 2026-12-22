@@ -15,6 +15,7 @@
 //! Physical row and index layouts shared by relation descriptors and row operations.
 
 use storage_row::TabletId;
+pub use storage_row::RowKey;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum IndexEncoding {

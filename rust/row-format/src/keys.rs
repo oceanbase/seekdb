@@ -21,6 +21,7 @@ mod component;
 mod record;
 pub use component::{append, decode_signed, integer_array, key, KeyFormat};
 use component::{append_bytes, decimal_key};
+pub(crate) use component::restore;
 pub use record::RecordKey;
 
 /// Ordering of one B-tree key, independent of the row locator and payload.
