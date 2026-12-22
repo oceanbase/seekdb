@@ -157,7 +157,9 @@ pub(super) fn global(access: &Access<'_>, ranges: &[Range], node: &Node) -> Opti
     else {
         return None;
     };
-    if !matches!(outer.as_ref(), Node::Append { .. }) && !matches!(inner.root, Node::Append { .. })
+    if !matches!(outer.as_ref(), Node::Append { .. })
+        && !matches!(inner.root, Node::Append { .. })
+        && !matches!(join,Node::Join{method:JoinMethod::HashPairs{keys,..},..} if keys.len()>1)
     {
         return None;
     }

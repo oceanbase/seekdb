@@ -16,14 +16,18 @@
 //! must be local to a single pair, including values routed to DEFAULT.
 use super::*;
 
-struct Partners {
+struct Partners<'a> {
+    active: [&'a [Tree]; 2],
     order: Vec<[usize; 2]>,
     left: Vec<Option<usize>>,
     right: Vec<Option<usize>>,
 }
 
-impl Partners {
+impl Partners<'_> {
     fn link(&mut self, i: usize, j: usize) -> bool {
+        if self.active[0][i].leaves.is_empty() || self.active[1][j].leaves.is_empty() {
+            return true;
+        }
         if self.left[i].is_none() {
             self.order.push([i, j]);
         }
@@ -187,9 +191,11 @@ pub(super) fn pairs(
     a: &PartitionMap,
     b: &PartitionMap,
     bounds: query::PartitionJoinBounds,
+    active: [&[Tree]; 2],
 ) -> Result<Option<Vec<[usize; 2]>>> {
     let query::PartitionJoinBounds { preserve, interval } = bounds;
     let mut pairs = Partners {
+        active,
         order: vec![],
         left: vec![None; a.items.len()],
         right: vec![None; b.items.len()],
@@ -211,8 +217,18 @@ pub(super) fn pairs(
         }
     }
     if !unique
-        || preserve[0] && pairs.left.contains(&None)
-        || preserve[1] && pairs.right.contains(&None)
+        || preserve[0]
+            && pairs
+                .left
+                .iter()
+                .zip(active[0])
+                .any(|(p, t)| p.is_none() && !t.leaves.is_empty())
+        || preserve[1]
+            && pairs
+                .right
+                .iter()
+                .zip(active[1])
+                .any(|(p, t)| p.is_none() && !t.leaves.is_empty())
     {
         return Ok(None);
     }

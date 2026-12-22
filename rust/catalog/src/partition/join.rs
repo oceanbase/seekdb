@@ -30,6 +30,7 @@ impl Tree {
         class: &Class,
         leaves: &BTreeMap<Oid, usize>,
         filters: &[(&query::Expr, Datum)],
+        choices: &[(&query::Expr, Vec<Datum>)],
         depth: usize,
     ) -> Result<Option<Self>> {
         if depth > 64 {
@@ -47,17 +48,37 @@ impl Tree {
             map.use_root_layout(table.codec(), &schema)?;
         }
         let selected = map.scan_range(table.codec(), filters)?;
+        let mut active = vec![true; children.len()];
+        if let ([source], [KeyOrder::Native]) = (map.sources.as_slice(), map.orders.as_slice()) {
+            for (expr, values) in choices {
+                if !source.matches(expr, table.codec())
+                    || expr.sql_type().is_none_or(|ty| ty.oid() != map.types[0])
+                {
+                    continue;
+                }
+                let mut possible = vec![false; children.len()];
+                for value in values {
+                    if let Some(i) = map.route_index(std::slice::from_ref(value))? {
+                        possible[i] = true;
+                    }
+                }
+                for (keep, hit) in active.iter_mut().zip(possible) {
+                    *keep &= hit;
+                }
+            }
+        }
         let mut nodes = Vec::with_capacity(children.len());
         let mut slots = vec![];
         for (i, child) in children.iter().enumerate() {
-            if !selected.contains(&i) {
+            if !selected.contains(&i) || !active[i] {
                 nodes.push(Self {
                     leaves: vec![],
                     branch: None,
                 });
                 continue;
             }
-            let Some(node) = Self::load(reader, table, child, leaves, filters, depth + 1)? else {
+            let Some(node) = Self::load(reader, table, child, leaves, filters, choices, depth + 1)?
+            else {
                 return Ok(None);
             };
             slots.extend_from_slice(&node.leaves);
@@ -101,7 +122,7 @@ impl Tree {
         {
             (0..l.len()).map(|i| [i, i]).collect()
         } else if let Some(bounds) = bounds {
-            let Some(pairs) = overlap::pairs(a, b, bounds)? else {
+            let Some(pairs) = overlap::pairs(a, b, bounds, [l, r])? else {
                 // A leaf with two partners cannot be repeated without
                 // duplicating unmatched rows. Keep this subtree intact.
                 if self.leaves.is_empty() || other.leaves.is_empty() {
@@ -148,6 +169,7 @@ impl Reader<'_> {
             &self.require::<Class>(table.oid())?,
             &slots,
             filters,
+            &[],
             0,
         )?
         .map(|t| t.leaves))
@@ -158,6 +180,7 @@ impl Reader<'_> {
         tables: [&Relation; 2],
         keys: &[[usize; 2]],
         filters: [&[(&query::Expr, Datum)]; 2],
+        choices: [&[(&query::Expr, Vec<Datum>)]; 2],
         bounds: Option<query::PartitionJoinBounds>,
     ) -> Result<Vec<[Vec<usize>; 2]>> {
         let tree = |i: usize| -> Result<_> {
@@ -174,6 +197,7 @@ impl Reader<'_> {
                 &self.require::<Class>(t.oid())?,
                 &slots,
                 filters[i],
+                choices[i],
                 0,
             )
         };

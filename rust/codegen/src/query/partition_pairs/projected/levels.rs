@@ -132,7 +132,26 @@ impl Request {
                     post.push(p.clone());
                     continue;
                 }
-                if let Some(side) = product::local_filter(p) {
+                let side = product::local_filter(p).or_else(|| match p {
+                    Predicate::Membership {
+                        subject,
+                        values,
+                        negated: false,
+                        ..
+                    } if values
+                        .iter()
+                        .all(|e| !e.depends_on_row() && e.is_immutable())
+                        && p.is_immutable() =>
+                    {
+                        Some(field(subject)?.relation.0)
+                    }
+                    Predicate::NullTest {
+                        operand: Expr::Column(ColumnRef::Column(v)),
+                        negated: false,
+                    } => Some(v.relation.0),
+                    _ => None,
+                });
+                if let Some(side) = side {
                     if *kind != JoinKind::Inner
                         && !matches!(
                             (kind, side, above),
@@ -179,6 +198,10 @@ impl Request {
             }
         }
         keys.first()?;
+        for tests in &mut local {
+            // Evaluate simple restrictions before searching a list.
+            tests.sort_by_key(|p| matches!(p, Predicate::Membership { .. }));
+        }
         Some(Self {
             projected,
             routes,

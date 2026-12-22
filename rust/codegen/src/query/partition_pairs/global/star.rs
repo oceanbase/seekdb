@@ -22,6 +22,8 @@ pub(in super::super::super) struct Path {
     layouts: [Vec<ColumnDesc>; 2],
     filters: Vec<Predicate>,
     inner: bool,
+    full: bool,
+    post: Vec<Predicate>,
     tests: [Vec<Predicate>; 2],
 }
 
@@ -62,15 +64,18 @@ impl Path {
         else {
             return None;
         };
-        if !matches!(kind, JoinKind::Left | JoinKind::Inner)
+        if !matches!(kind, JoinKind::Left | JoinKind::Inner | JoinKind::Full)
             || plain_scan(a) != Some(0)
             || plain_scan(b) != Some(1)
             || !on_probes.is_empty()
             || spec.filter.is_empty()
-            || !spec
-                .filter
-                .iter()
-                .all(|p| product::local_filter(p) == Some(0))
+            || !spec.filter.iter().all(|p| {
+                if kind == JoinKind::Full {
+                    p.is_immutable()
+                } else {
+                    product::local_filter(p) == Some(0)
+                }
+            })
         {
             return None;
         }
@@ -85,7 +90,17 @@ impl Path {
         Some(Self {
             edges,
             layouts: [columns(catalog, b)?, columns(catalog, right)?],
-            filters: spec.filter.clone(),
+            filters: if kind == JoinKind::Full {
+                vec![]
+            } else {
+                spec.filter.clone()
+            },
+            full: kind == JoinKind::Full,
+            post: if kind == JoinKind::Full {
+                spec.filter.clone()
+            } else {
+                vec![]
+            },
             inner: kind == JoinKind::Inner,
             tests: [first.clone(), conditions.to_vec()],
         })
@@ -108,7 +123,7 @@ impl Path {
         for side in 0..2 {
             let routes = &self.edges[side];
             let bounds = query::PartitionJoinBounds {
-                preserve: [!self.inner, false],
+                preserve: [!self.inner, self.full && side == 1],
                 interval: None,
             };
             let pair = [tables[0], tables[1 + side]];
@@ -168,6 +183,12 @@ impl Path {
             .iter()
             .map(|p| lower.predicate(p))
             .collect::<Result<Vec<_>, _>>()?;
+        let mut lower = Lowering::join(vec![a, b, c]);
+        let post = self
+            .post
+            .iter()
+            .map(|p| lower.predicate(p))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut children = vec![];
         for (id, driver, n, third) in last {
             let Some(second) = middle.remove(&id) else {
@@ -198,7 +219,7 @@ impl Path {
                     executor::plan::PrimaryKeySelection::Full,
                 ));
                 let mut lateral = false;
-                if catalog.join_methods().nested_loop && rows.round() <= 2. {
+                if !self.full && catalog.join_methods().nested_loop && rows.round() <= 2. {
                     if count <= 1. && !self.inner {
                         predicates = self.tests[side]
                             .iter()
@@ -239,7 +260,7 @@ impl Path {
                                 null_width: layout.len(),
                             }
                         },
-                        left_nulls: None,
+                        left_nulls: (self.full && side == 1).then_some(width),
                         predicates,
                         lateral,
                         parent_width: 0,
@@ -261,6 +282,12 @@ impl Path {
                         items,
                         memo_slots: 0,
                     },
+                };
+            }
+            if !post.is_empty() {
+                plan = Node::Filter {
+                    input: Box::new(plan),
+                    predicates: post.clone(),
                 };
             }
             children.push(plan);

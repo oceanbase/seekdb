@@ -41,6 +41,24 @@ pub(in crate::session::explain) struct Labels {
 }
 
 fn restriction(access: &Access<'_>, scan: &Node, expr: &scalar::PhysicalExpr) -> Option<String> {
+    if let Kind::IsNull(input) = expr.kind() {
+        let name = ordered::input_name(access, scan, input.input_slot()?.0)?;
+        return Some(format!("({name} IS NULL)"));
+    }
+    if let Kind::In { input, members, all: false, .. } = expr.kind() {
+        if input.result_type().oid() != sql_types::Oid::TEXT { return None; }
+        let input = match input.kind() {
+            Kind::Convert { input } if input.result_type().oid() == sql_types::Oid::TEXT => input,
+            _ => input,
+        };
+        let name = ordered::input_name(access, scan, input.input_slot()?.0)?;
+        let values = members.iter().map(|item| {
+            let Kind::Constant(v) = item.kind() else { return None };
+            Some(std::str::from_utf8(v.as_bytes().ok()??).ok()?.to_owned())
+        }).collect::<Option<Vec<_>>>()?;
+        let array = sql_types::postgres::encode_text_array(values).replace('\'', "''");
+        return Some(format!("({name} = ANY ('{array}'::text[]))"));
+    }
     let Kind::Call {
         function,
         arguments,

@@ -54,7 +54,7 @@ fn edge(
     else {
         return None;
     };
-    if c.left_nulls.is_some() || !c.on_probes.is_empty() {
+    if !c.on_probes.is_empty() {
         return None;
     }
     let preserve = match c.output {
@@ -89,7 +89,9 @@ fn edge(
             } else {
                 (left, right)
             };
-            let title = if !preserve {
+            let title = if preserve && c.left_nulls == Some(width) {
+                "Hash Full Join"
+            } else if !preserve {
                 "Hash Join"
             } else if *build_left {
                 "Hash Right Join"
@@ -171,6 +173,11 @@ pub(super) fn render(
     let mut positions = vec![];
     let mut inputs = vec![];
     for node in children {
+        let (node, post) = if let Node::Filter { input, predicates } = node {
+            (input.as_ref(), predicates.as_slice())
+        } else {
+            (node, &[][..])
+        };
         let (join, items) = if let Some((n, items)) = singleton::items(node) {
             (n, Some(items))
         } else {
@@ -192,7 +199,7 @@ pub(super) fn render(
         else {
             return None;
         };
-        if !matches!(driver.as_ref(), Node::Filter { .. }) {
+        if post.is_empty() && !matches!(driver.as_ref(), Node::Filter { .. }) {
             return None;
         }
         let (i, x) = slot(access, driver)?;
@@ -209,7 +216,7 @@ pub(super) fn render(
             }
         }
         positions.push([i, j, k]);
-        inputs.push((join, outer, driver, x, y, items.is_some()));
+        inputs.push((join, outer, driver, x, y, items.is_some(), post));
     }
     for s in 0..3 {
         let mut order = (0..children.len()).collect::<Vec<_>>();
@@ -221,11 +228,26 @@ pub(super) fn render(
     inputs
         .into_iter()
         .zip(positions)
-        .map(|((join, outer, driver, x, y, swap), [i, j, k])| {
+        .map(|((join, outer, driver, x, y, swap, post), [i, j, k])| {
             let (middle, last) = if swap { (c, b) } else { (b, c) };
             let base = leaf(access, a, i, driver, 0)?.0;
             let prefix = edge(access, outer, base, driver, a, i, middle, j, x)?;
-            edge(access, join, prefix, driver, a, i, last, k, x + y)
+            let mut lines = edge(access, join, prefix, driver, a, i, last, k, x + y)?;
+            if !post.is_empty() {
+                let term = |s| {
+                    if s < x {
+                        Some(leaf(access, a, i, driver, s)?.1)
+                    } else {
+                        None
+                    }
+                };
+                let tests = post
+                    .iter()
+                    .map(|p| predicate(p, &term))
+                    .collect::<Option<Vec<_>>>()?;
+                lines.insert(2, format!("  Filter: {}", conjunction(&tests)));
+            }
+            Some(lines)
         })
         .collect()
 }

@@ -1091,8 +1091,9 @@ impl ReadCatalog for &Access<'_> {
         let Some(keys) = keys.iter().map(|[a,b]| Some([slot(0,*a)?,slot(1,*b)?]))
             .collect::<Option<Vec<_>>>() else { return Ok(vec![]) };
         let terms = filters.map(|tests| partition_equalities(tests, &[]));
+        let choices = filters.map(partition_choices);
         let groups = self.resolver()?.join_subtrees(inputs.each_ref(), &keys,
-            terms.each_ref().map(Vec::as_slice), bounds)?;
+            terms.each_ref().map(Vec::as_slice), choices.each_ref().map(Vec::as_slice), bounds)?;
         if groups.is_empty() { return Ok(vec![]) }
         let scans = [self.leaf_scans(tables[0])?,self.leaf_scans(tables[1])?];
         Ok(groups.into_iter().map(|pair| std::array::from_fn(|i|
@@ -1411,6 +1412,33 @@ pub(crate) fn heap_locator(table: &Relation) -> Option<catalog_types::Column> {
     if column.visibility != catalog_types::ColumnVisibility::Hidden { return None; }
     column.name = HEAP_LOCATOR.as_bytes().to_vec();
     Some(column)
+}
+
+fn partition_choices(filters: &[query::Predicate]) -> Vec<(&query::Expr, Vec<catalog::partition::Datum>)> {
+    use catalog::partition::Datum;
+    filters.iter().filter_map(|test| match test {
+        query::Predicate::NullTest { operand, negated: false } => Some((operand, vec![Datum::Null])),
+        query::Predicate::Membership { subject, values, operator, negated: false, .. }
+            if codegen::key_comparison(*operator) == Some(sql_types::postgres::Comparison::Eq)
+                && test.is_immutable() => {
+            let ty = subject.sql_type()?;
+            let subject = match subject {
+                query::Expr::Call { function: query::Function::Cast, operands, .. }
+                    if ty.oid() == Oid::TEXT && operands.len() == 1
+                        && operands[0].sql_type()?.oid() == Oid::TEXT
+                        && operands[0].sql_type()?.text_collation() == ty.text_collation() => &operands[0],
+                other => other,
+            };
+            let values = values.iter().map(|v| {
+                let input = v.sql_type()?;
+                let text = ty.oid() == Oid::TEXT && matches!(input.oid(), Oid::VARCHAR | Oid::TEXT);
+                if v.depends_on_row() || input != ty && !text { return None; }
+                Datum::from_value(&crate::select::constant_value(v)?).ok()
+            }).collect::<Option<Vec<_>>>()?;
+            Some((subject, values))
+        }
+        _ => None,
+    }).collect()
 }
 
 fn partition_equalities<'a>(
