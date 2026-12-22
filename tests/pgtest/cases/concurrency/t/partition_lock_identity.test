@@ -1,0 +1,44 @@
+--disable_query_log
+CREATE TABLE lock_parent(part int, payload int, code text, PRIMARY KEY(code,part)) PARTITION BY LIST(part);
+CREATE TABLE lock_p1 PARTITION OF lock_parent FOR VALUES IN (1);
+CREATE TABLE lock_p2 PARTITION OF lock_parent FOR VALUES IN (2);
+INSERT INTO lock_parent VALUES(1,20,'A'),(2,10,'A'),(1,30,'B');
+--connect peer
+SET lock_timeout='500ms';
+--switch default
+BEGIN;
+SELECT payload FROM lock_parent ORDER BY payload LIMIT 1 FOR UPDATE;
+--switch peer
+--error 55P03
+SELECT payload FROM lock_p2 WHERE code='A' FOR UPDATE NOWAIT;
+SELECT payload FROM lock_p1 WHERE code='A' FOR UPDATE NOWAIT;
+SELECT payload FROM lock_parent ORDER BY payload FOR UPDATE SKIP LOCKED;
+--switch default
+ROLLBACK;
+BEGIN;
+SELECT payload FROM lock_p1 WHERE code='B' FOR UPDATE;
+--switch peer
+--error 55P03
+SELECT payload FROM lock_parent WHERE code='B' FOR UPDATE NOWAIT;
+--switch default
+ROLLBACK;
+--disconnect peer
+DROP TABLE lock_parent;
+CREATE TABLE mixed_parent(zone int, payload int, code text) PARTITION BY LIST(zone);
+CREATE TABLE mixed_heap PARTITION OF mixed_parent FOR VALUES IN (1);
+CREATE TABLE mixed_keyed(code text PRIMARY KEY, payload int, zone int);
+ALTER TABLE mixed_parent ATTACH PARTITION mixed_keyed FOR VALUES IN (2);
+INSERT INTO mixed_parent VALUES(1,11,NULL),(2,22,'abc');
+--connect contender
+--switch default
+BEGIN;
+SELECT payload FROM mixed_parent ORDER BY payload FOR UPDATE;
+--switch contender
+--error 55P03
+SELECT payload FROM mixed_heap FOR UPDATE NOWAIT;
+--error 55P03
+SELECT payload FROM mixed_keyed FOR UPDATE NOWAIT;
+--switch default
+ROLLBACK;
+--disconnect contender
+DROP TABLE mixed_parent;
