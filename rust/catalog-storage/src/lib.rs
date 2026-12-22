@@ -21,6 +21,13 @@ use storage_row::{Layout, Mutation, RowRead, ScanRange, ScannedRow, StatementWri
 
 /// Fixed root for application metadata, provisioned before WAL recovery.
 pub use storage_row::METADATA_TABLET;
+
+/// Local ID 1 is reserved for internal metadata in every database.
+/// Database zero contains the fixed instance root and the shared catalogs.
+pub fn database_metadata(database: u32) -> TabletId {
+    TabletId((u64::from(database) << 32) | METADATA_TABLET.0)
+}
+
 /// Layout records are ordered by the big-endian tablet ID after this prefix.
 pub const LAYOUT_PREFIX: u8 = 3;
 
