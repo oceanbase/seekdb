@@ -122,6 +122,35 @@ fn stage(
 }
 
 #[test]
+fn cardinality_follows_the_snapshot_without_a_schema_change() -> error::Result<()> {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine = store(tmp.path());
+    let catalog = ClusterCatalog.database(&engine.snapshot(None)?, DEFAULT_DATABASE)?;
+    let name = TableName { schema: "public", table: "counts" };
+    let tx = engine.begin(Isolation::ReadCommitted, false)?;
+    stage(&engine, catalog, &tx, name, Change::Create)?;
+    engine.commit(&tx)?;
+
+    let cache = Cache::default();
+    let before = engine.snapshot(None)?;
+    let original = cache.open(catalog, &before, name)?.unwrap();
+    assert_eq!(original.estimated_rows(), None);
+    for count in [0, 42] {
+        let tx = engine.begin(Isolation::ReadCommitted, false)?;
+        let snapshot = engine.catalog_snapshot(&tx)?;
+        let changes = engine.catalog_transaction(&tx);
+        let edit = catalog.edit(&changes, &snapshot);
+        edit.publish_cardinality(edit.lock_maintenance(name, &[])?, count)?;
+        engine.commit(&tx)?;
+        let current = cache.open(catalog, &engine.snapshot(None)?, name)?.unwrap();
+        assert_eq!(current.version(), original.version());
+        assert_eq!(current.estimated_rows(), Some(count as f64));
+        assert_eq!(cache.open(catalog, &before, name)?.unwrap().estimated_rows(), None);
+    }
+    Ok(())
+}
+
+#[test]
 fn paused_cache_fills_across_two_databases() -> error::Result<()> {
     let tmp = tempfile::tempdir().unwrap();
     let rows = store(tmp.path());

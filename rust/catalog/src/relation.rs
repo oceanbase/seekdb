@@ -28,9 +28,9 @@ pub struct Index {
     pub predicate: Option<Box<query::Expr>>,
     pub parts: Vec<crate::IndexPart>,
     pub oid: Oid,
-    /// Bootstrap indexes use the record codec's physical key format.
-    /// User index encoding is derived from the current row layout.
-    pub catalog_encoding: Option<IndexEncoding>,
+    /// Bootstrap indexes have no compiled parts. Keep their record codec
+    /// and key arity together so prefix probes retain the correct cardinality.
+    pub catalog_encoding: Option<(IndexEncoding, usize)>,
     pub tablet: TabletId,
     pub column: u64,
     pub name: Vec<u8>,
@@ -43,6 +43,7 @@ pub struct Index {
 #[derive(Clone)]
 pub struct Relation {
     descriptor: Arc<RelationDescriptor>,
+    estimated_rows: Option<f64>,
     virtuals: query::VirtualColumns,
     pub(crate) triggers: Option<Arc<[StatementTrigger]>>,
     pub(crate) family: Option<Arc<[Relation]>>,
@@ -157,6 +158,9 @@ enum Storage {
 }
 
 pub struct IndexDescriptor {
+    /// A unique composite key does not make a prefix probe unique.
+    pub unique_column: bool,
+    pub encoding: IndexEncoding,
     pub exclusion: bool,
     pub partial: bool,
     pub oid: Oid,
@@ -178,7 +182,7 @@ impl Reader<'_> {
         table: impl FnOnce() -> Result<Table>,
     ) -> Result<Relation> {
         let load = || table()?.descriptor(Some(self));
-        match self.cache {
+        let mut relation = match self.cache {
             Some(cache) => cache.load(
                 self.snapshot,
                 Class::DEF.tablet(self.db),
@@ -186,7 +190,12 @@ impl Reader<'_> {
                 load,
             ),
             None => load(),
-        }
+        }?;
+        // ANALYZE can change pg_class without changing the schema revision.
+        // Use the caller's snapshot even on a descriptor cache hit.
+        let rows = f64::from(class.reltuples.value());
+        relation.estimated_rows = (rows.is_finite() && rows >= 0.0).then_some(rows);
+        Ok(relation)
     }
 }
 
@@ -230,14 +239,19 @@ impl Table {
         let mut indexes = Vec::with_capacity(self.indexes.len());
         let mut targets = Vec::with_capacity(self.indexes.len());
         for index in self.indexes {
-            let (encoding, parts) = if let Some(encoding) = index.catalog_encoding {
-                (encoding, Vec::new())
+            let (encoding, parts, key_count) = if let Some((encoding, count)) = index.catalog_encoding {
+                (encoding, Vec::new(), count)
             } else if index.parts.is_empty() {
-                codec.column_key(index.column).map_err(|_| Error::InvalidCatalog)?
+                let (encoding, parts) = codec.column_key(index.column).map_err(|_| Error::InvalidCatalog)?;
+                (encoding, parts, 1)
             } else {
-                (IndexEncoding::Tuple, crate::compile_parts(&index.parts, self.compiler, &codec)?)
+                let count = crate::IndexPart::key_count(&index.parts);
+                let parts = crate::compile_parts(&index.parts, self.compiler, &codec)?;
+                (IndexEncoding::Tuple, parts, count)
             };
             indexes.push(IndexDescriptor {
+                unique_column: index.unique && !index.exclusion && key_count == 1,
+                encoding,
                 exclusion: index.exclusion,
                 partial: index.predicate.is_some(),
                 oid: index.oid,
@@ -255,6 +269,7 @@ impl Table {
             });
         }
         Ok(Relation {
+            estimated_rows: None,
             virtuals,
             schema_name: "".into(),
             ancestors: Default::default(),
@@ -320,6 +335,11 @@ impl StatementTrigger {
 }
 
 impl Relation {
+    /// Last published estimate for this table alone, excluding descendants.
+    pub fn estimated_rows(&self) -> Option<f64> {
+        self.estimated_rows
+    }
+
     pub fn row_triggers(&self, event: TriggerEvent) -> impl Iterator<Item = &StatementTrigger> {
         self.triggers.as_deref().unwrap_or_default().iter()
             .filter(move |t| t.kind & 1 != 0 && t.kind & (event as i64) != 0)
@@ -413,6 +433,7 @@ impl Relation {
         (defaults, virtuals): (Defaults, query::VirtualColumns),
     ) -> Result<Self> {
         Ok(Self {
+            estimated_rows: None,
             virtuals,
             schema_name: "".into(),
             ancestors: Default::default(),
