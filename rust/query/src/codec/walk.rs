@@ -973,24 +973,53 @@ impl<C: Catalog> Context<'_, C> {
     }
 
     pub(super) fn visit_expr(
+        &mut self, mut expr: &mut Expr, mut preserve_result: bool,
+    ) -> Result<(), Error<C::Error>> {
+        // Finish a call's catalog checks before visiting its operands. Only
+        // pending siblings need storage, so a unary chain uses constant space.
+        let mut pending = Vec::new();
+        loop {
+            if !expr.valid_condition_inputs() {
+                return Err(Error::InvalidDefinition);
+            }
+            if self.row_expression
+                && matches!(
+                    expr,
+                    Expr::Window(_) | Expr::Aggregate(_) | Expr::Subquery { .. }
+                )
+            {
+                return Err(Error::Unsupported);
+            }
+            if self.row_expression
+                && matches!(expr, Expr::Call { function, .. } if matches!(function.implementation(), Some(sql_types::postgres::routines::Implementation::ViewDefinition)))
+            {
+                return Err(Error::Unsupported);
+            }
+            match expr {
+                field @ Expr::Call { function: Function::Field(_), .. } => {
+                    self.visit_value(field, preserve_result)?;
+                }
+                Expr::Call { function, sql, operands, return_type, .. } => {
+                    let children = self.call_operands(function, sql, operands, return_type, false)?;
+                    if let Some((first, rest)) = children.split_first_mut() {
+                        pending.extend(rest.iter_mut().rev());
+                        expr = first;
+                        preserve_result = true;
+                        continue;
+                    }
+                }
+                other => self.visit_value(other, preserve_result)?,
+            }
+            let Some(next) = pending.pop() else { return Ok(()) };
+            expr = next;
+            preserve_result = true;
+        }
+    }
+
+    // Field reads must adapt their result after the input record is remapped.
+    fn visit_value(
         &mut self, expr: &mut Expr, preserve_result: bool,
     ) -> Result<(), Error<C::Error>> {
-        if !expr.valid_condition_inputs() {
-            return Err(Error::InvalidDefinition);
-        }
-        if self.row_expression
-            && matches!(
-                expr,
-                Expr::Window(_) | Expr::Aggregate(_) | Expr::Subquery { .. }
-            )
-        {
-            return Err(Error::Unsupported);
-        }
-        if self.row_expression
-            && matches!(expr, Expr::Call { function, .. } if matches!(function.implementation(), Some(sql_types::postgres::routines::Implementation::ViewDefinition)))
-        {
-            return Err(Error::Unsupported);
-        }
         match expr {
             // Query execution supplies transaction time, just as the writer
             // does for defaults. Store the clock expression, never its value.
@@ -1040,16 +1069,6 @@ impl<C: Catalog> Context<'_, C> {
                     }
                 }
                 return Ok(());
-            }
-            Expr::Call {
-                function,
-                sql,
-                operands,
-                return_type,
-                ..
-            } => {
-                let children = self.call_operands(function, sql, operands, return_type, false)?;
-                return self.expressions(children);
             }
             Expr::Collate { value, target } => {
                 self.expr(value)?;
