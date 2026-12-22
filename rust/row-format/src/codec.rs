@@ -651,9 +651,7 @@ pub fn decode_default(sql_type: &SqlType, raw: &[u8]) -> Result<ScalarValue, Err
     }
 }
 
-pub fn key(value: i64) -> [u8; 8] {
-    ((value as u64) ^ (1 << 63)).to_be_bytes()
-}
+pub use values::order_key::signed as key;
 
 pub fn row_key(table: &RowCodec, row: &[ScalarValue]) -> Result<[u8; 8], Error> {
     let slot = table.primary_slot();

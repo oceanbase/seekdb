@@ -15,6 +15,7 @@
 //! Prefix-free secondary key components. A NULL-bearing unique key includes
 //! the row locator so distinct rows containing NULL never conflict.
 use super::{Error, IndexTarget, RowCodec};
+use values::order_key::{append_bytes, decimal_key, float_key, ArrayOrder};
 use values::ScalarValue;
 
 mod record;
@@ -26,6 +27,7 @@ pub use record::RecordKey;
 pub struct KeyFormat {
     trim_spaces: Option<charset::CharacterSet>,
     decimal: bool,
+    array: Option<ArrayOrder>,
 }
 
 impl KeyFormat {
@@ -34,6 +36,7 @@ impl KeyFormat {
         Self {
             trim_spaces: if ty.is_char() { ty.text_collation().map(|c| c.charset()) } else { None },
             decimal: ty.is_decimal(),
+            array: ArrayOrder::new(ty.oid()),
         }
     }
 
@@ -160,16 +163,6 @@ impl IndexTarget {
     }
 }
 
-fn append_bytes(key: &mut Vec<u8>, bytes: &[u8]) {
-    for &byte in bytes {
-        key.push(byte);
-        if byte == 0 {
-            key.push(255);
-        }
-    }
-    key.extend_from_slice(&[0, 0]);
-}
-
 pub fn append(key: &mut Vec<u8>, field: &ScalarValue, format: KeyFormat) -> Result<(), Error> {
     if field.is_null() {
         key.push(1);
@@ -183,66 +176,29 @@ pub fn append(key: &mut Vec<u8>, field: &ScalarValue, format: KeyFormat) -> Resu
     } else if let Ok(Some(n)) = field.as_float() {
         key.extend_from_slice(&float_key(n));
     } else if let Ok(Some(bytes)) = field.as_bytes() {
-        append_bytes(key, format.bytes(bytes));
+        if let Some(order) = format.array {
+            order.append(key, bytes).map_err(|_| Error::InvalidRow)?;
+        } else {
+            append_bytes(key, format.bytes(bytes));
+        }
     } else {
         return Err(Error::Unsupported);
     }
     Ok(())
 }
 
-/// Encode significant digits in scientific order. A terminator sorts a
-/// prefix before a greater magnitude. Complement negative magnitudes so
-/// lexicographic order matches SQL comparison independently of display scale.
-fn decimal_key(key: &mut Vec<u8>, value: &values::Decimal) {
-    if value.is_zero() {
-        key.push(1);
-        return;
-    }
-    let negative = value.is_negative();
-    key.push(if negative { 0 } else { 2 });
-    let start = key.len();
-    let text = value.to_sql_text();
-    let number = text.trim_start_matches('-');
-    let point = number.find('.').unwrap_or(number.len());
-    let digits = number.replace('.', "");
-    let significant = digits.trim_start_matches('0');
-    let exponent = point as i16 - (digits.len() - significant.len()) as i16;
-    key.extend_from_slice(&((exponent as u16) ^ 0x8000).to_be_bytes());
-    key.extend_from_slice(significant.trim_end_matches('0').as_bytes());
-    key.push(0);
-    if negative {
-        for byte in &mut key[start..] {
-            *byte = !*byte;
-        }
-    }
-}
-
-fn float_key(n: f64) -> [u8; 8] {
-    let bits = if n == 0.0 {
-        0
-    } else if n.is_nan() {
-        f64::NAN.to_bits()
-    } else {
-        n.to_bits()
-    };
-    (if bits >> 63 == 1 {
-        !bits
-    } else {
-        bits ^ (1 << 63)
-    })
-    .to_be_bytes()
-}
-
 /// Encodes an equality key using the same components as index maintenance.
 /// MATCH SIMPLE exempts rows with any null component.
-pub fn equality_key(values: &[ScalarValue]) -> Result<Option<Vec<u8>>, Error> {
+pub fn equality_key(values: &[ScalarValue], formats: &[KeyFormat]) -> Result<Option<Vec<u8>>, Error> {
+    if values.len() != formats.len() {
+        return Err(Error::InvalidRow);
+    }
     let mut bytes = Vec::new();
-    for value in values {
+    for (value, &format) in values.iter().zip(formats) {
         if value.is_null() {
             return Ok(None);
         }
-        // Action matching compares values from both relations without an
-        // index descriptor. Normalize exact integral numeric values to int8.
+        // Referenced and referencing columns may have different numeric types.
         if let Ok(Some(n)) = value.as_decimal() {
             if let Some(i) = n.truncated_coefficient_i64(0) {
                 if n.compare(&values::Decimal::from_integer(i.into())).is_eq() {
@@ -252,7 +208,7 @@ pub fn equality_key(values: &[ScalarValue]) -> Result<Option<Vec<u8>>, Error> {
             }
             bytes.push(2);
         }
-        append(&mut bytes, value, KeyFormat::default())?;
+        append(&mut bytes, value, format)?;
     }
     Ok(Some(bytes))
 }
@@ -405,5 +361,52 @@ impl CoveringKey {
             };
         }
         Ok(values)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sql_types::Oid;
+
+    fn key(ty: Oid, array: &str) -> Vec<u8> {
+        let ty = ty.sql_type();
+        let value = ScalarValue::from_bytes(&ty, array.as_bytes()).unwrap();
+        let mut key = Vec::new();
+        append(&mut key, &value, KeyFormat::new(&ty)).unwrap();
+        key
+    }
+
+    #[test]
+    fn array_index_components_preserve_order_before_any_suffix() {
+        for (ty, ordered) in [
+            (Oid::NUMERIC_ARRAY, &[
+                "{}", "{-10}", "{-2.01}", "{-2}", "{0}", "{0.002}",
+                "[-1:-1]={2}", "{2}", "{{2}}", "{2,1}", "{{2,1}}",
+                "{{2},{1}}", "{2,NULL}", "{10}", "{NULL}",
+            ][..]),
+            (Oid::FLOAT8_ARRAY, &["{-Infinity}", "{0}", "{1}", "{Infinity}", "{NaN}", "{NULL}"]),
+            (Oid::INT8_ARRAY, &["{-100}", "{-1}", "{2}", "{10}"]),
+            (Oid::TEXT_ARRAY, &[r#"{""}"#, "{a}", r#"{"a,b"}"#, "{aa}", "{NULL}"]),
+        ] {
+            for pair in ordered.windows(2) {
+                let mut smaller = key(ty, pair[0]);
+                let larger = key(ty, pair[1]);
+                assert!(!larger.starts_with(&smaller), "{pair:?}");
+                smaller.extend_from_slice(&[255; 8]);
+                assert!(smaller < larger, "{pair:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn equivalent_array_elements_produce_identical_index_keys() {
+        for (ty, a, b) in [
+            (Oid::NUMERIC_ARRAY, "{1.0,NULL,-0.0100}", "{1.00,NULL,-0.01}"),
+            (Oid::FLOAT4_ARRAY, "{0,NaN}", "{-0,NaN}"),
+            (Oid::FLOAT8_ARRAY, "{-0}", "{0}"),
+        ] {
+            assert_eq!(key(ty, a), key(ty, b));
+        }
     }
 }

@@ -35,7 +35,7 @@ enum KeyOrder {
     Native,
     BlankPadded,
     Unsigned,
-    Array(Oid),
+    Array(values::order_key::ArrayOrder),
     Record(RecordOrder),
     Sql(std::sync::Arc<row_store::RowExpression>),
     Hash(std::sync::Arc<row_store::RowExpression>),
@@ -44,7 +44,7 @@ enum KeyOrder {
 impl KeyOrder {
     fn load(reader: Reader<'_>, class: &OperatorClass, input: Oid) -> Result<Self> {
         if class.opcintype == Oid::ANYARRAY {
-            return Ok(Self::Array(input));
+            return values::order_key::ArrayOrder::new(input).map(Self::Array).ok_or(Error::InvalidCatalog);
         }
         if class.oid >= Oid(crate::FIRST) {
             let method = IndexMethod::from_oid(class.opcmethod)?;
@@ -76,11 +76,8 @@ impl KeyOrder {
         Ok(match (self, left, right) {
             (Self::BlankPadded, Datum::Text(a), Datum::Text(b)) => unpad(a).cmp(unpad(b)),
             (Self::Record(order), Datum::Text(a), Datum::Text(b)) => order.compare(a, b)?,
-            (Self::Array(ty), Datum::Text(a), Datum::Text(b)) => {
-                let parse = |bytes: &[u8]| std::str::from_utf8(bytes).ok()
-                    .and_then(|s| sql_types::postgres::Array::parse(s, *ty))
-                    .ok_or(Error::InvalidCatalog);
-                parse(a)?.compare(&parse(b)?, *ty).ok_or(Error::InvalidCatalog)?
+            (Self::Array(order), Datum::Text(a), Datum::Text(b)) => {
+                order.compare(a, b).map_err(|_| Error::InvalidCatalog)?
             }
             (Self::Sql(program), Datum::Number(a), Datum::Number(b)) => {
                 let value = program.evaluate(&[ScalarValue::bigint(*a), ScalarValue::bigint(*b)])

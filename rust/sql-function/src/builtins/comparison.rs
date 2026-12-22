@@ -14,10 +14,7 @@
 
 use crate::{FunctionCall, FunctionError};
 use charset::TextCollation;
-use sql_types::{
-    postgres::{Array, Comparison},
-    Oid,
-};
+use sql_types::{postgres::Comparison, Oid};
 use values::ScalarValue;
 
 fn compare(call: &FunctionCall<'_>, operation: Comparison) -> Result<ScalarValue, FunctionError> {
@@ -31,37 +28,6 @@ fn compare(call: &FunctionCall<'_>, operation: Comparison) -> Result<ScalarValue
         Some(_) => return Err(FunctionError::TypeMismatch),
     };
     Ok(ScalarValue::boolean(operation.test(order)))
-}
-
-pub(crate) fn array_eq(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    array_equality(call, false)
-}
-
-pub(crate) fn array_ne(call: &FunctionCall<'_>) -> Result<ScalarValue, FunctionError> {
-    array_equality(call, true)
-}
-
-fn array_equality(call: &FunctionCall<'_>, negate: bool) -> Result<ScalarValue, FunctionError> {
-    let ty = call.argument_type(0)?.base_type().oid();
-    let Some(element @ (Oid::NUMERIC | Oid::FLOAT4 | Oid::FLOAT8)) = ty.array_element() else {
-        return compare(
-            call,
-            if negate {
-                Comparison::Ne
-            } else {
-                Comparison::Eq
-            },
-        );
-    };
-    let parse = |i| Array::parse(&call.text(i)?, ty).ok_or(FunctionError::InvalidText);
-    let left = parse(0)?;
-    let right = parse(1)?;
-    let equal = left.dimensions == right.dimensions
-        && left.elements.iter().zip(&right.elements).all(|(a, b)| {
-            a.as_deref().map(|s| Array::element_key(element, s))
-                == b.as_deref().map(|s| Array::element_key(element, s))
-        });
-    Ok(ScalarValue::boolean(equal != negate))
 }
 
 macro_rules! comparisons {

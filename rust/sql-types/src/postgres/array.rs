@@ -150,53 +150,6 @@ impl Array {
         }))
     }
 
-    /// Compare arrays element by element. A NULL element
-    /// sorts last. Dimensions and lower bounds break ties between equal prefixes.
-    pub fn compare(&self, other: &Self, ty: Oid) -> Option<std::cmp::Ordering> {
-        use std::cmp::Ordering;
-        let element = ty.array_element()?;
-        for (a, b) in self.elements.iter().zip(&other.elements) {
-            let order = match (a, b) {
-                (None, None) => Ordering::Equal,
-                (None, _) => Ordering::Greater,
-                (_, None) => Ordering::Less,
-                (Some(a), Some(b)) => match element {
-                    Oid::INT2 | Oid::INT4 | Oid::INT8 | Oid::OID | Oid::REGCLASS => {
-                        a.parse::<i64>().ok()?.cmp(&b.parse::<i64>().ok()?)
-                    }
-                    Oid::FLOAT4 | Oid::FLOAT8 => {
-                        let (a, b) = (a.parse::<f64>().ok()?, b.parse::<f64>().ok()?);
-                        a.partial_cmp(&b)
-                            .unwrap_or_else(|| a.is_nan().cmp(&b.is_nan()))
-                    }
-                    Oid::TEXT => a.cmp(b),
-                    _ => return None,
-                },
-            };
-            if order != Ordering::Equal {
-                return Some(order);
-            }
-        }
-        Some(
-            self.elements
-                .len()
-                .cmp(&other.elements.len())
-                .then_with(|| self.dimensions.len().cmp(&other.dimensions.len()))
-                .then_with(|| {
-                    self.dimensions
-                        .iter()
-                        .map(|d| d.len)
-                        .cmp(other.dimensions.iter().map(|d| d.len))
-                })
-                .then_with(|| {
-                    self.dimensions
-                        .iter()
-                        .map(|d| d.lower)
-                        .cmp(other.dimensions.iter().map(|d| d.lower))
-                }),
-        )
-    }
-
     pub fn parse(input: &str, ty: Oid) -> Option<Self> {
         Self::parse_input(input, ty).ok()
     }

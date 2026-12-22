@@ -33,13 +33,21 @@ struct Check {
     table: String,
     key: ForeignKey,
     slots: Vec<usize>,
+    formats: Vec<row_store::KeyFormat>,
     values: Vec<Vec<ScalarValue>>,
 }
 
 pub(crate) struct Action {
     key: ForeignKey,
     slots: Vec<usize>,
+    formats: Vec<row_store::KeyFormat>,
     changes: BTreeMap<Vec<u8>, Option<Vec<ScalarValue>>>,
+}
+
+pub(super) fn key_formats(relation: &Relation, slots: &[usize]) -> Vec<row_store::KeyFormat> {
+    slots.iter().map(|&slot| {
+        row_store::KeyFormat::new(&relation.codec().columns()[slot].column_type.sql_type)
+    }).collect()
 }
 
 pub(super) fn project(row: &[ScalarValue], slots: &[usize]) -> Vec<ScalarValue> {
@@ -93,7 +101,7 @@ impl References {
                 if check.key.timing == catalog::ConstraintTiming::Deferred {
                     let nulls = values.iter().filter(|v| v.is_null()).count();
                     if nulls == 0 || (check.key.match_full && nulls < values.len()) {
-                        self.deferred.record(&check.key, &values, false)?;
+                        self.deferred.record(&check.key, &values, &check.formats, false)?;
                     }
                 } else if check.key.needs_probe(&values, &check.schema, &check.table)? {
                     check.values.push(values);
@@ -103,12 +111,12 @@ impl References {
         if let Some(old) = old {
             for action in &mut self.actions {
                 let previous = project(old, &action.slots);
-                let Some(key) = row_store::equality_key(&previous)? else {
+                let Some(key) = row_store::equality_key(&previous, &action.formats)? else {
                     continue;
                 };
                 let next = new.map(|row| project(row, &action.slots));
                 if let Some(values) = &next {
-                    if row_store::equality_key(values)?.as_ref() == Some(&key) {
+                    if row_store::equality_key(values, &action.formats)?.as_ref() == Some(&key) {
                         continue;
                     }
                 }
@@ -116,7 +124,7 @@ impl References {
                 // references this key. Its final-state probe runs at commit.
                 let rule = if next.is_some() { action.key.update } else { action.key.delete };
                 if rule == ReferenceAction::NoAction && action.key.timing == catalog::ConstraintTiming::Deferred {
-                    self.deferred.record(&action.key, &previous, true)?;
+                    self.deferred.record(&action.key, &previous, &action.formats, true)?;
                 } else {
                     action.changes.insert(key, next);
                 }
@@ -154,18 +162,22 @@ impl Writer<'_> {
                     // The parent writer holds RowExclusive. Hold Share until commit
                     // so the probed row cannot disappear after validation.
                     catalog.lock_relation(&self.engine.catalog_transaction(tx), key.parent, ObjectLockMode::Share, false)?;
+                    let slots = slots(&key, false)?;
                     refs.checks.push(Check {
                         schema: relation.schema_name.clone(),
                         table: relation.name.clone(),
-                        slots: slots(&key, false)?,
+                        formats: key_formats(relation, &slots),
+                        slots,
                         key: key.clone(),
                         values: Vec::new(),
                     });
                 }
                 if key.parent == id {
                     catalog.lock_relation(&self.engine.catalog_transaction(tx), key.child, ObjectLockMode::RowExclusive, false)?;
+                    let slots = slots(&key, true)?;
                     refs.actions.push_back(Action {
-                        slots: slots(&key, true)?,
+                        formats: key_formats(relation, &slots),
+                        slots,
                         key,
                         changes: Default::default(),
                     });
@@ -254,6 +266,7 @@ impl Action {
     ) -> error::Result<()> {
         let fk = self.key;
         let slots = fk.slots(child, false)?;
+        let formats = key_formats(child, &slots);
         for leaf in child.leaves() {
             let base = writer
                 .engine
@@ -262,7 +275,7 @@ impl Action {
             while let Some(row) = rows.advance()? {
                 let projected = leaf.parent_values(row.values())?;
                 let old = projected.as_ref();
-                let Some(key) = row_store::equality_key(&project(old, &slots))? else {
+                let Some(key) = row_store::equality_key(&project(old, &slots), &formats)? else {
                     continue;
                 };
                 let Some(next) = self.changes.get(&key) else {

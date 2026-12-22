@@ -72,25 +72,9 @@ impl RecordKey {
         let text = std::str::from_utf8(record).map_err(|_| Error::InvalidRow)?;
         let array =
             sql_types::postgres::Array::parse(text, Oid::TEXT_ARRAY).ok_or(Error::InvalidRow)?;
-        // The end marker precedes any next element. NULL elements sort last.
-        // Equal contents compare by rank, lengths, then lower bounds.
-        for item in array.elements {
-            if let Some(value) = item {
-                key.push(1);
-                self.append_record(key, value.as_bytes())?;
-            } else {
-                key.push(2);
-            }
-        }
-        key.push(0);
-        key.push(array.dimensions.len() as u8);
-        for dim in &array.dimensions {
-            key.extend_from_slice(&crate::key(dim.len as i64));
-        }
-        for dim in array.dimensions {
-            key.extend_from_slice(&crate::key(i64::from(dim.lower)));
-        }
-        Ok(())
+        values::order_key::append_array(key, &array, |key, value| {
+            self.append_record(key, value.as_bytes())
+        })
     }
 
     fn append_record(&self, key: &mut Vec<u8>, record: &[u8]) -> Result<(), Error> {

@@ -440,8 +440,12 @@ macro_rules! builtin_procedures {
             TIMESTAMP_LE = 2055: timestamp_le(TIMESTAMP, TIMESTAMP) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 2063 Le;
             TIMESTAMP_GT = 2057: timestamp_gt(TIMESTAMP, TIMESTAMP) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 2064 Gt;
             TIMESTAMP_GE = 2056: timestamp_ge(TIMESTAMP, TIMESTAMP) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 2065 Ge;
-            ARRAY_EQ = 744: array_eq(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(array_eq), operator 1070 Eq;
-            ARRAY_NE = 390: array_ne(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(array_ne), operator 1071 Ne;
+            ARRAY_EQ = 744: array_eq(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 1070 Eq;
+            ARRAY_NE = 390: array_ne(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 1071 Ne;
+            ARRAY_LT = 391: array_lt(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(lt), operator 1072 Lt;
+            ARRAY_GT = 392: array_gt(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(gt), operator 1073 Gt;
+            ARRAY_LE = 393: array_le(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(le), operator 1074 Le;
+            ARRAY_GE = 396: array_ge(ANYARRAY, ANYARRAY) -> BOOL, null Strict, Immutable, Propagate, scalar(ge), operator 1075 Ge;
             CASH_EQ = 888: cash_eq(MONEY, MONEY) -> BOOL, null Strict, Immutable, Propagate, scalar(eq), operator 900 Eq;
             CASH_NE = 889: cash_ne(MONEY, MONEY) -> BOOL, null Strict, Immutable, Propagate, scalar(ne), operator 901 Ne;
             CASH_LT = 890: cash_lt(MONEY, MONEY) -> BOOL, null Strict, Immutable, Propagate, scalar(lt), operator 902 Lt;
