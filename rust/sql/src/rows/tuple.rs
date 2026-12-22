@@ -74,6 +74,7 @@ pub(super) fn ordered_index(
     let enabled = |key| access.settings.is_none_or(|(_, settings)| settings.boolean(key));
     let prefer_index = !enabled(variables::Key::EnableSeqscan);
     let mut relation = access.resolve(table)?;
+    let mut convert_leaf = false;
     if matches!(usage, IndexUse::Leaf) {
         let binding = access.binding(table)?;
         if binding.selected.is_none() || !relation.is_partitioned() || relation.has_row_security() {
@@ -81,8 +82,10 @@ pub(super) fn ordered_index(
         }
         let mut leaves = binding.leaves();
         let Some((_, leaf)) = leaves.next() else { return Ok(None) };
-        // Covering keys decode directly into the parent's physical layout.
-        if leaves.next().is_some() || leaf.converts_partition_row() { return Ok(None); }
+        if leaves.next().is_some() { return Ok(None); }
+        // Clustered scans use the same leaf-to-parent conversion as a table
+        // scan. Secondary covering keys still decode into the parent layout.
+        convert_leaf = leaf.converts_partition_row();
         relation = leaf.clone();
     }
     if relation.has_row_security() || relation.has_descendants() || relation.is_partitioned() {
@@ -92,6 +95,7 @@ pub(super) fn ordered_index(
     // A non-unique compact key includes a locator even for a NULL value.
     // Prefer the most recently created of equally narrow paths.
     if keys.is_empty() && required.is_empty() {
+        if convert_leaf { return Ok(None); }
         if !enabled(variables::Key::EnableIndexonlyscan) { return Ok(None); }
         let mut candidate = None;
         for index in relation.indexes().iter().filter(|index| !index.partial) {
@@ -115,6 +119,8 @@ pub(super) fn ordered_index(
     if let Some(storage) = relation.primary_index_oid().filter(|_| !relation.is_system()
         && enabled(variables::Key::EnableIndexonlyscan) && !keys.is_empty())
     {
+        let keys = relation.leaf_ids(keys)?;
+        let required = relation.leaf_ids(required)?;
         let columns = codec.columns();
         let primary = codec.primary_slots();
         let mut positions = Vec::new();
@@ -129,6 +135,7 @@ pub(super) fn ordered_index(
             return Ok(Some(codegen::OrderedIndex { storage, positions, fetch_heap: false }));
         }
     }
+    if convert_leaf { return Ok(None); }
     for index in relation.indexes().iter().filter(|index| !index.partial) {
         let target = relation.index_target(index.oid)?;
         if prefer_index && !target.unique && target.encoding == row_store::IndexEncoding::Signed
@@ -671,6 +678,17 @@ pub(super) fn choose(
             // empty string. Expression indexes still need the original row.
             for (slot, predicate) in filter.iter().enumerate() {
                 let Some((expr, bound)) = text_equality(predicate) else { continue };
+                if let (Some(oid), Expr::Column(ColumnRef::Column(var))) =
+                    (relation.primary_index_oid(), expr)
+                {
+                    let codec = relation.codec();
+                    if var.catalog_id() == Some(CatalogColumnId(codec.columns()[codec.primary_slot()].id)) {
+                        return Ok(Some((oid, TupleSearch {
+                            heap: (!covering).then_some(executor::plan::HeapFetch::Condition(slot)),
+                            bound: vec![bound], comparison: Comparison::Eq, bitmap: false,
+                        })));
+                    }
+                }
                 for index in relation.indexes().iter().filter(|i| !i.partial) {
                     let target = relation.index_target(index.oid)?;
                     if target.encoding != row_store::IndexEncoding::Tuple

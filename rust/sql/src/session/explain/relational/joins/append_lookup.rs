@@ -150,8 +150,12 @@ impl Labels {
             return None;
         };
         let (first, rest) = children.split_first()?;
-        let (scan, [ProjectionItem::Forward(_)]) = singleton::items(first)? else {
-            return None;
+        let scan = match first {
+            Node::Projection { input, expressions: executor::plan::Projection::Prefix(1) } => input.as_ref(),
+            _ => {
+                let (scan, [ProjectionItem::Forward(_)]) = singleton::items(first)? else { return None };
+                scan
+            }
         };
         if rest.len() != self.constants.len()
             || !matches!(
