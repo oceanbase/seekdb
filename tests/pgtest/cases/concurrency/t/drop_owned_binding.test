@@ -1,0 +1,30 @@
+--disable_query_log
+CREATE ROLE second_owner;
+CREATE ROLE first_owner;
+CREATE TABLE held(i int);
+ALTER TABLE held OWNER TO first_owner;
+CREATE TABLE shared_data(i int);
+--source include/ddl_sessions.inc
+BEGIN;
+LOCK TABLE held IN ACCESS EXCLUSIVE MODE;
+--switch waiter
+--send
+DROP OWNED BY first_owner, second_owner;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+ALTER TABLE held RENAME TO renamed;
+DROP ROLE second_owner;
+CREATE ROLE second_owner;
+CREATE TABLE later(i int);
+ALTER TABLE later OWNER TO second_owner;
+INSERT INTO later VALUES (42);
+ALTER TABLE shared_data OWNER TO first_owner;
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SELECT count(*) AS original FROM pg_class WHERE relname='renamed';
+SELECT i FROM later;
+SELECT count(*) AS kept FROM shared_data;
+DROP TABLE shared_data, later;
+DROP ROLE first_owner, second_owner;

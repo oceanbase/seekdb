@@ -236,6 +236,77 @@ fn drop_owned_rechecks_the_selected_dependency_even_if_the_owner_returns() {
 }
 
 #[test]
+fn drop_owned_does_not_rebind_sources_or_expand_the_current_scan() {
+    for alter in ["ALTER TABLE moved RENAME TO renamed", "ALTER TABLE moved ADD COLUMN j int"] {
+        with_role_waiter(
+            &["LOCK TABLE moved IN ACCESS EXCLUSIVE MODE"],
+            &["DROP OWNED BY donor, spare"],
+            &[alter, "DROP ROLE spare", "CREATE ROLE spare",
+              "CREATE TABLE kept(i int)", "ALTER TABLE kept OWNER TO spare",
+              "CREATE TABLE later(i int)", "ALTER TABLE later OWNER TO donor"],
+            None,
+            |s| {
+                assert!(query(s, "SELECT oid FROM pg_class WHERE relname IN ('moved','renamed')").unwrap().is_empty());
+                for (table, role) in [("kept", "spare"), ("later", "donor")] {
+                    assert_eq!(query(s, &format!("SELECT relowner FROM pg_class WHERE relname='{table}'")).unwrap(),
+                        query(s, &format!("SELECT oid FROM pg_roles WHERE rolname='{role}'")).unwrap());
+                }
+            },
+        );
+    }
+}
+
+#[test]
+fn drop_owned_scans_the_next_role_only_after_waiting() {
+    with_role_waiter(
+        &["LOCK TABLE moved IN ACCESS EXCLUSIVE MODE"],
+        &["DROP OWNED BY donor, recipient"],
+        &["ALTER TABLE moved OWNER TO recipient", "CREATE TABLE later(i int)",
+          "ALTER TABLE later OWNER TO recipient", "GRANT CREATE ON DATABASE test TO recipient"],
+        None,
+        |s| {
+            assert!(query(s, "SELECT oid FROM pg_class WHERE relname IN ('moved','later')").unwrap().is_empty());
+            query(s, "DROP ROLE donor, recipient").unwrap();
+        },
+    );
+}
+
+#[test]
+fn drop_role_rejects_dependencies_before_waiting_for_alter() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::open(dir.path()).unwrap();
+    let config = Arc::new(Config::open(&dir.path().join("etc/test.conf"), Default::default()).unwrap());
+    let mut holder = Session::new(instance.main.clone(), config.clone(), || false, 1);
+    let mut dropper = Session::new(instance.main, config, || false, 2);
+    for sql in ["CREATE ROLE donor", "CREATE TABLE held(i int)", "ALTER TABLE held OWNER TO donor",
+                "BEGIN", "ALTER ROLE donor LOGIN"] {
+        query(&mut holder, sql).unwrap();
+    }
+    query(&mut dropper, "SET lock_timeout='1s'").unwrap();
+    let err = query(&mut dropper, "DROP ROLE donor").unwrap_err();
+    assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
+    query(&mut holder, "GRANT CREATE ON DATABASE test TO donor").unwrap();
+    query(&mut holder, "COMMIT").unwrap();
+}
+
+#[test]
+fn acl_waiter_does_not_block_unrelated_object_creation() {
+    for (grant, waiting) in [
+        ("GRANT CREATE ON SCHEMA public TO donor", "GRANT CREATE ON SCHEMA public TO recipient"),
+        ("ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO donor",
+         "ALTER DEFAULT PRIVILEGES GRANT INSERT ON TABLES TO recipient"),
+    ] {
+        with_role_waiter(
+            &[grant, "COMMIT", "BEGIN", "DROP OWNED BY donor"],
+            &[waiting],
+            &["CREATE TABLE unrelated(i int)"],
+            Some(sql_error::SqlState::INTERNAL_ERROR),
+            |s| { query(s, "DROP ROLE donor, recipient").unwrap(); },
+        );
+    }
+}
+
+#[test]
 fn drop_owned_does_not_overwrite_a_concurrent_database_grant() {
     with_role_waiter(
         &["GRANT CREATE ON DATABASE test TO recipient"],

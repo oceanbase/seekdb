@@ -498,8 +498,8 @@ impl Writer<'_> {
         let mut next = before.clone();
         next.set_acl(acl.encode());
         if &next != before {
-            if T::DEF.oid == Database::DEF.oid {
-                self.lock_database_row(before.key())?;
+            if T::DEF.oid != Class::DEF.oid {
+                self.lock_catalog_row(T::DEF.tablet(T::DEF.scope(self.read.db)), before.key())?;
             }
             self.sync_acl_roles(before, acl)?;
             self.change(Some(before), Some(&next))?;
@@ -565,9 +565,9 @@ impl Writer<'_> {
             ..self
         };
         for role in roles {
-            if object.class_id == Database::DEF.oid {
-                // Database grants use the pg_database row lock, so protect
-                // each new shared dependency against a concurrent DROP ROLE.
+            if object.class_id != Class::DEF.oid && object.class_id != DefaultAcl::DEF.oid {
+                // Relation and default grants still hold the role barrier.
+                // Other grants protect newly referenced role OIDs individually.
                 self.pin_owner(role)?;
             }
             self.insert(&SharedDependency {

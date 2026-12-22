@@ -271,13 +271,11 @@ impl Writer<'_> {
         self.remove(row)
     }
 
-    pub(super) fn revoke_memberships_by(self, grantors: &BTreeSet<Oid>) -> Result<(), Error> {
+    pub(super) fn revoke_memberships_by(self, grantor: Oid) -> Result<(), Error> {
         // DROP OWNED deletes grant records by grantor, not a recursive
         // REVOKE of the admin option from each recipient.
-        for &id in grantors {
-            for row in self.read.children::<Membership>(Oid(6302), id)? {
-                self.remove_membership(&row)?;
-            }
+        for row in self.read.children::<Membership>(Oid(6302), grantor)? {
+            self.remove_membership(&row)?;
         }
         Ok(())
     }

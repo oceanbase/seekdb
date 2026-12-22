@@ -148,7 +148,7 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         })
     }
 
-    // Ownership and database ACL edits lock the objects they change and pin
+    // Ownership and ACL edits lock the objects they change and pin
     // new role dependencies by OID. Never wait for them under the role barrier.
     fn execute_with_role_dependencies<T>(
         &self, stage: impl FnOnce(catalog::CatalogEdit<'_>) -> error::Result<T>,
@@ -183,18 +183,24 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
             let edit = self.catalog.edit(&self.storage, snapshot.as_ref())
                 .with_search_path(self.path).as_role(self.actor)?;
             self.delete_with_notices(&edit, &roots, behavior, &mut [], path)
+        }).map_err(|err| {
+            // A whole-statement retry would bind new role OIDs and enlarge
+            // the set of deletion targets after a concurrent catalog change.
+            if matches!(err.downcast_ref::<catalog::Error>(),
+                Some(catalog::Error::Transaction(error::transaction::Failure::StaleSchema))) {
+                catalog::Error::TupleUpdated.into()
+            } else {
+                err
+            }
         })
     }
 
-    // Waiting for the role lock can outlive a concurrent DROP or a
-    // replacement of the same name. Bind targets only after that wait.
     fn with_grant_targets<T>(
         &self,
         resolve: impl FnOnce(catalog::Resolver<'_, '_>) -> error::Result<Vec<catalog::Oid>>,
         apply: impl FnOnce(&catalog::CatalogEdit<'_>, &[catalog::Oid]) -> error::Result<T>,
     ) -> error::Result<T> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute(|catalog| {
+        self.execute_with_role_dependencies(|catalog| {
             let ids = resolve(catalog.resolver())?;
             apply(&catalog, &ids)
         })
@@ -224,20 +230,24 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
         &self, kind: catalog::AclKind, names: &[&str], grantees: &[&str],
         modes: Option<sql_types::postgres::acl::Privileges>, change: catalog::PrivilegeChange,
     ) -> error::Result<()> {
-        let apply = |edit: catalog::CatalogEdit<'_>| Ok(edit.change_scope_privileges(kind, names, grantees, modes, change)?);
-        if matches!(kind, catalog::AclKind::Database) {
-            return self.execute_with_role_dependencies(apply);
-        }
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute(apply)
+        self.execute_with_role_dependencies(|edit| {
+            Ok(edit.change_scope_privileges(kind, names, grantees, modes, change)?)
+        })
     }
 
     pub fn alter_default_privileges(
         &self, owners: &[&str], schemas: &[&str], kind: catalog::AclKind, grantees: &[&str],
         modes: Option<sql_types::postgres::acl::Privileges>, change: catalog::PrivilegeChange,
     ) -> error::Result<()> {
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute(|catalog| Ok(catalog.alter_default_privileges(owners, schemas, kind, grantees, modes, change)?))
+        // Object creation still takes the shared settings lock to read defaults.
+        // Wait for selected default ACL rows before trying the writer lock.
+        self.storage.with_savepoint(|| {
+            let snapshot = self.storage.view()?;
+            let edit = self.catalog.edit(&self.storage, snapshot.as_ref())
+                .with_search_path(self.path).as_role(self.actor)?;
+            self.catalog.lock_drop_targets(&self.storage, || edit.lock_default_acls(owners, schemas, kind))?;
+            self.execute(|catalog| Ok(catalog.alter_default_privileges(owners, schemas, kind, grantees, modes, change)?))
+        })
     }
 
     pub fn change_memberships(

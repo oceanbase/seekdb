@@ -188,7 +188,14 @@ impl DatabaseCatalog<'_> {
             let edit = ClusterCatalog.edit(tx, initial.as_ref());
             for &id in &dropping {
                 edit.lock_role(id, catalog_storage::ObjectLockMode::AccessExclusive)?;
-                // Serialize DELETE with ALTER on this tuple before cleanup.
+            }
+            // Like DropRole, reject remaining dependencies before a tuple
+            // delete can wait on ALTER ROLE. Recheck under the settings lock
+            // below for writers still publishing through pin_roles.
+            let current = tx.view()?;
+            ClusterCatalog.shared(current.as_ref())
+                .check_role_dependencies(&dropping, &roles, self.database_oid(), path)?;
+            for &id in &dropping {
                 match edit.shared().lock_catalog_row(Role::DEF.tablet(GLOBAL), id) {
                     Err(Error::TupleDeleted) => return Err(Error::ConcurrentRoleDrop(id)),
                     result => result?,
@@ -204,18 +211,38 @@ impl DatabaseCatalog<'_> {
         for role in &mut roles {
             *role = read.get::<Role>(role.oid)?.ok_or(Error::ConcurrentRoleDrop(role.oid))?;
         }
+        let removing = read.check_role_dependencies(&dropping, &roles, database, path)?;
+        for row in removing.values() {
+            w.remove_membership(row)?;
+        }
+        for row in read.all::<DbRoleSetting>()? {
+            if dropping.contains(&row.setrole) {
+                w.remove(&row)?;
+            }
+        }
+        for role in &roles {
+            w.remove(role)?;
+        }
+        Ok(missing)
+    }
+}
+
+impl Reader<'_> {
+    fn check_role_dependencies(
+        self, dropping: &std::collections::BTreeSet<Oid>, roles: &[Role], database: Oid, path: crate::SearchPath<'_>,
+    ) -> Result<std::collections::BTreeMap<Oid, Membership>, Error> {
         // A role or a member can disappear with its memberships. A grantor
         // can disappear only if all of its grants are removed in this command.
         let mut removing = std::collections::BTreeMap::new();
-        for &id in &dropping {
+        for &id in dropping {
             for index in [Oid(2694), Oid(2695)] {
-                for row in read.children::<Membership>(index, id)? {
+                for row in self.children::<Membership>(index, id)? {
                     removing.insert(row.oid, row);
                 }
             }
         }
-        let deps = read.all::<SharedDependency>()?;
-        for role in &roles {
+        let deps = self.all::<SharedDependency>()?;
+        for role in roles {
             let mut details = Vec::new();
             let mut remote = std::collections::BTreeMap::<Oid, usize>::new();
             for edge in deps
@@ -228,11 +255,11 @@ impl DatabaseCatalog<'_> {
                 if edge.dbid != Oid::INVALID && edge.dbid != database {
                     *remote.entry(edge.dbid).or_default() += 1;
                 } else {
-                    details.push((edge.objid, read.describe_role_dependency(edge, path)?));
+                    details.push((edge.objid, self.describe_role_dependency(edge, path)?));
                 }
             }
             for (id, count) in remote {
-                let db = read.require::<Database>(id)?;
+                let db = self.require::<Database>(id)?;
                 let kind = if count == 1 { "object" } else { "objects" };
                 details.push((
                     Oid(u32::MAX),
@@ -251,22 +278,9 @@ impl DatabaseCatalog<'_> {
                 ));
             }
         }
-        for row in removing.values() {
-            w.remove_membership(row)?;
-        }
-        for row in read.all::<DbRoleSetting>()? {
-            if dropping.contains(&row.setrole) {
-                w.remove(&row)?;
-            }
-        }
-        for role in &roles {
-            w.remove(role)?;
-        }
-        Ok(missing)
+        Ok(removing)
     }
-}
 
-impl Reader<'_> {
     fn describe_role_dependency(
         self,
         edge: &SharedDependency,

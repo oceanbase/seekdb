@@ -146,24 +146,92 @@ impl DatabaseCatalog<'_> {
     ) -> error::Result<Vec<ObjectAddress>> {
         let snapshot = tx.view()?;
         let edit = self.edit(tx, snapshot.as_ref()).with_search_path(path).as_role(actor)?;
-        let writer = edit.writer();
-        let read = writer.read;
-        let mut sources = BTreeSet::new();
+        let read = edit.writer().read;
+        // DropOwnedObjects binds and checks the entire list before shdepDropOwned
+        // opens a separate dependency scan for each role, in command order.
+        let mut sources = Vec::with_capacity(names.len());
         for &name in names {
             let id = read.role_id(name)?;
             read.check_owned_source(actor, id, name, "drop")?;
-            sources.insert(id);
+            sources.push(id);
         }
-        if let Some(&id) = sources.first().filter(|&&id| id < Oid(FIRST)) {
-            return Err(Error::PinnedOwnership("drop", read.require::<Role>(id)?.rolname).into());
+        let mut roots = BTreeSet::new();
+        for source in sources {
+            let snapshot = tx.view()?;
+            let edit = self.edit(tx, snapshot.as_ref()).with_search_path(path).as_role(actor)?;
+            let writer = edit.writer();
+            let read = writer.read;
+            if source < Oid(FIRST) {
+                return Err(Error::PinnedOwnership("drop", read.require::<Role>(source)?.rolname).into());
+            }
+            let (owners, mut grants) = read.drop_owned_dependencies(source)?;
+            for (object, edge) in owners {
+                grants.remove(&object);
+                if self.lock_owned_for_drop(tx, &edit, object, edge)? {
+                    roots.insert(object);
+                }
+            }
+            for object in grants {
+                // RemoveRoleFromObjectACL opens the selected object when it
+                // reaches the grant. An earlier deletion lock may have waited
+                // while another grantee was added to the same ACL.
+                let current = tx.view()?;
+                let acl = self.edit(tx, current.as_ref()).with_search_path(path).as_role(actor)?;
+                let role = acl.writer().read.require::<Role>(source)?;
+                acl.revoke_object_grants(object, &[&role.rolname])?;
+            }
+            writer.revoke_memberships_by(source)?;
         }
+        Ok(roots.into_iter().collect())
+    }
 
+    fn lock_owned_for_drop(
+        &self, tx: &impl catalog_storage::SchemaChange, edit: &CatalogEdit<'_>, object: ObjectAddress, edge: i64,
+    ) -> error::Result<bool> {
+        #[derive(Debug, thiserror::Error)]
+        #[error("ownership dependency changed")]
+        struct ChangedOwner;
+
+        let result = tx.with_savepoint(|| {
+            let locked = edit.edit_owner(object, None);
+            let stale = matches!(locked, Err(Error::Transaction(error::transaction::Failure::StaleSchema)));
+            if !stale {
+                locked?;
+            }
+            // Recheck the selected pg_shdepend tuple, not just the owner ID.
+            // Transferring away and back also replaces the original tuple.
+            let latest = tx.view()?;
+            let version = edit.snapshot.version();
+            if latest.version() != version {
+                let row = tx.lock_row(SharedDependency::DEF.tablet(GLOBAL), &row_store::key(edge), version)?;
+                if !matches!(row, catalog_storage::RowLockResult::Locked) {
+                    return Err(ChangedOwner.into());
+                }
+            }
+            if stale {
+                // The deletion lock is held. Refresh only this object's descriptor,
+                // never the source list or the scan that selected the object.
+                self.edit(tx, latest.as_ref()).as_role(edit.actor)?.edit_owner(object, None)?;
+            }
+            Ok(true)
+        });
+        match result {
+            Err(e) if e.is::<ChangedOwner>() => Ok(false),
+            other => other,
+        }
+    }
+}
+
+impl Reader<'_> {
+    fn drop_owned_dependencies(
+        self, source: Oid,
+    ) -> Result<(BTreeMap<ObjectAddress, i64>, BTreeSet<ObjectAddress>), Error> {
         let mut owners = BTreeMap::new();
         let mut grants = BTreeSet::new();
-        for edge in read.all::<SharedDependency>()? {
+        for edge in self.all::<SharedDependency>()? {
             let database = edge.dbid == Oid::INVALID && edge.classid == Database::DEF.oid;
-            if (edge.dbid != Oid(read.db.0) && !database)
-                || edge.refclassid != Role::DEF.oid || !sources.contains(&edge.refobjid)
+            if (edge.dbid != Oid(self.db.0) && !database)
+                || edge.refclassid != Role::DEF.oid || edge.refobjid != source
             {
                 continue;
             }
@@ -172,42 +240,10 @@ impl DatabaseCatalog<'_> {
                 "o" if database => {} // DROP OWNED never drops a database.
                 "o" => { owners.insert(object, edge._key); }
                 "a" => { grants.insert(object); }
-                _ => return Err(Error::InvalidCatalog.into()),
+                _ => return Err(Error::InvalidCatalog),
             }
         }
-        let mut roots = Vec::new();
-        for (object, edge) in owners {
-            grants.remove(&object);
-            // shdepDropOwned rechecks the selected tuple after acquiring the
-            // deletion lock. A transfer away and back also replaces that tuple.
-            #[derive(Debug, thiserror::Error)]
-            #[error("ownership dependency changed")]
-            struct ChangedOwner;
-
-            let result = tx.with_savepoint(|| {
-                let locked = edit.edit_owner(object, None);
-                if matches!(locked, Ok(()) | Err(Error::Transaction(error::transaction::Failure::StaleSchema)))
-                    && tx.view()?.version() != snapshot.version()
-                {
-                    let row = tx.lock_row(SharedDependency::DEF.tablet(GLOBAL), &row_store::key(edge), snapshot.version())?;
-                    if !matches!(row, catalog_storage::RowLockResult::Locked) {
-                        return Err(ChangedOwner.into());
-                    }
-                }
-                Ok(locked?)
-            });
-            // The savepoint releases just this object's locks on a skip.
-            match result {
-                Err(e) if e.is::<ChangedOwner>() => continue,
-                Err(e) => return Err(e),
-                Ok(()) => roots.push(object),
-            }
-        }
-        for object in grants {
-            edit.revoke_object_grants(object, names)?;
-        }
-        writer.revoke_memberships_by(&sources)?;
-        Ok(roots)
+        Ok((owners, grants))
     }
 }
 

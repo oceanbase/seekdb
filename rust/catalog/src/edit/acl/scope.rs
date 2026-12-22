@@ -254,7 +254,9 @@ impl CatalogEdit<'_> {
         change: PrivilegeChange,
     ) -> Result<(), Error> {
         let row = self.writer().read.require::<T>(id)?;
-        self.lock_record(&row, kind, ObjectLockMode::AccessExclusive)?;
+        // Protect the object from deletion. Like a normal grant, serialize
+        // the actual ACL update on the catalog tuple, not the object lock.
+        self.lock_record(&row, kind, ObjectLockMode::RowShare)?;
         self.apply_privileges(&row, roles, row.kind()?.modes(), change)?;
         Ok(())
     }

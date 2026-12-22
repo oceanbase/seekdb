@@ -1,0 +1,28 @@
+--disable_query_log
+CREATE ROLE second_owner;
+CREATE ROLE first_owner;
+CREATE TABLE held(i int);
+ALTER TABLE held OWNER TO first_owner;
+CREATE TABLE shared_data(i int);
+--source include/ddl_sessions.inc
+BEGIN;
+LOCK TABLE held IN ACCESS EXCLUSIVE MODE;
+--switch waiter
+--send
+DROP OWNED BY first_owner, second_owner;
+--source include/wait_for_ddl_lock.inc
+SET LOCAL lock_timeout='3s';
+ALTER TABLE held OWNER TO second_owner;
+CREATE TABLE fresh(i int);
+ALTER TABLE fresh OWNER TO second_owner;
+GRANT SELECT ON shared_data TO second_owner;
+CREATE TABLE late_first(i int);
+ALTER TABLE late_first OWNER TO first_owner;
+COMMIT;
+--switch waiter
+--reap
+--switch default
+SELECT count(*) AS remaining FROM pg_class WHERE relname IN ('held','fresh');
+SELECT has_table_privilege('second_owner','shared_data','SELECT') AS granted;
+DROP TABLE shared_data, late_first;
+DROP ROLE first_owner, second_owner;
