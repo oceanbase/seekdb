@@ -265,6 +265,7 @@ impl JoinRow {
                 .columns
                 .iter()
                 .map(|column| RowColumn {
+                    source: table.id,
                     using_aliases: Vec::new(),
                     name: column.name.clone(),
                     value: ColumnRef::Column(table.column_ref(column)),

@@ -453,10 +453,10 @@ impl<'sql> OperandInput<'sql> {
                 let mut current = scope;
                 let mut depth = 0;
                 loop {
-                    if let Some(row) = crate::namespace::using_row(current, path[0].as_text(), depth, context)? {
+                    if let Some(row) = crate::namespace::using_row(current, &path[0], depth, context)? {
                         return Ok(Some(row));
                     }
-                    if let Some(row) = crate::namespace::whole_row_at(current.tables, path[0].as_text(), catalog, depth)? {
+                    if let Some(row) = crate::namespace::whole_row_at(current, &path[0], catalog, depth)? {
                         return Ok(Some(row));
                     }
                     let Some(parent) = current.query.and_then(|q|q.parent) else {break};
@@ -487,10 +487,10 @@ impl<'sql> OperandInput<'sql> {
                     Ok(column) => Expr::Column(column),
                     Err(error @ LookupError::UnknownColumn(..)) => {
                         if let (true, [name], Some(catalog)) = (context.catalog_types, *path, parameters.builtins()) {
-                            if let Some(row) = crate::namespace::using_row(scope, name.as_text(), 0, context)? {
+                            if let Some(row) = crate::namespace::using_row(scope, name, 0, context)? {
                                 return Ok(Some(row));
                             }
-                            if let Some(row) = crate::overload::whole_row(scope.tables, name.as_text(), catalog)? {
+                            if let Some(row) = crate::namespace::whole_row_at(scope, name, catalog, 0)? {
                                 return Ok(Some(row));
                             }
                         }

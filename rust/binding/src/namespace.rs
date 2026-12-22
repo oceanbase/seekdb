@@ -175,6 +175,9 @@ impl ParentScope<'_, '_> {
 
 #[derive(Clone)]
 pub(crate) struct RowColumn {
+    /// One member of this join input, retained when USING turns the
+    /// column into a coalesced expression without a Var of its own.
+    pub(crate) source: RelationIndex,
     pub(crate) using_aliases: Vec<Vec<u8>>,
     pub(crate) name: Vec<u8>,
     pub(crate) value: ColumnRef,
@@ -234,8 +237,12 @@ impl<'scope, 'sql> Namespace<'scope, 'sql> {
     }
 
     pub(crate) fn check_lateral(&self, index: usize, offset: usize) -> Result<(), LookupError> {
+        self.check_named_lateral(index, offset, None)
+    }
+
+    fn check_named_lateral(&self, index: usize, offset: usize, alias: Option<&[u8]>) -> Result<(), LookupError> {
         if self.lateral_limits.iter().any(|join| join.blocks(index, self.tables.len())) {
-            let name = self.tables[index].relation.visible_name();
+            let name = alias.unwrap_or_else(|| self.tables[index].relation.visible_name());
             return Err(LookupError::IllegalJoin(name.to_vec(), offset));
         }
         if self.write_target && index == 0 {
@@ -456,15 +463,10 @@ pub(crate) fn bind_outer_column(
             Err(error) => return Err(error.into()),
         }
         if let (true, [name], Some(builtins)) = (context.catalog_types, path, catalog.builtins()) {
-            if let Some(row) = using_row(current.namespace, name.as_text(), levels, context)? {
+            if let Some(row) = using_row(current.namespace, name, levels, context)? {
                 return Ok(Some(row));
             }
-            if let Some(row) = whole_row_at(current.namespace.tables, name.as_text(), builtins, levels)? {
-                if let Some(table) = current.namespace.tables.iter().find(|t| {
-                    crate::table_name_matches(t.relation.visible_name(), name.as_text(), context)
-                }) {
-                    current.namespace.check_lateral(table.id.0, name.span().start)?;
-                }
+            if let Some(row) = whole_row_at(current.namespace, name, builtins, levels)? {
                 return Ok(Some(row));
             }
         }
@@ -562,8 +564,14 @@ fn bind_column_matching(
     names_equal: &impl Fn(&[u8], &[u8]) -> bool,
 ) -> Result<ColumnRef, LookupError> {
     let value = resolve_column(path, scope, context, location, names_equal)?;
-    if let ColumnRef::Column(var) = &value {
-        scope.check_lateral(var.relation.0, path[0].span().start)?;
+    match &value {
+        ColumnRef::Column(var) => scope.check_lateral(var.relation.0, path[0].span().start)?,
+        ColumnRef::Coalesced { .. } => {
+            if let Some(column) = scope.rows.into_iter().flatten().flatten().find(|c| c.value == value) {
+                let name = if path.len() == 1 { &b"unnamed_join"[..] } else { path[0].as_text() };
+                scope.check_named_lateral(column.source.0, path[0].span().start, Some(name))?;
+            }
+        }
     }
     Ok(value)
 }
@@ -704,13 +712,15 @@ pub(crate) fn unique<T>(
 /// USING AS names the merged keys only. Keep their labels and bound
 /// expressions, including coalesced keys and nullable outer-join inputs.
 pub(crate) fn using_row(
-    scope: &Namespace<'_, '_>, name: &[u8], levels: usize, context: BindingContext<'_>,
+    scope: &Namespace<'_, '_>, alias: &Node, levels: usize, context: BindingContext<'_>,
 ) -> error::Result<Option<Expr>> {
+    let name = alias.as_text();
     let Some(rows) = scope.rows else { return Ok(None) };
     let mut fields = Vec::new();
     let mut operands = Vec::new();
     for col in rows.into_iter().flatten() {
         if !col.using_aliases.iter().any(|a| crate::table_name_matches(a, name, context)) { continue; }
+        scope.check_named_lateral(col.source.0, alias.span().start, Some(name))?;
         fields.push((String::from_utf8(col.name.clone())?, col.value.descriptor().sql_type.clone()));
         operands.push(if levels == 0 { Expr::Column(col.value.clone()) }
             else { Expr::OuterColumn { levels, value: col.value.clone() } });
@@ -723,9 +733,12 @@ pub(crate) fn using_row(
 }
 
 pub(crate) fn whole_row_at(
-    tables: &crate::Scope<'_>, name: &[u8], builtins: &dyn crate::catalog::Builtins, levels: usize,
+    scope: &Namespace<'_, '_>, name: &Node, builtins: &dyn crate::catalog::Builtins, levels: usize,
 ) -> error::Result<Option<Expr>> {
-    let Some(mut row) = crate::overload::whole_row(tables, name, builtins)? else { return Ok(None) };
+    let Some(mut row) = crate::overload::whole_row(scope.tables, name.as_text(), builtins)? else { return Ok(None) };
+    if let Expr::Call { function: query::Function::WholeRow(range, _), .. } = &row {
+        scope.check_lateral(range.0, name.span().start)?;
+    }
     if levels != 0 {
         let Expr::Call { function: query::Function::WholeRow(_, depth), operands, .. } = &mut row else {
             return Ok(None);
