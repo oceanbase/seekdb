@@ -17,7 +17,7 @@ mod array;
 use super::{Error, KeyOrder};
 use charset::{Padding, TextCollation};
 use sql_types::{
-    postgres::{time::Time, Array},
+    postgres::{time::Time, Array, TsVector},
     Oid, SqlType,
 };
 use values::ScalarValue;
@@ -38,6 +38,7 @@ enum Encoding {
     Text(TextCollation, Padding),
     Interval,
     TimeTz,
+    TsVector,
     Enum(SqlType),
     Array(Oid),
     Numeric,
@@ -74,6 +75,7 @@ impl KeyFormat {
                         | Oid::CHAR
                         | Oid::TIME
                         | Oid::TIME_WITH_TIME_ZONE
+                        | Oid::TSVECTOR
                         | Oid::INTERVAL
                 )
             )
@@ -83,6 +85,7 @@ impl KeyFormat {
         let ty = ty.base_type();
         let encoding = match ty.builtin() {
             Some(Oid::INTERVAL) => Encoding::Interval,
+            Some(Oid::TSVECTOR) => Encoding::TsVector,
             Some(Oid::TIME_WITH_TIME_ZONE) => Encoding::TimeTz,
             _ if ty.is_named_enum() => Encoding::Enum(ty.clone()),
             Some(oid) if Array::supports_order(oid) => Encoding::Array(oid),
@@ -124,6 +127,13 @@ impl KeyFormat {
                         .ok_or(Error::InvalidRow)?;
                     key.push(0);
                     append_bytes(key, bytes);
+                }
+                Encoding::TsVector => {
+                    let input = field.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
+                    let text = std::str::from_utf8(input).map_err(|_| Error::InvalidRow)?;
+                    let vector = TsVector::parse(text).map_err(|_| Error::InvalidRow)?;
+                    key.push(0);
+                    vector.append_key(key);
                 }
                 Encoding::TimeTz => {
                     let input = field.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
@@ -176,6 +186,11 @@ pub(crate) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) ->
                 .and_then(|m| m.by_order_key(&bytes))
                 .ok_or(Error::InvalidRow)?;
             *value = ScalarValue::named_enum(ty, member).map_err(|_| Error::InvalidRow)?;
+        }
+        0 if ty.builtin() == Some(Oid::TSVECTOR) => {
+            let vector = TsVector::read_key(key).ok_or(Error::InvalidRow)?;
+            *value = ScalarValue::from_bytes(ty, vector.to_string().as_bytes())
+                .map_err(|_| Error::InvalidRow)?;
         }
         0 if ty.builtin() == Some(Oid::TIME_WITH_TIME_ZONE) => {
             let utc = decode_signed(key.split_off(..8).ok_or(Error::InvalidRow)?)?;
@@ -552,6 +567,43 @@ mod tests {
         let mut value = ScalarValue::NULL;
         restore(&mut before.as_slice(), &new, &mut value).unwrap();
         assert_eq!(value.enum_member(), Some(Oid(2)));
+    }
+
+    #[test]
+    fn vector_keys_match_native_size_and_position_order() {
+        let vectors = [
+            "", "a", "a:1", "a:1A", "a:2B", "a:1A,3 z", "z:1 a:2", "longer",
+        ]
+        .map(|s| TsVector::parse(s).unwrap());
+        let key = |v: &TsVector| {
+            encoded(
+                Oid::TSVECTOR,
+                &ScalarValue::binary(v.to_string().into_bytes().into()),
+            )
+        };
+        for a in &vectors {
+            let bytes = key(a);
+            let mut decoded = ScalarValue::NULL;
+            restore(
+                &mut bytes.as_slice(),
+                &Oid::TSVECTOR.sql_type(),
+                &mut decoded,
+            )
+            .unwrap();
+            assert_eq!(
+                decoded.as_bytes().unwrap().unwrap(),
+                a.to_string().as_bytes()
+            );
+            for b in &vectors {
+                assert_eq!(bytes.cmp(&key(b)), a.compare(b));
+            }
+            assert!(restore(
+                &mut &bytes[..bytes.len() - 1],
+                &Oid::TSVECTOR.sql_type(),
+                &mut decoded
+            )
+            .is_err());
+        }
     }
 
     #[test]
