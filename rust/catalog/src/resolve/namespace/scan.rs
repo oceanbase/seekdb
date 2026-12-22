@@ -67,12 +67,10 @@ impl ResolvedRelation<'_, '_> {
             let table = table.in_schema(self.name.schema);
             let codec = table.codec();
             let slots = codec.columns().iter().map(|c| c.id).collect();
-            if !descendants {
-                // Catalog heaps use a different starting column ID but the
-                // hidden primary key can still locate joined DELETE targets.
-                hidden_key = codec.columns().first().filter(|c|
-                    (c.id == 1 || self.is_system()) && c.visibility == ColumnVisibility::Hidden).cloned();
-            }
+            // Keep a descriptor for every storage slot, including a heap
+            // key that is only unique within one inheritance member.
+            hidden_key = codec.columns().first().filter(|c|
+                (c.id == 1 || self.is_system()) && c.visibility == ColumnVisibility::Hidden).cloned();
             let primary = codec.columns()[codec.primary_slot()].id;
             (
                 table.metadata(),
@@ -104,7 +102,7 @@ impl ResolvedRelation<'_, '_> {
                 slots.push(c.id);
                 if c.visibility != ColumnVisibility::Hidden {
                     columns.columns.push(c);
-                } else if !descendants && slots.len() == 1 && c.id == 1 {
+                } else if slots.len() == 1 && c.id == 1 {
                     hidden_key = Some(c);
                 }
             }

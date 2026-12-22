@@ -1596,10 +1596,18 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, 
         Ok(())
     };
     system(catalog::TABLE_OID_COLUMN, catalog::TABLE_OID_NAME, sql_types::Oid::OID)?;
-    let locator = hidden_key.map(|mut column| {
-        column.name = HEAP_LOCATOR.as_bytes().to_vec();
-        column
-    });
+    // An inherited scan needs the physical key's type for a complete
+    // layout. It cannot expose a family-wide heap locator or CTID.
+    let (locator, storage_key) = match hidden_key {
+        Some(mut column) if primary_key.is_none() => {
+            column.name = b"\0member_key".to_vec();
+            (None, Some(column))
+        }
+        key => (key.map(|mut column| {
+            column.name = HEAP_LOCATOR.as_bytes().to_vec();
+            column
+        }), None),
+    };
     if locator.as_ref().is_some_and(|c| c.id == 1) {
         system(catalog::CTID_COLUMN, catalog::CTID_NAME, sql_types::Oid::TID)?;
     }
@@ -1609,7 +1617,7 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, 
         system(catalog::CMAX_COLUMN, "cmax", sql_types::Oid::CID)?;
     }
     // The locator already has a storage slot.
-    columns.columns.extend(locator);
+    columns.columns.extend(locator.or(storage_key));
     Ok(ReadTable {
         virtuals, name, columns, slots, primary_key,
         ordinary_columns: true,
