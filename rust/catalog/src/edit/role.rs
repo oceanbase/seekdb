@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use super::membership::MembershipWrites;
 
 pub(super) const SUPERUSER: Oid = Oid(10);
 
@@ -193,15 +194,20 @@ impl DatabaseCatalog<'_> {
             // delete can wait on ALTER ROLE. Recheck under the settings lock
             // below for writers still publishing through pin_roles.
             let current = tx.view()?;
-            ClusterCatalog.shared(current.as_ref())
-                .check_role_dependencies(&dropping, &roles, self.database_oid(), path)?;
+            let selected = ClusterCatalog.edit(tx, current.as_ref());
+            let writer = selected.shared();
+            let removing = MembershipWrites::for_drop(writer.read, &dropping)?;
+            writer.read.check_role_dependencies(&removing, &roles, self.database_oid(), path)?;
+            let locked = removing.lock(writer)?;
             for &id in &dropping {
                 match edit.shared().lock_catalog_row(Role::DEF.tablet(GLOBAL), id) {
                     Err(Error::TupleDeleted) => return Err(Error::ConcurrentRoleDrop(id)),
                     result => result?,
                 }
             }
-            Ok(())
+            // Stage both the membership and its grantor dependency in this
+            // attempt. A settings-lock retry must roll back both.
+            locked.apply(writer)
         }).map_err(|err| err.downcast::<Error>().unwrap_or_else(Error::from))?;
         let database = self.database_oid();
         let snapshot = tx.view()?;
@@ -211,9 +217,12 @@ impl DatabaseCatalog<'_> {
         for role in &mut roles {
             *role = read.get::<Role>(role.oid)?.ok_or(Error::ConcurrentRoleDrop(role.oid))?;
         }
-        let removing = read.check_role_dependencies(&dropping, &roles, database, path)?;
-        for row in removing.values() {
-            w.remove_membership(row)?;
+        let remaining = MembershipWrites::for_drop(read, &dropping)?;
+        read.check_role_dependencies(&remaining, &roles, database, path)?;
+        if !remaining.is_empty() {
+            // A concurrent CREATE ROLE may have added an initial membership.
+            // Never wait for an unselected row under the settings lock.
+            return Err(Error::TupleUpdated);
         }
         for row in read.all::<DbRoleSetting>()? {
             if dropping.contains(&row.setrole) {
@@ -229,18 +238,10 @@ impl DatabaseCatalog<'_> {
 
 impl Reader<'_> {
     fn check_role_dependencies(
-        self, dropping: &std::collections::BTreeSet<Oid>, roles: &[Role], database: Oid, path: crate::SearchPath<'_>,
-    ) -> Result<std::collections::BTreeMap<Oid, Membership>, Error> {
-        // A role or a member can disappear with its memberships. A grantor
-        // can disappear only if all of its grants are removed in this command.
-        let mut removing = std::collections::BTreeMap::new();
-        for &id in dropping {
-            for index in [Oid(2694), Oid(2695)] {
-                for row in self.children::<Membership>(index, id)? {
-                    removing.insert(row.oid, row);
-                }
-            }
-        }
+        self, removing: &MembershipWrites, roles: &[Role], database: Oid, path: crate::SearchPath<'_>,
+    ) -> Result<(), Error> {
+        // Ignore memberships that disappear with a role or member. A grantor
+        // may disappear only if the same batch removes all of its grants.
         let deps = self.all::<SharedDependency>()?;
         for role in roles {
             let mut details = Vec::new();
@@ -249,7 +250,7 @@ impl Reader<'_> {
                 .iter()
                 .filter(|d| d.refclassid == Role::DEF.oid && d.refobjid == role.oid)
             {
-                if edge.classid == Membership::DEF.oid && removing.contains_key(&edge.objid) {
+                if edge.classid == Membership::DEF.oid && removing.contains(edge.objid) {
                     continue;
                 }
                 if edge.dbid != Oid::INVALID && edge.dbid != database {
@@ -278,7 +279,7 @@ impl Reader<'_> {
                 ));
             }
         }
-        Ok(removing)
+        Ok(())
     }
 
     fn describe_role_dependency(

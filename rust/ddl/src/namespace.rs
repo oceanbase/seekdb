@@ -251,15 +251,9 @@ impl<S: catalog_storage::SchemaChange> Ddl<'_, S> {
     }
 
     pub fn change_memberships(
-        &self, roles: &[&str], members: &[&str], change: catalog::MembershipChange,
-        grantor: Option<&str>, group: bool,
+        &self, request: catalog::MembershipRequest<'_>,
     ) -> error::Result<Vec<catalog::MembershipNotice>> {
-        // Take the shared-catalog writer lock before the snapshot. This
-        // serializes concurrent cycle checks even across different databases.
-        self.catalog.lock_settings(&self.storage)?;
-        self.execute_cluster(|catalog| Ok(catalog.change_memberships(
-            self.actor, roles, members, change, grantor, group,
-        )?))
+        self.storage.with_savepoint(|| self.catalog.change_memberships(&self.storage, self.actor, request))
     }
 
     pub fn change_owner(&self, name: catalog::TableName<'_>, expected: catalog::RelationVersion, to: &str) -> error::Result<()> {

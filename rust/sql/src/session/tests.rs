@@ -236,6 +236,80 @@ fn drop_owned_rechecks_the_selected_dependency_even_if_the_owner_returns() {
 }
 
 #[test]
+fn membership_waiters_leave_unrelated_ddl_unblocked() {
+    for statement in [
+        "REVOKE recipient FROM spare GRANTED BY donor",
+        "GRANT recipient TO spare WITH SET FALSE GRANTED BY donor",
+        "DROP ROLE spare",
+    ] {
+        with_role_waiter(
+            &["GRANT recipient TO donor WITH ADMIN OPTION", "GRANT recipient TO spare GRANTED BY donor",
+              "COMMIT", "BEGIN", "DROP OWNED BY donor"],
+            &[statement],
+            &["CREATE TABLE unrelated(i int)"],
+            Some(sql_error::SqlState::INTERNAL_ERROR),
+            |s| {
+                assert_eq!(query(s, "SELECT pg_has_role('spare','recipient','MEMBER')").unwrap(),
+                    query(s, "SELECT false").unwrap());
+                // Also checks that the shared grantor dependency was removed.
+                query(s, "DROP ROLE donor").unwrap();
+            },
+        );
+    }
+}
+
+#[test]
+fn concurrent_opposite_grants_cannot_close_a_cycle() {
+    with_role_waiter(
+        &["GRANT donor TO recipient"],
+        &["GRANT recipient TO donor"],
+        &[],
+        Some(sql_error::SqlState::INVALID_GRANT_OPERATION),
+        |s| {
+            assert_eq!(query(s, "SELECT pg_has_role('recipient','donor','MEMBER'), pg_has_role('donor','recipient','MEMBER')").unwrap(),
+                query(s, "SELECT true, false").unwrap());
+        },
+    );
+}
+
+#[test]
+fn failed_membership_batch_preserves_earlier_member_and_dependency() {
+    with_role_waiter(
+        &["CREATE ROLE first_member", "CREATE ROLE other_grantor",
+          "GRANT recipient TO donor, other_grantor WITH ADMIN OPTION",
+          "GRANT recipient TO first_member GRANTED BY other_grantor",
+          "GRANT recipient TO spare GRANTED BY donor",
+          "COMMIT", "BEGIN", "DROP OWNED BY donor"],
+        &["DROP ROLE first_member, spare"],
+        &["CREATE TABLE unrelated(i int)"],
+        Some(sql_error::SqlState::INTERNAL_ERROR),
+        |s| {
+            assert_eq!(query(s, "SELECT pg_has_role('first_member','recipient','MEMBER')").unwrap(),
+                query(s, "SELECT true").unwrap());
+            let err = query(s, "DROP ROLE other_grantor").unwrap_err();
+            assert_eq!(crate::into_diagnostic(err).unwrap().state, sql_error::SqlState::DEPENDENT_OBJECTS_STILL_EXIST);
+            query(s, "DROP ROLE first_member, other_grantor, spare, donor").unwrap();
+        },
+    );
+}
+
+#[test]
+fn membership_waiter_can_update_the_original_row_after_rollback() {
+    with_role_waiter(
+        &["GRANT recipient TO donor WITH ADMIN OPTION", "GRANT recipient TO spare GRANTED BY donor",
+          "COMMIT", "BEGIN", "DROP OWNED BY donor"],
+        &["GRANT recipient TO spare WITH SET FALSE GRANTED BY donor"],
+        &["CREATE TABLE unrelated(i int)", "ROLLBACK", "BEGIN"],
+        None,
+        |s| {
+            assert_eq!(query(s, "SELECT pg_has_role('spare','recipient','MEMBER'), pg_has_role('spare','recipient','SET')").unwrap(),
+                query(s, "SELECT true, false").unwrap());
+            assert_moved_owner(s, "donor");
+        },
+    );
+}
+
+#[test]
 fn drop_owned_does_not_rebind_sources_or_expand_the_current_scan() {
     for alter in ["ALTER TABLE moved RENAME TO renamed", "ALTER TABLE moved ADD COLUMN j int"] {
         with_role_waiter(
