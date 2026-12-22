@@ -27,6 +27,8 @@ pub struct ScanDefinition {
     pub hidden_columns: Vec<catalog_types::Column>,
     pub primary_key: Option<u64>,
     pub row_key: Vec<u64>,
+    /// The slot is usable in SQL only when every physical source has a RowID.
+    pub has_rowid: bool,
     pub virtuals: query::VirtualColumns,
     pub source: ScanSource,
 }
@@ -47,6 +49,8 @@ impl ResolvedRelation<'_, '_> {
     pub fn scan_definition(self) -> Result<ScanDefinition> {
         let reader = self.reader;
         let descendants = self.has_ordinary_children()?;
+        let family = descendants || self.is_partitioned_table();
+        let family_rowid = family && reader.family_has_rowid(&self.class)?;
         let version = self.revision()?;
         let cached = if self.is_system() {
             Some(self.open()?)
@@ -121,12 +125,18 @@ impl ResolvedRelation<'_, '_> {
                 Root::Columns(Box::new((self.class, schema, self.name.schema.to_owned()))),
             )
         };
+        let has_rowid = if family {
+            family_rowid
+        } else {
+            columns.id >= Oid(crate::FIRST) && hidden_columns.iter().any(|c| c.id == crate::ROWID_COLUMN)
+        };
         Ok(ScanDefinition {
+            has_rowid,
             columns,
             slots,
             virtuals,
             hidden_columns,
-            primary_key: primary_key.filter(|_| !descendants),
+            primary_key: primary_key.filter(|_| !family),
             row_key: if descendants { Vec::new() } else { row_key },
             source: ScanSource {
                 root,
@@ -135,6 +145,38 @@ impl ResolvedRelation<'_, '_> {
                 version: reader.snapshot.version(),
             },
         })
+    }
+}
+
+impl Reader<'_> {
+    pub(crate) fn family_has_rowid(self, root: &Class) -> Result<bool> {
+        if !matches!(root.relkind.as_str(), "r" | "p" | "m") || root.oid < Oid(crate::FIRST) {
+            return Ok(false);
+        }
+        if root.relkind != "p" && root.relhassubclass == 0 {
+            return Ok(self.get::<Attribute>(Attribute::key_for(root.oid, crate::ROWID_ATTRIBUTE))?.is_some());
+        }
+        let mut pending = vec![root.clone()];
+        let mut seen = std::collections::BTreeSet::new();
+        let mut physical = false;
+        while let Some(class) = pending.pop() {
+            if !seen.insert(class.oid) { continue; }
+            if class.relkind != "p" {
+                if self.get::<Attribute>(Attribute::key_for(class.oid, crate::ROWID_ATTRIBUTE))?.is_none() {
+                    return Ok(false);
+                }
+                physical = true;
+            }
+            if class.relkind == "p" || class.relhassubclass != 0 {
+                for link in self.children::<Inheritance>(Oid(2187), class.oid)? {
+                    pending.push(self.require::<Class>(link.inhrelid)?);
+                }
+            }
+        }
+        // Removing the last leaf should leave stored views over a heap
+        // partition tree valid. A declared clustered key precludes a locator.
+        Ok(physical || (root.relkind == "p" && !self.index_entries(root.oid)?.iter()
+            .any(|index| index.indisprimary != 0 && index.indimmediate != 0)))
     }
 }
 
@@ -172,7 +214,7 @@ impl ScanSource {
             Ok(root)
         } else if only {
             // ONLY still has the inherited layout chosen at bind time,
-            // without a CTID slot. Restrict the family to its root.
+            // with no common physical key. Restrict the family to its root.
             let mut root = root;
             root.family = Some(vec![root.clone()].into());
             Ok(root)

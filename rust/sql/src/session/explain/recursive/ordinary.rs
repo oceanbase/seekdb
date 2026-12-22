@@ -168,7 +168,8 @@ impl Scan {
             ) => {
                 let label = range.scan(access, table, verbose)?;
                 if let Some((sub, mut targets)) = self.lock {
-                    targets.push(format!("{alias}.ctid"));
+                    let table = access.binding(table).ok()?;
+                    targets.extend(super::super::mutation::row_identity(&table.table, &alias).ok()?);
                     let mut lock = Path::new("LockRows".into(), targets.clone());
                     lock.inputs.push(Path::new(label, targets));
                     let mut parent = Path::new(format!("Subquery Scan on {sub}"), self.output);

@@ -703,6 +703,18 @@ impl Relation {
             Storage::Foreign(codec) | Storage::Partitioned { codec, .. } => codec,
         }
     }
+    /// A parent can expose a locator only if every concrete member supplies it.
+    /// The identifier must be paired with tableoid when scanning a family.
+    pub fn has_rowid(&self) -> bool {
+        let leaves = self.leaves();
+        !leaves.is_empty() && leaves.iter().all(|leaf| {
+            leaf.oid() >= Oid(crate::FIRST)
+                && leaf.codec().columns().first().is_some_and(|c| {
+                    c.id == crate::ROWID_COLUMN && c.visibility == catalog_types::ColumnVisibility::Hidden
+                })
+        })
+    }
+
     pub fn has_descendants(&self) -> bool {
         self.family.is_some()
     }

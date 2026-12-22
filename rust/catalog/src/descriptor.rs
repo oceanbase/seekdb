@@ -17,10 +17,9 @@ use catalog_types::column_history::ColumnDefinition;
 use catalog_types::native_table::{decode_kind, encode_kind, ColumnLifetime, VersionedColumn};
 use sql_types::SqlType;
 
-/// Heap attributes have positive storage IDs. System attributes use
-/// sign-extended negative attribute numbers only in bound read queries.
-pub const CTID_NAME: &str = "ctid";
-pub use catalog_types::CTID_COLUMN;
+pub use catalog_types::{ROWID_ATTRIBUTE, ROWID_COLUMN, ROWID_NAME};
+/// Version and relation attributes have no storage ID. Their bound IDs
+/// are sign-extended negative attribute numbers.
 pub const XMIN_NAME: &str = "xmin";
 pub const XMIN_COLUMN: u64 = (-2_i16) as u64;
 pub const CMIN_COLUMN: u64 = (-3_i16) as u64;
@@ -35,11 +34,10 @@ const SYSTEM_ATTRIBUTES: &[(i16, &str, Oid)] = &[
     (XMAX_COLUMN as i16, "xmax", Oid::XID),
     (CMIN_COLUMN as i16, "cmin", Oid::CID),
     (XMIN_COLUMN as i16, XMIN_NAME, Oid::XID),
-    (CTID_COLUMN as i16, CTID_NAME, Oid::TID),
 ];
 
 pub fn is_system_column(name: &[u8]) -> bool {
-    SYSTEM_ATTRIBUTES.iter().any(|(_, n, _)| n.as_bytes() == name)
+    name == ROWID_NAME.as_bytes() || SYSTEM_ATTRIBUTES.iter().any(|(_, n, _)| n.as_bytes() == name)
 }
 
 impl Database {
@@ -128,6 +126,12 @@ impl Class {
         })
     }
 
+    pub(crate) fn stores_rowid(&self, schema: &VersionedColumns) -> bool {
+        self.oid >= Oid(FIRST) && matches!(self.relkind.as_str(), "r" | "m")
+            && schema.columns.first().is_some_and(|c| !c.definition.visible
+                && c.definition.storage.id == ROWID_COLUMN && c.definition.key_position == 1)
+    }
+
     pub fn root(&self, db: DatabaseId) -> Result<TabletId> {
         if self.relfilenode.0 == 0 {
             return Err(Error::InvalidCatalog);
@@ -142,7 +146,14 @@ impl Attribute {
     }
 
     pub(crate) fn is_system_number(num: i64) -> bool {
-        SYSTEM_ATTRIBUTES.iter().any(|&(n, _, _)| i64::from(n) == num)
+        num == i64::from(ROWID_ATTRIBUTE)
+            || SYSTEM_ATTRIBUTES.iter().any(|&(n, _, _)| i64::from(n) == num)
+    }
+
+    pub(crate) fn rowid(rel: Oid) -> Self {
+        let mut attr = Self::catalog_column(rel, ROWID_ATTRIBUTE, ROWID_NAME, Oid::INT8);
+        attr._id = ROWID_COLUMN as i64;
+        attr
     }
 
     pub(crate) fn catalog_column(rel: Oid, num: i16, name: &str, ty: Oid) -> Self {

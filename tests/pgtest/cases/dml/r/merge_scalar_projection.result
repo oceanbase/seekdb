@@ -1,15 +1,15 @@
 QUERY PLAN
 Merge on pg_temp.queue o
   ->  Hash Join
-        Output: o.ctid, i.a, i.b, i.c, i.d, i.ctid
+        Output: o._rowid, i.a, i.b, i.c, i.d, i._rowid
         Hash Cond: (o.a = i.a)
         Join Filter: (o.b <= (SubPlan expr_1))
         ->  Seq Scan on pg_temp.queue o
-              Output: o.ctid, o.a, o.b
+              Output: o._rowid, o.a, o.b
         ->  Hash
-              Output: i.a, i.b, i.c, i.d, i.ctid
+              Output: i.a, i.b, i.c, i.d, i._rowid
               ->  Seq Scan on pg_temp.requests i
-                    Output: i.a, i.b, i.c, i.d, i.ctid
+                    Output: i.a, i.b, i.c, i.d, i._rowid
         SubPlan expr_1
           ->  Aggregate
                 Output: count(*)

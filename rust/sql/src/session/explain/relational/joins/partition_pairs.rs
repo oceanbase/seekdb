@@ -939,12 +939,11 @@ fn lateral_scan(
 
 fn scan_width(relation: &catalog::Relation) -> usize {
     // The correlation expression uses the complete outer row including
-    // tableoid, xmin, the optional ctid and temporary command IDs.
-    let tid = crate::rows::has_heap_locator(relation);
+    // tableoid, xmin and temporary command IDs. The hidden key already
+    // occupies its own slot in the stored row.
     relation.codec().layout().len()
         + 2
-        + usize::from(tid)
-        + 2 * usize::from(tid && relation.is_temporary())
+        + 2 * usize::from(crate::rows::has_heap_locator(relation) && relation.is_temporary())
 }
 
 fn lookup_chain(

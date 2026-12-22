@@ -15,8 +15,11 @@
 //! Catalog relation metadata and historical record interpretation.
 
 pub mod change;
-/// PostgreSQL's synthetic tuple identifier attribute.
-pub const CTID_COLUMN: u64 = (-1_i16) as u64;
+/// Storage ID of the reserved BIGINT locator in a table with no clustered key.
+pub const ROWID_COLUMN: u64 = 1;
+pub const ROWID_NAME: &str = "_rowid";
+/// Catalog attribute number for explicit SQL references. Never a SELECT * field.
+pub const ROWID_ATTRIBUTE: i16 = -1;
 
 pub mod column_history;
 pub mod grants;

@@ -24,9 +24,9 @@ CTE Scan on c
     ->  Subquery Scan on d
           Output: d.sku
           ->  LockRows
-                Output: inventory.sku, inventory.ctid
+                Output: inventory.sku, inventory._rowid
                 ->  Seq Scan on pg_temp.inventory
-                      Output: inventory.sku, inventory.ctid
+                      Output: inventory.sku, inventory._rowid
 QUERY PLAN
 Result
   Output: 18

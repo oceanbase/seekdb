@@ -13,26 +13,26 @@ QUERY PLAN
 Merge on pg_temp.inventory t
   Merge on pg_temp.shelf t_1
   ->  Hash Left Join
-        Output: s.id, s.ctid, t_1.tableoid, t_1.ctid
+        Output: s.id, s._rowid, t_1.tableoid, t_1.id
         Inner Unique: true
         Hash Cond: (s.id = t_1.id)
         ->  Seq Scan on pg_temp.load s
-              Output: s.id, s.ctid
+              Output: s.id, s._rowid
         ->  Hash
-              Output: t_1.id, t_1.tableoid, t_1.ctid
+              Output: t_1.id, t_1.tableoid
               ->  Seq Scan on pg_temp.shelf t_1
-                    Output: t_1.id, t_1.tableoid, t_1.ctid
+                    Output: t_1.id, t_1.tableoid
 QUERY PLAN
 Merge on pg_temp.inventory t
   ->  Hash Left Join
-        Output: s.id, s.ctid, t.ctid
+        Output: s.id, s._rowid
         Inner Unique: true
         Hash Cond: (s.id = t.id)
         ->  Seq Scan on pg_temp.load s
-              Output: s.id, s.ctid
+              Output: s.id, s._rowid
         ->  Hash
-              Output: t.id, t.ctid
+              Output: t.id
               ->  Result
-                    Output: t.id, t.ctid
+                    Output: t.id
                     Replaces: Scan on t
                     One-Time Filter: false

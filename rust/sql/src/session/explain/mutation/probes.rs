@@ -35,6 +35,7 @@ struct Assignment {
 pub(super) struct Terms {
     target: (catalog::Oid, String),
     source: (catalog::Oid, String),
+    key_width: usize,
     left: Vec<String>,
     right: Vec<String>,
     equality: String,
@@ -140,7 +141,9 @@ impl Terms {
         let mut assignments = Vec::new();
         let mut equality = None;
         let mut residual = Vec::new();
-        let mut left = vec![format!("{}.ctid", target.1)];
+        let base = resolver.stored_relation(t).ok()?.open_for_scan().ok()?;
+        let mut left = row_identity(&base, &target.1).ok()?;
+        let key_width = left.len();
         let mut right = Vec::new();
         let term = |expr| resolver.plan_term(None, q, expr, true).ok();
         for p in &q.filter[..on_terms] {
@@ -259,10 +262,11 @@ impl Terms {
         {
             right.push(qualified(&source.1, ident(&c.name).ok()?));
         }
-        right.push(format!("{}.ctid", source.1));
+        extend_fields(&mut right, row_identity(&table, &source.1).ok()?);
         Some(Box::new(Self {
             target,
             source,
+            key_width,
             left,
             right,
             equality: equality?,
@@ -319,7 +323,9 @@ impl Terms {
         let mut right = Tree::node(format!("Seq Scan on {source}"));
         if verbose {
             let output = self.right.join(", ");
-            join.detail(format!("Output: {}, {output}", self.left[0]));
+            let mut fields = self.left[..self.key_width].to_vec();
+            fields.extend(self.right.iter().cloned());
+            join.detail(format!("Output: {}", fields.join(", ")));
             left.detail(format!("Output: {}", self.left.join(", ")));
             hash.detail(format!("Output: {output}"));
             right.detail(format!("Output: {output}"));

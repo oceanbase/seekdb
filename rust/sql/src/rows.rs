@@ -27,7 +27,7 @@ mod exclusion;
 mod scan;
 mod single_copy;
 pub(crate) mod commands;
-pub(crate) use scan::{append_system_columns, command_word, heap_tid};
+pub(crate) use scan::command_word;
 mod tuple;
 pub(crate) use tuple::{array_range, signed_bound, text_equality, regex_probe, bitmap_probe, jsonb_probe, trigram_probe};
 pub(crate) mod write;
@@ -731,6 +731,10 @@ impl Access<'_> {
                 access.project(visible.iter().map(|c| c.id));
             }
             catalog.columns = visible;
+        } else if !via_view && table.has_rowid() {
+            let mut column = table.codec().columns()[0].clone();
+            column.name = catalog::ROWID_NAME.as_bytes().to_vec();
+            catalog.columns.push(column);
         }
         Ok(WriteTable {
             via_view,
@@ -1653,18 +1657,17 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, 
     let system_table = relation.is_system();
     let partitioned = relation.is_partitioned_table();
     let catalog::ScanDefinition {
-        mut columns, mut slots, virtuals, primary_key, row_key, mut hidden_columns, source,
+        mut columns, mut slots, virtuals, primary_key, row_key, mut hidden_columns, has_rowid, source,
     } = relation.scan_definition()?;
-    // Private storage slots require types for planning, but their original
-    // names must not resolve in SQL. An inheritance member's local key
-    // cannot serve as a locator for the whole family.
-    let mut has_tid = false;
+    // Keep the original physical column ID and slot. Read access then uses
+    // the same primary-key selection as any other signed integer column.
     for column in &mut hidden_columns {
-        if primary_key == Some(column.id) && slots.first() == Some(&column.id)
-            && (column.id == 1 || system_table)
+        if has_rowid && column.id == catalog_types::ROWID_COLUMN {
+            column.name = catalog::ROWID_NAME.as_bytes().to_vec();
+        } else if primary_key == Some(column.id) && slots.first() == Some(&column.id)
+            && (column.id == catalog_types::ROWID_COLUMN || system_table)
         {
             column.name = HEAP_LOCATOR.as_bytes().to_vec();
-            has_tid = column.id == 1 && !partitioned;
         } else {
             column.name = format!("\0storage_{}", column.id).into_bytes();
         }
@@ -1686,11 +1689,8 @@ fn base_table(relation: catalog::ResolvedRelation<'_, '_>, snapshot: &Snapshot, 
         Ok(())
     };
     system(catalog::TABLE_OID_COLUMN, catalog::TABLE_OID_NAME, sql_types::Oid::OID)?;
-    if has_tid {
-        system(catalog::CTID_COLUMN, catalog::CTID_NAME, sql_types::Oid::TID)?;
-    }
     system(catalog::XMIN_COLUMN, catalog::XMIN_NAME, sql_types::Oid::XID)?;
-    if has_tid && temporary {
+    if has_rowid && primary_key.is_some() && !partitioned && temporary {
         system(catalog::CMIN_COLUMN, "cmin", sql_types::Oid::CID)?;
         system(catalog::CMAX_COLUMN, "cmax", sql_types::Oid::CID)?;
     }

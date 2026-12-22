@@ -29,10 +29,6 @@ pub trait StatementWrite {
         &self, tablet: TabletId, conflict: &mut dyn FnMut(&[u8]) -> error::Result<bool>,
     ) -> Result<(), WriteFailure>;
 
-    /// Finish one logical update staged as a deletion and an insertion.
-    /// Both physical keys are in the same heap and statement.
-    fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8], same_index_keys: bool) -> error::Result<()>;
-
     /// Permanent hidden keys share a durable instance lease, even for private DDL.
     fn reserve_row_ids(&self, count: NonZeroU64) -> error::Result<Range<u64>>;
 
@@ -40,7 +36,7 @@ pub trait StatementWrite {
         Ok(self.reserve_row_ids(NonZeroU64::MIN)?.start)
     }
 
-    /// Temporary heaps place rows at specific page offsets in a private sequence.
+    /// Temporary tables use a private sequence.
     fn reserve_temporary_row_id(&self, tablet: TabletId) -> error::Result<u64>;
 }
 
@@ -65,10 +61,6 @@ impl<W: StatementWrite + ?Sized> StatementWrite for &W {
         &self, tablet: TabletId, conflict: &mut dyn FnMut(&[u8]) -> error::Result<bool>,
     ) -> Result<(), WriteFailure> {
         (**self).check_index(tablet, conflict)
-    }
-
-    fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8], same_index_keys: bool) -> error::Result<()> {
-        (**self).record_heap_update(tablet, old, new, same_index_keys)
     }
 
     fn reserve_row_ids(&self, count: NonZeroU64) -> error::Result<Range<u64>> {

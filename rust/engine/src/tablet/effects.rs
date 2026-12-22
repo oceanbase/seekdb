@@ -26,7 +26,6 @@ pub(super) const STAGE_BACKFILL: EffectKind = EffectKind::External(ExternalEffec
 pub(super) const FINISH_BACKFILL: EffectKind = EffectKind::External(ExternalEffectId::new(9).unwrap());
 pub(crate) const RESERVE_SEQUENCE: EffectKind = EffectKind::RowIdBound;
 
-pub(crate) const HEAP_LINK: EffectKind = EffectKind::External(ExternalEffectId::new(12).unwrap());
 pub(super) const SET_POSITION: EffectKind = EffectKind::External(ExternalEffectId::new(11).unwrap());
 
 impl TabletStore {

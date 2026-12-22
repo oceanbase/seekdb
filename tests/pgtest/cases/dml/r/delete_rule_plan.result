@@ -2,12 +2,12 @@ QUERY PLAN
 Update on pg_temp.item item_1
   Output: old.id, old.note, old.qty, old.seq, new.id, new.note, new.qty, new.seq, item_1.id, item_1.note, item_1.qty, item_1.seq
   ->  Nested Loop
-        Output: (item_1.note || '!'::text), '-2'::integer, '-3'::bigint, item_1.ctid, item.ctid
+        Output: (item_1.note || '!'::text), '-2'::integer, '-3'::bigint, item_1._rowid, item._rowid
         ->  Index Scan using item_key on pg_temp.item item_1
-              Output: item_1.note, item_1.ctid, item_1.id
+              Output: item_1.note, item_1._rowid, item_1.id
               Index Cond: (item_1.id = 1)
         ->  Index Scan using item_key on pg_temp.item
-              Output: item.ctid, item.id
+              Output: item._rowid, item.id
               Index Cond: (item.id = 1)
 id	note	qty	seq	id	note	qty	seq	id	note	qty	seq
 1	a	3	10	1	a!	-2	-3	1	a!	-2	-3
@@ -17,12 +17,12 @@ Update on pg_temp.item
   Output: old.id, old.note, old.qty, old.seq, new.id, new.note, new.qty, new.seq, item_2.id, item_2.note, item_2.qty, item_2.seq
   Update on pg_temp.item item_2
   ->  Nested Loop
-        Output: (item_2.note || '!'::text), '-2'::integer, '-3'::bigint, item_1.ctid, item_1.tableoid, item_2.tableoid, item_2.ctid
+        Output: (item_2.note || '!'::text), '-2'::integer, '-3'::bigint, item_1._rowid, item_1.tableoid, item_2.tableoid, item_2._rowid
         ->  Seq Scan on pg_temp.item item_2
-              Output: item_2.note, item_2.id, item_2.tableoid, item_2.ctid
+              Output: item_2.note, item_2.id, item_2.tableoid, item_2._rowid
               Filter: (item_2.id = 1)
         ->  Seq Scan on pg_temp.item item_1
-              Output: item_1.ctid, item_1.id, item_1.tableoid
+              Output: item_1._rowid, item_1.id, item_1.tableoid
               Filter: (item_1.id = 1)
 QUERY PLAN
 Update on item
@@ -37,12 +37,12 @@ Update on pg_temp.item
   Output: item_2.note
   Update on pg_temp.item item_2
   ->  Nested Loop
-        Output: (item_2.note || '!'::text), '-2'::integer, '-3'::bigint, item_1.ctid, item_1.tableoid, item_2.tableoid, item_2.ctid
+        Output: (item_2.note || '!'::text), '-2'::integer, '-3'::bigint, item_1._rowid, item_1.tableoid, item_2.tableoid, item_2._rowid
         ->  Seq Scan on pg_temp.item item_2
-              Output: item_2.note, item_2.id, item_2.tableoid, item_2.ctid
+              Output: item_2.note, item_2.id, item_2.tableoid, item_2._rowid
               Filter: (item_2.id = 2)
         ->  Seq Scan on pg_temp.item item_1
-              Output: item_1.ctid, item_1.id, item_1.tableoid
+              Output: item_1._rowid, item_1.id, item_1.tableoid
               Filter: (item_1.id = 2)
 id	note	qty	seq	id	note	qty	seq	id	note	qty	seq
 2	b	4	11	2	b!	-2	-3	2	b!	-2	-3

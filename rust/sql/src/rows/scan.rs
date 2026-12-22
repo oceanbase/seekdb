@@ -106,17 +106,13 @@ impl Access<'_> {
         }
         let table = self.resolve(version)?;
         let layout = table.codec().layout();
-        let has_tid = super::has_heap_locator(&table);
-        let xid_slot = layout.len() + 1 + usize::from(has_tid);
-        let need_cid = has_tid && table.is_temporary()
+        let xid_slot = layout.len() + 1;
+        let need_cid = super::has_heap_locator(&table) && table.is_temporary()
             && slots.is_none_or(|s| s.iter().any(|&slot| slot > xid_slot));
         let need_xid = need_cid || slots.is_none_or(|s| s.contains(&xid_slot));
         let extended = slots.is_none_or(|s| s.iter().any(|&i| i >= layout.len())).then(|| {
             let mut columns: Vec<_> = (0..layout.len()).map(|i| layout.column(i).unwrap().clone()).collect();
             columns.push(sql_types::ColumnDesc { sql_type: sql_types::Oid::OID.sql_type(), nullable: false });
-            if has_tid && (need_xid || slots.is_none_or(|s| s.contains(&(layout.len() + 1)))) {
-                columns.push(sql_types::ColumnDesc { sql_type: sql_types::Oid::TID.sql_type(), nullable: false });
-            }
             if need_xid {
                 columns.push(sql_types::ColumnDesc { sql_type: sql_types::Oid::XID.sql_type(), nullable: false });
             }
@@ -206,23 +202,6 @@ pub(crate) enum QueryCursor<'a> {
     Virtual { layout: &'a RowLayout, rows: std::slice::Iter<'a, Vec<ScalarValue>> },
 }
 
-pub(crate) fn append_system_columns(table: &Relation, values: &mut Vec<ScalarValue>) -> error::Result<()> {
-    values.push(ScalarValue::bigint(i64::from(table.oid())));
-    if super::has_heap_locator(table) {
-        values.push(ScalarValue::bigint(heap_tid(values).map_err(|_| sql_error::invalid_row())?));
-    }
-    Ok(())
-}
-
-// Pack the allocator's one-based heap locator into PostgreSQL's 32:16
-// block/offset format. Offset zero is invalid. Reject overflow, never wrap.
-pub(crate) fn heap_tid(values: &[ScalarValue]) -> Result<i64, values::Error> {
-    let locator = values.first().ok_or(values::Error::InvalidRow)?
-        .as_i64()?.filter(|&id| id > 0).ok_or(values::Error::InvalidRow)?;
-    sql_types::postgres::TupleId::from_heap_locator(locator as u64)
-        .map(|tid| tid.packed()).ok_or(values::Error::InvalidRow)
-}
-
 /// A scan can expose the physical leaf identity without extending the
 /// stored row or growing its value buffer.
 struct ScanRow<'a> {
@@ -251,9 +230,6 @@ impl RowAccess for ScanRow<'_> {
             {
                 let xid = writer.ok_or(values::Error::InvalidRow)?;
                 return values::ScalarValueView::signed_with_type(ty, i64::from(xid));
-            }
-            if slot == self.data.column_count() + 1 && slot < layout.len() {
-                return values::ScalarValueView::signed_with_type(ty, heap_tid(self.data.values())?);
             }
         }
         self.data.value(slot, ty)
@@ -508,11 +484,8 @@ impl<'tx> IndexReader for Access<'tx> {
                 if let Some(layout) = extended { values.resize(layout.len(), ScalarValue::NULL); }
                 return Ok(values);
             }
-            if let Some(layout) = extended {
+            if extended.is_some() {
                 values.push(ScalarValue::bigint(i64::from(leaf.oid())));
-                if layout.len() > values.len() + usize::from(need_xid) {
-                    values.push(ScalarValue::bigint(heap_tid(&values).map_err(|_| sql_error::invalid_row())?));
-                }
             }
             if need_xid {
                 values.push(ScalarValue::bigint(i64::from(writer.ok_or_else(sql_error::invalid_row)?)));

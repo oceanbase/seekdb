@@ -253,15 +253,16 @@ pub(super) fn describe(
         .iter()
         .map(|p| render(resolver, &attrs, &[], p))
         .collect::<Result<Vec<_>>>()?;
-    let mut extras = vec![format!("{l}.ctid"), format!("{r}.ctid")];
-    left.push(extras[0].clone());
+    let mut extras = super::row_identity(a, l)?;
+    super::extend_fields(&mut left, extras.iter().cloned());
+    extras.extend(super::row_identity(b, r)?);
     if join.action.is_some() {
         include(&mut left, x.clone());
     }
     if join.inherited {
         left.push(format!("{l}.tableoid"));
     }
-    right.push(format!("{build}.ctid"));
+    super::extend_fields(&mut right, super::row_identity(b, build)?);
     let early = join.action.as_ref().is_some_and(|a| a.early_source.is_some());
     if early {
         right.extend(returned.iter().cloned());
@@ -288,14 +289,15 @@ pub(super) fn describe(
         let target = &names.target;
         let key = field(a, target, join.keys[0])?;
         let other = field(b, probe, join.keys[1])?;
-        let mut target_cols = vec![format!("{target}.ctid")];
+        let mut target_cols = super::row_identity(a, target)?;
         if join.inherited {
+            target_cols.retain(|field| *field != key);
             target_cols.splice(0..0, [key.clone(), format!("{target}.tableoid")]);
         } else {
-            target_cols.push(key.clone());
-            assignments.push(format!("{target}.ctid"));
+            assignments.extend(target_cols.iter().cloned());
+            include(&mut target_cols, key.clone());
         }
-        let mut source_cols = vec![format!("{probe}.ctid")];
+        let mut source_cols = super::row_identity(b, probe)?;
         if !early {
             source_cols.extend(returned.iter().cloned());
         }
@@ -313,7 +315,7 @@ pub(super) fn describe(
         let mut inputs = right.clone();
         inputs.extend(left.iter().cloned());
         let original = make_join(&inputs);
-        assignments.push(format!("{}.ctid", names.source));
+        assignments.extend(super::row_identity(b, &names.source)?);
         assignments.append(&mut extras);
         assignments.extend(returned);
         if join.inherited {

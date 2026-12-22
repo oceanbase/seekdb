@@ -60,7 +60,7 @@ impl ObjectAddress {
     }
 
     pub fn column(oid: Oid, attnum: i64) -> Result<Self> {
-        if attnum <= 0 {
+        if attnum <= 0 && attnum != i64::from(crate::ROWID_ATTRIBUTE) {
             return Err(Error::InvalidCatalog);
         }
         Ok(Self {

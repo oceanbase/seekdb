@@ -47,11 +47,11 @@ pub(super) struct Cursor {
 }
 
 impl Cursor {
-    fn pinned_page(&self) -> Option<(engine::TabletId, u32)> {
+    fn pinned_page(&self, commands: &crate::rows::commands::HeapCommands) -> Option<(engine::TabletId, u64)> {
         let (tablet, _) = self.command_source.as_ref()?;
         let row = self.rows.get(self.at.checked_sub(1)?)?;
-        let tid = sql_types::postgres::TupleId::unpack(row.last()?.as_i64().ok()??)?;
-        Some((*tablet, tid.block()))
+        let id = u64::try_from(row.last()?.as_i64().ok()??).ok()?;
+        Some((*tablet, commands.page(*tablet, id)?))
     }
 
     // Compute the physical span once for both FETCH and MOVE. A MOVE
@@ -124,13 +124,13 @@ impl Portals {
         self.entries.values().filter_map(Portal::cursor).any(|c| c.relations.contains(&oid))
     }
 
-    fn advance(&mut self, name: &str, count: u64, backward: bool, limit: usize) -> error::Result<std::ops::Range<usize>> {
+    fn advance(&mut self, name: &str, count: u64, backward: bool, limit: usize, commands: &crate::rows::commands::HeapCommands) -> error::Result<std::ops::Range<usize>> {
         let cursor = self.entries.get_mut(name).and_then(Portal::cursor_mut).ok_or_else(|| missing(name))?;
         let rows = cursor.move_by(usize::try_from(count).unwrap_or(usize::MAX), backward)?;
         // Positions belong to portals. CLOSE, rollback and end-of-scan release
         // their page automatically. Readers on the same block share a buffer.
-        if cursor.pinned_page().is_some() {
-            let pages = self.entries.values().filter_map(Portal::cursor).filter_map(Cursor::pinned_page)
+        if cursor.pinned_page(commands).is_some() {
+            let pages = self.entries.values().filter_map(Portal::cursor).filter_map(|c| c.pinned_page(commands))
                 .collect::<std::collections::BTreeSet<_>>();
             if pages.len() > limit {
                 self.entries.get_mut(name).unwrap().state = State::Failed;
@@ -322,7 +322,7 @@ impl Session {
                 self.publish_read(changes, control)?;
             }
             let limit = self.buffer_limit()?;
-            let span = self.activity.cursors.get_mut().advance(name, count, command.fetch_backward(), limit)?;
+            let span = self.activity.cursors.get_mut().advance(name, count, command.fetch_backward(), limit, &self.commands.borrow())?;
             if command.move_only() {
                 return Ok(Reply::Command("MOVE", Some(span.len() as u64)));
             }
@@ -335,9 +335,8 @@ impl Session {
                 let commands = self.commands.borrow();
                 for row in &mut rows {
                     let id = row.pop().and_then(|v| v.as_i64().ok().flatten())
-                        .and_then(sql_types::postgres::TupleId::unpack)
-                        .and_then(|tid| tid.heap_locator()).ok_or_else(sql_error::invalid_row)?;
-                    let word = commands.raw(*tablet, id as i64);
+                        .ok_or_else(sql_error::invalid_row)?;
+                    let word = commands.raw(*tablet, id);
                     for &slot in slots { row[slot] = ScalarValue::bigint(word.into()); }
                 }
             }
@@ -415,7 +414,7 @@ impl Session {
         if !table.is_temporary() || table.has_descendants() || !crate::rows::has_heap_locator(&table) {
             return None;
         }
-        Some((table.leaf().ok()?.base.tablet, node.with_cursor_column(catalog::CTID_NAME)?))
+        Some((table.leaf().ok()?.base.tablet, node.with_cursor_column(catalog::ROWID_NAME)?))
     }
 
     fn ready_cursor(
@@ -476,7 +475,7 @@ impl Session {
                     *settings = Some(changed);
                 }
             }
-            let rows = self.activity.cursors.borrow_mut().advance(name, count, command.fetch_backward(), self.buffer_limit()?)?;
+            let rows = self.activity.cursors.borrow_mut().advance(name, count, command.fetch_backward(), self.buffer_limit()?, &self.commands.borrow())?;
             return Ok(rows.len() as u64);
         } else {
             self.activity.cursors.borrow_mut().close(name)?;

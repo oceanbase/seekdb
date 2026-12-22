@@ -32,7 +32,6 @@ pub(super) enum Key {
     Replay = 19,
     Pending = 20,
     Decision = 21,
-    HeapLink = 22,
 }
 
 impl Key {

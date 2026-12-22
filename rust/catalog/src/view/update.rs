@@ -181,22 +181,36 @@ impl ViewMapping {
         Ok(())
     }
 
-    pub(crate) fn validate_check(query: &Query<'_>) -> Result<()> {
+    // A stored view identifies its first output by attnum 1. Only a
+    // physical table can use that same ID for the hidden locator.
+    pub(crate) fn rowid_source(reader: Reader<'_>, query: &Query<'_>) -> Result<bool> {
+        let [RangeTableEntry::Table(source)] = query.relations.as_slice() else { return Ok(false) };
+        if !query.projection.iter().any(|t| matches!(&t.expression, Expr::Column(ColumnRef::Column(var))
+            if var.catalog_id() == Some(query::CatalogColumnId(ROWID_COLUMN)))) {
+            return Ok(false);
+        }
+        Ok(source.id >= Oid(crate::FIRST) && matches!(
+            reader.require::<Class>(source.id)?.relkind.as_str(), "r" | "p" | "m"))
+    }
+
+    pub(crate) fn validate_check(reader: Reader<'_>, query: &Query<'_>) -> Result<()> {
         Self::validate(query).map_err(Error::InvalidViewCheck)?;
+        let rowid = Self::rowid_source(reader, query)?;
         if !query
             .projection
             .iter()
-            .any(|t| Self::target(&t.expression).is_ok())
+            .any(|t| Self::target(&t.expression, rowid).is_ok())
         {
             return Err(Error::InvalidViewCheck(Self::NO_COLUMNS));
         }
         Ok(())
     }
 
-    fn target(expression: &Expr) -> std::result::Result<u64, &'static str> {
+    fn target(expression: &Expr, rowid: bool) -> std::result::Result<u64, &'static str> {
         match expression {
             Expr::Column(ColumnRef::Column(var)) if var.relation.0 == 0 => match var.catalog_id() {
-                Some(query::CatalogColumnId(TABLE_OID_COLUMN | CTID_COLUMN | XMIN_COLUMN | XMAX_COLUMN)) => {
+                Some(query::CatalogColumnId(id)) if matches!(id, TABLE_OID_COLUMN | XMIN_COLUMN | XMAX_COLUMN)
+                    || rowid && id == ROWID_COLUMN => {
                     Err("View columns that refer to system columns are not updatable.")
                 }
                 Some(id) => Ok(id.0),
@@ -212,7 +226,7 @@ impl ViewMapping {
         }
     }
 
-    pub fn analyze(mut query: Query<'static>) -> std::result::Result<Self, &'static str> {
+    pub fn analyze(mut query: Query<'static>, rowid: bool) -> std::result::Result<Self, &'static str> {
         Self::validate(&query)?;
         if !query.subqueries.is_empty() && !has_filter_subquery(&query) {
             for i in 0..query.projection.len() {
@@ -227,7 +241,7 @@ impl ViewMapping {
             .into_iter()
             .map(|entry| {
                 let expression = entry.expression;
-                let target = Self::target(&expression);
+                let target = Self::target(&expression, rowid);
                 ViewColumn { expression, target }
             })
             .collect();
@@ -359,7 +373,8 @@ impl WriteCapabilities {
             }
             let (query, _) = reader.view_definition(class)?;
             let mut columns = vec![writes.events; query.projection.len()];
-            if let Ok(mapping) = ViewMapping::analyze(query) {
+            let rowid = ViewMapping::rowid_source(reader, &query)?;
+            if let Ok(mapping) = ViewMapping::analyze(query, rowid) {
                 let base = reader.require::<Class>(mapping.source.id)?;
                 self.resolve(reader, &base, depth + 1)?;
                 let source = &self.relations[&base.oid];

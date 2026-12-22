@@ -310,15 +310,13 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
         )
     }
 
-    /// Only a page-placed temporary tuple acquires a new version locator.
-    /// Permanent rows keep the same key until the logical primary key changes.
+    /// MVCC versions share the same physical key, including in temporary tables.
     pub fn update(
         &self,
         table: &LeafStorage,
         before: &[ScalarValue],
         after: &[ScalarValue],
         assigned: &[u64],
-        place: Option<&dyn Fn(u64, usize) -> error::Result<u64>>,
     ) -> Result<storage_row::RowKey, Error> {
         let key = row_key(&table.codec, before)?;
         if before.len() != after.len()
@@ -331,32 +329,6 @@ impl<W: storage_row::StatementWrite> RowWriter<W> {
                 .any(|((old, new), c)| old != new && !assigned.contains(&c.id))
         {
             return Err(Error::InvalidRow);
-        }
-        // A heap locator (ctid) addresses a tuple version. Retiring it also
-        // removes every index posting that still points to the old version.
-        if place.is_some() && table.codec.columns()[table.codec.primary_slot()].visibility == catalog_types::ColumnVisibility::Hidden {
-            self.delete(table, before)?;
-            let next = self.insert_row(table, after, false, None, place, &[])?;
-            // A bitmap scan can retain the original posting position when
-            // all indexed attributes are unchanged. Treat expression and
-            // partial indexes conservatively without re-evaluating them.
-            let unchanged = |id| table.codec.columns().iter().position(|c| c.id == id)
-                .is_some_and(|slot| before[slot] == after[slot]);
-            let same_index_keys = !table.indexes.is_empty() && table.indexes.iter().all(|index| {
-                index.predicate.is_none() && if index.parts.is_empty() {
-                    unchanged(index.column)
-                } else {
-                    index.parts.iter().all(|part| match part {
-                        crate::KeyPart::Column(slot, _) => before[*slot] == after[*slot],
-                        crate::KeyPart::Included(id) => unchanged(*id),
-                        _ => false,
-                    })
-                }
-            });
-            let heap_key = |bytes: &[u8]| bytes.try_into().map_err(|_| Error::InvalidRow);
-            self.writes.record_heap_update(table.base.tablet, heap_key(&key)?, heap_key(&next)?, same_index_keys)
-                .map_err(Error::Engine)?;
-            return Ok(next);
         }
         let old = table.codec.encode_before(before)?;
         let new = table.codec.encode(after, Some(assigned), self.writes.writer_xid())?;

@@ -172,17 +172,7 @@ impl Session {
             })?;
             pending.append(checks.into_inner());
         }
-        // An update that preserves the index keys can have a fresh physical
-        // locator but retain its original heap scan position.
-        if let Some(table) = table {
-            if table.is_temporary() && crate::rows::has_heap_locator(table)
-                && !candidates.is_empty() && !table.indexes().is_empty()
-            {
-                let mut slots = positions.iter().map(|key| key.as_slice().try_into()
-                    .map_err(|_| sql_error::invalid_row())).collect::<error::Result<Vec<[u8; 8]>>>()?;
-                access.instance.engine().heap_scan_positions(table.leaf()?.base.tablet, &mut slots);
-                for (key, slot) in positions.iter_mut().zip(slots) { key.copy_from_slice(&slot); }
-            }
+        if table.is_some() {
             if !positions.is_sorted() {
                 let mut ordered: Vec<_> = positions.into_iter().zip(candidates).collect();
                 ordered.sort_by(|a, b| a.0.cmp(&b.0));

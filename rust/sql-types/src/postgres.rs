@@ -425,19 +425,6 @@ impl TupleId {
         Some(Self { block: block as u32, offset })
     }
 
-    pub fn heap_locator(self) -> Option<u64> {
-        (self.offset != 0).then(|| u64::from(self.block) * u64::from(u16::MAX) + u64::from(self.offset))
-    }
-
-    pub fn from_heap_locator(id: u64) -> Option<Self> {
-        let position = id.checked_sub(1)?;
-        let width = u64::from(u16::MAX);
-        Some(Self {
-            block: u32::try_from(position / width).ok()?,
-            offset: (position % width + 1) as u16,
-        })
-    }
-
     pub fn block(self) -> u32 {
         self.block
     }

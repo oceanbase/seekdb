@@ -502,6 +502,14 @@ impl Reader<'_> {
                 ensure(edges.remove(&edge(relation, Address::whole(ForeignServer::DEF.oid, foreign.ftserver), Normal)))?;
             }
             let schema = self.column_schema(c)?;
+            if c.stores_rowid(&schema) {
+                attributes += 1;
+                let mut expected = Attribute::rowid(c.oid);
+                let stored = self.require::<Attribute>(expected._key)?;
+                expected.attacl.clone_from(&stored.attacl);
+                ensure(stored == expected)?;
+                self.verify_column_grants(c, &stored)?;
+            }
             if c.relkind == "p" {
                 ensure(c.relfilenode.0 == 0)?;
                 let map = self.partition_map(c, &schema)?;

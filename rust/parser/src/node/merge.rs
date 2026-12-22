@@ -302,7 +302,7 @@ impl Node {
                 path.last().is_some_and(|name| {
                     matches!(
                         name.as_text(),
-                        b"ctid" | b"xmin" | b"xmax" | b"cmin" | b"cmax"
+                        b"_rowid" | b"xmin" | b"xmax" | b"cmin" | b"cmax"
                     )
                 })
             }) {

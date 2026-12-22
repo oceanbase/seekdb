@@ -436,7 +436,7 @@ impl StatementRows<'_, '_> {
                 check_routed_tuple(storage)?;
             }
             let mut values = image.into_owned();
-            if super::has_heap_locator(target) && super::has_heap_locator(storage) {
+            if target.has_rowid() && super::has_heap_locator(storage) {
                 values[0] = ScalarValue::bigint(row_store::LocatorBitmap::locator(&physical_key)?);
             }
             if self.writer.return_images {
@@ -853,13 +853,17 @@ impl StatementWriter for StatementRows<'_, '_> {
             self.writer.rows.insert_returning_key(dest.leaf()?, after, place.as_ref().map(|f| f as &_))
                 .map_err(|e| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, e, dest, after))?
         } else {
-            self.writer.rows.update(source.leaf()?, before, after, assigned, place.as_ref().map(|f| f as &_))
+            self.writer.rows.update(source.leaf()?, before, after, assigned)
                 .map_err(|error| crate::diagnostic::write_failure(&self.writer.details, self.writer.date_style, error, source, after))?
         };
         {
             let mut commands = self.writer.session.commands.borrow_mut();
             commands.retire(source, before)?;
-            commands.insert(dest, &physical_key)?;
+            if moved || changed {
+                commands.insert(dest, &physical_key)?;
+            } else {
+                commands.replace(dest, &physical_key)?;
+            }
         }
         let written = WrittenRow { image: &image, key: &physical_key, replaces_own };
         self.writer.references.record(self.writer.resolver, self.writer.snapshot, dest, moved.then_some(storage.oid()), Some(old), Some(written))?;
@@ -875,7 +879,7 @@ impl StatementWriter for StatementRows<'_, '_> {
                 check_routed_tuple(dest)?;
             }
             let mut values = image.to_vec();
-            if super::has_heap_locator(storage) {
+            if storage.has_rowid() {
                 values[0] = ScalarValue::bigint(row_store::LocatorBitmap::locator(&physical_key)?);
             }
             if self.writer.return_images {

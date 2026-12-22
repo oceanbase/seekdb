@@ -73,7 +73,7 @@ pub(in crate::session) struct Assignment {
     inputs: Vec<String>,
     startup: Vec<String>,
     probes: Vec<RecordProbe>,
-    locator: String,
+    alias: String,
 }
 
 fn sequential(mut node: &Node) -> Option<&BindingId> {
@@ -102,7 +102,6 @@ impl Assignment {
         }
         let outer = ScanTerms::capture(resolver, None, query)?;
         let alias = super::ident(query.relations.first()?.visible_name()).ok()?;
-        let locator = format!("{alias}.ctid");
         let mut inputs = Vec::new();
         let mut probes = Vec::new();
         for item in query.projection.iter().skip(1) {
@@ -146,7 +145,6 @@ impl Assignment {
             entry.expression.clone().substitute_columns(&mut collect);
             probes.push(RecordProbe { scan, output });
         }
-        inputs.push(locator.clone());
         let startup = conditions
             .iter()
             .map(|e| resolver.plan_term(None, query, e, true).ok())
@@ -156,7 +154,7 @@ impl Assignment {
             inputs,
             startup,
             probes,
-            locator,
+            alias,
         }))
     }
 
@@ -184,6 +182,7 @@ impl Assignment {
         }
         let binding = sequential(outer)?;
         let target = self.outer.range.relation(access, binding, verbose)?;
+        let locator = super::row_identity(&access.binding(binding).ok()?.table, &self.alias).ok()?;
         let mut root = Tree::node(format!("{command} on {target}"));
         let scan_label = self.outer.range.scan(access, binding, verbose)?;
         let mut output = Vec::new();
@@ -216,7 +215,7 @@ impl Assignment {
             for (name, _) in &children {
                 output.push(format!("(rescan {name})"));
             }
-            output.push(self.locator.clone());
+            output.extend(locator.iter().cloned());
             result.detail(format!("Output: {}", output.join(", ")));
         }
         if self.startup.is_empty() {
@@ -225,7 +224,9 @@ impl Assignment {
             result.detail(format!("One-Time Filter: {}", and(&self.startup)));
             let mut scan = Tree::node(scan_label);
             if verbose {
-                scan.detail(format!("Output: {}", self.inputs.join(", ")));
+                let mut inputs = self.inputs.clone();
+                super::extend_fields(&mut inputs, locator);
+                scan.detail(format!("Output: {}", inputs.join(", ")));
             }
             self.outer.filter(&mut scan, verbose);
             result.child(scan);

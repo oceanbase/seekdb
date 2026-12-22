@@ -8,13 +8,13 @@ Delete on pg_temp.inventory
           ->  Result
                 Output: '3'::bigint
   ->  Hash Join
-        Output: sold.*, inventory.tableoid, inventory.ctid
+        Output: sold.*, inventory.tableoid, inventory._rowid
         Hash Cond: (inventory.item = sold.ref)
         ->  Append
               ->  Seq Scan on pg_temp.inventory inventory_1
-                    Output: inventory_1.item, inventory_1.tableoid, inventory_1.ctid
+                    Output: inventory_1.item, inventory_1.tableoid, inventory_1._rowid
               ->  Seq Scan on pg_temp.remote_stock inventory_2
-                    Output: inventory_2.item, inventory_2.tableoid, inventory_2.ctid
+                    Output: inventory_2.item, inventory_2.tableoid, inventory_2._rowid
         ->  Hash
               Output: sold.*, sold.ref
               ->  CTE Scan on sold

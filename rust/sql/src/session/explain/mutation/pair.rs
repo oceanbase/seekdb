@@ -146,7 +146,7 @@ pub(super) fn pair_tree(
         if side.table.is_partitioned() && !scans.is_empty() {
             identity.push(format!("{range}.tableoid"));
         }
-        identity.push(format!("{range}.ctid"));
+        identity.extend(row_identity(&side.table, &range)?);
         let mut fields = side
             .required
             .iter()
@@ -154,15 +154,15 @@ pub(super) fn pair_tree(
             .collect::<Result<Vec<_>>>()?;
         let derived = matches!(&pair.source, SourceInput::Query { plan, .. } if plan.count == 1);
         if derived {
-            fields.extend(identity.iter().cloned());
+            extend_fields(&mut fields, identity.iter().cloned());
         }
         let mut scan_fields = fields.clone();
-        if !side.required.contains(&side.key) {
+        if !scan_fields.contains(&key) {
             scan_fields.push(key.clone());
         }
         if !derived {
-            fields.extend(identity.iter().cloned());
-            scan_fields.extend(identity);
+            extend_fields(&mut fields, identity.iter().cloned());
+            extend_fields(&mut scan_fields, identity);
         }
         inputs.push(Input {
             read: None,

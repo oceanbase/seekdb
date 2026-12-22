@@ -206,10 +206,6 @@ fn inherited(
     for (_, value) in &terms.values {
         output.push(resolver.write_term(&name, &attrs, &[], value)?);
     }
-    output.extend([format!("{name}.tableoid"), format!("{name}.ctid")]);
-    if verbose {
-        result.detail(format!("Output: {}", output.join(", ")));
-    }
     let mut append = Tree::node("Append");
     let mut filters = q
         .filter
@@ -231,6 +227,11 @@ fn inherited(
         })?
         .ok_or_else(sql_error::invalid_row)?
         .open_for_scan()?;
+    if verbose {
+        output.push(format!("{name}.tableoid"));
+        output.extend(row_identity(&family, &name)?);
+        result.detail(format!("Output: {}", output.join(", ")));
+    }
     for (i, member) in family.leaves().iter().enumerate() {
         let alias = format!("{name}_{}", i + 1);
         let label = format!("{} {alias}", relation(member, verbose));
@@ -278,8 +279,8 @@ fn inherited(
                     scan.output.push(field);
                 }
             }
-            scan.output
-                .extend([format!("{alias}.tableoid"), format!("{alias}.ctid")]);
+            scan.output.push(format!("{alias}.tableoid"));
+            extend_fields(&mut scan.output, row_identity(member, &alias)?);
         }
         let mut scan = scan.tree();
         if i == 0 {

@@ -20,7 +20,6 @@ mod committed_scan;
 mod flush;
 mod fork;
 use backfill_log::BackfillAttempt;
-pub(crate) mod heap;
 mod history;
 pub(crate) use history::HistoryPlan;
 mod space;
@@ -863,7 +862,7 @@ impl TabletStore {
         summary: &mut file_io::DirectorySyncSummary,
     ) -> Result<Self, Error> {
         // Row storage shares this backend with other users of the instance.
-        let store = store.restrict_families(Key::HeapLink as u8);
+        let store = store.restrict_families(Key::Decision as u8);
         let tables = sstable_manifest::Store::open(
             store.clone(),
             &directory.join("sstables"),

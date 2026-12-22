@@ -1,10 +1,10 @@
 QUERY PLAN
 Update on public.paired t
   ->  Result
-        Output: (SubPlan multiexpr_1).col1, (SubPlan multiexpr_1).col2, (rescan SubPlan multiexpr_1), t.ctid
+        Output: (SubPlan multiexpr_1).col1, (SubPlan multiexpr_1).col2, (rescan SubPlan multiexpr_1), t._rowid
         One-Time Filter: (CURRENT_USER = SESSION_USER)
         ->  Seq Scan on public.paired t
-              Output: t.a, t.ctid
+              Output: t.a, t._rowid
         SubPlan multiexpr_1
           ->  Seq Scan on public.paired s
                 Output: s.b, s.a
@@ -12,7 +12,7 @@ Update on public.paired t
 QUERY PLAN
 Update on public.paired tgt
   ->  Seq Scan on public.paired tgt
-        Output: (SubPlan multiexpr_1).col1, (SubPlan multiexpr_1).col2, (rescan SubPlan multiexpr_1), tgt.ctid
+        Output: (SubPlan multiexpr_1).col1, (SubPlan multiexpr_1).col2, (rescan SubPlan multiexpr_1), tgt._rowid
         SubPlan multiexpr_1
           ->  Seq Scan on public.paired src
                 Output: src.a, src.c
@@ -28,7 +28,7 @@ Update on paired t
 QUERY PLAN
 Update on public.paired t
   ->  Seq Scan on public.paired t
-        Output: (SubPlan multiexpr_1).col1, (SubPlan multiexpr_1).col2, (rescan SubPlan multiexpr_1), t.ctid
+        Output: (SubPlan multiexpr_1).col1, (SubPlan multiexpr_1).col2, (rescan SubPlan multiexpr_1), t._rowid
         Filter: (t.b > 0)
         SubPlan multiexpr_1
           ->  Seq Scan on public.paired s

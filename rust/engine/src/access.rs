@@ -206,24 +206,8 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn latest_committed_view(&self) -> Result<Self, TransactionError> {
-        let view = self.view.latest_committed_view().map_err(TransactionError::classify)?;
-        Ok(Self { view, tablets: self.tablets.clone() })
-    }
-
-    pub fn latest_heap_key(&self, tablet: TabletId, key: [u8; 8]) -> Result<[u8; 8], TabletError> {
-        let committed = self.tablets.committed_heap_key(tablet, key, self.version())?;
-        self.view.own_heap_key(tablet, committed).map_err(TabletError::transaction)
-    }
-
     pub fn owns_current_tablet(&self, tablet: TabletId) -> Result<bool, TransactionError> {
         self.view.owns_current_tablet(tablet).map_err(TransactionError::classify)
-    }
-
-    /// Exact placement counter for temporary heaps only. Permanent table
-    /// cardinalities and keys cannot be inferred from an allocation bound.
-    pub fn allocated_heap_rows(&self, tablet: TabletId) -> Result<u64, TabletError> {
-        Ok(self.tablets.sequence_upper_bound_at(&self.view, tablet)? - 1)
     }
 
     pub fn transaction_status(&self, id: u64) -> Result<TransactionStatus, TransactionError> {
@@ -359,14 +343,6 @@ impl storage_row::StatementWrite for StatementWrites<'_> {
         Ok(())
     }
 
-    fn record_heap_update(&self, tablet: TabletId, old: [u8; 8], new: [u8; 8], same_index_keys: bool) -> error::Result<()> {
-        self.storage.engine.record_heap_update(&self.tx.0, &self.statement.0, tablet, old, new, same_index_keys)
-            .map_err(TransactionError::classify)?;
-        crate::tablet::heap::stage_link(&self.storage.engine, &self.tx.0, &self.statement.0, tablet, old, new)
-            .map_err(TransactionError::classify)?;
-        Ok(())
-    }
-
     fn reserve_row_ids(&self, count: NonZeroU64) -> error::Result<std::ops::Range<u64>> {
         if self.tx.is_read_only() {
             return Err(TransactionError::Outcome(TxFailure::ReadOnly).into());
@@ -402,10 +378,6 @@ pub(crate) fn transaction_lock_mode(mode: ObjectLockMode) -> transaction::Object
 }
 
 impl StorageEngine {
-    pub fn heap_scan_positions(&self, tablet: TabletId, keys: &mut [[u8; 8]]) {
-        self.engine.heap_scan_positions(tablet, keys)
-    }
-
     pub fn statement_writes<'a>(
         &'a self,
         tx: &'a Transaction,

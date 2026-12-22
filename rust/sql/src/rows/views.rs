@@ -144,7 +144,8 @@ impl Access<'_> {
         if !query.subqueries.is_empty() && query.limit.is_none() {
             catalog::ViewMapping::bind_filter(view.oid(), &mut query);
         }
-        let mapping = catalog::ViewMapping::analyze(query).map_err(denied)?;
+        let rowid = view.view_source_has_rowid(&query)?;
+        let mapping = catalog::ViewMapping::analyze(query, rowid).map_err(denied)?;
         if let Some(action) = rule.as_ref().filter(|a| a.instead) {
             if action.target != mapping.source.id { return Err(sql_error::unsupported()); }
             for (target, source) in action.key.into_iter().chain(action.new_keys.iter().copied()) {

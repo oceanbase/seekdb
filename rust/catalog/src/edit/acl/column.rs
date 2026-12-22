@@ -136,7 +136,9 @@ impl Reader<'_> {
                     None => roles.insert(self.inherited_roles(actor)?),
                 };
                 let (rights, _) = self.attribute_grants(&attr, inherited)?;
-                let id = if attr.attnum < 0 {
+                let id = if attr.attnum == i64::from(crate::ROWID_ATTRIBUTE) {
+                    crate::ROWID_COLUMN
+                } else if attr.attnum < 0 {
                     attr.attnum as u64
                 } else {
                     any = any.union(rights);

@@ -60,6 +60,39 @@ fn qualified(range: &str, field: String) -> String {
     }
 }
 
+// A storage locator is either the hidden integer or all declared key
+// columns in key order. An append can expose only common locator fields.
+pub(super) fn row_identity(table: &Relation, range: &str) -> Result<Vec<String>> {
+    common_identity(table.leaves(), range)
+}
+
+fn common_identity(members: &[Relation], range: &str) -> Result<Vec<String>> {
+    let key = |member: &Relation| -> Result<Vec<String>> {
+        let codec = member.codec();
+        codec.primary_slots().iter().map(|&slot| {
+            let column = &codec.columns()[slot];
+            let name = if member.has_rowid() && column.id == catalog_types::ROWID_COLUMN {
+                catalog::ROWID_NAME.to_owned()
+            } else {
+                ident(&column.name)?
+            };
+            Ok(qualified(range, name))
+        }).collect()
+    };
+    let Some((first, rest)) = members.split_first() else { return Ok(Vec::new()) };
+    let fields = key(first)?;
+    for member in rest {
+        if key(member)? != fields { return Ok(Vec::new()); }
+    }
+    Ok(fields)
+}
+
+fn extend_fields(output: &mut Vec<String>, fields: impl IntoIterator<Item = String>) {
+    for field in fields {
+        if !output.contains(&field) { output.push(field); }
+    }
+}
+
 fn fields(table: &Relation, range: &str) -> Result<BTreeMap<u64, String>> {
     table
         .codec()
@@ -550,15 +583,22 @@ fn delete_rule(
         target.output.extend(reads.iter().filter_map(|id| names.get(id).cloned()));
         let key = names.get(&join.column).ok_or_else(sql_error::invalid_row)?;
         let old_key = fields(table, &s)?.remove(&join.column).ok_or_else(sql_error::invalid_row)?;
-        original.output.extend([format!("{s}.ctid"), old_key]);
-        if !join.inherited { target.output.push(format!("{t}.ctid")); }
+        let source_key = row_identity(table, &s)?;
+        let target_key = row_identity(table, &t)?;
+        original.output.extend(source_key.iter().cloned());
+        extend_fields(&mut original.output, [old_key]);
+        if !join.inherited { extend_fields(&mut target.output, target_key.iter().cloned()); }
         if !target.output.contains(key) { target.output.push(key.clone()); }
         if join.inherited {
-            target.output.extend([format!("{t}.tableoid"), format!("{t}.ctid")]);
+            target.output.push(format!("{t}.tableoid"));
+            extend_fields(&mut target.output, target_key.iter().cloned());
             original.output.push(format!("{s}.tableoid"));
-            output.extend([format!("{s}.ctid"), format!("{s}.tableoid"), format!("{t}.tableoid"), format!("{t}.ctid")]);
+            output.extend(source_key);
+            output.extend([format!("{s}.tableoid"), format!("{t}.tableoid")]);
+            output.extend(target_key);
         } else {
-            output.extend([format!("{t}.ctid"), format!("{s}.ctid")]);
+            output.extend(target_key);
+            output.extend(source_key);
         }
         nested.detail(format!("Output: {}", output.join(", ")));
     }
@@ -956,7 +996,8 @@ fn render_write(
             let names = fields(&table, if verbose { &alias } else { "" })?;
             if verbose {
                 let mut output = reads.iter().filter_map(|id| names.get(id).cloned()).collect::<Vec<_>>();
-                output.extend([format!("{alias}.tableoid"), format!("{alias}.ctid")]);
+                output.push(format!("{alias}.tableoid"));
+                extend_fields(&mut output, row_identity(member, &alias)?);
                 scan.detail(format!("Output: {}", output.join(", ")));
             }
             if !filters.is_empty() {
@@ -983,7 +1024,8 @@ fn render_write(
                     let column = table.codec().columns().iter().find(|c| c.id == *id).ok_or_else(sql_error::invalid_row)?;
                     output.push(assigned_value(resolver, &alias, &names, column.column_type.sql_type.oid(), expr)?);
                 }
-                output.extend([format!("{alias}.tableoid"), format!("{alias}.ctid")]);
+                output.push(format!("{alias}.tableoid"));
+                output.extend(common_identity(&family, &alias)?);
                 projection.detail(format!("Output: {}", output.join(", ")));
             }
             projection.child(scan);
@@ -1010,7 +1052,8 @@ fn render_write(
             if verbose {
                 let mut output = terms.values.iter().map(|(_, expr)| resolver.write_term(prefix, &names, &[], expr))
                     .collect::<std::result::Result<Vec<_>, _>>()?;
-                output.extend([format!("{alias}.tableoid"), format!("{alias}.ctid")]);
+                output.push(format!("{alias}.tableoid"));
+                output.extend(row_identity(leaf, &alias)?);
                 scan.detail(format!("Output: {}", output.join(", ")));
             }
             if !filters.is_empty() {
@@ -1046,7 +1089,7 @@ fn render_write(
                 scan.output.push(partial_value(resolver, prefix, &values, name, ty, edits)?);
             }
         }
-        scan.output.push(if qualify { format!("{name}.ctid") } else { "ctid".into() });
+        scan.output.extend(row_identity(&table, if qualify { &name } else { "" })?);
     }
     root.child(joined(plan, &name, scan.tree(), &filters)?);
     finish(root)
@@ -1085,14 +1128,17 @@ impl Join {
             Node::Scan { table: base, .. } if base.version.oid == table.oid()) { return Ok(None); }
         let mut append = Tree::node("Append");
         let family = std::iter::once(Ok(table.clone()))
-            .chain(plan.children.iter().map(|member| access.resolve(member.table.stored()?)));
-        for (i, relation_table) in family.enumerate() {
+            .chain(plan.children.iter().map(|member| access.resolve(member.table.stored()?)))
+            .collect::<Result<Vec<_>>>()?;
+        for (i, relation_table) in family.iter().enumerate() {
             let range = quote(format!("{parent}_{}", i + 1));
-            let label = format!("{} {range}", relation(&relation_table?, verbose));
+            let label = format!("{} {range}", relation(relation_table, verbose));
             root.detail(format!("Delete on {label}"));
             let mut member = Tree::node(format!("Seq Scan on {label}"));
             if verbose {
-                member.detail(format!("Output: {range}.{}, {range}.tableoid, {range}.ctid", self.left));
+                let mut fields = vec![format!("{range}.{}", self.left), format!("{range}.tableoid")];
+                extend_fields(&mut fields, row_identity(relation_table, &range)?);
+                member.detail(format!("Output: {}", fields.join(", ")));
             }
             append.child(member);
         }
@@ -1100,7 +1146,9 @@ impl Join {
         let mut hash = Tree::node("Hash");
         let mut scan = Tree::node(&self.scan);
         if verbose {
-            join.detail(format!("Output: {alias}.*, {parent}.tableoid, {parent}.ctid"));
+            let mut fields = vec![format!("{alias}.*"), format!("{parent}.tableoid")];
+            fields.extend(common_identity(&family, parent)?);
+            join.detail(format!("Output: {}", fields.join(", ")));
             let output = format!("Output: {alias}.*, {}", self.right);
             hash.detail(&output);
             scan.detail(&output);

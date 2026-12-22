@@ -7,10 +7,10 @@ Merge on pg_temp.stock
     ->  CTE Scan on items items_2
           Output: (items_2.*)::text
   ->  Hash Right Join
-        Output: stock.ctid, items.n, items.descr, items.*
+        Output: stock._rowid, items.n, items.descr, items.*
         Hash Cond: (stock.id = items.n)
         ->  Seq Scan on pg_temp.stock
-              Output: stock.ctid, stock.id
+              Output: stock._rowid, stock.id
         ->  Hash
               Output: items.n, items.descr, items.*
               ->  CTE Scan on items

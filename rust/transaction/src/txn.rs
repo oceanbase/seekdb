@@ -720,37 +720,6 @@ impl Snapshot {
         Ok(WritePosition { owner, sequence: entry.current_sequence() })
     }
 
-    /// Refresh the committed horizon without advancing the current command's
-    /// own-write boundary or modifying the transaction's pinned snapshot.
-    pub fn latest_committed_view(&self) -> Result<Self> {
-        let reader = self.reader();
-        let state = reader.state.read().unwrap();
-        reader.validate_snapshot(&state, self)?;
-        let mut latest = self.clone();
-        latest.view.version = state.latest_version;
-        latest._reservation = reader.current_pin(&state);
-        Ok(latest)
-    }
-
-    /// The committed chain ends at the first tuple changed by this writer.
-    /// Its updates are in statement order, including any rolled-back ranges.
-    pub fn own_heap_key(&self, tablet: TabletId, mut key: [u8; 8]) -> Result<[u8; 8]> {
-        let Some(own) = self.view_for(tablet).transaction else { return Ok(key) };
-        let reader = self.reader();
-        let state = reader.state.read().unwrap();
-        reader.validate_snapshot(&state, self)?;
-        let entry = state.transactions.get(&own.tx).ok_or(Error::Finished)?;
-        let Some(workspace) = entry.workspace.get() else { return Ok(key) };
-        let writer = workspace.writer.lock().unwrap();
-        for update in &writer.heap_updates {
-            if update.tablet == tablet && update.old == key
-                && update.sequence <= own.sequence && !entry.is_undone(update.sequence) {
-                key = update.new;
-            }
-        }
-        Ok(key)
-    }
-
     pub fn changed_since(&self, tablet: TabletId, key: &[u8], position: WritePosition) -> Result<bool> {
         if self.view_for(tablet).transaction.is_none_or(|own| own.tx != position.owner) {
             return Err(Error::Finished);
@@ -1676,14 +1645,6 @@ struct DmlDelta {
     counts: DmlCounts,
 }
 
-struct HeapUpdate {
-    same_index_keys: bool,
-    tablet: TabletId,
-    sequence: u64,
-    old: [u8; 8],
-    new: [u8; 8],
-}
-
 #[derive(Default)]
 struct ActiveWriter {
     tablets: BTreeMap<TabletId, ActiveTabletWrite>,
@@ -1693,7 +1654,6 @@ struct ActiveWriter {
     queued_parts: u64,
     redo_completion: Option<Receiver<()>>,
     dml_stats: Vec<DmlDelta>,
-    heap_updates: Vec<HeapUpdate>,
 }
 
 const MAX_REDO_BUFFER_BUDGET: usize = 4 * 1024 * 1024;
@@ -1769,9 +1729,6 @@ struct LiveState {
     schema_locks: BTreeMap<TxId, BTreeMap<SchemaResource, SchemaLockMode>>,
     buffered_redo_bytes: AtomicUsize,
     committed_dml_stats: BTreeMap<TabletId, DmlCounts>,
-    // Advisory scan order only. Never use an old position as a lookup
-    // key or as a row lock identity. A miss uses the current tuple.
-    heap_positions: BTreeMap<(TabletId, [u8; 8]), [u8; 8]>,
     tablet_write_reservations: BTreeMap<TabletId, TabletWriteReservation>,
     object_lock_transactions: BTreeSet<TxId>,
     transient_object_locks: BTreeMap<TxId, Vec<(LockObject, ObjectLockMode)>>,
@@ -2883,33 +2840,6 @@ struct RowPublication {
     ticket: TrackedAppendBatch,
 }
 
-impl LiveState {
-    /// Non-key updates allow other transactions to hold FOR KEY SHARE on
-    /// the old tuple until publication. Move these locks under the commit
-    /// latch, preserving each holder's acquisition order for savepoints.
-    fn move_heap_locks<'a>(&mut self, updates: impl Iterator<Item = &'a HeapUpdate>) {
-        let mut redirects = BTreeMap::new();
-        let mut holders = BTreeSet::new();
-        for update in updates {
-            let Some(locks) = self.row_locks.get_mut(&update.tablet) else { continue };
-            let Some((old, owners)) = locks.remove_entry(update.old.as_slice()) else { continue };
-            debug_assert!(owners.exclusive.is_none() && owners.no_key_update.is_none() && owners.shares.is_empty());
-            holders.extend(owners.key_shares.iter().copied());
-            let new = Arc::<[u8]>::from(update.new);
-            redirects.insert((update.tablet, old), new.clone());
-            let previous = locks.insert(new, owners);
-            debug_assert!(previous.is_none());
-        }
-        for holder in holders {
-            for lock in self.locks_by_transaction.get_mut(&holder).unwrap() {
-                while let Some(new) = redirects.get(lock) {
-                    lock.1 = new.clone();
-                }
-            }
-        }
-    }
-}
-
 fn release_decision_resources(
     deadlines: &DeadlineQueue,
     state: &mut State,
@@ -2945,18 +2875,6 @@ fn release_decision_resources(
                 if !entry.is_undone(delta.first) {
                     state.live.committed_dml_stats.entry(delta.tablet).or_default().add(delta.counts);
                 }
-            }
-            for update in writer.heap_updates.iter().filter(|m| !entry.is_undone(m.sequence)) {
-                let positions = &mut state.live.heap_positions;
-                let root = positions.remove(&(update.tablet, update.old)).unwrap_or(update.old);
-                if update.same_index_keys {
-                    // Bound the lifetime cost of deleted or rewritten heaps.
-                    if positions.len() >= 16384 { positions.pop_first(); }
-                    positions.insert((update.tablet, update.new), root);
-                }
-            }
-            if !writer.heap_updates.is_empty() && !state.live.row_locks.is_empty() {
-                state.live.move_heap_locks(writer.heap_updates.iter().filter(|m| !entry.is_undone(m.sequence)));
             }
         }
     }
@@ -4360,50 +4278,6 @@ impl Engine {
         })
     }
 
-    /// Recover the scan positions of recently updated index entries.
-    /// Order among rows without ORDER BY is not durable across restarts.
-    pub fn heap_scan_positions(&self, tablet: TabletId, keys: &mut [[u8; 8]]) {
-        let state = self.reader.state.read().unwrap();
-        for key in keys {
-            if let Some(position) = state.live.heap_positions.get(&(tablet, *key)) {
-                *key = *position;
-            }
-        }
-    }
-
-    /// The row store allocated a fresh locator and staged both base writes
-    /// and their secondary indexes under a single statement savepoint.
-    pub fn record_heap_update(
-        &self, tx: &Transaction, statement: &Statement, tablet: TabletId, old: [u8; 8], new: [u8; 8],
-        same_index_keys: bool,
-    ) -> Result<()> {
-        self.reader.check_owner(&tx.owner)?;
-        let _operation = self.lock_write_operation(tx, None)?;
-        let state = self.reader.state.read().unwrap();
-        state.running()?;
-        let entry = &state.transactions[&tx.id];
-        if entry.outcome() != Outcome::Active {
-            return Err(Error::Finished);
-        }
-        self.validate_statement(&state, tx.id, statement)?;
-        let mut writer = entry.workspace().writer.lock().unwrap();
-        // Index writes use separate tablets. Only the base table replaces
-        // a logical update by two changes in its per-transaction counters.
-        let mut changes = writer.dml_stats.iter_mut().rev().filter(|d| d.tablet == tablet);
-        let (Some(insert), Some(delete)) = (changes.next(), changes.next()) else {
-            return Err(Error::InvalidBatch);
-        };
-        if insert.counts.inserted != 1 || delete.counts.deleted != 1 || old >= new {
-            return Err(Error::InvalidBatch);
-        }
-        insert.counts.inserted -= 1;
-        insert.counts.updated += 1;
-        delete.counts.deleted -= 1;
-        let sequence = insert.first;
-        writer.heap_updates.push(HeapUpdate { tablet, sequence, old, new, same_index_keys });
-        Ok(())
-    }
-
     /// A non-key update may coexist with a key share. Deletes and key
     /// changes reserve the old row exclusively before publishing a write.
     pub fn lock_statement_row(
@@ -4989,54 +4863,6 @@ impl Engine {
         let _operation = self.lock_active_operation(tx)?;
         let mut state = self.reader.state.write().unwrap();
         self.stage_effect(&mut state, tx.id, effect)
-    }
-
-    /// Combine adjacent external records of the same size only when no
-    /// rollback boundary can separate the new operation from the last one.
-    pub fn stage_mergeable_effect<const N: usize>(
-        &self,
-        tx: &Transaction,
-        statement: &Statement,
-        tablet: TabletId,
-        kind: log::EffectKind,
-        payload: &[u8; N],
-        merge: impl FnOnce(&[u8; N]) -> Option<[u8; N]>,
-    ) -> Result<()> {
-        self.reader.check_owner(&tx.owner)?;
-        statement.check_write(tx, tablet)?;
-        if !matches!(kind, log::EffectKind::External(_)) {
-            return Err(Error::InvalidBatch);
-        }
-        let _operation = self.lock_active_operation(tx)?;
-        let mut state = self.reader.state.write().unwrap();
-        state.running()?;
-        let entry = state.transactions.get_mut(&tx.id).ok_or(Error::Finished)?;
-        if entry.outcome() != Outcome::Active {
-            return Err(Error::Finished);
-        }
-        let floor = entry
-            .read_state()
-            .savepoints
-            .as_ref()
-            .and_then(|points| points.boundaries.last_key_value())
-            .map_or(0, |(_, point)| point.effect_count);
-        let previous = entry
-            .workspace_mut()
-            .effects
-            .as_mut()
-            .and_then(Arc::get_mut)
-            .filter(|batch| batch.len() > floor)
-            .and_then(|batch| batch.last_mut())
-            .filter(|op| op.kind == kind);
-        if let Some(previous) = previous {
-            if let Ok(old) = previous.payload.as_ref().try_into() {
-                if let Some(joined) = merge(old) {
-                    previous.payload.copy_from_slice(&joined);
-                    return Ok(());
-                }
-            }
-        }
-        self.stage_effect(&mut state, tx.id, StorageEffect { kind, payload })
     }
 
     fn stage_effect(&self, state: &mut State, id: TxId, effect: StorageEffect<&[u8]>) -> Result<()> {

@@ -98,7 +98,7 @@ impl CatalogEdit<'_> {
         }
         class.reloptions = super::options::apply(None, options)?;
         if class.view_check_value().is_some() {
-            crate::ViewMapping::validate_check(&query)?;
+            crate::ViewMapping::validate_check(w.read, &query)?;
         }
         class.relnatts = query.projection.len().try_into()?;
         let attributes = query

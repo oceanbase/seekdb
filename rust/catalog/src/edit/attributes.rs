@@ -264,6 +264,25 @@ impl CatalogEdit<'_> {
     ) -> Result<(), Error> {
         let writer = self.writer();
         let resolver = self.catalog.resolver(self.snapshot);
+        if matches!(class.relkind.as_str(), "r" | "p" | "m" | "f") {
+            if schema.columns.iter().any(|c| c.definition.visible
+                && c.lifetime.contains(schema.generation)
+                && c.definition.name == crate::ROWID_NAME.as_bytes())
+            {
+                return Err(Error::ColumnNameCollision(class.relname.clone(), crate::ROWID_NAME.into()));
+            }
+            let attr = Attribute::rowid(class.oid);
+            let previous = if class._revision == 1 { None } else { writer.read.get::<Attribute>(attr._key)? };
+            match (previous, class.stores_rowid(schema)) {
+                (None, true) => writer.insert(&attr)?,
+                (Some(old), false) => {
+                    writer.read.check_rowid_dependencies(class.oid)?;
+                    writer.remove_column_acl(&old)?;
+                    writer.remove(&old)?;
+                }
+                _ => {}
+            }
+        }
         let previous = if class._revision == 1 {
             for attr in class.system_attributes() {
                 writer.insert(&attr)?;
@@ -477,5 +496,25 @@ impl DefaultExpr {
         query::codec::decode_default_definition(self.adbin.as_bytes(), &resolver)
             .map(|(_, refs)| refs)
             .map_err(|_| Error::InvalidCatalog)
+    }
+}
+
+impl Reader<'_> {
+    // A stored projection on a parent also needs its physical locator in
+    // every descendant. Refuse changes that would invalidate that view.
+    pub(super) fn check_rowid_dependencies(self, oid: Oid) -> Result<(), Error> {
+        let mut pending = vec![oid];
+        let mut seen = BTreeSet::new();
+        while let Some(owner) = pending.pop() {
+            if !seen.insert(owner) { continue; }
+            let rowid = ObjectAddress::column(owner, i64::from(crate::ROWID_ATTRIBUTE))?;
+            if !self.incoming(rowid)?.is_empty() {
+                return Err(Error::DependentObjects);
+            }
+            for link in self.inheritance_links(owner)? {
+                pending.push(link.inhparent);
+            }
+        }
+        Ok(())
     }
 }

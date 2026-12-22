@@ -167,17 +167,7 @@ pub(crate) fn install_effects<T: AsRef<[u8]>>(
     lsn: u64,
     mut source_rows: impl FnMut(TabletId, u64, u64) -> transaction::Result<transaction::FrozenRows>,
 ) -> Result<(), Error> {
-    // Install adjacent heap redirects in one metadata commit while preserving
-    // their order relative to tablet creation and other storage effects.
-    let mut pending = effects;
-    while let Some((effect, rest)) = pending.split_first() {
-        if effect.kind == crate::tablet::effects::HEAP_LINK {
-            let count = 1 + rest.iter().take_while(|next| next.kind == effect.kind).count();
-            tablets.apply_heap_links(&pending[..count], version).map_err(Error::Tablet)?;
-            pending = &pending[count..];
-            continue;
-        }
-        pending = rest;
+    for effect in effects {
         match effect.kind {
             EffectKind::CreateTablets => {
                 let ids = effect
