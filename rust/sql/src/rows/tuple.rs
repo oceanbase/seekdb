@@ -19,6 +19,19 @@ use executor::plan::TupleSearch;
 use query::{CatalogColumnId, ColumnRef, Comparison, Expr, Function, Predicate};
 use values::ScalarValue;
 
+// tuple_range encodes each supplied prefix field in ascending order
+// with NULLs last. Suffix directions do not affect that prefix.
+pub(super) fn default_prefix(
+    target: &row_store::IndexTarget,
+    codec: &row_store::RowCodec,
+    column: u64,
+) -> bool {
+    target.encoding == row_store::IndexEncoding::Tuple
+        && matches!(target.parts.first(), Some(row_store::KeyPart::Column(slot, order))
+            if *order == row_store::KeyOrder::default()
+                && codec.columns().get(*slot).is_some_and(|c| c.id == column))
+}
+
 // Removing a bpchar typmod preserves equality. Narrowing to another
 // width can discard non-space characters, so it cannot use the base key.
 fn fixed_char_bound(column: &Expr, value: &Expr) -> Option<(u64, ScalarValue)> {
@@ -493,7 +506,7 @@ pub(super) fn choose(
                     .or_else(|| fixed_char_bound(right, left)) else { continue };
                 for index in relation.indexes().iter().filter(|i| !i.partial && i.column == column) {
                     let target = relation.index_target(index.oid)?;
-                    if target.encoding == row_store::IndexEncoding::Tuple && target.unique {
+                    if target.unique && default_prefix(target, relation.codec(), column) {
                         return Ok(Some((index.oid, TupleSearch {
                             heap: Some(executor::plan::HeapFetch::Condition(slot)), bound: vec![value],
                             comparison: Comparison::Eq, bitmap: false,
@@ -529,11 +542,7 @@ pub(super) fn choose(
                 };
                 for index in relation.indexes().iter().filter(|i| !i.partial && i.column == column.0) {
                     let target = relation.index_target(index.oid)?;
-                    if target.encoding != row_store::IndexEncoding::Tuple
-                        || !matches!(target.parts.first(), Some(row_store::KeyPart::Column(_, order)) if *order == Default::default())
-                    {
-                        continue;
-                    }
+                    if !default_prefix(target, relation.codec(), column.0) { continue; }
                     let Some(constant) = crate::select::constant_value(value).filter(|v| !v.is_null())
                         else { continue };
                     let bound = row_store::integer_array_key(&constant, ty)?;

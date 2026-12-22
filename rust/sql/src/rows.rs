@@ -938,7 +938,7 @@ impl ReadCatalog for &Access<'_> {
             let target = relation.index_target(index.oid)?;
             if target.tablet != relation.leaf()?.base.tablet &&
                 (target.encoding == row_store::IndexEncoding::Signed
-                || (!range && target.encoding == row_store::IndexEncoding::Tuple)) {
+                || (!range && tuple::default_prefix(target, relation.codec(), key))) {
                 return Ok(Some(index.oid));
             }
         }
