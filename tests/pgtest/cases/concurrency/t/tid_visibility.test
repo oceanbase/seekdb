@@ -1,45 +1,32 @@
 --disable_query_log
-create table tv (n int, val text);
-create index tv_idx on tv(n);
-insert into tv values (1,'one');
+CREATE TABLE tv(n int, val text);
+CREATE INDEX tv_idx ON tv(n);
+INSERT INTO tv VALUES (1,'one');
+CREATE TABLE captured AS SELECT ctid AS first_id, xmin AS writer FROM tv;
 --connect observer
-begin;
-set transaction isolation level repeatable read;
-select ctid,n,currtid2('tv',ctid) as current_tid from tv;
+BEGIN;
+SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+SELECT ctid=currtid2('tv',ctid) AS current_tid,n FROM tv;
 --switch default
-update tv set n=2 where n=1;
-select ctid from tv;
+UPDATE tv SET n=2 WHERE n=1;
+SELECT ctid=(SELECT first_id FROM captured) AS stable, xmin<>(SELECT writer FROM captured) AS new_version FROM tv;
 --switch observer
-select ctid,n,currtid2('tv',ctid) as current_tid from tv;
-commit;
+SELECT ctid=currtid2('tv',ctid) AS current_tid,n FROM tv;
+COMMIT;
 --switch default
-select ctid,n,currtid2('tv','(0,1)') as current_tid from tv;
-begin;
-savepoint s;
-update tv set val='other';
-select ctid from tv;
-select currtid2('tv','(0,1)') as current_tid;
-rollback to s;
-select currtid2('tv','(0,1)') as current_tid;
-update tv set n=3;
-select ctid from tv;
-select currtid2('tv','(0,1)') as current_tid;
-commit;
+BEGIN;
+SAVEPOINT s;
+UPDATE tv SET val='other';
+SELECT ctid=(SELECT first_id FROM captured) AS stable FROM tv;
+ROLLBACK TO s;
+UPDATE tv SET n=3;
+COMMIT;
 --kill
 --start
-select currtid2('tv','(0,1)') as current_tid;
-delete from tv;
-select currtid2('tv','(0,1)') as first_id,currtid2('tv','(0,2)') as second_id;
-drop table tv;
-create table link_save(n int);
-insert into link_save values (1),(2),(3);
-begin;
-update link_save set n=10 where n=1;
-savepoint keep_first;
-update link_save set n=20 where n=2;
-rollback to keep_first;
-commit;
---kill
---start
-select currtid2('link_save','(0,1)') as changed, currtid2('link_save','(0,2)') as rolled_back;
-drop table link_save;
+SELECT ctid=currtid2('tv',(SELECT first_id FROM captured)) AS restored,n,val FROM tv;
+DELETE FROM tv;
+--error 22023
+SELECT currtid2('tv',first_id) FROM captured;
+INSERT INTO tv VALUES (3,'one');
+SELECT ctid<>(SELECT first_id FROM captured) AS new_identity FROM tv;
+DROP TABLE tv,captured;

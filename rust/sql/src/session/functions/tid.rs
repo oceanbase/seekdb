@@ -136,17 +136,24 @@ impl Calls<'_> {
         }
         let engine = self.access.instance.engine();
         let snapshot = self.access.snapshot.latest_committed_view()?;
+        // Permanent hidden keys survive UPDATE. An instance-wide lease does
+        // not tell us whether this particular Tablet ever contained a slot.
+        let locator = tid.heap_locator().ok_or_else(invalid)?;
+        let key = row_store::key(locator as i64);
+        if !relation.is_temporary() {
+            let read = engine.read(table.tablet, &snapshot, None)?;
+            if read.get_many(&[&key])?[0].is_none() { return Err(invalid().into()); }
+            return Ok(ScalarValue::bigint(tid.packed()));
+        }
         let count = match self.access.owner {
             Some(tx) => engine.allocated_row_ids(tx, table.tablet)?,
             None => snapshot.allocated_heap_rows(table.tablet)?,
         };
         // Like a heap scan, validate the block, not the existence of the
         // particular slot. A deleted tuple need not have a successor.
-        let locator = tid.heap_locator().ok_or_else(invalid)?;
         if locator - u64::from(tid.offset()) >= count {
             return Err(invalid().into());
         }
-        let key = row_store::key(locator as i64);
         let latest = snapshot.latest_heap_key(table.tablet, key)?;
         if latest != key
             && engine

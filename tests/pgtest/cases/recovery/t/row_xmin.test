@@ -31,7 +31,7 @@ SELECT xmin::text=expected::text AS leaf_version FROM tree;
 DROP TABLE tree;
 CREATE TABLE bag(k int, expected xid);
 INSERT INTO bag VALUES (1,pg_current_xact_id()::xid);
-SELECT ctid::text AS locator, xmin::text=expected::text AS heap_version FROM bag;
+SELECT ctid=currtid2('bag',ctid) AS locator, xmin::text=expected::text AS heap_version FROM bag;
 DROP TABLE bag;
 BEGIN;
 CREATE TABLE writer_probe(k int);

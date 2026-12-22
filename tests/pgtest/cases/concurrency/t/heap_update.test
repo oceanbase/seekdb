@@ -22,7 +22,8 @@ DELETE FROM versions WHERE k=1;
 --error 55P03
 UPDATE versions SET k=10 WHERE k=1;
 --switch default
-SELECT v.k, v.ctid<>c.old_tid AS moved FROM versions v JOIN captured c ON v.k=c.k ORDER BY v.k;
+SELECT v.k, v.ctid=c.old_tid AS stable FROM versions v JOIN captured c ON v.k=c.k ORDER BY v.k;
+SELECT k,v FROM versions WHERE k=1;
 DELETE FROM versions WHERE ctid=(SELECT old_tid FROM captured WHERE k=1);
 SELECT k,v FROM versions ORDER BY k;
 ROLLBACK TO before_lock;
