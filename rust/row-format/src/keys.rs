@@ -20,7 +20,7 @@ use values::ScalarValue;
 mod component;
 mod record;
 pub use component::{append, decode_signed, integer_array, key, KeyFormat};
-use component::{append_bytes, decimal_key};
+use component::append_bytes;
 pub(crate) use component::{complete, restore};
 pub use record::RecordKey;
 
@@ -713,6 +713,26 @@ mod tests {
             assert!(check("(2,1.00,,5)") < check("(10,1,,5)"));
             assert!(check("(2,1,,5)") < check("(,1,,5)"));
         }
+    }
+
+    #[test]
+    fn primary_record_arrays_restore_member_scales_and_bounds() {
+        use sql_types::{Oid, SqlType};
+        let mut col = ColumnDefinition::for_create(16, b"r".to_vec(), ColumnKind::Composite, 512, 1, false);
+        col.sql_type = SqlType::record_array(Oid(18001), Oid(18000));
+        let mut codec = RowCodec::new(VersionedColumns::initial(vec![col])).unwrap();
+        codec.bind_record_columns(&[(0, vec![Oid::NUMERIC.sql_type(), Oid::TEXT.sql_type()])]);
+        let check = |s: &str| {
+            let row = [ScalarValue::binary(s.as_bytes().into())];
+            let primary = crate::row_key(&codec, &row).unwrap();
+            let image = codec.encode(&row, None, 1).unwrap();
+            assert_eq!(codec.decode(&primary, &image, None).unwrap().values(), row);
+            primary
+        };
+        let a = check(r#"{"(2.00,USD)",NULL}"#);
+        assert_eq!(a, check(r#"{"(2,USD)",NULL}"#));
+        assert!(a < check(r#"{"(10,USD)",NULL}"#));
+        assert!(a > check(r#"[0:1]={"(2.0,USD)",NULL}"#));
     }
 
     #[test]

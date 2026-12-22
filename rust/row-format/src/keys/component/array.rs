@@ -30,12 +30,7 @@ pub(super) fn append(out: &mut Vec<u8>, field: &ScalarValue, ty: &SqlType) -> Re
     let ty = ty.builtin().unwrap_or(Oid::TEXT_ARRAY);
     let array = parse(field, ty)?;
     out.push(0);
-    for element in array.elements {
-        let Some(s) = element else {
-            out.push(2);
-            continue;
-        };
-        out.push(1);
+    append_elements(out, array, |out, s| {
         match ty {
             Oid::INT2_ARRAY
             | Oid::INT4_ARRAY
@@ -46,7 +41,7 @@ pub(super) fn append(out: &mut Vec<u8>, field: &ScalarValue, ty: &SqlType) -> Re
                 out.extend_from_slice(&crate::key(s.parse().map_err(|_| Error::InvalidRow)?));
             }
             Oid::TID_ARRAY => {
-                let tid = TupleId::parse(&s).ok_or(Error::InvalidRow)?;
+                let tid = TupleId::parse(s).ok_or(Error::InvalidRow)?;
                 out.extend_from_slice(&crate::key(tid.packed()));
             }
             Oid::BOOL_ARRAY => out.push(u8::from(s == "t")),
@@ -56,11 +51,11 @@ pub(super) fn append(out: &mut Vec<u8>, field: &ScalarValue, ty: &SqlType) -> Re
             Oid::BPCHAR_ARRAY => append_bytes(out, s.trim_end_matches(' ').as_bytes()),
             Oid::NUMERIC_ARRAY => super::decimal_key(
                 out,
-                &Decimal::postgres_input(&s).map_err(|_| Error::InvalidRow)?,
+                &Decimal::postgres_input(s).map_err(|_| Error::InvalidRow)?,
             ),
-            Oid::JSONB_ARRAY => super::jsonb::write(out, &s, 0)?,
+            Oid::JSONB_ARRAY => super::jsonb::write(out, s, 0)?,
             Oid::INTERVAL_ARRAY => {
-                let span = Interval::from_storage(&s).ok_or(Error::InvalidRow)?;
+                let span = Interval::from_storage(s).ok_or(Error::InvalidRow)?;
                 out.extend_from_slice(&(span.key() ^ i128::MIN).to_be_bytes());
             }
             _ if let Some(members) = members => {
@@ -69,6 +64,34 @@ pub(super) fn append(out: &mut Vec<u8>, field: &ScalarValue, ty: &SqlType) -> Re
             }
             _ => append_bytes(out, s.as_bytes()),
         }
+        Ok(())
+    })
+}
+
+pub(in crate::keys) fn append_records(
+    out: &mut Vec<u8>,
+    bytes: &[u8],
+    types: &[Oid],
+) -> Result<(), Error> {
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::InvalidRow)?;
+    let array = Array::parse(text, Oid::TEXT_ARRAY).ok_or(Error::InvalidRow)?;
+    append_elements(out, array, |out, s| {
+        super::append_record(out, s.as_bytes(), types)
+    })
+}
+
+fn append_elements(
+    out: &mut Vec<u8>,
+    array: Array,
+    mut emit: impl FnMut(&mut Vec<u8>, &str) -> Result<(), Error>,
+) -> Result<(), Error> {
+    for element in array.elements {
+        let Some(s) = element else {
+            out.push(2);
+            continue;
+        };
+        out.push(1);
+        emit(out, &s)?;
     }
     out.push(0);
     out.push(array.dimensions.len() as u8);
@@ -123,6 +146,13 @@ pub(super) fn restore(key: &mut &[u8], ty: &SqlType) -> Result<ScalarValue, Erro
                 s
             }
             Oid::INTERVAL_ARRAY => (i128::from_be_bytes(take(key)?) ^ i128::MIN).to_string(),
+            _ if ty.record_element().is_some() => {
+                let record = super::record::restore(key, &Oid::TEXT.sql_type())?;
+                let bytes = record.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
+                std::str::from_utf8(bytes)
+                    .map_err(|_| Error::InvalidRow)?
+                    .to_owned()
+            }
             _ if let Some(members) = members => members
                 .by_order_key(&read_bytes(key)?)
                 .ok_or(Error::InvalidRow)?
@@ -198,12 +228,27 @@ pub(super) fn save(field: &ScalarValue, ty: Oid, mut put: impl FnMut(&[u8])) -> 
     Ok(())
 }
 
+pub(super) fn save_records(
+    field: &ScalarValue,
+    types: &[Oid],
+    put: &mut dyn FnMut(&[u8]),
+) -> Result<(), Error> {
+    for s in parse(field, Oid::TEXT_ARRAY)?
+        .elements
+        .into_iter()
+        .flatten()
+    {
+        super::record::save(&ScalarValue::binary(s.into_bytes().into()), types, put)?;
+    }
+    Ok(())
+}
+
 pub(super) fn complete(
     field: &mut ScalarValue,
     ty: &SqlType,
     image: &mut &[u8],
 ) -> Result<(), Error> {
-    let mut array = parse(field, ty.oid())?;
+    let mut array = parse(field, ty.builtin().unwrap_or(Oid::TEXT_ARRAY))?;
     let mut changed = false;
     let mut remaining = storage_row::MAX_ROW_BYTES;
     for s in array.elements.iter_mut().flatten() {
@@ -246,6 +291,14 @@ pub(super) fn complete(
                     .and_then(|n| i64::try_from(n).ok())
                     .ok_or(Error::InvalidRow)?;
                 *s = span.to_string();
+            }
+            _ if ty.record_element().is_some() => {
+                let mut record = ScalarValue::binary(s.as_bytes().into());
+                super::record::complete(&mut record, &Oid::TEXT.sql_type(), image)?;
+                let bytes = record.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
+                *s = std::str::from_utf8(bytes)
+                    .map_err(|_| Error::InvalidRow)?
+                    .to_owned();
             }
             _ => return Err(Error::Unsupported),
         }

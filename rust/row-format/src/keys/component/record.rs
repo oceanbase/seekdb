@@ -93,12 +93,15 @@ fn display(value: &ScalarValue, oid: Oid) -> Result<Vec<u8>, Error> {
     })
 }
 
-pub(super) fn append(key: &mut Vec<u8>, field: &ScalarValue, types: &[Oid]) -> Result<(), Error> {
-    key.push(0);
-    let fields = if types.is_empty() && field.as_bytes().ok().flatten() == Some(b"()") {
+pub(in crate::keys) fn append_record(
+    key: &mut Vec<u8>,
+    bytes: &[u8],
+    types: &[Oid],
+) -> Result<(), Error> {
+    let fields = if types.is_empty() && bytes == b"()" {
         Vec::new()
     } else {
-        parts(field)?
+        values::record::parse(bytes).map_err(|_| Error::InvalidRow)?
     };
     if fields.len() != types.len() {
         return Err(Error::InvalidRow);

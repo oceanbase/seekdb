@@ -17,7 +17,9 @@ mod array;
 mod jsonb;
 mod record;
 use super::{Error, KeyOrder};
+pub(super) use array::append_records;
 use charset::{Padding, TextCollation};
+pub(super) use record::append_record;
 use sql_types::{
     postgres::{time::Time, TsVector},
     Oid, SqlType,
@@ -43,6 +45,7 @@ enum Encoding {
     TsVector,
     Jsonb,
     Record(Option<std::sync::Arc<[Oid]>>),
+    RecordArray(std::sync::Arc<[Oid]>),
     Enum(SqlType),
     Array(SqlType),
     Numeric,
@@ -86,10 +89,14 @@ impl KeyFormat {
             )
     }
 
-    pub(crate) fn record(types: std::sync::Arc<[Oid]>, order: KeyOrder) -> Self {
+    pub(crate) fn record(types: std::sync::Arc<[Oid]>, array: bool, order: KeyOrder) -> Self {
         Self {
             order,
-            encoding: Encoding::Record(Some(types)),
+            encoding: if array {
+                Encoding::RecordArray(types)
+            } else {
+                Encoding::Record(Some(types))
+            },
         }
     }
 
@@ -100,7 +107,7 @@ impl KeyFormat {
             Some(Oid::JSONB) => Encoding::Jsonb,
             Some(Oid::TSVECTOR) => Encoding::TsVector,
             Some(Oid::TIME_WITH_TIME_ZONE) => Encoding::TimeTz,
-            _ if ty.is_composite() => Encoding::Record(None),
+            _ if ty.is_composite() || ty.record_element().is_some() => Encoding::Record(None),
             _ if ty.is_named_enum() => Encoding::Enum(ty.clone()),
             _ if values::array::supports_order(ty) => Encoding::Array(ty.clone()),
             Some(Oid::NUMERIC) => Encoding::Numeric,
@@ -143,7 +150,14 @@ impl KeyFormat {
                     append_bytes(key, bytes);
                 }
                 Encoding::Record(ref types) => {
-                    record::append(key, field, types.as_deref().ok_or(Error::Unsupported)?)?
+                    key.push(0);
+                    let bytes = field.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
+                    append_record(key, bytes, types.as_deref().ok_or(Error::Unsupported)?)?
+                }
+                Encoding::RecordArray(ref types) => {
+                    key.push(0);
+                    let bytes = field.as_bytes().ok().flatten().ok_or(Error::InvalidRow)?;
+                    append_records(key, bytes, types)?
                 }
                 Encoding::Jsonb => jsonb::append(key, field)?,
                 Encoding::TsVector => {
@@ -238,7 +252,9 @@ pub(crate) fn restore(key: &mut &[u8], ty: &SqlType, value: &mut ScalarValue) ->
             };
         }
         0 if ty.is_decimal() => *value = restore_numeric(key)?,
-        0 if values::array::supports_order(ty) => *value = array::restore(key, ty)?,
+        0 if values::array::supports_order(ty) || ty.record_element().is_some() => {
+            *value = array::restore(key, ty)?
+        }
         0 => {
             let bytes = read_bytes(key)?;
             *value = ScalarValue::from_bytes(ty, &bytes).map_err(|_| Error::InvalidRow)?;
@@ -358,6 +374,7 @@ impl KeyFormat {
             self.encoding,
             Encoding::Text(_, Padding::TrimTrailingSpaces)
                 | Encoding::Record(_)
+                | Encoding::RecordArray(_)
                 | Encoding::Jsonb
                 | Encoding::Numeric
                 | Encoding::Float4
@@ -385,6 +402,7 @@ impl KeyFormat {
             Encoding::Record(ref types) => {
                 record::save(field, types.as_deref().ok_or(Error::Unsupported)?, &mut put)?
             }
+            Encoding::RecordArray(ref types) => array::save_records(field, types, &mut put)?,
             Encoding::Jsonb => jsonb::save(field, put)?,
             Encoding::Array(ref ty) if array::needs_image(ty.oid()) => {
                 array::save(field, ty.oid(), put)?;
@@ -443,7 +461,7 @@ pub(crate) fn complete(
             bytes.resize(len, b' ');
             *field = ScalarValue::from_bytes(ty, &bytes).map_err(|_| Error::InvalidRow)?;
         }
-    } else if ty.builtin().is_some_and(array::needs_image) {
+    } else if ty.builtin().is_some_and(array::needs_image) || ty.record_element().is_some() {
         array::complete(field, ty, image)?;
     } else if ty.is_floating() {
         let n = field.as_float().ok().flatten().ok_or(Error::InvalidRow)?;

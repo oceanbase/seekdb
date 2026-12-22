@@ -93,9 +93,9 @@ impl RowCodec {
 
     pub fn column_format(&self, slot: usize, order: KeyOrder) -> Result<KeyFormat, Error> {
         let ty = &self.columns.get(slot).ok_or(Error::InvalidRow)?.column_type.sql_type;
-        if !self.record_types.is_empty() && ty.base_type().is_composite() {
+        if !self.record_types.is_empty() && (ty.base_type().is_composite() || ty.base_type().record_element().is_some()) {
             let (_, types) = self.record_types.iter().find(|(s, _)| *s == slot).ok_or(Error::InvalidRow)?;
-            return Ok(KeyFormat::record(types.clone(), order));
+            return Ok(KeyFormat::record(types.clone(), ty.base_type().record_element().is_some(), order));
         }
         Ok(KeyFormat::new(ty, order))
     }

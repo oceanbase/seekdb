@@ -509,10 +509,10 @@ impl Reader<'_> {
         let mut record_types = Vec::new();
         for column in &schema.columns {
             if !column.lifetime.contains(schema.generation) { continue; }
-            let Some(ty) = column.definition.sql_type.as_ref().map(SqlType::base_type)
-                .filter(|ty| ty.is_composite()) else { continue };
+            let Some(ty) = column.definition.sql_type.as_ref().map(SqlType::base_type) else { continue };
+            let Some(record) = ty.record_element().or_else(|| ty.is_composite().then_some(ty.oid())) else { continue };
             if !record_types.iter().any(|(oid, _)| *oid == ty.oid()) {
-                let fields = self.resolver().composite_fields(ty.oid())?;
+                let fields = self.resolver().composite_fields(record)?;
                 record_types.push((ty.oid(), fields.into_iter().map(|(_, ty)| ty).collect()));
             }
         }
