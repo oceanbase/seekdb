@@ -294,6 +294,23 @@ pub(in crate::session) fn walk_definitions(
     walk_bounded(access, query, types, control, required, None, &mut visit)
 }
 
+// Forward references make declaration order unsuitable for propagating
+// demand. Walk the dependency order backwards, starting with the main
+// statement and every write (including writes without RETURNING).
+fn recursive_inputs(node: &parser::Node, ordered: &[parser::query::CommonTable<'_>]) -> Vec<bool> {
+    let body = node.without_with_clause();
+    let mut inputs: std::collections::HashSet<_> =
+        body.free_relations().into_iter().map(|n| n.as_text()).collect();
+    let mut required = vec![false; ordered.len()];
+    for (i, table) in ordered.iter().enumerate().rev() {
+        if table.query.as_query().is_none() || inputs.contains(table.name.as_text()) {
+            required[i] = true;
+            inputs.extend(table.query.free_relations().into_iter().map(|n| n.as_text()));
+        }
+    }
+    required
+}
+
 fn walk_bounded(
     access: &Access<'_>, query: QuerySource<'_>, types: Parameters<'_>,
     control: ExecContext<'_>, required: &[bool], inherited: Option<usize>, visit: &mut Visitor<'_>,
@@ -301,7 +318,26 @@ fn walk_bounded(
     let mut retained = 0;
     let mut common: Vec<CommonRows> = Vec::new();
     let definitions = binding::ordered_ctes(query.node.materialized_with_clause())?;
+    // An empty mask means the caller needs to visit all definitions to
+    // describe the query or build a command dependency graph.
+    let recursive;
+    let required = if !required.is_empty() && query.node.materialized_with_clause().is_recursive() {
+        recursive = recursive_inputs(query.node, &definitions);
+        &recursive[..]
+    } else {
+        required
+    };
     for definition in definitions {
+        // Bind unused reads for names, types and privileges. The same
+        // bind-only visitor must cover nested WITH, seed, step and CYCLE.
+        let mut bind_only = |scope: &Access<'_>, part: QuerySource<'_>| {
+            Ok((compile_read(scope, part, types)?.columns().to_vec(), Vec::new()))
+        };
+        let visit: &mut Visitor<'_> = if required.get(common.len()) == Some(&false) {
+            &mut bind_only
+        } else {
+            &mut *visit
+        };
         let name = definition.name.as_text();
         if common.iter().any(|entry| entry.name == name) {
             return Err(Diagnostic::error(
@@ -341,13 +377,7 @@ fn walk_bounded(
             let inputs = visible(access, &common);
             let scope = access.with_common(&inputs);
             let part = QuerySource { node, ..query };
-            if required.get(common.len()) == Some(&false) {
-                // Bind unused reads for names, types and privileges without
-                // evaluating volatile expressions such as set_config.
-                (compile_read(&scope, part, types)?.columns().to_vec(), Vec::new())
-            } else {
-                read_part(&scope, part, types, control, visit, None)?
-            }
+            read_part(&scope, part, types, control, visit, None)?
         };
         binding::check_alias_count(&definition, columns.len())?;
         if distinct && columns.iter().any(|c| matches!(c.descriptor.sql_type.base_type().oid(),
@@ -362,11 +392,7 @@ fn walk_bounded(
         }
         let traversal = traversal::prepare(&definition, &mut columns, |values| {
             let part = QuerySource { node: values, ..query };
-            if required.get(common.len()) == Some(&false) {
-                Ok((compile_read(access, part, types)?.columns().to_vec(), Vec::new()))
-            } else {
-                visit(access, part)
-            }
+            visit(access, part)
         })?;
         if traversal.width() > 0 {
             for row in &mut rows { traversal.extend(row, &[], 0)?; }
