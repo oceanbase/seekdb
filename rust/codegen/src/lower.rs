@@ -1383,7 +1383,14 @@ pub(super) fn project_with_probes<'sql, T, I>(
                         presorted = matching_order(&group_order[..presorted], &order);
                         group_order = order.clone();
                         group_keys = order;
-                        ordering = None;
+                        // Parallel collection planning may replace this sorted
+                        // group by an unordered hash finalization. Keep the
+                        // required order until grouped_in_order can check the
+                        // final physical path.
+                        if !aggregates.iter().any(|a| matches!(a, AggregateExpr::ArrayAgg { .. }
+                            | AggregateExpr::StringAgg { .. } | AggregateExpr::User { .. })) {
+                            ordering = None;
+                        }
                     }
                 }
             }
