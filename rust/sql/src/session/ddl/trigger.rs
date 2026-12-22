@@ -105,7 +105,7 @@ pub(super) fn execute(
             let sql_types::postgres::routines::RoutineLanguage::Procedural(language) = handler.language() else {
                 return Err(sql_error::unsupported());
             };
-            handler.validate_trigger(source.as_bytes())?;
+            handler.validate(sql_spi::Validation::Trigger(source.as_bytes()))?;
             ddl.create_trigger_function(target, language, source.into(), replace)?;
             Ok("CREATE FUNCTION")
         }

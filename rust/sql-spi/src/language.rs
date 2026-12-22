@@ -32,17 +32,23 @@ pub struct Definition<'a> {
     pub bindings: &'a [OutputBinding],
 }
 
-/// A single local composite, initialized by independent field assignments.
-pub struct RecordBody {
-    pub schema: Option<String>,
-    pub ty: String,
-    pub fields: Vec<(String, parser::Node)>,
+/// A language may offer SQL projections for use without a live session
+/// (for example, in index expressions). Fields are in result-column order.
+pub enum Projection {
+    Scalar(Vec<u8>, Vec<FunctionNotice>),
+    Row(Vec<Option<Vec<u8>>>),
 }
 
-pub enum Validated {
-    Body,
-    Expression(Vec<u8>, Vec<FunctionNotice>),
-    Record(RecordBody),
+pub enum Validation<'a> {
+    Function {
+        types: &'a dyn crate::TypeCatalog,
+        definition: Definition<'a>,
+        span: sql_types::query::Span,
+        setting: &'a dyn Fn(&str) -> Option<crate::Setting>,
+        notice: &'a mut dyn FnMut(Diagnostic),
+        projection: &'a mut Option<Projection>,
+    },
+    Trigger(&'a [u8]),
 }
 
 pub struct Set<'a> {
@@ -77,27 +83,27 @@ pub struct Trigger<'a> {
     pub types: &'a dyn Types,
 }
 
-/// Statically linked language entry points. Per-call state lives in the caller
-/// and the language frame, never in the shared handler.
+pub enum Invocation<'a, 'set> {
+    Function(Call<'a>, Option<(Set<'set>, &'a mut Vec<Row>)>),
+    Trigger(Trigger<'a>),
+}
+
+pub enum Returned {
+    Value(ScalarValue),
+    Trigger(Option<Row>),
+}
+
+/// Stateless entry points. The caller owns the invocation and all its resources.
 pub trait Language: Sync {
     fn language(&self) -> RoutineLanguage;
-    fn context(&self, signature: &str, line: usize, label: &str) -> String;
-    fn validate(
-        &self,
-        types: &dyn crate::TypeCatalog,
-        definition: Definition<'_>,
-        span: sql_types::query::Span,
-        setting: &dyn Fn(&str) -> Option<crate::Setting>,
-        notice: &mut dyn FnMut(Diagnostic),
-    ) -> Result<Validated>;
-    fn validate_trigger(&self, source: &[u8]) -> Result<()>;
-    fn unresolved_argument(&self, name: &str, ty: Oid) -> error::Error;
+    fn validate(&self, input: Validation<'_>) -> Result<()>;
     fn inline(&self, host: &dyn Host, source: &[u8]) -> Result<()>;
-    fn call(
-        &self,
-        host: &dyn Host,
-        call: Call<'_>,
-        set: Option<(Set<'_>, &mut Vec<Row>)>,
-    ) -> Result<ScalarValue>;
-    fn trigger(&self, host: &dyn Host, trigger: Trigger<'_>) -> Result<Option<Row>>;
+    fn call(&self, host: &dyn Host, input: Invocation<'_, '_>) -> Result<Returned>;
+
+    fn context(&self, signature: &str, line: usize, label: &str) -> String {
+        format!("function {signature} line {line} at {label}")
+    }
+    fn unresolved_argument(&self, _name: &str, _ty: Oid) -> error::Error {
+        sql_error::unsupported()
+    }
 }

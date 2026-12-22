@@ -20,7 +20,11 @@ use parser::{
     fragment::{Context, Identifier},
     Node, NodeKind as Kind, Span, SqlMode, StackBounds,
 };
-use sql_spi::RecordBody;
+pub(super) struct RecordBody {
+    pub schema: Option<String>,
+    pub ty: String,
+    pub fields: Vec<(String, Span)>,
+}
 const RAISE_OPTION: &str = "unrecognized RAISE statement option";
 const CURSOR_FROM: &str = "expected FROM or IN";
 const RAISE_ASSIGNMENT: &str = r#"syntax error, expected "=""#;
@@ -419,8 +423,8 @@ peg::parser! {
             }
         pub rule record_body() -> RecordBody
             = _ kw("declare") var:ident() schema:(s:ident() "." _ { s.text })? ty:qualified_ident() ";" _
-              kw("begin") assignments:(name:ident() "." _ field:ident() (":=" / "=") _ value:expression() ";" _ {
-                  (name.text,field.text,value)
+              kw("begin") assignments:(name:ident() "." _ field:ident() (":=" / "=") _ start:position!() expression() end:position!() ";" _ {
+                  (name.text,field.text,Span { start, end })
               })+ kw("return") result:ident() ";" _ kw("end") (";" _)? {?
                 if var.text != result.text || assignments.iter().any(|(n,_,_)| n != &var.text) {
                     return Err("record variable");

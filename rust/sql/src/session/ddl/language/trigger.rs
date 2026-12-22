@@ -78,9 +78,9 @@ impl Session {
                 read_only: false,
             };
             let _entry = self.enter_language(handler, &format!("{}()", action.function));
-            let result = handler.trigger(
+            let result = handler.call(
                 &host,
-                sql_spi::Trigger {
+                sql_spi::Invocation::Trigger(sql_spi::Trigger {
                     oid: action.function_oid,
                     function: &action.function,
                     source: action.source.as_bytes(),
@@ -96,10 +96,13 @@ impl Session {
                     old: call.old.map(visible),
                     new: call.new.map(visible),
                     types: &Schema(resolver),
-                },
+                }),
             );
             self.notices.borrow_mut().extend(notices.0);
-            let Some(values) = result? else {
+            let sql_spi::Returned::Trigger(values) = result? else {
+                return Err(sql_error::invalid_row());
+            };
+            let Some(values) = values else {
                 return Ok(None);
             };
             let mut row = call

@@ -31,7 +31,7 @@ use exec::{Execution, Frame};
 use params::Bindings;
 use read::Destination;
 use sql_error::{Diagnostic, SqlState};
-use sql_spi::{locate_body, Call, Definition, Host, Language, Row, Set, Trigger, Types, Validated};
+use sql_spi::{locate_body, Call, Definition, Host, Language, Row, Set, Trigger, Types, Invocation, Projection, Returned, Validation};
 use sql_types::{postgres::routines::RoutineLanguage, Oid, SqlType};
 use values::{record, ScalarValue};
 type Resolver<'a> = &'a dyn Types;
@@ -69,43 +69,36 @@ impl Language for Handler {
     fn language(&self) -> RoutineLanguage {
         RoutineLanguage::Procedural(sql_types::postgres::routines::PLPGSQL_LANGUAGE)
     }
-    fn validate(
-        &self,
-        types: &dyn sql_spi::TypeCatalog,
-        def: Definition<'_>,
-        span: parser::Span,
-        setting: &dyn Fn(&str) -> Option<sql_spi::Setting>,
-        notice: &mut dyn FnMut(Diagnostic),
-    ) -> error::Result<Validated> {
+    fn validate(&self, input: Validation<'_>) -> error::Result<()> {
+        let (types, def, span, setting, notice, projection) = match input {
+            Validation::Trigger(source) => {
+                crate::syntax::anonymous_block(source, stack_bounds()).map_err(|_| {
+                    Diagnostic::error(SqlState::SYNTAX_ERROR, "invalid PL/pgSQL trigger body")
+                })?;
+                return Ok(());
+            }
+            Validation::Function { types, definition, span, setting, notice, projection } => {
+                (types, definition, span, setting, notice, projection)
+            }
+        };
         if def.result.is_composite()
             && !def.returns_set
             && !def.args.iter().any(|ty| ty.oid().family().is_some())
         {
             if let Some(record) = crate::syntax::record_body(def.source, stack_bounds()) {
-                return Ok(Validated::Record(record));
+                *projection = Some(record.projection(types, &def)?);
+                return Ok(());
             }
         }
         let program = compile(types, &def).map_err(|e| locate_body(e, def.source, span))?;
         program.check_shadows(setting, notice, def.source, span)?;
-        Ok(match program.stored_expression() {
-            Some((sql, notices)) => Validated::Expression(sql.into_owned(), notices),
-            None => Validated::Body,
-        })
+        *projection = program.stored_expression()
+            .map(|(sql, notices)| Projection::Scalar(sql.into_owned(), notices));
+        Ok(())
     }
 
     fn unresolved_argument(&self, name: &str, ty: Oid) -> error::Error {
         diagnostics::unresolved_argument(name, ty)
-    }
-
-    fn validate_trigger(&self, source: &[u8]) -> error::Result<()> {
-        crate::syntax::anonymous_block(source, stack_bounds()).map_err(|_| {
-            Diagnostic::error(SqlState::SYNTAX_ERROR, "invalid PL/pgSQL trigger body")
-        })?;
-        Ok(())
-    }
-
-    fn trigger(&self, host: &dyn Host, trigger: Trigger<'_>) -> error::Result<Option<Row>> {
-        trigger::invoke(host, trigger)
     }
 
     fn inline(&self, host: &dyn Host, source: &[u8]) -> error::Result<()> {
@@ -121,8 +114,40 @@ impl Language for Handler {
         Ok(())
     }
 
-    fn call(
-        &self,
+    fn call(&self, host: &dyn Host, input: Invocation<'_, '_>) -> error::Result<Returned> {
+        match input {
+            Invocation::Function(call, set) => Self::function(host, call, set).map(Returned::Value),
+            Invocation::Trigger(call) => trigger::invoke(host, call).map(Returned::Trigger),
+        }
+    }
+}
+
+impl syntax::RecordBody {
+    fn projection(
+        self,
+        types: &dyn sql_spi::TypeCatalog,
+        def: &Definition<'_>,
+    ) -> error::Result<Projection> {
+        if types.type_oid(self.schema.as_deref(), &self.ty)? != Some(def.result.oid()) {
+            return Err(sql_error::unsupported());
+        }
+        let fields = types.composite_fields(def.result.oid())?;
+        let mut columns = vec![None; fields.len()];
+        for (field, span) in self.fields {
+            let slot = fields.iter().position(|(name, _)| name == &field)
+                .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?;
+            if columns[slot].is_some() {
+                return Err(sql_error::unsupported());
+            }
+            let expr = &def.source[span.start..span.end];
+            columns[slot] = Some([b"SELECT ".as_slice(), expr].concat());
+        }
+        Ok(Projection::Row(columns))
+    }
+}
+
+impl Handler {
+    fn function(
         host: &dyn Host,
         call: Call<'_>,
         mut set: Option<(Set<'_>, &mut Vec<Row>)>,

@@ -354,33 +354,58 @@ impl Session {
             parser::FunctionVolatility::Stable => Volatility::Stable,
             parser::FunctionVolatility::Volatile => Volatility::Volatile,
         };
-        let validated = if let Some(handler) = handler {
-            Some(handler.validate(&super::language::Schema(resolver), sql_spi::Definition {
-                name: name.table, source: body.source, names: &names, args: &args, result: &result,
-                returns_set: body.returns_set, outputs: &outputs, bindings: &bindings,
-            }, body.source_span, &|name| super::language::setting(&self.settings, name), &mut |notice| self.notices.borrow_mut().push(notice))?)
-        } else {
-            None
-        };
+        let mut offered = None;
+        if let Some(handler) = handler {
+            handler.validate(sql_spi::Validation::Function {
+                types: &super::language::Schema(resolver),
+                definition: sql_spi::Definition {
+                    name: name.table, source: body.source, names: &names, args: &args, result: &result,
+                    returns_set: body.returns_set, outputs: &outputs, bindings: &bindings,
+                },
+                span: body.source_span,
+                setting: &|name| super::language::setting(&self.settings, name),
+                notice: &mut |notice| self.notices.borrow_mut().push(notice),
+                projection: &mut offered,
+            })?;
+        }
         // Index keys and stored constraints run without session services.
-        let projection = |source: &[u8]| -> error::Result<Option<query::Expr>> {
+        let projection = |source: &[u8], target: &SqlType| -> error::Result<Option<query::Expr>> {
             let mut parsed = parser::parse(
                 source, crate::statement::postgres_mode(self.compile_settings()),
                 parser::ParseMode::Sql, stack(),
             ).map_err(|_| sql_error::syntax())?;
             let Some(expr) = parsed.sql_function_body(&aliases) else { return Ok(None) };
             self.bind_row_expression(name, resolver, scope.clone(), expr,
-                ddl::ExpressionUse::Assignment(result.clone())).map(Some)
+                ddl::ExpressionUse::Assignment(target.clone())).map(Some)
         };
         let mut notices = Vec::new();
-        let value = if matches!(validated, Some(sql_spi::Validated::Body | sql_spi::Validated::Expression(..))) {
+        let value = if let Some(sql_spi::Projection::Row(columns)) = offered {
+            let fields = resolver.composite_fields(result.oid())?;
+            if body.returns_set || fields.len() != columns.len() {
+                return Err(sql_error::invalid_row());
+            }
+            let mut values = Vec::with_capacity(fields.len());
+            for (sql, (_, ty)) in columns.into_iter().zip(fields) {
+                values.push(match sql {
+                    Some(sql) => projection(&sql, &ty)?.ok_or_else(sql_error::unsupported)?,
+                    None => query::Expr::Null,
+                });
+            }
+            query::FunctionBody::Expression(Box::new(query::Expr::Call {
+                function: query::Function::Record,
+                return_type: result.clone(),
+                operands: values.into(),
+                nullable: false,
+                sql: None,
+            }))
+        } else if handler.is_some() {
             let mut stored = None;
-            if let Some(sql_spi::Validated::Expression(sql, messages)) = validated.filter(|_| {
+            if let Some(sql_spi::Projection::Scalar(sql, messages)) = offered.filter(|_| {
                 outputs.is_empty() && !body.returns_set && !polymorphic
                     && !result.is_domain() && result.oid() != Oid::RECORD
                     && (!result.is_composite() || volatility == Volatility::Immutable)
             }) {
-                match projection(&sql) {
+                match projection(&sql, &result) {
                     Ok(Some(expr)) if !calls_user_function(&expr) => {
                         notices = messages;
                         stored = Some(query::FunctionBody::Expression(Box::new(expr)));
@@ -395,41 +420,7 @@ impl Session {
                 None if result.record_element().is_some() => return Err(sql_error::unsupported()),
                 None => query::FunctionBody::Block { result: result.oid(), outputs, bindings },
             }
-        } else if let Some(sql_spi::Validated::Record(program)) = validated {
-            if body.returns_set
-                || resolver.type_oid(program.schema.as_deref(), &program.ty)?
-                    != Some(result.oid())
-            {
-                return Err(sql_error::unsupported());
-            }
-            let fields = resolver.composite_fields(result.oid())?;
-            let mut values = vec![query::Expr::Null; fields.len()];
-            let mut assigned = std::collections::BTreeSet::new();
-            for (field, expr) in program.fields {
-                let (slot, (_, ty)) = fields
-                    .iter()
-                    .enumerate()
-                    .find(|(_, (n, _))| n == &field)
-                    .ok_or_else(|| sql_error::undefined_column(field.as_bytes()))?;
-                if !assigned.insert(slot) {
-                    return Err(sql_error::unsupported());
-                }
-                values[slot] = self.bind_row_expression(
-                    name,
-                    resolver,
-                    scope.clone(),
-                    &expr,
-                    ddl::ExpressionUse::Assignment(ty.clone()),
-                )?;
-            }
-            query::FunctionBody::Expression(Box::new(query::Expr::Call {
-                function: query::Function::Record,
-                return_type:result.clone(),
-                operands: values.into(),
-                nullable:false,
-                sql: None,
-            }))
-        } else if let Some(expr) = projection(body.source)? {
+        } else if let Some(expr) = projection(body.source, &result)? {
             query::FunctionBody::Expression(Box::new(expr))
         } else if !body.standard && !body.returns_set && result.builtin().is_some() {
             self.validate_sql_source(ddl, body.source, &args, result.oid())

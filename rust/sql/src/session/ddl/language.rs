@@ -124,7 +124,7 @@ impl Session {
             let _entry = self.enter_language(handler, &signature);
             let result = handler.call(
                 &host,
-                Call {
+                sql_spi::Invocation::Function(Call {
                     oid,
                     signature: &signature,
                     types: &Schema(resolver),
@@ -139,11 +139,13 @@ impl Session {
                         outputs,
                         bindings,
                     },
-                },
-                set,
+                }, set),
             );
             self.notices.borrow_mut().extend(notices.0);
-            result
+            match result? {
+                sql_spi::Returned::Value(value) => Ok(value),
+                sql_spi::Returned::Trigger(_) => Err(sql_error::invalid_row()),
+            }
         })
     }
 
